@@ -88,6 +88,7 @@ export interface DccInstance {
   instance_id: string;
   instance_short?: string;
   display_id?: string;
+  display_name?: string;
   instance_type?: 'gui' | 'standalone';
   files?: string[];
   dcc_app: string;

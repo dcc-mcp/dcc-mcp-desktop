@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { normalizeGatewayCall, normalizeGatewayInstance } from '../src/api/gatewayClient.ts';
+import { gatewayInstanceLabel, normalizeGatewayCall, normalizeGatewayInstance } from '../src/api/gatewayClient.ts';
 
 test('projects a gateway audit record into the Desktop activity feed', () => {
   const call = normalizeGatewayCall({
@@ -45,4 +45,30 @@ test('projects live gateway instances with their full identity and scene files',
   assert.equal(instance.pid, 2416);
   assert.deepEqual(instance.files, ['scene.blend', 'other.blend']);
   assert.equal(normalizeGatewayInstance({ ...wire, stale: true }), null);
+});
+
+test('uses the gateway label for a legacy Max row without changing its routing identity', () => {
+  const wire = {
+    instance_id: '12345678-90ab-cdef-0123-456789abcdef',
+    display_id: '3dsmax@unknown-12345678',
+    display_name: '3ds Max 2024 pid 2416',
+    dcc_type: '3dsmax',
+    version: null,
+    lifecycle: { instance_type: 'gui' },
+  };
+  const legacy = normalizeGatewayInstance(wire);
+  assert.equal(gatewayInstanceLabel(legacy), wire.display_name);
+  assert.equal(legacy.instance_id, wire.instance_id);
+  assert.equal(legacy.display_id, wire.display_id);
+  assert.equal(legacy.instance_type, 'gui');
+  assert.equal(legacy.version, '');
+
+  const updated = normalizeGatewayInstance({ ...wire, version: '2024', display_id: '3dsmax@2024-12345678' });
+  const another = normalizeGatewayInstance({
+    ...wire, instance_id: '87654321-90ab-cdef-0123-456789abcdef',
+    version: '2024', display_id: '3dsmax@2024-87654321',
+  });
+  assert.equal(gatewayInstanceLabel(updated), '3dsmax@2024-12345678');
+  assert.equal(gatewayInstanceLabel(another), '3dsmax@2024-87654321');
+  assert.notEqual(updated.instance_id, another.instance_id);
 });

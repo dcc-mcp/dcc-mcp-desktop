@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, RefreshCw, Waypoints, Wrench } from 'lucide-react';
+import { gatewayInstanceLabel } from '../../api/gatewayClient';
 import { installDccBridge, scanDccInstallations } from '../../api/tauriCommands';
 import IntegrationIcon from '../../components/IntegrationIcon';
 import { useGatewayStore } from '../../stores/useGatewayStore';
@@ -72,7 +73,7 @@ export default memo(function DccInventoryView({ onOpenInCueMesh }: { onOpenInCue
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         <h3 className="px-2.5 py-2 text-[10px] text-[#85858d]">网关实例 · {instances.length}</h3>
         {instances.map((entry) => row('instance', entry.instance_id, entry.dcc_app,
-          entry.display_id ?? [entry.dcc_app, entry.version].filter(Boolean).join(' '),
+          gatewayInstanceLabel(entry),
           [mode(entry.instance_type), ...(entry.files ?? [])].join(' · '), reachable && entry.status !== 'error'))}
         {!instances.length && <p className="px-2.5 pb-2 text-[11px] text-[#85858d]">{reachable ? '没有已注册的 DCC 实例' : 'DCC-MCP 网关离线'}</p>}
         <div className="mt-3 flex items-center justify-between border-t border-[#242429] px-2.5 pt-2">
@@ -91,7 +92,7 @@ export default memo(function DccInventoryView({ onOpenInCueMesh }: { onOpenInCue
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#242429] pb-4">
           <div className="flex min-w-0 items-center gap-3">
             <IntegrationIcon kind="dcc" integrationId={instance.dcc_app} size={38} />
-            <div className="min-w-0"><h3 className="truncate text-[15px] font-semibold text-[#f4f4f5]">{instance.display_id ?? instance.dcc_app}</h3>
+            <div className="min-w-0"><h3 className="truncate text-[15px] font-semibold text-[#f4f4f5]">{gatewayInstanceLabel(instance)}</h3>
               <p className="text-[11px] text-[#85858d]">{[instance.version, mode(instance.instance_type), reachable ? 'DCC-MCP' : '网关离线'].filter(Boolean).join(' · ')}</p></div>
           </div>
           <button type="button" className={button} disabled={!reachable || instance.status === 'error'}

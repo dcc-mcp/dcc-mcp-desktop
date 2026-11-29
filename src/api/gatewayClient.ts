@@ -24,6 +24,7 @@ export function normalizeGatewayInstance(value: unknown): DccInstance | null {
     ...(text(row.instance_short) ? { instance_short: text(row.instance_short) } : {}),
     dcc_app: app,
     display_id: text(row.display_id),
+    display_name: text(row.display_name),
     version: text(row.version) ?? '',
     instance_type: mode === 'gui' || mode === 'standalone' ? mode : undefined,
     files: [...new Set(documents.flatMap((file) => text(file)?.split(/[\\/]/).at(-1) || []))],
@@ -36,6 +37,11 @@ export function normalizeGatewayInstance(value: unknown): DccInstance | null {
     loaded_skills: Array.isArray(row.loaded_skills) ? row.loaded_skills.filter((skill): skill is string => typeof skill === 'string') : [],
     active_trace_id: text(row.active_trace_id),
   };
+}
+
+export function gatewayInstanceLabel(instance: DccInstance): string {
+  if (!instance.version && instance.display_name) return instance.display_name;
+  return instance.display_id ?? instance.display_name ?? [instance.dcc_app, instance.version].filter(Boolean).join(' ');
 }
 
 export function normalizeGatewayCall(value: unknown): GatewayCallRecord | null {
