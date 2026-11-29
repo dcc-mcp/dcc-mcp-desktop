@@ -40,6 +40,35 @@ MCP App provenance.
 See the [CueMesh MCP Apps contract](https://github.com/dcc-mcp/cuemesh/blob/feature/cuemesh-studio-workflows/docs/mcp-apps-contract.md)
 for the API, sandbox handshake, and scope.
 
+## Live DCC canvases
+
+The Canvas tab discovers supported instances through CueMesh's DCC inventory.
+Desktop requests `GET /api/v1/dcc/instances/{id}/canvas`. CueMesh verifies the
+gateway receipt against the requested instance. For ComfyUI, the bundled
+`dcc_mcp_sync` extension lets a user share the active editor graph from its
+Extensions menu. The adapter supplies short-lived snapshots of node labels,
+positions, dimensions, and links, including unsaved layout changes. Desktop
+renders the snapshot as a read-only graph while its Canvas tab is visible.
+
+Unreal Canvas in UE 5.9 Preview combines cards and frames, reusable
+subcanvases, and an Agent panel whose context can include selected cards.
+Its review actions are a useful reference for pairing an Agent conversation
+with a canvas and an explicit approval step. [Epic Unreal Canvas overview](https://dev.epicgames.com/documentation/unreal-engine/unreal-canvas-overview-in-unreal-engine)
+
+The installed Unreal Canvas Bridge hosts a web client at its configured URL.
+The native Canvas graph client can fetch a document when given its Canvas ID.
+Desktop live mirroring requires a verified active ID from the originating editor,
+including subcanvas changes, and document revisions or snapshots for that ID.
+The Canvas server URL provides the web entry point. Unreal Editor Tools and
+level viewport captures are available through their own contracts. Live
+mirroring remains pending until an editor integration can supply active
+document identity and updates.
+
+Validate Unreal in a running UE 5.9 project by opening a board, editing a
+card, switching to a second board or subcanvas, and closing the surface.
+Verify that Desktop follows the same instance and document throughout and
+clears it when sharing ends.
+
 ## References
 
 - [AuroraView Agent UI](https://github.com/try-auroraview/auroraview-agent-ui)

@@ -173,6 +173,7 @@ export type Request =
   | { kind: 'team_run' | 'cancel_team_run'; id: string }
   | { kind: 'start_team_run'; id: string; instance_id: string; input: Record<string, unknown>; key: string }
   | { kind: 'dcc_instances' }
+  | { kind: 'dcc_canvas'; instance_id: string }
   | { kind: 'dcc_context'; instance_id: string }
   | { kind: 'dcc_skills'; instance_id: string }
   | { kind: 'load_dcc_skill'; instance_id: string; name: string }

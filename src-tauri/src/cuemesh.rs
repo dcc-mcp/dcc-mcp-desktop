@@ -119,6 +119,9 @@ pub enum Request {
         id: String,
     },
     DccInstances,
+    DccCanvas {
+        instance_id: String,
+    },
     DccContext {
         instance_id: String,
     },
@@ -450,6 +453,11 @@ pub async fn cuemesh_request(
             })),
         ),
         Request::Options { id } => (Method::GET, vec!["agents", id, "run-options"], None),
+        Request::DccCanvas { instance_id } => (
+            Method::GET,
+            vec!["dcc", "instances", instance_id, "canvas"],
+            None,
+        ),
         Request::DccInstances => (Method::GET, vec!["dcc", "instances"], None),
         Request::DccContext { .. } => (Method::GET, vec!["dcc", "context"], None),
         Request::DccSkills { instance_id } => (

@@ -1,6 +1,7 @@
-import { Box, Camera, Check, FileText, Globe2, PanelsTopLeft, Plug, RefreshCw } from 'lucide-react';
+import { Box, Camera, Check, FileText, Globe2, PanelsTopLeft, Plug, RefreshCw, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import LiveComfyCanvas from './LiveComfyCanvas';
 import McpAppsPanel from './McpAppsPanel';
 import { FilePreview, WebPreview } from './WorkspacePreview';
 import { errorMessage, read, type Connection, type DccInstance, type DccSkill, type Message } from './client';
@@ -33,7 +34,8 @@ interface Proposal {
   execution: Execution | null;
 }
 const tabs = [
-  { id: 'scene', label: '画布', icon: Box },
+  { id: 'scene', label: '场景', icon: Box },
+  { id: 'canvas', label: '画布', icon: Workflow },
   { id: 'skills', label: 'DCC 技能', icon: Plug },
   { id: 'web', label: '浏览器', icon: Globe2 },
   { id: 'files', label: '页面', icon: FileText },
@@ -93,7 +95,7 @@ function SceneMap({ objects }: { objects: SceneObject[] }) {
 }
 
 export default function StudioPanel({ connection, agentId, sessionId, messageId, chatBusy, onRunning, inventory,
-  targetId, approvalSlot, onCreateSession }: {
+  targetId, approvalSlot, onCreateSession, visible }: {
   connection: Connection | null; agentId: string; sessionId: string; messageId?: string;
   chatBusy: boolean;
   onRunning: (running: boolean) => void;
@@ -101,11 +103,13 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
   targetId?: string;
   approvalSlot?: HTMLElement | null;
   onCreateSession?: () => void;
+  visible: boolean;
 }) {
   const [tab, setTab] = useState<Tab>('scene');
   const [instances, setInstances] = useState<Instance[]>([]);
   const [enabled, setEnabled] = useState(false);
   const [selected, setSelected] = useState('');
+  const [canvasId, setCanvasId] = useState('');
   const [objects, setObjects] = useState<SceneObject[]>([]);
   const [proposal, setProposal] = useState<Proposal>();
   const [image, setImage] = useState<{ instance: string; value: string }>();
@@ -116,6 +120,10 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
   const running = proposal?.execution?.status === 'running';
   const boundId = proposal?.context?.attrs?.gateway_session;
   const boundTarget = typeof boundId === 'string' ? instances.find((item) => item.instance_id === boundId) : undefined;
+  const liveCanvases = inventory.filter((item) => item.app === 'comfyui');
+  const liveCanvas = liveCanvases.find(({ id }) => id === canvasId)
+    ?? liveCanvases.find(({ id }) => id === targetId)
+    ?? (liveCanvases.length === 1 ? liveCanvases[0] : undefined);
   const previewTarget = instances.find((item) => item.instance_id === selected);
   const viewportAvailable = previewTarget && inventory.find(({ id }) => id === selected)?.instance_type !== 'standalone';
   const planApp = proposal?.context?.app === 'maya' ? 'Maya' : 'Blender';
@@ -173,13 +181,13 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
   useEffect(() => {
     setObjects([]);
     setImage(undefined);
-    if (!connection || !selected || !enabled) return;
+    if (!connection || !previewTarget || !enabled) return;
     let active = true;
     void read<{ objects: SceneObject[] }>(connection, { kind: 'studio_scene', id: agentId, instance_id: selected })
       .then((result) => { if (active) setObjects(result.objects); })
       .catch((cause: unknown) => { if (active) setError(errorMessage(cause)); });
     return () => { active = false; };
-  }, [connection, selected, enabled, agentId, finishedAt, refresh]);
+  }, [connection, selected, enabled, agentId, finishedAt, refresh, previewTarget?.instance_id]);
 
   async function approve() {
     if (!connection || !proposal?.plan || proposal.execution || !boundTarget || working || chatBusy) return;
@@ -250,6 +258,19 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
       </div>)}
     {tab === 'skills' && connection && <SkillPanel key={targetId ?? selected} connection={connection}
       target={inventory.find(({ id }) => id === (targetId ?? selected))} />}
+    {tab === 'canvas' && <div className="cm-preview-body">
+      {!connection || !liveCanvases.length ? <div className="cm-inspector-empty">
+        <Workflow size={26} aria-hidden /><p>暂无在线 ComfyUI 画布实例。</p>
+      </div> : <>
+        <div className="cm-scene-controls">
+          <select aria-label="画布实例" value={liveCanvas?.id ?? ''} onChange={(event) => setCanvasId(event.target.value)}>
+            {!liveCanvas && <option value="">选择 ComfyUI 实例</option>}
+            {liveCanvases.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </div>
+        {visible && liveCanvas && <LiveComfyCanvas key={liveCanvas.id} connection={connection} target={liveCanvas} />}
+      </>}
+    </div>}
     {tab === 'scene' && <div className="cm-preview-body">
       <div className="cm-scene-controls">
         <select aria-label="场景实例" value={selected}
@@ -262,7 +283,7 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
             const label = [item.display_id, mode === 'standalone' ? 'Standalone' : mode === 'gui' ? 'GUI' : '未确认', ...(instance?.files ?? [])].join(' · ');
             return <option key={item.instance_id} value={item.instance_id}>{label}</option>;
           })}
-          {selected && !instances.some((item) => item.instance_id === selected) &&
+          {selected && !previewTarget &&
             <option value={selected}>实例暂不可用</option>}
         </select>
         <button type="button" aria-label="刷新场景" title="刷新场景" className="cm-icon" disabled={running || !!working || !connection}
