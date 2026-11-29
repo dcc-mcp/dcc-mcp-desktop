@@ -20,6 +20,8 @@
     "@lobehub/icons": "^6.20.0",
     "@lobehub/streamdown": "1.4.6",
     "@lobehub/ui": "^6.22.0",
+    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "@tauri-apps/api": "^2.9.0",
     "lucide-react": "^1.80.0",
     "motion": "^14.14.0",

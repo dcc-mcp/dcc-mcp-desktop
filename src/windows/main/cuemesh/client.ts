@@ -153,6 +153,11 @@ export type RunOptions = Partial<{ model: string; effort: string; tier: string }
 export interface RunOptionsCatalog { models: string[]; model_labels?: Record<string, string>; efforts: string[]; tiers: string[]; fast_models?: string[] }
 
 export type Request =
+  | { kind: 'mcp_app_servers'; session_id: string }
+  | { kind: 'mcp_app_tools'; session_id: string; server_id: string }
+  | { kind: 'open_mcp_app'; session_id: string; server_id: string; tool: string; arguments: Record<string, unknown> }
+  | { kind: 'mcp_app_resource'; session_id: string; app_id: string }
+  | { kind: 'mcp_app_call'; session_id: string; app_id: string; name: string; arguments: Record<string, unknown> }
   | { kind: 'usage'; from: string }
   | { kind: 'agent_mcp_servers'; id: string }
   | { kind: 'plugin_search'; query: string; cursor?: string }

@@ -1,6 +1,7 @@
 mod agent_workspace;
 mod commands;
 mod cuemesh;
+mod mcp_sandbox;
 mod provisioner;
 mod sidecar;
 mod tray;
@@ -54,6 +55,7 @@ fn run() {
             commands::reset_agent_session,
             cuemesh::cuemesh_request,
             cuemesh::cuemesh_discover,
+            mcp_sandbox::mcp_app_sandbox,
         ])
         .build(tauri::generate_context!())
         .expect("error while building dcc-mcp-desktop");

@@ -17,6 +17,29 @@ pub enum Request {
     Sessions,
     TeamWorkflows,
     TeamRuns,
+    McpAppServers {
+        session_id: String,
+    },
+    McpAppTools {
+        session_id: String,
+        server_id: String,
+    },
+    OpenMcpApp {
+        session_id: String,
+        server_id: String,
+        tool: String,
+        arguments: Value,
+    },
+    McpAppResource {
+        session_id: String,
+        app_id: String,
+    },
+    McpAppCall {
+        session_id: String,
+        app_id: String,
+        name: String,
+        arguments: Value,
+    },
     Usage {
         from: String,
     },
@@ -286,6 +309,42 @@ pub async fn cuemesh_request(
         .filter(|value| !value.is_empty());
     let mut url = service_url(&base_url, token.is_some())?;
     let (method, path, body) = match &request {
+        Request::McpAppServers { session_id } => {
+            (Method::GET, vec!["sessions", session_id, "mcp-apps"], None)
+        }
+        Request::McpAppTools {
+            session_id,
+            server_id,
+        } => (
+            Method::GET,
+            vec!["sessions", session_id, "mcp-apps", "servers", server_id],
+            None,
+        ),
+        Request::OpenMcpApp {
+            session_id,
+            server_id,
+            tool,
+            arguments,
+        } => (
+            Method::POST,
+            vec!["sessions", session_id, "mcp-apps"],
+            Some(json!({"server_id": server_id, "tool": tool, "arguments": arguments})),
+        ),
+        Request::McpAppResource { session_id, app_id } => (
+            Method::GET,
+            vec!["sessions", session_id, "mcp-apps", app_id, "resource"],
+            None,
+        ),
+        Request::McpAppCall {
+            session_id,
+            app_id,
+            name,
+            arguments,
+        } => (
+            Method::POST,
+            vec!["sessions", session_id, "mcp-apps", app_id, "tools", "call"],
+            Some(json!({"name": name, "arguments": arguments})),
+        ),
         Request::Usage { .. } => (Method::GET, vec!["usage"], None),
         Request::AgentMcpServers { id } => (Method::GET, vec!["agents", id, "mcp"], None),
         Request::PluginSearch { .. } => (Method::GET, vec!["plugins", "search"], None),
@@ -514,6 +573,12 @@ pub async fn cuemesh_request(
         .request(method, url)
         .header("Accept", "application/json");
     if matches!(&request, Request::StudioPreview { .. }) {
+        call = call.timeout(Duration::from_secs(70));
+    }
+    if matches!(
+        &request,
+        Request::McpAppTools { .. } | Request::OpenMcpApp { .. } | Request::McpAppCall { .. }
+    ) {
         call = call.timeout(Duration::from_secs(70));
     }
     if let Some(token) = token {

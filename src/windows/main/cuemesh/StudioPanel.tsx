@@ -1,6 +1,7 @@
-import { Box, Camera, Check, FileText, Globe2, Plug, RefreshCw } from 'lucide-react';
+import { Box, Camera, Check, FileText, Globe2, PanelsTopLeft, Plug, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import McpAppsPanel from './McpAppsPanel';
 import { FilePreview, WebPreview } from './WorkspacePreview';
 import { errorMessage, read, type Connection, type DccInstance, type DccSkill, type Message } from './client';
 
@@ -36,6 +37,7 @@ const tabs = [
   { id: 'skills', label: 'DCC 技能', icon: Plug },
   { id: 'web', label: '浏览器', icon: Globe2 },
   { id: 'files', label: '页面', icon: FileText },
+  { id: 'apps', label: 'Apps', icon: PanelsTopLeft },
 ] as const;
 type Tab = typeof tabs[number]['id'];
 
@@ -91,13 +93,14 @@ function SceneMap({ objects }: { objects: SceneObject[] }) {
 }
 
 export default function StudioPanel({ connection, agentId, sessionId, messageId, chatBusy, onRunning, inventory,
-  targetId, approvalSlot }: {
+  targetId, approvalSlot, onCreateSession }: {
   connection: Connection | null; agentId: string; sessionId: string; messageId?: string;
   chatBusy: boolean;
   onRunning: (running: boolean) => void;
   inventory: DccInstance[];
   targetId?: string;
   approvalSlot?: HTMLElement | null;
+  onCreateSession?: () => void;
 }) {
   const [tab, setTab] = useState<Tab>('scene');
   const [instances, setInstances] = useState<Instance[]>([]);
@@ -238,6 +241,13 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
     </nav>
     <div hidden={tab !== 'web'} className="cm-preview-slot"><WebPreview /></div>
     <div hidden={tab !== 'files'} className="cm-preview-slot"><FilePreview /></div>
+    {tab === 'apps' && (connection && sessionId
+      ? <McpAppsPanel key={sessionId} connection={connection} sessionId={sessionId} />
+      : <div className="cm-inspector-empty">
+        <PanelsTopLeft size={26} aria-hidden />
+        {onCreateSession ? <button type="button" className="cm-primary" disabled={chatBusy}
+          onClick={onCreateSession}>创建会话以打开 Apps</button> : <p>连接 CueMesh 并选择 Agent 后即可打开 Apps。</p>}
+      </div>)}
     {tab === 'skills' && connection && <SkillPanel key={targetId ?? selected} connection={connection}
       target={inventory.find(({ id }) => id === (targetId ?? selected))} />}
     {tab === 'scene' && <div className="cm-preview-body">

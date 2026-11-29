@@ -224,3 +224,9 @@
   --cm-surface: var(--dcc-card); --cm-active: var(--dcc-divider);
   font-size: .82rem;
 }
+
+.cm-mcp-open, .cm-mcp-app { display: grid; gap: .65rem; min-width: 0; }
+.cm-mcp-open textarea { resize: vertical; }
+.cm-mcp-app > iframe { width: 100%; border: 1px solid var(--cm-edge); border-radius: .45rem; background: var(--cm-surface); }
+.cm-mcp-approval { display: grid; gap: .55rem; padding: .75rem; border: 1px solid var(--cm-edge); border-radius: .45rem; }
+.cm-mcp-approval pre, .cm-mcp-open pre { max-height: 12rem; overflow: auto; }

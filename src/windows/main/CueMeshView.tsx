@@ -512,7 +512,15 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc }: {
       {connection && sessionId && typeof lastReference === 'string' && <ReferencePreview
         key={`${scopeKey}:${sessionId}:${lastReference}`} connection={connection} sessionId={sessionId} id={lastReference} />}
       <StudioPanel key={scopeKey} connection={connection} agentId={agentId} sessionId={sessionId} messageId={latestMessage?.id} inventory={instances} targetId={instanceId}
-        chatBusy={busy || !!pending} onRunning={setStudioRunning} approvalSlot={approvalSlot} />
+        chatBusy={locked} onRunning={setStudioRunning} approvalSlot={approvalSlot}
+        onCreateSession={connection && agentId ? () => void perform(async () => {
+          if (locked) return;
+          const created = await read<Session>(connection, { kind: 'create_session', agent_id: agentId });
+          if (currentConnection.current === connection) {
+            await openSession(created.id);
+            setPanel('preview');
+          }
+        }) : undefined} />
     </div>}>
     <section className="cm-conversation" aria-label="主对话">
       <header className="cm-chat-header">

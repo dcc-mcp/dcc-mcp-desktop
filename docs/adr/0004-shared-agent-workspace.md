@@ -27,15 +27,18 @@ for an Agent.
 
 ## MCP Apps
 
-The shared package provides `AgentMcpApp`. An interactive App also requires
-the originating MCP connection, a tool-result UI resource URI, a scoped
-`resources/read` operation, and a sandbox proxy. The current CueMesh Desktop
-integration exposes a server inventory and registry search. Its chat payload
-does not provide the App resource and origin contract. When an upstream
-runtime provides that contract, Desktop can wire the renderer into the
-message extension slot. Until then, the workspace exposes MCP service
-connections and registry discovery. Browser previews use a separate iframe
-with an opaque origin and no Desktop IPC.
+The CueMesh conversation preview includes an Apps tab. Desktop uses the
+official AppBridge in a separate lazy-loaded bundle. CueMesh resolves the
+manifest-declared connection and returns session-bound tool and resource
+information. Desktop serves a standalone loopback sandbox proxy and prompts
+the user before a view can invoke tools on the originating connection.
+
+The proxy uses an opaque inner frame with a restrictive CSP. This host
+profile supports self-contained views. Conversation text does not supply
+MCP App provenance.
+
+See the [CueMesh MCP Apps contract](https://github.com/dcc-mcp/cuemesh/blob/feature/cuemesh-studio-workflows/docs/mcp-apps-contract.md)
+for the API, sandbox handshake, and scope.
 
 ## References
 
