@@ -8,7 +8,7 @@ import type {
   ProvisionResult,
 } from '../types/agent';
 import type { GatewayRuntimeStatus, SidecarLog, SidecarStatus } from '../types/gateway';
-import type { MarketplaceSource } from '../types/marketplace';
+import type { MarketplaceSearchPage, MarketplaceSource } from '../types/marketplace';
 import type { DetectedDcc } from '../types/dcc';
 
 export const getGatewayStatus = () => invoke<GatewayRuntimeStatus>('get_gateway_status');
@@ -74,3 +74,6 @@ export const runAgentPrompt = ({ gatewayUrl, ...request }: {
 
 export const resetAgentSession = (profileId: string) =>
   invoke<void>('reset_agent_session', { profileId });
+
+export const searchMarketplace = (query: string, source: string | null) =>
+  invoke<MarketplaceSearchPage>('search_marketplace', { query, source });

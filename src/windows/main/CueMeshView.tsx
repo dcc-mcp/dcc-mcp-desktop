@@ -1,6 +1,10 @@
 import { invoke } from '@tauri-apps/api/core';
-import { ChevronDown, Circle, ListChecks, MessageSquare, PanelRight, Plus, Search, Settings2, UsersRound, Waypoints } from 'lucide-react';
+import { ChevronDown, Circle, Coins, ListChecks, MessageSquare, PanelRight, Plug, Plus, Search, Settings2, UsersRound, Waypoints } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { AgentWorkspace } from '@auroraview/agent-ui';
+import '@auroraview/agent-ui/styles.css';
+import UsageView from './cuemesh/Usage';
+import McpConnections from './cuemesh/McpConnections';
 import CueMeshReports from './cuemesh/Reports';
 import AgentAvatar from './cuemesh/Avatar';
 import CueMeshSettings from './cuemesh/Settings';
@@ -14,7 +18,8 @@ import { errorMessage, primary, read, type Agent, type Connection, type DccInsta
 import { loadInstances, localDefaultAddress, localInstanceId, storeInstances, type RemoteInstance } from './cuemesh/instanceProfiles';
 import './cuemesh/workbench.css';
 
-type Tab = 'chat' | 'reports' | 'settings' | 'team';
+type Tab = 'chat' | 'reports' | 'settings' | 'team' | 'usage' | 'mcp';
+const pageTitles = { reports: '汇报', settings: '设置', team: '团队', usage: '用量与费用', mcp: 'MCP 连接' };
 const settingsSections = [
   ['instances', '实例'], ['agents', 'Agent'], ['connectors', '连接器'],
   ['bots', 'Bot 自动化'], ['appearance', '外观'],
@@ -464,6 +469,12 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc }: {
     previewVisible={inspector && tab === 'chat'}
     history={<aside className="cm-history" aria-label="CueMesh 侧栏">
       <div className="cm-brand"><Waypoints size={18} /><strong>CueMesh</strong></div>
+      {connection && <label className="cm-agent-select">
+            <span className="cm-agent-select-avatar"><AgentAvatar avatar={agent?.avatar} /></span><select aria-label="选择 Agent" value={agentId} onChange={(event) => startConversation(event.target.value)} disabled={locked || !available.length}>
+              {!available.length && <option value="">暂无对话 Agent</option>}
+              {available.map((item) => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
+            </select>
+          </label>}
       <button type="button" onClick={() => startConversation()} disabled={locked || !connection} className="cm-new">
         <Plus size={16} />新对话
       </button>
@@ -472,6 +483,10 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc }: {
           disabled={!connection}><UsersRound size={15} aria-hidden />团队</button>
         <button type="button" onClick={() => navigate('reports')} aria-current={tab === 'reports' ? 'page' : undefined}
           disabled={!connection}><ListChecks size={15} aria-hidden />汇报</button>
+        <button type="button" onClick={() => navigate('usage')} aria-current={tab === 'usage' ? 'page' : undefined}
+          disabled={!connection}><Coins size={15} aria-hidden />用量</button>
+        <button type="button" onClick={() => navigate('mcp')} aria-current={tab === 'mcp' ? 'page' : undefined}
+          disabled={!connection}><Plug size={15} aria-hidden />MCP</button>
       </nav>
       <label className="cm-history-search"><Search size={14} />
         <input aria-label="搜索会话" placeholder="搜索会话" value={query} onChange={(event) => setQuery(event.target.value)} />
@@ -484,7 +499,7 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc }: {
           onClick={() => void perform(() => openSession(item.id))}>
           <MessageSquare size={14} aria-hidden />
           <span><strong title={item.title || item.id}>{item.title || '会话 ' + item.id.slice(-8)}</strong>
-            <small>{timestamp.format(new Date(item.updated_at))}</small></span>
+            <small>{agents.find((agent) => agent.id === item.agent_id)?.name || item.agent_id} · {timestamp.format(new Date(item.updated_at))}</small></span>
         </button>)}
       </div>
       <div className="cm-history-footer">
@@ -503,7 +518,7 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc }: {
       <header className="cm-chat-header">
         <div className="cm-chat-heading">
           <button type="button" className="cm-title-button" onClick={() => navigate('chat')} title="返回对话">
-            {tab === 'team' ? '团队' : tab === 'reports' ? '汇报' : tab === 'settings' ? '设置' : selected?.title || (sessionId ? '当前会话' : '新对话')}
+            {tab !== 'chat' ? pageTitles[tab] : selected?.title || (sessionId ? '当前会话' : '新对话')}
           </button>
           <button type="button" className="cm-connection-status" onClick={openInstanceSettings}
             title={connection?.baseUrl} aria-label="CueMesh 实例设置">
@@ -518,12 +533,6 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc }: {
             <option value={localInstanceId}>本机</option>
             {remoteInstances.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
           </select>
-          {connection && <label className="cm-agent-select">
-            <span className="cm-agent-select-avatar"><AgentAvatar avatar={agent?.avatar} /></span><select aria-label="选择 Agent" value={agentId} onChange={(event) => startConversation(event.target.value)} disabled={locked || !available.length}>
-              {!available.length && <option value="">暂无对话 Agent</option>}
-              {available.map((item) => <option key={item.id} value={item.id}>{item.name || item.id}</option>)}
-            </select>
-          </label>}
           <button type="button" aria-label="切换预览面板" aria-pressed={inspector} title="切换预览面板" className="cm-icon" onClick={() => {
             setPanel(inspector ? 'conversation' : 'preview');
             setInspector(!inspector);
@@ -599,8 +608,9 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc }: {
             unavailableLabel: '所选 DCC 实例已离线',
           }}
           controls={runControls} emptyLabel={agent?.name ?? 'CueMesh'} emptyAvatar={agent?.avatar} />}
+      {tab === 'usage' && connection && <div className="cm-page"><UsageView key={scopeKey} connection={connection} agents={agents} /></div>}
+      {tab === 'mcp' && connection && <div className="cm-page"><McpConnections key={scopeKey} connection={connection}
+        agents={agents} currentAgentId={agentId} /></div>}
     </section>
   </AgentWorkspace>;
 }
-import { AgentWorkspace } from '@auroraview/agent-ui';
-import '@auroraview/agent-ui/styles.css';

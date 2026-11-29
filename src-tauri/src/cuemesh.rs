@@ -17,6 +17,21 @@ pub enum Request {
     Sessions,
     TeamWorkflows,
     TeamRuns,
+    Usage {
+        from: String,
+    },
+    AgentMcpServers {
+        id: String,
+    },
+    PluginSearch {
+        query: String,
+        cursor: Option<String>,
+    },
+    SetAgentPlugin {
+        id: String,
+        plugin_id: String,
+        enabled: bool,
+    },
     Bots,
     SaveBot {
         id: String,
@@ -271,6 +286,18 @@ pub async fn cuemesh_request(
         .filter(|value| !value.is_empty());
     let mut url = service_url(&base_url, token.is_some())?;
     let (method, path, body) = match &request {
+        Request::Usage { .. } => (Method::GET, vec!["usage"], None),
+        Request::AgentMcpServers { id } => (Method::GET, vec!["agents", id, "mcp"], None),
+        Request::PluginSearch { .. } => (Method::GET, vec!["plugins", "search"], None),
+        Request::SetAgentPlugin {
+            id,
+            plugin_id,
+            enabled,
+        } => (
+            Method::POST,
+            vec!["agents", id, "plugins", plugin_id],
+            Some(json!({ "enabled": enabled })),
+        ),
         Request::Agents => (Method::GET, vec!["agents"], None),
         Request::CreateAgent {
             template_id,
@@ -446,6 +473,18 @@ pub async fn cuemesh_request(
         .extend(["api", "v1"])
         .extend(path);
     match &request {
+        Request::Usage { from } => {
+            url.query_pairs_mut()
+                .append_pair("from", from)
+                .append_pair("group_by", "agent");
+        }
+        Request::PluginSearch { query, cursor } => {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("q", query);
+            if let Some(cursor) = cursor {
+                pairs.append_pair("cursor", cursor);
+            }
+        }
         Request::DccContext { instance_id } => {
             url.query_pairs_mut()
                 .append_pair("instance_id", instance_id);

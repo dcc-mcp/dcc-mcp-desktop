@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 
 export interface Agent {
   id: string;
+  type?: string;
   name: string | null;
   provider: string | null;
   avatar: string | null;
@@ -152,6 +153,10 @@ export type RunOptions = Partial<{ model: string; effort: string; tier: string }
 export interface RunOptionsCatalog { models: string[]; model_labels?: Record<string, string>; efforts: string[]; tiers: string[]; fast_models?: string[] }
 
 export type Request =
+  | { kind: 'usage'; from: string }
+  | { kind: 'agent_mcp_servers'; id: string }
+  | { kind: 'plugin_search'; query: string; cursor?: string }
+  | { kind: 'set_agent_plugin'; id: string; plugin_id: string; enabled: boolean }
   | { kind: 'team_workflows' | 'team_runs' }
   | { kind: 'bots' }
   | { kind: 'save_bot'; id: string; revision: number; config: BotConfig }

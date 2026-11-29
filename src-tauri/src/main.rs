@@ -42,6 +42,7 @@ fn run() {
             commands::scan_dcc_installations,
             commands::install_dcc_bridge,
             commands::list_marketplace_sources,
+            commands::search_marketplace,
             commands::sync_marketplace_source,
             commands::open_main_window,
             commands::quit_app,

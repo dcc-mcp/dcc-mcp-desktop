@@ -1,3 +1,4 @@
+import MarketplaceSearch from './MarketplaceSearch';
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -22,7 +23,6 @@ import {
   GitBranch,
   Layers,
   Layout,
-  Maximize2,
   Minus,
   Monitor,
   Network,
@@ -556,24 +556,6 @@ const INITIAL_ECOSYSTEM_ITEMS = [
     mark: 'SK',
     markBg: '#202025',
     markColor: '#d4d4d8',
-  },
-];
-
-// 1:1 对应截图 3 的本地/远程 marketplace.json 源
-const INITIAL_MARKETPLACES = [
-  {
-    id: 'mkt-dcc-cua',
-    name: 'DCC-CUA',
-    countText: '4 个插件 · 38 项技能',
-    path: 'C:\\Users\\loonghao\\.codex\\.tmp\\marketplaces\\dcc-cua\\.claude-plugin\\marketplace.json',
-    hasUpgrade: true,
-  },
-  {
-    id: 'mkt-dcc-core',
-    name: 'DCC-MCP-OFFICIAL',
-    countText: '6 个插件 · 106 项技能',
-    path: 'https://registry.dcc-mcp.dev/v1/marketplace.json (本地缓存已同步)',
-    hasUpgrade: false,
   },
 ];
 
@@ -1398,18 +1380,11 @@ export default function App() {
   const [unconnectedFolded, setUnconnectedFolded] = useState(false);
   const [dccInstances] = useState(INITIAL_DCC_INSTANCES);
   const [ecosystemItems, setEcosystemItems] = useState(INITIAL_ECOSYSTEM_ITEMS);
-  const [marketplaces, setMarketplaces] = useState(INITIAL_MARKETPLACES);
   const [artifacts, setArtifacts] = useState(INITIAL_ARTIFACTS);
 
   // 「插件与市场」页五维胶囊筛选 (对齐截图 2 & 3)
-  const [pluginSubTab, setPluginSubTab] = useState('plugins'); // 'plugins' | 'apps' | 'mcp' | 'skills' | 'market'
+  const [pluginSubTab, setPluginSubTab] = useState('market');
   const [pluginSearch, setPluginSearch] = useState('');
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [addMarketModal, setAddMarketModal] = useState(false);
-  const [newMarketPath, setNewMarketPath] = useState(
-    'C:\\Users\\loonghao\\.codex\\marketplaces\\houdini-studio\\marketplace.json'
-  );
-
   // 检视抽屉与安装引导弹窗
   const [inspectedAgentId, setInspectedAgentId] = useState(null);
   const [inspectedLineage, setInspectedLineage] = useState(null);
@@ -1592,22 +1567,6 @@ export default function App() {
 
   const toggleEcosystemItem = (id) => {
     setEcosystemItems((prev) => prev.map((it) => (it.id === id ? { ...it, enabled: !it.enabled } : it)));
-  };
-
-  const handleAddMarketplace = (e) => {
-    e.preventDefault();
-    if (!newMarketPath.trim()) return;
-    setMarketplaces((prev) => [
-      {
-        id: `mkt-${Date.now()}`,
-        name: 'HOUDINI-STUDIO-LOCAL',
-        countText: '2 个插件 · 19 项技能',
-        path: newMarketPath.trim(),
-        hasUpgrade: false,
-      },
-      ...prev,
-    ]);
-    setAddMarketModal(false);
   };
 
   const connectedAgents = useMemo(() => agents.filter((a) => a.connected), [agents]);
@@ -1988,50 +1947,21 @@ export default function App() {
                     {/* 顶部大标题 + 右侧「浏览目录」与白色「添加 ▾」按钮 */}
                     <div className="flex items-start justify-between gap-4">
                       <div>
-                          <h1 className="text-[22px] font-semibold tracking-tight text-[#f4f4f5]">{pluginSubTab === 'skills' ? '技能商城' : '插件'}</h1>
+                          <h1 className="text-[22px] font-semibold tracking-tight text-[#f4f4f5]">{pluginSubTab === 'market' ? 'DCC 商城' : pluginSubTab === 'skills' ? '技能' : '扩展'}</h1>
                           <p className="text-[12.5px] text-[#8b8b93] mt-0.5">
-                            {pluginSubTab === 'skills' ? '发现、安装和管理可复用的 DCC 工作流。' : '管理插件、应用连接器、技能和 MCP'}
+                            {pluginSubTab === 'market' ? '搜索已配置目录中的 DCC 扩展和技能。' : '插件、应用连接器、技能和 MCP'}
                           </p>
                       </div>
 
-                      <div className="flex items-center gap-2 relative">
-                        <button
-                          onClick={() => setPluginSubTab('market')}
-                          className="h-[30px] px-3 rounded-full bg-[#222227] hover:bg-[#2a2a30] border border-[#303037] text-[12px] text-[#e4e4e7] transition-colors cursor-pointer"
-                        >
+                      <div className="flex shrink-0 items-center gap-2">
+                        {pluginSubTab !== 'market' && <button type="button" onClick={() => setPluginSubTab('market')}
+                          className="h-[30px] px-3 rounded-full bg-[#222227] hover:bg-[#2a2a30] border border-[#303037] text-[12px] text-[#e4e4e7]">
                           浏览目录
+                        </button>}
+                        <button type="button" onClick={() => { setWizardStep(1); setBridgeWizardOpen(true); }}
+                          className="h-[30px] px-3 rounded-full bg-[#222227] hover:bg-[#2a2a30] border border-[#303037] text-[12px] text-[#e4e4e7]">
+                          扫描本机 DCC
                         </button>
-                        <button
-                          onClick={() => setAddMenuOpen(!addMenuOpen)}
-                          className="h-[30px] px-3.5 rounded-full bg-[#f4f4f5] hover:bg-white text-[#141416] text-[12px] font-medium flex items-center gap-1 transition-colors cursor-pointer"
-                        >
-                          <span>添加</span>
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        </button>
-
-                        {addMenuOpen && (
-                          <div className="absolute right-0 top-9 w-[210px] bg-[#1e1e23] border border-[#2f2f37] rounded-[10px] p-1 shadow-xl z-20 text-[12px]">
-                            <button
-                              onClick={() => {
-                                setAddMenuOpen(false);
-                                setAddMarketModal(true);
-                              }}
-                              className="w-full px-3 py-2 rounded-[6px] text-left text-[#e4e4e7] hover:bg-[#292930] cursor-pointer"
-                            >
-                              挂载本地 marketplace.json
-                            </button>
-                            <button
-                              onClick={() => {
-                                setAddMenuOpen(false);
-                                setWizardStep(1);
-                                setBridgeWizardOpen(true);
-                              }}
-                              className="w-full px-3 py-2 rounded-[6px] text-left text-[#e4e4e7] hover:bg-[#292930] cursor-pointer"
-                            >
-                              扫描本机 DCC 软件桥接
-                            </button>
-                          </div>
-                        )}
                       </div>
                     </div>
 
@@ -2043,7 +1973,7 @@ export default function App() {
                           { id: 'apps', label: '应用', count: 16 },
                           { id: 'mcp', label: 'MCP', count: 4 },
                           { id: 'skills', label: '技能', count: 144 },
-                          { id: 'market', label: '市场', count: marketplaces.length },
+                          { id: 'market', label: 'DCC 商城' },
                         ].map((tab) => {
                           const active = pluginSubTab === tab.id;
                           return (
@@ -2057,64 +1987,22 @@ export default function App() {
                               }`}
                             >
                               <span>{tab.label}</span>
-                              <span className="text-[#71717a] font-mono text-[11.5px]">{tab.count}</span>
+                              {tab.count !== undefined && <span className="text-[#71717a] font-mono text-[11.5px]">{tab.count}</span>}
                             </button>
                           );
                         })}
                       </div>
 
-                      <div className="relative w-full sm:w-[228px]">
+                      {pluginSubTab !== 'market' && <div className="relative w-full sm:w-[228px]">
                         <Search className="w-3.5 h-3.5 text-[#71717a] absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          value={pluginSearch}
-                          onChange={(e) => setPluginSearch(e.target.value)}
-                          placeholder={pluginSubTab === 'market' ? '搜索市场' : pluginSubTab === 'skills' ? '搜索技能包' : '搜索插件'}
-                          className="w-full h-[30px] pl-8 pr-3 rounded-full bg-[#1c1c20] border border-[#2c2c33] text-[12px] text-[#f4f4f5] placeholder-[#71717a] focus:outline-none focus:border-[#454550]"
-                        />
-                      </div>
+                        <input type="search" aria-label="搜索扩展" value={pluginSearch} onChange={(event) => setPluginSearch(event.target.value)}
+                          placeholder={pluginSubTab === 'skills' ? '搜索技能包' : '搜索扩展'}
+                          className="w-full h-[30px] pl-8 pr-3 rounded-full bg-[#1c1c20] border border-[#2c2c33] text-[12px] text-[#f4f4f5] placeholder-[#71717a] focus:outline-none focus:border-[#454550]" />
+                      </div>}
                     </div>
 
-                    {/* 当选中「市场」时：1:1 复刻截图 3 的 DCC-CUA marketplace.json 样式 */}
                     {pluginSubTab === 'market' ? (
-                      <div className="border-t border-[#242429] divide-y divide-[#242429]">
-                        {marketplaces.map((mkt) => (
-                          <div
-                            key={mkt.id}
-                            className="py-4 flex items-center justify-between gap-4"
-                          >
-                            <div className="flex items-start gap-3.5 min-w-0">
-                              <div className="w-[36px] h-[36px] rounded-[9px] bg-[#1e1e23] border border-[#2d2d35] flex items-center justify-center shrink-0 mt-0.5">
-                                <Maximize2 className="w-4 h-4 text-[#a1a1aa]" />
-                              </div>
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="text-[13.5px] font-semibold text-[#f4f4f5]">{mkt.name}</div>
-                                <div className="text-[12px] text-[#8b8b93]">{mkt.countText}</div>
-                                <div className="text-[11.5px] font-mono text-[#71717a] break-all">{mkt.path}</div>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2.5 shrink-0">
-                              <button
-                                onClick={() =>
-                                  setMarketplaces((prev) =>
-                                    prev.map((m) => (m.id === mkt.id ? { ...m, hasUpgrade: false } : m))
-                                  )
-                                }
-                                className="px-3 py-1 rounded-full bg-[#242429] hover:bg-[#2e2e35] border border-[#33333b] text-[12px] text-[#e4e4e7] cursor-pointer"
-                              >
-                                {mkt.hasUpgrade ? '升级' : '已最新'}
-                              </button>
-                              <button
-                                onClick={() => setMarketplaces((prev) => prev.filter((m) => m.id !== mkt.id))}
-                                className="p-1.5 text-[#71717a] hover:text-[#ef4444] transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                      <MarketplaceSearch />
                     ) : (
                       /* 插件 / 应用 / MCP / 技能 列表 (1:1 复刻截图 2 行结构：圆角方形图标 + 名称副标 + 描述 + 右侧开关 + >) */
                       <div className="border-t border-[#242429] divide-y divide-[#242429]">
@@ -2744,49 +2632,6 @@ description: Control Blender, Maya, UE5 & CUA windows
         </div>
       )}
 
-      {/* ====================================================================
-          弹窗 2: 挂载本地或团队共享 marketplace.json 市场源
-         ==================================================================== */}
-      {addMarketModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleAddMarketplace}
-            className="w-full max-w-[460px] bg-[#18181c] border border-[#2c2c34] rounded-[12px] p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[14px] font-semibold text-[#f4f4f5]">添加插件市场源 (marketplace.json)</span>
-              <button
-                type="button"
-                onClick={() => setAddMarketModal(false)}
-                className="text-[#71717a] hover:text-[#f4f4f5] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <input
-              type="text"
-              value={newMarketPath}
-              onChange={(e) => setNewMarketPath(e.target.value)}
-              className="w-full h-[34px] px-3 rounded-[7px] bg-[#111114] border border-[#2c2c34] font-mono text-[11.5px] text-[#f4f4f5] focus:outline-none"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setAddMarketModal(false)}
-                className="px-3 py-1.5 rounded-[7px] bg-[#24242a] text-[12px] text-[#d4d4d8] cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-1.5 rounded-[7px] bg-[#f4f4f5] text-[#141416] text-[12px] font-medium cursor-pointer"
-              >
-                添加市场
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
     </div>
   );
 }

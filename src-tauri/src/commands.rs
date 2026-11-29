@@ -145,6 +145,15 @@ pub async fn list_marketplace_sources(
 }
 
 #[tauri::command]
+pub async fn search_marketplace(
+    app: AppHandle,
+    query: String,
+    source: Option<String>,
+) -> Result<marketplace::MarketplaceSearchPage, String> {
+    marketplace::search(&app, &query, source.as_deref()).await
+}
+
+#[tauri::command]
 pub async fn sync_marketplace_source(app: AppHandle, source_id: String) -> Result<(), String> {
     marketplace::sync(&app, &source_id).await
 }

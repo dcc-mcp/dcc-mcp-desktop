@@ -1,6 +1,7 @@
-import { ArrowRight, Box, Camera, Check, ExternalLink, Files, Globe2, Plug, RefreshCw } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { Box, Camera, Check, FileText, Globe2, Plug, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { FilePreview, WebPreview } from './WorkspacePreview';
 import { errorMessage, read, type Connection, type DccInstance, type DccSkill, type Message } from './client';
 
 interface Instance { instance_id: string; display_id: string; dcc_type: string }
@@ -31,10 +32,10 @@ interface Proposal {
   execution: Execution | null;
 }
 const tabs = [
-  { id: 'scene', label: '场景', icon: Box },
-  { id: 'skills', label: 'MCP', icon: Plug },
-  { id: 'web', label: '网页', icon: Globe2 },
-  { id: 'files', label: '文件', icon: Files },
+  { id: 'scene', label: '画布', icon: Box },
+  { id: 'skills', label: 'DCC 技能', icon: Plug },
+  { id: 'web', label: '浏览器', icon: Globe2 },
+  { id: 'files', label: '页面', icon: FileText },
 ] as const;
 type Tab = typeof tabs[number]['id'];
 
@@ -86,68 +87,7 @@ function SceneMap({ objects }: { objects: SceneObject[] }) {
       context.arc(x, y, 4, 0, Math.PI * 2); context.fill();
     }
   }, [objects]);
-  return <canvas ref={canvas} width={480} height={260} aria-label="Blender 场景对象位置图" className="cm-scene-canvas" />;
-}
-
-function WebPreview() {
-  const [address, setAddress] = useState('');
-  const [page, setPage] = useState('');
-  const [error, setError] = useState('');
-  function navigate(event: FormEvent) {
-    event.preventDefault();
-    try {
-      const url = new URL(address.trim());
-      const local = ['127.0.0.1', 'localhost'].includes(url.hostname);
-      if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && local)) || url.username || url.password) {
-        throw new Error();
-      }
-      setAddress(url.href);
-      setPage(url.href);
-      setError('');
-    } catch {
-      setError('请输入 HTTPS 或本机 HTTP 地址。');
-    }
-  }
-  return <div className="cm-preview-body">
-    <form className="cm-address" onSubmit={navigate}>
-      <input aria-label="预览网址" value={address} onChange={(event) => setAddress(event.target.value)} placeholder="https://…" />
-      <button type="submit" title="打开网页" aria-label="打开网页" className="cm-icon"><ArrowRight size={16} /></button>
-    </form>
-    {error && <p role="alert" className="cm-error">{error}</p>}
-    {page ? <>
-      <iframe key={page} title="网页预览" sandbox="allow-scripts" referrerPolicy="no-referrer" src={page} className="cm-frame" />
-      <a className="cm-quiet-link" target="_blank" rel="noopener noreferrer" href={page}><ExternalLink size={13} />在浏览器打开</a>
-    </> : <div className="cm-inspector-empty"><Globe2 size={26} /><p>在这里打开参考网页或本地 Web 服务。</p></div>}
-  </div>;
-}
-
-function FilePreview() {
-  const [file, setFile] = useState<File>();
-  const [preview, setPreview] = useState<{ url?: string; text?: string }>();
-  useEffect(() => {
-    setPreview(undefined);
-    if (!file) return;
-    if (file.type.startsWith('image/') || file.type.startsWith('video/')) {
-      const url = URL.createObjectURL(file);
-      setPreview({ url });
-      return () => URL.revokeObjectURL(url);
-    }
-    let active = true;
-    void file.slice(0, 256 * 1024).text().then((text) => { if (active) setPreview({ text }); })
-      .catch(() => { if (active) setPreview({ text: '无法读取文件。' }); });
-    return () => { active = false; };
-  }, [file]);
-  return <div className="cm-preview-body">
-    <label className="cm-file-pick"><Files size={15} />选择本地文件
-      <input type="file" accept="image/*,video/*,.txt,.md,.json,.log" onChange={(event) => setFile(event.target.files?.[0])} />
-    </label>
-    {file && <div className="cm-object-label" title={file.name}>{file.name}</div>}
-    {file && preview?.url && (file.type.startsWith('image/')
-      ? <img className="cm-render" src={preview.url} alt={file.name} />
-      : <video className="cm-render" src={preview.url} controls />)}
-    {preview?.text !== undefined && <pre className="cm-file-text">{preview.text}</pre>}
-    {!file && <div className="cm-inspector-empty"><Files size={26} /><p>预览图片、视频或文本。</p></div>}
-  </div>;
+  return <canvas ref={canvas} width={480} height={260} aria-label="DCC 场景对象位置图" className="cm-scene-canvas" />;
 }
 
 export default function StudioPanel({ connection, agentId, sessionId, messageId, chatBusy, onRunning, inventory,
