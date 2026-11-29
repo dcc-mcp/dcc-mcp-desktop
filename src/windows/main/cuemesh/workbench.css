@@ -79,6 +79,15 @@
 .cm-primary { display: inline-flex; gap: .3rem; align-items: center; justify-content: center; background: var(--cm-accent); color: #20291c; font-weight: 650; border-radius: .43rem; padding: .4rem .65rem; white-space: nowrap; }
 .cm-primary:hover:not(:disabled) { background: #e2f5bc; }
 .cm-page, .cm-connection-pane { flex: 1; min-height: 0; overflow: auto; padding: 1rem; }
+.cm-work, .cm-work-column, .cm-work-form, .cm-work-list, .cm-work-version { display: grid; gap: .7rem; align-content: start; }
+.cm-work-grid { display: grid; grid-template-columns: minmax(12rem, 1fr) minmax(0, 2.5fr); gap: 1.1rem; }
+.cm-work-list button, .cm-work-form label { display: grid; gap: .3rem; text-align: start; }
+.cm-work-controls, .cm-work-inline { display: flex; gap: .5rem; align-items: end; flex-wrap: wrap; }
+.cm-work-version { border: 1px solid var(--dcc-divider); border-radius: .6rem; padding: .65rem; }
+.cm-work p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cm-work summary { cursor: pointer; padding: .35rem 0; }
+.cm-work-list [aria-current="true"] { border-color: #b5db81; }
+@media (max-width: 700px) { .cm-work-grid { grid-template-columns: minmax(0, 1fr); } }
 .cm-settings-page { display: grid; align-content: start; gap: 1.1rem; }
 .cm-settings-nav { display: flex; flex-wrap: wrap; gap: .3rem; padding-bottom: .65rem; border-bottom: 1px solid var(--cm-edge); }
 .cm-settings-nav button { border-radius: .4rem; padding: .4rem .68rem; color: var(--cm-muted); }

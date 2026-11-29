@@ -1,12 +1,19 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { errorMessage, field, primary, read, secondary, type Agent, type Bot, type BotConfig,
-  type BotSchedule, type Connection, type DccInstance, type Run } from './client';
+  type BotSchedule, type CalendarSchedule, type Connection, type ScheduleConfig, type DccInstance, type Run } from './client';
 
 interface Workflow { id: string; name: string; app: string; example_input?: Record<string, unknown> }
 
 const blank = (): BotConfig => ({
   name: '', agent_id: '', workflow_id: '', instance_id: '', enabled: false, input: {},
 });
+const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const defaultCalendar = (): CalendarSchedule => ({
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+  local_time: '09:00',
+  weekdays: [1, 2, 3, 4, 5],
+});
+
 const localDate = (seconds: number) => {
   const date = new Date(seconds * 1000);
   return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
@@ -24,6 +31,8 @@ export default function CueMeshBots({ connection, agents, instances, onRun }: {
   const [schedule, setSchedule] = useState<BotSchedule>();
   const [time, setTime] = useState(() => localDate(Date.now() / 1000 + 60));
   const [interval, setIntervalSeconds] = useState(86_400);
+  const [calendarMode, setCalendarMode] = useState(false);
+  const [calendar, setCalendar] = useState(defaultCalendar);
   const [enabled, setEnabled] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -67,6 +76,8 @@ export default function CueMeshBots({ connection, agents, instances, onRun }: {
     setSchedule(saved);
     setTime(localDate(saved?.config.start_at_unix ?? Date.now() / 1000 + 60));
     setIntervalSeconds(saved?.config.interval_seconds ?? 86_400);
+    setCalendarMode(Boolean(saved?.config.calendar));
+    setCalendar(saved?.config.calendar ?? defaultCalendar());
     setEnabled(saved?.config.enabled ?? false);
   }
 
@@ -108,10 +119,15 @@ export default function CueMeshBots({ connection, agents, instances, onRun }: {
     if (!botId) return;
     void mutate(async () => {
       const start = Date.parse(time) / 1000;
-      if (!Number.isFinite(start)) throw new Error('请选择有效的开始时间。');
+      if (calendarMode && !calendar.weekdays.length) throw new Error('至少选择一个星期几。');
+      if (!calendarMode && !Number.isFinite(start)) throw new Error('请选择有效的开始时间。');
+      const scheduleConfig: ScheduleConfig = calendarMode
+        ? { calendar: { ...calendar, local_time: calendar.local_time.length === 5
+          ? calendar.local_time + ':00' : calendar.local_time }, enabled }
+        : { interval_seconds: interval, start_at_unix: start, enabled };
       const saved = await read<BotSchedule>(connection, {
         kind: 'save_bot_schedule', id: botId, schedule_id: schedule?.id ?? crypto.randomUUID(),
-        revision: schedule?.revision ?? 0, config: { interval_seconds: interval, start_at_unix: start, enabled },
+        revision: schedule?.revision ?? 0, config: scheduleConfig,
       });
       setSchedules((items) => [...items.filter(({ id }) => id !== saved.id), saved]);
       selectSchedule(saved);
@@ -167,13 +183,32 @@ export default function CueMeshBots({ connection, agents, instances, onRun }: {
           onChange={({ target }) => selectSchedule(schedules.find(({ id }) => id === target.value))}>
           <option value="">新建定时任务</option>
           {schedules.map((item) => <option key={item.id} value={item.id}>
-            {new Date(item.config.start_at_unix * 1000).toLocaleString()} · {item.config.enabled ? '已启用' : '已暂停'}
+            {item.config.calendar ? item.config.calendar.local_time + ' · ' + item.config.calendar.timezone
+              : new Date(item.config.start_at_unix * 1000).toLocaleString()} · {item.config.enabled ? '已启用' : '已暂停'}
           </option>)}
         </select></label>
+        <label>重复方式<select className={field} value={calendarMode ? 'calendar' : 'interval'}
+          onChange={({ target }) => setCalendarMode(target.value === 'calendar')}>
+          <option value="interval">固定间隔</option>
+          <option value="calendar">按星期和时区</option>
+        </select></label>
+        {calendarMode ? <>
+          <label>时区（IANA）<input className={field} value={calendar.timezone} required
+            onChange={({ target }) => setCalendar({ ...calendar, timezone: target.value.trim() })} /></label>
+          <label>当地运行时间<input className={field} type="time" step={1} value={calendar.local_time} required
+            onChange={({ target }) => setCalendar({ ...calendar, local_time: target.value })} /></label>
+          <fieldset><legend>运行日期</legend>{weekdays.map((name, index) => {
+            const day = index + 1;
+            return <label key={day} className="cm-check"><input type="checkbox" checked={calendar.weekdays.includes(day)}
+              onChange={({ target }) => setCalendar({ ...calendar, weekdays: target.checked
+                ? [...calendar.weekdays, day] : calendar.weekdays.filter((value) => value !== day) })} />{name}</label>;
+          })}</fieldset>
+        </> : <>
         <label>首次运行时间<input className={field} type="datetime-local" step={1} required value={time}
           onChange={({ target }) => setTime(target.value)} /></label>
         <label>重复间隔（秒）<input className={field} type="number" min={5} max={31_536_000}
           required value={interval} onChange={({ target }) => setIntervalSeconds(Number(target.value))} /></label>
+        </>}
         <div><label className="cm-check"><input type="checkbox" checked={enabled}
           onChange={({ target }) => setEnabled(target.checked)} />启用此定时任务</label></div>
         <div className="cm-run-controls">

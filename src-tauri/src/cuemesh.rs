@@ -8,6 +8,7 @@ use std::{net::SocketAddr, path::PathBuf};
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
+    Work(WorkRequest),
     Agents,
     CreateAgent {
         template_id: String,
@@ -196,6 +197,270 @@ pub enum Request {
     Connections,
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum WorkRequest {
+    Me,
+    Workspaces,
+    Pair {
+        code: String,
+    },
+    SaveWorkspace {
+        workspace: String,
+        name: String,
+    },
+    Items {
+        workspace: String,
+        after: Option<String>,
+    },
+    CreateItem {
+        workspace: String,
+        data: Value,
+    },
+    EditItem {
+        workspace: String,
+        item: String,
+        data: Value,
+    },
+    ItemView {
+        workspace: String,
+        item: String,
+        view: WorkView,
+    },
+    StartWork {
+        workspace: String,
+        item: String,
+        bot_id: String,
+        key: String,
+    },
+    Grants {
+        workspace: String,
+    },
+    Invite {
+        workspace: String,
+        data: Value,
+    },
+    Revoke {
+        workspace: String,
+        id: String,
+    },
+    Triggers {
+        workspace: String,
+    },
+    CreateTrigger {
+        workspace: String,
+        data: Value,
+    },
+    DisableTrigger {
+        workspace: String,
+        id: String,
+    },
+    Deliveries {
+        workspace: String,
+        id: String,
+        after: Option<String>,
+    },
+    UploadArtifact {
+        workspace: String,
+        item: String,
+        data: Value,
+    },
+    AppendArtifact {
+        workspace: String,
+        item: String,
+        artifact: String,
+        data: Value,
+    },
+    DownloadArtifact {
+        workspace: String,
+        item: String,
+        artifact: String,
+        version: String,
+    },
+    ReviewArtifact {
+        workspace: String,
+        item: String,
+        artifact: String,
+        version: String,
+        data: Value,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkView {
+    Runs,
+    Events,
+    Session,
+    Artifacts,
+}
+
+impl WorkView {
+    fn segment(&self) -> &'static str {
+        match self {
+            Self::Runs => "runs",
+            Self::Events => "events",
+            Self::Session => "session",
+            Self::Artifacts => "artifacts",
+        }
+    }
+}
+
+impl WorkRequest {
+    fn route(&self) -> (Method, Vec<&str>, Option<Value>) {
+        match self {
+            Self::Me => (Method::GET, vec!["work", "me"], None),
+            Self::Workspaces => (Method::GET, vec!["workspaces"], None),
+            Self::Pair { code } => (
+                Method::POST,
+                vec!["work", "pair"],
+                Some(json!({"code":code})),
+            ),
+            Self::SaveWorkspace { workspace, name } => (
+                Method::PUT,
+                vec!["workspaces", workspace],
+                Some(json!({"name":name})),
+            ),
+            Self::Items { workspace, .. } => (
+                Method::GET,
+                vec!["workspaces", workspace, "work-items"],
+                None,
+            ),
+            Self::CreateItem { workspace, data } => (
+                Method::POST,
+                vec!["workspaces", workspace, "work-items"],
+                Some(data.clone()),
+            ),
+            Self::EditItem {
+                workspace,
+                item,
+                data,
+            } => (
+                Method::PATCH,
+                vec!["workspaces", workspace, "work-items", item],
+                Some(data.clone()),
+            ),
+            Self::ItemView {
+                workspace,
+                item,
+                view,
+            } => (
+                Method::GET,
+                vec!["workspaces", workspace, "work-items", item, view.segment()],
+                None,
+            ),
+            Self::StartWork {
+                workspace,
+                item,
+                bot_id,
+                ..
+            } => (
+                Method::POST,
+                vec!["workspaces", workspace, "work-items", item, "runs"],
+                Some(json!({"bot_id":bot_id})),
+            ),
+            Self::Grants { workspace } => {
+                (Method::GET, vec!["workspaces", workspace, "grants"], None)
+            }
+            Self::Invite { workspace, data } => (
+                Method::POST,
+                vec!["workspaces", workspace, "grants"],
+                Some(data.clone()),
+            ),
+            Self::Revoke { workspace, id } => (
+                Method::DELETE,
+                vec!["workspaces", workspace, "grants", id],
+                None,
+            ),
+            Self::Triggers { workspace } => {
+                (Method::GET, vec!["workspaces", workspace, "triggers"], None)
+            }
+            Self::CreateTrigger { workspace, data } => (
+                Method::POST,
+                vec!["workspaces", workspace, "triggers"],
+                Some(data.clone()),
+            ),
+            Self::DisableTrigger { workspace, id } => (
+                Method::DELETE,
+                vec!["workspaces", workspace, "triggers", id],
+                None,
+            ),
+            Self::Deliveries { workspace, id, .. } => (
+                Method::GET,
+                vec!["workspaces", workspace, "triggers", id, "deliveries"],
+                None,
+            ),
+            Self::UploadArtifact {
+                workspace,
+                item,
+                data,
+            } => (
+                Method::POST,
+                vec!["workspaces", workspace, "work-items", item, "artifacts"],
+                Some(data.clone()),
+            ),
+            Self::AppendArtifact {
+                workspace,
+                item,
+                artifact,
+                data,
+            } => (
+                Method::POST,
+                vec![
+                    "workspaces",
+                    workspace,
+                    "work-items",
+                    item,
+                    "artifacts",
+                    artifact,
+                    "versions",
+                ],
+                Some(data.clone()),
+            ),
+            Self::DownloadArtifact {
+                workspace,
+                item,
+                artifact,
+                version,
+            } => (
+                Method::GET,
+                vec![
+                    "workspaces",
+                    workspace,
+                    "work-items",
+                    item,
+                    "artifacts",
+                    artifact,
+                    "versions",
+                    version,
+                ],
+                None,
+            ),
+            Self::ReviewArtifact {
+                workspace,
+                item,
+                artifact,
+                version,
+                data,
+            } => (
+                Method::PUT,
+                vec![
+                    "workspaces",
+                    workspace,
+                    "work-items",
+                    item,
+                    "artifacts",
+                    artifact,
+                    "versions",
+                    version,
+                    "review",
+                ],
+                Some(data.clone()),
+            ),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentProfile {
@@ -310,8 +575,10 @@ pub async fn cuemesh_request(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let mut url = service_url(&base_url, token.is_some())?;
+    let pairing = matches!(&request, Request::Work(WorkRequest::Pair { .. }));
+    let mut url = service_url(&base_url, token.is_some() || pairing)?;
     let (method, path, body) = match &request {
+        Request::Work(operation) => operation.route(),
         Request::McpAppServers { session_id } => {
             (Method::GET, vec!["sessions", session_id, "mcp-apps"], None)
         }
@@ -540,6 +807,14 @@ pub async fn cuemesh_request(
         .extend(["api", "v1"])
         .extend(path);
     match &request {
+        Request::Work(WorkRequest::Items {
+            after: Some(after), ..
+        })
+        | Request::Work(WorkRequest::Deliveries {
+            after: Some(after), ..
+        }) => {
+            url.query_pairs_mut().append_pair("after", after);
+        }
         Request::Usage { from } => {
             url.query_pairs_mut()
                 .append_pair("from", from)
@@ -603,7 +878,8 @@ pub async fn cuemesh_request(
         }
         Request::CreateRun { key, .. }
         | Request::StartTeamRun { key, .. }
-        | Request::StartBot { key, .. } => {
+        | Request::StartBot { key, .. }
+        | Request::Work(WorkRequest::StartWork { key, .. }) => {
             call = call.header("Idempotency-Key", key);
         }
         _ => {}
@@ -623,6 +899,12 @@ pub async fn cuemesh_request(
         return Err(match detail {
             Some(detail) => format!("CueMesh returned HTTP {status}: {detail}"),
             None => format!("CueMesh returned HTTP {status}"),
+        });
+    }
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Reply {
+            data: Value::Null,
+            revision: None,
         });
     }
     let revision = response

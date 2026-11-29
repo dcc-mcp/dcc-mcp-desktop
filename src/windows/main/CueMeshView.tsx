@@ -13,14 +13,15 @@ import CueMeshInstances from './cuemesh/Instances';
 import CueMeshBots from './cuemesh/Bots';
 import { readReference, ReferencePicker, ReferencePreview } from './cuemesh/ReferenceImage';
 import TeamWorkflows from './cuemesh/TeamWorkflows';
+import WorkItems from './cuemesh/WorkItems';
 import StudioPanel from './cuemesh/StudioPanel';
 import CueMeshThread, { type PendingTurn } from './cuemesh/Thread';
 import { errorMessage, primary, read, type Agent, type Connection, type DccInstance, type Message, type MessageHistory, type Run, type RunOptions, type RunOptionsCatalog, type Session, type SessionEventPage } from './cuemesh/client';
 import { loadInstances, localDefaultAddress, localInstanceId, storeInstances, type RemoteInstance } from './cuemesh/instanceProfiles';
 import './cuemesh/workbench.css';
 
-type Tab = 'chat' | 'reports' | 'settings' | 'team' | 'usage' | 'mcp';
-const pageTitles = { reports: '汇报', settings: '设置', team: '团队', usage: '用量与费用', mcp: 'MCP 连接' };
+type Tab = 'chat' | 'reports' | 'settings' | 'team' | 'usage' | 'mcp' | 'work';
+const pageTitles = { reports: '汇报', settings: '设置', team: '团队', usage: '用量与费用', mcp: 'MCP 连接', work: '工作项' };
 const settingsSections = [
   ['instances', '实例'], ['agents', 'Agent'], ['connectors', '连接器'],
   ['bots', 'Bot 自动化'], ['appearance', '外观'],
@@ -489,6 +490,8 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc, live
         <Plus size={16} />新对话
       </button>
       <nav className="cm-history-nav" aria-label="工作区">
+        <button type="button" onClick={() => navigate('work')} aria-current={tab === 'work' ? 'page' : undefined}>
+          <ListChecks size={15} aria-hidden />工作项</button>
         <button type="button" onClick={() => navigate('team')} aria-current={tab === 'team' ? 'page' : undefined}
           disabled={!connection}><UsersRound size={15} aria-hidden />团队</button>
         <button type="button" onClick={() => navigate('reports')} aria-current={tab === 'reports' ? 'page' : undefined}
@@ -574,6 +577,9 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc, live
             openTeamRun(target.team_run_id);
           } else if (target.session_id) await openSession(target.session_id);
         }} /></div>}
+        <div className="cm-page" hidden={tab !== 'work'}>
+          <WorkItems connection={connection} active={visible && tab === 'work'} onSession={openSession} />
+        </div>
         {tab === 'team' && connection && <div className="cm-page">
           <TeamWorkflows key={scopeKey} connection={connection} agents={agents} instances={instances}
             initialRunId={openedTeamRun?.scope === scopeKey ? openedTeamRun.id : undefined} />

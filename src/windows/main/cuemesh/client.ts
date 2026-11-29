@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { WorkRequest } from './workTypes';
 
 export interface Agent {
   id: string;
@@ -37,7 +38,11 @@ export interface BotConfig {
   enabled: boolean;
 }
 export interface Bot { id: string; revision: number; config: BotConfig }
-export interface ScheduleConfig { interval_seconds: number; start_at_unix: number; enabled: boolean }
+export interface CalendarSchedule { timezone: string; local_time: string; weekdays: number[] }
+export type ScheduleConfig = { enabled: boolean } & (
+  | { interval_seconds: number; start_at_unix: number; calendar?: never }
+  | { calendar: CalendarSchedule; interval_seconds?: never; start_at_unix?: never }
+);
 export interface BotSchedule {
   id: string; revision: number; config: ScheduleConfig;
   next_run_at_unix: number; last_run_id?: string | null; last_error?: string | null;
@@ -153,6 +158,7 @@ export type RunOptions = Partial<{ model: string; effort: string; tier: string }
 export interface RunOptionsCatalog { models: string[]; model_labels?: Record<string, string>; efforts: string[]; tiers: string[]; fast_models?: string[] }
 
 export type Request =
+  | WorkRequest
   | { kind: 'mcp_app_servers'; session_id: string }
   | { kind: 'mcp_app_tools'; session_id: string; server_id: string }
   | { kind: 'open_mcp_app'; session_id: string; server_id: string; tool: string; arguments: Record<string, unknown> }
