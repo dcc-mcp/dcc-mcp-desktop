@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.38",
-    "@auroraview/agent-ui": "file:../auroraview/packages/auroraview-agent-ui",
+    "@auroraview/agent-ui": "file:../auroraview-agent-ui",
     "@lobehub/fluent-emoji": "^5.0.1",
     "@lobehub/icons": "^6.20.0",
     "@lobehub/streamdown": "1.4.6",

@@ -12,24 +12,25 @@ Cross-platform desktop control plane for the `dcc-mcp` gateway. The client uses 
 
 ## Development
 
-This repository uses `vx` for toolchain management and `just` as the single task runner:
+This repository uses `vx` for toolchain management and `just` as the single task
+runner. First, build the standalone Agent UI in a sibling
+`auroraview-agent-ui` directory at the same revision as CI.
 
-```powershell
+```sh
+vx git clone https://github.com/try-auroraview/auroraview-agent-ui.git ../auroraview-agent-ui
+vx git -C ../auroraview-agent-ui checkout --detach 2f6736f04660c964a6202485ec94bc3f47ac022a
+cd ../auroraview-agent-ui
+vx just install build
+```
+
+Return to the Desktop repository to start development.
+
+```sh
 vx setup
 vx just dev
 ```
 
 Run `vx just --list` to see all available tasks.
-
-The CueMesh workspace uses the sibling AuroraView checkout. Build
-`packages/auroraview-agent-ui` with Node 22.12 or newer before the first Desktop
-frontend build. CI uses [AuroraView revision `394816bd`](https://github.com/try-auroraview/auroraview/tree/394816bd5352b9108ea99331665e65d28fd4e05f/packages/auroraview-agent-ui).
-
-```sh
-cd ../auroraview/packages/auroraview-agent-ui
-npm ci --ignore-scripts
-npm run build
-```
 
 ## Release scope
 
