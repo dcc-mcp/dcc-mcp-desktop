@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { ChevronDown, Circle, Coins, ListChecks, MessageSquare, PanelRight, Plug, Plus, Search, Settings2, UsersRound, Waypoints } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { AgentWorkspace } from '@auroraview/agent-ui';
+import type { LiveUnrealCanvas } from '../../api/liveCanvas';
 import '@auroraview/agent-ui/styles.css';
 import UsageView from './cuemesh/Usage';
 import McpConnections from './cuemesh/McpConnections';
@@ -33,8 +34,9 @@ const timestamp = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numer
 
 interface LocalEndpoint { base_url: string; token_required: boolean }
 
-export default function CueMeshView({ onManageLocal, visible, requestedDcc }: {
+export default function CueMeshView({ onManageLocal, visible, requestedDcc, liveUnreal }: {
   onManageLocal: (section: 'agents' | 'connectors') => void; visible: boolean; requestedDcc?: { id: string };
+  liveUnreal?: LiveUnrealCanvas;
 }) {
   const [remoteInstances, setRemoteInstances] = useState(loadInstances);
   const [activeInstance, setActiveInstance] = useState<Pick<RemoteInstance, 'id' | 'name'>>();
@@ -89,6 +91,14 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc }: {
   useEffect(() => {
     if (proposalId) setInspector(true);
   }, [proposalId]);
+
+  const liveUnrealKey = liveUnreal && `${liveUnreal.instanceId}:${liveUnreal.graph.document_id}`;
+  useEffect(() => {
+    if (visible && liveUnrealKey) {
+      setInspector(true);
+      setPanel('preview');
+    }
+  }, [visible, liveUnrealKey]);
 
   useEffect(() => {
     void connectInstance(localInstanceId);
@@ -512,7 +522,7 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc }: {
       {connection && sessionId && typeof lastReference === 'string' && <ReferencePreview
         key={`${scopeKey}:${sessionId}:${lastReference}`} connection={connection} sessionId={sessionId} id={lastReference} />}
       <StudioPanel key={scopeKey} connection={connection} agentId={agentId} sessionId={sessionId} messageId={latestMessage?.id} inventory={instances} targetId={instanceId}
-        visible={visible && inspector && tab === 'chat'} chatBusy={locked} onRunning={setStudioRunning} approvalSlot={approvalSlot}
+        visible={visible && inspector && tab === 'chat'} chatBusy={locked} onRunning={setStudioRunning} approvalSlot={approvalSlot} liveUnreal={liveUnreal}
         onCreateSession={connection && agentId ? () => void perform(async () => {
           if (locked) return;
           const created = await read<Session>(connection, { kind: 'create_session', agent_id: agentId });

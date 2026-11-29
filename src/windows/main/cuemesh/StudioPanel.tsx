@@ -1,7 +1,8 @@
 import { Box, Camera, Check, FileText, Globe2, PanelsTopLeft, Plug, RefreshCw, Workflow } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import LiveComfyCanvas from './LiveComfyCanvas';
+import { supportsUnrealCanvas, type LiveUnrealCanvas } from '../../../api/liveCanvas';
+import LiveDccCanvas, { UnrealCanvasPreview } from './LiveDccCanvas';
 import McpAppsPanel from './McpAppsPanel';
 import { FilePreview, WebPreview } from './WorkspacePreview';
 import { errorMessage, read, type Connection, type DccInstance, type DccSkill, type Message } from './client';
@@ -95,7 +96,7 @@ function SceneMap({ objects }: { objects: SceneObject[] }) {
 }
 
 export default function StudioPanel({ connection, agentId, sessionId, messageId, chatBusy, onRunning, inventory,
-  targetId, approvalSlot, onCreateSession, visible }: {
+  targetId, approvalSlot, onCreateSession, visible, liveUnreal }: {
   connection: Connection | null; agentId: string; sessionId: string; messageId?: string;
   chatBusy: boolean;
   onRunning: (running: boolean) => void;
@@ -104,6 +105,7 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
   approvalSlot?: HTMLElement | null;
   onCreateSession?: () => void;
   visible: boolean;
+  liveUnreal?: LiveUnrealCanvas;
 }) {
   const [tab, setTab] = useState<Tab>('scene');
   const [instances, setInstances] = useState<Instance[]>([]);
@@ -120,13 +122,22 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
   const running = proposal?.execution?.status === 'running';
   const boundId = proposal?.context?.attrs?.gateway_session;
   const boundTarget = typeof boundId === 'string' ? instances.find((item) => item.instance_id === boundId) : undefined;
-  const liveCanvases = inventory.filter((item) => item.app === 'comfyui');
+  const liveCanvases = inventory.filter((item) => item.app === 'comfyui'
+    || (item.app === 'unreal' && supportsUnrealCanvas(item.version ?? '')));
   const liveCanvas = liveCanvases.find(({ id }) => id === canvasId)
     ?? liveCanvases.find(({ id }) => id === targetId)
     ?? (liveCanvases.length === 1 ? liveCanvases[0] : undefined);
   const previewTarget = instances.find((item) => item.instance_id === selected);
   const viewportAvailable = previewTarget && inventory.find(({ id }) => id === selected)?.instance_type !== 'standalone';
   const planApp = proposal?.context?.app === 'maya' ? 'Maya' : 'Blender';
+
+  const liveUnrealKey = liveUnreal && `${liveUnreal.instanceId}:${liveUnreal.graph.document_id}`;
+  useEffect(() => {
+    if (liveUnrealKey) {
+      setCanvasId('');
+      setTab('canvas');
+    }
+  }, [liveUnrealKey]);
 
   useEffect(() => {
     let active = true;
@@ -259,17 +270,20 @@ export default function StudioPanel({ connection, agentId, sessionId, messageId,
     {tab === 'skills' && connection && <SkillPanel key={targetId ?? selected} connection={connection}
       target={inventory.find(({ id }) => id === (targetId ?? selected))} />}
     {tab === 'canvas' && <div className="cm-preview-body">
-      {!connection || !liveCanvases.length ? <div className="cm-inspector-empty">
-        <Workflow size={26} aria-hidden /><p>暂无在线 ComfyUI 画布实例。</p>
-      </div> : <>
+      {(liveUnreal || (connection && liveCanvases.length > 0)) ? <>
         <div className="cm-scene-controls">
-          <select aria-label="画布实例" value={liveCanvas?.id ?? ''} onChange={(event) => setCanvasId(event.target.value)}>
-            {!liveCanvas && <option value="">选择 ComfyUI 实例</option>}
-            {liveCanvases.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          <select aria-label="画布实例" value={liveUnreal && !canvasId ? '' : liveCanvas?.id ?? ''}
+            onChange={(event) => setCanvasId(event.target.value)}>
+            {(liveUnreal || !liveCanvas) && <option value="">{liveUnreal ? liveUnreal.label : '选择画布实例'}</option>}
+            {connection && liveCanvases.filter(({ id }) => id !== liveUnreal?.instanceId)
+              .map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
           </select>
         </div>
-        {visible && liveCanvas && <LiveComfyCanvas key={liveCanvas.id} connection={connection} target={liveCanvas} />}
-      </>}
+        {visible && (liveUnreal && !canvasId ? <UnrealCanvasPreview canvas={liveUnreal} />
+          : liveCanvas && connection && <LiveDccCanvas key={liveCanvas.id} connection={connection} target={liveCanvas} />)}
+      </> : <div className="cm-inspector-empty">
+        <Workflow size={26} aria-hidden /><p>暂无在线画布。打开 Unreal Canvas 或在 ComfyUI 开启共享。</p>
+      </div>}
     </div>}
     {tab === 'scene' && <div className="cm-preview-body">
       <div className="cm-scene-controls">

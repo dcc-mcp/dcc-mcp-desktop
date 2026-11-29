@@ -1,4 +1,5 @@
 import type { DccInstance, GatewayCallRecord } from '../types/gateway';
+import { parseUnrealCanvasReceipt, type CanvasState } from './liveCanvas.ts';
 
 export interface GatewayClientOptions {
   baseUrl: string;
@@ -19,6 +20,7 @@ export function normalizeGatewayInstance(value: unknown): DccInstance | null {
   const documents = Array.isArray(row.documents) ? row.documents : [scene];
   return {
     instance_id: id,
+    ...(text(row.instance_short) ? { instance_short: text(row.instance_short) } : {}),
     dcc_app: app,
     display_id: text(row.display_id),
     version: text(row.version) ?? '',
@@ -116,6 +118,25 @@ export class GatewayClient {
       const call = normalizeGatewayCall(entry);
       return call ? [call] : [];
     });
+  }
+
+  async getUnrealCanvas(instance: DccInstance, signal: AbortSignal): Promise<CanvasState> {
+    const short = instance.instance_short;
+    if (instance.dcc_app !== 'unreal' || !short || !/^[a-zA-Z0-9_-]+$/.test(short)) {
+      throw new Error('Unreal Canvas requires a registered Unreal instance');
+    }
+    const response = await fetch(`${this.baseUrl}/v1/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        tool_slug: `unreal.${short}.unreal_canvas__get_live_canvas`,
+        arguments: {},
+        response_format: 'json',
+      }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+    });
+    if (!response.ok) throw new Error(`Unreal Canvas request failed with HTTP ${response.status}`);
+    return parseUnrealCanvasReceipt(await response.json(), instance.instance_id);
   }
 
 

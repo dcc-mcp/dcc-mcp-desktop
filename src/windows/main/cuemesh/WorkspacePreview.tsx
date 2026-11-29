@@ -1,5 +1,7 @@
-import { ArrowRight, ExternalLink, Files, FileText, Globe2 } from 'lucide-react';
+import { ArrowRight, ExternalLink, Files, FileText, Globe2, Workflow } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
+import type { LiveUnrealCanvas } from '../../../api/liveCanvas';
+import { UnrealCanvasPreview } from './LiveDccCanvas';
 
 export function WebPreview() {
   const [address, setAddress] = useState('');
@@ -62,14 +64,22 @@ export function FilePreview() {
   </div>;
 }
 
-export function WorkspacePreview() {
-  const [tab, setTab] = useState<'web' | 'file'>('file');
+export function WorkspacePreview({ liveUnreal }: { liveUnreal?: LiveUnrealCanvas }) {
+  const liveUnrealKey = liveUnreal && `${liveUnreal.instanceId}:${liveUnreal.graph.document_id}`;
+  const [tab, setTab] = useState<'web' | 'file' | 'canvas'>(liveUnrealKey ? 'canvas' : 'file');
+  useEffect(() => {
+    if (liveUnrealKey) setTab('canvas');
+  }, [liveUnrealKey]);
   return <aside className="cm-inspector" aria-label="工作区预览">
     <nav className="cm-inspector-tabs" aria-label="预览页">
+      {(liveUnreal || tab === 'canvas') && <button type="button" aria-pressed={tab === 'canvas'}
+        onClick={() => setTab('canvas')}><Workflow size={14} aria-hidden />画布</button>}
       <button type="button" aria-pressed={tab === 'file'} onClick={() => setTab('file')}><FileText size={14} aria-hidden />页面</button>
       <button type="button" aria-pressed={tab === 'web'} onClick={() => setTab('web')}><Globe2 size={14} aria-hidden />浏览器</button>
     </nav>
     <div hidden={tab !== 'file'} className="cm-preview-slot"><FilePreview /></div>
     <div hidden={tab !== 'web'} className="cm-preview-slot"><WebPreview /></div>
+    {tab === 'canvas' && (liveUnreal ? <UnrealCanvasPreview canvas={liveUnreal} />
+      : <div className="cm-inspector-empty">等待 Unreal Canvas 打开画布。</div>)}
   </aside>;
 }

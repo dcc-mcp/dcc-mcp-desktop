@@ -55,19 +55,14 @@ subcanvases, and an Agent panel whose context can include selected cards.
 Its review actions are a useful reference for pairing an Agent conversation
 with a canvas and an explicit approval step. [Epic Unreal Canvas overview](https://dev.epicgames.com/documentation/unreal-engine/unreal-canvas-overview-in-unreal-engine)
 
-The installed Unreal Canvas Bridge hosts a web client at its configured URL.
-The native Canvas graph client can fetch a document when given its Canvas ID.
-Desktop live mirroring requires a verified active ID from the originating editor,
-including subcanvas changes, and document revisions or snapshots for that ID.
-The Canvas server URL provides the web entry point. Unreal Editor Tools and
-level viewport captures are available through their own contracts. Live
-mirroring remains pending until an editor integration can supply active
-document identity and updates.
-
-Validate Unreal in a running UE 5.9 project by opening a board, editing a
-card, switching to a second board or subcanvas, and closing the surface.
-Verify that Desktop follows the same instance and document throughout and
-clears it when sharing ends.
+On Unreal 5.9, the packaged DCC-MCP editor plugin reads the foreground
+**Unreal Canvas (Native)** tab and projects its current graph on the editor
+thread. It exposes the projection through the instance-scoped
+`unreal_canvas__get_live_canvas` tool. Desktop also reads the tool directly
+from the local Gateway and checks the full instance identity in the receipt.
+A newly observed document opens the Agent workspace's Canvas preview.
+Updates to the same document redraw in place. An idle or unavailable editor
+clears the preview. Multiple live editors require an explicit DCC selection.
 
 ## References
 

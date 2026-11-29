@@ -86,6 +86,7 @@ export interface GatewayCallEvent {
 
 export interface DccInstance {
   instance_id: string;
+  instance_short?: string;
   display_id?: string;
   instance_type?: 'gui' | 'standalone';
   files?: string[];

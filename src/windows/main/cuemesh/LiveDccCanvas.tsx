@@ -1,22 +1,9 @@
 
 import { useEffect, useRef, useState } from 'react';
+import type { CanvasState, CanvasTopology, LiveUnrealCanvas } from '../../../api/liveCanvas';
 import { errorMessage, read, type Connection, type DccInstance } from './client';
 
-interface Node {
-  id: string;
-  title: string;
-  position: [number, number];
-  size: [number, number];
-}
-
-interface Topology {
-  nodes: Node[];
-  links: Array<{ source: string; target: string }>;
-}
-
-type CanvasState = { status: 'idle'; canvas: null } | { status: 'live'; canvas: Topology };
-
-function WorkflowGraph({ graph }: { graph: Topology }) {
+function WorkflowGraph({ graph, label }: { graph: CanvasTopology; label: string }) {
   const element = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
@@ -67,13 +54,31 @@ function WorkflowGraph({ graph }: { graph: Topology }) {
   }, [graph]);
 
   return <canvas ref={element} width={720} height={490} className="cm-scene-canvas"
-    aria-label={`ComfyUI 工作流图，共 ${graph.nodes.length} 个节点`} />;
+    aria-label={`${label}，共 ${graph.nodes.length} 个节点`} />;
 }
 
-export default function LiveComfyCanvas({ connection, target }: { connection: Connection; target: DccInstance }) {
+export function CanvasPreview({ graph, label }: { graph: CanvasTopology; label: string }) {
+  return <>
+    <div className="cm-scene-preview"><WorkflowGraph graph={graph} label={label} /></div>
+    <p className="cm-scene-count">{graph.nodes.length} 个节点 · {graph.links.length} 条连线</p>
+    <details><summary>节点列表</summary>
+      <ul className="cm-object-list">{graph.nodes.map(({ id, title }) => <li key={id}><span>{title}</span></li>)}</ul>
+    </details>
+  </>;
+}
+
+export function UnrealCanvasPreview({ canvas }: { canvas: LiveUnrealCanvas }) {
+  return <div className="cm-preview-body">
+    <strong title={canvas.label}>Unreal Canvas · {canvas.label}</strong>
+    <CanvasPreview graph={canvas.graph} label="Unreal Canvas" />
+  </div>;
+}
+
+export default function LiveDccCanvas({ connection, target }: { connection: Connection; target: DccInstance }) {
   const [snapshot, setSnapshot] = useState<CanvasState>();
   const [error, setError] = useState('');
-  const [refreshed, setRefreshed] = useState('');
+  const unreal = target.app === 'unreal';
+  const label = unreal ? 'Unreal Canvas' : 'ComfyUI 工作流画布';
 
   useEffect(() => {
     let active = true;
@@ -84,7 +89,6 @@ export default function LiveComfyCanvas({ connection, target }: { connection: Co
         const state = await read<CanvasState>(connection, { kind: 'dcc_canvas', instance_id: target.id });
         if (!active) return;
         setSnapshot(state);
-        setRefreshed(new Date().toLocaleTimeString('zh-CN'));
         setError('');
       } catch (cause) {
         if (!active) return;
@@ -100,14 +104,9 @@ export default function LiveComfyCanvas({ connection, target }: { connection: Co
 
   return <>
     {error && <p role="alert" className="cm-error">{error}</p>}
-    {!snapshot && !error && <p role="status">正在读取 ComfyUI 工作流画布…</p>}
-    {snapshot?.status === 'idle' && <p>在 ComfyUI 的 Extensions → DCC-MCP 菜单开启画布共享。</p>}
-    {snapshot?.status === 'live' && <>
-      <div className="cm-scene-preview"><WorkflowGraph graph={snapshot.canvas} /></div>
-      <p className="cm-scene-count">{snapshot.canvas.nodes.length} 个节点 · {snapshot.canvas.links.length} 条连线 · {refreshed}</p>
-      <details><summary>节点列表</summary>
-        <ul className="cm-object-list">{snapshot.canvas.nodes.map(({ id, title }) => <li key={id}><span>{title}</span></li>)}</ul>
-      </details>
-    </>}
+    {!snapshot && !error && <p role="status">正在读取 {label}…</p>}
+    {snapshot?.status === 'idle' && <p>{unreal ? '在该编辑器的 Unreal Canvas (Native) 标签页打开画布。'
+      : '在 ComfyUI 的 Extensions → DCC-MCP 菜单开启画布共享。'}</p>}
+    {snapshot?.status === 'live' && <CanvasPreview graph={snapshot.canvas} label={label} />}
   </>;
 }
