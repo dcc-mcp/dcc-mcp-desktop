@@ -3,12 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#141415" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#1b1b1e" />
+    <style>
+      html, body, #root { width: 100%; height: 100%; margin: 0; }
+      html, body { background: #1b1b1e; color: #ececef; }
+      #desktop-startup { display: grid; height: 100%; place-items: center; margin: 0; font: 13px system-ui, sans-serif; color: #a5a5ad; }
+    </style>
     <link rel="icon" type="image/svg+xml" href="/branding/dcc-mcp-desktop-mark.svg" />
     <title>dcc-mcp · Gateway Center</title>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root"><p id="desktop-startup" role="status">正在启动 DCC-MCP Desktop…</p></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

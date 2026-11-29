@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use tauri::Wry;
 use tauri::{AppHandle, Emitter, Runtime, State};
 
+use crate::agent_workspace::{self, AgentChatRequest, AgentProfile, AgentSessionManager};
 use crate::provisioner::{agents, dcc_bridges, marketplace};
 use crate::sidecar::{self, SidecarLog, SidecarManager, SidecarStatus};
 use crate::tray;
@@ -34,20 +35,23 @@ pub struct ProvisionResult {
 }
 
 #[tauri::command]
-pub fn get_gateway_status(manager: State<'_, Arc<SidecarManager<Wry>>>) -> GatewayRuntimeStatus {
-    let reachable = sidecar::gateway_is_reachable();
-    GatewayRuntimeStatus {
-        sidecar: manager.status(),
-        health: sidecar::GatewayHealth {
-            reachable,
-            status: if reachable {
-                "ok".to_string()
-            } else {
-                "offline".to_string()
+pub async fn get_gateway_status(
+    manager: State<'_, Arc<SidecarManager<Wry>>>,
+) -> Result<GatewayRuntimeStatus, String> {
+    let manager = Arc::clone(manager.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let reachable = sidecar::gateway_is_reachable();
+        GatewayRuntimeStatus {
+            sidecar: manager.status(),
+            health: sidecar::GatewayHealth {
+                reachable,
+                status: if reachable { "ok" } else { "offline" }.into(),
+                version: None,
             },
-            version: None,
-        },
-    }
+        }
+    })
+    .await
+    .map_err(|error| format!("Gateway health probe failed to join: {error}"))
 }
 
 #[tauri::command]
@@ -56,22 +60,33 @@ pub fn get_gateway_logs(manager: State<'_, Arc<SidecarManager<Wry>>>) -> Vec<Sid
 }
 
 #[tauri::command]
-pub fn start_gateway(
+pub async fn start_gateway(
     manager: State<'_, Arc<SidecarManager<Wry>>>,
 ) -> Result<SidecarStatus, String> {
-    manager.start()
+    let manager = Arc::clone(manager.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.start())
+        .await
+        .map_err(|error| format!("Gateway startup task failed to join: {error}"))?
 }
 
 #[tauri::command]
-pub fn stop_gateway(manager: State<'_, Arc<SidecarManager<Wry>>>) -> SidecarStatus {
-    manager.stop()
+pub async fn stop_gateway(
+    manager: State<'_, Arc<SidecarManager<Wry>>>,
+) -> Result<SidecarStatus, String> {
+    let manager = Arc::clone(manager.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.stop())
+        .await
+        .map_err(|error| format!("Gateway shutdown task failed to join: {error}"))
 }
 
 #[tauri::command]
-pub fn restart_gateway(
+pub async fn restart_gateway(
     manager: State<'_, Arc<SidecarManager<Wry>>>,
 ) -> Result<SidecarStatus, String> {
-    manager.restart()
+    let manager = Arc::clone(manager.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.restart())
+        .await
+        .map_err(|error| format!("Gateway restart task failed to join: {error}"))?
 }
 
 #[tauri::command]
@@ -83,8 +98,10 @@ pub fn switch_gateway_profile(profile_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn scan_local_agents() -> Vec<agents::DetectedAgent> {
-    agents::scan()
+pub async fn scan_local_agents() -> Result<Vec<agents::DetectedAgent>, String> {
+    tauri::async_runtime::spawn_blocking(agents::scan)
+        .await
+        .map_err(|error| format!("Local Agent scan task failed to join: {error}"))
 }
 
 #[tauri::command]
@@ -109,8 +126,10 @@ pub fn provision_agent(
 }
 
 #[tauri::command]
-pub fn scan_dcc_installations() -> Vec<dcc_bridges::DetectedDcc> {
-    dcc_bridges::scan()
+pub async fn scan_dcc_installations() -> Result<Vec<dcc_bridges::DetectedDcc>, String> {
+    tauri::async_runtime::spawn_blocking(dcc_bridges::scan)
+        .await
+        .map_err(|error| format!("DCC installation scan failed to join: {error}"))
 }
 
 #[tauri::command]
@@ -146,4 +165,57 @@ pub fn open_main_window<R: Runtime>(
 #[tauri::command]
 pub fn quit_app<R: Runtime>(app: AppHandle<R>) {
     app.exit(0);
+}
+
+#[tauri::command]
+pub fn list_agent_profiles(
+    app: AppHandle<Wry>,
+) -> Result<Vec<agent_workspace::AgentProfile>, String> {
+    agent_workspace::list_profiles(&app)
+}
+
+#[tauri::command]
+pub fn save_agent_profile(
+    app: AppHandle<Wry>,
+    profile: AgentProfile,
+) -> Result<Vec<agent_workspace::AgentProfile>, String> {
+    agent_workspace::save_profile(&app, profile)
+}
+
+#[tauri::command]
+pub fn delete_agent_profile(
+    state: State<'_, Arc<AgentSessionManager>>,
+    app: AppHandle<Wry>,
+    profile_id: String,
+) -> Result<Vec<agent_workspace::AgentProfile>, String> {
+    let result = agent_workspace::delete_profile(&app, profile_id.clone());
+    state.close(&profile_id);
+    result
+}
+
+#[tauri::command]
+pub async fn list_agent_skills() -> Result<Vec<agent_workspace::AgentSkill>, String> {
+    tauri::async_runtime::spawn_blocking(agent_workspace::list_skills)
+        .await
+        .map_err(|error| format!("Agent Skill scan failed to join: {error}"))
+}
+
+#[tauri::command]
+pub async fn run_agent_prompt(
+    state: State<'_, Arc<AgentSessionManager>>,
+    request: AgentChatRequest,
+) -> Result<agent_workspace::AgentChatResponse, String> {
+    agent_workspace::run_prompt(Arc::clone(state.inner()), request).await
+}
+
+#[tauri::command]
+pub fn reset_agent_session(
+    state: State<'_, Arc<AgentSessionManager>>,
+    profile_id: String,
+) -> Result<(), String> {
+    if profile_id.trim().is_empty() {
+        return Err("agent profile id cannot be empty".to_string());
+    }
+    state.close(&profile_id);
+    Ok(())
 }

@@ -1,4 +1,5 @@
 import type { GatewayCallEvent, LifecycleState } from '../../types/gateway';
+import IntegrationIcon from '../../components/IntegrationIcon';
 
 interface HubRoutingGraphProps {
   state: LifecycleState;
@@ -28,19 +29,19 @@ export function HubRoutingGraph({ state, events }: HubRoutingGraphProps) {
         <text x="190" y="84" fill="#71717a" fontSize="7" textAnchor="middle" fontFamily="IBM Plex Mono">GATEWAY</text>
       </svg>
       <div className="absolute left-3 top-3 flex items-center gap-2 rounded border border-[#2b2b30] bg-[#1a1a1d] px-2 py-1 text-[11px] text-[#e4e4e7]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+        <IntegrationIcon kind="agent" integrationId={active[0]?.agent.id ?? 'codex'} size={18} />
         {active[0]?.agent.display_name ?? 'Codex'}
       </div>
       <div className="absolute bottom-3 left-3 flex items-center gap-2 rounded border border-[#2b2b30] bg-[#1a1a1d] px-2 py-1 text-[11px] text-[#e4e4e7]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+        <IntegrationIcon kind="agent" integrationId={active[1]?.agent.id ?? 'claude-code'} size={18} />
         {active[1]?.agent.display_name ?? 'Claude Code'}
       </div>
       <div className="absolute right-3 top-3 flex items-center gap-2 rounded border border-[#2b2b30] bg-[#1a1a1d] px-2 py-1 text-[11px] text-[#e4e4e7]">
-        <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+        <IntegrationIcon kind="dcc" integrationId="blender" size={18} />
         Blender 4.2
       </div>
       <div className="absolute bottom-3 right-3 flex items-center gap-2 rounded border border-[#2b2b30] bg-[#1a1a1d] px-2 py-1 text-[11px] text-[#e4e4e7]">
-        <span className={`h-1.5 w-1.5 rounded-full ${state === 'failed' ? 'bg-[#ef4444]' : 'bg-[#22c55e]'}`} />
+        <IntegrationIcon kind="dcc" integrationId="maya" size={18} muted={state === 'failed'} />
         Maya 2025
       </div>
     </div>

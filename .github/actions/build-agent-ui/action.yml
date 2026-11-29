@@ -1,0 +1,13 @@
+name: Build AuroraView Agent UI
+description: Prepare the pinned Agent UI source for the Desktop frontend.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        test ! -e ../auroraview
+        git init ../auroraview
+        git -C ../auroraview fetch --no-tags --depth=1 https://github.com/try-auroraview/auroraview.git 394816bd5352b9108ea99331665e65d28fd4e05f
+        git -C ../auroraview checkout --detach 394816bd5352b9108ea99331665e65d28fd4e05f
+        vx node scripts/ci/node-env.mjs npm --prefix ../auroraview/packages/auroraview-agent-ui ci --ignore-scripts
+        vx node scripts/ci/node-env.mjs npm --prefix ../auroraview/packages/auroraview-agent-ui run build

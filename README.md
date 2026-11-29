@@ -21,6 +21,16 @@ vx just dev
 
 Run `vx just --list` to see all available tasks.
 
+The CueMesh workspace uses the sibling AuroraView checkout. Build
+`packages/auroraview-agent-ui` with Node 22.12 or newer before the first Desktop
+frontend build. CI uses [AuroraView revision `394816bd`](https://github.com/try-auroraview/auroraview/tree/394816bd5352b9108ea99331665e65d28fd4e05f/packages/auroraview-agent-ui).
+
+```sh
+cd ../auroraview/packages/auroraview-agent-ui
+npm ci --ignore-scripts
+npm run build
+```
+
 ## Release scope
 
 The first release is a Tauri v2 desktop shell around the real `dcc-mcp` gateway:
