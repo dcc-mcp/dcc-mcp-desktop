@@ -18,3 +18,16 @@ export interface MarketplaceItem {
   source_id: string;
   description: string;
 }
+
+export interface MarketplaceSearchPage {
+  hits: Array<{
+    source: { name: string };
+    entry: {
+      name: string;
+      description: string | null;
+      version: string | null;
+      category: string | null;
+      dcc: string[] | null;
+    };
+  }>;
+}

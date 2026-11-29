@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MCP App sandbox proxy</title>
+<style>
+  html, body, iframe { height: 100%; width: 100%; margin: 0; border: 0; display: block; }
+</style>
+<iframe title="MCP App" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+<script>
+  const allowedHosts = new Set([
+    "http://tauri.localhost", "https://tauri.localhost", "tauri://localhost", "http://127.0.0.1:1420"
+  ]);
+  const host = decodeURIComponent(location.hash.slice(1));
+  const inner = document.querySelector("iframe");
+  const resourceReady = "ui/notifications/sandbox-resource-ready";
+  const reserved = "ui/notifications/sandbox-";
+  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+  let loaded = false;
+
+  if (window.parent !== window && allowedHosts.has(host) && host !== location.origin) {
+    window.addEventListener("message", (event) => {
+      const message = event.data;
+      if (!message || typeof message !== "object" || Array.isArray(message) || message.jsonrpc !== "2.0") return;
+      const internal = typeof message.method === "string" && message.method.startsWith(reserved);
+      if (event.source === window.parent && event.origin === host) {
+        if (message.method === resourceReady && !loaded && typeof message.params?.html === "string"
+          && message.params.html.length <= 2 * 1024 * 1024) {
+          loaded = true;
+          inner.srcdoc = '<!doctype html><meta http-equiv="Content-Security-Policy" content="' + policy + '">' + message.params.html;
+        } else if (loaded && !internal) {
+          // Opaque sandbox origins require a wildcard destination. The source is pinned by the iframe element.
+          inner.contentWindow.postMessage(message, "*");
+        }
+      } else if (loaded && event.source === inner.contentWindow && event.origin === "null" && !internal) {
+        window.parent.postMessage(message, host);
+      }
+    });
+    window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/sandbox-proxy-ready", params: {} }, host);
+  }
+</script>

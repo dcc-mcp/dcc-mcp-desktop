@@ -1,0 +1,13 @@
+name: Build AuroraView Agent UI
+description: Prepare the pinned Agent UI source for the Desktop frontend.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        test ! -e ../auroraview-agent-ui
+        git init ../auroraview-agent-ui
+        git -C ../auroraview-agent-ui fetch --no-tags --depth=1 https://github.com/try-auroraview/auroraview-agent-ui.git 790a5a92b4b3e2a8d5606395859a6beb15e0cb5e
+        git -C ../auroraview-agent-ui checkout --detach FETCH_HEAD
+        cd ../auroraview-agent-ui
+        vx just install build

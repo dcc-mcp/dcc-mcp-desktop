@@ -24,6 +24,7 @@ jobs:
           version: "0.9.34"
           cache-key-prefix: "vx-tools-v0.9.34"
           setup: "true"
+      - uses: ./.github/actions/build-agent-ui
       - run: vx just contract-check
       - name: Install Linux desktop dependencies
         run: |
@@ -53,6 +54,7 @@ jobs:
           version: "0.9.34"
           cache-key-prefix: "vx-tools-v0.9.34"
           setup: "true"
+      - uses: ./.github/actions/build-agent-ui
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |

@@ -12,9 +12,20 @@ Cross-platform desktop control plane for the `dcc-mcp` gateway. The client uses 
 
 ## Development
 
-This repository uses `vx` for toolchain management and `just` as the single task runner:
+This repository uses `vx` for toolchain management and `just` as the single task
+runner. First, build the standalone Agent UI in a sibling
+`auroraview-agent-ui` directory at the same revision as CI.
 
-```powershell
+```sh
+vx git clone https://github.com/try-auroraview/auroraview-agent-ui.git ../auroraview-agent-ui
+vx git -C ../auroraview-agent-ui checkout --detach 790a5a92b4b3e2a8d5606395859a6beb15e0cb5e
+cd ../auroraview-agent-ui
+vx just install build
+```
+
+Return to the Desktop repository to start development.
+
+```sh
 vx setup
 vx just dev
 ```

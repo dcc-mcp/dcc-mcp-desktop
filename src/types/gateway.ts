@@ -1,12 +1,13 @@
 export type LifecycleState = 'connected' | 'running' | 'failed' | 'completed';
 export type SidecarState = 'stopped' | 'starting' | 'running' | 'failed';
 
-export type GatewayIngress = 'cli' | 'mcp';
+export type GatewayIngress = 'cli' | 'mcp' | 'http';
 
 export type DccProtocol =
   | 'python_socket'
   | 'command_port'
   | 'editor_ws'
+  | 'gateway_http'
   | 'cua_window';
 
 export interface GatewayHealth {
@@ -51,6 +52,7 @@ export interface GatewayCallEvent {
     | 'call_failed'
     | 'instance_updated';
   trace_id: string;
+  request_id?: string;
   timestamp: string;
   ingress: GatewayIngress;
   agent: {
@@ -84,6 +86,11 @@ export interface GatewayCallEvent {
 
 export interface DccInstance {
   instance_id: string;
+  instance_short?: string;
+  display_id?: string;
+  display_name?: string;
+  instance_type?: 'gui' | 'standalone';
+  files?: string[];
   dcc_app: string;
   version: string;
   pid: number;
@@ -98,4 +105,14 @@ export interface DccInstance {
 
 export interface GatewayCallRecord extends GatewayCallEvent {
   completed_at?: string;
+}
+
+export interface OpenApiOperation {
+  summary?: string;
+  description?: string;
+  tags?: string[];
+  operationId?: string;
+  parameters?: Array<Record<string, unknown>>;
+  requestBody?: Record<string, unknown>;
+  responses?: Record<string, Record<string, unknown>>;
 }

@@ -1,8 +1,10 @@
 import { create } from 'zustand';
-import { localGatewayClient } from '../api/gatewayClient';
+import { localGatewayClient, normalizeGatewayCall } from '../api/gatewayClient';
 import {
+  getGatewayLogs,
   getGatewayStatus,
   restartGateway,
+  scanLocalAgents,
   startGateway,
   stopGateway,
 } from '../api/tauriCommands';
@@ -13,6 +15,7 @@ import type {
   SidecarLog,
   SidecarStatus,
 } from '../types/gateway';
+import type { DetectedAgent } from '../types/agent';
 
 const emptyStatus: GatewayRuntimeStatus = {
   sidecar: {
@@ -32,45 +35,73 @@ interface GatewayStore {
   runtime: GatewayRuntimeStatus;
   events: GatewayCallEvent[];
   instances: DccInstance[];
+  detectedAgents: DetectedAgent[];
   logs: SidecarLog[];
   connectionError: string | null;
   refreshGateway: () => Promise<void>;
+  refreshCalls: () => Promise<void>;
+  refreshAgents: () => Promise<void>;
   connectGateway: () => () => void;
   startGateway: () => Promise<void>;
   stopGateway: () => Promise<void>;
   restartGateway: () => Promise<void>;
-  setRuntime: (runtime: GatewayRuntimeStatus) => void;
+  setRuntime: (runtime: GatewayRuntimeStatus | SidecarStatus) => void;
   setLog: (log: SidecarLog) => void;
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+let gatewayRefresh: Promise<void> | undefined;
 
 export const useGatewayStore = create<GatewayStore>((set) => ({
   runtime: emptyStatus,
   events: [],
   instances: [],
+  detectedAgents: [],
   logs: [],
   connectionError: null,
-  refreshGateway: async () => {
+  refreshGateway: () => {
+    if (gatewayRefresh) return gatewayRefresh;
+    const inventory = Promise.allSettled([getGatewayStatus(), localGatewayClient.getInstances()]).then(([native, instances]) => {
+      set((state) => {
+        const runtime = native.status === 'fulfilled' ? native.value : state.runtime;
+        const reachable = instances.status === 'fulfilled'
+          || (native.status === 'fulfilled' && native.value.health.reachable);
+        return {
+          runtime: { ...runtime, health: { ...runtime.health, reachable, status: reachable ? 'ok' : 'offline' } },
+          instances: instances.status === 'fulfilled' ? instances.value : state.instances,
+          connectionError: instances.status === 'rejected' ? message(instances.reason) : null,
+        };
+      });
+    });
+    const activity = Promise.allSettled([localGatewayClient.getCalls(), getGatewayLogs()]).then(([events, logs]) => {
+      set((state) => ({
+        events: events.status === 'fulfilled' ? events.value : state.events,
+        logs: logs.status === 'fulfilled' ? logs.value : state.logs,
+      }));
+    });
+    gatewayRefresh = Promise.all([inventory, activity]).then(() => {}).finally(() => { gatewayRefresh = undefined; });
+    return gatewayRefresh;
+  },
+  refreshAgents: async () => {
     try {
-      const [runtime, instances, calls] = await Promise.all([
-        getGatewayStatus(),
-        localGatewayClient.getInstances(),
-        localGatewayClient.getCalls(),
-      ]);
-      set({ runtime, instances, events: calls, connectionError: null });
+      set({ detectedAgents: await scanLocalAgents() });
+    } catch (error) {
+      set({ connectionError: message(error) });
+    }
+  },
+  refreshCalls: async () => {
+    try {
+      set({ events: await localGatewayClient.getCalls() });
     } catch (error) {
       set({ connectionError: message(error) });
     }
   },
   connectGateway: () => {
     const stopEvents = localGatewayClient.subscribe((event) => {
-      const call = event as unknown as GatewayCallEvent;
-      if (!call.trace_id) {
-        return;
-      }
+      const call = normalizeGatewayCall(event);
+      if (!call) return;
       set((state) => ({
-        events: [call, ...state.events].slice(0, 200),
+        events: [call, ...state.events.filter((previous) => (previous.request_id ?? previous.trace_id) !== (call.request_id ?? call.trace_id))].slice(0, 200),
       }));
     });
     return stopEvents;
@@ -99,7 +130,28 @@ export const useGatewayStore = create<GatewayStore>((set) => ({
       set({ connectionError: message(error) });
     }
   },
-  setRuntime: (runtime) => set({ runtime }),
+  setRuntime: (runtime) =>
+    set((state) => {
+      if ('health' in runtime) {
+        return { runtime };
+      }
+      const reachable =
+        runtime.mode === 'external'
+          ? true
+          : runtime.state === 'stopped' || runtime.state === 'failed'
+          ? false
+          : state.runtime.health.reachable;
+      return {
+        runtime: {
+          sidecar: runtime,
+          health: {
+            ...state.runtime.health,
+            reachable,
+            status: reachable ? 'ok' : 'offline',
+          },
+        },
+      };
+    }),
   setLog: (log) =>
     set((state) => ({ logs: [...state.logs, log].slice(-200) })),
 }));

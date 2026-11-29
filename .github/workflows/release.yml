@@ -40,6 +40,7 @@ jobs:
           version: "0.9.34"
           cache-key-prefix: "vx-tools-v0.9.34"
           setup: "true"
+      - uses: ./.github/actions/build-agent-ui
       - name: Install Windows packaging tools
         if: runner.os == 'Windows'
         run: choco install wixtoolset -y --no-progress

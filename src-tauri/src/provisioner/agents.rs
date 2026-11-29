@@ -1,4 +1,5 @@
 use serde::Serialize;
+use serde_json::Value;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,11 @@ pub struct DetectedAgent {
     pub connected: bool,
     pub config_path: Option<String>,
     pub supported_ingress: Vec<String>,
+    pub supported_transports: Vec<String>,
+    pub executable: Option<String>,
+    pub default_args: Vec<String>,
+    pub detected_from: Vec<String>,
+    pub provider_count: Option<usize>,
 }
 
 const OWNED_MARKER: &str = "# Managed by dcc-mcp-desktop";
@@ -51,46 +57,230 @@ pub struct ProvisionOutput {
 }
 
 pub fn scan() -> Vec<DetectedAgent> {
-    let home = env::var("USERPROFILE")
-        .or_else(|_| env::var("HOME"))
-        .unwrap_or_else(|_| "~".to_string());
-    vec![
+    let candidates = vec![
+        AgentCandidate::new(
+            "codex",
+            "Codex",
+            "codex",
+            vec![".codex/config.toml", ".codex/skills"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "claude-code",
+            "Claude Code",
+            "claude",
+            vec![".claude/settings.json", ".claude/plugins"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "gemini-cli",
+            "Gemini CLI",
+            "gemini",
+            vec![".gemini/settings.json", ".gemini"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "opencode",
+            "OpenCode",
+            "opencode",
+            vec![".config/opencode", ".opencode"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "cursor",
+            "Cursor",
+            "cursor",
+            vec![".cursor/mcp.json", ".cursor"],
+            vec!["mcp", "dual"],
+            vec!["mcp", "stream"],
+        ),
+        AgentCandidate::new(
+            "kimi-cli",
+            "Kimi CLI",
+            "kimi",
+            vec![".kimi", ".kimi/config.json"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "qwen-code",
+            "Qwen Code",
+            "qwen",
+            vec![".qwen", ".qwen/settings.json"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "goose",
+            "Goose",
+            "goose",
+            vec![".config/goose", ".goose"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "github-copilot",
+            "GitHub Copilot",
+            "copilot",
+            vec![".copilot", ".config/gh"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "hermes-agent",
+            "Hermes Agent",
+            "hermes",
+            vec![".hermes", ".config/hermes"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "kiro-cli",
+            "Kiro CLI",
+            "kiro-cli",
+            vec![".kiro", ".config/kiro"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "openclaw",
+            "OpenClaw",
+            "openclaw",
+            vec![".openclaw", ".config/openclaw"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "pi",
+            "Pi",
+            "pi",
+            vec![".pi", ".config/pi"],
+            vec!["cli", "dual"],
+            vec!["acp", "mcp"],
+        ),
+        AgentCandidate::new(
+            "magpie",
+            "Magpie Gateway",
+            "magpie",
+            vec![".config/magpie/providers.json", ".config/magpie"],
+            vec!["mcp", "dual"],
+            vec!["stream", "mcp"],
+        ),
+    ];
+
+    candidates
+        .into_iter()
+        .map(|candidate| candidate.detect())
+        .collect()
+}
+
+struct AgentCandidate {
+    id: &'static str,
+    display_name: &'static str,
+    command: &'static str,
+    config_paths: Vec<&'static str>,
+    supported_ingress: Vec<&'static str>,
+    supported_transports: Vec<&'static str>,
+}
+
+impl AgentCandidate {
+    fn new(
+        id: &'static str,
+        display_name: &'static str,
+        command: &'static str,
+        config_paths: Vec<&'static str>,
+        supported_ingress: Vec<&'static str>,
+        supported_transports: Vec<&'static str>,
+    ) -> Self {
+        Self {
+            id,
+            display_name,
+            command,
+            config_paths,
+            supported_ingress,
+            supported_transports,
+        }
+    }
+
+    fn detect(&self) -> DetectedAgent {
+        let executable_path = find_command(self.command);
+        let command_installed = executable_path.is_some();
+        let paths = self
+            .config_paths
+            .iter()
+            .map(|relative| home_config_path(relative))
+            .collect::<Vec<_>>();
+        let existing_path = paths.iter().find(|path| path.exists());
+        let config_installed = existing_path.is_some();
+        let installed = command_installed || config_installed;
+        let owned_path = agent_config_path(self.id).ok();
+        let mut detected_from = Vec::new();
+        if command_installed {
+            detected_from.push("PATH".to_string());
+        }
+        if config_installed {
+            detected_from.push("config".to_string());
+        }
+        if owned_path
+            .as_deref()
+            .is_some_and(|path| config_contains(path, OWNED_MARKER))
+        {
+            detected_from.push("dcc-mcp config".to_string());
+        }
+        let provider_count = if self.id == "magpie" {
+            existing_path.and_then(read_provider_count)
+        } else {
+            None
+        };
+
         DetectedAgent {
-            id: "codex".to_string(),
-            display_name: "Codex".to_string(),
-            version: detect_version("codex"),
-            installed: command_exists("codex"),
-            connected: config_contains(
-                &home_config_path(".codex/skills/dcc-mcp/SKILL.md"),
-                OWNED_MARKER,
-            ),
-            config_path: Some(format!("{home}/.codex/skills/dcc-mcp/SKILL.md")),
-            supported_ingress: vec!["cli".to_string(), "dual".to_string()],
-        },
-        DetectedAgent {
-            id: "claude-code".to_string(),
-            display_name: "Claude Code".to_string(),
-            version: detect_version("claude"),
-            installed: command_exists("claude"),
-            connected: config_contains(
-                &home_config_path(".claude/plugins/dcc-mcp/.claude-plugin/plugin.json"),
-                OWNED_MARKER,
-            ),
-            config_path: Some(format!(
-                "{home}/.claude/plugins/dcc-mcp/.claude-plugin/plugin.json"
-            )),
-            supported_ingress: vec!["cli".to_string(), "dual".to_string()],
-        },
-        DetectedAgent {
-            id: "cursor".to_string(),
-            display_name: "Cursor".to_string(),
-            version: "config probe".to_string(),
-            installed: home_config_path(".cursor/mcp.json").exists(),
-            connected: config_contains(&home_config_path(".cursor/mcp.json"), OWNED_MARKER),
-            config_path: Some(format!("{home}/.cursor/mcp.json")),
-            supported_ingress: vec!["mcp".to_string(), "dual".to_string()],
-        },
-    ]
+            id: self.id.to_string(),
+            display_name: self.display_name.to_string(),
+            version: if command_installed {
+                executable_path
+                    .as_deref()
+                    .and_then(detect_version)
+                    .unwrap_or_else(|| "detected".to_string())
+            } else if config_installed {
+                "config detected".to_string()
+            } else {
+                "not detected".to_string()
+            },
+            installed,
+            connected: paths.iter().any(|path| config_contains(path, OWNED_MARKER))
+                || owned_path
+                    .as_deref()
+                    .is_some_and(|path| config_contains(path, OWNED_MARKER)),
+            config_path: existing_path.map(|path| path.to_string_lossy().into_owned()),
+            supported_ingress: self
+                .supported_ingress
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            supported_transports: self
+                .supported_transports
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            executable: executable_path.map(|path| path.to_string_lossy().into_owned()),
+            default_args: self.default_args(),
+            detected_from,
+            provider_count,
+        }
+    }
+
+    fn default_args(&self) -> Vec<String> {
+        match self.id {
+            "gemini-cli" => vec!["--acp".to_string()],
+            "opencode" => vec!["acp".to_string()],
+            "kimi-cli" => vec!["acp".to_string()],
+            _ => Vec::new(),
+        }
+    }
 }
 
 pub fn provision(agent_id: &str, mode: &str, enabled: bool) -> Result<ProvisionOutput, String> {
@@ -128,6 +318,15 @@ fn home_config_path(relative: &str) -> PathBuf {
     PathBuf::from(home).join(relative)
 }
 
+fn read_provider_count(path: &PathBuf) -> Option<usize> {
+    let content = fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&content).ok()?;
+    value
+        .get("providers")
+        .and_then(Value::as_object)
+        .map(|providers| providers.len())
+}
+
 fn agent_config_path(agent_id: &str) -> Result<PathBuf, String> {
     match agent_id {
         "codex" => Ok(home_config_path(".codex/skills/dcc-mcp/SKILL.md")),
@@ -159,30 +358,42 @@ fn config_contains(path: &Path, needle: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn command_exists(command: &str) -> bool {
+fn find_command(command: &str) -> Option<PathBuf> {
     let probe = if cfg!(windows) { "where" } else { "which" };
-    std::process::Command::new(probe)
+    let output = std::process::Command::new(probe)
         .arg(command)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .map(|value| PathBuf::from(value.trim()))
 }
 
-fn detect_version(command: &str) -> String {
-    let output = std::process::Command::new(command)
-        .arg("--version")
-        .output();
+fn detect_version(path: &Path) -> Option<String> {
+    let output = if cfg!(windows)
+        && path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(extension.to_ascii_lowercase().as_str(), "cmd" | "bat")
+            }) {
+        std::process::Command::new("cmd")
+            .args(["/D", "/C"])
+            .arg(path)
+            .arg("--version")
+            .output()
+    } else {
+        std::process::Command::new(path).arg("--version").output()
+    };
     match output {
         Ok(output) if output.status.success() => {
             let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if text.is_empty() {
-                "detected".to_string()
-            } else {
-                text
-            }
+            (!text.is_empty()).then_some(text)
         }
-        _ => "not detected".to_string(),
+        _ => None,
     }
 }

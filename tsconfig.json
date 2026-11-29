@@ -9,6 +9,7 @@
     "allowSyntheticDefaultImports": true,
     "strict": false,
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "resolveJsonModule": true,

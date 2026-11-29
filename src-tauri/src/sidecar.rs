@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::env;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -99,7 +100,7 @@ impl GatewayArguments {
         Ok(Self {
             host: GATEWAY_HOST.to_string(),
             port: GATEWAY_PORT,
-            remote_port: 0,
+            remote_port: configured_remote_port(),
             registry_dir,
         })
     }
@@ -120,6 +121,13 @@ impl GatewayArguments {
             "dcc-mcp-desktop".to_string(),
         ]
     }
+}
+
+fn configured_remote_port() -> u16 {
+    env::var("DCC_MCP_REMOTE_PORT")
+        .ok()
+        .and_then(|value| value.parse::<u16>().ok())
+        .unwrap_or(0)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -205,12 +213,14 @@ struct RuntimeState {
 pub struct SidecarManager<R: Runtime> {
     app: AppHandle<R>,
     state: Arc<Mutex<RuntimeState>>,
+    lifecycle: Mutex<()>,
 }
 
 impl<R: Runtime> SidecarManager<R> {
     pub fn new(app: AppHandle<R>) -> Self {
         Self {
             app,
+            lifecycle: Mutex::new(()),
             state: Arc::new(Mutex::new(RuntimeState {
                 status: SidecarStatus::stopped(),
                 child: None,
@@ -228,8 +238,16 @@ impl<R: Runtime> SidecarManager<R> {
     }
 
     pub fn start(&self) -> Result<SidecarStatus, String> {
+        let _lifecycle = lock(&self.lifecycle);
+        self.start_inner()
+    }
+
+    fn start_inner(&self) -> Result<SidecarStatus, String> {
         if gateway_is_reachable() {
             let mut state = lock(&self.state);
+            if state.child.is_some() {
+                return Ok(state.status.clone());
+            }
             state.status = SidecarStatus {
                 state: SidecarState::Running,
                 mode: "external".to_string(),
@@ -246,9 +264,6 @@ impl<R: Runtime> SidecarManager<R> {
 
         {
             let mut state = lock(&self.state);
-            if state.status.state == SidecarState::Starting {
-                return Ok(state.status.clone());
-            }
             if let Some(child) = state.child.take() {
                 let _ = child.kill();
             }
@@ -260,7 +275,10 @@ impl<R: Runtime> SidecarManager<R> {
             emit_status(&self.app, &state.status);
         }
 
-        let args = GatewayArguments::for_app(&self.app)?;
+        let args = match GatewayArguments::for_app(&self.app) {
+            Ok(args) => args,
+            Err(error) => return self.fail(error),
+        };
         if let Err(error) = std::fs::create_dir_all(&args.registry_dir) {
             return self.fail(format!(
                 "failed to create gateway registry directory: {error}"
@@ -285,13 +303,18 @@ impl<R: Runtime> SidecarManager<R> {
         match wait_until_ready(READY_TIMEOUT) {
             Ok(()) => Ok(self.status()),
             Err(error) => {
-                self.stop();
+                self.stop_inner();
                 Err(error)
             }
         }
     }
 
     pub fn stop(&self) -> SidecarStatus {
+        let _lifecycle = lock(&self.lifecycle);
+        self.stop_inner()
+    }
+
+    fn stop_inner(&self) -> SidecarStatus {
         let status = {
             let mut state = lock(&self.state);
             if let Some(mut child) = state.child.take() {
@@ -306,8 +329,9 @@ impl<R: Runtime> SidecarManager<R> {
     }
 
     pub fn restart(&self) -> Result<SidecarStatus, String> {
-        self.stop();
-        self.start()
+        let _lifecycle = lock(&self.lifecycle);
+        self.stop_inner();
+        self.start_inner()
     }
 
     fn fail(&self, error: String) -> Result<SidecarStatus, String> {
@@ -320,7 +344,7 @@ impl<R: Runtime> SidecarManager<R> {
     }
 }
 
-fn lock<T>(state: &Arc<Mutex<T>>) -> MutexGuard<'_, T> {
+fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
     state.lock().unwrap_or_else(|error| error.into_inner())
 }
 

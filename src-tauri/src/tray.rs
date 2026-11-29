@@ -1,6 +1,9 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, PhysicalPosition, Position, Rect, Runtime, Size};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, Position, Runtime, WebviewWindow, WindowEvent,
+};
 
 pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let open_main = MenuItemBuilder::with_id("open-main", "打开主窗口").build(app)?;
@@ -24,16 +27,12 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
                 position,
-                rect,
                 ..
-            } => toggle_quick_panel(tray.app_handle(), position, rect),
+            } => toggle_quick_panel(tray.app_handle(), position),
             TrayIconEvent::DoubleClick {
                 button: MouseButton::Left,
                 ..
             } => {
-                if let Some(window) = tray.app_handle().get_webview_window("tray") {
-                    let _ = window.hide();
-                }
                 show_main_window(tray.app_handle());
             }
             _ => {}
@@ -43,56 +42,99 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-fn toggle_quick_panel<R: Runtime>(
-    app: &AppHandle<R>,
-    tray_position: PhysicalPosition<f64>,
-    tray_rect: Rect,
-) {
-    let Some(window) = app.get_webview_window("tray") else {
-        return;
-    };
-
-    if window.is_visible().unwrap_or(false) {
-        let _ = window.hide();
-        return;
-    }
-
-    const PANEL_WIDTH: i32 = 380;
-    const PANEL_HEIGHT: i32 = 540;
-    const PANEL_GAP: i32 = 8;
-
-    let tray_width = match tray_rect.size {
-        Size::Physical(size) => size.width as i32,
-        Size::Logical(size) => size.width as i32,
-    };
-    let tray_height = match tray_rect.size {
-        Size::Physical(size) => size.height as i32,
-        Size::Logical(size) => size.height as i32,
-    };
-    let mut x = tray_position.x as i32 + (tray_width / 2) - PANEL_WIDTH / 2;
-    let mut y = tray_position.y as i32 - PANEL_HEIGHT - PANEL_GAP;
-
-    if let Ok(Some(monitor)) = window.current_monitor() {
-        let monitor_position = monitor.position();
-        let monitor_size = monitor.size();
-        let monitor_mid_y = monitor_position.y + (monitor_size.height as i32 / 2);
-        let tray_is_near_top = tray_position.y as i32 <= monitor_mid_y;
-        if tray_is_near_top {
-            y = tray_position.y as i32 + tray_height + PANEL_GAP;
+pub fn track_minimize<R: Runtime>(main: &WebviewWindow<R>) {
+    let app = main.app_handle().clone();
+    let main_window = main.clone();
+    let minimized = AtomicBool::new(false);
+    main.on_window_event(move |event| {
+        if !matches!(event, WindowEvent::Resized(_) | WindowEvent::Focused(_)) {
+            return;
         }
-        let min_x = monitor_position.x + PANEL_GAP;
-        let max_x = monitor_position.x + monitor_size.width as i32 - PANEL_WIDTH - PANEL_GAP;
-        x = x.clamp(min_x, max_x.max(min_x));
-    }
+        let Ok(next) = main_window.is_minimized() else {
+            return;
+        };
+        if minimized.swap(next, Ordering::Relaxed) != next {
+            if next {
+                show_quick_panel(&app, None);
+            } else {
+                hide_quick_panel(&app);
+            }
+        }
+    });
+}
 
-    let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
-    let _ = window.show();
-    let _ = window.set_focus();
+fn toggle_quick_panel<R: Runtime>(app: &AppHandle<R>, position: PhysicalPosition<f64>) {
+    if app
+        .get_webview_window("tray")
+        .is_some_and(|window| window.is_visible().unwrap_or(false))
+    {
+        hide_quick_panel(app);
+    } else {
+        show_quick_panel(app, Some(position));
+    }
+}
+
+fn show_quick_panel<R: Runtime>(app: &AppHandle<R>, position: Option<PhysicalPosition<f64>>) {
+    let Some(panel) = app.get_webview_window("tray") else {
+        return;
+    };
+
+    let monitor = position
+        .and_then(|point| panel.monitor_from_point(point.x, point.y).ok().flatten())
+        .or_else(|| {
+            app.get_webview_window("main")?
+                .current_monitor()
+                .ok()
+                .flatten()
+        });
+    if let (Some(monitor), Ok(size), Ok(scale)) =
+        (monitor, panel.outer_size(), panel.scale_factor())
+    {
+        let work = monitor.work_area();
+        let size = size
+            .to_logical::<f64>(scale)
+            .to_physical::<i32>(monitor.scale_factor());
+        let gap = (8.0 * monitor.scale_factor()) as i32;
+        let left = work.position.x + gap;
+        let right = work.position.x + work.size.width as i32 - size.width - gap;
+        let top = work.position.y + gap;
+        let bottom = work.position.y + work.size.height as i32 - size.height - gap;
+        let x = position
+            .map_or(right, |point| point.x as i32 - size.width / 2)
+            .clamp(left, right.max(left));
+        let y = if position
+            .is_some_and(|point| point.y < (work.position.y + work.size.height as i32 / 2) as f64)
+        {
+            top
+        } else {
+            bottom.max(top)
+        };
+        let _ = panel.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    }
+    let _ = panel.show();
+    let _ = panel.emit("compact://opened", ());
+    if position.is_some() {
+        let _ = panel.set_focus();
+    }
+}
+
+fn hide_quick_panel<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(panel) = app.get_webview_window("tray") {
+        let _ = panel.hide();
+    }
 }
 
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
+    let expand = app
+        .get_webview_window("tray")
+        .is_some_and(|panel| panel.is_visible().unwrap_or(false));
+    hide_quick_panel(app);
     if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
         let _ = window.show();
+        if expand {
+            let _ = window.maximize();
+        }
         let _ = window.set_focus();
     }
 }

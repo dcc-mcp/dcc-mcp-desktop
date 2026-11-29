@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "dev.dcc-mcp.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "vx node node_modules/vite/bin/vite.js --host 127.0.0.1",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "vx node node_modules/typescript/bin/tsc -b && vx node node_modules/vite/bin/vite.js build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -14,18 +14,24 @@
       {
         "label": "main",
         "title": "dcc-mcp · Gateway Center",
+        "theme": "Dark",
+        "backgroundColor": "#1b1b1e",
         "width": 1180,
-        "height": 760,
+        "height": 680,
         "minWidth": 960,
-        "minHeight": 640,
+        "minHeight": 560,
         "resizable": true,
+        "minimizable": true,
+        "maximizable": true,
+        "closable": true,
+        "skipTaskbar": false,
         "url": "index.html"
       },
       {
         "label": "tray",
-        "title": "dcc-mcp Routing",
-        "width": 380,
-        "height": 540,
+        "title": "dcc-mcp · 服务状态",
+        "width": 324,
+        "height": 188,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -35,7 +41,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:9765 http://localhost:1420 ws://localhost:1420 https://fonts.googleapis.com https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:9765 http://localhost:1420 ws://localhost:1420 https://fonts.googleapis.com https://fonts.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; frame-src https: http://localhost:* http://127.0.0.1:*"
     }
   },
   "bundle": {
