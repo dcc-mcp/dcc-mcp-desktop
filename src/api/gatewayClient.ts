@@ -1,5 +1,6 @@
 import type { DccInstance, GatewayCallRecord } from '../types/gateway';
 import { parseUnrealCanvasReceipt, type CanvasState } from './liveCanvas.ts';
+import type { DashboardLog, DashboardRange, DashboardStats, DashboardTrace } from './gatewayDashboard';
 
 export interface GatewayClientOptions {
   baseUrl: string;
@@ -118,6 +119,21 @@ export class GatewayClient {
       const call = normalizeGatewayCall(entry);
       return call ? [call] : [];
     });
+  }
+
+  getDashboardStats(range: DashboardRange): Promise<DashboardStats> {
+    return this.get(`/admin/api/stats?range=${range}`);
+  }
+
+  async getDashboardLogs(): Promise<DashboardLog[]> {
+    const response = await this.get<{ logs: DashboardLog[] }>('/admin/api/logs?limit=20');
+    return response.logs;
+  }
+
+  async getDashboardTrace(requestId: string): Promise<DashboardTrace> {
+    const detail = await this.get<DashboardTrace>(`/admin/api/traces/${encodeURIComponent(requestId)}`);
+    if (detail.request_id !== requestId) throw new Error('Gateway 返回了不同的请求 ID');
+    return detail;
   }
 
   async getUnrealCanvas(instance: DccInstance, signal: AbortSignal): Promise<CanvasState> {

@@ -48,6 +48,7 @@ import {
 } from 'lucide-react';
 import AgentCanvasView from './AgentCanvasView';
 import DccInventoryView from './DccInventoryView';
+import GatewayDashboardPanel, { GatewayTraceDetail } from './GatewayDashboardPanel';
 import IntegrationIcon from '../../components/IntegrationIcon';
 import { useGatewayStore } from '../../stores/useGatewayStore';
 import type { GatewayCallEvent, GatewayRuntimeStatus, SidecarLog, SidecarStatus } from '../../types/gateway';
@@ -976,318 +977,11 @@ function ViewportWireframePreview({ failed = false }) {
 // 3. 托盘小窗口组件 (1:1 复刻 Magpie 托盘悬浮窗设计)
 // ============================================================================
 
-function TrayMiniWindow({
-  lifecycleState,
-  runProgress,
-  agents,
-  dccInstances,
-  ecosystemItems,
-  feedItems,
-  onToggleAgent,
-  onOpenMain,
-  onSelectFeedItem,
-  onRetryFailed,
-  onCloseOverlay,
-  isOverlay = false,
-}) {
-  const [miniTab, setMiniTab] = useState('route'); // 'agents' | 'instances' | 'skills' | 'route'
-  const [probing, setProbing] = useState(false);
-  const [miniSkillQuery, setMiniSkillQuery] = useState('');
-
-  const connectedAgentCount = agents.filter((a) => a.connected).length;
-
-  const triggerProbe = () => {
-    setProbing(true);
-    setTimeout(() => setProbing(false), 500);
-  };
-
-  return (
-    <div className="w-[388px] h-[576px] bg-[#161618] border border-[#2b2b31] rounded-[16px] shadow-2xl flex flex-col overflow-hidden text-[#f4f4f5] select-none">
-      {/* 1. 顶栏: 品牌 + 刷新与设置图标 */}
-      <div className="h-[46px] px-4 flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2">
-          <DccMcpGlyph size={18} />
-          <span className="text-[15px] font-semibold tracking-tight text-[#f4f4f5]">dcc-mcp</span>
-        </div>
-        <div className="flex items-center gap-2.5 text-[#a1a1aa]">
-          <button
-            title="刷新实例与心跳"
-            onClick={triggerProbe}
-            className="p-1 rounded hover:bg-[#232328] hover:text-[#f4f4f5] transition-colors cursor-pointer"
-          >
-            <RefreshCw className={`w-[15px] h-[15px] ${probing ? 'animate-spin text-[#f4f4f5]' : ''}`} />
-          </button>
-          <button
-            title="打开主窗口设置"
-            onClick={() => onOpenMain('daemon')}
-            className="p-1 rounded hover:bg-[#232328] hover:text-[#f4f4f5] transition-colors cursor-pointer"
-          >
-            <Settings className="w-[15px] h-[15px]" />
-          </button>
-          {isOverlay && onCloseOverlay && (
-            <button
-              title="收起悬浮窗"
-              onClick={onCloseOverlay}
-              className="p-1 rounded hover:bg-[#232328] hover:text-[#f4f4f5] transition-colors cursor-pointer"
-            >
-              <X className="w-[15px] h-[15px]" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* 2. 四段式胶囊导航栏: Agent 6 | 实例 4 | 技能 144 | 路由 */}
-      <div className="px-4 pb-2.5 shrink-0">
-        <div className="grid grid-cols-4 gap-1 bg-[#131315] p-1 rounded-[10px] border border-[#222227]">
-          {[
-            { id: 'agents', label: `Agent ${connectedAgentCount}` },
-            { id: 'instances', label: `实例 ${dccInstances.length}` },
-            { id: 'skills', label: '技能 144' },
-            { id: 'route', label: '路由' },
-          ].map((tab) => {
-            const active = miniTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setMiniTab(tab.id)}
-                className={`h-[30px] rounded-[8px] text-[12.5px] transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-[#25252b] text-[#f4f4f5] font-medium border border-[#34343c]'
-                    : 'text-[#9ca3af] hover:text-[#e4e4e7]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* 3. 主体可切换内容区 */}
-      <div className="flex-1 overflow-y-auto px-4 space-y-2.5 pb-2">
-        {/* === TAB: 路由 (默认核心视图，1:1 对齐截图) === */}
-        {miniTab === 'route' && (
-          <>
-            {/* 当日调用统计行 */}
-            <div className="px-0.5 py-0.5 flex items-center justify-between text-[12.5px]">
-              <div className="flex items-center gap-2 text-[#a1a1aa]">
-                <StatusDot state={lifecycleState} />
-                <span>
-                  今天 <strong className="text-[#f4f4f5] font-semibold">418</strong> 次调用 · CLI{' '}
-                  <strong className="text-[#f4f4f5] font-semibold">386</strong> / MCP{' '}
-                  <strong className="text-[#f4f4f5] font-semibold">32</strong>
-                </span>
-              </div>
-              <button
-                onClick={() => onOpenMain('topology')}
-                className="text-[#a1a1aa] hover:text-[#f4f4f5] transition-colors cursor-pointer"
-              >
-                打开路由
-              </button>
-            </div>
-
-            {/* 中心圆环贝塞尔汇聚路由卡片 */}
-            <CircularHubRoutingGraph
-              compact
-              lifecycleState={lifecycleState}
-              onSelectNode={() => onOpenMain('topology')}
-            />
-
-            {/* 实时执行流滚动卡片 (双行结构，复刻截图样式) */}
-            <div className="bg-[#1c1c20] border border-[#28282d] rounded-[12px] divide-y divide-[#25252a] overflow-hidden">
-              {feedItems.map((item) => (
-                <div
-                  key={item.id}
-                  onClick={() => onSelectFeedItem(item)}
-                  className="px-3.5 py-2.5 hover:bg-[#222227] transition-colors cursor-pointer space-y-1"
-                >
-                  {/* 第一行: Agent 图标 + 名称 + 暗色胶囊命令标签 + 右侧时间戳 */}
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-[18px] h-[18px] rounded-[5px] text-[9.5px] font-mono font-bold flex items-center justify-center shrink-0 border border-[#32323a]"
-                        style={{ backgroundColor: item.badgeBg, color: item.badgeColor }}
-                      >
-                        {item.mark}
-                      </span>
-                      <span className="text-[12.5px] font-medium text-[#f4f4f5] shrink-0">{item.agent}</span>
-                      <span className="px-2 py-0.5 rounded-[5px] bg-[#141417] border border-[#29292f] font-mono text-[11px] text-[#d4d4d8] truncate">
-                        {item.pill}
-                      </span>
-                    </div>
-                    <span className="font-mono text-[11px] text-[#71717a] shrink-0">{item.time}</span>
-                  </div>
-
-                  {/* 第二行: 箭头 + 目标软件执行描述 + 右侧耗时/重试 */}
-                  <div className="flex items-center justify-between gap-2 text-[12px] pl-0.5">
-                    <div className="flex items-center gap-1.5 min-w-0 truncate">
-                      <span
-                        className={`font-mono ${
-                          item.state === 'running'
-                            ? 'text-[#3b82f6]'
-                            : item.state === 'failed'
-                            ? 'text-[#ef4444]'
-                            : 'text-[#71717a]'
-                        }`}
-                      >
-                        →
-                      </span>
-                      <span
-                        className={`truncate ${
-                          item.state === 'failed'
-                            ? 'text-[#fca5a5]'
-                            : item.state === 'running'
-                            ? 'text-[#d4d4d8]'
-                            : 'text-[#9ca3af]'
-                        }`}
-                      >
-                        {item.state === 'running'
-                          ? `Blender #1 正在烘焙贴图 (${runProgress}%)...`
-                          : item.detail}
-                      </span>
-                    </div>
-
-                    {item.state === 'failed' ? (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onRetryFailed();
-                        }}
-                        className="text-[11px] text-[#f4f4f5] hover:underline shrink-0 cursor-pointer"
-                      >
-                        2 次尝试 · 重试
-                      </button>
-                    ) : (
-                      item.metrics && (
-                        <span className="text-[11px] font-mono text-[#71717a] shrink-0">{item.metrics}</span>
-                      )
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </>
-        )}
-
-        {/* === TAB: Agent 快捷开关列表 === */}
-        {miniTab === 'agents' && (
-          <div className="bg-[#1c1c20] border border-[#28282d] rounded-[12px] divide-y divide-[#25252a]">
-            {agents.slice(0, 7).map((ag) => (
-              <div key={ag.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[12.5px] font-medium text-[#f4f4f5]">{ag.name}</span>
-                    <span className="px-1.5 py-0.2 rounded bg-[#141417] border border-[#2b2b32] font-mono text-[10px] text-[#a1a1aa]">
-                      {ag.ingressShort}
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-[#71717a] truncate mt-0.5">{ag.configPath}</div>
-                </div>
-                <MagpieToggle size="sm" checked={ag.connected} onChange={() => onToggleAgent(ag.id)} />
-              </div>
-            ))}
-          </div>
-        )}
-
-        {/* === TAB: 实例 (运行中 DCC 软件窗口与协议) === */}
-        {miniTab === 'instances' && (
-          <div className="bg-[#1c1c20] border border-[#28282d] rounded-[12px] divide-y divide-[#25252a]">
-            {dccInstances.map((inst) => {
-              const isUeErr = inst.id === 'ue-01' && lifecycleState === 'failed';
-              return (
-                <div key={inst.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <IntegrationIcon kind="dcc" integrationId={inst.iconId} size={22} muted={isUeErr} />
-                      {isUeErr ? (
-                        <X className="w-3.5 h-3.5 text-[#ef4444]" />
-                      ) : (
-                        <StatusDot state={inst.id === 'blender-01' && lifecycleState === 'running' ? 'running' : 'connected'} />
-                      )}
-                      <span className="text-[12.5px] font-medium text-[#f4f4f5]">{inst.windowTag}</span>
-                      <span className="font-mono text-[11px] text-[#9ca3af] truncate">{inst.scene}</span>
-                    </div>
-                    <div className="text-[11px] font-mono text-[#71717a] mt-0.5">
-                      {inst.protocol} · {inst.endpoint}
-                    </div>
-                  </div>
-                  <span className="text-[11px] text-[#8b8b93] shrink-0">
-                    {isUeErr ? '未响应' : inst.lockedBy ? '占用中' : '空闲'}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-
-        {/* === TAB: 技能 144 (快捷检索按需 CLI Skills) === */}
-        {miniTab === 'skills' && (
-          <div className="space-y-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#71717a] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={miniSkillQuery}
-                onChange={(e) => setMiniSkillQuery(e.target.value)}
-                placeholder="检索 CLI 技能包 (共 144 项)..."
-                className="w-full h-[30px] pl-8 pr-3 rounded-[8px] bg-[#1c1c20] border border-[#2b2b31] text-[12px] text-[#f4f4f5] placeholder-[#71717a] focus:outline-none"
-              />
-            </div>
-            <div className="bg-[#1c1c20] border border-[#28282d] rounded-[12px] divide-y divide-[#25252a]">
-              {ecosystemItems
-                .filter(
-                  (it) =>
-                    !miniSkillQuery ||
-                    it.name.toLowerCase().includes(miniSkillQuery.toLowerCase()) ||
-                    it.cliPrefix.toLowerCase().includes(miniSkillQuery.toLowerCase())
-                )
-                .slice(0, 6)
-                .map((it) => (
-                  <div key={it.id} className="px-3.5 py-2 flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="text-[12px] font-medium text-[#e4e4e7] truncate">{it.name}</div>
-                      <div className="text-[10.5px] font-mono text-[#71717a] truncate">{it.cliPrefix}</div>
-                    </div>
-                    <span className="px-1.5 py-0.5 rounded bg-[#141417] border border-[#29292f] text-[10px] text-[#a1a1aa] shrink-0">
-                      {it.badge}
-                    </span>
-                  </div>
-                ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* 4. 底部操作栏: 打开主窗口 | 退出 (1:1 复刻截图右下角) */}
-      <div className="h-[40px] px-4 border-t border-[#232328] flex items-center justify-between text-[12.5px] shrink-0 bg-[#151517]">
-        <span className="font-mono text-[11px] text-[#63636b]">127.0.0.1:9765</span>
-        <div className="flex items-center gap-4">
-          <button
-            onClick={() => onOpenMain('agents')}
-            className="text-[#a1a1aa] hover:text-[#f4f4f5] transition-colors cursor-pointer"
-          >
-            打开主窗口
-          </button>
-          <button
-            onClick={() => (onCloseOverlay ? onCloseOverlay() : onOpenMain('agents'))}
-            className="text-[#a1a1aa] hover:text-[#f4f4f5] transition-colors cursor-pointer"
-          >
-            退出
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ============================================================================
-// 4. 顶层主应用 (支持「托盘小窗口模式」、「主窗口模式」及「主窗+右下角悬浮托盘双开」)
-// ============================================================================
-
 export default function App() {
   const gatewayRuntime = useGatewayStore((state) => state.runtime);
   const gatewayEvents = useGatewayStore((state) => state.events);
   const gatewayLogs = useGatewayStore((state) => state.logs);
+  const [inspectedRequest, setInspectedRequest] = useState<string>();
   const refreshGateway = useGatewayStore((state) => state.refreshGateway);
   const refreshAgents = useGatewayStore((state) => state.refreshAgents);
   const connectGateway = useGatewayStore((state) => state.connectGateway);
@@ -1316,9 +1010,7 @@ export default function App() {
   }, []);
 
   // 窗口展示模式: 'main' (主窗口) | 'tray' (独立系统托盘模式)
-  const [windowMode, setWindowMode] = useState('main');
   // 在主窗口右下角同时叠加悬浮小窗口预览，方便直观对照两套窗口实时同步
-  const [floatingTrayOpen] = useState(false);
 
   // 主窗口左侧路由: 'agents' | 'dcc' | 'artifacts' | 'topology' | 'daemon' | 'plugins' | 'traces'
   const [navigation, setNavigation] = useState({ active: 'agents', visitedDcc: false });
@@ -1412,128 +1104,13 @@ export default function App() {
   }, [lifecycleState, autoCycle]);
 
   // 随四态演进动态生成实时执行流 (同时驱动小窗口与可观测页)
-  const liveFeedItems = useMemo(() => {
-    const dynamicTop =
-      lifecycleState === 'running'
-        ? {
-            id: 'f-live-run',
-            agent: 'Codex',
-            mark: '>_',
-            badgeBg: '#2563eb',
-            badgeColor: '#ffffff',
-            pill: 'cli · blender/bake_pbr',
-            time: '15:49:44',
-            state: 'running',
-            detail: 'Blender #1 (char_rig.blend) 正在烘焙贴图...',
-            metrics: 'CLI shim',
-            cliCmd: 'dccmcp exec blender bake_pbr --instance blender-01 --res 2048',
-            targetDcc: 'Blender 4.2 · char_rig.blend',
-            protocol: 'Python Socket (:51231)',
-          }
-        : lifecycleState === 'failed'
-        ? {
-            id: 'f-live-fail',
-            agent: 'Claude Code',
-            mark: 'CC',
-            badgeBg: '#2b1e1a',
-            badgeColor: '#f87171',
-            pill: 'cli · unreal/sync_level',
-            time: '15:49:44',
-            state: 'failed',
-            detail: 'Unreal 5.4 · Editor WebSocket 握手超时',
-            metrics: '2 次尝试',
-            cliCmd: 'dccmcp exec unreal sync_level --instance ue-01 --map Level_01',
-            targetDcc: 'Unreal 5.4 · Level_01.umap',
-            protocol: 'Editor WebSocket (:51249)',
-          }
-        : lifecycleState === 'completed'
-        ? {
-            id: 'f-live-done',
-            agent: 'Codex',
-            mark: '>_',
-            badgeBg: '#2563eb',
-            badgeColor: '#ffffff',
-            pill: 'cli · blender/bake_pbr',
-            time: '15:49:44',
-            state: 'completed',
-            detail: 'Blender #1 · char_rig_baked_2k.glb',
-            metrics: '4.8 秒 · 19.4MB',
-            cliCmd: 'dccmcp exec blender bake_pbr --instance blender-01 --res 2048',
-            targetDcc: 'Blender 4.2 · char_rig.blend',
-            protocol: 'Python Socket (:51231)',
-          }
-        : {
-            id: 'f-live-idle',
-            agent: 'Codex',
-            mark: '>_',
-            badgeBg: '#2563eb',
-            badgeColor: '#ffffff',
-            pill: 'cli · daemon/heartbeat',
-            time: '15:49:40',
-            state: 'connected',
-            detail: 'DCCMCP Server 全部桥接就绪 · 等待指令',
-            metrics: '0.8 ms',
-            cliCmd: 'dccmcp status --all-instances',
-            targetDcc: '127.0.0.1:9765',
-            protocol: 'Local HTTP/IPC',
-          };
-
-    return [
-      dynamicTop,
-      {
-        id: 'f-2',
-        agent: 'dcc-agent-sdk',
-        mark: 'SD',
-        badgeBg: '#232329',
-        badgeColor: '#d4d4d8',
-        pill: 'cua · zbrush/decimate',
-        time: '15:49:29',
-        state: 'completed',
-        detail: 'dcc-cua · ZBrush 2026 · armor_lowpoly.obj',
-        metrics: '6.1 秒 · HWND',
-        cliCmd: 'dccmcp exec cua zremesh_export --hwnd 0x00140A --target-polys 15000',
-        targetDcc: 'dcc-cua · ZBrush 2026',
-        protocol: 'CUA Win32 HWND',
-      },
-      {
-        id: 'f-3',
-        agent: 'Claude Code',
-        mark: 'CC',
-        badgeBg: '#261e1b',
-        badgeColor: '#e08b6b',
-        pill: 'cli · maya/validate_rig',
-        time: '15:49:21',
-        state: 'completed',
-        detail: 'Maya 2025 · lookdev.mb · 68 骨骼校验通过',
-        metrics: '1.2 秒 · RPC',
-        cliCmd: 'dccmcp exec maya validate_skeleton --instance maya-01',
-        targetDcc: 'Maya 2025 · lookdev.mb',
-        protocol: 'CommandPort RPC (:51238)',
-      },
-      {
-        id: 'f-4',
-        agent: 'Cursor',
-        mark: 'CU',
-        badgeBg: '#232328',
-        badgeColor: '#e4e4e7',
-        pill: 'mcp · scene/inspect',
-        time: '15:49:10',
-        state: 'completed',
-        detail: 'Blender #1 · 读取场景层级树 (38 节点)',
-        metrics: '0.4 秒 · MCP',
-        cliCmd: 'dccmcp mcp-shim -> invoke_action("blender.list_objects")',
-        targetDcc: 'Blender 4.2 · char_rig.blend',
-        protocol: 'MCP Meta -> Socket',
-      },
-    ];
-  }, [lifecycleState, runProgress]);
-
   const observedFeedItems = useMemo(() => {
     return gatewayEvents.slice(0, 8).map((event) => {
       const agent = event.agent ?? { id: 'unknown', display_name: 'Unknown Agent' };
       const target = event.target ?? { instance_id: 'unknown', dcc_app: 'DCC', protocol: 'cua_window' as const };
       return {
         id: event.request_id ?? event.trace_id,
+        requestId: event.request_id,
         agent: agent.display_name,
         mark: agent.display_name.slice(0, 2).toUpperCase(),
         badgeBg: event.ingress === 'mcp' ? '#1f3850' : '#20252b',
@@ -1549,7 +1126,6 @@ export default function App() {
       };
     });
   }, [gatewayEvents]);
-  const visibleFeedItems = observedFeedItems.length ? observedFeedItems : liveFeedItems;
 
   const handleStartAutoDemo = () => {
     setAutoCycle(true);
@@ -1627,77 +1203,6 @@ export default function App() {
       className="h-screen w-full bg-[#171719] text-[#f4f4f5] flex flex-col overflow-hidden antialiased"
       style={{ fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif' }}
     >
-            {/* ====================================================================
-          MODE A: 独立系统托盘小窗口桌面预览模式 (1:1 复刻 Windows 11 右下角托盘场景)
-         ==================================================================== */}
-      {windowMode === 'tray' ? (
-        <div className="flex-1 relative bg-[#0d0d0f] flex flex-col justify-between overflow-hidden">
-          {/* 桌面背景低调上下文说明（模拟正在后台运行的 CLI 与 DCC 工作区） */}
-          <div className="p-8 max-w-[520px] space-y-2 opacity-65 pointer-events-none select-none hidden sm:block">
-            <div className="text-[11px] font-mono uppercase tracking-wider text-[#63636b]">
-              Active Workstation Background
-            </div>
-            <div className="p-3.5 rounded-[8px] bg-[#131316] border border-[#222227] font-mono text-[11.5px] text-[#8b8b93] space-y-1">
-              <div>$ codex "Bake 2K PBR maps on char_rig.blend and export GLB"</div>
-              <div className="text-[#a1a1aa]">
-                ▸ invoking CLI shim: dccmcp exec blender bake_pbr --instance blender-01
-              </div>
-              <div className="text-[#71717a]">
-                ▸ routed via DCCMCP Server (127.0.0.1:9765) → Python Socket :51231
-              </div>
-            </div>
-          </div>
-
-          {/* 右下角悬浮托盘小窗口主体 */}
-          <div className="flex-1 flex items-center justify-center sm:items-end sm:justify-end sm:pr-6 sm:pb-3">
-            <TrayMiniWindow
-              lifecycleState={lifecycleState}
-              runProgress={runProgress}
-              agents={agents}
-              dccInstances={dccInstances}
-              ecosystemItems={ecosystemItems}
-              feedItems={visibleFeedItems}
-              onToggleAgent={toggleAgent}
-              onOpenMain={(targetTab) => {
-                setActiveNav(targetTab || 'agents');
-                setWindowMode('main');
-              }}
-              onSelectFeedItem={(item) => setInspectedLineage(item)}
-              onRetryFailed={handleStartAutoDemo}
-              onCloseOverlay={() => {}}
-            />
-          </div>
-
-          {/* 拟真极简系统托盘任务栏 (复刻截图底部任务栏) */}
-          <div className="h-[42px] px-5 bg-[#121215] border-t border-[#222227] flex items-center justify-between text-[12px] text-[#a1a1aa] shrink-0">
-            <div className="flex items-center gap-3 text-[11.5px] text-[#71717a]">
-              <span>Blender 4.2 [char_rig.blend]</span>
-              <span>·</span>
-              <span>Terminal — codex</span>
-            </div>
-            <div className="flex items-center gap-3.5">
-              <ChevronUp className="w-3.5 h-3.5 text-[#8b8b93]" />
-              <button
-                onClick={() => setWindowMode('main')}
-                title="点击打开主窗口"
-                className="px-2 py-0.5 rounded bg-[#24242a] border border-[#363640] text-[#f4f4f5] flex items-center gap-1.5 text-[11px] cursor-pointer"
-              >
-                <DccMcpGlyph size={12} />
-                <span>dcc-mcp</span>
-              </button>
-              <Wifi className="w-3.5 h-3.5 text-[#a1a1aa]" />
-              <Volume2 className="w-3.5 h-3.5 text-[#a1a1aa]" />
-              <div className="text-right leading-tight font-mono text-[10.5px] text-[#d4d4d8]">
-                <div>15:49</div>
-                <div className="text-[#71717a]">2026/11/24</div>
-              </div>
-            </div>
-          </div>
-        </div>
-      ) : (
-        /* ====================================================================
-            MODE B: Magpie 风格完整主窗口控制台 (含可选右下角托盘悬浮小窗)
-           ==================================================================== */
         <div className="flex-1 flex min-h-0 bg-[#1b1b1e] relative">
           <aside aria-label="DCC-MCP 导航" className="flex w-14 shrink-0 select-none flex-col justify-between border-r border-[#29292e] bg-[#171719]">
             <div className="overflow-y-auto">
@@ -2236,6 +1741,7 @@ export default function App() {
                    ========================================================== */}
                 {activeNav === 'traces' && (
                   <div className="space-y-5">
+                    <GatewayDashboardPanel />
                     <div className="flex items-center justify-between">
                       <div>
                         <h2 className="text-[14.5px] font-medium text-[#f4f4f5]">
@@ -2245,24 +1751,17 @@ export default function App() {
                           最近的工具调用、目标实例和执行结果。
                         </p>
                       </div>
-                      {lifecycleState === 'failed' && (
-                        <button
-                          onClick={handleStartAutoDemo}
-                          className="px-3 py-1.5 rounded-[6px] bg-[#f4f4f5] text-[#141416] text-[12px] font-medium flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>从失败断点重试</span>
-                        </button>
-                      )}
                     </div>
 
                     <div className="bg-[#121214] border border-[#242429] rounded-[10px] divide-y divide-[#1e1e23]">
                       {!observedFeedItems.length && <p className="p-4 text-[12px] text-[#8b8b93]">暂无网关调用记录</p>}
                       {observedFeedItems.map((item) => (
-                        <div
+                        <button type="button"
                           key={item.id}
-                          onClick={() => setInspectedLineage(item)}
-                          className="p-3.5 hover:bg-[#19191d] transition-colors cursor-pointer space-y-1.5"
+                          disabled={!item.requestId}
+                          aria-pressed={inspectedRequest === item.requestId && !!item.requestId}
+                          onClick={() => setInspectedRequest((active) => active === item.requestId ? undefined : item.requestId)}
+                          className="block w-full space-y-1.5 p-3.5 text-left transition-colors enabled:cursor-pointer enabled:hover:bg-[#19191d]"
                         >
                           <div className="flex items-center justify-between text-[12.5px]">
                             <div className="flex items-center gap-2">
@@ -2277,35 +1776,22 @@ export default function App() {
                               {item.metrics} · {item.time}
                             </span>
                           </div>
-                          <div className="font-mono text-[11.5px] text-[#9ca3af] bg-[#0e0e10] px-2.5 py-1.5 rounded border border-[#202025] truncate">
-                            $ {item.cliCmd}
-                          </div>
-                        </div>
+                          {item.requestId && <div className="truncate font-mono text-[11px] text-[#a1a1aa]">{item.requestId}</div>}
+                        </button>
                       ))}
                     </div>
+                    {inspectedRequest && <GatewayTraceDetail key={inspectedRequest} requestId={inspectedRequest} />}
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="p-4 rounded-[10px] bg-[#121214] border border-[#242429] space-y-2">
-                        <div className="text-[12px] font-medium text-[#d4d4d8]">实时视口抓帧与异常现场</div>
-                        <ViewportWireframePreview failed={lifecycleState === 'failed'} />
-                      </div>
-                      <div className="p-4 rounded-[10px] bg-[#121214] border border-[#242429] space-y-2 font-mono text-[11.5px]">
-                        <div className="text-[12px] font-sans font-medium text-[#d4d4d8]">DCCMCP Server 实时守护日志</div>
+                      <details className="p-4 rounded-[10px] bg-[#121214] border border-[#242429] space-y-2 font-mono text-[11.5px]">
+                        <summary className="cursor-pointer text-[12px] font-sans font-medium text-[#d4d4d8]">Desktop 启动的进程日志</summary>
                         <div className="space-y-1.5 text-[#9ca3af]">
                           {gatewayLogs.length > 0 ? gatewayLogs.slice(-6).map((log, index) => (
                             <div key={`${log.timestamp}-${index}`} className="truncate">
                               [{log.timestamp}] {log.stream.toUpperCase()} {log.message}
                             </div>
-                          )) : (
-                            <>
-                              <div>[15:49:40] INFO ingress.cli: waiting for gateway events</div>
-                              <div>[15:49:41] INFO router: local gateway log stream is empty</div>
-                              <div className="text-[#71717a]">启动或连接 DCCMCP Server 后，sidecar stdout/stderr 会实时出现在这里</div>
-                            </>
-                          )}
+                          )) : <p className="text-[#a1a1aa]">暂无本机进程输出。</p>}
                         </div>
-                      </div>
-                    </div>
+                      </details>
                   </div>
                 )}
 
@@ -2360,27 +1846,7 @@ export default function App() {
             </main>
           </div>
 
-          {/* 右下角实时联动悬浮小窗口预览 (可在主窗口内直观看到托盘小窗同步跳动) */}
-          {floatingTrayOpen && (
-            <div className="hidden xl:block fixed right-5 bottom-4 z-30">
-              <TrayMiniWindow
-                isOverlay
-                lifecycleState={lifecycleState}
-                runProgress={runProgress}
-                agents={agents}
-                dccInstances={dccInstances}
-                ecosystemItems={ecosystemItems}
-                feedItems={visibleFeedItems}
-                onToggleAgent={toggleAgent}
-                onOpenMain={(targetTab) => setActiveNav(targetTab || 'topology')}
-                onSelectFeedItem={(item) => setInspectedLineage(item)}
-                onRetryFailed={handleStartAutoDemo}
-                onCloseOverlay={() => {}}
-              />
-            </div>
-          )}
         </div>
-      )}
 
       {/* ====================================================================
           抽屉 1: Agent 自动化注入详情检视 (查看注入的 SKILL.md / CLI Shim / MCP JSON)

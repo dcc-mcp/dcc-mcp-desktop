@@ -28,6 +28,7 @@ fn run() {
                 fit_main_window_to_monitor(&window);
                 let _ = window.unminimize();
                 let _ = window.show();
+                tray::track_minimize(&window);
             }
             Ok(())
         })
@@ -60,14 +61,16 @@ fn run() {
         .build(tauri::generate_context!())
         .expect("error while building dcc-mcp-desktop");
 
-    if let Some(manager) = app.try_state::<Arc<sidecar::SidecarManager<tauri::Wry>>>() {
-        manager.stop();
-    }
-    if let Some(sessions) = app.try_state::<Arc<agent_workspace::AgentSessionManager>>() {
-        sessions.stop_all();
-    }
-
-    app.run(|_, _| {});
+    app.run(|app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            if let Some(manager) = app.try_state::<Arc<sidecar::SidecarManager<tauri::Wry>>>() {
+                manager.stop();
+            }
+            if let Some(sessions) = app.try_state::<Arc<agent_workspace::AgentSessionManager>>() {
+                sessions.stop_all();
+            }
+        }
+    });
 }
 
 fn fit_main_window_to_monitor<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {

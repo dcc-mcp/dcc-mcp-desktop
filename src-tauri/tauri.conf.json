@@ -29,9 +29,9 @@
       },
       {
         "label": "tray",
-        "title": "dcc-mcp Routing",
-        "width": 380,
-        "height": 540,
+        "title": "dcc-mcp · 服务状态",
+        "width": 324,
+        "height": 188,
         "resizable": false,
         "decorations": false,
         "transparent": true,
