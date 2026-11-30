@@ -25,6 +25,12 @@ jobs:
           cache-key-prefix: "vx-tools-v0.9.34"
           setup: "true"
       - run: vx just contract-check
+      - name: Upload the Desktop brand kit
+        uses: actions/upload-artifact@v4
+        with:
+          name: dcc-mcp-desktop-brand-kit
+          path: docs/brand/dcc-mcp-desktop-brand-kit.zip
+          if-no-files-found: error
       - name: Install Linux desktop dependencies
         run: |
           sudo apt-get update

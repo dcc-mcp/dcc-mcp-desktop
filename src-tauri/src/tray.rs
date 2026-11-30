@@ -7,12 +7,14 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let quit = MenuItemBuilder::with_id("quit", "退出 dcc-mcp").build(app)?;
     let menu = MenuBuilder::new(app).items(&[&open_main, &quit]).build()?;
 
+    #[cfg(target_os = "macos")]
+    let icon = tauri::include_image!("icons/tray-template.png");
+    #[cfg(not(target_os = "macos"))]
+    let icon = tauri::include_image!("icons/32x32.png");
+
     let _tray = TrayIconBuilder::new()
-        .icon(
-            app.default_window_icon()
-                .expect("default window icon is configured")
-                .clone(),
-        )
+        .icon(icon)
+        .icon_as_template(cfg!(target_os = "macos"))
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open-main" => show_main_window(app),
