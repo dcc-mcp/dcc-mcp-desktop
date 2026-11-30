@@ -7,6 +7,8 @@ const platformLabels: Record<string, string> = {
   openbot: 'OpenBot',
   'cloud-bot': 'Cloud Bot',
   claude: 'Claude',
+  'dcc-mcp': 'DCC-MCP',
+  generic: '通用 Agent',
 };
 
 type Item = { id: string; name: string; enabled: boolean; version?: string | null };
@@ -32,7 +34,7 @@ export function PlatformConnection({ connection, platform, onOpenChat }: {
   platform: string;
   onOpenChat?: (id: string) => void;
 }) {
-  const label = platformLabels[platform];
+  const label = Object.hasOwn(platformLabels, platform) ? platformLabels[platform] : platform;
   const [attempt, setAttempt] = useState<{ connection: Connection }>();
   const [receipt, setReceipt] = useState<{ attempt: NonNullable<typeof attempt>; result: Result }>();
   const result = receipt && receipt.attempt === attempt && attempt?.connection === connection
@@ -113,10 +115,9 @@ export default function PlatformConnections({ connection, agents, onOpenChat }: 
   agents: readonly Agent[];
   onOpenChat?: (id: string) => void;
 }) {
-  const configured = new Set(agents.map((agent) => agent.type));
-  const platforms = Object.keys(platformLabels).filter((id) => configured.has(id));
+  const platforms = [...new Set(agents.map((agent) => agent.type))];
   return platforms.length > 0
     ? <>{platforms.map((platform) => <PlatformConnection key={platform} platform={platform}
       connection={connection} onOpenChat={onOpenChat} />)}</>
-    : <p className="text-xs text-[var(--dcc-muted)]">当前 CueMesh 实例未配置支持的平台 Agent。</p>;
+    : <p className="text-xs text-[var(--dcc-muted)]">当前 CueMesh 实例未配置平台 Agent。</p>;
 }
