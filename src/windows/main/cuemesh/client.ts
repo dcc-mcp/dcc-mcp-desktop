@@ -10,7 +10,7 @@ export interface Agent {
   description: string | null;
   instructions: string | null;
   model: string | null;
-  capabilities: { acp: string };
+  capabilities: { acp: string; skills?: string; mcp?: string };
 }
 
 export interface Session {

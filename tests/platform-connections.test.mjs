@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 
 const readSource = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
-const source = readSource('../src/windows/main/cuemesh/MonicaConnection.tsx');
+const source = readSource('../src/windows/main/cuemesh/PlatformConnections.tsx');
 const compiled = ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,
 } }).outputText;
@@ -13,7 +13,7 @@ const compiled = ts.transpileModule(source, { compilerOptions: {
 const first = { baseUrl: 'https://one.example.test', token: 'fixture-only' };
 const second = { baseUrl: 'https://two.example.test', token: 'another-fixture' };
 
-function mount(read) {
+function mount(read, platform = 'monica') {
   const states = [];
   const fakeJsx = (type, props) => ({ type, props });
   let slot = 0;
@@ -40,10 +40,11 @@ function mount(read) {
       throw new Error(name);
     },
   });
-  return {
+  const opened = [];
+  return { opened, catalog: (connection, agents) => module.exports.default({ connection, agents }),
     render(connection) {
       slot = 0;
-      const view = module.exports.default({ connection });
+      const view = module.exports.PlatformConnection({ connection, platform, onOpenChat: (id) => opened.push(id) });
       if (runEffect) {
         cleanup?.();
         cleanup = runEffect();
@@ -54,18 +55,19 @@ function mount(read) {
   };
 }
 
-function nodeWithType(node, type) {
-  if (node?.type === type) return node;
+function nodeWithType(node, type, label) {
+  if (Array.isArray(node)) return node.map((child) => nodeWithType(child, type, label)).find(Boolean);
+  if (node?.type === type && (!label || node.props.children === label)) return node;
   const children = node?.props?.children;
   return (Array.isArray(children) ? children : [children])
-    .map((child) => child && typeof child === 'object' ? nodeWithType(child, type) : undefined)
+    .map((child) => child && typeof child === 'object' ? nodeWithType(child, type, label) : undefined)
     .find(Boolean);
 }
 
 const settled = () => new Promise(setImmediate);
 
-async function checkConnection(read) {
-  const card = mount(read);
+async function checkConnection(read, platform) {
+  const card = mount(read, platform);
   nodeWithType(card.render(first), 'button').props.onClick();
   card.render(first);
   await settled();
@@ -76,7 +78,7 @@ test('Monica requests only typed read operations for bound Monica agents', async
   const operations = [];
   const result = await checkConnection(async (_connection, operation) => {
     operations.push([operation.kind, operation.id]);
-    if (operation.kind === 'agents') return { agents: [{ id: 'monica-a', type: 'monica', name: 'Monica A' }, { id: 'local', type: 'acp' }] };
+    if (operation.kind === 'agents') return { agents: [{ id: 'monica-a', type: 'monica', name: 'Monica A', capabilities: {} }, { id: 'local', type: 'acp' }] };
     if (operation.kind === 'agent_skills') return { skills: { status: 'supported', items: [] } };
     if (operation.kind === 'agent_mcp_servers') return { servers: { status: 'supported', items: [] } };
     assert.fail(operation.kind);
@@ -91,8 +93,9 @@ test('switching connection hides old results, cancels unfinished reads, and need
   const card = mount(async (connection, operation) => {
     operations.push([connection.baseUrl, operation.kind]);
     if (operations.length === 1) return new Promise((resolve) => { resolveFirst = resolve; });
-    if (operation.kind === 'agents') return { agents: [{ id: 'monica-a', type: 'monica', name: 'Private first workspace' }] };
-    return { skills: { status: 'supported', items: [] }, servers: { status: 'supported', items: [] } };
+    if (operation.kind === 'agents') return { agents: [{ id: 'monica-a', type: 'monica', name: 'Private first workspace', capabilities: {} }] };
+    const opened = [];
+  return { opened, catalog: (connection, agents) => module.exports.default({ connection, agents }), skills: { status: 'supported', items: [] }, servers: { status: 'supported', items: [] } };
   });
   nodeWithType(card.render(first), 'button').props.onClick();
   card.render(first);
@@ -112,7 +115,7 @@ test('switching connection hides old results, cancels unfinished reads, and need
 
 test('Monica separates missing configuration from authorization failures and never echoes response text', async () => {
   const none = await checkConnection(async () => ({ agents: [{ id: 'local', type: 'acp' }] }));
-  assert.match(JSON.stringify(none), /未配置 Monica Agent/);
+  assert.match(JSON.stringify(none), /未配置/);
   for (const [code, expected] of [[401, /认证失败/], [403, /访问被拒绝/], [500, /无法读取/]]) {
     const failed = await checkConnection(async () => { throw new Error(`HTTP ${code}: never-display-this`); });
     assert.match(JSON.stringify(failed), expected);
@@ -123,4 +126,39 @@ test('Monica separates missing configuration from authorization failures and nev
 test('the new desktop proxy operation maps to the existing skills GET', () => {
   assert.match(readSource('../src-tauri/src/cuemesh.rs'),
     /Request::AgentSkills \{ id \} => \(Method::GET, vec!\["agents", id, "skills"\], None\)/);
+});
+test('platform catalogue exposes only registered known backend types without guessing product aliases', () => {
+  const card = mount(async () => assert.fail('catalog renders without requests'));
+  const view = JSON.stringify(card.catalog(first, [
+    { type: 'monica' }, { type: 'workbuddy' }, { type: 'workbuddy' }, { type: 'openbot' },
+    { type: 'core-bot' }, { type: 'open-muse-bot' }, { type: 'multi' }, { type: 'dcc-mcp' },
+  ]));
+  assert.match(view, /monica/);
+  assert.match(view, /workbuddy/);
+  assert.match(view, /openbot/);
+  assert.doesNotMatch(view, /core-bot|open-muse-bot|multi|dcc-mcp/);
+});
+
+test('model catalog uses verified run-options only and model selection remains in the existing conversation', async () => {
+  const operations = [];
+  const card = mount(async (_connection, operation) => {
+    operations.push(operation.kind);
+    if (operation.kind === 'agents') return { agents: [
+      { id: 'claude-a', type: 'claude', model: 'sonnet', capabilities: { acp: 'supported' } },
+      { id: 'claude-no-acp', type: 'claude', capabilities: { acp: 'unsupported' } },
+      { id: 'monica-other', type: 'monica', capabilities: { acp: 'supported' } },
+    ] };
+    assert.equal(operation.kind, 'options');
+    assert.equal(operation.id, 'claude-a');
+    return { models: ['haiku'], model_labels: { haiku: 'Haiku' } };
+  }, 'claude');
+  nodeWithType(card.render(first), 'button').props.onClick();
+  card.render(first);
+  await settled();
+  const result = card.render(first);
+  assert.deepEqual(operations, ['agents', 'options']);
+  assert.match(JSON.stringify(result), /sonnet|Haiku/);
+  nodeWithType(result, 'button', '到对话选择运行模型').props.onClick();
+  assert.deepEqual(card.opened, ['claude-a']);
+  assert.doesNotMatch(JSON.stringify(result), /monica-other/);
 });
