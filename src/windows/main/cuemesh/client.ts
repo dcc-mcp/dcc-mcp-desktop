@@ -10,7 +10,7 @@ export interface Agent {
   description: string | null;
   instructions: string | null;
   model: string | null;
-  capabilities: { acp: string };
+  capabilities: { acp: string; skills?: string; mcp?: string };
 }
 
 export interface Session {
@@ -165,7 +165,7 @@ export type Request =
   | { kind: 'mcp_app_resource'; session_id: string; app_id: string }
   | { kind: 'mcp_app_call'; session_id: string; app_id: string; name: string; arguments: Record<string, unknown> }
   | { kind: 'usage'; from: string }
-  | { kind: 'agent_mcp_servers'; id: string }
+  | { kind: 'agent_mcp_servers' | 'agent_skills'; id: string }
   | { kind: 'plugin_search'; query: string; cursor?: string }
   | { kind: 'set_agent_plugin'; id: string; plugin_id: string; enabled: boolean }
   | { kind: 'team_workflows' | 'team_runs' }

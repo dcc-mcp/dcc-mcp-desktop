@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import PlatformConnections from './PlatformConnections';
 import AgentAvatar, { avatarPresets, validAvatar } from './Avatar';
 import { errorMessage, field, primary, read, request, secondary, type Agent, type AgentProfile, type Channel, type Connection, type Operation, type Preferences, type Provider, type Reply } from './client';
 
@@ -48,11 +49,13 @@ function ProfileFields({ profile, onChange, required = false }: {
   </>;
 }
 
-export default function CueMeshSettings({ section, connection, agentId, templates, locked, onAgent, onCreated, onManage }: {
+export default function CueMeshSettings({ section, connection, agentId, templates, locked, agents, onOpenChat, onAgent, onCreated, onManage }: {
   section: 'agents' | 'connectors' | 'appearance';
   connection: Connection;
   agentId: string;
   templates: Agent[];
+  agents: readonly Agent[];
+  onOpenChat?: (id: string) => void;
   locked: boolean;
   onAgent: (agent: Agent) => void;
   onCreated: (agent: Agent) => void;
@@ -197,7 +200,7 @@ export default function CueMeshSettings({ section, connection, agentId, template
           </div>
           <button className={secondary} disabled={!!busy || preferences.revision === null}>保存偏好</button>
         </form>}
-        {section === 'connectors' && <><div className="rounded-xl border border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] p-4">
+        {section === 'connectors' && <><PlatformConnections connection={connection} agents={agents} onOpenChat={onOpenChat} /><div className="rounded-xl border border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] p-4">
           <h5 className="text-sm font-semibold">AI 提供方</h5>
           {!providers.length && <p className="mt-2 text-xs text-[var(--dcc-muted)]">暂无已配置的运行时</p>}
           {providers.map((provider) => <div key={provider.id} className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--dcc-divider)] pt-3 text-sm">

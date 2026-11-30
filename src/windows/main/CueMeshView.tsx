@@ -600,6 +600,7 @@ export default function CueMeshView({ onManageLocal, visible, requestedDcc, live
             agents={agents} instances={instances} onRun={openTeamRun} />}
           {connection && settingsSection !== 'instances' && settingsSection !== 'bots'
             && <CueMeshSettings key={`${scopeKey}:${settingsSection}`} section={settingsSection} connection={connection} agentId={agentId}
+            agents={agents} onOpenChat={locked ? undefined : (id) => id === agentId ? setTab('chat') : startConversation(id)}
             templates={agents.filter((item) => templateIds.includes(item.id))} locked={locked}
             onManage={() => onManageLocal(settingsSection === 'connectors' ? 'connectors' : 'agents')}
             onAgent={(updated) => {

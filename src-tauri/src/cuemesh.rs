@@ -44,6 +44,9 @@ pub enum Request {
     Usage {
         from: String,
     },
+    AgentSkills {
+        id: String,
+    },
     AgentMcpServers {
         id: String,
     },
@@ -616,6 +619,7 @@ pub async fn cuemesh_request(
             Some(json!({"name": name, "arguments": arguments})),
         ),
         Request::Usage { .. } => (Method::GET, vec!["usage"], None),
+        Request::AgentSkills { id } => (Method::GET, vec!["agents", id, "skills"], None),
         Request::AgentMcpServers { id } => (Method::GET, vec!["agents", id, "mcp"], None),
         Request::PluginSearch { .. } => (Method::GET, vec!["plugins", "search"], None),
         Request::SetAgentPlugin {
