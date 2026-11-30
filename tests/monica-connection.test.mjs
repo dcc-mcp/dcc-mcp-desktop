@@ -9,12 +9,17 @@ const source = readSource('../src/windows/main/cuemesh/MonicaConnection.tsx');
 const compiled = ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,
 } }).outputText;
-const fakeJsx = () => ({});
 
-async function checkConnection(read) {
-  const states = [undefined, 1];
+const first = { baseUrl: 'https://one.example.test', token: 'fixture-only' };
+const second = { baseUrl: 'https://two.example.test', token: 'another-fixture' };
+
+function mount(read) {
+  const states = [];
+  const fakeJsx = (type, props) => ({ type, props });
   let slot = 0;
+  let previousDeps;
   let runEffect;
+  let cleanup;
   const module = { exports: {} };
   runInNewContext(compiled, {
     exports: module.exports,
@@ -24,46 +29,98 @@ async function checkConnection(read) {
           const index = slot++;
           return [states[index], (value) => { states[index] = value; }];
         },
-        useEffect(effect) { runEffect = effect; },
+        useEffect(effect, deps) {
+          if (previousDeps && deps.every((value, index) => value === previousDeps[index])) return;
+          previousDeps = deps;
+          runEffect = effect;
+        },
       };
       if (name === 'react/jsx-runtime') return { jsx: fakeJsx, jsxs: fakeJsx };
       if (name === './client') return { read };
       throw new Error(name);
     },
   });
-  const connection = { baseUrl: 'https://example.test', token: 'fixture-only' };
-  module.exports.default({ connection });
-  runEffect();
-  await new Promise(setImmediate);
-  return JSON.parse(JSON.stringify(states[0]));
+  return {
+    render(connection) {
+      slot = 0;
+      const view = module.exports.default({ connection });
+      if (runEffect) {
+        cleanup?.();
+        cleanup = runEffect();
+        runEffect = undefined;
+      }
+      return view;
+    },
+  };
 }
 
-test('Monica inventory requests only typed read operations for bound Monica agents', async () => {
+function nodeWithType(node, type) {
+  if (node?.type === type) return node;
+  const children = node?.props?.children;
+  return (Array.isArray(children) ? children : [children])
+    .map((child) => child && typeof child === 'object' ? nodeWithType(child, type) : undefined)
+    .find(Boolean);
+}
+
+const settled = () => new Promise(setImmediate);
+
+async function checkConnection(read) {
+  const card = mount(read);
+  nodeWithType(card.render(first), 'button').props.onClick();
+  card.render(first);
+  await settled();
+  return card.render(first);
+}
+
+test('Monica requests only typed read operations for bound Monica agents', async () => {
   const operations = [];
   const result = await checkConnection(async (_connection, operation) => {
     operations.push([operation.kind, operation.id]);
-    if (operation.kind === 'agents') return { agents: [{ id: 'monica-a', type: 'monica' }, { id: 'local', type: 'acp' }] };
+    if (operation.kind === 'agents') return { agents: [{ id: 'monica-a', type: 'monica', name: 'Monica A' }, { id: 'local', type: 'acp' }] };
     if (operation.kind === 'agent_skills') return { skills: { status: 'supported', items: [] } };
     if (operation.kind === 'agent_mcp_servers') return { servers: { status: 'supported', items: [] } };
     assert.fail(operation.kind);
   });
   assert.deepEqual(operations, [['agents', undefined], ['agent_skills', 'monica-a'], ['agent_mcp_servers', 'monica-a']]);
-  assert.equal(result.state, 'ready');
-  assert.equal(result.agents[0].agent.id, 'monica-a');
+  assert.match(JSON.stringify(result), /Monica A/);
+});
+
+test('switching connection hides old results, cancels unfinished reads, and needs a new click', async () => {
+  const operations = [];
+  let resolveFirst;
+  const card = mount(async (connection, operation) => {
+    operations.push([connection.baseUrl, operation.kind]);
+    if (operations.length === 1) return new Promise((resolve) => { resolveFirst = resolve; });
+    if (operation.kind === 'agents') return { agents: [{ id: 'monica-a', type: 'monica', name: 'Private first workspace' }] };
+    return { skills: { status: 'supported', items: [] }, servers: { status: 'supported', items: [] } };
+  });
+  nodeWithType(card.render(first), 'button').props.onClick();
+  card.render(first);
+  card.render(second);
+  resolveFirst({ agents: [{ id: 'monica-previous', type: 'monica' }] });
+  await settled();
+  assert.deepEqual(operations, [[first.baseUrl, 'agents']]);
+  nodeWithType(card.render(first), 'button').props.onClick();
+  card.render(first);
+  await settled();
+  assert.match(JSON.stringify(card.render(first)), /Private first workspace/);
+  assert.doesNotMatch(JSON.stringify(card.render(second)), /Private first workspace/);
+  assert.doesNotMatch(JSON.stringify(card.render(first)), /Private first workspace/);
+  await settled();
+  assert.equal(operations.length, 4);
 });
 
 test('Monica separates missing configuration from authorization failures and never echoes response text', async () => {
   const none = await checkConnection(async () => ({ agents: [{ id: 'local', type: 'acp' }] }));
-  assert.equal(none.state, 'empty');
+  assert.match(JSON.stringify(none), /未配置 Monica Agent/);
   for (const [code, expected] of [[401, /认证失败/], [403, /访问被拒绝/], [500, /无法读取/]]) {
     const failed = await checkConnection(async () => { throw new Error(`HTTP ${code}: never-display-this`); });
-    assert.equal(failed.state, 'error');
-    assert.match(failed.message, expected);
-    assert.doesNotMatch(failed.message, /never-display-this/);
+    assert.match(JSON.stringify(failed), expected);
+    assert.doesNotMatch(JSON.stringify(failed), /never-display-this/);
   }
 });
 
-test('the only new desktop proxy operation maps to the existing skills GET', () => {
+test('the new desktop proxy operation maps to the existing skills GET', () => {
   assert.match(readSource('../src-tauri/src/cuemesh.rs'),
     /Request::AgentSkills \{ id \} => \(Method::GET, vec!\["agents", id, "skills"\], None\)/);
 });

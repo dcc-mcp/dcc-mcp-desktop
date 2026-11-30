@@ -20,17 +20,28 @@ function InventoryList({ label, inventory }: { label: string; inventory: Invento
 }
 
 export default function MonicaConnection({ connection }: { connection: Connection }) {
-  const [result, setResult] = useState<Result>();
-  const [revision, setRevision] = useState(0);
+  const [attempt, setAttempt] = useState<{ connection: Connection }>();
+  const [receipt, setReceipt] = useState<{ attempt: NonNullable<typeof attempt>; result: Result }>();
+  const result = receipt && receipt.attempt === attempt && attempt?.connection === connection
+    ? receipt.result : undefined;
   useEffect(() => {
-    if (revision === 0) return;
+    if (!attempt) return;
+    if (attempt.connection !== connection) {
+      setAttempt(undefined);
+      setReceipt(undefined);
+      return;
+    }
     let active = true;
-    setResult({ state: 'loading' });
+    const publish = (result: Result) => {
+      if (active) setReceipt({ attempt, result });
+    };
+    publish({ state: 'loading' });
     async function check() {
       const { agents } = await read<{ agents: Agent[] }>(connection, { kind: 'agents' });
+      if (!active) return;
       const bound = agents.filter((agent) => agent.type === 'monica');
       if (!bound.length) {
-        if (active) setResult({ state: 'empty' });
+        publish({ state: 'empty' });
         return;
       }
       const inventories = await Promise.all(bound.map(async (agent) => {
@@ -40,7 +51,7 @@ export default function MonicaConnection({ connection }: { connection: Connectio
         ]);
         return { agent, skills, servers };
       }));
-      if (active) setResult({ state: 'ready', agents: inventories });
+      publish({ state: 'ready', agents: inventories });
     }
     void check().catch((cause: unknown) => {
       if (!active) return;
@@ -48,16 +59,16 @@ export default function MonicaConnection({ connection }: { connection: Connectio
       const message = code === '401' ? '认证失败，请检查当前 CueMesh 连接。'
         : code === '403' ? '访问被拒绝，请检查 CueMesh 服务端的 Monica 授权或网络策略。'
         : '无法读取 Monica 清单，请检查当前 CueMesh 服务配置。';
-      setResult({ state: 'error', message });
+      publish({ state: 'error', message });
     });
     return () => { active = false; };
-  }, [connection, revision]);
+  }, [attempt, connection]);
 
   return <section className="rounded-xl border border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] p-4" aria-label="Monica">
     <div className="flex items-center justify-between gap-2">
       <h5 className="text-sm font-semibold">Monica</h5>
       <button type="button" className={secondary} disabled={result?.state === 'loading'}
-        onClick={() => setRevision((value) => value + 1)}>检查连接</button>
+        onClick={() => setAttempt({ connection })}>检查连接</button>
     </div>
     <p className="mt-2 text-xs text-[var(--dcc-muted)]">只读查看当前 CueMesh 实例已绑定的 Monica Agent。凭据由 CueMesh 服务端配置。</p>
     {result?.state === 'loading' && <p role="status" className="mt-2 text-xs">正在读取 Monica 清单…</p>}
