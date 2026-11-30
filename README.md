@@ -9,6 +9,7 @@ Cross-platform desktop control plane for the `dcc-mcp` gateway. The client uses 
 - [Desktop mark](public/branding/dcc-mcp-desktop-mark.svg) for the app icon, favicon, and avatar surfaces.
 - [Light web lockup](public/branding/dcc-mcp-desktop-lockup.svg) and [dark web lockup](public/branding/dcc-mcp-desktop-lockup-dark.svg) for product headers.
 - [Social card](docs/assets/dcc-mcp-desktop-social.svg) for square social media posts.
+- [Download the cross-platform brand kit](docs/brand/dcc-mcp-desktop-brand-kit.zip?raw=true) for Windows, macOS, Linux, web, mobile, and social media.
 
 ## Development
 
