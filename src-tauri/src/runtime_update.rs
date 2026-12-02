@@ -1,0 +1,190 @@
+use serde::Serialize;
+use serde_json::Value;
+use tauri::{AppHandle, Runtime};
+use tauri_plugin_shell::ShellExt;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RuntimeUpdateStatus {
+    pub component: String,
+    pub installed_version: Option<String>,
+    pub installed_path: Option<String>,
+    pub status: String,
+    pub update_supported: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ComponentVersionStatus {
+    pub id: String,
+    pub label: String,
+    pub version: Option<String>,
+    pub path: Option<String>,
+    pub status: String,
+    pub managed_by: String,
+    pub update_supported: bool,
+}
+
+pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<ComponentVersionStatus> {
+    let server = sidecar_version(app, "dcc-mcp-server", &["--version"]).await;
+    let cli = sidecar_version(app, "dcc-mcp-cli", &["--version"]).await;
+    let cua = check_dcc_cua(app).await;
+    vec![
+        ComponentVersionStatus {
+            id: "desktop".to_string(),
+            label: "dcc-mcp Desktop".to_string(),
+            version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            path: std::env::current_exe()
+                .ok()
+                .map(|path| path.to_string_lossy().into_owned()),
+            status: "installed".to_string(),
+            managed_by: "Desktop updater".to_string(),
+            update_supported: true,
+        },
+        ComponentVersionStatus {
+            id: "server".to_string(),
+            label: "dcc-mcp Server".to_string(),
+            version: server.0,
+            path: server.1,
+            status: server.2,
+            managed_by: "Desktop sidecar release".to_string(),
+            update_supported: false,
+        },
+        ComponentVersionStatus {
+            id: "cli".to_string(),
+            label: "dcc-mcp CLI".to_string(),
+            version: cli.0,
+            path: cli.1,
+            status: cli.2,
+            managed_by: "Desktop sidecar release".to_string(),
+            update_supported: false,
+        },
+        ComponentVersionStatus {
+            id: "dcc-cua".to_string(),
+            label: "DCC-CUA".to_string(),
+            version: cua.installed_version,
+            path: cua.installed_path,
+            status: cua.status,
+            managed_by: "dcc-mcp-cli component manifest".to_string(),
+            update_supported: cua.update_supported,
+        },
+        ComponentVersionStatus {
+            id: "core".to_string(),
+            label: "dcc-mcp-core baseline".to_string(),
+            version: Some("0.20.53".to_string()),
+            path: None,
+            status: "pinned".to_string(),
+            managed_by: "config/sidecars.json".to_string(),
+            update_supported: false,
+        },
+    ]
+}
+
+async fn sidecar_version<R: Runtime>(
+    app: &AppHandle<R>,
+    name: &str,
+    args: &[&str],
+) -> (Option<String>, Option<String>, String) {
+    let output = match app.shell().sidecar(name) {
+        Ok(command) => command.args(args).output().await,
+        Err(error) => return (None, None, format!("unavailable: {error}")),
+    };
+    match output {
+        Ok(output) if output.status.success() => {
+            (first_line(&output.stdout), None, "installed".to_string())
+        }
+        Ok(output) => (
+            None,
+            None,
+            format!("error: {}", String::from_utf8_lossy(&output.stderr).trim()),
+        ),
+        Err(error) => (None, None, format!("unavailable: {error}")),
+    }
+}
+
+fn first_line(bytes: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+pub async fn check_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> RuntimeUpdateStatus {
+    let args = vec![
+        "--no-update-maintenance".to_string(),
+        "--output".to_string(),
+        "json".to_string(),
+        "components".to_string(),
+        "status".to_string(),
+        "dcc-cua".to_string(),
+    ];
+    match crate::sidecar::run_cli(app, &args).await {
+        Ok(output) if output.success => {
+            let value = parse_json(output.stdout.as_bytes());
+            RuntimeUpdateStatus {
+                component: "dcc-cua".to_string(),
+                installed_version: value
+                    .as_ref()
+                    .and_then(|item| item.get("version"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                installed_path: value
+                    .as_ref()
+                    .and_then(|item| item.get("path"))
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned),
+                status: value
+                    .as_ref()
+                    .and_then(|item| item.get("status"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string(),
+                update_supported: true,
+                message:
+                    "Official component status checked. Update uses the verified release manifest."
+                        .to_string(),
+            }
+        }
+        Ok(output) => RuntimeUpdateStatus {
+            component: "dcc-cua".to_string(),
+            installed_version: None,
+            installed_path: None,
+            status: "error".to_string(),
+            update_supported: false,
+            message: format!(
+                "dcc-mcp-cli component status failed: {}",
+                output.stderr.trim()
+            ),
+        },
+        Err(error) => RuntimeUpdateStatus {
+            component: "dcc-cua".to_string(),
+            installed_version: None,
+            installed_path: None,
+            status: "unavailable".to_string(),
+            update_supported: false,
+            message: format!("dcc-mcp-cli is unavailable: {error}"),
+        },
+    }
+}
+
+pub async fn update_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> Result<RuntimeUpdateStatus, String> {
+    let args = vec![
+        "--no-update-maintenance".to_string(),
+        "components".to_string(),
+        "ensure".to_string(),
+        "dcc-cua".to_string(),
+        "--yes".to_string(),
+    ];
+    let output = crate::sidecar::run_cli(app, &args).await?;
+    if !output.success {
+        return Err(format!("dcc-cua update failed: {}", output.stderr.trim()));
+    }
+    Ok(check_dcc_cua(app).await)
+}
+
+fn parse_json(output: &[u8]) -> Option<Value> {
+    let text = String::from_utf8_lossy(output);
+    text.lines()
+        .rev()
+        .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+}

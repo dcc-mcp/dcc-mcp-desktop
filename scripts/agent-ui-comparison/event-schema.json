@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dcc-mcp.local/schemas/agent-ui-comparison-events.v1.json",
+  "title": "DCC-MCP Agent UI comparison event fixture",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "fixture", "events"],
+  "properties": {
+    "schema": { "const": "dcc-mcp.agent-ui-comparison.events/v1" },
+    "fixture": {
+      "type": "object",
+      "required": ["id", "kind", "provenance", "sessionId", "runId", "agent", "subagent"]
+    },
+    "events": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["seq", "atMs", "type"],
+        "properties": {
+          "seq": { "type": "integer", "minimum": 1 },
+          "atMs": { "type": "number", "minimum": 0 },
+          "type": {
+            "enum": [
+              "session.started",
+              "message.user",
+              "assistant.text.delta",
+              "assistant.text.final",
+              "tool.started",
+              "tool.completed",
+              "diff.preview",
+              "dcc.result",
+              "approval.required",
+              "approval.resolved",
+              "run.completed"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

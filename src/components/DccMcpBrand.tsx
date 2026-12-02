@@ -6,9 +6,9 @@ interface DccMcpBrandProps {
 
 export default function DccMcpBrand({ size = 20, className = '', showLabel = true }: DccMcpBrandProps) {
   return (
-    <div className={`flex items-center gap-2 ${className}`}>
+    <span className={`flex items-center gap-2 ${className}`}>
       <img
-        src="/branding/dcc-mcp-desktop-mark.svg"
+        src="/branding/dcc-mcp-desktop-mark-transparent.svg"
         alt=""
         aria-hidden="true"
         width={size}
@@ -16,6 +16,6 @@ export default function DccMcpBrand({ size = 20, className = '', showLabel = tru
         className="shrink-0 object-contain"
       />
       {showLabel && <span className="font-semibold tracking-wide">dcc-mcp</span>}
-    </div>
+    </span>
   );
 }

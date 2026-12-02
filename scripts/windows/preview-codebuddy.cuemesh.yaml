@@ -1,0 +1,19 @@
+apiVersion: cuemesh.dev/v1
+kind: Team
+metadata:
+  manifest: dcc-desktop-codebuddy
+agents:
+  - id: codebuddy
+    type: workbuddy
+    name: CodeBuddy
+    provider: workbuddy
+    description: 本地 CodeBuddy ACP 运行时
+    entrypoints:
+      acp:
+        command: [codebuddy, --acp]
+        cwd: env:CUEMESH_WORKSPACE
+        delegation_parent: true
+        delegation_target: true
+    capabilities:
+      sessions: supported
+      acp: supported

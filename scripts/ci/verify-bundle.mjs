@@ -4,14 +4,10 @@ import path from 'node:path';
 const root = process.cwd();
 const platform = process.argv[2] ?? process.platform;
 const target = process.argv[3];
-const bundleDir = path.join(
-  root,
-  'src-tauri',
-  'target',
-  ...(target ? [target] : []),
-  'release',
-  'bundle',
-);
+const cargoTargetDir = process.env.CARGO_TARGET_DIR
+  ? path.resolve(process.env.CARGO_TARGET_DIR)
+  : path.join(root, 'src-tauri', 'target');
+const bundleDir = path.join(cargoTargetDir, ...(target ? [target] : []), 'release', 'bundle');
 const patterns = {
   win32: [/\.msi$/i, /\.exe$/i],
   darwin: [/\.dmg$/i],

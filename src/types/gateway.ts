@@ -1,20 +1,40 @@
 export type LifecycleState = 'connected' | 'running' | 'failed' | 'completed';
 export type SidecarState = 'stopped' | 'starting' | 'running' | 'failed';
+export type GatewayRegistryState =
+  | 'not_applicable'
+  | 'pending'
+  | 'confirmed'
+  | 'mismatch'
+  | 'unknown';
 
-export type GatewayIngress = 'cli' | 'mcp';
+export type GatewayIngress = 'cli' | 'mcp' | 'http';
+export type GatewayDataScope = 'verified_registry' | 'external_unverified';
 
 export type DccProtocol =
   | 'python_socket'
   | 'command_port'
   | 'editor_ws'
+  | 'gateway_http'
   | 'cua_window';
 
 export interface GatewayHealth {
   status: string;
-  version: string;
-  listen_mode: string;
-  address: string;
-  uptime_seconds: number;
+  reachable: boolean;
+  verified: boolean;
+  version: string | null;
+  pid: number | null;
+  instance_id: string | null;
+}
+
+export interface GatewayRegistryStatus {
+  state: GatewayRegistryState;
+  configured_dir: string | null;
+  reported_pid: number | null;
+  reported_instance_id: string | null;
+  registered_pid: number | null;
+  registered_instance_id: string | null;
+  registered_sentinel_path: string | null;
+  message: string;
 }
 
 export interface SidecarStatus {
@@ -26,15 +46,12 @@ export interface SidecarStatus {
   binary: string;
   host: string;
   port: number;
+  registry: GatewayRegistryStatus;
 }
 
 export interface GatewayRuntimeStatus {
   sidecar: SidecarStatus;
-  health: {
-    reachable: boolean;
-    status: string;
-    version: string | null;
-  };
+  health: GatewayHealth;
 }
 
 export interface SidecarLog {
@@ -51,6 +68,7 @@ export interface GatewayCallEvent {
     | 'call_failed'
     | 'instance_updated';
   trace_id: string;
+  request_id?: string;
   timestamp: string;
   ingress: GatewayIngress;
   agent: {
@@ -84,6 +102,9 @@ export interface GatewayCallEvent {
 
 export interface DccInstance {
   instance_id: string;
+  display_id?: string;
+  instance_type?: 'gui' | 'standalone';
+  files?: string[];
   dcc_app: string;
   version: string;
   pid: number;
@@ -94,8 +115,32 @@ export interface DccInstance {
   status: 'connected' | 'busy' | 'error';
   loaded_skills: string[];
   active_trace_id?: string;
+  gateway_scope?: GatewayDataScope;
+  gateway_url?: string;
+  registry_state?: GatewayRegistryState;
 }
 
 export interface GatewayCallRecord extends GatewayCallEvent {
   completed_at?: string;
+}
+
+export interface OpenApiOperation {
+  summary?: string;
+  description?: string;
+  tags?: string[];
+  operationId?: string;
+  parameters?: Array<Record<string, unknown>>;
+  requestBody?: Record<string, unknown>;
+  responses?: Record<string, Record<string, unknown>>;
+}
+
+export interface OpenApiDocument {
+  openapi?: string;
+  info?: {
+    title?: string;
+    version?: string;
+    description?: string;
+  };
+  servers?: Array<{ url?: string; description?: string }>;
+  paths: Record<string, Record<string, OpenApiOperation | Record<string, unknown>>>;
 }

@@ -1,0 +1,24 @@
+[package]
+name = "cuemesh-provider-fixture"
+version = "0.1.0"
+edition = "2021"
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "cuemesh-provider-fixture"
+path = "src/main.rs"
+
+# Portable template: scripts/tests/cuemesh-provider-integration.test.mjs copies
+# this project to an isolated directory and substitutes the explicit checkout.
+[dependencies]
+cuemesh-adapters = { path = "{{CUEMESH_BACKEND_ROOT}}/crates/cuemesh-adapters" }
+cuemesh-core = { path = "{{CUEMESH_BACKEND_ROOT}}/crates/cuemesh-core" }
+cuemesh-manifest = { path = "{{CUEMESH_BACKEND_ROOT}}/crates/cuemesh-manifest" }
+cuemesh-persist = { path = "{{CUEMESH_BACKEND_ROOT}}/crates/cuemesh-persist" }
+cuemesh-server = { path = "{{CUEMESH_BACKEND_ROOT}}/crates/cuemesh-server" }
+futures-util = "0.3.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }

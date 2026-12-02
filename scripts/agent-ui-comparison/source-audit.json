@@ -1,0 +1,56 @@
+{
+  "checkedAt": "2026-12-01",
+  "fixturePolicy": "Deterministic test fixture only; no live process, credential, window, or user session is accessed.",
+  "projects": {
+    "auroraview": {
+      "name": "AuroraView Agent UI",
+      "repository": "https://github.com/try-auroraview/auroraview-agent-ui",
+      "installedSnapshot": "0.1.0",
+      "license": "MIT",
+      "mode": "native-component",
+      "status": "available"
+    },
+    "assistantUi": {
+      "name": "assistant-ui",
+      "repository": "https://github.com/assistant-ui/assistant-ui",
+      "version": "0.15.38",
+      "license": "MIT",
+      "mode": "native-runtime-primitives",
+      "status": "available"
+    },
+    "agentElements": {
+      "name": "21st.dev Agent Elements",
+      "repository": "https://github.com/21st-dev/agent-elements",
+      "license": "MIT",
+      "mode": "source-adapted-slice",
+      "status": "partial",
+      "reason": "Agent Elements is a shadcn source registry, not a single npm package. The full AgentChat source requires ai, @tabler/icons-react, tailwind-merge, Tailwind v4, and the shadcn component tree. This harness adapts only the compact command/tool card and composer interaction patterns without installing dependencies."
+    },
+    "pierreDiffs": {
+      "name": "Pierre Diffs",
+      "repository": "https://github.com/pierrecomputer/pierre",
+      "version": "1.7.1",
+      "license": "Apache-2.0",
+      "mode": "native-component",
+      "status": "available-transitively",
+      "reason": "Installed at the Desktop root as a transitive dependency of @lobehub/ui. The comparison harness imports it directly; production adoption requires an explicit direct dependency decision."
+    },
+    "resizablePanels": {
+      "name": "react-resizable-panels",
+      "repository": "https://github.com/bvaughn/react-resizable-panels",
+      "version": "4.27.0",
+      "license": "MIT",
+      "mode": "native-component",
+      "status": "available"
+    },
+    "deepseekHarness": {
+      "name": "DeepSeek Harness Web",
+      "repository": "https://github.com/deepseek-ai/deepseek-harness",
+      "version": "0.2.2-rc.5",
+      "license": "MIT",
+      "mode": "contract-probe-only",
+      "status": "not-standalone",
+      "reason": "The installed Web entry constructs AppWebEntry and depends on server-injected modules and a stream base URL. The chat, tool, and approval packages declare Cordis lifecycle/context injection and client connection services. No component was mounted outside its native host or represented as DeepSeek-integrated."
+    }
+  }
+}

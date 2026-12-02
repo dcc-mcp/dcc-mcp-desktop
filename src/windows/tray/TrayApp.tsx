@@ -1,19 +1,172 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Activity, ExternalLink, RefreshCw, Settings, X } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { openMainWindow, quitApp } from '../../api/tauriCommands';
 import { useGatewayStore } from '../../stores/useGatewayStore';
-import type { GatewayRuntimeStatus } from '../../types/gateway';
+import type { DccInstance, GatewayCallEvent, GatewayRuntimeStatus } from '../../types/gateway';
 import { HubRoutingGraph } from './HubRoutingGraph';
 import { LiveCallStream } from './LiveCallStream';
 import DccMcpBrand from '../../components/DccMcpBrand';
+import { RecentAgents } from './RecentAgents';
+import { openCueMeshLocation, requestQuickPanelSnapshot } from './quickPanelClient';
+import {
+  QUICK_PANEL_SNAPSHOT_EVENT,
+  applyQuickPanelSnapshot,
+  type CueMeshOpenLocation,
+  type QuickPanelRecentSession,
+  type QuickPanelSnapshotCursor,
+  type QuickPanelSnapshotV1,
+} from './quickPanelContract';
+import './quickPanel.css';
 
-type TrayTab = 'agents' | 'instances' | 'skills' | 'routing';
+type TrayTab = 'instances' | 'skills' | 'routing' | 'calls';
+
+const emptySnapshotCursor: QuickPanelSnapshotCursor = { snapshot: null, revision: -1 };
+
+function errorDetail(cause: unknown) {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function RuntimeView({ tab, runtime, events, instances }: {
+  tab: TrayTab;
+  runtime: GatewayRuntimeStatus;
+  events: GatewayCallEvent[];
+  instances: DccInstance[];
+}) {
+  if (tab === 'routing') {
+    return <HubRoutingGraph state={runtime.health.reachable ? 'connected' : 'failed'} events={events} />;
+  }
+  if (tab === 'calls') return <LiveCallStream events={events} />;
+  if (tab === 'instances') {
+    return <div className="tray-runtime-list">
+      {instances.slice(0, 4).map((instance) => <div key={instance.instance_id} className="tray-runtime-item">
+        <span><strong>{instance.dcc_app}</strong><small>{instance.scene_basename || instance.instance_id}</small></span>
+        <span data-state={instance.status}>{instance.status}</span>
+      </div>)}
+      {!instances.length && <p>当前网关没有已注册实例</p>}
+    </div>;
+  }
+  const recentSkills = events.flatMap<string>(({ skill_action }) =>
+    typeof skill_action === 'string' && skill_action ? [skill_action] : []);
+  const skills = [...new Set(recentSkills)].slice(0, 5);
+  return <div className="tray-runtime-list">
+    {skills.map((skill) => <div key={skill} className="tray-runtime-item">
+      <span><strong>{skill}</strong><small>最近调用</small></span>
+      <span>{events.filter(({ skill_action }) => skill_action === skill).length} 次</span>
+    </div>)}
+    {!skills.length && <p>尚无 Skill 调用记录</p>}
+  </div>;
+}
 
 export default function TrayApp() {
   const [tab, setTab] = useState<TrayTab>('routing');
-  const { events, runtime, refreshGateway, connectGateway, setRuntime } = useGatewayStore();
+  const [snapshot, setSnapshot] = useState<QuickPanelSnapshotV1 | null>(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(true);
+  const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const cursor = useRef<QuickPanelSnapshotCursor>(emptySnapshotCursor);
+  const requestTimeout = useRef<number | undefined>(undefined);
+  const { events, runtime, instances, gatewayUrl, refreshGateway, connectGateway, setRuntime } = useGatewayStore();
+
+  const acceptSnapshot = useCallback((payload: unknown) => {
+    const decision = applyQuickPanelSnapshot(cursor.current, payload);
+    cursor.current = decision.cursor;
+    if (decision.accepted) {
+      window.clearTimeout(requestTimeout.current);
+      setSnapshot(decision.snapshot);
+      setSnapshotLoading(false);
+      setSnapshotError(null);
+      return;
+    }
+    if (decision.reason === 'stale' && cursor.current.snapshot) {
+      window.clearTimeout(requestTimeout.current);
+      setSnapshotLoading(false);
+      setSnapshotError(null);
+      return;
+    }
+    if (decision.reason === 'invalid') {
+      window.clearTimeout(requestTimeout.current);
+      setSnapshotLoading(false);
+      setSnapshotError('主窗口发布的最近 Agent 状态无效，已拒绝渲染。');
+    }
+  }, []);
+
+  const refreshSnapshot = useCallback(() => {
+    window.clearTimeout(requestTimeout.current);
+    setSnapshotLoading(true);
+    void requestQuickPanelSnapshot().catch((cause: unknown) => {
+      setSnapshotLoading(false);
+      setSnapshotError(`无法请求主窗口状态：${errorDetail(cause)}`);
+    });
+    requestTimeout.current = window.setTimeout(() => {
+      setSnapshotLoading(false);
+      setSnapshotError((current) => current ?? '主窗口尚未发布可用的 CueMesh 状态。');
+    }, 2500);
+  }, []);
+
+  const openLocation = useCallback(async (location: CueMeshOpenLocation) => {
+    setSnapshotError(null);
+    try {
+      await openCueMeshLocation(location);
+    } catch (cause) {
+      setSnapshotError(`主窗口定位暂不可用：${errorDetail(cause)}`);
+    }
+  }, []);
+
+  const openAgent = useCallback((current: QuickPanelSnapshotV1) => {
+    const agent = current.main_agent;
+    if (!agent) return;
+    if (agent.active_session_id) {
+      void openLocation({
+        kind: 'conversation',
+        context_id: current.context.context_id,
+        main_agent_id: agent.id,
+        session_id: agent.active_session_id,
+      });
+      return;
+    }
+    void openLocation({ kind: 'agent', context_id: current.context.context_id, main_agent_id: agent.id });
+  }, [openLocation]);
+
+  const openSession = useCallback((current: QuickPanelSnapshotV1, recent: QuickPanelRecentSession) => {
+    const agent = current.main_agent;
+    if (!agent || recent.agent_id !== agent.id) {
+      setSnapshotError('会话与当前主 Agent 不匹配，已拒绝打开。');
+      return;
+    }
+    void openLocation({
+      kind: 'conversation',
+      context_id: current.context.context_id,
+      main_agent_id: agent.id,
+      session_id: recent.id,
+    });
+  }, [openLocation]);
+
+  const openDesktop = useCallback(() => {
+    if (!snapshot) {
+      void openMainWindow('agents');
+      return;
+    }
+    openAgent(snapshot);
+  }, [openAgent, snapshot]);
+
+  const openSettings = useCallback(() => {
+    void openLocation({
+      kind: 'settings',
+      context_id: snapshot?.context.context_id,
+      section: 'agents',
+    });
+  }, [openLocation, snapshot]);
+
+  const onPanelKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      void getCurrentWindow().hide();
+    } else if ((event.ctrlKey || event.metaKey) && event.key === ',') {
+      event.preventDefault();
+      openSettings();
+    }
+  }, [openSettings]);
 
   useEffect(() => {
     let disposed = false;
@@ -22,65 +175,76 @@ export default function TrayApp() {
     const unlistenStatus = listen<GatewayRuntimeStatus>('gateway://status', ({ payload }) => {
       setRuntime(payload);
     });
-    const unlistenPromise = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+    const unlistenSnapshot = listen<unknown>(QUICK_PANEL_SNAPSHOT_EVENT, ({ payload }) => {
+      if (!disposed) acceptSnapshot(payload);
+    });
+    const unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (!focused && !disposed) {
         void getCurrentWindow().hide();
+      } else if (focused && !disposed) {
+        refreshSnapshot();
       }
     });
+    refreshSnapshot();
     return () => {
       disposed = true;
+      window.clearTimeout(requestTimeout.current);
       stopGatewayEvents();
       void unlistenStatus.then((unlisten) => unlisten());
-      void unlistenPromise.then((unlisten) => unlisten());
+      void unlistenSnapshot.then((unlisten) => unlisten());
+      void unlistenFocus.then((unlisten) => unlisten());
     };
-  }, [connectGateway, refreshGateway, setRuntime]);
+  }, [acceptSnapshot, connectGateway, gatewayUrl, refreshGateway, refreshSnapshot, setRuntime]);
 
   return (
-    <div className="magpie-panel flex h-full w-full flex-col overflow-hidden text-[#ececef]">
-      <header className="flex h-[48px] shrink-0 items-center justify-between border-b border-[#29292e] px-3" data-tauri-drag-region>
+    <div className="magpie-panel tray-shell flex h-full w-full flex-col overflow-hidden text-[#ececef]"
+      onKeyDown={onPanelKeyDown}>
+      <header className="flex h-[42px] shrink-0 items-center justify-between border-b border-[#29292e] px-3" data-tauri-drag-region>
         <div className="flex items-center gap-2">
-          <DccMcpBrand size={24} showLabel={false} />
+          <DccMcpBrand size={22} showLabel={false} />
           <div>
-            <div className="text-[12px] font-semibold tracking-wide">dcc-mcp</div>
-            <div className="font-mono text-[9px] text-[#5c5c62]">QUICK PANEL</div>
+            <div className="text-[11.5px] font-semibold tracking-wide">DCC-MCP Desktop</div>
+            <div className="font-mono text-[8.5px] tracking-[0.08em] text-[#5c5c62]">QUICK PANEL</div>
           </div>
         </div>
-        <div className="flex items-center gap-1 text-[#8e8e93]">
-          <button type="button" className="rounded p-1.5 hover:bg-[#242428] hover:text-[#ececef]" title="刷新" onClick={() => void refreshGateway()}>
-            <RefreshCw size={14} />
-          </button>
-          <button type="button" className="rounded p-1.5 hover:bg-[#242428] hover:text-[#ececef]" title="设置" onClick={() => void openMainWindow('settings')}>
-            <Settings size={14} />
-          </button>
-        </div>
+        <span className="font-mono text-[9px] text-[#68686f]">{snapshot?.context.state === 'connected' ? 'LIVE' : snapshot?.context.state === 'reconnecting' ? 'SYNC' : 'OFFLINE'}</span>
       </header>
 
-      <nav className="grid grid-cols-4 gap-0.5 border-b border-[#222225] p-2">
+      <RecentAgents snapshot={snapshot} loading={snapshotLoading} error={snapshotError}
+        onOpenAgent={openAgent} onOpenSession={openSession} onRefresh={refreshSnapshot} />
+
+      <nav className="tray-quick-nav" aria-label="快速面板视图" role="tablist">
         {([
-          ['agents', `Agent ${new Set(events.map((event) => event.agent.id)).size}`],
-          ['instances', `实例 ${new Set(events.map((event) => event.target.instance_id)).size}`],
+          ['instances', `实例 ${instances.length}`],
           ['skills', `技能 ${new Set(events.map((event) => event.skill_action)).size}`],
           ['routing', '路由'],
+          ['calls', `调用 ${events.length}`],
         ] as Array<[TrayTab, string]>).map(([value, label]) => (
-          <button key={value} type="button" onClick={() => setTab(value)} className={`relative rounded px-1 py-1.5 text-[10px] transition-colors duration-200 ${tab === value ? 'bg-[#e4e4e7] font-medium text-[#141415]' : 'text-[#8e8e93] hover:bg-[#202024] hover:text-[#ececef]'}`}>
+          <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => setTab(value)}>
             {label}
           </button>
         ))}
       </nav>
 
-      <div className="flex h-[34px] shrink-0 items-center justify-between border-b border-[#222225] px-3 text-[10px]">
-        <span className="flex items-center gap-1.5 text-[#8e8e93]"><Activity size={12} className={runtime.health.reachable ? 'text-[#22c55e]' : 'text-[#ef4444]'} /> {runtime.sidecar.state} · {events.length} 次调用 · CLI {events.filter((event) => event.ingress === 'cli').length} / MCP {events.filter((event) => event.ingress === 'mcp').length}</span>
-        <button type="button" className="flex items-center gap-1 text-[#d4d4d8] hover:text-white" onClick={() => void openMainWindow('topology')}>打开路由 <ExternalLink size={11} /></button>
+      <div className="tray-health-line">
+        <span><Activity size={11} className={runtime.health.verified ? 'text-[#22c55e]' : runtime.health.reachable ? 'text-[#eab978]' : 'text-[#ef4444]'} /><strong>{runtime.health.verified ? 'verified' : runtime.health.reachable ? 'external' : runtime.sidecar.state}</strong> · {events.length} 次调用</span>
+        <button type="button" className="flex items-center gap-1" onClick={() => void openMainWindow('topology')}>路由 <ExternalLink size={10} /></button>
       </div>
 
-      <div key={tab} className="magpie-tab-view">
-        {tab === 'routing' ? <HubRoutingGraph state={runtime.health.reachable ? 'connected' : 'failed'} events={events} /> : <div className="flex h-[150px] items-center justify-center text-[11px] text-[#71717a]">{tab === 'agents' ? 'Agent 接入状态' : tab === 'instances' ? 'DCC 实例状态' : '已加载技能状态'}</div>}
+      <div key={tab} className="tray-runtime-view magpie-tab-view" role="tabpanel">
+        <RuntimeView tab={tab} runtime={runtime} events={events} instances={instances} />
       </div>
-      <LiveCallStream events={events} />
 
-      <footer className="flex h-[48px] shrink-0 items-center justify-end gap-2 border-t border-[#29292e] px-3">
-        <button type="button" onClick={() => void openMainWindow()} className="rounded bg-[#e4e4e7] px-2.5 py-1.5 text-[10px] font-medium text-[#141415] hover:bg-white">打开主窗口</button>
-        <button type="button" onClick={() => void quitApp()} className="flex items-center gap-1 rounded border border-[#35353b] px-2.5 py-1.5 text-[10px] text-[#a1a1aa] hover:border-[#55555d] hover:text-[#ececef]"><X size={11} /> 退出</button>
+      <footer className="tray-panel-footer" aria-label="应用操作">
+        <button type="button" className="tray-action-row" onClick={openDesktop}>
+          <span>打开 DCC-MCP Desktop</span><span />
+        </button>
+        <button type="button" className="tray-action-row" onClick={openSettings}>
+          <span className="flex items-center gap-2"><Settings size={13} />设置…</span><small>Ctrl+,</small>
+        </button>
+        <button type="button" className="tray-action-row" data-tone="danger" onClick={() => void quitApp()}>
+          <span className="flex items-center gap-2"><X size={13} />退出 DCC-MCP Desktop</span><span />
+        </button>
       </footer>
     </div>
   );

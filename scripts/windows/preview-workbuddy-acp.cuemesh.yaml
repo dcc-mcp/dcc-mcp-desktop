@@ -1,0 +1,18 @@
+apiVersion: cuemesh.dev/v1
+kind: Team
+metadata:
+  manifest: dcc-desktop-workbuddy-acp
+agents:
+  - id: workbuddy-acp
+    type: workbuddy
+    name: WorkBuddy
+    provider: workbuddy
+    description: 本机 WorkBuddy ACP 运行时
+    entrypoints:
+      acp:
+        protocol: workbuddy-http-acp
+        managed: true
+        cwd: env:CUEMESH_WORKSPACE
+    capabilities:
+      sessions: supported
+      acp: supported
