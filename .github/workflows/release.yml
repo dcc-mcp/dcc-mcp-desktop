@@ -54,6 +54,9 @@ jobs:
         run: vx node scripts/ci/check-version.mjs ${{ github.ref_name }}
         shell: bash
       - name: Build Tauri bundles
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
       - name: Start both pinned sidecars on the target OS
         run: vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
@@ -63,7 +66,7 @@ jobs:
         shell: bash
         run: |
           find src-tauri/target/${{ matrix.platform }}/release/bundle -type f \
-            \( -iname '*.exe' -o -iname '*.msi' -o -iname '*.dmg' -o -iname '*.AppImage' -o -iname '*.deb' \) \
+            \( -iname '*.exe' -o -iname '*.msi' -o -iname '*.dmg' -o -iname '*.AppImage' -o -iname '*.deb' -o -iname '*.sig' \) \
             -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS-${{ matrix.platform }}.txt
           cat SHA256SUMS-${{ matrix.platform }}.txt
       - name: Upload release artifacts
@@ -76,6 +79,7 @@ jobs:
             src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.dmg
             src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.AppImage
             src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.deb
+            src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.sig
             SHA256SUMS-${{ matrix.platform }}.txt
           if-no-files-found: error
 
@@ -94,10 +98,16 @@ jobs:
           test "$(find release-artifacts -type f \( -iname '*.msi' -o -iname '*.exe' \) | wc -l)" -ge 2
           test "$(find release-artifacts -type f -iname '*.dmg' | wc -l)" -ge 1
           test "$(find release-artifacts -type f \( -iname '*.AppImage' -o -iname '*.deb' \) | wc -l)" -ge 2
+          test "$(find release-artifacts -type f -iname '*.sig' | wc -l)" -ge 3
+      - name: Create updater manifest
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: node scripts/ci/create-updater-manifest.mjs release-artifacts "${GITHUB_REF_NAME}"
       - name: Publish draft release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          draft: true
-          files: release-artifacts/**/*
+          draft: false
+          files: |
+            release-artifacts/**/*
+            release-artifacts/latest.json
           fail_on_unmatched_files: true

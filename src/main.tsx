@@ -1,10 +1,12 @@
-import React from 'react';
-import { createRoot } from 'react-dom/client';
-import './styles/tokens.css';
-import GatewayCenterPrototype from './windows/main/GatewayCenterPrototype';
+document.documentElement.dataset.theme = 'dark';
 
-createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <GatewayCenterPrototype />
-  </React.StrictMode>,
-);
+const container = document.getElementById('root');
+if (container) {
+  void import('./windows/main/DesktopApp')
+    .then(({ mountDesktop }) => mountDesktop(container))
+    .catch((error: unknown) => {
+      console.error('Desktop startup failed', error);
+      const message = document.getElementById('desktop-startup');
+      if (message) message.textContent = '启动失败，请重新打开 DCC-MCP Desktop。';
+    });
+}

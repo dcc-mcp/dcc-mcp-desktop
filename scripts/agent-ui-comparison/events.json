@@ -1,0 +1,139 @@
+{
+  "schema": "dcc-mcp.agent-ui-comparison.events/v1",
+  "fixture": {
+    "id": "dcc-personal-agent-parity-001",
+    "kind": "deterministic-test-fixture",
+    "provenance": "Authored for UI comparison. This is not a capture of live CueMesh, ACP, or DCC data.",
+    "sessionId": "fixture-session-001",
+    "runId": "fixture-run-001",
+    "agent": {
+      "id": "personal-agent",
+      "name": "DCC MCP Personal Agent"
+    },
+    "subagent": {
+      "id": "scene-inspector",
+      "name": "Scene inspector"
+    }
+  },
+  "events": [
+    {
+      "seq": 1,
+      "atMs": 0,
+      "type": "session.started",
+      "sessionId": "fixture-session-001",
+      "runId": "fixture-run-001",
+      "agentId": "personal-agent",
+      "agentName": "DCC MCP Personal Agent"
+    },
+    {
+      "seq": 2,
+      "atMs": 40,
+      "type": "message.user",
+      "messageId": "fixture-user-001",
+      "content": "Inspect the Blender scene and prepare one small, reversible change."
+    },
+    {
+      "seq": 3,
+      "atMs": 120,
+      "type": "assistant.text.delta",
+      "messageId": "fixture-assistant-001",
+      "delta": "I’m checking the scene through the Blender subagent and keeping the proposed edit small."
+    },
+    {
+      "seq": 4,
+      "atMs": 260,
+      "type": "tool.started",
+      "activity": {
+        "id": "fixture-command-001",
+        "kind": "command",
+        "status": "running",
+        "command": "blender --background fixtures/demo-scene.blend --python-expr inspect_scene.py",
+        "cwd": "scripts/agent-ui-comparison",
+        "startedAt": "2026-12-01T10:00:00.000Z"
+      }
+    },
+    {
+      "seq": 5,
+      "atMs": 460,
+      "type": "tool.completed",
+      "activityId": "fixture-command-001",
+      "status": "completed",
+      "output": "Fixture scene inspected: 3 objects, 1 camera, 1 light.",
+      "exitCode": 0,
+      "endedAt": "2026-12-01T10:00:02.280Z"
+    },
+    {
+      "seq": 6,
+      "atMs": 620,
+      "type": "diff.preview",
+      "activity": {
+        "id": "fixture-diff-001",
+        "kind": "diff",
+        "status": "completed",
+        "path": "scripts/agent-ui-comparison/fixtures/dcc-scene.ts",
+        "patch": "diff --git a/scripts/agent-ui-comparison/fixtures/dcc-scene.ts b/scripts/agent-ui-comparison/fixtures/dcc-scene.ts\nindex 1111111..2222222 100644\n--- a/scripts/agent-ui-comparison/fixtures/dcc-scene.ts\n+++ b/scripts/agent-ui-comparison/fixtures/dcc-scene.ts\n@@ -1,8 +1,10 @@\n export type Scene = { name: string; objects: unknown[] };\n export const requestedDcc = \"blender\";\n-export const autoRoute = false;\n+export const autoRoute = true;\n+export const routedSkill = \"dcc-mcp-blender/scene.inspect\";\n export function describeScene(scene: Scene) {\n-  return `Scene: ${scene.name}\\n${scene.objects.length} objects`;\n+  return `${scene.name}: ${scene.objects.length} objects`;\n }\n+",
+        "startedAt": "2026-12-01T10:00:02.300Z",
+        "endedAt": "2026-12-01T10:00:02.420Z"
+      }
+    },
+    {
+      "seq": 7,
+      "atMs": 780,
+      "type": "dcc.result",
+      "activity": {
+        "id": "fixture-dcc-001",
+        "kind": "tool",
+        "status": "completed",
+        "name": "dcc.scene.inspect",
+        "input": "DCC: Blender; fixture scene",
+        "output": "3 objects · camera · light · reversible edit candidate",
+        "startedAt": "2026-12-01T10:00:02.250Z",
+        "endedAt": "2026-12-01T10:00:02.500Z"
+      },
+      "presentation": {
+        "dcc": "Blender",
+        "instance": "fixture-instance",
+        "skill": "dcc-mcp-blender/scene.inspect",
+        "summary": "Scene structure is available for the proposed edit."
+      }
+    },
+    {
+      "seq": 8,
+      "atMs": 920,
+      "type": "approval.required",
+      "approval": {
+        "id": "fixture-approval-001",
+        "title": "Apply reversible DCC routing change",
+        "summary": "Allow the Blender skill route in the comparison fixture.",
+        "risk": "low"
+      }
+    },
+    {
+      "seq": 9,
+      "atMs": 1080,
+      "type": "assistant.text.delta",
+      "messageId": "fixture-assistant-001",
+      "delta": " The command completed and a compact diff is ready. Approval is required before the preview can be marked ready."
+    },
+    {
+      "seq": 10,
+      "atMs": 1240,
+      "type": "approval.resolved",
+      "approvalId": "fixture-approval-001",
+      "decision": "approved"
+    },
+    {
+      "seq": 11,
+      "atMs": 1360,
+      "type": "assistant.text.final",
+      "messageId": "fixture-assistant-001",
+      "content": "The fixture scene is ready. I found 3 objects, prepared a small Blender route change, and kept the command and diff collapsed for inspection."
+    },
+    {
+      "seq": 12,
+      "atMs": 1480,
+      "type": "run.completed",
+      "finishReason": "stop"
+    }
+  ]
+}

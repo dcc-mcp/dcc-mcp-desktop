@@ -1,0 +1,202 @@
+.cm-turn-skill-picker {
+  position: relative;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  color: var(--cm-text, #e7e7e8);
+  font: inherit;
+  line-height: 1.45;
+}
+
+.cm-turn-skill-picker > summary {
+  display: inline-flex;
+  min-height: 2rem;
+  max-width: 100%;
+  align-items: center;
+  gap: .32rem;
+  padding: .28rem .48rem;
+  border: 1px solid var(--cm-edge, #28282b);
+  border-radius: .45rem;
+  color: var(--cm-muted, #89898f);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  list-style: none;
+  white-space: nowrap;
+}
+
+.cm-turn-skill-picker > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cm-turn-skill-picker > summary:hover,
+.cm-turn-skill-picker[open] > summary {
+  color: var(--cm-text, #e7e7e8);
+  background: var(--cm-active, #252528);
+}
+
+.cm-turn-skill-picker > summary > svg:first-child {
+  flex: none;
+}
+
+.cm-turn-skill-trigger-label {
+  color: inherit;
+  font-size: .72rem;
+  font-weight: 560;
+}
+
+.cm-turn-skill-summary {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--cm-subtle, #626268);
+  font-size: .69rem;
+  text-overflow: ellipsis;
+}
+
+.cm-turn-skill-chevron {
+  flex: none;
+  color: var(--cm-subtle, #626268);
+  transition: transform 140ms ease;
+}
+
+.cm-turn-skill-picker[open] .cm-turn-skill-chevron {
+  transform: rotate(180deg);
+}
+
+.cm-turn-skill-panel {
+  display: grid;
+  width: min(21rem, calc(100vw - 2rem));
+  max-height: min(24rem, 55vh);
+  gap: .5rem;
+  margin-top: .35rem;
+  padding: .68rem;
+  overflow-y: auto;
+  border: 1px solid var(--cm-edge, #28282b);
+  border-radius: .58rem;
+  background: var(--cm-panel, #111113);
+  box-shadow: 0 .7rem 1.8rem rgb(0 0 0 / 24%);
+  color: var(--cm-text, #e7e7e8);
+  font: inherit;
+}
+
+.cm-turn-skill-description,
+.cm-turn-skill-hint,
+.cm-turn-skill-warning,
+.cm-turn-skill-limit,
+.cm-turn-skill-unavailable {
+  margin: 0;
+  color: var(--cm-muted, #89898f);
+  font: inherit;
+  font-size: .7rem;
+}
+
+.cm-turn-skill-description {
+  display: flex;
+  align-items: flex-start;
+  gap: .35rem;
+}
+
+.cm-turn-skill-description svg {
+  flex: none;
+  margin-top: .06rem;
+}
+
+.cm-turn-skill-modes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .28rem;
+}
+
+.cm-turn-skill-modes button {
+  min-height: 1.9rem;
+  padding: .3rem .45rem;
+  border: 1px solid var(--cm-edge, #28282b);
+  border-radius: .4rem;
+  color: var(--cm-muted, #89898f);
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  font-size: .7rem;
+}
+
+.cm-turn-skill-modes button:hover:not(:disabled) {
+  color: var(--cm-text, #e7e7e8);
+  background: var(--cm-active, #252528);
+}
+
+.cm-turn-skill-modes button[aria-pressed='true'] {
+  border-color: #414146;
+  color: var(--cm-text, #e7e7e8);
+  background: var(--cm-active, #252528);
+}
+
+.cm-turn-skill-options {
+  display: grid;
+  gap: .18rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cm-turn-skill-options label {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: .48rem;
+  padding: .38rem .42rem;
+  border-radius: .38rem;
+  cursor: pointer;
+}
+
+.cm-turn-skill-options label:hover:not([data-disabled]),
+.cm-turn-skill-options label[data-checked] {
+  background: var(--cm-active, #252528);
+}
+
+.cm-turn-skill-options label[data-disabled] {
+  cursor: default;
+  opacity: .48;
+}
+
+.cm-turn-skill-options input {
+  flex: none;
+  accent-color: var(--cm-accent, #d8d3c7);
+}
+
+.cm-turn-skill-option-copy {
+  display: grid;
+  min-width: 0;
+  gap: .04rem;
+  font: inherit;
+  font-size: .72rem;
+  overflow-wrap: anywhere;
+}
+
+.cm-turn-skill-option-copy small {
+  color: var(--cm-subtle, #626268);
+  font: inherit;
+  font-size: .66rem;
+}
+
+.cm-turn-skill-warning {
+  color: #d8b994;
+}
+
+.cm-turn-skill-limit {
+  color: var(--cm-subtle, #626268);
+}
+
+.cm-turn-skill-picker[data-disabled] > summary {
+  cursor: default;
+}
+
+.cm-turn-skill-picker :focus-visible {
+  outline: 2px solid #c6c1b6;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-turn-skill-chevron {
+    transition: none;
+  }
+}

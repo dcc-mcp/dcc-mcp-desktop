@@ -1,6 +1,6 @@
 [package]
 name = "dcc-mcp-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "Tauri shell for the dcc-mcp desktop gateway client"
 authors = ["DCC-MCP Team"]
 edition = "2021"
@@ -9,11 +9,21 @@ edition = "2021"
 tauri-build = { version = "2.5.1", features = [] }
 
 [dependencies]
+base64 = "0.22"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2.9.0", features = ["tray-icon"] }
+tauri-plugin-process = "2.4.0"
 tauri-plugin-shell = "2"
+tauri-plugin-updater = "2.14.1"
+
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-single-instance = "2.5"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 default = ["custom-protocol"]
+
+[dev-dependencies]
+tauri = { version = "2.9.0", features = ["test"] }

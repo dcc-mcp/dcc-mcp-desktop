@@ -1,0 +1,32 @@
+diff --git a/crates/cuemesh-server/src/lib.rs b/crates/cuemesh-server/src/lib.rs
+index 5a1c27e..922bdc7 100644
+--- a/crates/cuemesh-server/src/lib.rs
++++ b/crates/cuemesh-server/src/lib.rs
+@@ -2304,6 +2318,10 @@ async fn acp_send_request(
+     delta_sink: Option<DeltaSink<'_>>,
+ ) -> Result<Value, ServerError> {
+     let request_id = request.get("id").cloned().unwrap_or(Value::Null);
++    let session_id = request
++        .pointer("/params/sessionId")
++        .and_then(Value::as_str)
++        .filter(|id| !id.is_empty());
+     let mut line = serde_json::to_vec(&request)?;
+     line.push(b'\n');
+     process.stdin.write_all(&line).await.map_err(|error| {
+@@ -2333,7 +2351,15 @@ async fn acp_send_request(
+                     ServerError::InvalidRequest(format!("ACP response is not JSON-RPC: {error}"))
+                 })?;
+             if response.get("method").is_some() {
+-                if response.get("method").and_then(Value::as_str) == Some("session/update") {
++                let matching_session = session_id.is_some_and(|id| {
++                    response
++                        .pointer("/params/sessionId")
++                        .and_then(Value::as_str)
++                        == Some(id)
++                });
++                if matching_session
++                    && response.get("method").and_then(Value::as_str) == Some("session/update")
++                {
+                     let delta = extract_acp_text(&response);
+                     process.output.push_str(&delta);
+                     emit_prompt_delta(delta_sink, &delta).await?;

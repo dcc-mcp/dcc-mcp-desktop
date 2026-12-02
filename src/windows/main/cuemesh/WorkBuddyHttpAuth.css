@@ -1,0 +1,503 @@
+.cm-workbuddy-auth {
+  display: grid;
+  gap: 0.8rem;
+  padding: 1rem;
+  border: 1px solid var(--cm-edge, #2d2d30);
+  border-radius: 0.72rem;
+  background: var(--cm-panel, #171719);
+  color: var(--cm-text, #e7e7e8);
+  font: inherit;
+  line-height: 1.5;
+}
+
+.cm-workbuddy-auth__header,
+.cm-workbuddy-auth__title,
+.cm-workbuddy-auth__status,
+.cm-workbuddy-auth__runtime-header,
+.cm-workbuddy-auth__runtime-status,
+.cm-workbuddy-auth__warning,
+.cm-workbuddy-auth__loading,
+.cm-workbuddy-auth__actions button,
+.cm-workbuddy-auth__runtime-actions button,
+.cm-workbuddy-auth__official-action button {
+  display: flex;
+  align-items: center;
+}
+
+.cm-workbuddy-auth__runtime {
+  display: grid;
+  gap: 0.58rem;
+  padding-bottom: 0.85rem;
+  border-bottom: 1px solid var(--cm-edge, #2d2d30);
+}
+
+.cm-workbuddy-auth__runtime-header {
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.cm-workbuddy-auth__runtime-header h5,
+.cm-workbuddy-auth__runtime-header p,
+.cm-workbuddy-auth__runtime-detail,
+.cm-workbuddy-auth__runtime-login,
+.cm-workbuddy-auth__runtime-error,
+.cm-workbuddy-auth__runtime-notice,
+.cm-workbuddy-auth__runtime-boundary {
+  margin: 0;
+}
+
+.cm-workbuddy-auth__runtime-header h5 {
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 620;
+}
+
+.cm-workbuddy-auth__runtime-header p,
+.cm-workbuddy-auth__runtime-detail,
+.cm-workbuddy-auth__runtime-login,
+.cm-workbuddy-auth__runtime-boundary {
+  color: var(--cm-muted, #8e8e93);
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.cm-workbuddy-auth__runtime-status {
+  flex: none;
+  gap: 0.28rem;
+  padding: 0.15rem 0.42rem;
+  border: 1px solid var(--cm-edge, #2d2d30);
+  border-radius: 999px;
+  color: var(--cm-muted, #8e8e93);
+  background: #1d1d20;
+  font: inherit;
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
+
+.cm-workbuddy-auth__runtime[data-state='initialized'] .cm-workbuddy-auth__runtime-status {
+  border-color: #465249;
+  color: #b8c9b8;
+  background: #1d241f;
+}
+
+.cm-workbuddy-auth__runtime[data-state='installed'] .cm-workbuddy-auth__runtime-status,
+.cm-workbuddy-auth__runtime[data-state='starting'] .cm-workbuddy-auth__runtime-status,
+.cm-workbuddy-auth__runtime[data-state='loading'] .cm-workbuddy-auth__runtime-status,
+.cm-workbuddy-auth__runtime[data-state='checking'] .cm-workbuddy-auth__runtime-status,
+.cm-workbuddy-auth__runtime[data-state='unsupported'] .cm-workbuddy-auth__runtime-status {
+  border-color: #544b3d;
+  color: #d2b98f;
+  background: #252119;
+}
+
+.cm-workbuddy-auth__runtime[data-state='error'] .cm-workbuddy-auth__runtime-status {
+  border-color: #5a3d3d;
+  color: #d1a3a0;
+  background: #261c1c;
+}
+
+.cm-workbuddy-auth__runtime-status svg {
+  animation: cm-workbuddy-auth-spin 1.2s linear infinite;
+}
+
+.cm-workbuddy-auth__runtime-login {
+  color: #bdb8ae;
+}
+
+.cm-workbuddy-auth__runtime-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.cm-workbuddy-auth__runtime-error {
+  color: #d1a3a0;
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.cm-workbuddy-auth__runtime-failure {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.55rem 0.62rem;
+  border: 1px solid #5a3d3d;
+  border-radius: 0.48rem;
+  color: #d1a3a0;
+  background: #261c1c;
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.cm-workbuddy-auth__runtime-failure strong,
+.cm-workbuddy-auth__runtime-failure p {
+  margin: 0;
+}
+
+.cm-workbuddy-auth__runtime-failure strong {
+  font-weight: 620;
+}
+
+.cm-workbuddy-auth__runtime-failure p {
+  color: #baa09d;
+}
+
+.cm-workbuddy-auth__runtime-notice {
+  color: #b8c9b8;
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.cm-workbuddy-auth__runtime-boundary {
+  color: var(--cm-subtle, #68686e);
+}
+
+.cm-workbuddy-auth__header {
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.cm-workbuddy-auth__title {
+  min-width: 0;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+.cm-workbuddy-auth__title > svg {
+  flex: none;
+  margin-top: 0.12rem;
+  color: var(--cm-accent, #d8d3c7);
+}
+
+.cm-workbuddy-auth__title h5,
+.cm-workbuddy-auth__title p,
+.cm-workbuddy-auth__status-detail,
+.cm-workbuddy-auth__warning p,
+.cm-workbuddy-auth__privacy,
+.cm-workbuddy-auth__feedback p,
+.cm-workbuddy-auth__cancel-note,
+.cm-workbuddy-auth__empty,
+.cm-workbuddy-auth__notice,
+.cm-workbuddy-auth__methods p {
+  margin: 0;
+}
+
+.cm-workbuddy-auth__title h5 {
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 620;
+}
+
+.cm-workbuddy-auth__title p,
+.cm-workbuddy-auth__status-detail,
+.cm-workbuddy-auth__privacy,
+.cm-workbuddy-auth__cancel-note,
+.cm-workbuddy-auth__empty,
+.cm-workbuddy-auth__methods p {
+  color: var(--cm-muted, #8e8e93);
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.cm-workbuddy-auth__status {
+  flex: none;
+  gap: 0.3rem;
+  min-height: 1.55rem;
+  padding: 0.16rem 0.45rem;
+  border: 1px solid var(--cm-edge, #2d2d30);
+  border-radius: 999px;
+  color: var(--cm-muted, #8e8e93);
+  background: #1d1d20;
+  font: inherit;
+  font-size: 0.68rem;
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.cm-workbuddy-auth__status[data-state='verified'] {
+  border-color: #465249;
+  color: #b8c9b8;
+  background: #1d241f;
+}
+
+.cm-workbuddy-auth__status[data-state='authorizing'],
+.cm-workbuddy-auth__status[data-state='cancelling'],
+.cm-workbuddy-auth__status[data-state='loading'],
+.cm-workbuddy-auth__status[data-state='expired'] {
+  border-color: #544b3d;
+  color: #d2b98f;
+  background: #252119;
+}
+
+.cm-workbuddy-auth__status[data-state='error'] {
+  border-color: #5a3d3d;
+  color: #d1a3a0;
+  background: #261c1c;
+}
+
+.cm-workbuddy-auth__status[data-state='loading'] svg,
+.cm-workbuddy-auth__status[data-state='authorizing'] svg,
+.cm-workbuddy-auth__status[data-state='cancelling'] svg,
+.cm-workbuddy-auth__loading svg {
+  animation: cm-workbuddy-auth-spin 1.2s linear infinite;
+}
+
+.cm-workbuddy-auth__warning {
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.65rem 0.7rem;
+  border: 1px solid #4d4334;
+  border-radius: 0.52rem;
+  color: #c8b69a;
+  background: #211e18;
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.cm-workbuddy-auth__warning > svg {
+  flex: none;
+  margin-top: 0.1rem;
+}
+
+.cm-workbuddy-auth__warning strong {
+  margin-right: 0.35rem;
+  color: #ddc9aa;
+  font-weight: 620;
+}
+
+.cm-workbuddy-auth__privacy,
+.cm-workbuddy-auth__cancel-note {
+  color: var(--cm-subtle, #68686e);
+}
+
+.cm-workbuddy-auth__loading {
+  gap: 0.42rem;
+  min-height: 2rem;
+  color: var(--cm-muted, #8e8e93);
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.cm-workbuddy-auth__methods {
+  display: grid;
+  min-width: 0;
+  gap: 0.42rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.cm-workbuddy-auth__methods legend {
+  margin-bottom: 0.2rem;
+  color: #c8c5bd;
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 580;
+}
+
+.cm-workbuddy-auth__method-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: 0.35rem;
+}
+
+.cm-workbuddy-auth__method-list label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.12rem 0.48rem;
+  min-height: 2.45rem;
+  padding: 0.42rem 0.55rem;
+  border: 1px solid var(--cm-edge, #2d2d30);
+  border-radius: 0.48rem;
+  color: #c6c2ba;
+  background: #1c1c1f;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.73rem;
+}
+
+.cm-workbuddy-auth__method-list label[data-selected] {
+  border-color: #514d46;
+  background: #242321;
+}
+
+.cm-workbuddy-auth__methods:disabled .cm-workbuddy-auth__method-list label {
+  cursor: default;
+  opacity: 0.64;
+}
+
+.cm-workbuddy-auth__method-list input {
+  grid-row: 1 / span 2;
+  margin: 0;
+  accent-color: #d8d3c7;
+}
+
+.cm-workbuddy-auth__method-list code {
+  color: var(--cm-subtle, #68686e);
+  font: inherit;
+  font-size: 0.64rem;
+}
+
+.cm-workbuddy-auth__feedback {
+  display: grid;
+  justify-items: start;
+  gap: 0.45rem;
+}
+
+.cm-workbuddy-auth__feedback [role='alert'] {
+  color: #d1a3a0;
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.cm-workbuddy-auth__feedback-error {
+  margin: 0;
+  color: #d1a3a0;
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.cm-workbuddy-auth__official-action {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.62rem 0.7rem;
+  border: 1px solid #45423b;
+  border-radius: 0.52rem;
+  background: #1c1c1e;
+}
+
+.cm-workbuddy-auth__official-action[data-state='ready'] {
+  border-color: #465249;
+  background: #1d241f;
+}
+
+.cm-workbuddy-auth__official-action[data-state='unavailable'] {
+  border-color: #5a3d3d;
+  background: #211b1b;
+}
+
+.cm-workbuddy-auth__official-copy {
+  display: grid;
+  min-width: 0;
+  gap: 0.16rem;
+}
+
+.cm-workbuddy-auth__official-copy strong {
+  color: #cbc7be;
+  font: inherit;
+  font-size: 0.73rem;
+  font-weight: 620;
+}
+
+.cm-workbuddy-auth__official-copy p {
+  margin: 0;
+  color: var(--cm-muted, #8e8e93);
+  font: inherit;
+  font-size: 0.7rem;
+  overflow-wrap: anywhere;
+}
+
+.cm-workbuddy-auth__official-copy code {
+  color: #c9d5c8;
+  font: inherit;
+  font-weight: 600;
+}
+
+.cm-workbuddy-auth__official-action button {
+  justify-self: end;
+  white-space: nowrap;
+}
+
+.cm-workbuddy-auth__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.cm-workbuddy-auth__actions button,
+.cm-workbuddy-auth__runtime-actions button,
+.cm-workbuddy-auth__official-action button {
+  min-height: 2rem;
+  gap: 0.35rem;
+  padding: 0.36rem 0.68rem;
+  border: 1px solid #4d4a43;
+  border-radius: 0.44rem;
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 580;
+  cursor: pointer;
+}
+
+.cm-workbuddy-auth__primary {
+  color: #1d1d1d;
+  background: #d7d2c7;
+}
+
+.cm-workbuddy-auth__primary:hover:not(:disabled) {
+  background: #e2ddd2;
+}
+
+.cm-workbuddy-auth__secondary {
+  color: #d1cdc4;
+  background: #242326;
+}
+
+.cm-workbuddy-auth__secondary:hover:not(:disabled) {
+  border-color: #626057;
+  background: #2b2a2d;
+}
+
+.cm-workbuddy-auth__actions button:disabled,
+.cm-workbuddy-auth__runtime-actions button:disabled,
+.cm-workbuddy-auth__official-action button:disabled,
+.cm-workbuddy-auth__secondary:disabled {
+  cursor: default;
+  opacity: 0.48;
+}
+
+.cm-workbuddy-auth__notice {
+  color: #b8c9b8;
+  font: inherit;
+  font-size: 0.72rem;
+}
+
+.cm-workbuddy-auth :focus-visible {
+  outline: 2px solid #c6c1b6;
+  outline-offset: 2px;
+}
+
+@keyframes cm-workbuddy-auth-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 640px) {
+  .cm-workbuddy-auth__header,
+  .cm-workbuddy-auth__runtime-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .cm-workbuddy-auth__official-action {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+
+  .cm-workbuddy-auth__official-action button {
+    justify-self: stretch;
+    justify-content: center;
+  }
+
+  .cm-workbuddy-auth__method-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cm-workbuddy-auth__status svg,
+  .cm-workbuddy-auth__runtime-status svg,
+  .cm-workbuddy-auth__loading svg {
+    animation: none;
+  }
+}

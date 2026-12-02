@@ -1,6 +1,7 @@
 [tools]
 just = "1.59.0"
 node = "22"
+python = "3.12"
 
 [settings]
 auto_install = true

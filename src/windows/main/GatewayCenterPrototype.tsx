@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Activity,
   AlertCircle,
@@ -20,8 +22,6 @@ import {
   GitBranch,
   Layers,
   Layout,
-  Maximize2,
-  Minimize2,
   Minus,
   Monitor,
   Network,
@@ -38,13 +38,29 @@ import {
   SlidersHorizontal,
   Square,
   Terminal,
-  Trash2,
   Volume2,
   Waypoints,
   Wifi,
   Wrench,
   X,
 } from 'lucide-react';
+import AgentCanvasView from './AgentCanvasView';
+import RuntimeUpdateCard from './RuntimeUpdateCard';
+import ComponentVersionsCard from './ComponentVersionsCard';
+import DesktopUpdateCard from './DesktopUpdateCard';
+import DccInventoryView from './DccInventoryView';
+import type { CueMeshRequest } from './cuemesh/chatRequests';
+import {
+  CUEMESH_OPEN_LOCATION_EVENT,
+  parseCueMeshOpenLocation,
+  type CueMeshOpenLocation,
+} from '../tray/quickPanelContract';
+import SkillMarketplaceView from './SkillMarketplaceView';
+import OpenApiExplorerView from './OpenApiExplorerView';
+import IntegrationIcon from '../../components/IntegrationIcon';
+import { useGatewayStore } from '../../stores/useGatewayStore';
+import { gatewayUrlMatchesLocalSidecar } from '../../api/gatewayRoute';
+import type { GatewayCallEvent, GatewayRuntimeStatus, SidecarLog, SidecarStatus } from '../../types/gateway';
 
 // ============================================================================
 // 1. 核心数据集：CLI + MCP 双通道 Agent / 原生协议 DCC 实例 / 五维插件与市场
@@ -219,6 +235,7 @@ const INITIAL_AGENTS = [
 const INITIAL_DCC_INSTANCES = [
   {
     id: 'blender-01',
+    iconId: 'blender',
     shortTitle: 'Blender 4.2',
     windowTag: 'Blender #1',
     scene: 'char_rig.blend',
@@ -232,6 +249,7 @@ const INITIAL_DCC_INSTANCES = [
   },
   {
     id: 'maya-01',
+    iconId: 'maya',
     shortTitle: 'Maya 2025',
     windowTag: 'Maya #1',
     scene: 'lookdev.mb',
@@ -245,6 +263,7 @@ const INITIAL_DCC_INSTANCES = [
   },
   {
     id: 'zbrush-cua',
+    iconId: 'zbrush',
     shortTitle: 'dcc-cua · ZBrush',
     windowTag: 'ZBrush 2026',
     scene: 'armor_high.zpr',
@@ -258,6 +277,7 @@ const INITIAL_DCC_INSTANCES = [
   },
   {
     id: 'ue-01',
+    iconId: 'unreal',
     shortTitle: 'Unreal 5.4',
     windowTag: 'UE5 #1',
     scene: 'Level_01.umap',
@@ -289,6 +309,7 @@ const INITIAL_ECOSYSTEM_ITEMS = [
   },
   {
     id: 'plg-blender',
+    iconId: 'blender',
     tab: 'plugins',
     name: 'dcc-mcp-blender',
     subSlug: 'loonghao/dcc-mcp-blender',
@@ -315,6 +336,7 @@ const INITIAL_ECOSYSTEM_ITEMS = [
   },
   {
     id: 'plg-maya',
+    iconId: 'maya',
     tab: 'plugins',
     name: 'dcc-mcp-maya',
     subSlug: 'loonghao/dcc-mcp-maya',
@@ -341,6 +363,7 @@ const INITIAL_ECOSYSTEM_ITEMS = [
   },
   {
     id: 'plg-houdini',
+    iconId: 'houdini',
     tab: 'plugins',
     name: 'houdini-hda-runner',
     subSlug: 'dcc-mcp/houdini',
@@ -354,6 +377,7 @@ const INITIAL_ECOSYSTEM_ITEMS = [
   },
   {
     id: 'plg-unreal',
+    iconId: 'unreal',
     tab: 'plugins',
     name: 'unreal-remote-control',
     subSlug: 'dcc-mcp/unreal',
@@ -367,6 +391,7 @@ const INITIAL_ECOSYSTEM_ITEMS = [
   },
   {
     id: 'plg-zbrush',
+    iconId: 'zbrush',
     tab: 'plugins',
     name: 'zbrush-goz-ipc',
     subSlug: 'dcc-mcp/zbrush',
@@ -380,6 +405,7 @@ const INITIAL_ECOSYSTEM_ITEMS = [
   },
   {
     id: 'plg-c4d',
+    iconId: 'cinema4d',
     tab: 'plugins',
     name: 'cinema4d-mograph',
     subSlug: 'dcc-mcp/c4d',
@@ -407,6 +433,7 @@ const INITIAL_ECOSYSTEM_ITEMS = [
   // 应用连接器 (Apps)
   {
     id: 'app-blender',
+    iconId: 'blender',
     tab: 'apps',
     name: 'Blender 4.2 / 4.3',
     subSlug: 'Startup Script 已安装',
@@ -420,6 +447,7 @@ const INITIAL_ECOSYSTEM_ITEMS = [
   },
   {
     id: 'app-maya',
+    iconId: 'maya',
     tab: 'apps',
     name: 'Autodesk Maya 2025',
     subSlug: 'userSetup.py 已注入',
@@ -433,6 +461,7 @@ const INITIAL_ECOSYSTEM_ITEMS = [
   },
   {
     id: 'app-zbrush',
+    iconId: 'zbrush',
     tab: 'apps',
     name: 'Maxon ZBrush 2026',
     subSlug: 'CUA 精确窗口绑定',
@@ -446,6 +475,7 @@ const INITIAL_ECOSYSTEM_ITEMS = [
   },
   {
     id: 'app-ue5',
+    iconId: 'unreal',
     tab: 'apps',
     name: 'Unreal Engine 5.4',
     subSlug: 'RemoteControl WebSocket',
@@ -540,22 +570,6 @@ const INITIAL_ECOSYSTEM_ITEMS = [
 ];
 
 // 1:1 对应截图 3 的本地/远程 marketplace.json 源
-const INITIAL_MARKETPLACES = [
-  {
-    id: 'mkt-dcc-cua',
-    name: 'DCC-CUA',
-    countText: '4 个插件 · 38 项技能',
-    path: 'C:\\Users\\loonghao\\.codex\\.tmp\\marketplaces\\dcc-cua\\.claude-plugin\\marketplace.json',
-    hasUpgrade: true,
-  },
-  {
-    id: 'mkt-dcc-core',
-    name: 'DCC-MCP-OFFICIAL',
-    countText: '6 个插件 · 106 项技能',
-    path: 'https://registry.dcc-mcp.dev/v1/marketplace.json (本地缓存已同步)',
-    hasUpgrade: false,
-  },
-];
 
 const INITIAL_ARTIFACTS = [
   {
@@ -640,7 +654,7 @@ function MagpieToggle({ checked, onChange, disabled = false, size = 'md' }) {
 function DccMcpGlyph({ size = 16 }) {
   return (
     <img
-      src="/branding/dcc-mcp-desktop-mark.svg"
+      src="/branding/dcc-mcp-desktop-mark-transparent.svg"
       alt=""
       aria-hidden="true"
       width={size}
@@ -663,7 +677,7 @@ function StatusDot({ state = 'connected' }) {
 }
 
 // 中心圆环贝塞尔汇聚路由图 (同时用于托盘小窗口与主窗口路由页，1:1 复刻 Magpie 曲线拓扑)
-function CircularHubRoutingGraph({ lifecycleState, compact = false, onSelectNode }) {
+function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false, onSelectNode }) {
   // SVG 坐标系：346 x 154 (紧凑托盘尺寸) 或 760 x 230 (主窗口展开尺寸)
   const isRunning = lifecycleState === 'running';
   const isFailed = lifecycleState === 'failed';
@@ -745,7 +759,7 @@ function CircularHubRoutingGraph({ lifecycleState, compact = false, onSelectNode
             onClick={() => onSelectNode && onSelectNode('dcc-agent-sdk')}
             className="self-end px-2.5 h-[28px] rounded-[8px] bg-[#242429] border border-[#303036] text-[12px] text-[#e4e4e7] flex items-center gap-1.5 cursor-pointer"
           >
-            <Box className="w-3.5 h-3.5 text-[#a1a1aa]" />
+            <DccMcpGlyph size={16} />
             <span className="truncate max-w-[92px]">dcc-agent-sdk</span>
           </button>
 
@@ -764,7 +778,7 @@ function CircularHubRoutingGraph({ lifecycleState, compact = false, onSelectNode
 
         {/* 中心圆环：DCCMCP 本地守护进程网关 */}
         <button
-          title="DCCMCP Server (127.0.0.1:9765 · 统一汇聚 CLI Shim 与 MCP)"
+          title={`DCCMCP Server (127.0.0.1:${gatewayPort || '未配置'} · 统一汇聚 CLI Shim 与 MCP)`}
           onClick={() => onSelectNode && onSelectNode('server')}
           className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[42px] h-[42px] rounded-full bg-[#232329] border border-[#34343d] hover:border-[#52525e] flex items-center justify-center transition-colors cursor-pointer"
         >
@@ -783,6 +797,7 @@ function CircularHubRoutingGraph({ lifecycleState, compact = false, onSelectNode
                 : 'border-[#303036] text-[#e4e4e7]'
             }`}
           >
+            <IntegrationIcon kind="dcc" integrationId="blender" size={17} />
             <span
               className={`w-2 h-2 rounded-full shrink-0 ${
                 isRunning ? 'bg-[#3b82f6]' : isCompleted ? 'bg-[#22c55e]' : 'bg-[#a1a1aa]'
@@ -795,6 +810,7 @@ function CircularHubRoutingGraph({ lifecycleState, compact = false, onSelectNode
             onClick={() => onSelectNode && onSelectNode('zbrush-cua')}
             className="self-start px-2.5 h-[28px] rounded-[8px] bg-[#242429] border border-[#303036] text-[12px] text-[#d4d4d8] flex items-center gap-1.5 max-w-full cursor-pointer"
           >
+            <IntegrationIcon kind="dcc" integrationId="zbrush" size={17} />
             <span className="w-2 h-2 rounded-full bg-[#71717a] shrink-0" />
             <span className="truncate">dcc-cua · ZB</span>
           </button>
@@ -805,6 +821,7 @@ function CircularHubRoutingGraph({ lifecycleState, compact = false, onSelectNode
               isFailed ? 'border-[#7f1d1d] text-[#fca5a5]' : 'border-[#303036] text-[#d4d4d8]'
             }`}
           >
+            <IntegrationIcon kind="dcc" integrationId="unreal" size={17} muted={isFailed} />
             {isFailed ? (
               <X className="w-3.5 h-3.5 text-[#ef4444] shrink-0 stroke-[2.5]" />
             ) : (
@@ -898,7 +915,7 @@ function CircularHubRoutingGraph({ lifecycleState, compact = false, onSelectNode
           className="w-[66px] h-[66px] rounded-full bg-[#202026] border border-[#383842] hover:border-[#525260] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors"
         >
           <DccMcpGlyph size={20} />
-          <span className="text-[9.5px] font-mono text-[#a1a1aa]">:9765</span>
+          <span className="text-[9.5px] font-mono text-[#a1a1aa]">:{gatewayPort || '未配置'}</span>
         </button>
         <span className="mt-1.5 text-[11px] font-mono text-[#71717a]">DCCMCP Server</span>
       </div>
@@ -923,6 +940,7 @@ function CircularHubRoutingGraph({ lifecycleState, compact = false, onSelectNode
             }`}
           >
             <span className="flex items-center gap-2 text-[12.5px] font-medium truncate">
+              <IntegrationIcon kind="dcc" integrationId={inst.id} size={22} muted={inst.state === 'failed'} />
               {inst.state === 'failed' ? (
                 <X className="w-3.5 h-3.5 text-[#ef4444] shrink-0 stroke-[2.5]" />
               ) : (
@@ -938,32 +956,10 @@ function CircularHubRoutingGraph({ lifecycleState, compact = false, onSelectNode
   );
 }
 
-// 工程级单色 DCC 视口快照 (用于可观测与溯源抽屉)
-function ViewportWireframePreview({ failed = false }) {
-  return (
-    <svg viewBox="0 0 360 150" className="w-full h-[140px] bg-[#111113] rounded-[8px] border border-[#26262b]">
-      <defs>
-        <pattern id="dcc-ortho-grid" width="18" height="18" patternUnits="userSpaceOnUse">
-          <path d="M 18 0 L 0 0 0 18" fill="none" stroke="#1b1b20" strokeWidth="1" />
-        </pattern>
-      </defs>
-      <rect width="360" height="150" fill="url(#dcc-ortho-grid)" />
-      <line x1="0" y1="75" x2="360" y2="75" stroke="#232329" />
-      <line x1="180" y1="0" x2="180" y2="150" stroke="#232329" />
-      <g transform="translate(180,75)" fill="none" stroke={failed ? '#ef4444' : '#a1a1aa'} strokeWidth="1.15">
-        <polygon points="0,-42 36,-20 36,22 0,42 -36,22 -36,-20" />
-        <polygon points="0,-24 20,-11 20,12 0,24 -20,12 -20,-11" stroke={failed ? '#7f1d1d' : '#52525b'} />
-        <line x1="0" y1="-42" x2="0" y2="42" strokeOpacity="0.4" />
-        <line x1="-36" y1="-20" x2="36" y2="22" strokeOpacity="0.4" />
-      </g>
-      <text x="10" y="16" fill="#71717a" fontSize="9.5" fontFamily="monospace">
-        {failed ? 'UE5.4 · Level_01 [WS_HANDSHAKE_ERR]' : 'Blender 4.2 #1 · char_rig.blend [PID 48210]'}
-      </text>
-      <text x="10" y="140" fill={failed ? '#ef4444' : '#a1a1aa'} fontSize="9.5" fontFamily="monospace">
-        {failed ? 'ERR: Editor WebSocket port 51249 closed' : 'OK · 24,800 Tris · Bake 2048x2048 PBR'}
-      </text>
-    </svg>
-  );
+function ViewportWireframePreview() {
+  return <div className="flex h-[140px] items-center justify-center rounded-[8px] border border-[#26262b] bg-[#111113] text-[12px] text-[#8b8b93]">
+    暂无此调用的视口快照
+  </div>;
 }
 
 // ============================================================================
@@ -972,7 +968,7 @@ function ViewportWireframePreview({ failed = false }) {
 
 function TrayMiniWindow({
   lifecycleState,
-  runProgress,
+  gatewayPort,
   agents,
   dccInstances,
   ecosystemItems,
@@ -980,7 +976,6 @@ function TrayMiniWindow({
   onToggleAgent,
   onOpenMain,
   onSelectFeedItem,
-  onRetryFailed,
   onCloseOverlay,
   isOverlay = false,
 }) {
@@ -1062,14 +1057,12 @@ function TrayMiniWindow({
         {/* === TAB: 路由 (默认核心视图，1:1 对齐截图) === */}
         {miniTab === 'route' && (
           <>
-            {/* 当日调用统计行 */}
+            {/* Recent gateway events */}
             <div className="px-0.5 py-0.5 flex items-center justify-between text-[12.5px]">
               <div className="flex items-center gap-2 text-[#a1a1aa]">
                 <StatusDot state={lifecycleState} />
                 <span>
-                  今天 <strong className="text-[#f4f4f5] font-semibold">418</strong> 次调用 · CLI{' '}
-                  <strong className="text-[#f4f4f5] font-semibold">386</strong> / MCP{' '}
-                  <strong className="text-[#f4f4f5] font-semibold">32</strong>
+                  最近 <strong className="text-[#f4f4f5] font-semibold">{feedItems.length}</strong> 条网关事件
                 </span>
               </div>
               <button
@@ -1084,11 +1077,13 @@ function TrayMiniWindow({
             <CircularHubRoutingGraph
               compact
               lifecycleState={lifecycleState}
+              gatewayPort={gatewayPort}
               onSelectNode={() => onOpenMain('topology')}
             />
 
             {/* 实时执行流滚动卡片 (双行结构，复刻截图样式) */}
             <div className="bg-[#1c1c20] border border-[#28282d] rounded-[12px] divide-y divide-[#25252a] overflow-hidden">
+              {feedItems.length === 0 && <p className="px-3.5 py-3 text-[12px] text-[#8b8b93]">暂无网关事件</p>}
               {feedItems.map((item) => (
                 <div
                   key={item.id}
@@ -1135,9 +1130,7 @@ function TrayMiniWindow({
                             : 'text-[#9ca3af]'
                         }`}
                       >
-                        {item.state === 'running'
-                          ? `Blender #1 正在烘焙贴图 (${runProgress}%)...`
-                          : item.detail}
+                        {item.detail}
                       </span>
                     </div>
 
@@ -1145,11 +1138,11 @@ function TrayMiniWindow({
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
-                          onRetryFailed();
+                          onOpenMain('traces');
                         }}
                         className="text-[11px] text-[#f4f4f5] hover:underline shrink-0 cursor-pointer"
                       >
-                        2 次尝试 · 重试
+                        查看调用记录
                       </button>
                     ) : (
                       item.metrics && (
@@ -1192,6 +1185,7 @@ function TrayMiniWindow({
                 <div key={inst.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
+                      <IntegrationIcon kind="dcc" integrationId={inst.iconId} size={22} muted={isUeErr} />
                       {isUeErr ? (
                         <X className="w-3.5 h-3.5 text-[#ef4444]" />
                       ) : (
@@ -1253,7 +1247,7 @@ function TrayMiniWindow({
 
       {/* 4. 底部操作栏: 打开主窗口 | 退出 (1:1 复刻截图右下角) */}
       <div className="h-[40px] px-4 border-t border-[#232328] flex items-center justify-between text-[12.5px] shrink-0 bg-[#151517]">
-        <span className="font-mono text-[11px] text-[#63636b]">127.0.0.1:9765</span>
+        <span className="font-mono text-[11px] text-[#63636b]">127.0.0.1:{gatewayPort || '未配置'}</span>
         <div className="flex items-center gap-4">
           <button
             onClick={() => onOpenMain('agents')}
@@ -1278,182 +1272,187 @@ function TrayMiniWindow({
 // ============================================================================
 
 export default function App() {
+  const gatewayRuntime = useGatewayStore((state) => state.runtime);
+  const gatewayRegistry = gatewayRuntime.sidecar.registry;
+  const gatewayRegistryNeedsAttention = gatewayRuntime.health.reachable && !gatewayRuntime.health.verified;
+  const gatewayUrl = useGatewayStore((state) => state.gatewayUrl);
+  const gatewayRouteIsLocal = gatewayUrlMatchesLocalSidecar(gatewayUrl, gatewayRuntime.sidecar);
+  const applyGatewayUrl = useGatewayStore((state) => state.setGatewayUrl);
+  const resetGatewayRoute = useGatewayStore((state) => state.resetGatewayUrl);
+  const gatewayConnectionError = useGatewayStore((state) => state.connectionError);
+  const gatewayEvents = useGatewayStore((state) => state.events);
+  const gatewayLogs = useGatewayStore((state) => state.logs);
+  const refreshGateway = useGatewayStore((state) => state.refreshGateway);
+  const refreshAgents = useGatewayStore((state) => state.refreshAgents);
+  const connectGateway = useGatewayStore((state) => state.connectGateway);
+  const setRuntime = useGatewayStore((state) => state.setRuntime);
+  const setLog = useGatewayStore((state) => state.setLog);
+  const startGateway = useGatewayStore((state) => state.startGateway);
+  const stopGateway = useGatewayStore((state) => state.stopGateway);
+  const restartGateway = useGatewayStore((state) => state.restartGateway);
+  const [gatewayUrlDraft, setGatewayUrlDraft] = useState(gatewayUrl);
+
+  useEffect(() => {
+    setGatewayUrlDraft(gatewayUrl);
+  }, [gatewayUrl]);
+
+  useEffect(() => {
+    void refreshGateway();
+    void refreshAgents();
+    const refreshTimer = window.setInterval(() => {
+      void refreshGateway();
+    }, 5000);
+    const statusListener = listen<GatewayRuntimeStatus | SidecarStatus>('gateway://status', ({ payload }) => setRuntime(payload));
+    const logListener = listen<SidecarLog>('gateway://log', ({ payload }) => setLog(payload));
+    return () => {
+      window.clearInterval(refreshTimer);
+      void statusListener.then((stop) => stop());
+      void logListener.then((stop) => stop());
+    };
+  }, []);
+
+  useEffect(() => {
+    const stopCalls = connectGateway();
+    return stopCalls;
+  }, [connectGateway, gatewayUrl]);
+
   // 窗口展示模式: 'main' (主窗口) | 'tray' (独立系统托盘模式)
   const [windowMode, setWindowMode] = useState('main');
   // 在主窗口右下角同时叠加悬浮小窗口预览，方便直观对照两套窗口实时同步
-  const [floatingTrayOpen, setFloatingTrayOpen] = useState(true);
+  const [floatingTrayOpen] = useState(false);
 
   // 主窗口左侧路由: 'agents' | 'dcc' | 'artifacts' | 'topology' | 'daemon' | 'plugins' | 'traces'
-  const [activeNav, setActiveNav] = useState('agents');
+  const [navigation, setNavigation] = useState({ active: 'agents', visitedDcc: false });
+  const { active: activeNav, visitedDcc } = navigation;
+  const setActiveNav = useCallback((active: string) => {
+    setNavigation((state) => active === state.active ? state
+      : { active, visitedDcc: state.visitedDcc || active === 'dcc' });
+  }, []);
+  const [cueMeshRequest, setCueMeshRequest] = useState<CueMeshRequest>();
+  const [quickPanelLocation, setQuickPanelLocation] = useState<{
+    id: number;
+    location: CueMeshOpenLocation;
+  }>();
+  const quickPanelLocationId = useRef(0);
+  const handleQuickPanelLocationHandled = useCallback((id: number) => {
+    setQuickPanelLocation((current) => current?.id === id ? undefined : current);
+  }, []);
+  const openDccInCueMesh = useCallback((id: string) => {
+    setCueMeshRequest({ kind: 'instance', id });
+    setActiveNav('agents');
+  }, [setActiveNav]);
+  const askAgentToSetUpDcc = useCallback((prompt: string) => {
+    setCueMeshRequest({ kind: 'installation', prompt });
+    setActiveNav('agents');
+  }, [setActiveNav]);
+  const isWorkspace = activeNav === 'agents' || activeNav === 'dcc';
+  const settingsRoutes = [
+    { id: 'daemon', label: '服务网关' },
+    { id: 'topology', label: '路由与拓扑' }, { id: 'traces', label: '调用日志' },
+    { id: 'openapi', label: 'OpenAPI' },
+  ];
+  const isSettingsRoute = settingsRoutes.some(({ id }) => id === activeNav);
+  const refreshCalls = useGatewayStore((state) => state.refreshCalls);
+  useEffect(() => {
+    if (activeNav !== 'traces') return;
+    void refreshCalls();
+    const timer = window.setInterval(() => void refreshCalls(), 4000);
+    return () => window.clearInterval(timer);
+  }, [activeNav, refreshCalls]);
 
-  // 四态生命周期模拟器: 'connected' | 'running' | 'failed' | 'completed'
-  const [lifecycleState, setLifecycleState] = useState('running');
-  const [runProgress, setRunProgress] = useState(64);
-  const [autoCycle, setAutoCycle] = useState(false);
+  useEffect(() => {
+    const unlisten = listen<string>('open-main-route', ({ payload }) => {
+      setActiveNav(payload || 'agents');
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, [setActiveNav]);
+
+  useEffect(() => {
+    let disposed = false;
+    let retryTimer: number | undefined;
+    let unlisten: (() => void) | undefined;
+    const register = () => {
+      void listen<unknown>(CUEMESH_OPEN_LOCATION_EVENT, ({ payload }) => {
+        const location = parseCueMeshOpenLocation(payload);
+        if (!location || disposed) return;
+        setActiveNav('agents');
+        setQuickPanelLocation({ id: ++quickPanelLocationId.current, location });
+      }).then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      }).catch(() => {
+        if (!disposed) retryTimer = window.setTimeout(register, 1000);
+      });
+    };
+    register();
+    return () => {
+      disposed = true;
+      window.clearTimeout(retryTimer);
+      unlisten?.();
+    };
+  }, [setActiveNav]);
+
+  const [lifecycleState, setLifecycleState] = useState('stopped');
+
+  useEffect(() => {
+    if (gatewayRuntime.sidecar.state === 'failed') {
+      setLifecycleState('failed');
+      return;
+    }
+    if (gatewayRuntime.sidecar.state === 'starting') {
+      setLifecycleState('running');
+      return;
+    }
+    if (gatewayRuntime.health.verified) {
+      const latest = gatewayEvents[0];
+      setLifecycleState(latest?.status === 'failed' ? 'failed' : latest?.status === 'running' ? 'running' : 'connected');
+    } else {
+      setLifecycleState('stopped');
+    }
+  }, [gatewayEvents, gatewayRuntime]);
 
   // 核心业务状态
   const [agents, setAgents] = useState(INITIAL_AGENTS);
   const [unconnectedFolded, setUnconnectedFolded] = useState(false);
   const [dccInstances] = useState(INITIAL_DCC_INSTANCES);
-  const [ecosystemItems, setEcosystemItems] = useState(INITIAL_ECOSYSTEM_ITEMS);
-  const [marketplaces, setMarketplaces] = useState(INITIAL_MARKETPLACES);
+  const ecosystemItems = INITIAL_ECOSYSTEM_ITEMS;
   const [artifacts, setArtifacts] = useState(INITIAL_ARTIFACTS);
 
-  // 「插件与市场」页五维胶囊筛选 (对齐截图 2 & 3)
-  const [pluginSubTab, setPluginSubTab] = useState('plugins'); // 'plugins' | 'apps' | 'mcp' | 'skills' | 'market'
   const [pluginSearch, setPluginSearch] = useState('');
-  const [addMenuOpen, setAddMenuOpen] = useState(false);
-  const [addMarketModal, setAddMarketModal] = useState(false);
-  const [newMarketPath, setNewMarketPath] = useState(
-    'C:\\Users\\loonghao\\.codex\\marketplaces\\houdini-studio\\marketplace.json'
-  );
 
   // 检视抽屉与安装引导弹窗
   const [inspectedAgentId, setInspectedAgentId] = useState(null);
   const [inspectedLineage, setInspectedLineage] = useState(null);
-  const [bridgeWizardOpen, setBridgeWizardOpen] = useState(false);
-  const [wizardStep, setWizardStep] = useState(1);
+  const [selectedTopologyNode, setSelectedTopologyNode] = useState(null);
 
-  // 自动推进演练逻辑
-  useEffect(() => {
-    if (lifecycleState !== 'running') return;
-    const timer = setInterval(() => {
-      setRunProgress((prev) => {
-        if (prev >= 95) {
-          if (autoCycle) {
-            setAutoCycle(false);
-            setLifecycleState('completed');
-            return 100;
-          }
-          return 64;
-        }
-        return prev + 5;
-      });
-    }, 550);
-    return () => clearInterval(timer);
-  }, [lifecycleState, autoCycle]);
+  const observedFeedItems = useMemo(() => {
+    return gatewayEvents.slice(0, 8).map((event) => {
+      const agent = event.agent ?? { id: 'unknown', display_name: 'Unknown Agent' };
+      const target = event.target ?? { instance_id: 'unknown', dcc_app: 'DCC', protocol: 'cua_window' as const };
+      return {
+        id: event.request_id ?? event.trace_id,
+        agent: agent.display_name,
+        mark: agent.display_name.slice(0, 2).toUpperCase(),
+        badgeBg: event.ingress === 'mcp' ? '#1f3850' : '#20252b',
+        badgeColor: event.ingress === 'mcp' ? '#72d5ef' : '#d4d4d8',
+        pill: `${event.ingress} · ${event.skill_action}`,
+        time: new Date(event.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        state: event.status,
+        detail: event.error?.message ?? `${target.dcc_app} · ${event.skill_action}`,
+        metrics: event.duration_ms ? `${event.duration_ms} ms · ${target.protocol}` : target.protocol,
+        cliCmd: agent.raw_command ?? `${event.ingress} → ${event.skill_action}`,
+        targetDcc: `${target.dcc_app}${target.scene_name ? ` · ${target.scene_name}` : ''}`,
+        protocol: target.protocol,
+      };
+    });
+  }, [gatewayEvents]);
+  const visibleFeedItems = observedFeedItems;
 
-  // 随四态演进动态生成实时执行流 (同时驱动小窗口与可观测页)
-  const liveFeedItems = useMemo(() => {
-    const dynamicTop =
-      lifecycleState === 'running'
-        ? {
-            id: 'f-live-run',
-            agent: 'Codex',
-            mark: '>_',
-            badgeBg: '#2563eb',
-            badgeColor: '#ffffff',
-            pill: 'cli · blender/bake_pbr',
-            time: '15:49:44',
-            state: 'running',
-            detail: 'Blender #1 (char_rig.blend) 正在烘焙贴图...',
-            metrics: 'CLI shim',
-            cliCmd: 'dccmcp exec blender bake_pbr --instance blender-01 --res 2048',
-            targetDcc: 'Blender 4.2 · char_rig.blend',
-            protocol: 'Python Socket (:51231)',
-          }
-        : lifecycleState === 'failed'
-        ? {
-            id: 'f-live-fail',
-            agent: 'Claude Code',
-            mark: 'CC',
-            badgeBg: '#2b1e1a',
-            badgeColor: '#f87171',
-            pill: 'cli · unreal/sync_level',
-            time: '15:49:44',
-            state: 'failed',
-            detail: 'Unreal 5.4 · Editor WebSocket 握手超时',
-            metrics: '2 次尝试',
-            cliCmd: 'dccmcp exec unreal sync_level --instance ue-01 --map Level_01',
-            targetDcc: 'Unreal 5.4 · Level_01.umap',
-            protocol: 'Editor WebSocket (:51249)',
-          }
-        : lifecycleState === 'completed'
-        ? {
-            id: 'f-live-done',
-            agent: 'Codex',
-            mark: '>_',
-            badgeBg: '#2563eb',
-            badgeColor: '#ffffff',
-            pill: 'cli · blender/bake_pbr',
-            time: '15:49:44',
-            state: 'completed',
-            detail: 'Blender #1 · char_rig_baked_2k.glb',
-            metrics: '4.8 秒 · 19.4MB',
-            cliCmd: 'dccmcp exec blender bake_pbr --instance blender-01 --res 2048',
-            targetDcc: 'Blender 4.2 · char_rig.blend',
-            protocol: 'Python Socket (:51231)',
-          }
-        : {
-            id: 'f-live-idle',
-            agent: 'Codex',
-            mark: '>_',
-            badgeBg: '#2563eb',
-            badgeColor: '#ffffff',
-            pill: 'cli · daemon/heartbeat',
-            time: '15:49:40',
-            state: 'connected',
-            detail: 'DCCMCP Server 全部桥接就绪 · 等待指令',
-            metrics: '0.8 ms',
-            cliCmd: 'dccmcp status --all-instances',
-            targetDcc: '127.0.0.1:9765',
-            protocol: 'Local HTTP/IPC',
-          };
-
-    return [
-      dynamicTop,
-      {
-        id: 'f-2',
-        agent: 'dcc-agent-sdk',
-        mark: 'SD',
-        badgeBg: '#232329',
-        badgeColor: '#d4d4d8',
-        pill: 'cua · zbrush/decimate',
-        time: '15:49:29',
-        state: 'completed',
-        detail: 'dcc-cua · ZBrush 2026 · armor_lowpoly.obj',
-        metrics: '6.1 秒 · HWND',
-        cliCmd: 'dccmcp exec cua zremesh_export --hwnd 0x00140A --target-polys 15000',
-        targetDcc: 'dcc-cua · ZBrush 2026',
-        protocol: 'CUA Win32 HWND',
-      },
-      {
-        id: 'f-3',
-        agent: 'Claude Code',
-        mark: 'CC',
-        badgeBg: '#261e1b',
-        badgeColor: '#e08b6b',
-        pill: 'cli · maya/validate_rig',
-        time: '15:49:21',
-        state: 'completed',
-        detail: 'Maya 2025 · lookdev.mb · 68 骨骼校验通过',
-        metrics: '1.2 秒 · RPC',
-        cliCmd: 'dccmcp exec maya validate_skeleton --instance maya-01',
-        targetDcc: 'Maya 2025 · lookdev.mb',
-        protocol: 'CommandPort RPC (:51238)',
-      },
-      {
-        id: 'f-4',
-        agent: 'Cursor',
-        mark: 'CU',
-        badgeBg: '#232328',
-        badgeColor: '#e4e4e7',
-        pill: 'mcp · scene/inspect',
-        time: '15:49:10',
-        state: 'completed',
-        detail: 'Blender #1 · 读取场景层级树 (38 节点)',
-        metrics: '0.4 秒 · MCP',
-        cliCmd: 'dccmcp mcp-shim -> invoke_action("blender.list_objects")',
-        targetDcc: 'Blender 4.2 · char_rig.blend',
-        protocol: 'MCP Meta -> Socket',
-      },
-    ];
-  }, [lifecycleState, runProgress]);
-
-  const handleStartAutoDemo = () => {
-    setAutoCycle(true);
-    setRunProgress(20);
-    setLifecycleState('running');
+  const refreshObservedCalls = () => {
+    void refreshGateway();
+    void refreshCalls();
   };
 
   const toggleAgent = (id) => {
@@ -1464,26 +1463,6 @@ export default function App() {
     setAgents((prev) => prev.map((a) => (a.id === id ? { ...a, [field]: val } : a)));
   };
 
-  const toggleEcosystemItem = (id) => {
-    setEcosystemItems((prev) => prev.map((it) => (it.id === id ? { ...it, enabled: !it.enabled } : it)));
-  };
-
-  const handleAddMarketplace = (e) => {
-    e.preventDefault();
-    if (!newMarketPath.trim()) return;
-    setMarketplaces((prev) => [
-      {
-        id: `mkt-${Date.now()}`,
-        name: 'HOUDINI-STUDIO-LOCAL',
-        countText: '2 个插件 · 19 项技能',
-        path: newMarketPath.trim(),
-        hasUpgrade: false,
-      },
-      ...prev,
-    ]);
-    setAddMarketModal(false);
-  };
-
   const connectedAgents = useMemo(() => agents.filter((a) => a.connected), [agents]);
   const availableAgents = useMemo(() => agents.filter((a) => !a.connected), [agents]);
   const inspectedAgent = useMemo(
@@ -1491,19 +1470,27 @@ export default function App() {
     [agents, inspectedAgentId]
   );
 
-  // 过滤插件/应用/MCP/技能
-  const filteredEcoItems = useMemo(() => {
-    return ecosystemItems.filter((it) => {
-      const matchTab = it.tab === pluginSubTab;
-      const q = pluginSearch.trim().toLowerCase();
-      const matchQ =
-        !q ||
-        it.name.toLowerCase().includes(q) ||
-        it.desc.toLowerCase().includes(q) ||
-        it.cliPrefix.toLowerCase().includes(q);
-      return matchTab && matchQ;
-    });
-  }, [ecosystemItems, pluginSubTab, pluginSearch]);
+  const selectedTopologyEvents = useMemo(() => {
+    if (!selectedTopologyNode) return gatewayEvents.slice(0, 6);
+    return gatewayEvents
+      .filter((event) => event.agent.id === selectedTopologyNode || event.target.instance_id === selectedTopologyNode)
+      .slice(0, 6);
+  }, [gatewayEvents, selectedTopologyNode]);
+
+  const topologyNodeLabel = useMemo(() => {
+    const labels = {
+      codex: 'Codex',
+      'dcc-agent-sdk': 'dcc-agent-sdk',
+      'claude-code': 'Claude Code',
+      cursor: 'Cursor',
+      server: 'DCCMCP Server',
+      'blender-01': 'Blender 4.2 #1',
+      'maya-01': 'Maya 2025 #1',
+      'zbrush-cua': 'dcc-cua · ZBrush',
+      'ue-01': 'Unreal 5.4 · Level_01',
+    };
+    return selectedTopologyNode ? labels[selectedTopologyNode] ?? selectedTopologyNode : '全部路由';
+  }, [selectedTopologyNode]);
 
   const navTitleMap = {
     agents: ['接入与使用', 'Agent 接入 (CLI & MCP)'],
@@ -1511,133 +1498,36 @@ export default function App() {
     artifacts: ['接入与使用', '产物与血缘 (Artifacts)'],
     topology: ['调度与网关', '路由与拓扑'],
     daemon: ['调度与网关', '服务网关 (DCCMCP Server)'],
+    openapi: ['调度与网关', 'OpenAPI 接口演示'],
     plugins: ['扩展与生态', '插件与市场'],
     traces: ['可观测', '调用链路与日志'],
   };
 
   return (
     <div
-      className="h-screen w-full bg-[#0f0f10] text-[#f4f4f5] flex flex-col overflow-hidden antialiased"
+      className="h-screen w-full bg-[#171719] text-[#f4f4f5] flex flex-col overflow-hidden antialiased"
       style={{ fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif' }}
     >
-      {/* ====================================================================
-          顶部超薄原型控制条：一键切换「主窗口 / 托盘小窗口 / 双窗同屏」与「四态模拟」
-         ==================================================================== */}
-      <div className="h-[38px] px-4 bg-[#0b0b0c] border-b border-[#202024] flex items-center justify-between gap-3 shrink-0 z-40">
-        {/* 左侧：窗口形态切换器 */}
-        <div className="flex items-center gap-2">
-          <div className="flex items-center bg-[#161619] border border-[#27272d] rounded-[7px] p-0.5 text-[11.5px]">
-            <button
-              onClick={() => setWindowMode('main')}
-              className={`px-2.5 py-0.5 rounded-[5px] flex items-center gap-1.5 transition-colors cursor-pointer ${
-                windowMode === 'main' ? 'bg-[#28282f] text-[#f4f4f5] font-medium' : 'text-[#8b8b93] hover:text-[#e4e4e7]'
-              }`}
-            >
-              <Layout className="w-3 h-3" />
-              <span>主窗口模式</span>
-            </button>
-            <button
-              onClick={() => setWindowMode('tray')}
-              className={`px-2.5 py-0.5 rounded-[5px] flex items-center gap-1.5 transition-colors cursor-pointer ${
-                windowMode === 'tray' ? 'bg-[#28282f] text-[#f4f4f5] font-medium' : 'text-[#8b8b93] hover:text-[#e4e4e7]'
-              }`}
-            >
-              <AppWindow className="w-3 h-3" />
-              <span>托盘小窗口模式</span>
-            </button>
-          </div>
-
-          {windowMode === 'main' && (
-            <button
-              onClick={() => setFloatingTrayOpen(!floatingTrayOpen)}
-              className={`px-2.5 py-1 rounded-[6px] border text-[11.5px] hidden md:flex items-center gap-1.5 transition-colors cursor-pointer ${
-                floatingTrayOpen
-                  ? 'bg-[#202026] border-[#383842] text-[#f4f4f5]'
-                  : 'bg-[#141416] border-[#25252b] text-[#8b8b93] hover:text-[#e4e4e7]'
-              }`}
-            >
-              <Minimize2 className="w-3 h-3" />
-              <span>{floatingTrayOpen ? '已开启右下角小窗联动' : '叠加小窗口预览'}</span>
-            </button>
-          )}
-        </div>
-
-        {/* 右侧：四态生命周期切换器 + 自动演练 */}
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] text-[#71717a] hidden lg:inline">状态机模拟:</span>
-          <div className="flex items-center bg-[#161619] border border-[#27272d] rounded-[7px] p-0.5 text-[11.5px]">
-            {[
-              { id: 'connected', label: 'Connected' },
-              { id: 'running', label: 'Running' },
-              { id: 'failed', label: 'Failed' },
-              { id: 'completed', label: 'Completed' },
-            ].map((st) => (
-              <button
-                key={st.id}
-                onClick={() => {
-                  setAutoCycle(false);
-                  if (st.id === 'running' && (runProgress < 10 || runProgress >= 100)) setRunProgress(64);
-                  setLifecycleState(st.id);
-                }}
-                className={`px-2.5 py-0.5 rounded-[5px] flex items-center gap-1.5 transition-colors cursor-pointer ${
-                  lifecycleState === st.id
-                    ? 'bg-[#28282f] text-[#f4f4f5] font-medium'
-                    : 'text-[#8b8b93] hover:text-[#e4e4e7]'
-                }`}
-              >
-                <StatusDot state={st.id} />
-                <span>{st.label}</span>
-              </button>
-            ))}
-            <div className="w-[1px] h-3.5 bg-[#2a2a30] mx-1" />
-            <button
-              onClick={handleStartAutoDemo}
-              className="px-2 py-0.5 rounded-[5px] text-[#e4e4e7] hover:bg-[#26262d] flex items-center gap-1 cursor-pointer"
-            >
-              <Play className="w-2.5 h-2.5 fill-current" />
-              <span>{autoCycle ? '演练中' : '自动演练'}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* ====================================================================
+            {/* ====================================================================
           MODE A: 独立系统托盘小窗口桌面预览模式 (1:1 复刻 Windows 11 右下角托盘场景)
          ==================================================================== */}
       {windowMode === 'tray' ? (
         <div className="flex-1 relative bg-[#0d0d0f] flex flex-col justify-between overflow-hidden">
-          {/* 桌面背景低调上下文说明（模拟正在后台运行的 CLI 与 DCC 工作区） */}
-          <div className="p-8 max-w-[520px] space-y-2 opacity-65 pointer-events-none select-none hidden sm:block">
-            <div className="text-[11px] font-mono uppercase tracking-wider text-[#63636b]">
-              Active Workstation Background
-            </div>
-            <div className="p-3.5 rounded-[8px] bg-[#131316] border border-[#222227] font-mono text-[11.5px] text-[#8b8b93] space-y-1">
-              <div>$ codex "Bake 2K PBR maps on char_rig.blend and export GLB"</div>
-              <div className="text-[#a1a1aa]">
-                ▸ invoking CLI shim: dccmcp exec blender bake_pbr --instance blender-01
-              </div>
-              <div className="text-[#71717a]">
-                ▸ routed via DCCMCP Server (127.0.0.1:9765) → Python Socket :51231
-              </div>
-            </div>
-          </div>
-
           {/* 右下角悬浮托盘小窗口主体 */}
           <div className="flex-1 flex items-center justify-center sm:items-end sm:justify-end sm:pr-6 sm:pb-3">
             <TrayMiniWindow
               lifecycleState={lifecycleState}
-              runProgress={runProgress}
+              gatewayPort={gatewayRuntime.sidecar.port}
               agents={agents}
               dccInstances={dccInstances}
               ecosystemItems={ecosystemItems}
-              feedItems={liveFeedItems}
+              feedItems={visibleFeedItems}
               onToggleAgent={toggleAgent}
               onOpenMain={(targetTab) => {
                 setActiveNav(targetTab || 'agents');
                 setWindowMode('main');
               }}
               onSelectFeedItem={(item) => setInspectedLineage(item)}
-              onRetryFailed={handleStartAutoDemo}
               onCloseOverlay={() => {}}
             />
           </div>
@@ -1672,92 +1562,41 @@ export default function App() {
         /* ====================================================================
             MODE B: Magpie 风格完整主窗口控制台 (含可选右下角托盘悬浮小窗)
            ==================================================================== */
-        <div className="flex-1 flex min-h-0 bg-[#161618] relative">
-          {/* 左侧分组导航栏 (212px, #121214) */}
-          <aside className="w-[212px] shrink-0 bg-[#121214] border-r border-[#232328] flex flex-col justify-between select-none">
+        <div className="flex-1 flex min-h-0 bg-[#1b1b1e] relative">
+          <aside aria-label="DCC-MCP 导航" className="flex w-14 shrink-0 select-none flex-col justify-between border-r border-[#29292e] bg-[#171719]">
             <div className="overflow-y-auto">
               {/* 顶部客户端标识 + 最小化至托盘按钮 */}
-              <div className="h-[46px] px-4 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <DccMcpGlyph size={17} />
-                  <span className="text-[14.5px] font-semibold tracking-tight text-[#f4f4f5]">dcc-mcp</span>
-                </div>
-                <button
-                  title="切换到托盘小窗口"
-                  onClick={() => setWindowMode('tray')}
-                  className="p-1.5 rounded-[6px] text-[#71717a] hover:text-[#f4f4f5] hover:bg-[#1e1e23] transition-colors cursor-pointer"
-                >
-                  <Minimize2 className="w-3.5 h-3.5" />
-                </button>
+              <div className="flex h-[46px] items-center justify-center">
+                <DccMcpGlyph size={17} />
               </div>
 
               {/* 侧边栏分组菜单 */}
-              <div className="px-2.5 py-2 space-y-4">
-                {[
-                  {
-                    group: '接入与使用',
-                    items: [
-                      { id: 'agents', label: 'Agent 接入', icon: Cpu, badge: connectedAgents.length },
-                      { id: 'dcc', label: '软件与实例', icon: Layers, badge: dccInstances.length },
-                      { id: 'artifacts', label: '产物 (Artifacts)', icon: Box, badge: artifacts.length },
-                    ],
-                  },
-                  {
-                    group: '调度与网关',
-                    items: [
-                      { id: 'topology', label: '路由与拓扑', icon: Waypoints },
-                      { id: 'daemon', label: '服务网关', icon: Server },
-                    ],
-                  },
-                  {
-                    group: '扩展与生态',
-                    items: [{ id: 'plugins', label: '插件与市场', icon: Puzzle, badge: '10' }],
-                  },
-                  {
-                    group: '可观测',
-                    items: [
-                      {
-                        id: 'traces',
-                        label: '调用链路与日志',
-                        icon: Activity,
-                        dot: lifecycleState === 'failed' ? 'failed' : lifecycleState === 'running' ? 'running' : null,
-                      },
-                    ],
-                  },
-                ].map((section) => (
-                  <div key={section.group}>
-                    <div className="px-2.5 mb-1 text-[11px] text-[#63636b]">{section.group}</div>
-                    <div className="space-y-0.5">
-                      {section.items.map((item) => {
+              <div className="space-y-0.5 px-2.5 py-2">
+                      {[
+                        { id: 'agents', label: 'Agent 接入', icon: Cpu },
+                        { id: 'dcc', label: '软件与实例', icon: Layers },
+                        { id: 'plugins', label: '插件与市场', icon: Puzzle },
+                        { id: 'artifacts', label: '产物', icon: Box },
+                      ].map((item) => {
                         const Icon = item.icon;
                         const active = activeNav === item.id;
                         return (
                           <button
                             key={item.id}
+                            title={item.label}
+                            aria-label={item.label}
+                            aria-current={active ? 'page' : undefined}
                             onClick={() => setActiveNav(item.id)}
-                            className={`w-full h-[31px] px-2.5 rounded-[7px] text-[12.5px] flex items-center justify-between transition-colors cursor-pointer ${
+                            className={`flex h-[31px] w-full cursor-pointer items-center justify-center rounded-[7px] transition-colors ${
                               active
                                 ? 'bg-[#242429] text-[#f4f4f5] font-medium'
                                 : 'text-[#9ca3af] hover:text-[#e4e4e7] hover:bg-[#1a1a1e]'
                             }`}
                           >
-                            <span className="flex items-center gap-2.5">
-                              <Icon className="w-[14px] h-[14px] text-[#7e7e87]" strokeWidth={1.75} />
-                              <span>{item.label}</span>
-                            </span>
-                            {item.dot ? (
-                              <StatusDot state={item.dot} />
-                            ) : (
-                              item.badge !== undefined && (
-                                <span className="font-mono text-[11px] text-[#63636b]">{item.badge}</span>
-                              )
-                            )}
+                            <Icon className="h-[14px] w-[14px]" strokeWidth={1.75} />
                           </button>
                         );
                       })}
-                    </div>
-                  </div>
-                ))}
               </div>
             </div>
 
@@ -1765,28 +1604,21 @@ export default function App() {
             <div className="p-2.5 border-t border-[#222227] space-y-1">
               <button
                 onClick={() => setActiveNav('daemon')}
-                className="w-full h-[29px] px-2.5 rounded-[6px] text-[12.5px] text-[#9ca3af] hover:text-[#f4f4f5] hover:bg-[#1a1a1e] flex items-center gap-2.5 cursor-pointer"
+                title="网关设置"
+                aria-label="网关设置"
+                aria-current={isSettingsRoute ? 'page' : undefined}
+                className={`flex h-[29px] w-full cursor-pointer items-center justify-center rounded-[6px] ${isSettingsRoute
+                  ? 'bg-[#242429] text-[#f4f4f5]' : 'text-[#9ca3af] hover:bg-[#1a1a1e] hover:text-[#f4f4f5]'}`}
               >
-                <Settings className="w-[14px] h-[14px] text-[#71717a]" />
-                <span>设置</span>
+                <Settings className="w-[14px] h-[14px]" />
               </button>
-              <div
-                onClick={() => setActiveNav('daemon')}
-                className="px-2.5 py-1.5 rounded-[6px] hover:bg-[#1a1a1e] flex items-center justify-between text-[11px] text-[#8b8b93] cursor-pointer"
-              >
-                <span className="flex items-center gap-2 truncate font-mono">
-                  <StatusDot state={lifecycleState} />
-                  <span>127.0.0.1:9765</span>
-                </span>
-                <span className="text-[#63636b] font-mono">CLI 就绪</span>
-              </div>
             </div>
           </aside>
 
           {/* 右侧主内容区 */}
-          <div className="flex-1 flex flex-col min-w-0 bg-[#161618]">
+          <div className="flex-1 flex flex-col min-w-0 bg-[#1b1b1e]">
             {/* 主窗口顶部面包屑栏 */}
-            <header className="h-[46px] px-7 border-b border-[#232328] flex items-center justify-between shrink-0">
+            {activeNav !== 'agents' && <header className="h-[46px] px-7 border-b border-[#232328] flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 text-[12.5px]">
                 <span className="text-[#71717a]">{navTitleMap[activeNav]?.[0]}</span>
                 <span className="text-[#52525b]">/</span>
@@ -1794,26 +1626,47 @@ export default function App() {
               </div>
 
               <div className="flex items-center gap-2.5">
-                <button
-                  onClick={() => {
-                    setWizardStep(1);
-                    setBridgeWizardOpen(true);
-                  }}
+                {isSettingsRoute && <button
+                  type="button"
+                  onClick={() => setActiveNav('dcc')}
                   className="px-2.5 py-1 rounded-[6px] bg-[#202025] hover:bg-[#27272d] border border-[#2e2e35] text-[12px] text-[#e4e4e7] flex items-center gap-1.5 cursor-pointer"
                 >
                   <Wrench className="w-3 h-3 text-[#a1a1aa]" />
-                  <span>DCC 自动装配向导</span>
-                </button>
+                  <span>软件与实例</span>
+                </button>}
               </div>
-            </header>
+            </header>}
+            {isSettingsRoute && <nav aria-label="网关设置分类" className="flex shrink-0 flex-wrap gap-1.5 border-b border-[#232328] px-7 py-2">
+              {settingsRoutes.map(({ id, label }) => <button key={id} type="button" onClick={() => setActiveNav(id)}
+                aria-current={activeNav === id ? 'page' : undefined}
+                className={`rounded-md px-2.5 py-1.5 text-xs ${activeNav === id ? 'bg-[#28292e] text-[#f4f4f5]' : 'text-[#a1a1aa] hover:bg-[#242429]'}`}>
+                {label}
+              </button>)}
+            </nav>}
 
             {/* 主内容滚动区 */}
-            <main className="flex-1 overflow-y-auto">
-              <div className="max-w-[940px] mx-auto px-8 py-6 pb-24">
+            <main className={isWorkspace ? 'flex min-h-0 flex-1 overflow-hidden' : 'flex-1 overflow-y-auto'}>
+              <div className={isWorkspace ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'max-w-[940px] mx-auto px-8 py-6 pb-24'}>
                 {/* ==========================================================
                     VIEW 1: Agent 接入 (解决 CLI vs MCP 双通道表述与自动注入检视)
                    ========================================================== */}
-                {activeNav === 'agents' && (
+                <div className={activeNav === 'agents' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
+                  <AgentCanvasView
+                    gatewayUrl={gatewayUrl}
+                    gatewayReachable={gatewayRuntime.health.reachable}
+                    gatewayVerified={gatewayRuntime.health.verified}
+                    visible={activeNav === 'agents'}
+                    cueMeshRequest={cueMeshRequest}
+                    quickPanelLocation={quickPanelLocation}
+                    onQuickPanelLocationHandled={handleQuickPanelLocationHandled}
+                    onDesktopNavigate={setActiveNav}
+                  />
+                </div>
+                {visitedDcc && <div className={activeNav === 'dcc' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
+                  <DccInventoryView visible={activeNav === 'dcc'} onOpenInCueMesh={openDccInCueMesh} onAskAgent={askAgentToSetUpDcc} />
+                </div>}
+
+                {activeNav === 'legacy-agents' && (
                   <div>
                     <p className="text-[12.5px] text-[#9ca3af] leading-relaxed">
                       开启「接入」后，<code className="font-mono text-[#e4e4e7]">dcc-mcp</code> 会自动将轻量 CLI 转发器（
@@ -1958,175 +1811,23 @@ export default function App() {
                     VIEW 2: 插件与市场 (1:1 对齐用户提供的截图 2 & 3 设计结构)
                    ========================================================== */}
                 {activeNav === 'plugins' && (
-                  <div>
-                    {/* 顶部大标题 + 右侧「浏览目录」与白色「添加 ▾」按钮 */}
-                    <div className="flex items-start justify-between gap-4">
-                      <div>
-                        <h1 className="text-[22px] font-semibold tracking-tight text-[#f4f4f5]">插件</h1>
-                        <p className="text-[12.5px] text-[#8b8b93] mt-0.5">
-                          管理插件、应用连接器、技能和 MCP
-                        </p>
-                      </div>
-
-                      <div className="flex items-center gap-2 relative">
-                        <button
-                          onClick={() => setPluginSubTab('market')}
-                          className="h-[30px] px-3 rounded-full bg-[#222227] hover:bg-[#2a2a30] border border-[#303037] text-[12px] text-[#e4e4e7] transition-colors cursor-pointer"
-                        >
-                          浏览目录
-                        </button>
-                        <button
-                          onClick={() => setAddMenuOpen(!addMenuOpen)}
-                          className="h-[30px] px-3.5 rounded-full bg-[#f4f4f5] hover:bg-white text-[#141416] text-[12px] font-medium flex items-center gap-1 transition-colors cursor-pointer"
-                        >
-                          <span>添加</span>
-                          <ChevronDown className="w-3.5 h-3.5" />
-                        </button>
-
-                        {addMenuOpen && (
-                          <div className="absolute right-0 top-9 w-[210px] bg-[#1e1e23] border border-[#2f2f37] rounded-[10px] p-1 shadow-xl z-20 text-[12px]">
-                            <button
-                              onClick={() => {
-                                setAddMenuOpen(false);
-                                setAddMarketModal(true);
-                              }}
-                              className="w-full px-3 py-2 rounded-[6px] text-left text-[#e4e4e7] hover:bg-[#292930] cursor-pointer"
-                            >
-                              挂载本地 marketplace.json
-                            </button>
-                            <button
-                              onClick={() => {
-                                setAddMenuOpen(false);
-                                setWizardStep(1);
-                                setBridgeWizardOpen(true);
-                              }}
-                              className="w-full px-3 py-2 rounded-[6px] text-left text-[#e4e4e7] hover:bg-[#292930] cursor-pointer"
-                            >
-                              扫描本机 DCC 软件桥接
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#242429] pb-4">
+                      <label className="relative w-full sm:max-w-[280px]">
+                        <Search aria-hidden className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8b8b93]" />
+                        <input type="search" aria-label="搜索 Skill 市场" value={pluginSearch}
+                          onChange={(event) => setPluginSearch(event.target.value)} placeholder="搜索 Skill 市场"
+                          className="h-9 w-full rounded-md border border-[#303037] bg-[#1c1c20] pl-8 pr-3 text-xs text-[#f4f4f5]" />
+                      </label>
+                      <button type="button" onClick={() => {
+                        setCueMeshRequest({ kind: 'extensions' });
+                        setActiveNav('agents');
+                      }} className="rounded-md border border-[#303037] px-3 py-2 text-xs text-[#e4e4e7] hover:bg-[#26262c]">配置 Agent 插件</button>
                     </div>
-
-                    {/* 五维分类计数胶囊 + 右侧圆角搜索框 (1:1 复刻截图 2 & 3) */}
-                    <div className="mt-5 mb-4 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {[
-                          { id: 'plugins', label: '插件', count: 10 },
-                          { id: 'apps', label: '应用', count: 16 },
-                          { id: 'mcp', label: 'MCP', count: 4 },
-                          { id: 'skills', label: '技能', count: 144 },
-                          { id: 'market', label: '市场', count: marketplaces.length },
-                        ].map((tab) => {
-                          const active = pluginSubTab === tab.id;
-                          return (
-                            <button
-                              key={tab.id}
-                              onClick={() => setPluginSubTab(tab.id)}
-                              className={`h-[28px] px-3 rounded-full text-[12px] flex items-center gap-1.5 transition-colors cursor-pointer ${
-                                active
-                                  ? 'bg-[#2a2a31] text-[#f4f4f5] font-medium'
-                                  : 'text-[#8b8b93] hover:text-[#e4e4e7]'
-                              }`}
-                            >
-                              <span>{tab.label}</span>
-                              <span className="text-[#71717a] font-mono text-[11.5px]">{tab.count}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-
-                      <div className="relative w-full sm:w-[228px]">
-                        <Search className="w-3.5 h-3.5 text-[#71717a] absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                          type="text"
-                          value={pluginSearch}
-                          onChange={(e) => setPluginSearch(e.target.value)}
-                          placeholder={pluginSubTab === 'market' ? '搜索市场' : '搜索插件'}
-                          className="w-full h-[30px] pl-8 pr-3 rounded-full bg-[#1c1c20] border border-[#2c2c33] text-[12px] text-[#f4f4f5] placeholder-[#71717a] focus:outline-none focus:border-[#454550]"
-                        />
-                      </div>
-                    </div>
-
-                    {/* 当选中「市场」时：1:1 复刻截图 3 的 DCC-CUA marketplace.json 样式 */}
-                    {pluginSubTab === 'market' ? (
-                      <div className="border-t border-[#242429] divide-y divide-[#242429]">
-                        {marketplaces.map((mkt) => (
-                          <div
-                            key={mkt.id}
-                            className="py-4 flex items-center justify-between gap-4"
-                          >
-                            <div className="flex items-start gap-3.5 min-w-0">
-                              <div className="w-[36px] h-[36px] rounded-[9px] bg-[#1e1e23] border border-[#2d2d35] flex items-center justify-center shrink-0 mt-0.5">
-                                <Maximize2 className="w-4 h-4 text-[#a1a1aa]" />
-                              </div>
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="text-[13.5px] font-semibold text-[#f4f4f5]">{mkt.name}</div>
-                                <div className="text-[12px] text-[#8b8b93]">{mkt.countText}</div>
-                                <div className="text-[11.5px] font-mono text-[#71717a] break-all">{mkt.path}</div>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2.5 shrink-0">
-                              <button
-                                onClick={() =>
-                                  setMarketplaces((prev) =>
-                                    prev.map((m) => (m.id === mkt.id ? { ...m, hasUpgrade: false } : m))
-                                  )
-                                }
-                                className="px-3 py-1 rounded-full bg-[#242429] hover:bg-[#2e2e35] border border-[#33333b] text-[12px] text-[#e4e4e7] cursor-pointer"
-                              >
-                                {mkt.hasUpgrade ? '升级' : '已最新'}
-                              </button>
-                              <button
-                                onClick={() => setMarketplaces((prev) => prev.filter((m) => m.id !== mkt.id))}
-                                className="p-1.5 text-[#71717a] hover:text-[#ef4444] transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      /* 插件 / 应用 / MCP / 技能 列表 (1:1 复刻截图 2 行结构：圆角方形图标 + 名称副标 + 描述 + 右侧开关 + >) */
-                      <div className="border-t border-[#242429] divide-y divide-[#242429]">
-                        {filteredEcoItems.map((item) => (
-                          <div
-                            key={item.id}
-                            className="py-3.5 flex items-center justify-between gap-4 hover:bg-[#1a1a1e] px-2 -mx-2 rounded-[8px] transition-colors"
-                          >
-                            <div className="flex items-center gap-3.5 min-w-0">
-                              <div
-                                className="w-[34px] h-[34px] rounded-[9px] border border-[#2e2e36] flex items-center justify-center text-[11px] font-mono font-bold shrink-0"
-                                style={{ backgroundColor: item.markBg, color: item.markColor }}
-                              >
-                                {item.mark}
-                              </div>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-[13.5px] font-medium text-[#f4f4f5]">{item.name}</span>
-                                  <span className="text-[12px] text-[#71717a]">{item.subSlug}</span>
-                                  <span className="px-1.5 py-0.2 rounded bg-[#202025] border border-[#2d2d34] font-mono text-[10.5px] text-[#a1a1aa]">
-                                    {item.badge}
-                                  </span>
-                                </div>
-                                <div className="text-[12px] text-[#8b8b93] truncate mt-0.5">{item.desc}</div>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2.5 shrink-0">
-                              <code className="hidden lg:inline font-mono text-[11px] text-[#63636b] mr-1">
-                                {item.cliPrefix}
-                              </code>
-                              <MagpieToggle checked={item.enabled} onChange={() => toggleEcosystemItem(item.id)} />
-                              <ChevronRight className="w-4 h-4 text-[#52525b]" />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    <SkillMarketplaceView search={pluginSearch} onGenerate={() => {
+                      setCueMeshRequest({ kind: 'skill' });
+                      setActiveNav('agents');
+                    }} />
                   </div>
                 )}
 
@@ -2148,8 +1849,41 @@ export default function App() {
 
                     <CircularHubRoutingGraph
                       lifecycleState={lifecycleState}
-                      onSelectNode={() => setActiveNav('traces')}
+                      gatewayPort={gatewayRuntime.sidecar.port}
+                      onSelectNode={(nodeId) => setSelectedTopologyNode(nodeId)}
                     />
+                    <p className="text-[11px] text-[#8b8b93]">拓扑示意图；节点和软件名称不表示当前已连接。</p>
+
+                    <section className="grid grid-cols-1 gap-3 lg:grid-cols-[1.15fr_0.85fr]">
+                      <div className="rounded-[10px] border border-[#303037] bg-[#202023] p-4">
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#8a9aa0]">ROUTE INSPECTOR</div>
+                            <h3 className="mt-1 text-[14px] font-medium text-[#f4f4f5]">{topologyNodeLabel}</h3>
+                            <p className="mt-1 text-[11px] text-[#9b9ba2]">点击左侧 Agent、中心网关或右侧 DCC 实例查看真实事件关联。</p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button type="button" onClick={() => void refreshGateway()} className="rounded-[6px] border border-[#3b3b43] px-2 py-1 text-[10px] text-[#c4d8dc] hover:bg-[#29292e]">刷新</button>
+                            <button type="button" onClick={() => setActiveNav('traces')} className="rounded-[6px] bg-[#e4e4e7] px-2 py-1 text-[10px] font-medium text-[#1b1b1e] hover:bg-white">查看日志</button>
+                          </div>
+                        </div>
+                        <div className="mt-4 grid grid-cols-3 gap-2">
+                          <div className="rounded-[7px] border border-[#35353c] bg-[#252529] px-3 py-2"><div className="text-[10px] text-[#8b9a9f]">事件</div><div className="mt-1 font-mono text-[17px] text-[#f4f4f5]">{selectedTopologyEvents.length}</div></div>
+                          <div className="rounded-[7px] border border-[#35353c] bg-[#252529] px-3 py-2"><div className="text-[10px] text-[#8b9a9f]">入口</div><div className="mt-1 font-mono text-[17px] text-[#c7eef2]">{selectedTopologyEvents.filter((event) => event.ingress === 'mcp').length ? 'MCP' : 'CLI'}</div></div>
+                          <div className="rounded-[7px] border border-[#35353c] bg-[#252529] px-3 py-2"><div className="text-[10px] text-[#8b9a9f]">状态</div><div className="mt-1 flex items-center gap-1.5 text-[12px] text-[#a8e59b]"><StatusDot state={lifecycleState} />{lifecycleState}</div></div>
+                        </div>
+                      </div>
+                      <div className="rounded-[10px] border border-[#303037] bg-[#202023] p-4">
+                        <div className="flex items-center justify-between"><h3 className="text-[13px] font-medium text-[#f4f4f5]">最近路由</h3><span className="font-mono text-[10px] text-[#808b90]">trace → target</span></div>
+                        <div className="mt-2 divide-y divide-[#303037]">
+                          {selectedTopologyEvents.length ? selectedTopologyEvents.slice(0, 4).map((event) => (
+                            <button type="button" key={event.trace_id} onClick={() => { setInspectedLineage({ ...event, name: event.skill_action, pill: `${event.ingress} · ${event.skill_action}`, cliCmd: event.agent.raw_command ?? `${event.ingress} → ${event.skill_action}`, agent: event.agent.display_name, protocol: event.target.protocol, state: event.status, metrics: event.duration_ms ? `${event.duration_ms} ms` : event.target.protocol, time: new Date(event.timestamp).toLocaleTimeString() }); }} className="flex w-full items-center gap-2 py-2 text-left hover:bg-[#27272c]">
+                              <StatusDot state={event.status} /><span className="min-w-0 flex-1 truncate text-[11px] text-[#d8d8dc]">{event.skill_action}</span><span className="font-mono text-[10px] text-[#7f8c91]">{event.trace_id}</span>
+                            </button>
+                          )) : <div className="py-4 text-[11px] text-[#85858d]">暂无网关事件，连接 DCC-MCP Server 后会在这里显示。</div>}
+                        </div>
+                      </div>
+                    </section>
 
                     {/* 三段连接机制对照说明卡片 */}
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12px]">
@@ -2162,7 +1896,7 @@ export default function App() {
                       <div className="p-3.5 rounded-[8px] bg-[#1a1a1e] border border-[#26262c] space-y-1">
                         <div className="font-medium text-[#f4f4f5]">2. DCCMCP Server 统一留痕</div>
                         <div className="text-[#8b8b93] leading-relaxed">
-                          监听 <code className="font-mono text-[#d4d4d8]">127.0.0.1:9765</code> 与 Unix Socket，为每次 CLI 调用生成唯一 TraceID，维护多窗口 PID 互斥锁并防止并发写坏工程文件。
+                          监听 <code className="font-mono text-[#d4d4d8]">{gatewayRuntime.sidecar.host}:{gatewayRuntime.sidecar.port || '未配置'}</code> 与 Unix Socket，为每次 CLI 调用生成唯一 TraceID，维护多窗口 PID 互斥锁并防止并发写坏工程文件。
                         </div>
                       </div>
                       <div className="p-3.5 rounded-[8px] bg-[#1a1a1e] border border-[#26262c] space-y-1">
@@ -2178,20 +1912,17 @@ export default function App() {
                 {/* ==========================================================
                     VIEW 4: 软件与实例 (多窗口原生桥接状态与 PID 锁)
                    ========================================================== */}
-                {activeNav === 'dcc' && (
+                {activeNav === 'legacy-dcc' && (
                   <div>
                     <div className="flex items-center justify-between mb-4">
                       <p className="text-[12.5px] text-[#8b8b93]">
                         当前已握手的本机创作软件窗口实例。同一软件打开多个场景时按独立窗口句柄/端口精准隔离路由。
                       </p>
                       <button
-                        onClick={() => {
-                          setWizardStep(1);
-                          setBridgeWizardOpen(true);
-                        }}
+                        onClick={() => setActiveNav('dcc')}
                         className="px-3 py-1.5 rounded-[6px] bg-[#f4f4f5] text-[#141416] text-[12px] font-medium cursor-pointer"
                       >
-                        + 扫描并注入软件桥
+                        查看软件与实例
                       </button>
                     </div>
 
@@ -2203,6 +1934,7 @@ export default function App() {
                           <div key={inst.id} className="py-3.5 flex items-center justify-between gap-4">
                             <div className="space-y-1 min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
+                                <IntegrationIcon kind="dcc" integrationId={inst.iconId} size={26} muted={isFailedUe} />
                                 {isFailedUe ? (
                                   <X className="w-3.5 h-3.5 text-[#ef4444]" />
                                 ) : (
@@ -2226,10 +1958,10 @@ export default function App() {
                             <div className="shrink-0 flex items-center gap-2">
                               {isFailedUe ? (
                                 <button
-                                  onClick={handleStartAutoDemo}
+                                  onClick={() => void refreshGateway()}
                                   className="px-2.5 py-1 rounded-[6px] bg-[#2a191b] border border-[#7f1d1d] text-[11.5px] text-[#fca5a5] cursor-pointer"
                                 >
-                                  重连 WebSocket
+                                  刷新状态
                                 </button>
                               ) : (
                                 <span className="px-2.5 py-1 rounded-[6px] bg-[#1e1e23] border border-[#2c2c33] font-mono text-[11px] text-[#a1a1aa]">
@@ -2289,25 +2021,26 @@ export default function App() {
                     <div className="flex items-center justify-between">
                       <div>
                         <h2 className="text-[14.5px] font-medium text-[#f4f4f5]">
-                          统一调用审计流（CLI Shim + MCP Bridge 实时汇合）
+                          网关调用记录
                         </h2>
                         <p className="text-[12px] text-[#8b8b93] mt-0.5">
-                          每一条终端 CLI 命令均被自动捕获完整参数、父进程 Agent、目标软件协议耗时及视口现场快照。
+                          最近的工具调用、目标实例和执行结果。
                         </p>
                       </div>
                       {lifecycleState === 'failed' && (
                         <button
-                          onClick={handleStartAutoDemo}
+                          onClick={refreshObservedCalls}
                           className="px-3 py-1.5 rounded-[6px] bg-[#f4f4f5] text-[#141416] text-[12px] font-medium flex items-center gap-1.5 cursor-pointer"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
-                          <span>从失败断点重试</span>
+                          <span>刷新调用记录</span>
                         </button>
                       )}
                     </div>
 
                     <div className="bg-[#121214] border border-[#242429] rounded-[10px] divide-y divide-[#1e1e23]">
-                      {liveFeedItems.map((item) => (
+                      {!observedFeedItems.length && <p className="p-4 text-[12px] text-[#8b8b93]">暂无网关调用记录</p>}
+                      {observedFeedItems.map((item) => (
                         <div
                           key={item.id}
                           onClick={() => setInspectedLineage(item)}
@@ -2336,21 +2069,21 @@ export default function App() {
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="p-4 rounded-[10px] bg-[#121214] border border-[#242429] space-y-2">
                         <div className="text-[12px] font-medium text-[#d4d4d8]">实时视口抓帧与异常现场</div>
-                        <ViewportWireframePreview failed={lifecycleState === 'failed'} />
+                        <ViewportWireframePreview />
                       </div>
                       <div className="p-4 rounded-[10px] bg-[#121214] border border-[#242429] space-y-2 font-mono text-[11.5px]">
                         <div className="text-[12px] font-sans font-medium text-[#d4d4d8]">DCCMCP Server 实时守护日志</div>
                         <div className="space-y-1.5 text-[#9ca3af]">
-                          <div>[15:49:40] INFO ingress.cli: parent_pid=41092 matched agent="Codex"</div>
-                          <div>[15:49:41] INFO router.lock: acquired exclusive lock on blender-01 (:51231)</div>
-                          {lifecycleState === 'failed' ? (
-                            <div className="text-[#fca5a5]">
-                              [15:49:44] ERR bridge.unreal: ws://127.0.0.1:51249 handshake timeout after 2 retries
+                          {gatewayLogs.length > 0 ? gatewayLogs.slice(-6).map((log, index) => (
+                            <div key={`${log.timestamp}-${index}`} className="truncate">
+                              [{log.timestamp}] {log.stream.toUpperCase()} {log.message}
                             </div>
-                          ) : (
-                            <div>
-                              [15:49:44] OK bridge.blender: bake_pbr progress={runProgress}% · socket latency 2.1ms
-                            </div>
+                          )) : (
+                            <>
+                              <div>[15:49:40] INFO ingress.cli: waiting for gateway events</div>
+                              <div>[15:49:41] INFO router: local gateway log stream is empty</div>
+                              <div className="text-[#71717a]">启动或连接 DCCMCP Server 后，sidecar stdout/stderr 会实时出现在这里</div>
+                            </>
                           )}
                         </div>
                       </div>
@@ -2363,6 +2096,65 @@ export default function App() {
                    ========================================================== */}
                 {activeNav === 'daemon' && (
                   <div className="space-y-4">
+                    <DesktopUpdateCard />
+                    <RuntimeUpdateCard />
+                    <ComponentVersionsCard />
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void applyGatewayUrl(gatewayUrlDraft);
+                      }}
+                      className="flex flex-wrap items-center gap-2 rounded-[8px] border border-[#2b2b31] bg-[#18181b] px-3 py-2.5"
+                    >
+                      <label htmlFor="gateway-route-url" className="text-[11px] text-[#a1a1aa]">当前网关路由</label>
+                      <input
+                        id="gateway-route-url"
+                        value={gatewayUrlDraft}
+                        onChange={(event) => setGatewayUrlDraft(event.target.value)}
+                        spellCheck={false}
+                        className="min-w-[260px] flex-1 rounded border border-[#35353b] bg-[#111113] px-2 py-1.5 font-mono text-[11px] text-[#e4e4e7] outline-none focus:border-[#557b84]"
+                      />
+                      <span className="rounded border border-[#65452b] bg-[#241e18] px-2 py-1 font-mono text-[9px] text-[#e0b77f]">
+                        {gatewayRouteIsLocal ? 'LOCAL SIDECAR' : 'EXPLICIT EXTERNAL'}
+                      </span>
+                      <button type="submit" className="rounded border border-[#35506b] px-2 py-1 text-[10px] text-[#93c5fd] hover:bg-[#172231]">应用路由</button>
+                      <button type="button" onClick={() => void resetGatewayRoute()} className="rounded border border-[#35353b] px-2 py-1 text-[10px] text-[#a1a1aa] hover:text-[#f4f4f5]">恢复本地</button>
+                    </form>
+                    {gatewayConnectionError && <p role="alert" className="rounded-[7px] border border-[#5b3d23] bg-[#241e18] px-3 py-2 text-[10px] text-[#f0c38a]">{gatewayConnectionError}</p>}
+                    {gatewayRouteIsLocal && gatewayRuntime.sidecar.state === 'failed' && gatewayRuntime.sidecar.last_error
+                      && <p role="alert" className="rounded-[7px] border border-[#5b3d23] bg-[#241e18] px-3 py-2 text-[10px] text-[#f0c38a]">
+                        本机网关启动失败：{gatewayRuntime.sidecar.last_error}
+                      </p>}
+                    <div className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[#2b2b31] bg-[#18181b] px-3 py-2.5">
+                      <div className="flex items-center gap-2 text-[12px] text-[#d4d4d8]">
+                        <StatusDot state={gatewayRuntime.sidecar.state === 'starting' ? 'running' : gatewayRuntime.sidecar.state === 'failed' || gatewayRegistryNeedsAttention ? 'failed' : gatewayRuntime.health.verified ? 'connected' : 'completed'} />
+                        <span>{gatewayRuntime.sidecar.state} · <span className="font-mono">{gatewayUrl}</span> · {gatewayRuntime.health.verified ? '共享注册表已核验' : gatewayRuntime.health.reachable ? '外部数据，目录未核验' : 'gateway offline'}</span>
+                        {gatewayRouteIsLocal && gatewayRuntime.sidecar.pid && <span className="font-mono text-[10px] text-[#71717a]">local PID {gatewayRuntime.sidecar.pid}</span>}
+                        {!gatewayRuntime.sidecar.pid && gatewayRuntime.health.pid && <span className="font-mono text-[10px] text-[#71717a]">reported PID {gatewayRuntime.health.pid}</span>}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button type="button" onClick={() => void refreshGateway()} className="rounded border border-[#35353b] px-2 py-1 text-[10px] text-[#a1a1aa] hover:text-[#f4f4f5]">刷新</button>
+                        <button type="button" onClick={() => void startGateway()} className="rounded border border-[#285635] px-2 py-1 text-[10px] text-[#86efac] hover:bg-[#15271c]">启动</button>
+                        <button type="button" onClick={() => void restartGateway()} className="rounded border border-[#35506b] px-2 py-1 text-[10px] text-[#93c5fd] hover:bg-[#172231]">重启</button>
+                        <button type="button" onClick={() => void stopGateway()} className="rounded border border-[#5b2d31] px-2 py-1 text-[10px] text-[#fca5a5] hover:bg-[#2a191b]">停止</button>
+                      </div>
+                    </div>
+                    {gatewayRuntime.health.reachable && (
+                      <div className={`rounded-[8px] border px-3.5 py-3 ${gatewayRuntime.health.verified ? 'border-[#2b4434] bg-[#17251a]' : 'border-[#65452b] bg-[#241e18]'}`}>
+                        <div className={`flex items-center gap-2 text-[12px] font-medium ${gatewayRuntime.health.verified ? 'text-[#bce8c3]' : 'text-[#f0c38a]'}`}>
+                          {gatewayRuntime.health.verified ? <Check size={14} /> : <AlertCircle size={14} />}
+                          {gatewayRuntime.health.verified ? '网关实例与注册目录已核验' : gatewayRouteIsLocal ? gatewayRegistry.state === 'mismatch' ? '外部网关可用，但注册目录不一致' : '外部网关可用，但注册身份未知' : '显式外部网关可用，本地注册目录核验不适用'}
+                        </div>
+                        <p className={`mt-1.5 text-[11px] leading-relaxed ${gatewayRuntime.health.verified ? 'text-[#86aa8d]' : 'text-[#c3a47c]'}`}>{gatewayRouteIsLocal ? gatewayRegistry.message : '当前请求直接发往上述外部 URL。实例和调用会标注为 external_unverified，不会与本地共享注册表合并。'}</p>
+                        <div className="mt-2 grid gap-1 font-mono text-[10px] text-[#8c8c94] md:grid-cols-2">
+                          <span>{gatewayRouteIsLocal ? `registry: ${gatewayRegistry.configured_dir ?? 'unknown'}` : 'route: explicit external; local registry verification not applied'}</span>
+                          <span>{gatewayRouteIsLocal ? `instance: ${gatewayRegistry.reported_instance_id ?? 'not exposed'}` : `source: ${gatewayUrl}`}</span>
+                        </div>
+                        {gatewayRegistryNeedsAttention && (
+                          <p className="mt-2 text-[10px] leading-relaxed text-[#9a8064]">外部端点保持可用，但 Desktop 不会把它的实例或调用冒充当前注册目录的数据。核对网关的 --registry-dir 后显式设置 DCC_MCP_REGISTRY_DIR 并重启 Desktop；也可通过 External Console 的 gateway 参数连接已确认的外部路由。Desktop 不会终止、覆盖或接管该网关。</p>
+                        )}
+                      </div>
+                    )}
                     <p className="text-[12.5px] text-[#8b8b93]">
                       本地常驻网关服务负责把无状态的 CLI 命令与 MCP 请求归一化为有状态的实例队列与可观测记录。
                     </p>
@@ -2372,7 +2164,7 @@ export default function App() {
                           <div className="text-[#f4f4f5] font-medium">DCCMCP Server 本地监听端点</div>
                           <div className="text-[12px] text-[#8b8b93]">同时接收 HTTP REST、Unix Domain Socket 与 MCP SSE 转发</div>
                         </div>
-                        <span className="font-mono text-[12px] text-[#e4e4e7]">127.0.0.1:9765</span>
+                        <span className="font-mono text-[12px] text-[#e4e4e7]">{gatewayRuntime.sidecar.host}:{gatewayRuntime.sidecar.port || '未配置'}</span>
                       </div>
                       <div className="py-3.5 flex items-center justify-between">
                         <div>
@@ -2391,6 +2183,8 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                {activeNav === 'openapi' && <OpenApiExplorerView baseUrl={gatewayUrl} />}
               </div>
             </main>
           </div>
@@ -2401,16 +2195,15 @@ export default function App() {
               <TrayMiniWindow
                 isOverlay
                 lifecycleState={lifecycleState}
-                runProgress={runProgress}
+                gatewayPort={gatewayRuntime.sidecar.port}
                 agents={agents}
                 dccInstances={dccInstances}
                 ecosystemItems={ecosystemItems}
-                feedItems={liveFeedItems}
+                feedItems={visibleFeedItems}
                 onToggleAgent={toggleAgent}
                 onOpenMain={(targetTab) => setActiveNav(targetTab || 'topology')}
                 onSelectFeedItem={(item) => setInspectedLineage(item)}
-                onRetryFailed={handleStartAutoDemo}
-                onCloseOverlay={() => setFloatingTrayOpen(false)}
+                onCloseOverlay={() => {}}
               />
             </div>
           )}
@@ -2529,7 +2322,7 @@ description: Control Blender, Maya, UE5 & CUA windows
                 </button>
               </div>
 
-              <ViewportWireframePreview failed={inspectedLineage.state === 'failed'} />
+              <ViewportWireframePreview />
 
               <div className="p-3 rounded-[8px] bg-[#111113] border border-[#25252b] space-y-2 text-[12px]">
                 <div className="flex justify-between">
@@ -2538,7 +2331,7 @@ description: Control Blender, Maya, UE5 & CUA windows
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#71717a]">网关守护中心</span>
-                  <span className="font-mono text-[#d4d4d8]">DCCMCP Server (:9765)</span>
+                  <span className="font-mono text-[#d4d4d8]">{gatewayUrl}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#71717a]">目标软件与协议</span>
@@ -2556,160 +2349,17 @@ description: Control Blender, Maya, UE5 & CUA windows
 
             <div className="pt-4 border-t border-[#25252b] flex justify-end gap-2">
               <button
-                onClick={() => {
-                  setInspectedLineage(null);
-                  handleStartAutoDemo();
-                }}
-                className="px-3.5 py-1.5 rounded-[6px] bg-[#f4f4f5] text-[#141416] text-[12px] font-medium cursor-pointer"
+                disabled
+                title="当前版本尚不支持重放调用"
+                className="px-3.5 py-1.5 rounded-[6px] bg-[#2b2b31] text-[#8b8b93] text-[12px] font-medium cursor-not-allowed"
               >
-                重放此命令
+                暂不支持重放
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ====================================================================
-          弹窗 1: Meshy 式三步本机 DCC 软件桥接自动装配向导
-         ==================================================================== */}
-      {bridgeWizardOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <div className="w-full max-w-[460px] bg-[#18181c] border border-[#2c2c34] rounded-[12px] p-5 space-y-4">
-            <div className="flex items-center justify-between">
-              <span className="text-[14.5px] font-semibold text-[#f4f4f5]">本机 DCC 软件桥接自动装配</span>
-              <button
-                onClick={() => setBridgeWizardOpen(false)}
-                className="text-[#71717a] hover:text-[#f4f4f5] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-2 text-[11.5px] font-mono text-[#71717a] border-b border-[#26262d] pb-2.5">
-              <span className={wizardStep === 1 ? 'text-[#f4f4f5]' : ''}>01 扫描软件</span>
-              <span>→</span>
-              <span className={wizardStep === 2 ? 'text-[#f4f4f5]' : ''}>02 注入原生桥 / CUA</span>
-              <span>→</span>
-              <span className={wizardStep === 3 ? 'text-[#f4f4f5]' : ''}>03 握手验证</span>
-            </div>
-
-            {wizardStep === 1 && (
-              <div className="space-y-2 text-[12px]">
-                {[
-                  { name: 'Blender 4.2', mode: 'Python Socket 插件自动注入' },
-                  { name: 'Autodesk Maya 2025', mode: 'userSetup.py CommandPort 注入' },
-                  { name: 'Maxon ZBrush 2026', mode: '无官方 SDK → 启用 dcc-cua 窗口绑定' },
-                  { name: 'Unreal Engine 5.4', mode: 'RemoteControl WebSocket 启用' },
-                ].map((row) => (
-                  <div
-                    key={row.name}
-                    className="px-3 py-2 rounded-[7px] bg-[#121215] border border-[#24242b] flex items-center justify-between"
-                  >
-                    <span className="text-[#f4f4f5] font-medium">{row.name}</span>
-                    <span className="text-[11px] font-mono text-[#9ca3af]">{row.mode}</span>
-                  </div>
-                ))}
-                <div className="flex justify-end pt-2">
-                  <button
-                    onClick={() => setWizardStep(2)}
-                    className="px-4 py-1.5 rounded-[7px] bg-[#f4f4f5] text-[#141416] font-medium cursor-pointer"
-                  >
-                    下一步
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {wizardStep === 2 && (
-              <div className="space-y-3 text-[12px]">
-                <div className="p-3 rounded-[7px] bg-[#121215] border border-[#24242b] font-mono text-[11.5px] text-[#a1a1aa] space-y-1">
-                  <div>✓ 写入 ~/.local/bin/dccmcp 全局 CLI 转发器</div>
-                  <div>✓ 写入 Blender / Maya 启动桥接脚本（多窗口独立端口）</div>
-                  <div>✓ 绑定 dcc-cua 免插件窗口句柄守护策略</div>
-                </div>
-                <div className="flex justify-between">
-                  <button
-                    onClick={() => setWizardStep(1)}
-                    className="px-3 py-1.5 rounded-[7px] bg-[#24242a] text-[#d4d4d8] cursor-pointer"
-                  >
-                    上一步
-                  </button>
-                  <button
-                    onClick={() => setWizardStep(3)}
-                    className="px-4 py-1.5 rounded-[7px] bg-[#f4f4f5] text-[#141416] font-medium cursor-pointer"
-                  >
-                    测试连通性
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {wizardStep === 3 && (
-              <div className="space-y-3 text-[12px]">
-                <div className="py-2 flex items-center gap-2 text-[#e4e4e7]">
-                  <StatusDot state="connected" />
-                  <span>全部 4 个软件连接器与本地 DCC-MCP Gateway (:9765) 握手正常。</span>
-                </div>
-                <div className="flex justify-end">
-                  <button
-                    onClick={() => {
-                      setBridgeWizardOpen(false);
-                      setLifecycleState('connected');
-                    }}
-                    className="px-4 py-1.5 rounded-[7px] bg-[#f4f4f5] text-[#141416] font-medium cursor-pointer"
-                  >
-                    完成
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* ====================================================================
-          弹窗 2: 挂载本地或团队共享 marketplace.json 市场源
-         ==================================================================== */}
-      {addMarketModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleAddMarketplace}
-            className="w-full max-w-[460px] bg-[#18181c] border border-[#2c2c34] rounded-[12px] p-5 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-[14px] font-semibold text-[#f4f4f5]">添加插件市场源 (marketplace.json)</span>
-              <button
-                type="button"
-                onClick={() => setAddMarketModal(false)}
-                className="text-[#71717a] hover:text-[#f4f4f5] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <input
-              type="text"
-              value={newMarketPath}
-              onChange={(e) => setNewMarketPath(e.target.value)}
-              className="w-full h-[34px] px-3 rounded-[7px] bg-[#111114] border border-[#2c2c34] font-mono text-[11.5px] text-[#f4f4f5] focus:outline-none"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setAddMarketModal(false)}
-                className="px-3 py-1.5 rounded-[7px] bg-[#24242a] text-[12px] text-[#d4d4d8] cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-1.5 rounded-[7px] bg-[#f4f4f5] text-[#141416] text-[12px] font-medium cursor-pointer"
-              >
-                添加市场
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
     </div>
   );
 }

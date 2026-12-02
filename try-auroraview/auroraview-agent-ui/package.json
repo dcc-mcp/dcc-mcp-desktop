@@ -1,0 +1,40 @@
+{
+  "name": "@auroraview/agent-ui",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared AuroraView Agent UI core for DCC-MCP Desktop clients.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./mcp-app": "./src/mcp-app.tsx",
+    "./styles.css": "./src/styles.css"
+  },
+  "files": [
+    "src",
+    "LICENSE",
+    "README.md"
+  ],
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test tests/*.test.mjs"
+  },
+  "peerDependencies": {
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "dependencies": {
+    "@assistant-ui/react": "0.15.38",
+    "@lobehub/streamdown": "1.4.7",
+    "open-bot-avatar": "0.5.2",
+    "react-resizable-panels": "4.27.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "typescript": "5.7.3"
+  }
+}

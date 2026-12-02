@@ -1,18 +1,16 @@
-@import url('https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600;700&display=swap');
-
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
   color-scheme: dark;
-  font-family: 'Instrument Sans', 'Atkinson Hyperlegible Next', sans-serif;
+  font-family: 'Instrument Sans', 'Atkinson Hyperlegible Next', system-ui, sans-serif;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
-  --dcc-sidebar: #111112;
-  --dcc-canvas: #141415;
-  --dcc-card: #1a1a1d;
-  --dcc-divider: #222225;
+  --dcc-sidebar: #171719;
+  --dcc-canvas: #1b1b1e;
+  --dcc-card: #222225;
+  --dcc-divider: #303037;
   --dcc-text: #ececef;
   --dcc-muted: #8e8e93;
   --dcc-subtle: #5c5c62;
@@ -42,6 +40,34 @@ body {
   overflow: hidden;
   background: var(--dcc-canvas);
   color: var(--dcc-text);
+}
+
+.dcc-lobe-action {
+  min-height: 32px;
+  border-radius: 7px !important;
+  background: #d9f99d !important;
+  color: #17220f !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+}
+
+.dcc-lobe-action:hover {
+  background: #ecfccb !important;
+}
+
+.dcc-workspace-segmented {
+  background: #1b1b1f !important;
+  border: 1px solid #2d2d34;
+  border-radius: 8px !important;
+}
+
+.dcc-workspace-segmented [data-segmented-item] {
+  color: #85858d !important;
+  font-size: 11px;
+}
+
+.dcc-workspace-segmented [data-segmented-item][data-pressed='true'] {
+  color: #f4f4f5 !important;
 }
 
 body.tray-body {
