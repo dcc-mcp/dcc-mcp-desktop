@@ -349,21 +349,28 @@ fn has_skill(dcc: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::path::PathBuf;
 
     #[test]
     fn extracts_versioned_install_folder() {
-        let path = Path::new(r"C:\Program Files\Blender Foundation\Blender 4.5\blender.exe");
+        let path: PathBuf = [
+            "Program Files",
+            "Blender Foundation",
+            "Blender 4.5",
+            "blender.exe",
+        ]
+        .iter()
+        .collect();
         assert_eq!(
-            version_from_path(path, "Blender ").as_deref(),
+            version_from_path(&path, "Blender ").as_deref(),
             Some("Blender 4.5")
         );
     }
 
     #[test]
     fn ignores_unversioned_path_parent() {
-        let path = Path::new(r"C:\Users\user\bin\blender.exe");
-        assert_eq!(version_from_path(path, "Blender "), None);
+        let path: PathBuf = ["Users", "user", "bin", "blender.exe"].iter().collect();
+        assert_eq!(version_from_path(&path, "Blender "), None);
     }
 
     #[test]
