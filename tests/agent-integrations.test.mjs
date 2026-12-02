@@ -89,7 +89,7 @@ function agentFixture() {
   return {
     id: 'agent-a',
     type: 'claude',
-    name: 'Lightbox 助手',
+    name: '流程助手',
     provider: 'Claude',
     avatar: 'open-bot-avatar:chat',
     description: '负责 DCC 工具与发布流程。',

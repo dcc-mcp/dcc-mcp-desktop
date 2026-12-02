@@ -72,7 +72,7 @@ function agentFixture(overrides = {}) {
   return {
     id: 'agent-a',
     type: 'claude',
-    name: 'Lightbox 助手',
+    name: '流程助手',
     provider: 'Claude',
     avatar: 'open-bot-avatar:chat',
     description: '负责 DCC 工具与发布流程。',
@@ -169,7 +169,7 @@ test('renders real identity and strictly attributed work while exposing actionab
     await act(async () => { renderer = create(React.createElement(AgentOverview, props)); });
 
     const rendered = textContent(renderer.root);
-    assert.match(rendered, /Lightbox 助手/);
+    assert.match(rendered, /流程助手/);
     assert.match(rendered, /负责 DCC 工具与发布流程/);
     assert.match(rendered, /claude-sonnet/);
     assert.doesNotMatch(rendered, /Beta package publish/, 'the overview must not become a task list');
