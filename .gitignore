@@ -10,3 +10,4 @@ src-tauri/binaries/*
 *.pdb
 *.dSYM/
 .cargo-target-msvc/
+__pycache__/
