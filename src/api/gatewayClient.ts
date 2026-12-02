@@ -1,10 +1,69 @@
-import type { DccInstance, GatewayCallRecord } from '../types/gateway';
+import type { DccInstance, GatewayCallRecord, OpenApiDocument } from '../types/gateway';
 
 export interface GatewayClientOptions {
   baseUrl: string;
 }
 
 export type EventListener = (event: Record<string, unknown>) => void;
+
+export function normalizeGatewayInstance(value: unknown): DccInstance | null {
+  if (!value || typeof value !== 'object') return null;
+  const row = value as Record<string, unknown>;
+  const text = (entry: unknown) => typeof entry === 'string' && entry.trim() ? entry : undefined;
+  const id = text(row.instance_id);
+  const app = text(row.dcc_type) ?? text(row.dcc_app);
+  if (!id || !app || row.stale === true) return null;
+  const lifecycle = row.lifecycle as { instance_type?: unknown } | undefined;
+  const mode = lifecycle?.instance_type ?? row.instance_type;
+  const scene = text(row.scene) ?? text(row.scene_path) ?? null;
+  const documents = Array.isArray(row.documents) ? row.documents : [scene];
+  return {
+    instance_id: id,
+    dcc_app: app,
+    display_id: text(row.display_id),
+    version: text(row.version) ?? '',
+    instance_type: mode === 'gui' || mode === 'standalone' ? mode : undefined,
+    files: [...new Set(documents.flatMap((file) => text(file)?.split(/[\\/]/).at(-1) || []))],
+    pid: typeof row.host_pid === 'number' ? row.host_pid : typeof row.pid === 'number' ? row.pid : 0,
+    protocol: 'gateway_http',
+    scene_path: scene,
+    scene_basename: scene?.split(/[\\/]/).at(-1) ?? null,
+    is_dirty: row.is_dirty === true,
+    status: row.status === 'busy' ? 'busy' : ['available', 'connected'].includes(String(row.status)) ? 'connected' : 'error',
+    loaded_skills: Array.isArray(row.loaded_skills) ? row.loaded_skills.filter((skill): skill is string => typeof skill === 'string') : [],
+    active_trace_id: text(row.active_trace_id),
+  };
+}
+
+export function normalizeGatewayCall(value: unknown): GatewayCallRecord | null {
+  if (!value || typeof value !== 'object') return null;
+  const row = value as Record<string, unknown>;
+  if (typeof row.trace_id !== 'string' || typeof row.timestamp !== 'string') return null;
+  if (typeof row.skill_action === 'string' && row.agent && row.target) return row as unknown as GatewayCallRecord;
+  if (typeof row.tool !== 'string') return null;
+  const state = row.success === true ? 'completed' : row.success === false ? 'failed' : 'running';
+  const ingress = row.transport === 'cli' ? 'cli' : row.transport === 'mcp' ? 'mcp' : 'http';
+  return {
+    trace_id: row.trace_id,
+    request_id: typeof row.request_id === 'string' ? row.request_id : undefined,
+    timestamp: row.timestamp,
+    event_type: state === 'completed' ? 'call_completed' : state === 'failed' ? 'call_failed' : 'call_started',
+    ingress,
+    skill_action: row.tool,
+    status: state,
+    duration_ms: typeof row.duration_ms === 'number' ? row.duration_ms : undefined,
+    agent: {
+      id: typeof row.agent_id === 'string' ? row.agent_id : 'unknown',
+      display_name: typeof row.agent_name === 'string' ? row.agent_name : '未知 Agent',
+    },
+    target: {
+      instance_id: typeof row.instance_id === 'string' ? row.instance_id : 'unknown',
+      dcc_app: typeof row.dcc_type === 'string' ? row.dcc_type : 'DCC',
+      protocol: 'gateway_http',
+    },
+    error: typeof row.error === 'string' && row.error ? { code: 'gateway_call', message: row.error } : undefined,
+  };
+}
 
 export class GatewayClient {
   private readonly baseUrl: string;
@@ -27,33 +86,47 @@ export class GatewayClient {
   }
 
   async getInstances(): Promise<DccInstance[]> {
-    let payload: { instances?: DccInstance[] } | DccInstance[];
+    let payload: { instances?: unknown[] } | unknown[];
     try {
-      payload = await this.get<{ instances?: DccInstance[] } | DccInstance[]>('/instances');
+      payload = await this.get<{ instances?: unknown[] } | unknown[]>('/instances');
     } catch (error) {
       if (!(error instanceof Error) || !error.message.includes('HTTP 404')) {
         throw error;
       }
-      payload = await this.get<{ instances?: DccInstance[] } | DccInstance[]>(
+      payload = await this.get<{ instances?: unknown[] } | unknown[]>(
         '/admin/api/instances',
       );
     }
-    return Array.isArray(payload) ? payload : (payload.instances ?? []);
+    const rows = Array.isArray(payload) ? payload : (payload.instances ?? []);
+    const instances = new Map<string, DccInstance>();
+    for (const item of rows) {
+      const instance = normalizeGatewayInstance(item);
+      if (instance) instances.set(instance.instance_id, instance);
+    }
+    return [...instances.values()];
   }
 
   async getCalls(limit = 200): Promise<GatewayCallRecord[]> {
     const params = new URLSearchParams({ limit: String(limit) });
-    const payload = await this.get<{ calls?: GatewayCallRecord[] } | GatewayCallRecord[]>(
+    const payload = await this.get<{ calls?: unknown[] } | unknown[]>(
       `/admin/api/calls?${params.toString()}`,
     );
-    return Array.isArray(payload) ? payload : (payload.calls ?? []);
+    const entries = Array.isArray(payload) ? payload : (payload.calls ?? []);
+    return entries.flatMap((entry) => {
+      const call = normalizeGatewayCall(entry);
+      return call ? [call] : [];
+    });
+  }
+
+  async getOpenApi(): Promise<OpenApiDocument> {
+    return this.get<OpenApiDocument>('/v1/openapi.json');
   }
 
   subscribe(listener: EventListener): () => void {
     this.stopped = false;
     this.eventSource?.close();
     const source = new EventSource(`${this.baseUrl}/admin/api/events`);
-    this.eventSource = null;
+    this.eventSource = source;
     source.onmessage = (message) => {
       try {
         const parsed = JSON.parse(message.data) as { data?: Record<string, unknown> };
@@ -61,6 +134,10 @@ export class GatewayClient {
       } catch {
         // Ignore malformed frames so a single bad event cannot kill the stream.
       }
+    };
+    source.onerror = () => {
+      // EventSource reconnects by itself. Keep the client alive so the next
+      // gateway event can restore the live route without rebuilding the UI.
     };
     return () => this.stop();
   }
@@ -77,6 +154,7 @@ export class GatewayClient {
     }
     const response = await fetch(`${this.baseUrl}${path}`, {
       headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) {
       throw new Error(`Gateway request failed with HTTP ${response.status}`);
@@ -84,7 +162,3 @@ export class GatewayClient {
     return response.json() as Promise<T>;
   }
 }
-
-export const localGatewayClient = new GatewayClient({
-  baseUrl: 'http://127.0.0.1:9765',
-});

@@ -1,0 +1,19 @@
+apiVersion: cuemesh.dev/v1
+kind: Team
+metadata:
+  manifest: dcc-desktop-workbuddy-enterprise
+agents:
+  - id: workbuddy-enterprise
+    type: workbuddy
+    name: WorkBuddy Enterprise
+    provider: workbuddy
+    description: 已有企业 Agent 会话的远程文本连接
+    entrypoints:
+      acp:
+        protocol: workbuddy-enterprise-acp
+        endpoint: env:CUEMESH_WORKBUDDY_ENTERPRISE_URL
+        session_env: CUEMESH_WORKBUDDY_ENTERPRISE_SESSION
+        token_env: CUEMESH_WORKBUDDY_ENTERPRISE_TOKEN
+    capabilities:
+      sessions: supported
+      acp: supported

@@ -1,19 +1,93 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod agent_workspace;
 mod commands;
+mod cuemesh;
 mod provisioner;
+mod runtime_update;
 mod sidecar;
+mod skill_exports;
 mod tray;
+mod voice;
 
 use std::sync::Arc;
-use tauri::Manager;
+use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, Size, WindowEvent};
+
+fn start_gateway_in_background<R: tauri::Runtime>(
+    manager: Arc<sidecar::SidecarManager<R>>,
+) -> tauri::async_runtime::JoinHandle<Result<sidecar::SidecarStatus, String>> {
+    tauri::async_runtime::spawn_blocking(move || manager.start())
+}
+
+#[cfg(windows)]
+fn start_portable_launcher() -> Result<bool, String> {
+    use std::os::windows::process::CommandExt;
+    if std::env::var_os("DCC_MCP_DESKTOP_CUEMESH_TOKEN").is_some() {
+        return Ok(false);
+    }
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    let Some(directory) = executable.parent() else {
+        return Ok(false);
+    };
+    let launcher = directory.join("start-preview.ps1");
+    if !launcher.is_file() || !directory.join("cuemesh.exe").is_file() {
+        return Ok(false);
+    }
+    std::process::Command::new("powershell.exe")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(launcher)
+        .current_dir(directory)
+        .creation_flags(0x08000000)
+        .spawn()
+        .map_err(|error| format!("Unable to start the desktop launcher: {error}"))?;
+    Ok(true)
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 fn run() {
-    let app = tauri::Builder::default()
+    #[cfg(windows)]
+    if start_portable_launcher().unwrap_or(false) {
+        return;
+    }
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        tray::show_main_window(app);
+    }));
+
+    let app = builder
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    // Keep the primary window alive so the tray and the
+                    // single-instance handler can restore it on demand.
+                    api.prevent_close();
+                    window.state::<Arc<voice::VoiceManager>>().stop_all();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(|app| {
             let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
-            app.manage(manager);
+            app.manage(Arc::clone(&manager));
+            let _initial_start = start_gateway_in_background(manager);
+            app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
+            app.manage(Arc::new(voice::VoiceManager::default()));
             tray::install(app.handle())?;
+            if let Some(window) = app.get_webview_window("main") {
+                fit_main_window_to_monitor(&window);
+                let _ = window.unminimize();
+                let _ = window.show();
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -27,21 +101,408 @@ fn run() {
             commands::provision_agent,
             commands::scan_dcc_installations,
             commands::install_dcc_bridge,
+            commands::install_dcc_software,
+            commands::uninstall_dcc_software,
             commands::list_marketplace_sources,
             commands::sync_marketplace_source,
+            commands::search_marketplace_skills,
+            commands::list_installed_marketplace_skills,
+            commands::install_marketplace_skill,
             commands::open_main_window,
+            commands::open_main_cuemesh_location,
             commands::quit_app,
+            commands::list_agent_profiles,
+            commands::save_agent_profile,
+            commands::delete_agent_profile,
+            commands::list_agent_skills,
+            commands::run_agent_prompt,
+            commands::reset_agent_session,
+            cuemesh::cuemesh_request,
+            cuemesh::cuemesh_discover,
+            cuemesh::open_workbuddy_consent,
+            cuemesh::workbuddy_http_auth_action_status,
+            cuemesh::open_workbuddy_http_auth_action,
+            skill_exports::export_agent_skill,
+            commands::check_dcc_cua_update,
+            commands::update_dcc_cua,
+            commands::get_component_versions,
+            voice::start_native_voice,
+            voice::finish_native_voice,
+            voice::cancel_native_voice,
+            voice::stop_native_voice,
         ])
         .build(tauri::generate_context!())
         .expect("error while building dcc-mcp-desktop");
 
-    if let Some(manager) = app.try_state::<Arc<sidecar::SidecarManager<tauri::Wry>>>() {
-        manager.stop();
+    app.run(|app, event| {
+        if matches!(event, RunEvent::Exit) {
+            app.state::<Arc<sidecar::SidecarManager<tauri::Wry>>>()
+                .shutdown();
+            app.state::<Arc<agent_workspace::AgentSessionManager>>()
+                .stop_all();
+            app.state::<Arc<voice::VoiceManager>>().stop_all();
+        }
+    });
+}
+
+fn fit_main_window_to_monitor<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return;
+    };
+    let work_area = monitor.work_area();
+    let Ok(current_size) = window.outer_size() else {
+        return;
+    };
+    if current_size.width <= work_area.size.width && current_size.height <= work_area.size.height {
+        return;
     }
 
-    app.run(|_, _| {});
+    let width = current_size
+        .width
+        .min(work_area.size.width.saturating_sub(32).max(1));
+    let height = current_size
+        .height
+        .min(work_area.size.height.saturating_sub(32).max(1));
+    let _ = window.set_size(Size::Physical(PhysicalSize::new(width, height)));
+    let x = work_area.position.x + ((work_area.size.width.saturating_sub(width) / 2) as i32);
+    let y = work_area.position.y + ((work_area.size.height.saturating_sub(height) / 2) as i32);
+    let _ = window.set_position(tauri::Position::Physical(PhysicalPosition::new(x, y)));
 }
 
 fn main() {
     run();
+}
+
+#[cfg(test)]
+mod startup_lifecycle_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{self, Receiver};
+    use std::sync::Mutex;
+    use std::thread::{self, JoinHandle};
+    use std::time::Duration;
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    const INSTANCE_ID: &str = "desktop-startup-lifecycle-fixture";
+
+    struct FakeGateway {
+        port: u16,
+        seen: Receiver<()>,
+        stop: Arc<AtomicBool>,
+        server: Option<JoinHandle<()>>,
+    }
+
+    impl FakeGateway {
+        fn start(response_delay: Duration) -> Self {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (seen_tx, seen) = mpsc::channel();
+            let stop = Arc::new(AtomicBool::new(false));
+            let server_stop = Arc::clone(&stop);
+            let server = thread::spawn(move || {
+                while !server_stop.load(Ordering::Acquire) {
+                    let (mut stream, _) = match listener.accept() {
+                        Ok(connection) => connection,
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(2));
+                            continue;
+                        }
+                        Err(error) => panic!("fake gateway accept failed: {error}"),
+                    };
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut request = [0_u8; 4096];
+                    let Ok(read) = stream.read(&mut request) else {
+                        continue;
+                    };
+                    if read == 0 {
+                        continue;
+                    }
+                    let _ = seen_tx.send(());
+                    thread::sleep(response_delay);
+                    let body = serde_json::json!({
+                        "ok": true,
+                        "service": "dcc-mcp-gateway",
+                        "version": "test",
+                        "gateway": {
+                            "current": {
+                                "name": "startup-lifecycle-fixture",
+                                "pid": 42,
+                                "host": "127.0.0.1",
+                                "port": port,
+                                "instance_id": INSTANCE_ID
+                            }
+                        }
+                    })
+                    .to_string();
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(response.as_bytes());
+                }
+            });
+            Self {
+                port,
+                seen,
+                stop,
+                server: Some(server),
+            }
+        }
+
+        fn wait_until_requested(&self) {
+            self.seen
+                .recv_timeout(Duration::from_secs(2))
+                .expect("gateway start never reached the fixture");
+        }
+    }
+
+    impl Drop for FakeGateway {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            let _ = TcpStream::connect_timeout(
+                &(Ipv4Addr::LOCALHOST, self.port).into(),
+                Duration::from_millis(100),
+            );
+            if let Some(server) = self.server.take() {
+                let _ = server.join();
+            }
+        }
+    }
+
+    struct EnvVarGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+
+    impl EnvVarGuard {
+        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
+            let previous = std::env::var_os(key);
+            // SAFETY: lifecycle tests hold ENV_LOCK and restore both variables on drop.
+            unsafe { std::env::set_var(key, value) };
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            // SAFETY: lifecycle tests hold ENV_LOCK and restore both variables on drop.
+            unsafe {
+                match self.previous.take() {
+                    Some(value) => std::env::set_var(self.key, value),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+
+    struct LifecycleFixture {
+        _env_lock: std::sync::MutexGuard<'static, ()>,
+        _port: EnvVarGuard,
+        _registry: EnvVarGuard,
+        registry_dir: PathBuf,
+        gateway: FakeGateway,
+        app: tauri::App<tauri::test::MockRuntime>,
+    }
+
+    impl LifecycleFixture {
+        fn new(response_delay: Duration) -> Self {
+            let env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+            let gateway = FakeGateway::start(response_delay);
+            let registry_dir = std::env::temp_dir().join(format!(
+                "dcc-desktop-startup-lifecycle-{}-{}",
+                std::process::id(),
+                gateway.port
+            ));
+            let _ = std::fs::remove_dir_all(&registry_dir);
+            std::fs::create_dir_all(&registry_dir).unwrap();
+            std::fs::write(
+                registry_dir.join("services.json"),
+                serde_json::json!([{
+                    "dcc_type": "__gateway__",
+                    "instance_id": INSTANCE_ID,
+                    "port": gateway.port,
+                    "pid": 42
+                }])
+                .to_string(),
+            )
+            .unwrap();
+            let port = EnvVarGuard::set(sidecar::GATEWAY_PORT_ENV, gateway.port.to_string());
+            let registry = EnvVarGuard::set("DCC_MCP_REGISTRY_DIR", &registry_dir);
+            Self {
+                _env_lock: env_lock,
+                _port: port,
+                _registry: registry,
+                registry_dir,
+                gateway,
+                app: tauri::test::mock_app(),
+            }
+        }
+
+        fn manager(&self) -> Arc<sidecar::SidecarManager<tauri::test::MockRuntime>> {
+            Arc::new(sidecar::SidecarManager::new(self.app.handle().clone()))
+        }
+    }
+
+    impl Drop for LifecycleFixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.registry_dir);
+        }
+    }
+
+    #[test]
+    fn repeated_background_start_reuses_the_active_gateway() {
+        let fixture = LifecycleFixture::new(Duration::ZERO);
+        let manager = fixture.manager();
+
+        let first =
+            tauri::async_runtime::block_on(start_gateway_in_background(Arc::clone(&manager)))
+                .expect("first background task panicked")
+                .expect("first background start failed");
+        let second =
+            tauri::async_runtime::block_on(start_gateway_in_background(Arc::clone(&manager)))
+                .expect("second background task panicked")
+                .expect("repeated background start failed");
+
+        assert_eq!(first.state, sidecar::SidecarState::Running);
+        assert_eq!(second.state, sidecar::SidecarState::Running);
+        assert_eq!(second.mode, "external");
+        assert_eq!(manager.shutdown().state, sidecar::SidecarState::Stopped);
+    }
+
+    #[test]
+    fn shutdown_wins_while_start_is_observing_and_blocks_later_starts() {
+        let fixture = LifecycleFixture::new(Duration::from_millis(500));
+        let manager = fixture.manager();
+        let first_start = start_gateway_in_background(Arc::clone(&manager));
+        fixture.gateway.wait_until_requested();
+
+        let shutdown_manager = Arc::clone(&manager);
+        let shutdown = thread::spawn(move || shutdown_manager.shutdown());
+        thread::sleep(Duration::from_millis(50));
+
+        let first_status = tauri::async_runtime::block_on(first_start)
+            .expect("initial background task panicked")
+            .expect("initial background start failed");
+        let shutdown_status = shutdown.join().expect("shutdown task panicked");
+        let later_start = manager.start().expect_err("start succeeded after shutdown");
+
+        assert_eq!(first_status.state, sidecar::SidecarState::Running);
+        assert_eq!(shutdown_status.state, sidecar::SidecarState::Stopped);
+        assert_eq!(later_start, "Desktop is shutting down");
+    }
+
+    #[test]
+    #[ignore = "requires an isolated copy of the test executable and real gateway sidecar"]
+    fn starts_and_stops_the_bundled_gateway_without_a_window() {
+        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let registry = std::env::var_os("DCC_MCP_HEADLESS_GATEWAY_TEST_DIR")
+            .expect("an isolated test registry directory is required");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let _port = EnvVarGuard::set(sidecar::GATEWAY_PORT_ENV, port.to_string());
+        let _database = EnvVarGuard::set(
+            "DCC_MCP_GATEWAY_ADMIN_DB",
+            PathBuf::from(&registry).join("gateway-admin.sqlite"),
+        );
+        let _registry = EnvVarGuard::set("DCC_MCP_REGISTRY_DIR", registry);
+        let _remote_port = EnvVarGuard::set("DCC_MCP_REMOTE_PORT", "0");
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_shell::init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
+        app.manage(Arc::clone(&manager));
+        let result =
+            tauri::async_runtime::block_on(start_gateway_in_background(Arc::clone(&manager)))
+                .expect("background task panicked");
+        let inspection = manager.inspect();
+        let logs = manager.logs();
+        let stopped = manager.shutdown();
+        if result.is_err() || !inspection.health.verified {
+            eprintln!(
+                "headless gateway result: {result:?}; inspection: {inspection:?}; logs: {logs:?}"
+            );
+        }
+        assert_eq!(result.unwrap().state, sidecar::SidecarState::Running);
+        assert!(
+            inspection.health.verified,
+            "gateway identity and registry must agree"
+        );
+        assert!(
+            !logs
+                .iter()
+                .any(|entry| entry.message.contains("gateway admin SQLite unavailable")),
+            "the isolated gateway admin database must initialize"
+        );
+        assert_eq!(stopped.state, sidecar::SidecarState::Stopped);
+        let address = (Ipv4Addr::LOCALHOST, port).into();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "owned gateway is still listening after shutdown"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated copy of the test executable without the gateway sidecar"]
+    fn missing_bundled_gateway_remains_failed_after_status_refresh() {
+        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let registry = std::env::var_os("DCC_MCP_HEADLESS_GATEWAY_TEST_DIR")
+            .expect("an isolated test registry directory is required");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let _port = EnvVarGuard::set(sidecar::GATEWAY_PORT_ENV, port.to_string());
+        let _registry = EnvVarGuard::set("DCC_MCP_REGISTRY_DIR", registry);
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_shell::init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
+        app.manage(Arc::clone(&manager));
+        let error = manager
+            .start()
+            .expect_err("gateway sidecar should be absent");
+        assert!(error.contains("failed to start gateway sidecar"));
+        let status = manager.inspect().status;
+        assert_eq!(status.state, sidecar::SidecarState::Failed);
+        assert_eq!(status.last_error.as_deref(), Some(error.as_str()));
+        assert_eq!(manager.stop().state, sidecar::SidecarState::Stopped);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated test executable in place of the gateway sidecar"]
+    fn gateway_start_timeout_remains_failed_after_status_refresh() {
+        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let registry = std::env::var_os("DCC_MCP_HEADLESS_GATEWAY_TEST_DIR")
+            .expect("an isolated test registry directory is required");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let _port = EnvVarGuard::set(sidecar::GATEWAY_PORT_ENV, port.to_string());
+        let _registry = EnvVarGuard::set("DCC_MCP_REGISTRY_DIR", registry);
+        let app = tauri::test::mock_builder()
+            .plugin(tauri_plugin_shell::init())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
+        app.manage(Arc::clone(&manager));
+        let error = manager
+            .start()
+            .expect_err("fake gateway must not become ready");
+        assert!(error.contains("did not become ready"));
+        let status = manager.inspect().status;
+        assert_eq!(status.state, sidecar::SidecarState::Failed);
+        assert_eq!(status.last_error.as_deref(), Some(error.as_str()));
+        assert_eq!(manager.stop().state, sidecar::SidecarState::Stopped);
+    }
 }

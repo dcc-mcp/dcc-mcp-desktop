@@ -9,3 +9,5 @@ src-tauri/binaries/*
 !src-tauri/binaries/.gitkeep
 *.pdb
 *.dSYM/
+.cargo-target-msvc/
+__pycache__/

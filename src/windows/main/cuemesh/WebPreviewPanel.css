@@ -1,0 +1,115 @@
+.cm-preview-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  flex-wrap: wrap;
+}
+
+.cm-preview-agent-action {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-height: 1.8rem;
+  padding: .32rem .55rem;
+  border: 1px solid var(--cmp-studio-edge, var(--cm-edge));
+  border-radius: .42rem;
+  color: var(--cm-text);
+  background: #1d1e20;
+  font-size: .74rem;
+  font-weight: 560;
+}
+
+.cm-preview-agent-action:hover:not(:disabled) {
+  border-color: #55564f;
+  background: #242522;
+}
+
+.cm-preview-agent-action:disabled {
+  color: var(--cm-subtle);
+  cursor: not-allowed;
+  opacity: .72;
+}
+
+.cm-preview-agent-unavailable,
+.cm-preview-agent-notice {
+  margin: 0;
+  color: var(--cm-muted);
+  font-size: .72rem;
+  line-height: 1.5;
+}
+
+.cm-preview-agent-panel {
+  display: grid;
+  gap: .6rem;
+  padding: .75rem;
+  border: 1px solid var(--cmp-studio-edge, var(--cm-edge));
+  border-radius: .5rem;
+  background: #19191b;
+}
+
+.cm-preview-agent-copy {
+  display: grid;
+  gap: .2rem;
+}
+
+.cm-preview-agent-copy strong {
+  font-size: .78rem;
+  font-weight: 600;
+}
+
+.cm-preview-agent-copy span,
+.cm-preview-agent-panel p {
+  color: var(--cm-muted);
+  font-size: .71rem;
+  line-height: 1.5;
+}
+
+.cm-preview-agent-panel p,
+.cm-preview-agent-panel code {
+  margin: 0;
+}
+
+.cm-preview-agent-panel code {
+  overflow: hidden;
+  padding: .45rem .5rem;
+  border: 1px solid #2c2d2f;
+  border-radius: .35rem;
+  color: #c9c9c4;
+  background: #131315;
+  font: .69rem/1.45 ui-monospace, SFMono-Regular, Consolas, monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cm-preview-agent-confirm {
+  display: flex;
+  justify-content: flex-end;
+  gap: .4rem;
+}
+
+.cm-preview-agent-confirm button {
+  min-height: 1.85rem;
+  padding: .32rem .62rem;
+  border: 1px solid var(--cm-edge);
+  border-radius: .4rem;
+  color: var(--cm-muted);
+  background: transparent;
+  font-size: .73rem;
+}
+
+.cm-preview-agent-confirm button:hover:not(:disabled) {
+  color: var(--cm-text);
+  background: #242427;
+}
+
+.cm-preview-agent-confirm button.cm-primary {
+  border-color: #69735f;
+  color: #eef1e9;
+  background: #3d4636;
+}
+
+.cm-preview-agent-confirm button:disabled {
+  cursor: wait;
+  opacity: .62;
+}

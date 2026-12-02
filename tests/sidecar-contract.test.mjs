@@ -39,3 +39,44 @@ test('frontend no longer contains mock gateway traffic', async () => {
   const store = await read('src/stores/useGatewayStore.ts');
   assert.doesNotMatch(store, /mock_|startMockEvents/);
 });
+
+test('external console and OpenAPI explorer use the real gateway contract', async () => {
+  const externalPage = await read('external.html');
+  const externalApp = await read('src/windows/external/ExternalGatewayApp.tsx');
+  const explorer = await read('src/windows/main/OpenApiExplorerView.tsx');
+  const client = await read('src/api/gatewayClient.ts');
+  assert.match(externalPage, /src\/external\.tsx/);
+  assert.match(externalApp, /getOpenApi/);
+  assert.match(externalApp, /getInstances/);
+  assert.match(client, /\/v1\/openapi\.json/);
+  assert.match(explorer, /\/docs/);
+});
+
+test('gateway reuse requires a matching public identity and registry row', async () => {
+  const sidecar = await read('src-tauri/src/sidecar.rs');
+  const types = await read('src/types/gateway.ts');
+  const store = await read('src/stores/useGatewayStore.ts');
+  const route = await read('src/api/gatewayRoute.ts');
+  const gatewayUi = await read('src/windows/main/GatewayCenterPrototype.tsx');
+  const dccUi = await read('src/windows/main/DccInventoryView.tsx');
+
+  assert.match(sidecar, /\/admin\/api\/health/);
+  assert.match(sidecar, /\/v1\/debug\/health/);
+  assert.match(sidecar, /services\.json/);
+  assert.match(sidecar, /row\.pid == Some\(identity\.pid\)/);
+  assert.match(sidecar, /row\.instance_id == identity\.instance_id/);
+  assert.match(sidecar, /GatewayRegistryState::Confirmed/);
+  assert.match(types, /state: GatewayRegistryState/);
+  assert.match(types, /verified: boolean/);
+  assert.match(types, /GatewayDataScope/);
+  assert.match(store, /new GatewayClient\(\{ baseUrl: gatewayUrl \}\)/);
+  assert.match(store, /client\.getInstances\(\)/);
+  assert.match(store, /gateway_scope: scope/);
+  assert.match(store, /external_unverified/);
+  assert.match(route, /Remote gateway URLs must use HTTPS/);
+  assert.match(gatewayUi, /外部网关可用，但注册目录不一致/);
+  assert.match(gatewayUi, /Desktop 不会把它的实例或调用冒充当前注册目录的数据/);
+  assert.match(gatewayUi, /Desktop 不会终止、覆盖或接管该网关/);
+  assert.match(gatewayUi, /gatewayUrl=\{gatewayUrl\}/);
+  assert.match(dccUi, /外部实例 · 注册目录未核验或与本地配置不一致/);
+});

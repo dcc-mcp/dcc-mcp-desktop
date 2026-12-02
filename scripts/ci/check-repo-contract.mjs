@@ -48,6 +48,8 @@ const allowed = new Set([
   '.gitignore',
   '.gitmessage',
   '.gitmodules',
+  '.npmrc',
+  'external.html',
   'index.html',
   'postcss.config.cjs',
   'tailwind.config.ts',
