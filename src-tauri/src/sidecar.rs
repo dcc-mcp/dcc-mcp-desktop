@@ -677,6 +677,7 @@ impl GatewayLauncher {
         } else {
             executable_dir
         };
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut command_path = base_dir.join(command);
 
         #[cfg(windows)]
