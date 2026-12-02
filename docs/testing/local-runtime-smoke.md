@@ -364,7 +364,7 @@ The CueMesh task subsequently tested a local, uncommitted patch based on
 The debug executable SHA-256 is
 `5A9DB74C55D49C0DA94EE35D5AFC7915ADB61C2CFADEFF26CB67F3A5B815CA27`;
 model and effort switching, restoration, and readback passed with no prompt.
-The task's [verification record](P:/codex/589d/cuemesh-acp-evidence/verification.json)
+The task's local verification record, kept outside this repository,
 also records synthetic adapter guards and the scoped cleanup wrapper needed for
 the Windows test process tree. The patch accepts CodeBuddy's normalized default
 only when its response agrees with a notification for the same upstream session.
@@ -388,8 +388,7 @@ initialize took 7505, 5832 and 10119 ms; session/new took 218, 341 and 253 ms.
 This supports upstream startup/initialization as a major contributor for the
 observed CodeBuddy cold reads. It does not measure Desktop rendering or prove
 that every model-selection delay has the same cause. The temporary, no-prompt
-probes are `C:/Users/hallong/AppData/Local/Temp/cuemesh-options-timing-isolated.mjs`
-and `C:/Users/hallong/AppData/Local/Temp/codebuddy-options-phase-timing.mjs`.
+probes ran from a local temporary directory and are not part of this repository.
 
 A later isolated CueMesh candidate with SHA-256
 `3FBF846162C72C5E9A3E17C9914A544CDA3C6C4F5E0CF0868F0F331E74E3E633`
