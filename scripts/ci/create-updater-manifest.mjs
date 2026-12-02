@@ -10,15 +10,19 @@ if (!artifactRoot || !tag) {
 const root = path.resolve(artifactRoot);
 const files = await readdir(root, { recursive: true });
 
+// Tauri updates Windows from the NSIS installer, macOS from the zipped app bundle
+// and Linux from the AppImage. Each is accompanied by a detached `.sig` file.
 const platforms = [
-  { key: 'windows-x86_64', extension: '.exe', preferred: /-setup\.exe$/i },
-  { key: 'darwin-aarch64', extension: '.dmg' },
-  { key: 'linux-x86_64', extension: '.AppImage' },
+  { key: 'windows-x86_64', suffix: '-setup.exe' },
+  { key: 'darwin-aarch64', suffix: '.app.tar.gz' },
+  { key: 'linux-x86_64', suffix: '.AppImage' },
 ];
 
-const assetFor = async ({ key, extension, preferred }) => {
-  const candidates = files.filter((file) => file.endsWith(extension) && !file.endsWith('.sig'));
-  const selected = preferred ? candidates.find((file) => preferred.test(file)) : candidates[0];
+// GitHub replaces whitespace in an uploaded asset name with a period.
+const releaseAssetName = (fileName) => fileName.replace(/\s/g, '.');
+
+const assetFor = async ({ key, suffix }) => {
+  const selected = files.find((file) => file.endsWith(suffix));
   if (!selected) {
     throw new Error(`no updater asset found for ${key}`);
   }
@@ -29,7 +33,7 @@ const assetFor = async ({ key, extension, preferred }) => {
   }
 
   return {
-    url: `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/${tag}/${encodeURIComponent(path.basename(selected))}`,
+    url: `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/${tag}/${encodeURIComponent(releaseAssetName(path.basename(selected)))}`,
     signature: (await readFile(path.join(root, signaturePath), 'utf8')).trim(),
   };
 };

@@ -10,8 +10,14 @@ const cargoTargetDir = process.env.CARGO_TARGET_DIR
 const bundleDir = path.join(cargoTargetDir, ...(target ? [target] : []), 'release', 'bundle');
 const patterns = {
   win32: [/\.msi$/i, /\.exe$/i],
-  darwin: [/\.dmg$/i],
+  darwin: [/\.dmg$/i, /\.app\.tar\.gz$/i],
   linux: [/\.AppImage$/i, /\.deb$/i],
+};
+// The installer each platform downloads when the application updates itself.
+const updaterArtifacts = {
+  win32: /-setup\.exe$/i,
+  darwin: /\.app\.tar\.gz$/i,
+  linux: /\.AppImage$/i,
 };
 if (!patterns[platform]) {
   throw new Error(`unsupported bundle platform: ${platform}`);
@@ -30,3 +36,13 @@ for (const file of files) {
   }
   console.log(`verified ${file} (${details.size} bytes)`);
 }
+
+const updaterArtifact = files.find((file) => updaterArtifacts[platform].test(file));
+if (!updaterArtifact) {
+  throw new Error(`no updater artifact found for ${platform}`);
+}
+const signature = await stat(path.join(bundleDir, `${updaterArtifact}.sig`)).catch(() => undefined);
+if (!signature || signature.size === 0) {
+  throw new Error(`missing or empty updater signature for ${updaterArtifact}`);
+}
+console.log(`verified updater signature for ${updaterArtifact}`);
