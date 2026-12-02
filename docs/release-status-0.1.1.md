@@ -11,10 +11,14 @@ This records the verified state of the 0.1.1 candidate. It is updated when the f
 ## What is not verified
 
 - A real WorkBuddy account login, microphone capture, and a user-driven Desktop window pass have not been done. Component tests use mocked bridges for these.
-- WorkBuddy managed HTTP authorization and the CodeBuddy effort-restore fix exist only in CueMesh candidates. The bundled CueMesh in a release must be chosen and re-tested before publishing.
+- WorkBuddy managed HTTP authorization and the CodeBuddy effort-restore fix exist only in CueMesh candidates, not in the CueMesh main line.
+
+## What a tagged release contains
+
+The tagged installers bundle only `dcc-mcp-server` and `dccmcp`. They do not bundle CueMesh. The Personal Agent chat needs a running CueMesh service, so an installer-only user gets the gateway features but not working chat until CueMesh is provided separately. The Windows portable preview package is the only artifact that includes `cuemesh.exe`, and its CueMesh build is chosen by the person who builds it.
 
 ## Publishing
 
-A release is built by the Release workflow when a `v*` tag is pushed. The `TAURI_SIGNING_PRIVATE_KEY` repository secret exists. No `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secret exists, and whether the key is password protected has not been verified. A protected key needs that secret before the first tagged build can sign.
+A release is built by the Release workflow when a `v*` tag is pushed. Running the workflow manually on a branch builds, signs and verifies every installer without publishing, which makes it a safe rehearsal. The `TAURI_SIGNING_PRIVATE_KEY` repository secret exists. No `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secret exists, and whether the key is password protected is confirmed by that rehearsal.
 
-Do not tag until the integration pull request is merged, its CI is green on all three platforms, and the chosen CueMesh build has passed the isolated option, streaming and approval checks.
+Publishing a tag creates a public release and an updater manifest that existing 0.1.0 installations will pick up. Tag only after the integration pull request is merged, the rehearsal is green on all three platforms, and the installed application has been checked in a real window.
