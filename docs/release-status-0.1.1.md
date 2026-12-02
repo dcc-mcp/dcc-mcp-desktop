@@ -7,12 +7,14 @@ This records the verified state of the 0.1.1 candidate. It is updated when the f
 - The Personal Agent workspace and CueMesh chat are merged into main (pull request 8).
 - The main-line sidecar contract is kept. Desktop bundles `dcc-mcp-server` and `dccmcp`, verifies both against `config/sidecars.json`, and starts both in CI before packaging.
 - Local validation on Windows with Rust 1.98.0 passes: 270 frontend tests and 63 Rust tests. Four Rust tests need an isolated environment and are skipped.
-- A manual Release workflow run on the integration branch built the installers for Windows, macOS and Linux, signed them with the repository key, and skipped publishing. The key needs no password secret, and the Windows installer signatures verify against the public key embedded in `tauri.conf.json`.
+- Manual Release workflow runs build the installers for Windows, macOS and Linux, sign the updater artifacts with the repository key, generate `latest.json` and skip publishing. The key needs no password secret. The signatures of the Windows `-setup.exe` and `.msi`, the Linux `.AppImage` and the macOS `.app.tar.gz` verify against the public key embedded in `tauri.conf.json`.
+- The first rehearsal showed that publishing a tag would have failed. macOS built only a DMG, which has no updater signature, and the manifest linked assets by names with spaces while GitHub stores them with periods. macOS now also builds the zipped app bundle the updater downloads, and the manifest uses the stored names. A tag run creates the release as a draft and publishes it only after the manifest matches the uploaded assets.
 
 ## What is not verified
 
 - A real WorkBuddy account login, microphone capture, and a user-driven Desktop window pass have not been done. Component tests use mocked bridges for these.
-- WorkBuddy managed HTTP authorization and the CodeBuddy effort-restore fix exist only in CueMesh candidates, not in the CueMesh main line.
+- The draft, manifest check and publish steps of the Release workflow run only for a tag, so they have not been exercised yet.
+- WorkBuddy managed HTTP authorization exists only in a CueMesh candidate, not in the CueMesh main line. The CodeBuddy effort-restore fix is in the CueMesh main line (pull request 18) and not in earlier CueMesh builds.
 
 ## What a tagged release contains
 
