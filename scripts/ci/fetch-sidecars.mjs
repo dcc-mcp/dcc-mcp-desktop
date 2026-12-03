@@ -23,6 +23,9 @@ for (const binary of config.binaries) {
   const destination = path.join(outputDir, `${binary.name}-${target}${extension}`);
   const existing = await readFile(destination).catch(() => null);
   if (existing && createHash('sha256').update(existing).digest('hex') === descriptor.sha256) {
+    if (!target.includes('windows')) {
+      await chmod(destination, 0o755);
+    }
     console.log(`verified cached ${path.relative(root, destination)}`);
     continue;
   }

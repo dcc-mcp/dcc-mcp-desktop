@@ -831,7 +831,7 @@ impl GatewayLauncher {
 
 enum InprocStartOutcome {
     Hosted(OwnedInprocGateway),
-    AttachedExisting,
+    AttachedExisting(GatewayObservation),
 }
 
 struct OwnedInprocGateway {
@@ -844,7 +844,35 @@ struct OwnedInprocGateway {
 }
 
 impl OwnedInprocGateway {
-    fn start(args: &GatewayArguments) -> Result<InprocStartOutcome, String> {
+    fn start(
+        args: &GatewayArguments,
+        shutting_down: &AtomicBool,
+    ) -> Result<InprocStartOutcome, String> {
+        let deadline = Instant::now() + READY_TIMEOUT;
+        loop {
+            if shutting_down.load(Ordering::Acquire) {
+                return Err("Desktop is shutting down".to_string());
+            }
+            match Self::try_start_once(args)? {
+                Some(hosted) => return Ok(InprocStartOutcome::Hosted(hosted)),
+                None => {
+                    let observation = observe_gateway(args);
+                    if observation.listener_present {
+                        return Ok(InprocStartOutcome::AttachedExisting(observation));
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(format!(
+                            "in-process gateway could not bind or attach on {}:{}",
+                            args.host, args.port
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }
+    }
+
+    fn try_start_once(args: &GatewayArguments) -> Result<Option<Self>, String> {
         let config = dcc_mcp_gateway::GatewayConfig {
             host: args.host.clone(),
             gateway_port: args.port,
@@ -869,7 +897,7 @@ impl OwnedInprocGateway {
                     .await
                     .map_err(|error| format!("failed to start in-process gateway: {error}"))?;
                 if outcome.is_gateway {
-                    Ok(InprocStartOutcome::Hosted(Self {
+                    Ok(Some(Self {
                         gateway_abort: outcome.gateway_abort,
                         challenger_abort: outcome.challenger_abort,
                         listener_aborts: outcome.listener_aborts,
@@ -890,7 +918,7 @@ impl OwnedInprocGateway {
                     if let Some(key) = outcome.sentinel_key {
                         let _ = runner.registry.deregister(&key);
                     }
-                    Ok(InprocStartOutcome::AttachedExisting)
+                    Ok(None)
                 }
             }
             .await;
@@ -901,6 +929,7 @@ impl OwnedInprocGateway {
     }
 
     fn shutdown(mut self, host: &str, port: u16) -> Result<(), String> {
+        let mut errors = Vec::new();
         for abort in self.listener_aborts.drain(..) {
             abort.abort();
         }
@@ -912,7 +941,7 @@ impl OwnedInprocGateway {
         }
         if let Some(key) = self.sentinel_key.take() {
             if let Err(error) = self.registry.deregister(&key) {
-                return Err(format!(
+                errors.push(format!(
                     "failed to deregister in-process gateway sentinel: {error}"
                 ));
             }
@@ -929,7 +958,16 @@ impl OwnedInprocGateway {
         while Instant::now() < deadline && gateway_port_open_fast(host, port) {
             std::thread::sleep(Duration::from_millis(25));
         }
-        Ok(())
+        if gateway_port_open_fast(host, port) {
+            errors.push(format!(
+                "in-process gateway listener on {host}:{port} remained open after shutdown"
+            ));
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
     }
 }
 
@@ -1123,7 +1161,7 @@ impl<R: Runtime> SidecarManager<R> {
                 args.host, args.port
             ),
         );
-        match OwnedInprocGateway::start(args) {
+        match OwnedInprocGateway::start(args, &self.shutting_down) {
             Ok(InprocStartOutcome::Hosted(inproc)) => {
                 {
                     let mut state = lock(&self.state);
@@ -1135,8 +1173,7 @@ impl<R: Runtime> SidecarManager<R> {
                 }
                 self.finish_owned_startup(args)
             }
-            Ok(InprocStartOutcome::AttachedExisting) => {
-                let observation = observe_gateway(args);
+            Ok(InprocStartOutcome::AttachedExisting(observation)) => {
                 let mut state = lock(&self.state);
                 state.status = if observation.registry.state == GatewayRegistryState::Confirmed {
                     external_status(&observation, args)
@@ -1265,7 +1302,12 @@ impl<R: Runtime> SidecarManager<R> {
 
     pub fn restart(&self) -> Result<SidecarStatus, String> {
         let _lifecycle = lock(&self.lifecycle);
-        self.stop_inner();
+        let stopped = self.stop_inner();
+        if stopped.state == SidecarState::Failed {
+            return Err(stopped
+                .last_error
+                .unwrap_or_else(|| "failed to stop gateway before restart".to_string()));
+        }
         self.start_inner()
     }
 
@@ -1813,6 +1855,35 @@ mod tests {
             );
         }
         assert!(parse_gateway_launch_mode(Some("invalid-mode")).is_err());
+    }
+
+    #[test]
+    fn inproc_gateway_shutdown_reports_error_when_port_remains_bound() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let registry_dir = std::env::temp_dir().join(format!(
+            "dcc-mcp-desktop-shutdown-open-port-{}-{port}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&registry_dir);
+        let registry = Arc::new(
+            dcc_mcp_sdk::transport::discovery::file_registry::FileRegistry::new(&registry_dir)
+                .unwrap(),
+        );
+        let handle = OwnedInprocGateway {
+            gateway_abort: None,
+            challenger_abort: None,
+            listener_aborts: Vec::new(),
+            supervisor: None,
+            sentinel_key: None,
+            registry,
+        };
+        let error = handle
+            .shutdown(GATEWAY_HOST, port)
+            .expect_err("open listener should fail shutdown verification");
+        assert!(error.contains("remained open after shutdown"), "{error}");
+        drop(listener);
+        let _ = std::fs::remove_dir_all(&registry_dir);
     }
 
     #[test]

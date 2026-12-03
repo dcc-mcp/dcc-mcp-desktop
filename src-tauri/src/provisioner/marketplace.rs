@@ -67,11 +67,16 @@ pub async fn sync<R: Runtime>(_app: &AppHandle<R>, source_id: &str) -> Result<()
     if source_id.trim().is_empty() {
         return Err("marketplace source id cannot be empty".to_string());
     }
-    build_service()
-        .update(None, true, None)
-        .await
-        .map(|_| ())
-        .map_err(|error| format!("marketplace update for {source_id} failed: {error}"))
+    let source_id = source_id.to_string();
+    let handle = tauri::async_runtime::handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle
+            .block_on(build_service().update(None, true, None))
+            .map(|_| ())
+            .map_err(|error| format!("marketplace update for {source_id} failed: {error}"))
+    })
+    .await
+    .map_err(|error| format!("Marketplace update task failed to join: {error}"))?
 }
 
 pub async fn search<R: Runtime>(_app: &AppHandle<R>, query: &str) -> Result<Value, String> {
@@ -106,7 +111,15 @@ pub async fn install<R: Runtime>(
     source: &str,
     version: &str,
 ) -> Result<(), String> {
-    install_with(&build_service(), name, source, version).await
+    let name = name.to_string();
+    let source = source.to_string();
+    let version = version.to_string();
+    let handle = tauri::async_runtime::handle();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.block_on(install_with(&build_service(), &name, &source, &version))
+    })
+    .await
+    .map_err(|error| format!("Marketplace install task failed to join: {error}"))?
 }
 
 async fn install_with(
@@ -261,6 +274,17 @@ mod tests {
         let packages = installed["packages"].as_array().unwrap();
         assert_eq!(packages.len(), 1);
         assert_eq!(packages[0]["name"], "studio-rig-helper");
+
+        let service_for_blocking = service.clone();
+        let handle = tauri::async_runtime::handle();
+        tauri::async_runtime::block_on(async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                handle.block_on(service_for_blocking.update(None, true, None))
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        });
 
         let _ = fs::remove_dir_all(&dir);
     }
