@@ -19,6 +19,13 @@ for (const binary of config.binaries) {
   if (!descriptor) {
     throw new Error(`no ${binary.name} sidecar configured for ${target}`);
   }
+  const extension = target.includes('windows') ? '.exe' : '';
+  const destination = path.join(outputDir, `${binary.name}-${target}${extension}`);
+  const existing = await readFile(destination).catch(() => null);
+  if (existing && createHash('sha256').update(existing).digest('hex') === descriptor.sha256) {
+    console.log(`verified cached ${path.relative(root, destination)}`);
+    continue;
+  }
   const url = `https://github.com/${binary.repository}/releases/download/${binary.releaseTag}/${descriptor.asset}`;
   const response = await fetch(url);
   if (!response.ok) {
@@ -29,8 +36,6 @@ for (const binary of config.binaries) {
   if (hash !== descriptor.sha256) {
     throw new Error(`${descriptor.asset} checksum mismatch: expected ${descriptor.sha256}, got ${hash}`);
   }
-  const extension = target.includes('windows') ? '.exe' : '';
-  const destination = path.join(outputDir, `${binary.name}-${target}${extension}`);
   const temporary = `${destination}.download`;
   await writeFile(temporary, buffer);
   if (!target.includes('windows')) {

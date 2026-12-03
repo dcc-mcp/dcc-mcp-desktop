@@ -159,7 +159,112 @@ pub fn switch_gateway_profile(profile_id: String) -> Result<(), String> {
     if profile_id.trim().is_empty() {
         return Err("gateway profile id cannot be empty".to_string());
     }
-    Ok(())
+    let profile_path = dcc_mcp_sdk::control_plane::default_profile_path();
+    dcc_mcp_sdk::control_plane::set_current_profile(&profile_path, profile_id)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn list_gateway_profiles() -> Result<serde_json::Value, String> {
+    let profile_path = dcc_mcp_sdk::control_plane::default_profile_path();
+    dcc_mcp_sdk::control_plane::list_profiles(&profile_path).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn register_gateway_profile(
+    name: String,
+    base_url: String,
+) -> Result<serde_json::Value, String> {
+    let profile_path = dcc_mcp_sdk::control_plane::default_profile_path();
+    dcc_mcp_sdk::control_plane::register_profile(&profile_path, name, base_url)
+        .map_err(|error| error.to_string())
+}
+
+fn control_plane_for<R: Runtime>(
+    app: &AppHandle<R>,
+) -> Result<dcc_mcp_sdk::control_plane::DccControlPlane, String> {
+    let args = sidecar::GatewayArguments::for_app(app)?;
+    let local_url = format!("http://{}:{}", args.host, args.port);
+    let profile_path = dcc_mcp_sdk::control_plane::default_profile_path();
+    let store = dcc_mcp_sdk::control_plane::GatewayProfileStore::load(&profile_path)
+        .map_err(|error| format!("failed to load gateway profiles: {error}"))?;
+    let target = store
+        .resolve(None, None)
+        .map_err(|error| format!("failed to resolve active gateway profile: {error}"))?;
+    let endpoint = target.endpoint_or_default(&local_url);
+    Ok(dcc_mcp_sdk::control_plane::DccControlPlane::new(
+        target,
+        endpoint,
+        args.registry_dir,
+    ))
+}
+
+#[tauri::command]
+pub async fn list_local_dcc_instances(app: AppHandle<Wry>) -> Result<serde_json::Value, String> {
+    let plane = control_plane_for(&app)?;
+    plane
+        .list_instances()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn search_dcc_tools(
+    app: AppHandle<Wry>,
+    request: dcc_mcp_sdk::control_plane::SearchRequest,
+) -> Result<serde_json::Value, String> {
+    let plane = control_plane_for(&app)?;
+    plane
+        .search(request)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn describe_dcc_tool(
+    app: AppHandle<Wry>,
+    tool_slug: String,
+) -> Result<serde_json::Value, String> {
+    let plane = control_plane_for(&app)?;
+    plane
+        .describe(tool_slug)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn load_dcc_skill(
+    app: AppHandle<Wry>,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let plane = control_plane_for(&app)?;
+    plane
+        .load_skill(dcc_mcp_sdk::control_plane::LoadSkillRequest { body })
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn call_dcc_tool(
+    app: AppHandle<Wry>,
+    tool_slug: String,
+    dcc_type: Option<String>,
+    instance_id: Option<String>,
+    arguments: Option<serde_json::Value>,
+    meta: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let plane = control_plane_for(&app)?;
+    plane
+        .call(
+            tool_slug,
+            dcc_type,
+            instance_id,
+            arguments.unwrap_or_else(|| serde_json::json!({})),
+            meta,
+        )
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -393,5 +498,42 @@ mod cuemesh_quick_panel_tests {
             section: None,
         };
         assert!(location.validate().is_ok());
+    }
+
+    #[test]
+    fn gateway_profile_commands_persist_and_switch_via_sdk() {
+        let temp_file = std::env::temp_dir().join(format!(
+            "dcc-desktop-profiles-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_file(&temp_file);
+        let registered = dcc_mcp_sdk::control_plane::register_profile(
+            &temp_file,
+            "studio-west".to_string(),
+            "https://gateway.studio.example:9765".to_string(),
+        )
+        .unwrap();
+        assert_eq!(registered["registered"], true);
+
+        let switched =
+            dcc_mcp_sdk::control_plane::set_current_profile(&temp_file, "studio-west".to_string())
+                .unwrap();
+        assert_eq!(switched["current"], "studio-west");
+        assert_eq!(switched["mode"], "remote");
+
+        let listed = dcc_mcp_sdk::control_plane::list_profiles(&temp_file).unwrap();
+        assert_eq!(listed["current"], "studio-west");
+
+        let back_to_local =
+            dcc_mcp_sdk::control_plane::set_current_profile(&temp_file, "local".to_string())
+                .unwrap();
+        assert_eq!(back_to_local["current"], "local");
+        assert_eq!(back_to_local["mode"], "local");
+
+        let _ = std::fs::remove_file(&temp_file);
     }
 }

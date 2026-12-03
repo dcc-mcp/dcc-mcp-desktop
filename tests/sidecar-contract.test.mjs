@@ -80,3 +80,17 @@ test('gateway reuse requires a matching public identity and registry row', async
   assert.match(gatewayUi, /gatewayUrl=\{gatewayUrl\}/);
   assert.match(dccUi, /外部实例 · 注册目录未核验或与本地配置不一致/);
 });
+
+test('desktop hosts the gateway, control plane, and marketplace in-process via dcc-mcp-sdk by default', async () => {
+  const cargoToml = await read('src-tauri/Cargo.toml');
+  const sidecar = await read('src-tauri/src/sidecar.rs');
+  const commands = await read('src-tauri/src/commands.rs');
+  const marketplace = await read('src-tauri/src/provisioner/marketplace.rs');
+
+  assert.match(cargoToml, /dcc-mcp-sdk\s*=/);
+  assert.match(sidecar, /DCC_MCP_DESKTOP_GATEWAY_MODE/);
+  assert.match(sidecar, /GatewayLaunchMode::InProcess/);
+  assert.match(commands, /dcc_mcp_sdk::control_plane::DccControlPlane/);
+  assert.match(marketplace, /dcc_mcp_sdk::marketplace/);
+  assert.doesNotMatch(marketplace, /run_cli/);
+});

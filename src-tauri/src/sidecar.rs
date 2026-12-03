@@ -19,8 +19,32 @@ use lifecycle::GatewayLifecycleGuard;
 pub const GATEWAY_HOST: &str = "127.0.0.1";
 pub const GATEWAY_PORT: u16 = 9_765;
 pub const GATEWAY_PORT_ENV: &str = "DCC_MCP_GATEWAY_PORT";
+pub const GATEWAY_MODE_ENV: &str = "DCC_MCP_DESKTOP_GATEWAY_MODE";
 pub const GATEWAY_SIDECAR: &str = "dcc-mcp-server";
+pub const INPROC_GATEWAY_BINARY: &str = "dcc-mcp-sdk";
 pub const CLI_SIDECAR: &str = "dccmcp";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewayLaunchMode {
+    InProcess,
+    Sidecar,
+}
+
+impl GatewayLaunchMode {
+    fn mode_label(self) -> &'static str {
+        match self {
+            Self::InProcess => "inproc",
+            Self::Sidecar => "bundled",
+        }
+    }
+
+    fn binary_label(self) -> &'static str {
+        match self {
+            Self::InProcess => INPROC_GATEWAY_BINARY,
+            Self::Sidecar => GATEWAY_SIDECAR,
+        }
+    }
+}
 
 const MAX_LOG_LINES: usize = 200;
 const READY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -109,10 +133,11 @@ impl SidecarStatus {
         }
     }
 
-    fn failed_for(host: &str, port: u16, error: String) -> Self {
+    fn failed_for(host: &str, port: u16, launch_mode: GatewayLaunchMode, error: String) -> Self {
         Self {
             state: SidecarState::Failed,
-            mode: "bundled".to_string(),
+            mode: launch_mode.mode_label().to_string(),
+            binary: launch_mode.binary_label().to_string(),
             last_error: Some(error),
             ..Self::stopped_for(host, port)
         }
@@ -175,6 +200,7 @@ pub struct GatewayArguments {
     pub port: u16,
     pub remote_port: u16,
     pub registry_dir: PathBuf,
+    pub launch_mode: GatewayLaunchMode,
 }
 
 impl GatewayArguments {
@@ -194,11 +220,13 @@ impl GatewayArguments {
             }
         };
         let port = configured_gateway_port()?;
+        let launch_mode = configured_gateway_launch_mode()?;
         Ok(Self {
             host: GATEWAY_HOST.to_string(),
             port,
             remote_port: configured_remote_port(),
             registry_dir,
+            launch_mode,
         })
     }
 
@@ -232,6 +260,29 @@ fn configured_remote_port() -> u16 {
         .ok()
         .and_then(|value| value.parse::<u16>().ok())
         .unwrap_or(0)
+}
+
+pub(crate) fn configured_gateway_launch_mode() -> Result<GatewayLaunchMode, String> {
+    match env::var(GATEWAY_MODE_ENV) {
+        Ok(value) => parse_gateway_launch_mode(Some(&value)),
+        Err(env::VarError::NotPresent) => parse_gateway_launch_mode(None),
+        Err(env::VarError::NotUnicode(_)) => {
+            Err(format!("{GATEWAY_MODE_ENV} must be 'inproc' or 'sidecar'"))
+        }
+    }
+}
+
+fn parse_gateway_launch_mode(value: Option<&str>) -> Result<GatewayLaunchMode, String> {
+    let Some(raw) = value.map(str::trim).filter(|raw| !raw.is_empty()) else {
+        return Ok(GatewayLaunchMode::InProcess);
+    };
+    match raw.to_ascii_lowercase().as_str() {
+        "inproc" | "in-process" | "in_process" | "embedded" => Ok(GatewayLaunchMode::InProcess),
+        "sidecar" | "bundled" => Ok(GatewayLaunchMode::Sidecar),
+        _ => Err(format!(
+            "{GATEWAY_MODE_ENV} must be 'inproc' or 'sidecar', got '{raw}'"
+        )),
+    }
 }
 
 pub(crate) fn configured_gateway_port() -> Result<u16, String> {
@@ -778,8 +829,130 @@ impl GatewayLauncher {
     }
 }
 
+enum InprocStartOutcome {
+    Hosted(OwnedInprocGateway),
+    AttachedExisting,
+}
+
+struct OwnedInprocGateway {
+    gateway_abort: Option<tokio::task::AbortHandle>,
+    challenger_abort: Option<tokio::task::AbortHandle>,
+    listener_aborts: Vec<tokio::task::AbortHandle>,
+    supervisor: Option<tokio::task::JoinHandle<()>>,
+    sentinel_key: Option<dcc_mcp_sdk::transport::discovery::types::ServiceKey>,
+    registry: Arc<dcc_mcp_sdk::transport::discovery::file_registry::FileRegistry>,
+}
+
+impl OwnedInprocGateway {
+    fn start(args: &GatewayArguments) -> Result<InprocStartOutcome, String> {
+        let config = dcc_mcp_gateway::GatewayConfig {
+            host: args.host.clone(),
+            gateway_port: args.port,
+            remote_gateway_port: args.remote_port,
+            server_name: "dcc-mcp-gateway".to_string(),
+            gateway_name: Some("dcc-mcp-desktop".to_string()),
+            registry_dir: Some(args.registry_dir.clone()),
+            adapter_dcc: Some("gateway".to_string()),
+            admin_enabled: true,
+            admin_path: "/admin".to_string(),
+            gateway_persist: true,
+            gateway_idle_timeout_secs: 0,
+            ..dcc_mcp_gateway::GatewayConfig::default()
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tauri::async_runtime::spawn(async move {
+            let result = async move {
+                let runner = dcc_mcp_gateway::GatewayRunner::new(config)
+                    .map_err(|error| format!("failed to initialize in-process gateway: {error}"))?;
+                let outcome = runner
+                    .run_election()
+                    .await
+                    .map_err(|error| format!("failed to start in-process gateway: {error}"))?;
+                if outcome.is_gateway {
+                    Ok(InprocStartOutcome::Hosted(Self {
+                        gateway_abort: outcome.gateway_abort,
+                        challenger_abort: outcome.challenger_abort,
+                        listener_aborts: outcome.listener_aborts,
+                        supervisor: outcome.gateway_supervisor,
+                        sentinel_key: outcome.sentinel_key,
+                        registry: runner.registry,
+                    }))
+                } else {
+                    for abort in outcome.listener_aborts {
+                        abort.abort();
+                    }
+                    if let Some(abort) = outcome.gateway_abort {
+                        abort.abort();
+                    }
+                    if let Some(abort) = outcome.challenger_abort {
+                        abort.abort();
+                    }
+                    if let Some(key) = outcome.sentinel_key {
+                        let _ = runner.registry.deregister(&key);
+                    }
+                    Ok(InprocStartOutcome::AttachedExisting)
+                }
+            }
+            .await;
+            let _ = tx.send(result);
+        });
+        rx.recv_timeout(READY_TIMEOUT)
+            .map_err(|error| format!("in-process gateway startup timed out: {error}"))?
+    }
+
+    fn shutdown(mut self, host: &str, port: u16) -> Result<(), String> {
+        for abort in self.listener_aborts.drain(..) {
+            abort.abort();
+        }
+        if let Some(abort) = self.gateway_abort.take() {
+            abort.abort();
+        }
+        if let Some(abort) = self.challenger_abort.take() {
+            abort.abort();
+        }
+        if let Some(key) = self.sentinel_key.take() {
+            if let Err(error) = self.registry.deregister(&key) {
+                return Err(format!(
+                    "failed to deregister in-process gateway sentinel: {error}"
+                ));
+            }
+        }
+        if let Some(supervisor) = self.supervisor.take() {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            tauri::async_runtime::spawn(async move {
+                let _ = tokio::time::timeout(Duration::from_secs(2), supervisor).await;
+                let _ = tx.send(());
+            });
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline && gateway_port_open_fast(host, port) {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for OwnedInprocGateway {
+    fn drop(&mut self) {
+        for abort in self.listener_aborts.drain(..) {
+            abort.abort();
+        }
+        if let Some(abort) = self.gateway_abort.take() {
+            abort.abort();
+        }
+        if let Some(abort) = self.challenger_abort.take() {
+            abort.abort();
+        }
+        if let Some(key) = self.sentinel_key.take() {
+            let _ = self.registry.deregister(&key);
+        }
+    }
+}
+
 struct RuntimeState {
     status: SidecarStatus,
+    inproc: Option<OwnedInprocGateway>,
     child: Option<CommandChild>,
     lifecycle: Option<GatewayLifecycleGuard>,
     logs: VecDeque<SidecarLog>,
@@ -800,6 +973,7 @@ impl<R: Runtime> SidecarManager<R> {
             shutting_down: AtomicBool::new(false),
             state: Arc::new(Mutex::new(RuntimeState {
                 status: SidecarStatus::stopped(),
+                inproc: None,
                 child: None,
                 lifecycle: None,
                 logs: VecDeque::new(),
@@ -809,6 +983,21 @@ impl<R: Runtime> SidecarManager<R> {
 
     pub fn logs(&self) -> Vec<SidecarLog> {
         lock(&self.state).logs.iter().cloned().collect()
+    }
+
+    fn push_log(&self, stream: &str, message: impl Into<String>) {
+        let log = SidecarLog {
+            timestamp: timestamp(),
+            stream: stream.to_string(),
+            message: message.into(),
+        };
+        let mut state = lock(&self.state);
+        state.logs.push_back(log.clone());
+        while state.logs.len() > MAX_LOG_LINES {
+            state.logs.pop_front();
+        }
+        drop(state);
+        let _ = self.app.emit("gateway://log", &log);
     }
 
     pub fn inspect(&self) -> GatewayInspection {
@@ -822,7 +1011,7 @@ impl<R: Runtime> SidecarManager<R> {
         let status = {
             let mut state = lock(&self.state);
             let previous = state.status.clone();
-            if state.child.is_some() {
+            if state.inproc.is_some() || state.child.is_some() {
                 state.status.registry = observation.registry.clone();
                 if observation.registry.state == GatewayRegistryState::Confirmed {
                     state.status.state = SidecarState::Running;
@@ -869,7 +1058,7 @@ impl<R: Runtime> SidecarManager<R> {
         let observation = observe_gateway(&args);
         if observation.listener_present {
             let mut state = lock(&self.state);
-            if state.child.is_some() {
+            if state.inproc.is_some() || state.child.is_some() {
                 return Ok(state.status.clone());
             }
             state.status = if observation.registry.state == GatewayRegistryState::Confirmed {
@@ -881,21 +1070,31 @@ impl<R: Runtime> SidecarManager<R> {
             return Ok(state.status.clone());
         }
 
-        let stale_process = {
+        let (stale_inproc, stale_child, stale_lifecycle) = {
             let mut state = lock(&self.state);
+            let inproc = state.inproc.take();
             let child = state.child.take();
             let lifecycle = state.lifecycle.take();
             state.status = SidecarStatus {
                 state: SidecarState::Starting,
-                mode: "bundled".to_string(),
+                mode: args.launch_mode.mode_label().to_string(),
+                binary: args.launch_mode.binary_label().to_string(),
                 registry: GatewayRegistryStatus::pending(&args.registry_dir),
                 ..SidecarStatus::stopped_for(&args.host, args.port)
             };
             emit_status(&self.app, &state.status);
-            (child, lifecycle)
+            (inproc, child, lifecycle)
         };
-        if stale_process.0.is_some() || stale_process.1.is_some() {
-            if let Err(error) = terminate_owned_processes(stale_process.0, stale_process.1, true) {
+        if let Some(inproc) = stale_inproc {
+            if let Err(error) = inproc.shutdown(&args.host, args.port) {
+                return self.fail(
+                    &args,
+                    format!("stale in-process gateway could not be stopped: {error}"),
+                );
+            }
+        }
+        if stale_child.is_some() || stale_lifecycle.is_some() {
+            if let Err(error) = terminate_owned_processes(stale_child, stale_lifecycle, true) {
                 return self.fail(
                     &args,
                     format!("stale owned gateway could not be terminated: {error}"),
@@ -910,9 +1109,51 @@ impl<R: Runtime> SidecarManager<R> {
             );
         }
 
-        let (child, pid, lifecycle) = match GatewayLauncher::spawn(&self.app, &args) {
+        match args.launch_mode {
+            GatewayLaunchMode::InProcess => self.start_inproc(&args),
+            GatewayLaunchMode::Sidecar => self.start_sidecar(&args),
+        }
+    }
+
+    fn start_inproc(&self, args: &GatewayArguments) -> Result<SidecarStatus, String> {
+        self.push_log(
+            "gateway",
+            format!(
+                "starting in-process gateway via dcc-mcp-sdk on {}:{}",
+                args.host, args.port
+            ),
+        );
+        match OwnedInprocGateway::start(args) {
+            Ok(InprocStartOutcome::Hosted(inproc)) => {
+                {
+                    let mut state = lock(&self.state);
+                    state.inproc = Some(inproc);
+                    state.status.pid = Some(std::process::id());
+                    state.status.started_at = Some(timestamp());
+                    state.status.last_error = None;
+                    emit_status(&self.app, &state.status);
+                }
+                self.finish_owned_startup(args)
+            }
+            Ok(InprocStartOutcome::AttachedExisting) => {
+                let observation = observe_gateway(args);
+                let mut state = lock(&self.state);
+                state.status = if observation.registry.state == GatewayRegistryState::Confirmed {
+                    external_status(&observation, args)
+                } else {
+                    unverified_external_status(&observation, args)
+                };
+                emit_status(&self.app, &state.status);
+                Ok(state.status.clone())
+            }
+            Err(error) => self.fail(args, error),
+        }
+    }
+
+    fn start_sidecar(&self, args: &GatewayArguments) -> Result<SidecarStatus, String> {
+        let (child, pid, lifecycle) = match GatewayLauncher::spawn(&self.app, args) {
             Ok(result) => result,
-            Err(error) => return self.fail(&args, error),
+            Err(error) => return self.fail(args, error),
         };
 
         {
@@ -925,8 +1166,18 @@ impl<R: Runtime> SidecarManager<R> {
             emit_status(&self.app, &state.status);
         }
 
-        match wait_until_ready(READY_TIMEOUT, &self.shutting_down, &args) {
+        self.finish_owned_startup(args)
+    }
+
+    fn finish_owned_startup(&self, args: &GatewayArguments) -> Result<SidecarStatus, String> {
+        match wait_until_ready(READY_TIMEOUT, &self.shutting_down, args) {
             Ok(observation) => {
+                if args.launch_mode == GatewayLaunchMode::InProcess {
+                    self.push_log(
+                        "gateway",
+                        format!("in-process gateway ready on {}:{}", args.host, args.port),
+                    );
+                }
                 let mut state = lock(&self.state);
                 state.status.state = SidecarState::Running;
                 state.status.registry = observation.registry;
@@ -938,11 +1189,11 @@ impl<R: Runtime> SidecarManager<R> {
                 let cleanup = self.stop_inner();
                 if let Some(cleanup_error) = cleanup.last_error {
                     return self.fail(
-                        &args,
+                        args,
                         format!("{error}; owned gateway cleanup also failed: {cleanup_error}"),
                     );
                 }
-                self.fail(&args, error)
+                self.fail(args, error)
             }
         }
     }
@@ -958,26 +1209,58 @@ impl<R: Runtime> SidecarManager<R> {
     }
 
     fn stop_inner(&self) -> SidecarStatus {
-        let stopped = GatewayArguments::for_app(&self.app)
+        let args = GatewayArguments::for_app(&self.app);
+        let stopped = args
+            .as_ref()
             .map(|args| SidecarStatus::stopped_for(&args.host, args.port))
-            .unwrap_or_else(SidecarStatus::configuration_failed);
-        let status = {
+            .unwrap_or_else(|error| SidecarStatus::configuration_failed(error.clone()));
+        let (inproc, child, lifecycle, previous_mode, previous_binary) = {
             let mut state = lock(&self.state);
-            let child = state.child.take();
-            let lifecycle = state.lifecycle.take();
-            state.status = match terminate_owned_processes(child, lifecycle, true) {
-                Ok(()) => stopped,
-                Err(error) => SidecarStatus {
-                    state: SidecarState::Failed,
-                    mode: "bundled".to_string(),
-                    last_error: Some(format!("owned gateway cleanup failed: {error}")),
-                    ..stopped
-                },
-            };
-            emit_status(&self.app, &state.status);
-            state.status.clone()
+            (
+                state.inproc.take(),
+                state.child.take(),
+                state.lifecycle.take(),
+                state.status.mode.clone(),
+                state.status.binary.clone(),
+            )
         };
-        status
+        let host = args
+            .as_ref()
+            .map(|item| item.host.as_str())
+            .unwrap_or(GATEWAY_HOST);
+        let port = args.as_ref().map(|item| item.port).unwrap_or(GATEWAY_PORT);
+        let had_inproc = inproc.is_some();
+        let inproc_result = match inproc {
+            Some(handle) => handle.shutdown(host, port),
+            None => Ok(()),
+        };
+        let sidecar_result = terminate_owned_processes(child, lifecycle, true);
+        if had_inproc && inproc_result.is_ok() {
+            self.push_log("gateway", "in-process gateway stopped");
+        }
+        let cleanup_error = match (inproc_result, sidecar_result) {
+            (Err(inproc_err), Err(sidecar_err)) => Some(format!("{inproc_err}; {sidecar_err}")),
+            (Err(inproc_err), Ok(())) => Some(inproc_err),
+            (Ok(()), Err(sidecar_err)) => Some(sidecar_err),
+            (Ok(()), Ok(())) => None,
+        };
+        let mut state = lock(&self.state);
+        state.status = match cleanup_error {
+            None => stopped,
+            Some(error) => SidecarStatus {
+                state: SidecarState::Failed,
+                mode: if previous_mode == "stopped" {
+                    "inproc".to_string()
+                } else {
+                    previous_mode
+                },
+                binary: previous_binary,
+                last_error: Some(format!("owned gateway cleanup failed: {error}")),
+                ..stopped
+            },
+        };
+        emit_status(&self.app, &state.status);
+        state.status.clone()
     }
 
     pub fn restart(&self) -> Result<SidecarStatus, String> {
@@ -988,7 +1271,8 @@ impl<R: Runtime> SidecarManager<R> {
 
     fn fail(&self, args: &GatewayArguments, error: String) -> Result<SidecarStatus, String> {
         let mut state = lock(&self.state);
-        state.status = SidecarStatus::failed_for(&args.host, args.port, error.clone());
+        state.status =
+            SidecarStatus::failed_for(&args.host, args.port, args.launch_mode, error.clone());
         emit_status(&self.app, &state.status);
         Err(error)
     }
@@ -1090,12 +1374,20 @@ fn timestamp() -> String {
 }
 
 fn gateway_is_reachable_on(host: &str, port: u16) -> bool {
+    gateway_connect_with_timeout(host, port, PROBE_TIMEOUT)
+}
+
+fn gateway_port_open_fast(host: &str, port: u16) -> bool {
+    gateway_connect_with_timeout(host, port, Duration::from_millis(100))
+}
+
+fn gateway_connect_with_timeout(host: &str, port: u16, timeout: Duration) -> bool {
     let address = match host.parse::<IpAddr>() {
         Ok(IpAddr::V4(address)) => SocketAddr::new(IpAddr::V4(address), port),
         Ok(IpAddr::V6(address)) => SocketAddr::new(IpAddr::V6(address), port),
         Err(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
     };
-    TcpStream::connect_timeout(&address, PROBE_TIMEOUT).is_ok()
+    TcpStream::connect_timeout(&address, timeout).is_ok()
 }
 
 fn wait_until_ready(
@@ -1253,6 +1545,7 @@ mod tests {
             port,
             remote_port: 0,
             registry_dir: registry_dir.clone(),
+            launch_mode: GatewayLaunchMode::InProcess,
         };
 
         let observation = observe_gateway(&args);
@@ -1376,6 +1669,7 @@ mod tests {
                 port: 19_865,
                 remote_port: 0,
                 registry_dir: registry_dir.clone(),
+                launch_mode: GatewayLaunchMode::InProcess,
             },
         );
         assert_eq!(unverified_status.state, SidecarState::Running);
@@ -1419,6 +1713,7 @@ mod tests {
             port: GATEWAY_PORT,
             remote_port: 0,
             registry_dir: PathBuf::from("C:/dcc-mcp/gateway-registry"),
+            launch_mode: GatewayLaunchMode::InProcess,
         };
         assert_eq!(
             args.to_command_args(),
@@ -1446,6 +1741,7 @@ mod tests {
             port: 19_865,
             remote_port: 7_001,
             registry_dir: PathBuf::from("C:/dcc-mcp/gateway-registry"),
+            launch_mode: GatewayLaunchMode::InProcess,
         };
         let command = args.to_command_args();
         assert_eq!(command[4], "19865");
@@ -1454,9 +1750,24 @@ mod tests {
         let status = SidecarStatus::stopped_for(&args.host, args.port);
         assert_eq!(status.port, 19_865);
         assert_eq!(status.mode, "stopped");
-        let failed = SidecarStatus::failed_for(&args.host, args.port, "fixture failure".into());
+        let failed = SidecarStatus::failed_for(
+            &args.host,
+            args.port,
+            GatewayLaunchMode::InProcess,
+            "fixture failure".into(),
+        );
         assert_eq!(failed.state, SidecarState::Failed);
+        assert_eq!(failed.mode, "inproc");
+        assert_eq!(failed.binary, INPROC_GATEWAY_BINARY);
         assert_eq!(failed.port, 19_865);
+        let sidecar_failed = SidecarStatus::failed_for(
+            &args.host,
+            args.port,
+            GatewayLaunchMode::Sidecar,
+            "sidecar failure".into(),
+        );
+        assert_eq!(sidecar_failed.mode, "bundled");
+        assert_eq!(sidecar_failed.binary, GATEWAY_SIDECAR);
         let invalid = SidecarStatus::configuration_failed("invalid port".into());
         assert_eq!(invalid.state, SidecarState::Failed);
         assert_eq!(invalid.port, 0);
@@ -1472,6 +1783,36 @@ mod tests {
             }),
             Err(timeout)
         );
+    }
+
+    #[test]
+    fn gateway_launch_mode_defaults_to_inproc_and_validates_overrides() {
+        assert_eq!(
+            parse_gateway_launch_mode(None),
+            Ok(GatewayLaunchMode::InProcess)
+        );
+        for value in [
+            "",
+            "inproc",
+            "INPROC",
+            "in-process",
+            "in_process",
+            "embedded",
+        ] {
+            assert_eq!(
+                parse_gateway_launch_mode(Some(value)),
+                Ok(GatewayLaunchMode::InProcess),
+                "{value}"
+            );
+        }
+        for value in ["sidecar", "SIDECAR", "bundled"] {
+            assert_eq!(
+                parse_gateway_launch_mode(Some(value)),
+                Ok(GatewayLaunchMode::Sidecar),
+                "{value}"
+            );
+        }
+        assert!(parse_gateway_launch_mode(Some("invalid-mode")).is_err());
     }
 
     #[test]
