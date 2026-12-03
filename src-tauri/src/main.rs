@@ -97,6 +97,13 @@ fn run() {
             commands::stop_gateway,
             commands::restart_gateway,
             commands::switch_gateway_profile,
+            commands::list_gateway_profiles,
+            commands::register_gateway_profile,
+            commands::list_local_dcc_instances,
+            commands::search_dcc_tools,
+            commands::describe_dcc_tool,
+            commands::load_dcc_skill,
+            commands::call_dcc_tool,
             commands::scan_local_agents,
             commands::provision_agent,
             commands::scan_dcc_installations,
@@ -397,6 +404,70 @@ mod startup_lifecycle_tests {
     }
 
     #[test]
+    fn starts_restarts_and_stops_inproc_gateway_without_spawning_sidecar() {
+        let _env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let registry_dir = std::env::temp_dir().join(format!(
+            "dcc-desktop-inproc-gateway-{}-{port}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&registry_dir);
+        std::fs::create_dir_all(&registry_dir).unwrap();
+
+        let _port = EnvVarGuard::set(sidecar::GATEWAY_PORT_ENV, port.to_string());
+        let _mode = EnvVarGuard::set(sidecar::GATEWAY_MODE_ENV, "inproc");
+        let _database = EnvVarGuard::set(
+            "DCC_MCP_GATEWAY_ADMIN_DB",
+            registry_dir.join("gateway-admin.sqlite"),
+        );
+        let _registry = EnvVarGuard::set("DCC_MCP_REGISTRY_DIR", &registry_dir);
+        let _remote_port = EnvVarGuard::set("DCC_MCP_REMOTE_PORT", "0");
+
+        let app = tauri::test::mock_app();
+        let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
+
+        let started =
+            tauri::async_runtime::block_on(start_gateway_in_background(Arc::clone(&manager)))
+                .expect("background task panicked")
+                .expect("in-process gateway failed to start");
+        assert_eq!(started.state, sidecar::SidecarState::Running);
+        assert_eq!(started.mode, "inproc");
+        assert_eq!(started.binary, sidecar::INPROC_GATEWAY_BINARY);
+        assert_eq!(started.pid, Some(std::process::id()));
+
+        let inspection = manager.inspect();
+        assert!(
+            inspection.health.verified,
+            "in-process gateway identity and FileRegistry sentinel must agree: {:?}",
+            inspection
+        );
+
+        let restarted = manager
+            .restart()
+            .expect("in-process gateway restart failed");
+        assert_eq!(restarted.state, sidecar::SidecarState::Running);
+        assert_eq!(restarted.mode, "inproc");
+
+        let stopped = manager.shutdown();
+        assert_eq!(stopped.state, sidecar::SidecarState::Stopped);
+
+        let address = (Ipv4Addr::LOCALHOST, port).into();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_ok() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "in-process gateway is still listening after shutdown"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+
+        let _ = std::fs::remove_dir_all(&registry_dir);
+    }
+
+    #[test]
     #[ignore = "requires an isolated copy of the test executable and real gateway sidecar"]
     fn starts_and_stops_the_bundled_gateway_without_a_window() {
         let _env_lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
@@ -462,6 +533,7 @@ mod startup_lifecycle_tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let _port = EnvVarGuard::set(sidecar::GATEWAY_PORT_ENV, port.to_string());
+        let _mode = EnvVarGuard::set(sidecar::GATEWAY_MODE_ENV, "sidecar");
         let _registry = EnvVarGuard::set("DCC_MCP_REGISTRY_DIR", registry);
         let app = tauri::test::mock_builder()
             .plugin(tauri_plugin_shell::init())
@@ -489,6 +561,7 @@ mod startup_lifecycle_tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         let _port = EnvVarGuard::set(sidecar::GATEWAY_PORT_ENV, port.to_string());
+        let _mode = EnvVarGuard::set(sidecar::GATEWAY_MODE_ENV, "sidecar");
         let _registry = EnvVarGuard::set("DCC_MCP_REGISTRY_DIR", registry);
         let app = tauri::test::mock_builder()
             .plugin(tauri_plugin_shell::init())

@@ -26,7 +26,8 @@ Run `vx just --list` to see all available tasks.
 
 The first release is a Tauri v2 desktop shell around the real `dcc-mcp` gateway:
 
-- Bundled `dcc-mcp-server` and `dccmcp` sidecars from independent Core and CLI releases, pinned by SHA-256 in `config/sidecars.json`.
+- In-process `dcc-mcp-sdk` gateway hosting, `DccControlPlane` local/remote instance and tool routing, and `MarketplaceService` catalog/install operations with zero per-click CLI subprocess spawning.
+- Bundled `dcc-mcp-server` and `dccmcp` sidecars from independent Core and CLI releases, pinned by SHA-256 in `config/sidecars.json`, retained for standalone adapter installation (`dccmcp install`), `dcc-cua` component management, and optional `DCC_MCP_DESKTOP_GATEWAY_MODE=sidecar` fallback.
 - Rust-owned gateway lifecycle with start, stop, restart, readiness probe, bounded logs, and exit cleanup.
 - An existing gateway on `127.0.0.1:9765` is adopted instead of being replaced.
 - Typed Tauri commands and a real HTTP/SSE client using the core gateway routes.

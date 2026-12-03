@@ -31,6 +31,7 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
     let cli = sidecar_version(app, crate::sidecar::CLI_SIDECAR, &["--version"]).await;
     let cua = check_dcc_cua(app).await;
     let core_release = pinned_release_tag("dcc-mcp-server");
+    let embedded_sdk_version = dcc_mcp_gateway::GatewayConfig::default().server_version;
     vec![
         ComponentVersionStatus {
             id: "desktop".to_string(),
@@ -42,6 +43,15 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
             status: "installed".to_string(),
             managed_by: "Desktop updater".to_string(),
             update_supported: true,
+        },
+        ComponentVersionStatus {
+            id: "sdk".to_string(),
+            label: "dcc-mcp-sdk (in-process)".to_string(),
+            version: Some(embedded_sdk_version),
+            path: None,
+            status: "ready".to_string(),
+            managed_by: "Embedded Rust SDK".to_string(),
+            update_supported: false,
         },
         ComponentVersionStatus {
             id: "server".to_string(),

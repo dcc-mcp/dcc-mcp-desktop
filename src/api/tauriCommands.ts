@@ -24,6 +24,48 @@ export const restartGateway = () => invoke<SidecarStatus>('restart_gateway');
 export const switchGatewayProfile = (profileId: string) =>
   invoke<void>('switch_gateway_profile', { profileId });
 
+export const listGatewayProfiles = () =>
+  invoke<Record<string, unknown>>('list_gateway_profiles');
+
+export const registerGatewayProfile = (name: string, baseUrl: string) =>
+  invoke<Record<string, unknown>>('register_gateway_profile', { name, baseUrl });
+
+export interface DccToolSearchParams {
+  query?: string;
+  dcc_type?: string;
+  category?: string;
+  tags?: string[];
+  instance?: string;
+  include_unloaded?: boolean;
+  limit?: number;
+}
+
+export const listLocalDccInstances = () =>
+  invoke<Record<string, unknown>>('list_local_dcc_instances');
+
+export const searchDccTools = (request: DccToolSearchParams) =>
+  invoke<Record<string, unknown>>('search_dcc_tools', { request });
+
+export const describeDccTool = (toolSlug: string) =>
+  invoke<Record<string, unknown>>('describe_dcc_tool', { toolSlug });
+
+export const loadDccSkill = (body: Record<string, unknown>) =>
+  invoke<Record<string, unknown>>('load_dcc_skill', { body });
+
+export const callDccTool = (params: {
+  toolSlug: string;
+  dccType?: string | null;
+  instanceId?: string | null;
+  arguments?: Record<string, unknown>;
+  meta?: Record<string, unknown> | null;
+}) => invoke<Record<string, unknown>>('call_dcc_tool', {
+  toolSlug: params.toolSlug,
+  dccType: params.dccType ?? null,
+  instanceId: params.instanceId ?? null,
+  arguments: params.arguments ?? {},
+  meta: params.meta ?? null,
+});
+
 let agentScan: Promise<DetectedAgent[]> | undefined;
 export const scanLocalAgents = () => {
   agentScan ??= invoke<DetectedAgent[]>('scan_local_agents').finally(() => { agentScan = undefined; });

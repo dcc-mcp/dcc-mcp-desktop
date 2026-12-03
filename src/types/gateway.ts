@@ -39,7 +39,7 @@ export interface GatewayRegistryStatus {
 
 export interface SidecarStatus {
   state: SidecarState;
-  mode: 'stopped' | 'bundled' | 'external';
+  mode: 'stopped' | 'inproc' | 'bundled' | 'external' | 'configuration';
   pid: number | null;
   started_at: string | null;
   last_error: string | null;
