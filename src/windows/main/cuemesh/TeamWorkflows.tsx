@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { CueTeamsBoardPanel } from '../../../cuemesh-ui';
 import { errorMessage, field, primary, read, secondary, type Agent, type Connection, type DccInstance, type TeamRun, type TeamStep } from './client';
 
 interface Workflow { id: string; name: string; app: string; steps: TeamStep[]; example_input?: Record<string, unknown> }
@@ -13,6 +14,7 @@ export default function TeamWorkflows({ connection, agents, instances, initialRu
   connection: Connection; agents: Agent[]; instances: DccInstance[];
   initialRunId?: string;
 }) {
+  const [viewMode, setViewMode] = useState<'workflows' | 'board'>('workflows');
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [runs, setRuns] = useState<TeamRun[]>([]);
   const [workflowId, setWorkflowId] = useState('');
@@ -119,6 +121,11 @@ export default function TeamWorkflows({ connection, agents, instances, initialRu
   const agentName = (id: string) => agents.find((agent) => agent.id === id)?.name || id;
 
   return <section className="cm-team" aria-label="团队执行面板">
+    <div className="mb-3 flex items-center gap-1.5">
+      <button type="button" className={viewMode === 'workflows' ? primary : secondary} onClick={() => setViewMode('workflows')}>工作流编排</button>
+      <button type="button" className={viewMode === 'board' ? primary : secondary} onClick={() => setViewMode('board')}>五态看板与产物门禁</button>
+    </div>
+    {viewMode === 'board' ? <div className="min-h-[560px] overflow-hidden rounded-[8px] border border-[#2a2a30]"><CueTeamsBoardPanel /></div> : <>
     {loading && <p role="status">正在加载团队工作流…</p>}
     {!loading && !workflows.length && !error && <p>当前实例没有已声明的团队工作流。</p>}
     {error && <p className="cm-error" role="alert">{error}</p>}
@@ -161,5 +168,6 @@ export default function TeamWorkflows({ connection, agents, instances, initialRu
         </li>)}
       </ol>
     </div>}
+    </>}
   </section>;
 }

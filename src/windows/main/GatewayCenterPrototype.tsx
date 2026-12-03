@@ -45,6 +45,7 @@ import {
   X,
 } from 'lucide-react';
 import AgentCanvasView from './AgentCanvasView';
+import { CueMeshKitWorkbench } from '../../cuemesh-ui';
 import RuntimeUpdateCard from './RuntimeUpdateCard';
 import ComponentVersionsCard from './ComponentVersionsCard';
 import DesktopUpdateCard from './DesktopUpdateCard';
@@ -1345,7 +1346,7 @@ export default function App() {
     setCueMeshRequest({ kind: 'installation', prompt });
     setActiveNav('agents');
   }, [setActiveNav]);
-  const isWorkspace = activeNav === 'agents' || activeNav === 'dcc';
+  const isWorkspace = activeNav === 'agents' || activeNav === 'teams' || activeNav === 'dcc';
   const settingsRoutes = [
     { id: 'daemon', label: '服务网关' },
     { id: 'topology', label: '路由与拓扑' }, { id: 'traces', label: '调用日志' },
@@ -1574,6 +1575,7 @@ export default function App() {
               <div className="space-y-0.5 px-2.5 py-2">
                       {[
                         { id: 'agents', label: 'Agent 接入', icon: Cpu },
+                        { id: 'teams', label: '多智能体套件', icon: Waypoints },
                         { id: 'dcc', label: '软件与实例', icon: Layers },
                         { id: 'plugins', label: '插件与市场', icon: Puzzle },
                         { id: 'artifacts', label: '产物', icon: Box },
@@ -1618,7 +1620,7 @@ export default function App() {
           {/* 右侧主内容区 */}
           <div className="flex-1 flex flex-col min-w-0 bg-[#1b1b1e]">
             {/* 主窗口顶部面包屑栏 */}
-            {activeNav !== 'agents' && <header className="h-[46px] px-7 border-b border-[#232328] flex items-center justify-between shrink-0">
+            {activeNav !== 'agents' && activeNav !== 'teams' && <header className="h-[46px] px-7 border-b border-[#232328] flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 text-[12.5px]">
                 <span className="text-[#71717a]">{navTitleMap[activeNav]?.[0]}</span>
                 <span className="text-[#52525b]">/</span>
@@ -1662,6 +1664,9 @@ export default function App() {
                     onDesktopNavigate={setActiveNav}
                   />
                 </div>
+                {activeNav === 'teams' && <div className="flex min-h-0 min-w-0 flex-1">
+                  <CueMeshKitWorkbench />
+                </div>}
                 {visitedDcc && <div className={activeNav === 'dcc' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
                   <DccInventoryView visible={activeNav === 'dcc'} onOpenInCueMesh={openDccInCueMesh} onAskAgent={askAgentToSetUpDcc} />
                 </div>}
