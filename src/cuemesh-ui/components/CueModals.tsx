@@ -13,6 +13,7 @@ export function AgentStudioModal({
   mode,
   templates,
   editingAgent,
+  errorMessage,
   onClose,
   onCreate,
   onUpdate,
@@ -20,6 +21,7 @@ export function AgentStudioModal({
   mode: 'create' | 'edit';
   templates: CueAgentTemplate[];
   editingAgent?: CueAgent;
+  errorMessage?: string | null;
   onClose: () => void;
   onCreate: (payload: {
     templateId: string;
@@ -27,11 +29,11 @@ export function AgentStudioModal({
     avatar: string;
     description: string;
     instructions: string;
-  }) => void;
+  }) => void | boolean | Promise<void | boolean>;
   onUpdate: (
     agentId: string,
     patch: Partial<Pick<CueAgent, 'name' | 'avatar' | 'description' | 'instructions'>>,
-  ) => void;
+  ) => void | boolean | Promise<void | boolean>;
 }) {
   const [templateId, setTemplateId] = useState(templates[0]?.id ?? '');
   const [name, setName] = useState(editingAgent?.name ?? '');
@@ -41,15 +43,20 @@ export function AgentStudioModal({
   const [description, setDescription] = useState(editingAgent?.description ?? '');
   const [instructions, setInstructions] = useState(editingAgent?.instructions ?? '');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    let succeeded = true;
     if (mode === 'create') {
-      onCreate({ templateId, name, avatar, description, instructions });
+      succeeded =
+        (await onCreate({ templateId, name, avatar, description, instructions })) !== false;
     } else if (editingAgent) {
-      onUpdate(editingAgent.id, { name, avatar, description, instructions });
+      succeeded =
+        (await onUpdate(editingAgent.id, { name, avatar, description, instructions })) !== false;
     }
-    onClose();
+    if (succeeded) {
+      onClose();
+    }
   };
 
   return (
@@ -146,6 +153,12 @@ export function AgentStudioModal({
             className="w-full rounded-[6px] border border-[#2c2c34] bg-[#0e0e10] px-2.5 py-1.5 font-mono text-[11px] text-[#ececef]"
           />
         </div>
+
+        {errorMessage && (
+          <div className="rounded-[6px] border border-[#ef4444]/35 bg-[#1b1415] px-3 py-2 font-mono text-[11px] text-[#fca5a5]">
+            {errorMessage}
+          </div>
+        )}
 
         <div className="flex justify-end gap-2 pt-2">
           <button

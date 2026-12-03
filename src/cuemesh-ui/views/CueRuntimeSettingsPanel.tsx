@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   Activity,
+  AlertCircle,
   ArchiveRestore,
   CheckCircle2,
   Database,
@@ -9,6 +10,7 @@ import {
   RefreshCw,
   RotateCcw,
   Server,
+  X,
 } from 'lucide-react';
 import { useCueKitStore } from '../store/useCueKitStore';
 
@@ -20,6 +22,8 @@ export function CueRuntimeSettingsPanel({
   const {
     supportsGatewayInfra,
     endpointStatus,
+    operationError,
+    clearOperationError,
     providers,
     outboxPolicy,
     agents,
@@ -210,6 +214,23 @@ export function CueRuntimeSettingsPanel({
                 <span>{creatingSnap ? '正在生成快照…' : '创建新快照'}</span>
               </button>
             </div>
+
+            {operationError && (
+              <div className="flex items-center justify-between gap-2 rounded border border-[#ef4444]/35 bg-[#1b1415] px-3 py-2 font-mono text-[11px] text-[#fca5a5]">
+                <span className="flex items-center gap-2">
+                  <AlertCircle size={13} />
+                  <span>{operationError}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={clearOperationError}
+                  className="text-[#fca5a5] hover:text-white"
+                  aria-label="关闭错误提示"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            )}
 
             {restoredNotice && (
               <div className="flex items-center gap-2 rounded border border-[#22c55e]/35 bg-[#131a15] px-3 py-2 font-mono text-[11px] text-[#86efac]">

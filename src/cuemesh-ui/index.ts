@@ -15,6 +15,7 @@ export {
 export {
   ActionProposalCard,
   CueMarkdownBlock,
+  enforceMcpAppCsp,
   McpAppSandboxHost,
   OpenBotAvatar,
   SleepStateBadge,

@@ -37,6 +37,7 @@ const KIND_META: Record<OutboxItemKind, { label: string; dotClass: string }> = {
 export function CueOutboxPanel() {
   const {
     archetype,
+    endpointStatus,
     supportsViewportCapture,
     agents,
     targets,
@@ -50,6 +51,7 @@ export function CueOutboxPanel() {
     toggleOutboxPin,
     archiveOutboxItem,
     decideProposal,
+    callMcpAppTool,
     retryOutboxDelivery,
     selectSession,
     setActiveSection,
@@ -388,7 +390,16 @@ export function CueOutboxPanel() {
 
               {linkedProposal && (
                 <>
-                  <ActionProposalCard proposal={linkedProposal} onDecide={decideProposal} />
+                  <ActionProposalCard
+                    proposal={linkedProposal}
+                    onDecide={decideProposal}
+                    onCallMcpTool={
+                      endpointStatus.status === 'ok'
+                        ? (appId, toolName, args) =>
+                            callMcpAppTool(linkedProposal.session_id, appId, toolName, args)
+                        : undefined
+                    }
+                  />
                   {supportsViewportCapture && <ViewportCompareStage target={linkedTarget} />}
                 </>
               )}

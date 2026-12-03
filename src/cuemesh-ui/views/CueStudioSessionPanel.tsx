@@ -41,6 +41,9 @@ export function CueStudioSessionPanel() {
   const {
     archetype,
     surfaceMode,
+    endpointStatus,
+    operationError,
+    clearOperationError,
     targetNoun,
     supportsViewportCapture,
     sampleQuickPrompt,
@@ -61,6 +64,7 @@ export function CueStudioSessionPanel() {
     selectSession,
     bindSessionTarget,
     sendMessage,
+    callMcpAppTool,
     exportSessionTranscript,
     importSessionTranscript,
     decideProposal,
@@ -397,10 +401,29 @@ export function CueStudioSessionPanel() {
 
                   <CueMarkdownBlock content={msg.content} />
 
-                  {msg.mcp_app && <McpAppSandboxHost app={msg.mcp_app} />}
+                  {msg.mcp_app && (
+                    <McpAppSandboxHost
+                      app={msg.mcp_app}
+                      onCallTool={
+                        endpointStatus.status === 'ok'
+                          ? (toolName, args) =>
+                              callMcpAppTool(msg.session_id, msg.mcp_app!.app_id, toolName, args)
+                          : undefined
+                      }
+                    />
+                  )}
 
                   {proposal && (
-                    <ActionProposalCard proposal={proposal} onDecide={decideProposal} />
+                    <ActionProposalCard
+                      proposal={proposal}
+                      onDecide={decideProposal}
+                      onCallMcpTool={
+                        endpointStatus.status === 'ok'
+                          ? (appId, toolName, args) =>
+                              callMcpAppTool(proposal.session_id, appId, toolName, args)
+                          : undefined
+                      }
+                    />
                   )}
 
                   {msg.followup_scheduled && (
@@ -731,7 +754,11 @@ export function CueStudioSessionPanel() {
           mode={agentModal}
           templates={templates}
           editingAgent={agentModal === 'edit' ? activeAgent : undefined}
-          onClose={() => setAgentModal(null)}
+          errorMessage={operationError}
+          onClose={() => {
+            clearOperationError();
+            setAgentModal(null);
+          }}
           onCreate={createAgentFromTemplate}
           onUpdate={updateAgent}
         />

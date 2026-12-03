@@ -30,6 +30,7 @@ import { useCueKitStore } from '../store/useCueKitStore';
  */
 export function CueChatbotShell() {
   const {
+    endpointStatus,
     agents,
     selectedAgentId,
     sessions,
@@ -45,6 +46,7 @@ export function CueChatbotShell() {
     archiveSession,
     bindSessionTarget,
     sendMessage,
+    callMcpAppTool,
     exportSessionTranscript,
     importSessionTranscript,
     setSurfaceMode,
@@ -333,7 +335,17 @@ export function CueChatbotShell() {
 
                   <CueMarkdownBlock content={msg.content} />
 
-                  {msg.mcp_app && <McpAppSandboxHost app={msg.mcp_app} />}
+                  {msg.mcp_app && (
+                    <McpAppSandboxHost
+                      app={msg.mcp_app}
+                      onCallTool={
+                        endpointStatus.status === 'ok'
+                          ? (toolName, args) =>
+                              callMcpAppTool(msg.session_id, msg.mcp_app!.app_id, toolName, args)
+                          : undefined
+                      }
+                    />
+                  )}
                 </article>
               ))
             )}

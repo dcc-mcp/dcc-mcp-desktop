@@ -105,10 +105,17 @@ export class CueMeshSdkClient {
     description?: string;
     instructions?: string;
   }): Promise<CueAgent> {
-    return this.request('/api/v1/agents', {
+    const res = await fetch(`${this.baseUrl}/api/v1/agents`, {
       method: 'POST',
+      headers: this.headers(),
       body: JSON.stringify(payload),
     });
+    if (!res.ok) {
+      throw new Error(`CueMesh API ${res.status} (/api/v1/agents)`);
+    }
+    const created = (await res.json()) as CueAgent;
+    const headerEtag = res.headers.get('etag');
+    return headerEtag ? { ...created, etag: headerEtag } : created;
   }
 
   async updateAgentProfile(
@@ -116,11 +123,21 @@ export class CueMeshSdkClient {
     etag: string,
     patch: Partial<Pick<CueAgent, 'name' | 'avatar' | 'description' | 'instructions'>>,
   ): Promise<CueAgent> {
-    return this.request(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
+    const path = `/api/v1/agents/${encodeURIComponent(agentId)}`;
+    const res = await fetch(`${this.baseUrl}${path}`, {
       method: 'PATCH',
-      headers: { 'If-Match': etag },
+      headers: this.headers({ 'If-Match': etag }),
       body: JSON.stringify(patch),
     });
+    if (!res.ok) {
+      throw new Error(`CueMesh API ${res.status} (${path})`);
+    }
+    const updated = (await res.json()) as CueAgent;
+    const headerEtag = res.headers.get('etag');
+    return {
+      ...updated,
+      etag: headerEtag || updated.etag || etag,
+    };
   }
 
   async getRunOptions(agentId: string): Promise<{

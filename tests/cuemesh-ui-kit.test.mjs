@@ -220,3 +220,198 @@ test('CueChatbotShell, CuePersonalAgentShell, and CueAgentTeamShell render clean
     globalThis.IS_REACT_ACT_ENVIRONMENT = oldAct;
   }
 });
+
+test('enforceMcpAppCsp strips untrusted CSP tags and injects strict CSP on headless or uppercase HTML', async () => {
+  const kit = await loadKitBundle();
+  const { enforceMcpAppCsp } = kit;
+
+  const bareFragment = enforceMcpAppCsp('<div>Unsafe widget</div>');
+  assert.match(bareFragment, /<head><meta charset="utf-8" \/><meta http-equiv="Content-Security-Policy"/);
+  assert.ok(bareFragment.includes("default-src 'none'"));
+
+  const uppercaseWithWeakCsp = enforceMcpAppCsp(
+    '<!DOCTYPE html><HTML><HEAD><meta http-equiv="Content-Security-Policy" content="default-src *"><title>App</title></HEAD><BODY>Hi</BODY></HTML>',
+  );
+  const cspMatches = uppercaseWithWeakCsp.match(/http-equiv="Content-Security-Policy"/gi) ?? [];
+  assert.equal(cspMatches.length, 1);
+  assert.ok(!uppercaseWithWeakCsp.includes('default-src *'));
+  assert.ok(uppercaseWithWeakCsp.includes("default-src 'none'"));
+});
+
+test('transcript round-trip preserves multi-paragraph messages, IDs stay unique, and changes_requested reopens done items', async () => {
+  const kit = await loadKitBundle();
+  const store = kit.useCueKitStore;
+
+  store.getState().switchDomain('dcc-studio');
+  store.getState().setArchetype('agent-team');
+
+  // 1. Multi-paragraph transcript export -> import round-trip
+  store.getState().createNewSession('director-td');
+  const sourceSessionId = store.getState().activeSessionId;
+  store.getState().sendMessage('第一段问题说明。\n\n第二段补充材质路径约束。');
+  const exported = store.getState().exportSessionTranscript(sourceSessionId);
+  const originalMsgs = store
+    .getState()
+    .messagesBySession[sourceSessionId].filter((m) => m.role === 'user' || m.role === 'assistant');
+
+  store.getState().importSessionTranscript('director-td', '回导多段会话', exported);
+  const importedSessionId = store.getState().activeSessionId;
+  const importedMsgs = store.getState().messagesBySession[importedSessionId];
+  assert.equal(importedMsgs.length, originalMsgs.length);
+  assert.equal(importedMsgs[0].role, 'user');
+  assert.equal(importedMsgs[0].content, '第一段问题说明。\n\n第二段补充材质路径约束。');
+  assert.equal(importedMsgs[1].role, 'assistant');
+
+  // 2. Rapid back-to-back proposals never collide on IDs
+  store.getState().selectSession('ses_dir_01');
+  store.getState().sendMessage('导出选中网格批次 A');
+  store.getState().sendMessage('导出选中网格批次 B');
+  const dirMsgs = store.getState().messagesBySession.ses_dir_01;
+  const recentProposals = dirMsgs.slice(-4).map((m) => m.proposal_id).filter(Boolean);
+  assert.equal(recentProposals.length, 2);
+  assert.notEqual(recentProposals[0], recentProposals[1]);
+
+  // 3. Requesting changes on an artifact of a done item reopens it to in_review
+  store.getState().reviewArtifact('wi_102', 'art_pauldron_glb', 2, 'approved');
+  store.getState().moveWorkItem('wi_102', 'done');
+  assert.equal(store.getState().workItems.find((w) => w.id === 'wi_102').status, 'done');
+
+  store.getState().reviewArtifact('wi_102', 'art_pauldron_glb', 2, 'changes_requested', 'Fix seam');
+  assert.equal(store.getState().workItems.find((w) => w.id === 'wi_102').status, 'in_review');
+});
+
+test('live runtime sync preserves server agent IDs/ETags and surfaces backup/restore errors honestly', async () => {
+  let failBackups = false;
+  let etagCounter = 10;
+  const seenIfMatch = [];
+
+  const server = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk.toString();
+    });
+    req.on('end', () => {
+      if (req.url === '/api/v1/runtime') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ product: 'cuemesh', storage: 'sqlite', storage_mode: 'local-wal' }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/v1/agents') {
+        const parsed = JSON.parse(body);
+        res.writeHead(201, { 'Content-Type': 'application/json', ETag: '"srv-etag-1"' });
+        res.end(
+          JSON.stringify({
+            id: 'srv_agent_42',
+            etag: '"srv-etag-1"',
+            name: parsed.name,
+            avatar: parsed.avatar,
+            description: parsed.description,
+            instructions: parsed.instructions,
+          }),
+        );
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/v1/sessions') {
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: 'srv_ses_99', agent_id: 'srv_agent_42', title: 'Init' }));
+        return;
+      }
+      if (req.method === 'PATCH' && req.url === '/api/v1/agents/srv_agent_42') {
+        seenIfMatch.push(req.headers['if-match']);
+        const nextTag = `"srv-etag-${++etagCounter}"`;
+        const parsed = JSON.parse(body);
+        res.writeHead(200, { 'Content-Type': 'application/json', ETag: nextTag });
+        res.end(JSON.stringify({ id: 'srv_agent_42', ...parsed, etag: nextTag }));
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/v1/backups') {
+        if (failBackups) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'disk full' }));
+          return;
+        }
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'bkp_srv_001',
+            created_at: '2026-12-03T22:00:00Z',
+            bytes: 5242880,
+          }),
+        );
+        return;
+      }
+      if (req.method === 'POST' && req.url === '/api/v1/backups/bkp_srv_001/restore') {
+        if (failBackups) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'corrupt archive' }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ restore_id: 'res_88', location: '/tmp/restores/res_88' }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const kit = await loadKitBundle();
+    const store = kit.useCueKitStore;
+    kit.defaultCueMeshClient.setBaseUrl(baseUrl);
+    store.setState({
+      endpointStatus: {
+        status: 'ok',
+        address: baseUrl,
+        pid: 1234,
+        mode: 'local-wal',
+        token_required: false,
+        source: 'tauri-endpoint',
+      },
+    });
+
+    // Live template clone adopts server ID + ETag + server session ID
+    const createdOk = await store.getState().createAgentFromTemplate({
+      templateId: store.getState().templates[0].id,
+      name: 'Server Lighting Bot',
+      avatar: 'open-bot-avatar:specialist',
+      description: 'Live agent',
+      instructions: 'Be strict',
+    });
+    assert.equal(createdOk, true);
+    assert.equal(store.getState().selectedAgentId, 'srv_agent_42');
+    assert.equal(store.getState().activeSessionId, 'srv_ses_99');
+
+    // Changing local run option (model) must NOT clobber server ETag
+    await store.getState().updateAgent('srv_agent_42', { model: 'gpt-5.3-codex' });
+    await store.getState().updateAgent('srv_agent_42', { name: 'Server Lighting Lead' });
+    await store.getState().updateAgent('srv_agent_42', { description: 'Updated twice' });
+    assert.deepEqual(seenIfMatch, ['"srv-etag-1"', '"srv-etag-11"']);
+
+    // Live backup records server ID & size; failed backup/restore sets operationError without faking state
+    const prevCount = store.getState().backups.length;
+    await store.getState().createSnapshotBackup();
+    assert.equal(store.getState().backups.length, prevCount + 1);
+    assert.equal(store.getState().backups[0].id, 'bkp_srv_001');
+    assert.equal(store.getState().backups[0].size_label, '5.0 MB');
+
+    failBackups = true;
+    await store.getState().createSnapshotBackup();
+    assert.equal(store.getState().backups.length, prevCount + 1);
+    assert.match(store.getState().operationError ?? '', /500/);
+
+    await store.getState().restoreSnapshotBackup('bkp_srv_001');
+    assert.equal(store.getState().restoredNotice, null);
+    assert.match(store.getState().operationError ?? '', /500/);
+
+    failBackups = false;
+    await store.getState().restoreSnapshotBackup('bkp_srv_001');
+    assert.match(store.getState().restoredNotice ?? '', /\/tmp\/restores\/res_88/);
+    assert.equal(store.getState().operationError, null);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

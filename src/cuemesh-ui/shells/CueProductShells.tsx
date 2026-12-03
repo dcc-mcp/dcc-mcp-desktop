@@ -274,12 +274,14 @@ function CueRailWorkspaceShell({
             <span className="flex items-center gap-1.5">
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  endpointStatus.status === 'ok' ? 'bg-[#22c55e]' : 'bg-[#a1a1aa]'
+                  endpointStatus.status === 'ok' ? 'bg-[#22c55e]' : 'bg-[#f59e0b]'
                 }`}
               />
               CueMesh
             </span>
-            <span className="text-[#71717a]">127.0.0.1:7474</span>
+            <span className="text-[#71717a]">
+              {endpointStatus.status === 'ok' ? 'Connected' : 'Offline Preview'}
+            </span>
           </div>
           {supportsGatewayInfra && (
             <div className="flex items-center justify-between px-1.5">

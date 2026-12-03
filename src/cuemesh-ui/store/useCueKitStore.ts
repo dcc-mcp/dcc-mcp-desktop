@@ -44,10 +44,10 @@ async function resolveLocalCueMeshEndpoint(): Promise<CueMeshEndpointStatus> {
         'cuemesh_local_endpoint',
       );
       return {
-        status: 'ok',
+        status: 'offline',
         address: local.base_url,
         pid: null,
-        mode: 'local-first',
+        mode: 'offline (preview)',
         token_required: local.token_required,
         source: 'tauri-endpoint',
       };
@@ -59,7 +59,7 @@ async function resolveLocalCueMeshEndpoint(): Promise<CueMeshEndpointStatus> {
     status: 'offline',
     address: 'http://127.0.0.1:7474',
     pid: null,
-    mode: 'local-first (simulated)',
+    mode: 'offline (preview)',
     token_required: false,
     source: 'default-port',
   };
@@ -211,6 +211,17 @@ const INITIAL_OUTBOX_POLICY: OutboxPolicyConfig = {
   ],
 };
 
+let idSeq = 1;
+const nextId = (prefix: string): string =>
+  `${prefix}_${Date.now().toString(36)}_${(idSeq++).toString(36)}`;
+
+const workItemDispatchGen = new Map<string, number>();
+const bumpWorkItemGen = (itemId: string): number => {
+  const next = (workItemDispatchGen.get(itemId) ?? 0) + 1;
+  workItemDispatchGen.set(itemId, next);
+  return next;
+};
+
 const syncChannel =
   typeof window !== 'undefined' && 'BroadcastChannel' in window
     ? new BroadcastChannel('cuemesh-desktop-sync')
@@ -245,6 +256,7 @@ export interface CueKitStoreState {
 
   // Backend status
   endpointStatus: CueMeshEndpointStatus;
+  operationError: string | null;
   providers: CueProviderHealth[];
   backups: CueBackupSnapshot[];
   restoredNotice: string | null;
@@ -274,6 +286,7 @@ export interface CueKitStoreState {
 
   // Lifecycle & Mode Switchers
   bootstrap: () => Promise<void>;
+  clearOperationError: () => void;
   setArchetype: (archetype: CueProductArchetype) => void;
   setSurfaceMode: (mode: CueSurfaceMode, targetId?: string | null) => void;
   switchDomain: (domainId: CueDomainId) => void;
@@ -288,7 +301,7 @@ export interface CueKitStoreState {
     avatar: string;
     description: string;
     instructions: string;
-  }) => void;
+  }) => Promise<boolean>;
   updateAgent: (
     agentId: string,
     patch: Partial<
@@ -304,7 +317,7 @@ export interface CueKitStoreState {
         | 'autonomy_mode'
       >
     >,
-  ) => void;
+  ) => Promise<boolean>;
   wakeAgentNow: (agentId: string) => void;
   scheduleFollowup: (agentId: string, minutes: number, reason: string) => void;
 
@@ -317,6 +330,12 @@ export interface CueKitStoreState {
     content: string,
     opts?: { attachmentLabel?: string; attachInteractiveMcpApp?: boolean },
   ) => void;
+  callMcpAppTool: (
+    sessionId: string,
+    appId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+  ) => Promise<unknown>;
   exportSessionTranscript: (sessionId: string) => string;
   importSessionTranscript: (agentId: string, title: string, rawText: string) => void;
 
@@ -418,10 +437,11 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       status: 'offline',
       address: 'http://127.0.0.1:7474',
       pid: null,
-      mode: 'local-first (simulated)',
+      mode: 'offline (preview)',
       token_required: false,
       source: 'default-port',
     },
+    operationError: null,
     providers: INITIAL_PROVIDERS,
     backups: INITIAL_BACKUPS,
     restoredNotice: null,
@@ -458,16 +478,30 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
             endpointStatus: {
               ...discovered,
               status: 'ok',
-              mode: runtime.storage_mode || discovered.mode,
+              mode: runtime.storage_mode || 'local-first',
             },
           });
         } else {
-          set({ endpointStatus: discovered });
+          set({
+            endpointStatus: {
+              ...discovered,
+              status: 'offline',
+              mode: 'offline (preview)',
+            },
+          });
         }
       } catch {
-        // Keep simulated local-first store active when daemon is not running
+        set((state) => ({
+          endpointStatus: {
+            ...state.endpointStatus,
+            status: 'offline',
+            mode: 'offline (preview)',
+          },
+        }));
       }
     },
+
+    clearOperationError: () => set({ operationError: null }),
 
     setArchetype: (archetype) => {
       set((state) => ({
@@ -503,6 +537,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
     },
 
     switchDomain: (domainId) => {
+      workItemDispatchGen.clear();
       const bundle = getBundle(domainId);
       set({
         domainId: bundle.id,
@@ -526,6 +561,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
         workItems: bundle.workItems,
         selectedWorkItemId: bundle.workItems[0]?.id ?? null,
         workGateWarning: null,
+        operationError: null,
         workflows: bundle.workflows,
         teamRuns: bundle.teamRuns,
         scheduledBots: bundle.scheduledBots,
@@ -545,24 +581,27 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       }
     },
 
-    createAgentFromTemplate: ({ templateId, name, avatar, description, instructions }) => {
+    createAgentFromTemplate: async ({ templateId, name, avatar, description, instructions }) => {
       const tpl = get().templates.find((t) => t.id === templateId) ?? get().templates[0];
-      if (!tpl || !name.trim()) return;
-      const newId = `agent_${Date.now().toString().slice(-5)}`;
-      const initials = name
-        .trim()
+      if (!tpl || !name.trim()) return false;
+      const trimmedName = name.trim();
+      const resolvedAvatar = avatar || tpl.default_avatar;
+      const resolvedDesc = description.trim() || tpl.description;
+      const resolvedInstr =
+        instructions.trim() || 'Follow workspace memory rules and defer destructive writes.';
+      const initials = trimmedName
         .split(/\s+/)
         .map((p) => p[0])
         .join('')
         .slice(0, 2)
         .toUpperCase();
 
-      const newAgent: CueAgent = {
-        id: newId,
-        etag: `"rev-${Date.now()}"`,
-        name: name.trim(),
+      const baseDefaults: CueAgent = {
+        id: nextId('agent'),
+        etag: `"rev-${idSeq}"`,
+        name: trimmedName,
         role_badge: 'Custom Agent',
-        avatar: avatar || tpl.default_avatar,
+        avatar: resolvedAvatar,
         mark: initials || 'AG',
         runtime_type: tpl.runtime_type,
         provider: tpl.provider,
@@ -570,8 +609,8 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
         effort: 'medium',
         fast_tier: false,
         available_models: [tpl.default_model, 'claude-sonnet-4-6', 'gpt-5.3-codex'],
-        description: description.trim() || tpl.description,
-        instructions: instructions.trim() || 'Follow workspace memory rules and defer destructive writes.',
+        description: resolvedDesc,
+        instructions: resolvedInstr,
         sleep_state: 'sleeping',
         autonomy_mode: 'supervised_write',
         bound_target_id: get().targets[0]?.id ?? null,
@@ -584,37 +623,59 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
         cost_usd_today: 0,
       };
 
+      let newAgent = baseDefaults;
+      let sessionId = nextId('ses');
+
+      if (get().endpointStatus.status === 'ok') {
+        try {
+          const created = await defaultCueMeshClient.createAgentFromTemplate({
+            template_id: tpl.id,
+            name: trimmedName,
+            avatar: resolvedAvatar,
+            description: resolvedDesc,
+            instructions: resolvedInstr,
+          });
+          newAgent = {
+            ...baseDefaults,
+            ...created,
+            id: created.id,
+            etag: created.etag || baseDefaults.etag,
+          };
+          const createdSession = await defaultCueMeshClient
+            .createSession(newAgent.id)
+            .catch(() => null);
+          if (createdSession?.id) {
+            sessionId = createdSession.id;
+          }
+        } catch (err) {
+          set({
+            operationError:
+              err instanceof Error ? err.message : 'Failed to create agent on CueMesh runtime',
+          });
+          return false;
+        }
+      }
+
       const welcomeSession: CueSession = {
-        id: `ses_${Date.now()}`,
-        agent_id: newId,
+        id: sessionId,
+        agent_id: newAgent.id,
         title: `${newAgent.name} · 初始会话`,
         updated_at: nowHHMM(),
         bound_target_id: newAgent.bound_target_id,
         event_cursor: 1,
       };
 
-      if (get().endpointStatus.status === 'ok') {
-        void defaultCueMeshClient
-          .createAgentFromTemplate({
-            template_id: tpl.id,
-            name: newAgent.name,
-            avatar: newAgent.avatar,
-            description: newAgent.description,
-            instructions: newAgent.instructions,
-          })
-          .catch(() => undefined);
-      }
-
       set((state) => ({
+        operationError: null,
         agents: [...state.agents, newAgent],
-        selectedAgentId: newId,
+        selectedAgentId: newAgent.id,
         sessions: [welcomeSession, ...state.sessions],
         activeSessionId: welcomeSession.id,
         messagesBySession: {
           ...state.messagesBySession,
           [welcomeSession.id]: [
             {
-              id: `msg_init_${Date.now()}`,
+              id: nextId('msg_init'),
               session_id: welcomeSession.id,
               role: 'system',
               author_name: 'CueMesh Profile Registry',
@@ -624,20 +685,54 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
           ],
         },
       }));
+      return true;
     },
 
-    updateAgent: (agentId, patch) => {
+    updateAgent: async (agentId, patch) => {
       const current = get().agents.find((a) => a.id === agentId);
-      if (current && get().endpointStatus.status === 'ok') {
-        void defaultCueMeshClient
-          .updateAgentProfile(agentId, current.etag, patch)
-          .catch(() => undefined);
+      if (!current) return false;
+
+      const profilePatch: Partial<
+        Pick<CueAgent, 'name' | 'avatar' | 'description' | 'instructions'>
+      > = {};
+      if (patch.name !== undefined) profilePatch.name = patch.name;
+      if (patch.avatar !== undefined) profilePatch.avatar = patch.avatar;
+      if (patch.description !== undefined) profilePatch.description = patch.description;
+      if (patch.instructions !== undefined) profilePatch.instructions = patch.instructions;
+      const hasProfilePatch = Object.keys(profilePatch).length > 0;
+
+      if (get().endpointStatus.status === 'ok' && hasProfilePatch) {
+        try {
+          const updated = await defaultCueMeshClient.updateAgentProfile(
+            agentId,
+            current.etag,
+            profilePatch,
+          );
+          set((state) => ({
+            operationError: null,
+            agents: state.agents.map((a) =>
+              a.id === agentId ? { ...a, ...patch, ...updated, etag: updated.etag } : a,
+            ),
+          }));
+          return true;
+        } catch (err) {
+          set({
+            operationError:
+              err instanceof Error ? err.message : 'Failed to update agent profile on CueMesh',
+          });
+          return false;
+        }
       }
+
+      const offlineNextEtag = hasProfilePatch ? `"rev-${idSeq++}"` : undefined;
       set((state) => ({
         agents: state.agents.map((a) =>
-          a.id === agentId ? { ...a, ...patch, etag: `"rev-${Date.now()}"` } : a,
+          a.id === agentId
+            ? { ...a, ...patch, etag: offlineNextEtag ?? a.etag }
+            : a,
         ),
       }));
+      return true;
     },
 
     wakeAgentNow: (agentId) => {
@@ -650,7 +745,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
         ),
         wakeLog: [
           {
-            id: `wk_${Date.now()}`,
+            id: nextId('wk'),
             timestamp: `${ts}:10`,
             source: 'timer',
             target_agent_id: agentId,
@@ -688,7 +783,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       const agentId = explicitAgentId ?? get().selectedAgentId;
       const agent = get().agents.find((a) => a.id === agentId);
       const newSession: CueSession = {
-        id: `ses_${Date.now().toString().slice(-6)}`,
+        id: nextId('ses'),
         agent_id: agentId,
         title: '新对话线程',
         updated_at: nowHHMM(),
@@ -748,7 +843,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       const ts = nowHHMM();
 
       const userMsg: CueMessage = {
-        id: `msg_u_${Date.now()}`,
+        id: nextId('msg_u'),
         session_id: session.id,
         role: 'user',
         author_name: 'Operator',
@@ -777,8 +872,8 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
           trimmed,
         );
 
-      const proposalId = isHighStakesWrite ? `prp_${Date.now().toString().slice(-4)}` : undefined;
-      const replyId = `msg_a_${Date.now() + 1}`;
+      const proposalId = isHighStakesWrite ? nextId('prp') : undefined;
+      const replyId = nextId('msg_a');
 
       const proposal: CueActionProposal | undefined =
         proposalId && target
@@ -802,7 +897,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
               created_at: ts,
               operations: [
                 {
-                  id: `op_${Date.now()}`,
+                  id: nextId('op'),
                   tool: `${target.app}__apply_atomic_changeset`,
                   summary: `对 ${target.resource_name ?? target.display_id} 执行可回滚参数更新`,
                   reversible: true,
@@ -814,7 +909,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
 
       const mcpWidget = opts.attachInteractiveMcpApp
         ? {
-            app_id: `app_${Date.now().toString().slice(-4)}`,
+            app_id: nextId('app'),
             server_id: agent?.mcp_servers[0] ?? 'cuemesh-mcp',
             tool_name: 'inspect_live_telemetry',
             title: 'MCP Apps 实时参数探针 (Opaque Origin)',
@@ -837,7 +932,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
         tool_calls: target
           ? [
               {
-                id: `tc_${Date.now()}`,
+                id: nextId('tc'),
                 tool_name: 'context.resolved',
                 target_label: `${target.display_id} (${target.pid_or_ref})`,
                 duration_ms: 31,
@@ -853,7 +948,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
 
       const updatedTitle =
         (state.messagesBySession[session.id]?.length ?? 0) === 0
-          ? trimmed.slice(0, 28)
+          ? trimmed.replace(/\s+/g, ' ').slice(0, 28)
           : session.title;
 
       set((prev) => ({
@@ -880,7 +975,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
           ? [
               {
                 id: `out_${proposal.proposal_id}`,
-                etag: `"ob-${Date.now()}"`,
+                etag: `"ob-${idSeq}"`,
                 kind: 'approval',
                 agent_id: session.agent_id,
                 agent_name: agent?.name ?? session.agent_id,
@@ -888,7 +983,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
                 title: `待放行：${proposal.title}`,
                 preview: proposal.summary,
                 updated_at: ts,
-                activity_revision: Date.now(),
+                activity_revision: Date.now() + idSeq,
                 unread: true,
                 pinned: true,
                 archived: false,
@@ -906,10 +1001,21 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       }));
     },
 
+    callMcpAppTool: async (sessionId, appId, toolName, args) => {
+      if (get().endpointStatus.status !== 'ok') {
+        throw new Error('CueMesh runtime is offline');
+      }
+      return defaultCueMeshClient.callMcpAppTool(sessionId, appId, {
+        name: toolName,
+        arguments: args,
+      });
+    },
+
     exportSessionTranscript: (sessionId) => {
       const session = get().sessions.find((s) => s.id === sessionId);
       const msgs = get().messagesBySession[sessionId] ?? [];
-      const header = `# CueMesh Session Export\n# session_id: ${sessionId}\n# title: ${session?.title ?? ''}\n`;
+      const safeTitle = (session?.title ?? '').replace(/[\r\n]+/g, ' ');
+      const header = `# CueMesh Session Export\n# session_id: ${sessionId}\n# title: ${safeTitle}\n`;
       const body = msgs
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .map((m) => `[${m.role.toUpperCase()}] (${m.created_at})\n${m.content}`)
@@ -918,24 +1024,32 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
     },
 
     importSessionTranscript: (agentId, title, rawText) => {
-      const blocks = rawText
-        .split(/\n{2,}/)
-        .map((b) => b.trim())
-        .filter(Boolean);
-      const sessionId = `ses_imp_${Date.now().toString().slice(-5)}`;
+      const bodyWithoutHeader = rawText
+        .replace(/^(?:#[^\n]*(?:\n|$))+\s*/, '')
+        .trim();
+      const hasRoleMarkers = /^\[(?:USER|ASSISTANT)\]/im.test(bodyWithoutHeader);
+      const rawBlocks = hasRoleMarkers
+        ? bodyWithoutHeader.split(/(?:\r?\n)+(?=\[(?:USER|ASSISTANT)\])/i)
+        : bodyWithoutHeader.split(/\n{2,}/);
+      const blocks = rawBlocks.map((b) => b.trim()).filter(Boolean);
+      const sessionId = nextId('ses_imp');
       const ts = nowHHMM();
-      const parsedMessages: CueMessage[] = blocks.map((block, idx) => {
-        const isAssistant = /^\[?assistant\]?|^ai:/i.test(block);
-        const cleaned = block
-          .replace(/^\[(USER|ASSISTANT)\]\s*(\([^)]*\))?\s*/i, '')
-          .replace(/^(user|assistant|ai):\s*/i, '');
+      const parsedMessages: CueMessage[] = blocks.map((block) => {
+        const markerMatch = block.match(/^\[(USER|ASSISTANT)\](?:\s*\(([^)]+)\))?\s*\n?/i);
+        const isAssistant = markerMatch
+          ? markerMatch[1].toLowerCase() === 'assistant'
+          : /^(?:assistant|ai):/i.test(block);
+        const createdAt = markerMatch?.[2]?.trim() || ts;
+        const cleaned = markerMatch
+          ? block.slice(markerMatch[0].length).trim()
+          : block.replace(/^(?:user|assistant|ai):\s*/i, '').trim();
         return {
-          id: `msg_imp_${Date.now()}_${idx}`,
+          id: nextId('msg_imp'),
           session_id: sessionId,
           role: isAssistant ? 'assistant' : 'user',
           author_name: isAssistant ? 'Imported Assistant' : 'Imported User',
           content: cleaned,
-          created_at: ts,
+          created_at: createdAt,
         };
       });
 
@@ -1006,7 +1120,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
 
       const ts = nowHHMM();
       const receiptMsg: CueMessage = {
-        id: `msg_rcpt_${Date.now()}`,
+        id: nextId('msg_rcpt'),
         session_id: proposal.session_id,
         role: 'system',
         author_name: 'CueMesh Deferred Permission Broker',
@@ -1084,7 +1198,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
     addMemoryNote: (scope, scopeTarget, title, content) => {
       if (!title.trim() || !content.trim()) return;
       const note: ScopedMemoryNote = {
-        id: `mem_${Date.now()}`,
+        id: nextId('mem'),
         agent_id: get().selectedAgentId,
         scope,
         scope_target: scopeTarget.trim() || 'Workspace',
@@ -1123,7 +1237,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       const code = `${prefix}-${105 + get().workItems.length}`;
       const ts = nowHHMM();
       const item: CueWorkItem = {
-        id: `wi_${Date.now()}`,
+        id: nextId('wi'),
         code,
         workspace_id: 'studio-main',
         module_tag: moduleTag.trim() || 'General',
@@ -1169,7 +1283,8 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       set({ activeSection: 'teams', teamsSubTab: 'board' });
     },
 
-    assignWorkItem: (itemId, agentId) =>
+    assignWorkItem: (itemId, agentId) => {
+      bumpWorkItemGen(itemId);
       set((state) => ({
         workItems: state.workItems.map((w) =>
           w.id === itemId
@@ -1181,11 +1296,13 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
               }
             : w,
         ),
-      })),
+      }));
+    },
 
     dispatchBotOnWorkItem: (itemId) => {
       const item = get().workItems.find((w) => w.id === itemId);
       if (!item) return;
+      const gen = bumpWorkItemGen(itemId);
       const agentId = item.assignee_agent_id ?? get().agents[0]?.id ?? 'bot';
       const agent = get().agents.find((a) => a.id === agentId);
       const ts = nowHHMM();
@@ -1216,12 +1333,13 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       }));
 
       globalThis.setTimeout(() => {
+        if (workItemDispatchGen.get(itemId) !== gen) return;
         const doneTs = nowHHMM();
         const ext = get().domainId === 'dcc-studio' ? 'glb' : 'json';
         const artName = `${item.code.toLowerCase()}_output.${ext}`;
         set((state) => ({
           workItems: state.workItems.map((w) => {
-            if (w.id !== itemId) return w;
+            if (w.id !== itemId || w.status !== 'in_progress') return w;
             return {
               ...w,
               status: 'in_review',
@@ -1231,7 +1349,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
               artifacts: [
                 ...w.artifacts,
                 {
-                  id: `art_${Date.now()}`,
+                  id: nextId('art'),
                   name: artName,
                   producer_label: agent?.name ?? agentId,
                   versions: [
@@ -1270,6 +1388,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
 
     uploadArtifactVersion: (itemId, artifactName, specSummary) => {
       if (!artifactName.trim()) return;
+      bumpWorkItemGen(itemId);
       const ts = nowHHMM();
       set((state) => ({
         workGateWarning: null,
@@ -1297,7 +1416,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
             : [
                 ...w.artifacts,
                 {
-                  id: `art_${Date.now()}`,
+                  id: nextId('art'),
                   name: artifactName.trim(),
                   producer_label: 'Manual / Agent Upload',
                   versions: [versionEntry],
@@ -1318,8 +1437,10 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
         workGateWarning: null,
         workItems: state.workItems.map((item) => {
           if (item.id !== itemId) return item;
+          const reopenFromDone = decision === 'changes_requested' && item.status === 'done';
           return {
             ...item,
+            status: reopenFromDone ? 'in_review' : item.status,
             revision: item.revision + 1,
             updated_at: nowHHMM(),
             artifacts: item.artifacts.map((art) =>
@@ -1340,7 +1461,13 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
                 seq: item.events.length + 1,
                 actor: 'Reviewer',
                 actor_kind: 'human',
-                summary: `产物 v${version} 审核结果: ${decision === 'approved' ? 'Approved' : 'Changes Requested'}`,
+                summary: `产物 v${version} 审核结果: ${
+                  decision === 'approved'
+                    ? 'Approved'
+                    : reopenFromDone
+                      ? 'Changes Requested (reopened to in_review)'
+                      : 'Changes Requested'
+                }`,
                 timestamp: nowHHMM(),
               },
             ],
@@ -1364,6 +1491,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
         }
       }
 
+      bumpWorkItemGen(itemId);
       set((state) => ({
         workGateWarning: null,
         workItems: state.workItems.map((w) =>
@@ -1399,7 +1527,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       const wf = get().workflows.find((w) => w.id === workflowId);
       const target = get().targets.find((t) => t.id === targetId);
       if (!wf) return;
-      const runId = `trun_${Date.now().toString().slice(-4)}`;
+      const runId = nextId('trun');
       const newRun: CueTeamRun = {
         id: runId,
         workflow_id: wf.id,
@@ -1466,7 +1594,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
       if (!label.trim()) return;
       const code = `CM-${Math.random().toString(36).slice(2, 6).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
       const grant: CueWorkspaceGrant = {
-        id: `gr_${Date.now()}`,
+        id: nextId('gr'),
         label: label.trim(),
         role,
         kind,
@@ -1482,7 +1610,7 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
 
     createTrigger: (name, eventFilter, secretEnv, dispatchBotId) => {
       if (!name.trim()) return;
-      const id = `trg_${Date.now().toString().slice(-4)}`;
+      const id = nextId('trg');
       const trigger: CueWebhookTrigger = {
         id,
         name: name.trim(),
@@ -1520,27 +1648,64 @@ export const useCueKitStore = create<CueKitStoreState>((set, get) => {
 
     createSnapshotBackup: async () => {
       if (get().endpointStatus.status === 'ok') {
-        await defaultCueMeshClient.createBackup().catch(() => undefined);
+        try {
+          const created = await defaultCueMeshClient.createBackup();
+          const sizeMb = (created.bytes / (1024 * 1024)).toFixed(1);
+          const snapshot: CueBackupSnapshot = {
+            id: created.id,
+            filename: created.id.endsWith('.sqlite')
+              ? created.id
+              : `${created.id}.cuemesh.sqlite`,
+            created_at: created.created_at,
+            size_label: `${sizeMb} MB`,
+            includes_manifests: true,
+          };
+          set((state) => ({
+            operationError: null,
+            backups: [snapshot, ...state.backups],
+          }));
+        } catch (err) {
+          set({
+            operationError:
+              err instanceof Error ? err.message : 'Failed to create CueMesh backup snapshot',
+          });
+        }
+        return;
       }
       const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+      const id = nextId('bkp');
       const snapshot: CueBackupSnapshot = {
-        id: `bkp_${Date.now()}`,
-        filename: `workspace_${stamp}_${Date.now().toString().slice(-3)}.cuemesh.sqlite`,
+        id,
+        filename: `workspace_${stamp}_${id.slice(-4)}.cuemesh.sqlite`,
         created_at: `刚刚 (${nowHHMM()})`,
         size_label: '4.9 MB',
         includes_manifests: true,
       };
-      set((state) => ({ backups: [snapshot, ...state.backups] }));
+      set((state) => ({ operationError: null, backups: [snapshot, ...state.backups] }));
     },
 
     restoreSnapshotBackup: async (backupId) => {
       const snap = get().backups.find((b) => b.id === backupId);
       if (!snap) return;
       if (get().endpointStatus.status === 'ok') {
-        await defaultCueMeshClient.restoreBackup(backupId).catch(() => undefined);
+        try {
+          const res = await defaultCueMeshClient.restoreBackup(backupId);
+          set({
+            operationError: null,
+            restoredNotice: `已验证并恢复快照 ${snap.filename} (${res.restore_id}) 至 ${res.location}`,
+          });
+        } catch (err) {
+          set({
+            restoredNotice: null,
+            operationError:
+              err instanceof Error ? err.message : 'Failed to restore CueMesh backup snapshot',
+          });
+        }
+        return;
       }
       set({
-        restoredNotice: `已验证并恢复快照 ${snap.filename} 至隔离目录 CUEMESH_HOME/backups/restores/res_${backupId.slice(-4)}`,
+        operationError: null,
+        restoredNotice: `预览演练：已模拟恢复快照 ${snap.filename} 至隔离目录 CUEMESH_HOME/backups/restores/res_${backupId.slice(-4)}`,
       });
     },
   };

@@ -234,20 +234,51 @@ export function CueMarkdownBlock({ content }: { content: string }) {
   );
 }
 
+const MCP_APP_CSP_META = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:;" />`;
+
+export function enforceMcpAppCsp(rawHtml: string): string {
+  const sanitized = rawHtml.replace(
+    /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>/gi,
+    '',
+  );
+  if (/<head(?:\s[^>]*)?>/i.test(sanitized)) {
+    return sanitized.replace(/<head(?:\s[^>]*)?>/i, (match) => `${match}${MCP_APP_CSP_META}`);
+  }
+  if (/<html(?:\s[^>]*)?>/i.test(sanitized)) {
+    return sanitized.replace(
+      /<html(?:\s[^>]*)?>/i,
+      (match) => `${match}<head>${MCP_APP_CSP_META}</head>`,
+    );
+  }
+  return `<!doctype html><html><head><meta charset="utf-8" />${MCP_APP_CSP_META}</head><body>${sanitized}</body></html>`;
+}
+
 /**
  * Sandboxed MCP Apps Host implementing CueMesh's opaque-origin JSON-RPC bridge
  * (ui/notifications/sandbox-proxy-ready -> ui/notifications/sandbox-resource-ready).
  */
-export function McpAppSandboxHost({ app }: { app: CueMcpAppDescriptor }) {
+export function McpAppSandboxHost({
+  app,
+  onCallTool,
+}: {
+  app: CueMcpAppDescriptor;
+  onCallTool?: (toolName: string, args: Record<string, unknown>) => Promise<unknown>;
+}) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [bridgeStatus, setBridgeStatus] = useState<'mounting' | 'ready' | 'called'>('mounting');
+  const [bridgeStatus, setBridgeStatus] = useState<
+    'mounting' | 'ready' | 'calling' | 'called' | 'preview_only' | 'failed'
+  >('mounting');
   const [lastCallTool, setLastCallTool] = useState<string | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onMessage = (event: MessageEvent) => {
       if (event.source !== iframeRef.current?.contentWindow) return;
-      const payload = event.data as { method?: string; params?: { name?: string } };
+      const payload = event.data as {
+        id?: string | number | null;
+        method?: string;
+        params?: { name?: string; arguments?: Record<string, unknown> };
+      };
       if (payload?.method === 'ui/notifications/sandbox-proxy-ready') {
         setBridgeStatus('ready');
         iframeRef.current?.contentWindow?.postMessage(
@@ -259,20 +290,56 @@ export function McpAppSandboxHost({ app }: { app: CueMcpAppDescriptor }) {
           '*',
         );
       } else if (payload?.method === 'tools/call') {
-        setBridgeStatus('called');
-        setLastCallTool(payload.params?.name ?? 'app_tool');
+        const toolName = payload.params?.name ?? 'app_tool';
+        const args = payload.params?.arguments ?? {};
+        setLastCallTool(toolName);
+        if (!onCallTool) {
+          setBridgeStatus('preview_only');
+          return;
+        }
+        setBridgeStatus('calling');
+        void onCallTool(toolName, args)
+          .then((result) => {
+            setBridgeStatus('called');
+            iframeRef.current?.contentWindow?.postMessage(
+              { jsonrpc: '2.0', id: payload.id ?? null, result },
+              '*',
+            );
+          })
+          .catch((err: unknown) => {
+            setBridgeStatus('failed');
+            iframeRef.current?.contentWindow?.postMessage(
+              {
+                jsonrpc: '2.0',
+                id: payload.id ?? null,
+                error: {
+                  code: -32000,
+                  message: err instanceof Error ? err.message : 'App tool call failed',
+                },
+              },
+              '*',
+            );
+          });
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [app.resource_uri]);
+  }, [app.resource_uri, onCallTool]);
 
-  const cspWrappedHtml = app.html_source.includes('Content-Security-Policy')
-    ? app.html_source
-    : app.html_source.replace(
-        '<head>',
-        `<head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';" />`,
-      );
+  const cspWrappedHtml = enforceMcpAppCsp(app.html_source);
+
+  const statusText =
+    bridgeStatus === 'called'
+      ? `AppBridge RPC: ${lastCallTool} ✓`
+      : bridgeStatus === 'calling'
+        ? `Relaying ${lastCallTool}…`
+        : bridgeStatus === 'preview_only'
+          ? `Preview Sandbox (offline): ${lastCallTool}`
+          : bridgeStatus === 'failed'
+            ? `RPC Failed: ${lastCallTool}`
+            : bridgeStatus === 'ready'
+              ? 'Sandbox Isolated · Ready'
+              : 'Initializing…';
 
   return (
     <div className="overflow-hidden rounded-[6px] border border-[#282830] bg-[#101013]">
@@ -282,12 +349,16 @@ export function McpAppSandboxHost({ app }: { app: CueMcpAppDescriptor }) {
           <span>{app.title}</span>
           <span className="text-[#5c5c62]">({app.resource_uri})</span>
         </span>
-        <span className="text-[9px] text-[#4ade80]">
-          {bridgeStatus === 'called'
-            ? `AppBridge RPC: ${lastCallTool} ✓`
-            : bridgeStatus === 'ready'
-              ? 'Sandbox Isolated · Ready'
-              : 'Initializing…'}
+        <span
+          className={`text-[9px] ${
+            bridgeStatus === 'failed'
+              ? 'text-[#fca5a5]'
+              : bridgeStatus === 'preview_only'
+                ? 'text-[#fbbf24]'
+                : 'text-[#4ade80]'
+          }`}
+        >
+          {statusText}
         </span>
       </div>
       <iframe
@@ -333,10 +404,12 @@ export function ToolReceiptCapsule({ item }: { item: CueToolReceipt }) {
 export function ActionProposalCard({
   proposal,
   onDecide,
+  onCallMcpTool,
   compact = false,
 }: {
   proposal: CueActionProposal;
   onDecide: (proposalId: string, decision: 'approved' | 'rejected') => void;
+  onCallMcpTool?: (appId: string, toolName: string, args: Record<string, unknown>) => Promise<unknown>;
   compact?: boolean;
 }) {
   const [showSandbox, setShowSandbox] = useState(!compact);
@@ -398,6 +471,12 @@ export function ActionProposalCard({
                 resource_uri: proposal.mcp_app_uri,
                 html_source: proposal.mcp_app_html,
               }}
+              onCallTool={
+                onCallMcpTool
+                  ? (toolName, args) =>
+                      onCallMcpTool(`app_${proposal.proposal_id}`, toolName, args)
+                  : undefined
+              }
             />
           )}
 
