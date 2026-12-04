@@ -4,6 +4,10 @@ set shell := ["sh", "-cu"]
 default:
     @just --list
 
+toolchain-ci:
+    vx just --version
+    vx lock --check
+
 install:
     vx node scripts/ci/npm-install.mjs
     vx node scripts/ci/node-env.mjs node node_modules/esbuild/install.js
