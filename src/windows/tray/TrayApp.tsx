@@ -3,6 +3,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Activity, ExternalLink, RefreshCw, Settings, X } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { openMainWindow, quitApp } from '../../api/tauriCommands';
+import { useBuddyStore } from '../../stores/useBuddyStore';
 import { useGatewayStore } from '../../stores/useGatewayStore';
 import type { DccInstance, GatewayCallEvent, GatewayRuntimeStatus } from '../../types/gateway';
 import { HubRoutingGraph } from './HubRoutingGraph';
@@ -28,23 +29,25 @@ function errorDetail(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function RuntimeView({ tab, runtime, events, instances }: {
+function RuntimeView({ tab, runtime, events, instances, buddyEventsCount, buddyEvents }: {
   tab: TrayTab;
   runtime: GatewayRuntimeStatus;
   events: GatewayCallEvent[];
   instances: DccInstance[];
+  buddyEventsCount: number;
+  buddyEvents: ReturnType<typeof useBuddyStore.getState>['recentEvents'];
 }) {
   if (tab === 'routing') {
     return <HubRoutingGraph state={runtime.health.reachable ? 'connected' : 'failed'} events={events} />;
   }
-  if (tab === 'calls') return <LiveCallStream events={events} />;
+  if (tab === 'calls') return <LiveCallStream events={events} buddyEvents={buddyEvents} />;
   if (tab === 'instances') {
     return <div className="tray-runtime-list">
       {instances.slice(0, 4).map((instance) => <div key={instance.instance_id} className="tray-runtime-item">
         <span><strong>{instance.dcc_app}</strong><small>{instance.scene_basename || instance.instance_id}</small></span>
         <span data-state={instance.status}>{instance.status}</span>
       </div>)}
-      {!instances.length && <p>当前网关没有已注册实例</p>}
+      {!instances.length && <p>当前网关没有已注册实例{buddyEventsCount > 0 ? ` · Buddy 事件 ${buddyEventsCount}` : ''}</p>}
     </div>;
   }
   const recentSkills = events.flatMap<string>(({ skill_action }) =>
@@ -67,6 +70,12 @@ export default function TrayApp() {
   const cursor = useRef<QuickPanelSnapshotCursor>(emptySnapshotCursor);
   const requestTimeout = useRef<number | undefined>(undefined);
   const { events, runtime, instances, gatewayUrl, refreshGateway, connectGateway, setRuntime } = useGatewayStore();
+  const {
+    sidecar: buddySidecar,
+    sessions: buddySessions,
+    recentEvents: buddyEvents,
+    connectBuddy,
+  } = useBuddyStore();
 
   const acceptSnapshot = useCallback((payload: unknown) => {
     const decision = applyQuickPanelSnapshot(cursor.current, payload);
@@ -172,6 +181,7 @@ export default function TrayApp() {
     let disposed = false;
     void refreshGateway();
     const stopGatewayEvents = connectGateway();
+    const stopBuddyStream = connectBuddy();
     const unlistenStatus = listen<GatewayRuntimeStatus>('gateway://status', ({ payload }) => {
       setRuntime(payload);
     });
@@ -190,11 +200,12 @@ export default function TrayApp() {
       disposed = true;
       window.clearTimeout(requestTimeout.current);
       stopGatewayEvents();
+      stopBuddyStream();
       void unlistenStatus.then((unlisten) => unlisten());
       void unlistenSnapshot.then((unlisten) => unlisten());
       void unlistenFocus.then((unlisten) => unlisten());
     };
-  }, [acceptSnapshot, connectGateway, gatewayUrl, refreshGateway, refreshSnapshot, setRuntime]);
+  }, [acceptSnapshot, connectBuddy, connectGateway, gatewayUrl, refreshGateway, refreshSnapshot, setRuntime]);
 
   return (
     <div className="magpie-panel tray-shell flex h-full w-full flex-col overflow-hidden text-[#ececef]"
@@ -203,14 +214,14 @@ export default function TrayApp() {
         <div className="flex items-center gap-2">
           <DccMcpBrand size={22} showLabel={false} />
           <div>
-            <div className="text-[11.5px] font-semibold tracking-wide">DCC-MCP Desktop</div>
+            <div className="text-[11.5px] font-semibold tracking-wide">DCC Buddy</div>
             <div className="font-mono text-[8.5px] tracking-[0.08em] text-[#5c5c62]">QUICK PANEL</div>
           </div>
         </div>
         <span className="font-mono text-[9px] text-[#68686f]">{snapshot?.context.state === 'connected' ? 'LIVE' : snapshot?.context.state === 'reconnecting' ? 'SYNC' : 'OFFLINE'}</span>
       </header>
 
-      <RecentAgents snapshot={snapshot} loading={snapshotLoading} error={snapshotError}
+      <RecentAgents snapshot={snapshot} buddySessions={buddySessions} loading={snapshotLoading} error={snapshotError}
         onOpenAgent={openAgent} onOpenSession={openSession} onRefresh={refreshSnapshot} />
 
       <nav className="tray-quick-nav" aria-label="快速面板视图" role="tablist">
@@ -227,23 +238,23 @@ export default function TrayApp() {
       </nav>
 
       <div className="tray-health-line">
-        <span><Activity size={11} className={runtime.health.verified ? 'text-[#22c55e]' : runtime.health.reachable ? 'text-[#eab978]' : 'text-[#ef4444]'} /><strong>{runtime.health.verified ? 'verified' : runtime.health.reachable ? 'external' : runtime.sidecar.state}</strong> · {events.length} 次调用</span>
+        <span><Activity size={11} className={runtime.health.verified ? 'text-[#22c55e]' : runtime.health.reachable ? 'text-[#eab978]' : 'text-[#ef4444]'} /><strong>{runtime.health.verified ? 'verified' : runtime.health.reachable ? 'external' : runtime.sidecar.state}</strong> · buddy {buddySidecar.state === 'running' ? buddySidecar.mode : buddySidecar.state} · {events.length + buddyEvents.length} 事件</span>
         <button type="button" className="flex items-center gap-1" onClick={() => void openMainWindow('topology')}>路由 <ExternalLink size={10} /></button>
       </div>
 
       <div key={tab} className="tray-runtime-view magpie-tab-view" role="tabpanel">
-        <RuntimeView tab={tab} runtime={runtime} events={events} instances={instances} />
+        <RuntimeView tab={tab} runtime={runtime} events={events} instances={instances} buddyEventsCount={buddyEvents.length} buddyEvents={buddyEvents} />
       </div>
 
       <footer className="tray-panel-footer" aria-label="应用操作">
         <button type="button" className="tray-action-row" onClick={openDesktop}>
-          <span>打开 DCC-MCP Desktop</span><span />
+          <span>打开 DCC Buddy</span><span />
         </button>
         <button type="button" className="tray-action-row" onClick={openSettings}>
           <span className="flex items-center gap-2"><Settings size={13} />设置…</span><small>Ctrl+,</small>
         </button>
         <button type="button" className="tray-action-row" data-tone="danger" onClick={() => void quitApp()}>
-          <span className="flex items-center gap-2"><X size={13} />退出 DCC-MCP Desktop</span><span />
+          <span className="flex items-center gap-2"><X size={13} />退出 DCC Buddy</span><span />
         </button>
       </footer>
     </div>

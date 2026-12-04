@@ -29,13 +29,14 @@ pub struct ComponentVersionStatus {
 pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<ComponentVersionStatus> {
     let server = sidecar_version(app, "dcc-mcp-server", &["--version"]).await;
     let cli = sidecar_version(app, crate::sidecar::CLI_SIDECAR, &["--version"]).await;
+    let buddy = sidecar_version(app, crate::sidecar::BUDDY_SIDECAR, &["--version"]).await;
     let cua = check_dcc_cua(app).await;
     let core_release = pinned_release_tag("dcc-mcp-server");
     let embedded_sdk_version = dcc_mcp_gateway::GatewayConfig::default().server_version;
     vec![
         ComponentVersionStatus {
             id: "desktop".to_string(),
-            label: "dcc-mcp Desktop".to_string(),
+            label: "DCC Buddy".to_string(),
             version: Some(env!("CARGO_PKG_VERSION").to_string()),
             path: std::env::current_exe()
                 .ok()
@@ -68,6 +69,15 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
             version: cli.0,
             path: cli.1,
             status: cli.2,
+            managed_by: "Desktop sidecar release".to_string(),
+            update_supported: false,
+        },
+        ComponentVersionStatus {
+            id: "dcc-buddy-daemon".to_string(),
+            label: "DCC Buddy Daemon".to_string(),
+            version: buddy.0,
+            path: buddy.1,
+            status: buddy.2,
             managed_by: "Desktop sidecar release".to_string(),
             update_supported: false,
         },

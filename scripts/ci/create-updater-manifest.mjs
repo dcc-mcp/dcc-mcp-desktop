@@ -41,7 +41,7 @@ const assetFor = async ({ key, suffix }) => {
 const version = tag.replace(/^v/, '');
 const manifest = {
   version,
-  notes: `dcc-mcp Desktop ${tag}`,
+  notes: `DCC Buddy ${tag}`,
   pub_date: new Date().toISOString(),
   platforms: {},
 };

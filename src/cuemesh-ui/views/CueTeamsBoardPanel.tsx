@@ -24,6 +24,8 @@ import {
 import { WorkItemCreateModal } from '../components/CueModals';
 import { OpenBotAvatar } from '../components/CuePrimitives';
 import type { WorkItemStatus, WorkspaceGrantRole } from '../sdk/types';
+import { useBuddyStore } from '../../stores/useBuddyStore';
+import { BUDDY_ROLE_COLORS } from '../../types/buddy';
 import { useCueKitStore, type TeamsSubTab } from '../store/useCueKitStore';
 
 const BOARD_COLUMNS: Array<{ status: WorkItemStatus; label: string; sub: string }> = [
@@ -88,6 +90,8 @@ export function CueTeamsBoardPanel() {
   const [trigName, setTrigName] = useState('');
   const [trigEvent, setTrigEvent] = useState('asset.updated');
   const [trigSecret, setTrigSecret] = useState('CUEMESH_WEBHOOK_CUSTOM');
+  const buddySessions = useBuddyStore((state) => state.sessions);
+  const buddySidecar = useBuddyStore((state) => state.sidecar);
 
   const activeWorkItem = useMemo(
     () => workItems.find((w) => w.id === selectedWorkItemId) ?? workItems[0] ?? null,
@@ -127,6 +131,24 @@ export function CueTeamsBoardPanel() {
             <span className="rounded border border-[#2a2a31] bg-[#18181c] px-2 py-0.5 font-mono text-[10px] text-[#8e8e93]">
               /api/v1/workspaces
             </span>
+            {buddySessions.slice(0, 3).map((session) => (
+              <span
+                key={session.session}
+                className="inline-flex items-center gap-1.5 rounded border border-[#2b313a] bg-[#16191e] px-2 py-0.5 font-mono text-[10px] text-[#d4d4d8]"
+                title={session.detail ?? session.label}
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: BUDDY_ROLE_COLORS[session.role] }}
+                />
+                {session.label}: {session.status}
+              </span>
+            ))}
+            {buddySessions.length === 0 && buddySidecar.state === 'running' && (
+              <span className="rounded border border-[#28362e] bg-[#152019] px-2 py-0.5 font-mono text-[10px] text-[#86efac]">
+                buddy {buddySidecar.mode}
+              </span>
+            )}
           </div>
           <p className="mt-0.5 text-[12px] text-[#8e8e93]">
             人机共享五态看板、Bot 自动领单跑批、SHA-256 版本化产物门禁、声明式流水线与授权/触发器

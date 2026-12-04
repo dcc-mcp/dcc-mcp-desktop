@@ -41,7 +41,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* https: ws://localhost:1420; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; frame-src https: http://localhost:* http://127.0.0.1:*"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: ws://localhost:1420; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; frame-src https: http://localhost:* http://127.0.0.1:*"
     }
   },
   "bundle": {
@@ -61,7 +61,7 @@
       "icons/icon.ico",
       "icons/icon.icns"
     ],
-    "externalBin": ["binaries/dcc-mcp-server", "binaries/dccmcp"],
+    "externalBin": ["binaries/dcc-mcp-server", "binaries/dccmcp", "binaries/dcc-buddy-daemon"],
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper",

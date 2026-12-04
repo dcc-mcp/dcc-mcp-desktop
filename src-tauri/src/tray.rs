@@ -4,7 +4,7 @@ use tauri::{AppHandle, Manager, PhysicalPosition, Position, Rect, Runtime, Size}
 
 pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let open_main = MenuItemBuilder::with_id("open-main", "打开主窗口").build(app)?;
-    let quit = MenuItemBuilder::with_id("quit", "退出 dcc-mcp").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", "退出 DCC Buddy").build(app)?;
     let menu = MenuBuilder::new(app).items(&[&open_main, &quit]).build()?;
 
     #[cfg(target_os = "macos")]

@@ -1,0 +1,736 @@
+use std::collections::VecDeque;
+use std::env;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+
+use dcc_buddy_client::BuddyClient;
+use dcc_buddy_protocol::{resolve_endpoint, DaemonSnapshot, ENV_DISABLE};
+use reqwest::blocking::Client;
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
+use tauri_plugin_shell::ShellExt;
+
+use super::lifecycle::GatewayLifecycleGuard;
+use super::{
+    executable_path, terminate_owned_processes, timestamp, SidecarLog, SidecarState, MAX_LOG_LINES,
+    PROBE_TIMEOUT, READY_TIMEOUT,
+};
+
+pub const BUDDY_SIDECAR: &str = "dcc-buddy-daemon";
+const BUDDY_HTTP_ADDR_ENV: &str = "DCC_BUDDY_HTTP_ADDR";
+const DEFAULT_BUDDY_HTTP_ADDR: &str = "127.0.0.1:9770";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuddySidecarStatus {
+    pub state: SidecarState,
+    pub mode: String,
+    pub adopted: bool,
+    pub pid: Option<u32>,
+    pub version: Option<String>,
+    pub protocol_version: Option<u32>,
+    pub endpoint: String,
+    pub http_addr: Option<String>,
+    pub ws_url: Option<String>,
+    pub sse_url: Option<String>,
+    pub snapshot_url: Option<String>,
+    pub started_at: Option<String>,
+    pub last_error: Option<String>,
+    pub binary: String,
+}
+
+impl BuddySidecarStatus {
+    fn stopped(endpoint: String) -> Self {
+        Self {
+            state: SidecarState::Stopped,
+            mode: "stopped".to_string(),
+            adopted: false,
+            pid: None,
+            version: None,
+            protocol_version: None,
+            endpoint,
+            http_addr: None,
+            ws_url: None,
+            sse_url: None,
+            snapshot_url: None,
+            started_at: None,
+            last_error: None,
+            binary: BUDDY_SIDECAR.to_string(),
+        }
+    }
+
+    fn disabled(endpoint: String) -> Self {
+        Self {
+            mode: "disabled".to_string(),
+            ..Self::stopped(endpoint)
+        }
+    }
+
+    fn failed(endpoint: String, error: String) -> Self {
+        Self {
+            state: SidecarState::Failed,
+            mode: "failed".to_string(),
+            last_error: Some(error),
+            ..Self::stopped(endpoint)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct BuddyDiscoveryFile {
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub endpoint: Option<String>,
+    #[serde(default)]
+    pub http_addr: Option<String>,
+    #[serde(default)]
+    pub ws_url: Option<String>,
+    #[serde(default)]
+    pub sse_url: Option<String>,
+    #[serde(default)]
+    pub snapshot_url: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    #[serde(default)]
+    pub protocol_version: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuddyProbeInfo {
+    pub pid: Option<u32>,
+    pub version: Option<String>,
+    pub protocol_version: Option<u32>,
+    pub http_addr: Option<String>,
+}
+
+pub fn is_buddy_disabled_by_env() -> bool {
+    env::var(ENV_DISABLE)
+        .map(|value| {
+            let trimmed = value.trim();
+            trimmed == "1"
+                || trimmed.eq_ignore_ascii_case("true")
+                || trimmed.eq_ignore_ascii_case("yes")
+        })
+        .unwrap_or(false)
+}
+
+pub fn default_discovery_path() -> Option<PathBuf> {
+    let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    env::var_os(home_var)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".dcc-mcp").join("buddy-daemon.json"))
+}
+
+pub fn read_discovery_file(path: &Path) -> Option<BuddyDiscoveryFile> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str::<BuddyDiscoveryFile>(&contents).ok()
+}
+
+pub fn build_stream_urls(http_addr: &str) -> (String, String, String) {
+    let base = http_addr
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/');
+    (
+        format!("ws://{base}/v1/ws"),
+        format!("http://{base}/v1/events"),
+        format!("http://{base}/v1/snapshot"),
+    )
+}
+
+fn resolve_http_addr(
+    pong_http_addr: Option<String>,
+    discovery: Option<&BuddyDiscoveryFile>,
+    endpoint: &str,
+) -> Option<String> {
+    if let Some(addr) = pong_http_addr.filter(|value| !value.trim().is_empty()) {
+        return Some(addr);
+    }
+    if let Some(file) = discovery {
+        let endpoint_matches = file
+            .endpoint
+            .as_deref()
+            .is_none_or(|found| found.trim() == endpoint.trim());
+        if endpoint_matches {
+            if let Some(addr) = file
+                .http_addr
+                .as_deref()
+                .filter(|value| !value.trim().is_empty())
+            {
+                return Some(addr.to_string());
+            }
+        }
+    }
+    env::var(BUDDY_HTTP_ADDR_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .or_else(|| Some(DEFAULT_BUDDY_HTTP_ADDR.to_string()))
+}
+
+fn probe_live_buddy(endpoint: &str, discovery_path: Option<&Path>) -> Option<BuddyProbeInfo> {
+    let client = BuddyClient::try_connect_to(endpoint);
+    if !client.is_connected() {
+        return None;
+    }
+    let pong = client.ping(PROBE_TIMEOUT)?;
+    let discovery = discovery_path.and_then(read_discovery_file);
+    let http_addr = resolve_http_addr(pong.http_addr, discovery.as_ref(), endpoint);
+    Some(BuddyProbeInfo {
+        pid: Some(pong.pid),
+        version: Some(pong.version),
+        protocol_version: Some(pong.protocol_version),
+        http_addr,
+    })
+}
+
+fn adopted_status(
+    endpoint: &str,
+    probe: BuddyProbeInfo,
+    started_at: Option<String>,
+) -> BuddySidecarStatus {
+    let (ws_url, sse_url, snapshot_url) = match probe.http_addr.as_deref() {
+        Some(addr) => {
+            let (ws, sse, snap) = build_stream_urls(addr);
+            (Some(ws), Some(sse), Some(snap))
+        }
+        None => (None, None, None),
+    };
+    BuddySidecarStatus {
+        state: SidecarState::Running,
+        mode: "adopted".to_string(),
+        adopted: true,
+        pid: probe.pid,
+        version: probe.version,
+        protocol_version: probe.protocol_version,
+        endpoint: endpoint.to_string(),
+        http_addr: probe.http_addr,
+        ws_url,
+        sse_url,
+        snapshot_url,
+        started_at,
+        last_error: None,
+        binary: BUDDY_SIDECAR.to_string(),
+    }
+}
+
+fn bundled_status(
+    endpoint: &str,
+    pid: u32,
+    probe: BuddyProbeInfo,
+    started_at: String,
+) -> BuddySidecarStatus {
+    let (ws_url, sse_url, snapshot_url) = match probe.http_addr.as_deref() {
+        Some(addr) => {
+            let (ws, sse, snap) = build_stream_urls(addr);
+            (Some(ws), Some(sse), Some(snap))
+        }
+        None => (None, None, None),
+    };
+    BuddySidecarStatus {
+        state: SidecarState::Running,
+        mode: "bundled".to_string(),
+        adopted: false,
+        pid: Some(pid),
+        version: probe.version,
+        protocol_version: probe.protocol_version,
+        endpoint: endpoint.to_string(),
+        http_addr: probe.http_addr,
+        ws_url,
+        sse_url,
+        snapshot_url,
+        started_at: Some(started_at),
+        last_error: None,
+        binary: BUDDY_SIDECAR.to_string(),
+    }
+}
+
+struct BuddyRuntimeState {
+    status: BuddySidecarStatus,
+    child: Option<CommandChild>,
+    lifecycle: Option<GatewayLifecycleGuard>,
+    logs: VecDeque<SidecarLog>,
+}
+
+pub struct BuddySidecarManager<R: Runtime> {
+    app: AppHandle<R>,
+    state: Arc<Mutex<BuddyRuntimeState>>,
+    lifecycle_lock: Mutex<()>,
+    shutting_down: AtomicBool,
+}
+
+impl<R: Runtime> BuddySidecarManager<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
+        let endpoint = resolve_endpoint();
+        let initial = if is_buddy_disabled_by_env() {
+            BuddySidecarStatus::disabled(endpoint)
+        } else {
+            BuddySidecarStatus::stopped(endpoint)
+        };
+        Self {
+            app,
+            lifecycle_lock: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
+            state: Arc::new(Mutex::new(BuddyRuntimeState {
+                status: initial,
+                child: None,
+                lifecycle: None,
+                logs: VecDeque::new(),
+            })),
+        }
+    }
+
+    pub fn logs(&self) -> Vec<SidecarLog> {
+        lock(&self.state).logs.iter().cloned().collect()
+    }
+
+    fn push_log(&self, stream: &str, message: impl Into<String>) {
+        let log = SidecarLog {
+            timestamp: timestamp(),
+            stream: stream.to_string(),
+            message: message.into(),
+        };
+        let mut state = lock(&self.state);
+        state.logs.push_back(log.clone());
+        while state.logs.len() > MAX_LOG_LINES {
+            state.logs.pop_front();
+        }
+        drop(state);
+        let _ = self.app.emit("buddy://log", &log);
+    }
+
+    pub fn inspect(&self) -> BuddySidecarStatus {
+        let _guard = lock(&self.lifecycle_lock);
+        let endpoint = resolve_endpoint();
+        if is_buddy_disabled_by_env() {
+            let mut state = lock(&self.state);
+            state.status = BuddySidecarStatus::disabled(endpoint);
+            return state.status.clone();
+        }
+
+        let discovery_path = default_discovery_path();
+        let probe = probe_live_buddy(&endpoint, discovery_path.as_deref());
+
+        let mut state = lock(&self.state);
+        let previous = state.status.clone();
+        if state.child.is_some() {
+            if let Some(info) = probe {
+                let pid = state.status.pid.or(info.pid).unwrap_or(0);
+                let started_at = state.status.started_at.clone().unwrap_or_else(timestamp);
+                state.status = bundled_status(&endpoint, pid, info, started_at);
+            }
+        } else if let Some(info) = probe {
+            let started_at = state.status.started_at.clone();
+            state.status = adopted_status(&endpoint, info, started_at);
+        } else if state.status.state != SidecarState::Failed {
+            state.status = BuddySidecarStatus::stopped(endpoint);
+        }
+        if state.status != previous {
+            emit_buddy_status(&self.app, &state.status);
+        }
+        state.status.clone()
+    }
+
+    pub fn start_or_adopt(&self) -> Result<BuddySidecarStatus, String> {
+        let _guard = lock(&self.lifecycle_lock);
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("Desktop is shutting down".to_string());
+        }
+        let endpoint = resolve_endpoint();
+        if is_buddy_disabled_by_env() {
+            let mut state = lock(&self.state);
+            state.status = BuddySidecarStatus::disabled(endpoint);
+            emit_buddy_status(&self.app, &state.status);
+            return Ok(state.status.clone());
+        }
+
+        let discovery_path = default_discovery_path();
+        if let Some(info) = probe_live_buddy(&endpoint, discovery_path.as_deref()) {
+            let mut state = lock(&self.state);
+            if state.child.is_some() {
+                let pid = state.status.pid.or(info.pid).unwrap_or(0);
+                let started_at = state.status.started_at.clone().unwrap_or_else(timestamp);
+                state.status = bundled_status(&endpoint, pid, info, started_at);
+            } else {
+                state.status = adopted_status(&endpoint, info, Some(timestamp()));
+            }
+            emit_buddy_status(&self.app, &state.status);
+            return Ok(state.status.clone());
+        }
+
+        let (stale_child, stale_lifecycle) = {
+            let mut state = lock(&self.state);
+            let child = state.child.take();
+            let lifecycle = state.lifecycle.take();
+            state.status = BuddySidecarStatus {
+                state: SidecarState::Starting,
+                mode: "bundled".to_string(),
+                ..BuddySidecarStatus::stopped(endpoint.clone())
+            };
+            emit_buddy_status(&self.app, &state.status);
+            (child, lifecycle)
+        };
+        if stale_child.is_some() || stale_lifecycle.is_some() {
+            terminate_owned_processes(stale_child, stale_lifecycle, false)?;
+        }
+
+        self.spawn_bundled(&endpoint, discovery_path.as_deref())
+    }
+
+    fn spawn_bundled(
+        &self,
+        endpoint: &str,
+        discovery_path: Option<&Path>,
+    ) -> Result<BuddySidecarStatus, String> {
+        let expected_executable = executable_path(BUDDY_SIDECAR)?;
+        let spawn_started_at = SystemTime::now();
+        let mut command = self
+            .app
+            .shell()
+            .sidecar(BUDDY_SIDECAR)
+            .map_err(|error| format!("dcc-buddy-daemon sidecar is not configured: {error}"))?;
+        let args = vec!["--http-addr".to_string(), "127.0.0.1:0".to_string()];
+        command = command
+            .args(&args)
+            .set_process_group(true)
+            .kill_on_drop(true);
+        let (receiver, child) = command
+            .spawn()
+            .map_err(|error| format!("failed to start dcc-buddy-daemon sidecar: {error}"))?;
+        let spawn_finished_at = SystemTime::now();
+        let pid = child.pid();
+        let lifecycle = match GatewayLifecycleGuard::attach(
+            pid,
+            &expected_executable,
+            spawn_started_at,
+            spawn_finished_at,
+        ) {
+            Ok(guard) => guard,
+            Err(attach_error) => {
+                let _ = child.kill();
+                let message = format!(
+                    "failed to bind dcc-buddy-daemon sidecar to its Desktop lifecycle: {attach_error}"
+                );
+                return self.fail(endpoint, message);
+            }
+        };
+
+        let app_for_logs = self.app.clone();
+        let (tx, mut rx) = tauri::async_runtime::channel(64);
+        tauri::async_runtime::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                let entry = match event {
+                    CommandEvent::Stdout(bytes) | CommandEvent::Stderr(bytes) => Some((
+                        "buddy".to_string(),
+                        String::from_utf8_lossy(&bytes).trim_end().to_string(),
+                    )),
+                    CommandEvent::Terminated(payload) => Some((
+                        "buddy".to_string(),
+                        format!("dcc-buddy-daemon exited: {payload:?}"),
+                    )),
+                    CommandEvent::Error(error) => Some((
+                        "buddy".to_string(),
+                        format!("dcc-buddy-daemon error: {error}"),
+                    )),
+                    _ => None,
+                };
+                if let Some((stream, message)) = entry {
+                    let log = SidecarLog {
+                        timestamp: timestamp(),
+                        stream,
+                        message,
+                    };
+                    let manager = app_for_logs.state::<Arc<BuddySidecarManager<R>>>();
+                    let mut state = lock(&manager.state);
+                    state.logs.push_back(log.clone());
+                    while state.logs.len() > MAX_LOG_LINES {
+                        state.logs.pop_front();
+                    }
+                    drop(state);
+                    let _ = app_for_logs.emit("buddy://log", &log);
+                }
+            }
+        });
+        tauri::async_runtime::spawn(async move {
+            let mut receiver = receiver;
+            while let Some(event) = receiver.recv().await {
+                let is_terminal =
+                    matches!(event, CommandEvent::Terminated(_) | CommandEvent::Error(_));
+                if tx.send(event).await.is_err() || is_terminal {
+                    break;
+                }
+            }
+        });
+
+        let started_at = timestamp();
+        {
+            let mut state = lock(&self.state);
+            state.child = Some(child);
+            state.lifecycle = Some(lifecycle);
+            state.status.pid = Some(pid);
+            state.status.started_at = Some(started_at.clone());
+            state.status.last_error = None;
+            emit_buddy_status(&self.app, &state.status);
+        }
+
+        let deadline = Instant::now() + READY_TIMEOUT;
+        while Instant::now() < deadline {
+            if self.shutting_down.load(Ordering::Acquire) {
+                let _ = self.stop_inner();
+                return Err("Desktop is shutting down".to_string());
+            }
+            if let Some(info) = probe_live_buddy(endpoint, discovery_path) {
+                self.push_log(
+                    "buddy",
+                    format!(
+                        "dcc-buddy-daemon ready on {endpoint} (http={})",
+                        info.http_addr.as_deref().unwrap_or("unknown")
+                    ),
+                );
+                let mut state = lock(&self.state);
+                state.status = bundled_status(endpoint, pid, info, started_at);
+                emit_buddy_status(&self.app, &state.status);
+                return Ok(state.status.clone());
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+
+        let _ = self.stop_inner();
+        self.fail(
+            endpoint,
+            format!("dcc-buddy-daemon did not become ready on {endpoint}"),
+        )
+    }
+
+    pub fn query_snapshot(&self, session: Option<String>) -> Result<DaemonSnapshot, String> {
+        let status = self.inspect();
+        if status.mode == "disabled" {
+            return Err("dcc-buddy is disabled by DCC_BUDDY_DISABLE".to_string());
+        }
+        let client = BuddyClient::try_connect_to(&status.endpoint);
+        if client.is_connected() {
+            if let Some(snapshot) = client.query(session.as_deref(), PROBE_TIMEOUT) {
+                return Ok(snapshot);
+            }
+        }
+        if let Some(snapshot_url) = status.snapshot_url.as_deref() {
+            return fetch_http_snapshot(snapshot_url, session.as_deref());
+        }
+        Err(format!(
+            "dcc-buddy-daemon is not reachable on {}",
+            status.endpoint
+        ))
+    }
+
+    pub fn shutdown(&self) -> BuddySidecarStatus {
+        self.shutting_down.store(true, Ordering::Release);
+        let _guard = lock(&self.lifecycle_lock);
+        self.stop_inner()
+    }
+
+    fn stop_inner(&self) -> BuddySidecarStatus {
+        let endpoint = resolve_endpoint();
+        let (child, lifecycle, was_adopted) = {
+            let mut state = lock(&self.state);
+            (
+                state.child.take(),
+                state.lifecycle.take(),
+                state.status.adopted,
+            )
+        };
+        if was_adopted || (child.is_none() && lifecycle.is_none()) {
+            let mut state = lock(&self.state);
+            state.status = BuddySidecarStatus::stopped(endpoint);
+            emit_buddy_status(&self.app, &state.status);
+            return state.status.clone();
+        }
+        let cleanup_result = terminate_owned_processes(child, lifecycle, false);
+        let mut state = lock(&self.state);
+        state.status = match cleanup_result {
+            Ok(()) => BuddySidecarStatus::stopped(endpoint),
+            Err(error) => BuddySidecarStatus::failed(
+                endpoint,
+                format!("owned dcc-buddy-daemon cleanup failed: {error}"),
+            ),
+        };
+        emit_buddy_status(&self.app, &state.status);
+        state.status.clone()
+    }
+
+    fn fail(&self, endpoint: &str, error: String) -> Result<BuddySidecarStatus, String> {
+        let mut state = lock(&self.state);
+        state.status = BuddySidecarStatus::failed(endpoint.to_string(), error.clone());
+        emit_buddy_status(&self.app, &state.status);
+        Err(error)
+    }
+}
+
+fn fetch_http_snapshot(
+    snapshot_url: &str,
+    session: Option<&str>,
+) -> Result<DaemonSnapshot, String> {
+    let client = Client::builder()
+        .connect_timeout(PROBE_TIMEOUT)
+        .timeout(PROBE_TIMEOUT)
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut url = snapshot_url.to_string();
+    if let Some(session_id) = session.filter(|s| !s.trim().is_empty()) {
+        url.push_str("?session=");
+        url.push_str(session_id.trim());
+    }
+    let response = client
+        .get(&url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .map_err(|error| error.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("dcc-buddy snapshot HTTP {}", response.status()));
+    }
+    response
+        .json::<DaemonSnapshot>()
+        .map_err(|error| error.to_string())
+}
+
+fn emit_buddy_status<R: Runtime>(app: &AppHandle<R>, status: &BuddySidecarStatus) {
+    let _ = app.emit("buddy://status", status);
+}
+
+fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, TcpListener};
+
+    #[test]
+    fn resolves_http_addr_from_pong_then_discovery_file() {
+        let discovery = BuddyDiscoveryFile {
+            pid: Some(1234),
+            endpoint: Some(r"\\.\pipe\dcc-buddy-v1".to_string()),
+            http_addr: Some("127.0.0.1:49888".to_string()),
+            ..BuddyDiscoveryFile::default()
+        };
+        assert_eq!(
+            resolve_http_addr(
+                Some("127.0.0.1:50123".to_string()),
+                Some(&discovery),
+                r"\\.\pipe\dcc-buddy-v1"
+            ),
+            Some("127.0.0.1:50123".to_string())
+        );
+        assert_eq!(
+            resolve_http_addr(None, Some(&discovery), r"\\.\pipe\dcc-buddy-v1"),
+            Some("127.0.0.1:49888".to_string())
+        );
+    }
+
+    #[test]
+    fn adopted_status_marks_adopted_and_builds_stream_urls() {
+        let status = adopted_status(
+            r"\\.\pipe\dcc-buddy-v1",
+            BuddyProbeInfo {
+                pid: Some(9001),
+                version: Some("0.2.0".to_string()),
+                protocol_version: Some(2),
+                http_addr: Some("127.0.0.1:9770".to_string()),
+            },
+            Some("100".to_string()),
+        );
+        assert_eq!(status.state, SidecarState::Running);
+        assert_eq!(status.mode, "adopted");
+        assert!(status.adopted);
+        assert_eq!(status.pid, Some(9001));
+        assert_eq!(status.ws_url.as_deref(), Some("ws://127.0.0.1:9770/v1/ws"));
+        assert_eq!(
+            status.sse_url.as_deref(),
+            Some("http://127.0.0.1:9770/v1/events")
+        );
+        assert_eq!(
+            status.snapshot_url.as_deref(),
+            Some("http://127.0.0.1:9770/v1/snapshot")
+        );
+    }
+
+    #[test]
+    fn shutdown_on_adopted_manager_does_not_fail_or_require_child() {
+        let app = tauri::test::mock_app();
+        let manager = BuddySidecarManager::new(app.handle().clone());
+        {
+            let mut state = lock(&manager.state);
+            state.status = adopted_status(
+                r"\\.\pipe\dcc-buddy-v1",
+                BuddyProbeInfo {
+                    pid: Some(4242),
+                    version: Some("0.2.0".to_string()),
+                    protocol_version: Some(2),
+                    http_addr: Some("127.0.0.1:9770".to_string()),
+                },
+                Some("10".to_string()),
+            );
+        }
+        let stopped = manager.shutdown();
+        assert_eq!(stopped.state, SidecarState::Stopped);
+        assert!(!stopped.adopted);
+    }
+
+    #[test]
+    fn fetch_http_snapshot_parses_v2_daemon_snapshot() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let body = serde_json::json!({
+            "protocol_version": 2,
+            "seq": 7,
+            "timestamp_ms": 1733320000000_u64,
+            "yielded": false,
+            "active_focus": {
+                "app": "maya",
+                "hwnd": 1024,
+                "label": "persp"
+            },
+            "sessions": [{
+                "session": "lead-1",
+                "role": "lead",
+                "label": "Maya Lead",
+                "dcc_type": "maya",
+                "status": "busy",
+                "detail": "Exporting FBX",
+                "progress": 0.5,
+                "orav_phase": "act",
+                "orav_ok": null,
+                "spawned_at_ms": 1733319990000_u64,
+                "updated_at_ms": 1733320000000_u64
+            }],
+            "recent_events": []
+        })
+        .to_string();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req = [0_u8; 2048];
+            let _ = stream.read(&mut req);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let snapshot =
+            fetch_http_snapshot(&format!("http://127.0.0.1:{port}/v1/snapshot"), None).unwrap();
+        server.join().unwrap();
+        assert_eq!(snapshot.protocol_version, 2);
+        assert_eq!(snapshot.seq, 7);
+        assert_eq!(snapshot.sessions.len(), 1);
+        assert_eq!(snapshot.sessions[0].session, "lead-1");
+    }
+}

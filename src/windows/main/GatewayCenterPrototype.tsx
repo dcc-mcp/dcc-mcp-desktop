@@ -58,8 +58,11 @@ import {
 } from '../tray/quickPanelContract';
 import SkillMarketplaceView from './SkillMarketplaceView';
 import OpenApiExplorerView from './OpenApiExplorerView';
+import ObservabilityView from './ObservabilityView';
 import IntegrationIcon from '../../components/IntegrationIcon';
+import { useBuddyStore } from '../../stores/useBuddyStore';
 import { useGatewayStore } from '../../stores/useGatewayStore';
+import { BUDDY_ROLE_COLORS, BUDDY_ROLE_LABELS } from '../../types/buddy';
 import { gatewayUrlMatchesLocalSidecar } from '../../api/gatewayRoute';
 import type { GatewayCallEvent, GatewayRuntimeStatus, SidecarLog, SidecarStatus } from '../../types/gateway';
 
@@ -1291,6 +1294,12 @@ export default function App() {
   const startGateway = useGatewayStore((state) => state.startGateway);
   const stopGateway = useGatewayStore((state) => state.stopGateway);
   const restartGateway = useGatewayStore((state) => state.restartGateway);
+  const buddySidecar = useBuddyStore((state) => state.sidecar);
+  const buddySessions = useBuddyStore((state) => state.sessions);
+  const buddyEvents = useBuddyStore((state) => state.recentEvents);
+  const buddyTransport = useBuddyStore((state) => state.transport);
+  const connectBuddy = useBuddyStore((state) => state.connectBuddy);
+  const refreshBuddy = useBuddyStore((state) => state.refreshBuddy);
   const [gatewayUrlDraft, setGatewayUrlDraft] = useState(gatewayUrl);
 
   useEffect(() => {
@@ -1316,6 +1325,11 @@ export default function App() {
     const stopCalls = connectGateway();
     return stopCalls;
   }, [connectGateway, gatewayUrl]);
+
+  useEffect(() => {
+    const stopBuddy = connectBuddy();
+    return stopBuddy;
+  }, [connectBuddy]);
 
   // 窗口展示模式: 'main' (主窗口) | 'tray' (独立系统托盘模式)
   const [windowMode, setWindowMode] = useState('main');
@@ -1406,13 +1420,21 @@ export default function App() {
       setLifecycleState('running');
       return;
     }
+    if (buddySessions.some((session) => session.status === 'failed')) {
+      setLifecycleState('failed');
+      return;
+    }
+    if (buddySessions.some((session) => ['capture', 'busy', 'search', 'connecting'].includes(session.status))) {
+      setLifecycleState('running');
+      return;
+    }
     if (gatewayRuntime.health.verified) {
       const latest = gatewayEvents[0];
       setLifecycleState(latest?.status === 'failed' ? 'failed' : latest?.status === 'running' ? 'running' : 'connected');
     } else {
       setLifecycleState('stopped');
     }
-  }, [gatewayEvents, gatewayRuntime]);
+  }, [buddySessions, gatewayEvents, gatewayRuntime]);
 
   // 核心业务状态
   const [agents, setAgents] = useState(INITIAL_AGENTS);
@@ -2073,8 +2095,8 @@ export default function App() {
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="p-4 rounded-[10px] bg-[#121214] border border-[#242429] space-y-2">
-                        <div className="text-[12px] font-medium text-[#d4d4d8]">实时视口抓帧与异常现场</div>
-                        <ViewportWireframePreview />
+                        <div className="text-[12px] font-medium text-[#d4d4d8]">DCC Buddy 实时状态时间线</div>
+                        <ObservabilityView events={gatewayEvents} buddyEvents={buddyEvents} buddySessions={buddySessions} />
                       </div>
                       <div className="p-4 rounded-[10px] bg-[#121214] border border-[#242429] space-y-2 font-mono text-[11.5px]">
                         <div className="text-[12px] font-sans font-medium text-[#d4d4d8]">DCCMCP Server 实时守护日志</div>
@@ -2104,6 +2126,46 @@ export default function App() {
                     <DesktopUpdateCard />
                     <RuntimeUpdateCard />
                     <ComponentVersionsCard />
+                    <section className="rounded-[8px] border border-[#2b2b31] bg-[#18181b] p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[12px] font-medium text-[#f4f4f5]">DCC Buddy 状态守护 (dcc-buddy-daemon)</div>
+                          <div className="mt-0.5 font-mono text-[10px] text-[#8e8e93]">
+                            {buddySidecar.state} · mode={buddySidecar.mode} · stream={buddyTransport}
+                            {buddySidecar.pid ? ` · PID ${buddySidecar.pid}` : ''}
+                            {buddySidecar.http_addr ? ` · ${buddySidecar.http_addr}` : ''}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void refreshBuddy()}
+                          className="rounded border border-[#35353b] px-2 py-1 text-[10px] text-[#a1a1aa] hover:text-[#f4f4f5]"
+                        >
+                          刷新 Buddy
+                        </button>
+                      </div>
+                      {buddySidecar.last_error && (
+                        <p className="mt-2 text-[10px] text-[#fca5a5]">{buddySidecar.last_error}</p>
+                      )}
+                      {buddySessions.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap gap-1.5">
+                          {buddySessions.map((session) => (
+                            <span
+                              key={session.session}
+                              className="inline-flex items-center gap-1.5 rounded border border-[#2c2c34] bg-[#121215] px-2 py-1 font-mono text-[10px] text-[#e4e4e7]"
+                            >
+                              <span
+                                className="h-1.5 w-1.5 rounded-full"
+                                style={{ backgroundColor: BUDDY_ROLE_COLORS[session.role] }}
+                              />
+                              <span>{BUDDY_ROLE_LABELS[session.role]}</span>
+                              <span className="text-[#8e8e93]">{session.label}</span>
+                              <span className="text-[#b7e5ef]">{session.status}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </section>
                     <form
                       onSubmit={(event) => {
                         event.preventDefault();

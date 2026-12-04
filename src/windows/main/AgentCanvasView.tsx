@@ -4,6 +4,8 @@ import { Button as LobeButton, Segmented as LobeSegmented } from '@lobehub/ui';
 import { deleteAgentProfile, listAgentProfiles, listAgentSkills, provisionAgent, resetAgentSession, runAgentPrompt, saveAgentProfile, scanLocalAgents } from '../../api/tauriCommands';
 import IntegrationIcon from '../../components/IntegrationIcon';
 import DccMcpBrand from '../../components/DccMcpBrand';
+import { useBuddyStore } from '../../stores/useBuddyStore';
+import { BUDDY_ROLE_COLORS, BUDDY_STATUS_PRIORITY } from '../../types/buddy';
 import CueMeshView from './CueMeshView';
 import { detectedAgentTransport, unavailableAgentMessage } from './agentDiscovery';
 import type { CueMeshRequest } from './cuemesh/chatRequests';
@@ -78,6 +80,16 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('cuemesh'); const [showEditor, setShowEditor] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null); const [copiedId, setCopiedId] = useState<string | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => storageGet(ONBOARDING_STORAGE_KEY) === 'true');
   const managementLoaded = useRef(false);
+  const buddySidecar = useBuddyStore((state) => state.sidecar);
+  const buddySessions = useBuddyStore((state) => state.sessions);
+  const buddyTransport = useBuddyStore((state) => state.transport);
+  const topBuddySession = useMemo(
+    () =>
+      [...buddySessions].sort(
+        (left, right) => BUDDY_STATUS_PRIORITY[right.status] - BUDDY_STATUS_PRIORITY[left.status],
+      )[0] ?? null,
+    [buddySessions],
+  );
 
   const refresh = async () => { setError(null); try { const [saved, localSkills, localAgents] = await Promise.all([listAgentProfiles(), listAgentSkills(), scanLocalAgents()]); const savedIds = new Set(saved.map((profile) => profile.id)); const mergedAgents = localAgents.map((agent) => ({ ...agent, connected: agent.connected || savedIds.has(`local-${agent.id}`) })); setProfiles(saved); setSkills(localSkills); setDetectedAgents(mergedAgents); setSelectedId((current) => current ?? saved[0]?.id ?? null); } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); } };
   useEffect(() => {
@@ -202,7 +214,7 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
   };
 
   return <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#121214]">
-    <header className={workspaceTab === 'cuemesh' ? 'hidden' : 'flex items-center justify-between border-b border-[#242429] bg-[#151517] px-5 py-4'}><div><div className="flex items-center gap-2"><DccMcpBrand size={28} showLabel={false} /><h2 className="text-[15px] font-semibold text-[#f4f4f5]">Agent 接入</h2></div><p className="mt-1 pl-9 text-[11px] text-[#71717a]">管理本地 Agent、连接器和 DCC-MCP context</p></div><div className="flex items-center gap-2"><span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] ${gatewayReachable && gatewayVerified ? 'border-[#2b5a38] bg-[#17251a] text-[#9be65d]' : gatewayReachable ? 'border-[#65452b] bg-[#241e18] text-[#f0c38a]' : 'border-[#5b3d23] bg-[#2a2118] text-[#fdba74]'}`}><span className="h-1.5 w-1.5 rounded-full bg-current" />{gatewayReachable ? gatewayVerified ? 'Gateway verified' : 'External gateway' : 'Gateway offline'}</span><IconButton label="刷新本地状态" onClick={() => void refresh()}><RefreshCw size={14} /></IconButton></div></header>
+    <header className={workspaceTab === 'cuemesh' ? 'hidden' : 'flex items-center justify-between border-b border-[#242429] bg-[#151517] px-5 py-4'}><div><div className="flex items-center gap-2"><DccMcpBrand size={28} showLabel={false} /><h2 className="text-[15px] font-semibold text-[#f4f4f5]">Agent 接入</h2></div><p className="mt-1 pl-9 text-[11px] text-[#71717a]">管理本地 Agent、连接器和 DCC-MCP context</p></div><div className="flex items-center gap-2"><span className="flex items-center gap-1.5 rounded-full border border-[#2d3740] bg-[#181c22] px-2.5 py-1 font-mono text-[10px] text-[#b7e5ef]"><span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: topBuddySession ? BUDDY_ROLE_COLORS[topBuddySession.role] : buddySidecar.state === 'running' ? '#22c55e' : '#71717a' }} />Buddy {buddySidecar.state === 'running' ? `${buddySessions.length} active (${buddyTransport})` : buddySidecar.mode}</span><span className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 font-mono text-[10px] ${gatewayReachable && gatewayVerified ? 'border-[#2b5a38] bg-[#17251a] text-[#9be65d]' : gatewayReachable ? 'border-[#65452b] bg-[#241e18] text-[#f0c38a]' : 'border-[#5b3d23] bg-[#2a2118] text-[#fdba74]'}`}><span className="h-1.5 w-1.5 rounded-full bg-current" />{gatewayReachable ? gatewayVerified ? 'Gateway verified' : 'External gateway' : 'Gateway offline'}</span><IconButton label="刷新本地状态" onClick={() => void refresh()}><RefreshCw size={14} /></IconButton></div></header>
     <nav className={workspaceTab === 'cuemesh' ? 'hidden' : 'flex items-center border-b border-[#242429] bg-[#151517] px-4 py-2'}><LobeSegmented value={workspaceTab} size="small" className="dcc-workspace-segmented" options={tabs.map((tab) => { const Icon = tab.icon; return { value: tab.id, label: <span className="flex items-center gap-1.5"><Icon size={13} />{tab.label}{typeof tab.count === 'number' && <span className="font-mono text-[9px] text-[#b7e5ef]">{tab.count}</span>}</span> }; })} onChange={(value) => setWorkspaceTab(value as WorkspaceTab)} /></nav>
     {workspaceTab !== 'cuemesh' && workspaceTab !== 'agents' && (notice || error) && <div role={error ? 'alert' : 'status'} className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-[7px] border border-[#35506b] px-3 py-2 text-[11px] text-[#b7e5ef]"><span>{error ?? notice}</span><button type="button" aria-label="关闭提示" onClick={() => { setError(null); setNotice(null); }}><X size={13} /></button></div>}
     <div className={workspaceTab === 'cuemesh' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
