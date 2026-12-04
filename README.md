@@ -1,13 +1,15 @@
-# dcc-mcp-desktop
+# DCC Buddy
 
-![dcc-mcp Desktop banner](docs/assets/dcc-mcp-desktop.svg)
+![DCC Buddy](public/branding/dcc-buddy-lockup-dark.svg)
 
-Cross-platform desktop control plane for the `dcc-mcp` gateway. The client uses Tauri v2, React, TypeScript, and a Rust shell for tray behavior, gateway lifecycle, and local provisioning.
+Cross-platform desktop client for the `dcc-mcp` ecosystem (repository: `dcc-mcp-desktop`). Built with Tauri v2, React, TypeScript, and a Rust shell for tray behavior, local gateway lifecycle, and companion status integration with [`dcc-buddy`](https://github.com/dcc-mcp/dcc-buddy).
 
 ## Brand assets
 
-- [Desktop mark](public/branding/dcc-mcp-desktop-mark.svg) for app, tray, favicon, README, and avatar surfaces.
-- [Light web lockup](public/branding/dcc-mcp-desktop-lockup.svg) and [dark web lockup](public/branding/dcc-mcp-desktop-lockup-dark.svg) for product headers.
+Canonical Voxy logo sources are maintained in [`dcc-mcp/dcc-buddy/brand`](https://github.com/dcc-mcp/dcc-buddy/tree/main/brand) and mirrored here for desktop packaging:
+
+- [DCC Buddy mark](public/branding/dcc-buddy-mark.svg) and [app icon](public/branding/dcc-buddy-app-icon.svg) for desktop, tray, favicon, README, and avatar surfaces.
+- [Light web lockup](public/branding/dcc-buddy-lockup-light.svg) and [dark web lockup](public/branding/dcc-buddy-lockup-dark.svg) for product headers.
 - [Social card](docs/assets/dcc-mcp-desktop-social.svg) for square social media posts.
 - [Download the cross-platform brand kit](docs/brand/dcc-mcp-desktop-brand-kit.zip?raw=true) for Windows, macOS, Linux, web, mobile, and social media.
 

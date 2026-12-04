@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "dcc-mcp Desktop",
+  "productName": "DCC Buddy",
   "version": "0.1.1",
   "identifier": "dev.dcc-mcp.desktop",
   "build": {
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "dcc-mcp · Gateway Center",
+        "title": "DCC Buddy · Gateway Center",
         "theme": "Dark",
         "backgroundColor": "#1b1b1e",
         "width": 1180,
@@ -29,7 +29,7 @@
       },
       {
         "label": "tray",
-        "title": "dcc-mcp Routing",
+        "title": "DCC Buddy Routing",
         "width": 380,
         "height": 540,
         "resizable": false,
@@ -71,7 +71,7 @@
         "installMode": "currentUser",
         "displayLanguageSelector": true,
         "languages": ["English", "SimpChinese"],
-        "startMenuFolder": "dcc-mcp"
+        "startMenuFolder": "DCC Buddy"
       }
     }
   },
