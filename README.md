@@ -9,7 +9,20 @@ Cross-platform desktop control plane for the `dcc-mcp` gateway. The client uses 
 - [Desktop mark](public/branding/dcc-mcp-desktop-mark.svg) for app, tray, favicon, README, and avatar surfaces.
 - [Light web lockup](public/branding/dcc-mcp-desktop-lockup.svg) and [dark web lockup](public/branding/dcc-mcp-desktop-lockup-dark.svg) for product headers.
 - [Social card](docs/assets/dcc-mcp-desktop-social.svg) for square social media posts.
-- [Download the cross-platform brand kit](docs/brand/dcc-mcp-desktop-brand-kit.zip?raw=true) for Windows, macOS, Linux, web, mobile, and social media.
+- [Open the cross-platform brand kit](docs/brand/dcc-mcp-desktop-brand-kit.zip) (ZIP; select **Raw** on the file page to download) for Windows, macOS, Linux, web, mobile, and social media.
+
+## Standard CLI setup
+
+The [DCC MCP CLI](https://github.com/dcc-mcp/dcc-mcp-cli) is the standard way to discover, install, and enable a gateway session. Use the `dccmcp` command, or the `dcc-mcp-cli` compatibility command on older installations. Manual registration and direct REST calls are not the main path.
+
+```bash
+dccmcp doctor
+dccmcp search --query "query the DCC scene" --dcc-type maya --output json
+# Local search hits are already-loaded tools with a `slug`; call that slug directly.
+dccmcp call <tool-slug> --json '{}'
+```
+
+Local search hits expose `slug` for already-loaded tools and `load_hint` for skill candidates; check each hit's `kind` / `requires_load_skill` and run `load_skill` for a skill candidate before calling its slug. A `next_step` field belongs to gateway search results, not local ones, so do not expect it on the local profile. `dccmcp list` lists live DCC instances from the local registry or selected gateway; those instance IDs are not the gateway agent session ID used for call attribution. Keep one task-scoped session ID with `--agent-session-id <id>` (written as `_meta.agent_context.session_id`) and use `--require-gateway` when collecting attributable call evidence. Desktop hosts the gateway in-process by default; the bundled `dccmcp` sidecar remains available for standalone adapter installation and `dcc-cua` component management, while the optional `DCC_MCP_DESKTOP_GATEWAY_MODE=sidecar` fallback launches the `dcc-mcp-server` sidecar.
 
 ## Development
 
@@ -27,7 +40,7 @@ Run `vx just --list` to see all available tasks.
 The first release is a Tauri v2 desktop shell around the real `dcc-mcp` gateway:
 
 - In-process `dcc-mcp-sdk` gateway hosting, `DccControlPlane` local/remote instance and tool routing, and `MarketplaceService` catalog/install operations with zero per-click CLI subprocess spawning.
-- Bundled `dcc-mcp-server` and `dccmcp` sidecars from independent Core and CLI releases, pinned by SHA-256 in `config/sidecars.json`, retained for standalone adapter installation (`dccmcp install`), `dcc-cua` component management, and optional `DCC_MCP_DESKTOP_GATEWAY_MODE=sidecar` fallback.
+- Bundled `dcc-mcp-server` and `dccmcp` sidecars from independent Core and CLI releases, pinned by SHA-256 in `config/sidecars.json`, retained for standalone adapter installation (`dccmcp install`), `dcc-cua` component management, and optional `DCC_MCP_DESKTOP_GATEWAY_MODE=sidecar` fallback. The pinned `dcc-mcp-server` sidecar tracks Core `v0.22.2` or later; Core keeps Python 3.7 compatibility through that release.
 - Rust-owned gateway lifecycle with start, stop, restart, readiness probe, bounded logs, and exit cleanup.
 - An existing gateway on `127.0.0.1:9765` is adopted instead of being replaced.
 - Typed Tauri commands and a real HTTP/SSE client using the core gateway routes.
