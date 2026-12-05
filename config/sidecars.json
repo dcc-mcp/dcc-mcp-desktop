@@ -49,23 +49,23 @@
     {
       "name": "dcc-buddy-daemon",
       "repository": "dcc-mcp/dcc-buddy",
-      "releaseTag": "v0.2.1",
+      "releaseTag": "v0.2.2",
       "targets": {
         "x86_64-pc-windows-msvc": {
           "asset": "dcc-buddy-daemon-windows-x86_64.exe",
-          "sha256": "ea0393b4a1ee8498973f2e69bedfceec5242ba7fb614ca3525ce6efcf3e9e81b"
+          "sha256": "a6f690809ab215c3c3f38c4e8bcd20dd776c0cdd2451cdc9a887ab81894859b8"
         },
         "aarch64-apple-darwin": {
           "asset": "dcc-buddy-daemon-macos-universal2",
-          "sha256": "1fea3f0f559bfa596558b02489057349636f72bfa2a4c716d3083b56a5c594a3"
+          "sha256": "5ed2b7b1796d4c8d6920e83d5875bd70c2a2f274854766d77d1d9c7131012510"
         },
         "x86_64-apple-darwin": {
           "asset": "dcc-buddy-daemon-macos-universal2",
-          "sha256": "1fea3f0f559bfa596558b02489057349636f72bfa2a4c716d3083b56a5c594a3"
+          "sha256": "5ed2b7b1796d4c8d6920e83d5875bd70c2a2f274854766d77d1d9c7131012510"
         },
         "x86_64-unknown-linux-gnu": {
           "asset": "dcc-buddy-daemon-linux-x86_64",
-          "sha256": "ec4218efd7036701618a77f75572306298419f2c88a595e1b9c8591ed670a116"
+          "sha256": "b49d0b684a1125a6d5d6b4aeeeb909c5668dea6f0ab5be84188521a6bb47a69c"
         }
       }
     }

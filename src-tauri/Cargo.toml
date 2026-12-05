@@ -10,8 +10,8 @@ tauri-build = { version = "2.5.1", features = [] }
 
 [dependencies]
 base64 = "0.22"
-dcc-buddy-client = { git = "https://github.com/dcc-mcp/dcc-buddy.git", tag = "v0.2.1" }
-dcc-buddy-protocol = { git = "https://github.com/dcc-mcp/dcc-buddy.git", tag = "v0.2.1" }
+dcc-buddy-client = "0.2.2"
+dcc-buddy-protocol = "0.2.2"
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "9187e16b44f3195d47ed694cec90946c764ee60d", default-features = false, features = ["admin-persist-sqlite"] }
 dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "9187e16b44f3195d47ed694cec90946c764ee60d", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
