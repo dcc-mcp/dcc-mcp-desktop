@@ -19,6 +19,12 @@ fn start_gateway_in_background<R: tauri::Runtime>(
     tauri::async_runtime::spawn_blocking(move || manager.start())
 }
 
+fn start_buddy_in_background<R: tauri::Runtime>(
+    manager: Arc<sidecar::BuddySidecarManager<R>>,
+) -> tauri::async_runtime::JoinHandle<Result<sidecar::BuddySidecarStatus, String>> {
+    tauri::async_runtime::spawn_blocking(move || manager.start_or_adopt())
+}
+
 #[cfg(windows)]
 fn start_portable_launcher() -> Result<bool, String> {
     use std::os::windows::process::CommandExt;
@@ -80,6 +86,9 @@ fn run() {
             let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&manager));
             let _initial_start = start_gateway_in_background(manager);
+            let buddy_manager = Arc::new(sidecar::BuddySidecarManager::new(app.handle().clone()));
+            app.manage(Arc::clone(&buddy_manager));
+            let _initial_buddy = start_buddy_in_background(buddy_manager);
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
             app.manage(Arc::new(voice::VoiceManager::default()));
             tray::install(app.handle())?;
@@ -93,6 +102,9 @@ fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_gateway_status,
             commands::get_gateway_logs,
+            commands::get_buddy_status,
+            commands::get_buddy_logs,
+            commands::query_buddy_snapshot,
             commands::start_gateway,
             commands::stop_gateway,
             commands::restart_gateway,
@@ -143,6 +155,8 @@ fn run() {
 
     app.run(|app, event| {
         if matches!(event, RunEvent::Exit) {
+            app.state::<Arc<sidecar::BuddySidecarManager<tauri::Wry>>>()
+                .shutdown();
             app.state::<Arc<sidecar::SidecarManager<tauri::Wry>>>()
                 .shutdown();
             app.state::<Arc<agent_workspace::AgentSessionManager>>()

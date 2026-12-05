@@ -58,7 +58,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
-      - name: Start both pinned sidecars on the target OS
+      - name: Start all pinned sidecars on the target OS
         run: vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
       - name: Verify bundle outputs
         run: vx just verify-bundle ${{ matrix.validation }} ${{ matrix.platform }}

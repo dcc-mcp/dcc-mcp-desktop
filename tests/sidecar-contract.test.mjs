@@ -11,7 +11,10 @@ test('external sidecars are declared in the Tauri bundle', async () => {
   assert.deepEqual(config.bundle.externalBin, [
     'binaries/dcc-mcp-server',
     'binaries/dccmcp',
+    'binaries/dcc-buddy-daemon',
   ]);
+  assert.match(config.app.security.csp, /ws:\/\/127\.0\.0\.1:\*/);
+  assert.match(config.app.security.csp, /ws:\/\/localhost:\*/);
 });
 
 test('configured target triples map to independently pinned releases', async () => {
@@ -19,6 +22,7 @@ test('configured target triples map to independently pinned releases', async () 
   assert.deepEqual(config.binaries.map(b => [b.name, b.repository]), [
     ['dcc-mcp-server', 'dcc-mcp/dcc-mcp-core'],
     ['dccmcp', 'dcc-mcp/dcc-mcp-cli'],
+    ['dcc-buddy-daemon', 'dcc-mcp/dcc-buddy'],
   ]);
   const expected = [
     'x86_64-pc-windows-msvc',
@@ -88,9 +92,14 @@ test('desktop hosts the gateway, control plane, and marketplace in-process via d
   const marketplace = await read('src-tauri/src/provisioner/marketplace.rs');
 
   assert.match(cargoToml, /dcc-mcp-sdk\s*=/);
+  assert.match(cargoToml, /dcc-buddy-protocol\s*=/);
+  assert.match(cargoToml, /dcc-buddy-client\s*=/);
   assert.match(sidecar, /DCC_MCP_DESKTOP_GATEWAY_MODE/);
   assert.match(sidecar, /GatewayLaunchMode::InProcess/);
+  assert.match(sidecar, /BUDDY_SIDECAR/);
   assert.match(commands, /dcc_mcp_sdk::control_plane::DccControlPlane/);
+  assert.match(commands, /pub async fn get_buddy_status/);
+  assert.match(commands, /pub async fn query_buddy_snapshot/);
   assert.match(marketplace, /dcc_mcp_sdk::marketplace/);
   assert.doesNotMatch(marketplace, /run_cli/);
 });

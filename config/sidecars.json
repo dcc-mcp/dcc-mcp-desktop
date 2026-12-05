@@ -3,46 +3,69 @@
     {
       "name": "dcc-mcp-server",
       "repository": "dcc-mcp/dcc-mcp-core",
-      "releaseTag": "v0.22.1",
+      "releaseTag": "v0.22.2",
       "targets": {
         "x86_64-pc-windows-msvc": {
           "asset": "dcc-mcp-server-windows-x86_64.exe",
-          "sha256": "98df8ef47af8efc613f6d3ef0359f1b89ac28f8b792ccf299c957348071c365e"
+          "sha256": "313992827925df9287e8bef64f33c516fcf49df66d5991d25fb074c8bacaa316"
         },
         "aarch64-apple-darwin": {
           "asset": "dcc-mcp-server-macos-universal2",
-          "sha256": "73537fe196d21dd14e6f2f9ba5a093807dd7e916e083d1f1ecd4108578e46382"
+          "sha256": "8cf2d388ff4fd81399fb2ffa951462168d2751303eac9089fe3e22f22fcf64de"
         },
         "x86_64-apple-darwin": {
           "asset": "dcc-mcp-server-macos-universal2",
-          "sha256": "73537fe196d21dd14e6f2f9ba5a093807dd7e916e083d1f1ecd4108578e46382"
+          "sha256": "8cf2d388ff4fd81399fb2ffa951462168d2751303eac9089fe3e22f22fcf64de"
         },
         "x86_64-unknown-linux-gnu": {
-          "asset": "dcc-mcp-server-linux-x86_64-ubuntu22.04",
-          "sha256": "469cdf76a27de375f259d46739e4fa5d1d849f0cec0a819a6ac8348fbd4f4ee1"
+          "asset": "dcc-mcp-server-linux-x86_64",
+          "sha256": "4b98a0e2389379a3ea14feaab3e85861fc54829021dd8a41c67d8a7197e69f97"
         }
       }
     },
     {
       "name": "dccmcp",
       "repository": "dcc-mcp/dcc-mcp-cli",
-      "releaseTag": "v0.23.0",
+      "releaseTag": "v0.23.3",
       "targets": {
         "x86_64-pc-windows-msvc": {
           "asset": "dccmcp-windows-x86_64.exe",
-          "sha256": "bd01bc40d64fafda1bc4cb313ea30f45d86706245cc8c322b53b04b2e3d1ce6b"
+          "sha256": "37cd262785ef39eb0c6d56b735f714eb18af24ba64a70f5de2f88d18f6f7e06a"
         },
         "aarch64-apple-darwin": {
           "asset": "dccmcp-macos-universal2",
-          "sha256": "2043d44b84258ed7e2e65cc87ca50de81752f21eb58b9e98e5561ea7debbe541"
+          "sha256": "2d8dc727d816d38c84eb3200df61ff1919016bf1e46ef01dd885a74f9517ed24"
         },
         "x86_64-apple-darwin": {
           "asset": "dccmcp-macos-universal2",
-          "sha256": "2043d44b84258ed7e2e65cc87ca50de81752f21eb58b9e98e5561ea7debbe541"
+          "sha256": "2d8dc727d816d38c84eb3200df61ff1919016bf1e46ef01dd885a74f9517ed24"
         },
         "x86_64-unknown-linux-gnu": {
-          "asset": "dccmcp-linux-x86_64-ubuntu22.04",
-          "sha256": "6486c5973854a5d8e6cbd0349b931e65210cee68dcb9a320c7a2c8e845d4ea20"
+          "asset": "dccmcp-linux-x86_64",
+          "sha256": "dbe6b7b5422aa2e5b35bb7976480764672c4822fed91c7aaaa3ed1b0fb94dfa2"
+        }
+      }
+    },
+    {
+      "name": "dcc-buddy-daemon",
+      "repository": "dcc-mcp/dcc-buddy",
+      "releaseTag": "v0.2.1",
+      "targets": {
+        "x86_64-pc-windows-msvc": {
+          "asset": "dcc-buddy-daemon-windows-x86_64.exe",
+          "sha256": "ea0393b4a1ee8498973f2e69bedfceec5242ba7fb614ca3525ce6efcf3e9e81b"
+        },
+        "aarch64-apple-darwin": {
+          "asset": "dcc-buddy-daemon-macos-universal2",
+          "sha256": "1fea3f0f559bfa596558b02489057349636f72bfa2a4c716d3083b56a5c594a3"
+        },
+        "x86_64-apple-darwin": {
+          "asset": "dcc-buddy-daemon-macos-universal2",
+          "sha256": "1fea3f0f559bfa596558b02489057349636f72bfa2a4c716d3083b56a5c594a3"
+        },
+        "x86_64-unknown-linux-gnu": {
+          "asset": "dcc-buddy-daemon-linux-x86_64",
+          "sha256": "ec4218efd7036701618a77f75572306298419f2c88a595e1b9c8591ed670a116"
         }
       }
     }

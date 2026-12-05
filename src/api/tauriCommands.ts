@@ -7,6 +7,7 @@ import type {
   IngressMode,
   ProvisionResult,
 } from '../types/agent';
+import type { BuddySidecarStatus, DaemonSnapshot } from '../types/buddy';
 import type { GatewayRuntimeStatus, SidecarLog, SidecarStatus } from '../types/gateway';
 import type { InstalledMarketplaceSkill, MarketplaceSkillHit, MarketplaceSource } from '../types/marketplace';
 import type { DetectedDcc } from '../types/dcc';
@@ -14,6 +15,13 @@ import type { DetectedDcc } from '../types/dcc';
 export const getGatewayStatus = () => invoke<GatewayRuntimeStatus>('get_gateway_status');
 
 export const getGatewayLogs = () => invoke<SidecarLog[]>('get_gateway_logs');
+
+export const getBuddyStatus = () => invoke<BuddySidecarStatus>('get_buddy_status');
+
+export const getBuddyLogs = () => invoke<SidecarLog[]>('get_buddy_logs');
+
+export const queryBuddySnapshot = (session?: string) =>
+  invoke<DaemonSnapshot>('query_buddy_snapshot', { session: session ?? null });
 
 export const startGateway = () => invoke<SidecarStatus>('start_gateway');
 

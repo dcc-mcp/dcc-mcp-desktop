@@ -1,0 +1,70 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Quota-safe Renovate configuration for dcc-mcp-desktop (inheriting github>dcc-mcp/.github)",
+  "extends": [
+    "github>dcc-mcp/.github"
+  ],
+  "timezone": "Asia/Shanghai",
+  "schedule": [
+    "* 3-5 1 * *"
+  ],
+  "prHourlyLimit": 1,
+  "prConcurrentLimit": 2,
+  "branchConcurrentLimit": 2,
+  "rebaseWhen": "conflicted",
+  "dependencyDashboard": true,
+  "ignorePaths": [
+    "vendor/**",
+    "try-auroraview/**"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track GitHub release tags for dcc-mcp-core, dcc-mcp-cli, and dcc-buddy sidecars in config/sidecars.json",
+      "managerFilePatterns": [
+        "config/sidecars.json",
+        "**/sidecars.json"
+      ],
+      "matchStrings": [
+        "\"repository\":\\s*\"(?<depName>[^\"]+)\"[\\s\\S]*?\"releaseTag\":\\s*\"(?<currentValue>v?[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Track git tag pins for dcc-mcp and loonghao repositories in Cargo.toml",
+      "managerFilePatterns": [
+        "Cargo.toml",
+        "**/Cargo.toml"
+      ],
+      "matchStrings": [
+        "git\\s*=\\s*\"https://github\\.com/(?<depName>dcc-mcp/[^.\"]+|loonghao/[^.\"]+)(?:\\.git)?\",\\s*tag\\s*=\\s*\"(?<currentValue>v?[^\"]+)\""
+      ],
+      "datasourceTemplate": "github-tags"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Consolidate internal dcc-mcp, dcc-buddy, dcc-cua, ipckit, and AuroraView updates into an off-peak PR with a 2-hour stabilization window",
+      "matchPackageNames": [
+        "dcc-mcp-core",
+        "dcc-mcp-*",
+        "dcc-buddy*",
+        "dcc-cua*",
+        "ipckit",
+        "auroraview*",
+        "@auroraview/*",
+        "dcc-mcp/*",
+        "loonghao/ipckit",
+        "try-auroraview/*"
+      ],
+      "groupName": "dcc-mcp ecosystem",
+      "schedule": [
+        "* 2-5 * * 0,3"
+      ],
+      "minimumReleaseAge": "2 hours",
+      "prPriority": 10,
+      "automerge": false
+    }
+  ]
+}

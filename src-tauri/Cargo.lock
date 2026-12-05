@@ -1246,6 +1246,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "dcc-buddy-client"
+version = "0.2.1"
+source = "git+https://github.com/dcc-mcp/dcc-buddy.git?tag=v0.2.1#23a500b1671d0be4be5aa4a0bd89e79e5155a24e"
+dependencies = [
+ "dcc-buddy-protocol",
+ "ipckit 0.1.12 (git+https://github.com/loonghao/ipckit.git?branch=main)",
+ "serde_json",
+]
+
+[[package]]
+name = "dcc-buddy-protocol"
+version = "0.2.1"
+source = "git+https://github.com/dcc-mcp/dcc-buddy.git?tag=v0.2.1#23a500b1671d0be4be5aa4a0bd89e79e5155a24e"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dcc-mcp-actions"
 version = "0.22.2"
 source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?rev=9187e16b44f3195d47ed694cec90946c764ee60d#9187e16b44f3195d47ed694cec90946c764ee60d"
@@ -1349,6 +1368,8 @@ name = "dcc-mcp-desktop"
 version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
+ "dcc-buddy-client",
+ "dcc-buddy-protocol",
  "dcc-mcp-gateway",
  "dcc-mcp-sdk",
  "reqwest 0.13.5",
@@ -1561,7 +1582,7 @@ version = "0.22.2"
 source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?rev=9187e16b44f3195d47ed694cec90946c764ee60d#9187e16b44f3195d47ed694cec90946c764ee60d"
 dependencies = [
  "dcc-mcp-models",
- "ipckit",
+ "ipckit 0.1.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "parking_lot",
  "serde",
  "serde_json",
@@ -1643,7 +1664,7 @@ version = "0.22.2"
 source = "git+https://github.com/dcc-mcp/dcc-mcp-core.git?rev=9187e16b44f3195d47ed694cec90946c764ee60d#9187e16b44f3195d47ed694cec90946c764ee60d"
 dependencies = [
  "bytemuck",
- "ipckit",
+ "ipckit 0.1.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "libc",
  "lz4_flex",
  "parking_lot",
@@ -1732,7 +1753,7 @@ dependencies = [
  "dashmap",
  "dcc-mcp-models",
  "fs4",
- "ipckit",
+ "ipckit 0.1.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "parking_lot",
  "rmp-serde",
  "serde",
@@ -3353,6 +3374,23 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ipckit"
+version = "0.1.12"
+source = "git+https://github.com/loonghao/ipckit.git?branch=main#21877d3457c7488f69a609bcb050cb52f0b86e3a"
+dependencies = [
+ "base64 0.23.1",
+ "crossbeam-channel",
+ "libc",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
  "tracing",
  "windows-sys 0.61.2",
 ]

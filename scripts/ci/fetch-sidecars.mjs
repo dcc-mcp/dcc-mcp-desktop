@@ -47,4 +47,3 @@ for (const binary of config.binaries) {
   await rename(temporary, destination);
   console.log(`prepared ${path.relative(root, destination)}`);
 }
-

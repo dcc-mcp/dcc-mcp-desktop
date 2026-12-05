@@ -7,6 +7,6 @@ if (container) {
     .catch((error: unknown) => {
       console.error('Desktop startup failed', error);
       const message = document.getElementById('desktop-startup');
-      if (message) message.textContent = '启动失败，请重新打开 DCC-MCP Desktop。';
+      if (message) message.textContent = '启动失败，请重新打开 DCC Buddy。';
     });
 }

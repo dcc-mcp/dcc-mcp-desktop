@@ -7,7 +7,9 @@ use tauri::{AppHandle, Emitter, Runtime, State};
 use crate::agent_workspace::{self, AgentChatRequest, AgentProfile, AgentSessionManager};
 use crate::provisioner::{agents, dcc_bridges, marketplace};
 use crate::runtime_update::RuntimeUpdateStatus;
-use crate::sidecar::{self, SidecarLog, SidecarManager, SidecarStatus};
+use crate::sidecar::{
+    self, BuddySidecarManager, BuddySidecarStatus, SidecarLog, SidecarManager, SidecarStatus,
+};
 use crate::tray;
 
 #[derive(Debug, Clone, Serialize)]
@@ -117,6 +119,32 @@ pub async fn get_gateway_status(
     })
     .await
     .map_err(|error| format!("Gateway health probe failed to join: {error}"))
+}
+
+#[tauri::command]
+pub async fn get_buddy_status(
+    manager: State<'_, Arc<BuddySidecarManager<Wry>>>,
+) -> Result<BuddySidecarStatus, String> {
+    let manager = Arc::clone(manager.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.inspect())
+        .await
+        .map_err(|error| format!("Buddy status probe failed to join: {error}"))
+}
+
+#[tauri::command]
+pub fn get_buddy_logs(manager: State<'_, Arc<BuddySidecarManager<Wry>>>) -> Vec<SidecarLog> {
+    manager.logs()
+}
+
+#[tauri::command]
+pub async fn query_buddy_snapshot(
+    manager: State<'_, Arc<BuddySidecarManager<Wry>>>,
+    session: Option<String>,
+) -> Result<dcc_buddy_protocol::DaemonSnapshot, String> {
+    let manager = Arc::clone(manager.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.query_snapshot(session))
+        .await
+        .map_err(|error| format!("Buddy snapshot query failed to join: {error}"))?
 }
 
 #[tauri::command]

@@ -1,5 +1,6 @@
 import { ChevronRight, CircleAlert, RefreshCw, UsersRound } from 'lucide-react';
 import IntegrationIcon from '../../components/IntegrationIcon';
+import { BUDDY_ROLE_COLORS, type SessionSnapshot } from '../../types/buddy';
 import type {
   QuickPanelAgentState,
   QuickPanelRecentSession,
@@ -9,6 +10,7 @@ import type {
 
 interface RecentAgentsProps {
   snapshot: QuickPanelSnapshotV1 | null;
+  buddySessions?: SessionSnapshot[];
   loading: boolean;
   error: string | null;
   onOpenAgent: (snapshot: QuickPanelSnapshotV1) => void;
@@ -80,7 +82,7 @@ function SessionRow({ session, active, onSelect }: {
   </button>;
 }
 
-export function RecentAgents({ snapshot, loading, error, onOpenAgent, onOpenSession, onRefresh }: RecentAgentsProps) {
+export function RecentAgents({ snapshot, buddySessions = [], loading, error, onOpenAgent, onOpenSession, onRefresh }: RecentAgentsProps) {
   const agent = snapshot?.main_agent;
   const sessions = [...(snapshot?.recent_sessions ?? [])]
     .sort((left, right) => Date.parse(right.updated_at) - Date.parse(left.updated_at));
@@ -112,6 +114,15 @@ export function RecentAgents({ snapshot, loading, error, onOpenAgent, onOpenSess
           onSelect={() => onOpenSession(snapshot, session)} />)}
       </div>}
       {agent && sessions.length === 0 && <p className="tray-session-empty">暂无会话，点击上方主 Agent 新建对话。</p>}
+    </div>}
+
+    {buddySessions.length > 0 && <div className="mt-2 flex flex-wrap gap-1.5" aria-label="DCC Buddy 活跃会话">
+      {buddySessions.slice(0, 4).map((session) => <span key={session.session}
+        className="inline-flex items-center gap-1 rounded border border-[#2a2a32] bg-[#18181c] px-1.5 py-0.5 font-mono text-[10px] text-[#d4d4d8]">
+        <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: BUDDY_ROLE_COLORS[session.role] }} />
+        <span>{session.label}</span>
+        <small className="text-[#8e8e93]">{session.status}</small>
+      </span>)}
     </div>}
   </section>;
 }

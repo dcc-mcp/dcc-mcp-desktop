@@ -12,8 +12,10 @@ use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
+pub mod buddy;
 mod lifecycle;
 
+pub use buddy::{BuddySidecarManager, BuddySidecarStatus, BUDDY_SIDECAR};
 use lifecycle::GatewayLifecycleGuard;
 
 pub const GATEWAY_HOST: &str = "127.0.0.1";
@@ -46,9 +48,9 @@ impl GatewayLaunchMode {
     }
 }
 
-const MAX_LOG_LINES: usize = 200;
-const READY_TIMEOUT: Duration = Duration::from_secs(15);
-const PROBE_TIMEOUT: Duration = Duration::from_millis(900);
+pub(super) const MAX_LOG_LINES: usize = 200;
+pub(super) const READY_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const PROBE_TIMEOUT: Duration = Duration::from_millis(900);
 
 #[derive(Debug, Clone)]
 pub struct CliOutput {
@@ -75,7 +77,7 @@ pub async fn run_cli<R: Runtime>(app: &AppHandle<R>, args: &[String]) -> Result<
     })
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SidecarState {
     Stopped,
@@ -718,28 +720,7 @@ pub struct GatewayLauncher;
 
 impl GatewayLauncher {
     fn executable_path(command: &str) -> Result<PathBuf, String> {
-        let executable = std::env::current_exe()
-            .map_err(|error| format!("failed to resolve the Desktop executable: {error}"))?;
-        let executable_dir = executable
-            .parent()
-            .ok_or_else(|| "the Desktop executable has no parent directory".to_string())?;
-        let base_dir = if executable_dir.ends_with("deps") {
-            executable_dir.parent().unwrap_or(executable_dir)
-        } else {
-            executable_dir
-        };
-        #[cfg_attr(not(windows), allow(unused_mut))]
-        let mut command_path = base_dir.join(command);
-
-        #[cfg(windows)]
-        if command_path
-            .extension()
-            .is_none_or(|extension| extension != "exe")
-        {
-            command_path.as_mut_os_string().push(".exe");
-        }
-
-        Ok(command_path)
+        executable_path(command)
     }
 
     fn spawn<R: Runtime>(
@@ -1371,7 +1352,32 @@ fn unverified_external_status(
     }
 }
 
-fn terminate_owned_processes(
+pub(super) fn executable_path(command: &str) -> Result<PathBuf, String> {
+    let executable = std::env::current_exe()
+        .map_err(|error| format!("failed to resolve the Desktop executable: {error}"))?;
+    let executable_dir = executable
+        .parent()
+        .ok_or_else(|| "the Desktop executable has no parent directory".to_string())?;
+    let base_dir = if executable_dir.ends_with("deps") {
+        executable_dir.parent().unwrap_or(executable_dir)
+    } else {
+        executable_dir
+    };
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command_path = base_dir.join(command);
+
+    #[cfg(windows)]
+    if command_path
+        .extension()
+        .is_none_or(|extension| extension != "exe")
+    {
+        command_path.as_mut_os_string().push(".exe");
+    }
+
+    Ok(command_path)
+}
+
+pub(super) fn terminate_owned_processes(
     mut child: Option<CommandChild>,
     lifecycle: Option<GatewayLifecycleGuard>,
     graceful: bool,
@@ -1407,7 +1413,7 @@ fn emit_status<R: Runtime>(app: &AppHandle<R>, status: &SidecarStatus) {
     let _ = app.emit("gateway://status", status);
 }
 
-fn timestamp() -> String {
+pub(super) fn timestamp() -> String {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
