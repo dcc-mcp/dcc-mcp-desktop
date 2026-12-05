@@ -35,7 +35,7 @@ jobs:
             validation: linux
     steps:
       - uses: actions/checkout@v4
-      - uses: loonghao/vx@v0.9.34
+      - uses: loonghao/vx@v0.9.38
         with:
           version: "0.9.34"
           cache-key-prefix: "vx-tools-v0.9.34"
