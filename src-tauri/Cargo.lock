@@ -1247,8 +1247,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-buddy-client"
-version = "0.2.0"
-source = "git+https://github.com/dcc-mcp/dcc-buddy.git?branch=main#451bf9067381d0583027fb188881f118ce5fadff"
+version = "0.2.1"
+source = "git+https://github.com/dcc-mcp/dcc-buddy.git?tag=v0.2.1#23a500b1671d0be4be5aa4a0bd89e79e5155a24e"
 dependencies = [
  "dcc-buddy-protocol",
  "ipckit 0.1.12 (git+https://github.com/loonghao/ipckit.git?branch=main)",
@@ -1257,8 +1257,8 @@ dependencies = [
 
 [[package]]
 name = "dcc-buddy-protocol"
-version = "0.2.0"
-source = "git+https://github.com/dcc-mcp/dcc-buddy.git?branch=main#451bf9067381d0583027fb188881f118ce5fadff"
+version = "0.2.1"
+source = "git+https://github.com/dcc-mcp/dcc-buddy.git?tag=v0.2.1#23a500b1671d0be4be5aa4a0bd89e79e5155a24e"
 dependencies = [
  "serde",
  "serde_json",
