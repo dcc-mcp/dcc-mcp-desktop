@@ -7,6 +7,8 @@ import type {
   MagpieArtifactSummary,
   MobileNetworkStatus,
   MobilePairTicketPayload,
+  RelayStatusSnapshot,
+  UpdateRelayConfigRequest,
 } from '../types/artifacts';
 
 async function fetchCueMeshJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -177,6 +179,29 @@ export async function createMobilePairingTicket(label?: string): Promise<MobileP
   return fetchCueMeshJson<MobilePairTicketPayload>('/api/v1/web-auth/pair', {
     method: 'POST',
     body: JSON.stringify({ label }),
+  });
+}
+
+// ============================================================================
+// 4. Outbound Cloud Relay Reverse WebSocket Tunnel (4G/5G Mobile Access)
+// ============================================================================
+
+export async function getCloudRelayStatus(): Promise<RelayStatusSnapshot> {
+  return fetchCueMeshJson<RelayStatusSnapshot>('/api/v1/relay/status');
+}
+
+export async function updateCloudRelayConfig(
+  payload: UpdateRelayConfigRequest,
+): Promise<RelayStatusSnapshot> {
+  return fetchCueMeshJson<RelayStatusSnapshot>('/api/v1/relay/config', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function reconnectCloudRelay(): Promise<RelayStatusSnapshot> {
+  return fetchCueMeshJson<RelayStatusSnapshot>('/api/v1/relay/reconnect', {
+    method: 'POST',
   });
 }
 
