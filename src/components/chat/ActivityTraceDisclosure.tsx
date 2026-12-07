@@ -1,0 +1,331 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  ChevronRight,
+  Loader2,
+  Search,
+  Sparkles,
+  TerminalSquare,
+} from 'lucide-react';
+import type { ReasoningDisplayMode } from '../../types/ecosystem';
+import type { ExecutionStep } from '../../types/workbench';
+
+function classifyStepKind(text: string): 'search' | 'command' | 'context' {
+  const low = text.toLowerCase();
+  if (
+    /search|inspect|discover|list_live|recall|query|检索|搜索|查询|巡检/.test(low)
+  ) {
+    return 'search';
+  }
+  if (/5-layer|context assembled|cuemesh run/.test(low)) {
+    return 'context';
+  }
+  return 'command';
+}
+
+function cleanStepLine(raw: string): string {
+  return raw
+    .replace(/^dcc-studio-bridge\s*·\s*/i, '')
+    .replace(/^mcp__[^_]+__/i, '')
+    .trim();
+}
+
+function buildCollapsedHeadline({
+  streaming,
+  hasReplyText,
+  visibleSteps,
+  thoughtSegmentsCount,
+}: {
+  streaming: boolean;
+  hasReplyText: boolean;
+  visibleSteps: ExecutionStep[];
+  thoughtSegmentsCount: number;
+}): { icon: 'search' | 'command' | 'spinner' | 'sparkles'; text: string } {
+  const runningStep = [...visibleSteps].reverse().find((s) => s.status === 'running');
+  if (streaming) {
+    if (runningStep) {
+      const cleaned = cleanStepLine(runningStep.text);
+      const kind = classifyStepKind(cleaned);
+      return {
+        icon: kind === 'search' ? 'search' : 'command',
+        text: kind === 'search' ? `正在核验 ${cleaned}` : `正在运行 ${cleaned}`,
+      };
+    }
+    if (hasReplyText && visibleSteps.length > 0) {
+      const lastCleaned = cleanStepLine(visibleSteps[visibleSteps.length - 1]!.text);
+      return {
+        icon: classifyStepKind(lastCleaned) === 'search' ? 'search' : 'command',
+        text:
+          visibleSteps.length === 1
+            ? `已执行 ${lastCleaned}`
+            : `已执行 ${visibleSteps.length} 项操作`,
+      };
+    }
+    return {
+      icon: 'spinner',
+      text: hasReplyText ? '正在整理回复…' : '思考中…',
+    };
+  }
+
+  if (visibleSteps.length === 1) {
+    const only = cleanStepLine(visibleSteps[0]!.text);
+    const kind = classifyStepKind(only);
+    return {
+      icon: kind === 'search' ? 'search' : 'command',
+      text: kind === 'search' ? `已核验 ${only}` : `已执行 ${only}`,
+    };
+  }
+
+  if (visibleSteps.length > 1) {
+    const first = cleanStepLine(visibleSteps[0]!.text);
+    const allSearch = visibleSteps.every((s) => classifyStepKind(s.text) === 'search');
+    return {
+      icon: allSearch ? 'search' : 'command',
+      text: allSearch
+        ? `已核验环境与场景（${visibleSteps.length} 项检查）`
+        : `已执行 ${visibleSteps.length} 项操作（${first} 等）`,
+    };
+  }
+
+  if (thoughtSegmentsCount > 0) {
+    return {
+      icon: 'sparkles',
+      text: '已思考',
+    };
+  }
+
+  return { icon: 'command', text: '已完成操作' };
+}
+
+/**
+ * Minimalist Codex / Multica-style Collapsible Activity & Reasoning Disclosure:
+ * - Default (`displayMode === 'minimal'`): Collapsed by default BOTH while streaming AND after completion!
+ *   Shows a single borderless, quiet summary line (`[>-] 已执行 7 项操作 ›`).
+ * - Expanded state: Clean, borderless indented list of single-line monochrome `[>-]` / `🔍` step rows
+ *   without nested card borders, colored traffic-light dots, or `#1 #2` boxes.
+ * - Users can switch `displayMode` in Settings (`minimal` | `steps_only` | `expanded`).
+ */
+export function ActivityTraceDisclosure({
+  thoughtText,
+  thoughtDurationSec,
+  steps,
+  streaming,
+  hasReplyText,
+  displayMode = 'minimal',
+  onOpenFile,
+}: {
+  thoughtText: string;
+  thoughtDurationSec: string;
+  steps: ExecutionStep[];
+  streaming: boolean;
+  hasReplyText: boolean;
+  displayMode?: ReasoningDisplayMode;
+  onOpenFile?: (path: string, name?: string) => void;
+}) {
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const [notesExpanded, setNotesExpanded] = useState(false);
+  const [liveSec, setLiveSec] = useState<number>(() =>
+    Math.max(0, Number.parseFloat(thoughtDurationSec || '0') || 0),
+  );
+  const startedWallMsRef = useRef<number>(performance.now());
+
+  useEffect(() => {
+    const parsed = Number.parseFloat(thoughtDurationSec || '0') || 0;
+    if (!streaming) {
+      setLiveSec(parsed);
+      return;
+    }
+    startedWallMsRef.current = performance.now() - parsed * 1000;
+    const timer = window.setInterval(() => {
+      setLiveSec(Math.max(0, (performance.now() - startedWallMsRef.current) / 1000));
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [streaming, thoughtDurationSec]);
+
+  const thoughtSegments = useMemo(() => {
+    if (!thoughtText.trim()) return [];
+    return thoughtText
+      .split(/\n{2,}|(?=\nRuntime confirmed:)|(?=\n5-Layer Personal)/g)
+      .map((seg) => seg.trim())
+      .filter(
+        (seg) =>
+          Boolean(seg) &&
+          !seg.startsWith('Runtime confirmed:') &&
+          !seg.startsWith('5-Layer Personal'),
+      );
+  }, [thoughtText]);
+
+  const visibleSteps = useMemo(
+    () =>
+      steps.filter(
+        (s) =>
+          !s.id.startsWith('step_cuemesh_') &&
+          s.id !== 'step_mem_layers' &&
+          !/^5-Layer Personal Context/i.test(s.text) &&
+          !/^CueMesh Run/i.test(s.text),
+      ),
+    [steps],
+  );
+
+  const allowNotes = displayMode !== 'steps_only';
+  const hasExpandableBody =
+    visibleSteps.length > 0 || (allowNotes && thoughtSegments.length > 0);
+
+  if (!streaming && !hasExpandableBody) {
+    return null;
+  }
+
+  // Default collapsed in `minimal` and `steps_only`; auto-expanded only when user opted into `expanded` debug mode
+  const isExpanded =
+    userExpanded !== null
+      ? userExpanded
+      : displayMode === 'expanded' && hasExpandableBody;
+
+  const durationNum = streaming ? liveSec : Number.parseFloat(thoughtDurationSec || '0') || 0;
+  const formattedDuration =
+    durationNum >= 60
+      ? `${Math.floor(durationNum / 60)}m ${Math.round(durationNum % 60)}s`
+      : durationNum > 0.2
+        ? `${durationNum.toFixed(1)}s`
+        : '';
+
+  const headline = buildCollapsedHeadline({
+    streaming,
+    hasReplyText,
+    visibleSteps,
+    thoughtSegmentsCount: allowNotes ? thoughtSegments.length : 0,
+  });
+
+  const hasFailedStep = visibleSteps.some((s) => s.status === 'failed');
+
+  return (
+    <div className="py-0.5 select-none">
+      {/* Single-Line Borderless Minimalist Header (Codex / Multica Style) */}
+      <button
+        type="button"
+        disabled={!hasExpandableBody}
+        onClick={() => {
+          if (hasExpandableBody) {
+            setUserExpanded((prev) => (prev === null ? !isExpanded : !prev));
+          }
+        }}
+        className={`group/act inline-flex max-w-full items-center gap-2 rounded-md px-1 py-0.5 text-left text-[12.5px] transition-colors ${
+          hasExpandableBody
+            ? 'cursor-pointer text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+            : 'cursor-default text-[var(--dcc-muted)]'
+        }`}
+      >
+        {streaming || headline.icon === 'spinner' ? (
+          <Loader2 size={13} className="shrink-0 animate-spin text-[var(--dcc-secondary)]" />
+        ) : hasFailedStep ? (
+          <AlertCircle size={13} className="shrink-0 text-[#f59e0b]" />
+        ) : headline.icon === 'search' ? (
+          <Search size={13} className="shrink-0 opacity-75" />
+        ) : headline.icon === 'sparkles' ? (
+          <Sparkles size={13} className="shrink-0 opacity-75" />
+        ) : (
+          <TerminalSquare size={13.5} className="shrink-0 opacity-80" />
+        )}
+
+        <span className="truncate font-normal tracking-[-0.005em]">{headline.text}</span>
+
+        {formattedDuration && (displayMode === 'expanded' || isExpanded) && (
+          <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--dcc-subtle)]">
+            {formattedDuration}
+          </span>
+        )}
+
+        {hasExpandableBody && (
+          <ChevronRight
+            size={13}
+            className={`shrink-0 opacity-65 transition-transform duration-150 group-hover/act:opacity-100 ${
+              isExpanded ? 'rotate-90' : ''
+            }`}
+          />
+        )}
+      </button>
+
+      {/* Borderless Indented Step Rows (Exact Image 3 & Image 8 Aesthetic — Zero Heavy Outer Card Box!) */}
+      {isExpanded && hasExpandableBody && (
+        <div className="mt-1 ml-[7px] space-y-1 border-l border-[var(--dcc-divider)] pl-3.5 text-[12px]">
+          {visibleSteps.map((st) => {
+            const cleaned = cleanStepLine(st.text);
+            const kind = classifyStepKind(cleaned);
+            return (
+              <div
+                key={st.id}
+                title={cleaned}
+                className="flex items-center justify-between gap-3 py-[1px] text-[var(--dcc-muted)]"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  {st.status === 'running' ? (
+                    <Loader2 size={12} className="shrink-0 animate-spin text-[var(--dcc-secondary)]" />
+                  ) : st.status === 'failed' ? (
+                    <AlertCircle size={12} className="shrink-0 text-[#ef4444]" />
+                  ) : kind === 'search' ? (
+                    <Search size={12} className="shrink-0 opacity-65" />
+                  ) : (
+                    <TerminalSquare size={12.5} className="shrink-0 opacity-70" />
+                  )}
+                  <span className="truncate font-mono-tabular text-[11.8px] text-[var(--dcc-secondary)]">
+                    {cleaned}
+                  </span>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {st.file && onOpenFile && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenFile(st.file!.path, st.file!.name)}
+                      className="font-mono-tabular text-[11px] text-[var(--dcc-link)] hover:underline"
+                    >
+                      {st.file.name}
+                    </button>
+                  )}
+                  {st.durationMs && (
+                    <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)]">
+                      {st.durationMs}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
+          {/* Secondary Quiet Reasoning Notes (Auto-visible in `expanded` debug mode; folded into 1-line toggle in `minimal` mode) */}
+          {allowNotes && thoughtSegments.length > 0 && (
+            <div className={visibleSteps.length > 0 ? 'pt-1' : ''}>
+              {displayMode === 'minimal' && visibleSteps.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setNotesExpanded((v) => !v)}
+                  className="inline-flex items-center gap-1 py-0.5 text-[11.5px] text-[var(--dcc-subtle)] hover:text-[var(--dcc-secondary)]"
+                >
+                  <span>
+                    {notesExpanded
+                      ? '收起思考笔记'
+                      : `查看思考过程 (${thoughtSegments.length})`}
+                  </span>
+                  <ChevronRight
+                    size={11.5}
+                    className={`transition-transform ${notesExpanded ? 'rotate-90' : ''}`}
+                  />
+                </button>
+              )}
+
+              {(displayMode === 'expanded' || visibleSteps.length === 0 || notesExpanded) && (
+                <div className="mt-1 space-y-1.5 pr-2 text-[12px] leading-[1.6] text-[var(--dcc-muted)] select-text">
+                  {thoughtSegments.map((seg, idx) => (
+                    <p key={idx} className="whitespace-pre-wrap break-words">
+                      {seg}
+                    </p>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

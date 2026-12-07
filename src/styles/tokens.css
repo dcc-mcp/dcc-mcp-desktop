@@ -1,3 +1,4 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -180,6 +181,498 @@ select:focus-visible {
   .magpie-tab-view,
   .dcc-route-flow,
   .dcc-pulse {
+    animation: none;
+  }
+}
+
+
+/* Personal Agent Studio Workbench Matte Tokens */
+
+
+
+
+
+:root,
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --dcc-titlebar: #111113;
+  --dcc-rail: #111113;
+  --dcc-rail-active: rgba(255, 255, 255, 0.09);
+  --dcc-rail-fg: #8b8b92;
+  --dcc-rail-fg-active: #f4f4f6;
+  --dcc-sidebar: #141417;
+  --dcc-canvas: #18181b;
+  --dcc-pane: #151518;
+  --dcc-card: #202024;
+  --dcc-bubble: #222227;
+  --dcc-user: #28282e;
+  --dcc-tab-active: #26262c;
+  --dcc-hover: rgba(255, 255, 255, 0.055);
+  --dcc-active: rgba(255, 255, 255, 0.09);
+  --dcc-divider: rgba(255, 255, 255, 0.08);
+  --dcc-card-border: rgba(255, 255, 255, 0.095);
+  --dcc-splitter: rgba(255, 255, 255, 0.12);
+  --dcc-splitter-hover: rgba(255, 255, 255, 0.28);
+  --dcc-border-strong: rgba(255, 255, 255, 0.14);
+  --dcc-focus-border: rgba(255, 255, 255, 0.24);
+  --dcc-text: #f0f0f2;
+  --dcc-secondary: #b0b0b8;
+  --dcc-muted: #7e7e87;
+  --dcc-subtle: #5a5a63;
+  --dcc-ghost: rgba(237, 237, 239, 0.28);
+  --dcc-popover: #1e1e23;
+  --dcc-shadow-pop: 0 18px 44px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --dcc-code-pill: #16161a;
+  --dcc-code-pill-border: rgba(255, 255, 255, 0.13);
+  --dcc-code-block: #121215;
+  --dcc-table-head: rgba(255, 255, 255, 0.04);
+  --dcc-table-stripe: rgba(255, 255, 255, 0.018);
+  --dcc-syn-kw: #93c5fd;
+  --dcc-syn-str: #86efac;
+  --dcc-syn-num: #fcd34d;
+  --dcc-syn-flag: #fdba74;
+  --dcc-syn-cmt: #71717a;
+  --dcc-syn-key: #a5b4fc;
+  --dcc-send-bg: #f0f0f2;
+  --dcc-send-fg: #141416;
+  --dcc-ink-btn: #f0f0f2;
+  --dcc-ink-btn-fg: #141416;
+  --dcc-link: #7cb4ff;
+  --dcc-file-link: #8cbcff;
+  --dcc-desk-table: #1d1d21;
+}
+
+html[data-theme="light"] {
+  color-scheme: light;
+  --dcc-titlebar: #f5f5f3;
+  --dcc-rail: #f5f5f3;
+  --dcc-rail-active: rgba(20, 20, 19, 0.085);
+  --dcc-rail-fg: #666560;
+  --dcc-rail-fg-active: #141413;
+  --dcc-sidebar: #f8f8f6;
+  --dcc-canvas: #ffffff;
+  --dcc-pane: #fbfbfa;
+  --dcc-card: #f4f4f1;
+  --dcc-bubble: #f2f2ef;
+  --dcc-user: #ecece8;
+  --dcc-tab-active: #ffffff;
+  --dcc-hover: rgba(20, 20, 19, 0.05);
+  --dcc-active: rgba(20, 20, 19, 0.085);
+  --dcc-divider: rgba(20, 20, 19, 0.085);
+  --dcc-card-border: rgba(20, 20, 19, 0.105);
+  --dcc-splitter: rgba(20, 20, 19, 0.13);
+  --dcc-splitter-hover: rgba(20, 20, 19, 0.3);
+  --dcc-border-strong: rgba(20, 20, 19, 0.15);
+  --dcc-focus-border: rgba(20, 20, 19, 0.28);
+  --dcc-text: #141413;
+  --dcc-secondary: #4a4945;
+  --dcc-muted: #767570;
+  --dcc-subtle: #9c9b95;
+  --dcc-ghost: rgba(22, 22, 21, 0.28);
+  --dcc-popover: #ffffff;
+  --dcc-shadow-pop: 0 14px 38px rgba(0, 0, 0, 0.11), 0 0 0 1px rgba(0, 0, 0, 0.085);
+  --dcc-code-pill: #ffffff;
+  --dcc-code-pill-border: rgba(20, 20, 19, 0.14);
+  --dcc-code-block: #f7f7f4;
+  --dcc-table-head: rgba(20, 20, 19, 0.042);
+  --dcc-table-stripe: rgba(20, 20, 19, 0.018);
+  --dcc-syn-kw: #1d4ed8;
+  --dcc-syn-str: #15803d;
+  --dcc-syn-num: #b45309;
+  --dcc-syn-flag: #c2410c;
+  --dcc-syn-cmt: #78716c;
+  --dcc-syn-key: #3730a3;
+  --dcc-send-bg: #161615;
+  --dcc-send-fg: #ffffff;
+  --dcc-ink-btn: #161615;
+  --dcc-ink-btn-fg: #ffffff;
+  --dcc-link: #1a5fd6;
+  --dcc-file-link: #1a5fd6;
+  --dcc-desk-table: #ebebe7;
+}
+
+:root {
+  --dcc-font-sans: 'Inter', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+  --dcc-font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
+  --dcc-chat-weight: 440;
+  --dcc-composer-radius: 20px;
+  --dcc-reply-radius: 15px;
+  --dcc-user-radius: 16px;
+  font-family: var(--dcc-font-sans);
+  font-weight: 430;
+  font-synthesis: weight;
+  text-rendering: optimizeLegibility;
+  --dcc-connected: #22c55e;
+  --dcc-running: #3b82f6;
+  --dcc-warning: #f59e0b;
+  --dcc-failed: #ef4444;
+  --dcc-completed: #a1a1aa;
+  --dcc-bright: 1;
+}
+
+html[data-chat-font="antigravity-sans"] {
+  --dcc-font-sans: 'Google Sans', 'Plus Jakarta Sans', 'Inter', 'Segoe UI Variable Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --dcc-chat-weight: 450;
+}
+
+html[data-chat-font="crisp-medium"] {
+  --dcc-chat-weight: 500;
+}
+
+/* ==========================================================================
+   CUSTOM CHAT & COMPOSER SKINS (Codex + Antigravity + DCC Matte Presets)
+   Strictly matte surfaces — zero neon glow, zero purple-blue gradients.
+   ========================================================================== */
+
+/* 1. Codex Minimal (Clean borderless assistant canvas + crisp floating pill composer) */
+html[data-chat-skin="codex-minimal"] {
+  --dcc-composer-radius: 22px;
+  --dcc-user-radius: 18px;
+}
+
+/* 2. Antigravity Studio (Asymmetric user speech-tail + tactile card + Cobalt send pill) */
+html[data-chat-skin="antigravity-studio"] {
+  --dcc-composer-radius: 18px;
+  --dcc-reply-radius: 16px;
+  --dcc-user-radius: 16px 16px 4px 16px;
+  --dcc-send-bg: #2563eb;
+  --dcc-send-fg: #ffffff;
+}
+html[data-theme="dark"][data-chat-skin="antigravity-studio"] {
+  --dcc-send-bg: #3b82f6;
+  --dcc-send-fg: #ffffff;
+  --dcc-card: #1e2026;
+  --dcc-user: #272a33;
+}
+
+/* 3. Graphite DCC Viewport (Precision 10px corners + high-contrast Houdini/Maya slate) */
+html[data-chat-skin="graphite-dcc"] {
+  --dcc-composer-radius: 11px;
+  --dcc-reply-radius: 10px;
+  --dcc-user-radius: 10px;
+}
+html[data-theme="dark"][data-chat-skin="graphite-dcc"] {
+  --dcc-canvas: #141517;
+  --dcc-card: #1b1d21;
+  --dcc-user: #23262c;
+  --dcc-card-border: rgba(255, 255, 255, 0.13);
+}
+
+/* 4. Warm Editorial Paper (Warm stone/parchment undertones for long reading) */
+html[data-theme="dark"][data-chat-skin="warm-editorial"] {
+  --dcc-canvas: #1c1b19;
+  --dcc-sidebar: #171614;
+  --dcc-pane: #181715;
+  --dcc-card: #242320;
+  --dcc-user: #2c2a26;
+  --dcc-composer-radius: 20px;
+}
+html[data-theme="light"][data-chat-skin="warm-editorial"] {
+  --dcc-canvas: #faf8f4;
+  --dcc-sidebar: #f3f0ea;
+  --dcc-pane: #f6f3ed;
+  --dcc-card: #efece5;
+  --dcc-user: #e5e1d8;
+  --dcc-composer-radius: 20px;
+}
+
+/* 5. Compact TD Terminal (Dense engineering spacing + crisp technical borders) */
+html[data-chat-skin="compact-td"] {
+  --dcc-composer-radius: 12px;
+  --dcc-reply-radius: 11px;
+  --dcc-user-radius: 11px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  overflow: hidden;
+  background: var(--dcc-canvas);
+  color: var(--dcc-text);
+  filter: brightness(var(--dcc-bright));
+}
+
+body.tray-body,
+body.pet-body {
+  background: transparent !important;
+  filter: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+/* Never draw ugly inner rectangular browser focus outlines inside custom inputs/composers */
+input:focus,
+input:focus-visible,
+textarea:focus,
+textarea:focus-visible,
+select:focus,
+select:focus-visible {
+  outline: none !important;
+  box-shadow: none;
+}
+
+button:focus-visible {
+  outline: 1px solid var(--dcc-border-strong);
+  outline-offset: 2px;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--dcc-border-strong);
+  border-radius: 99px;
+}
+
+.font-mono-tabular {
+  font-family: var(--dcc-font-mono);
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Editorial GFM Prose Typography System (Codex / Claude Desktop / Linear standard) */
+.dcc-prose {
+  font-family: var(--dcc-font-sans);
+  font-weight: var(--dcc-chat-weight, 440);
+  font-size: clamp(14px, 0.35vw + 13.2px, 14.75px);
+  line-height: 1.72;
+  letter-spacing: 0.004em;
+  color: var(--dcc-text);
+  overflow-wrap: anywhere;
+  word-break: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.dcc-prose-user {
+  font-weight: var(--dcc-chat-weight, 440);
+  font-size: clamp(14px, 0.3vw + 13.2px, 14.5px);
+  line-height: 1.64;
+}
+
+.dcc-prose > *:first-child {
+  margin-top: 0 !important;
+}
+
+.dcc-prose > *:last-child {
+  margin-bottom: 0 !important;
+}
+
+.dcc-prose p {
+  margin: 0.62em 0;
+}
+
+.dcc-prose h1 {
+  font-size: clamp(16.5px, 1.1vw + 12px, 18.5px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.36;
+  margin: 1.3em 0 0.58em;
+  padding-bottom: 0.36em;
+  border-bottom: 1px solid var(--dcc-divider);
+}
+
+.dcc-prose h2 {
+  font-size: clamp(15px, 1vw + 11.2px, 16.25px);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+  margin: 1.28em 0 0.52em;
+  padding-bottom: 0.32em;
+  border-bottom: 1px solid var(--dcc-divider);
+}
+
+.dcc-prose h3 {
+  font-size: clamp(14px, 0.92vw + 10.6px, 15px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.45;
+  margin: 1.05em 0 0.38em;
+}
+
+.dcc-prose h4 {
+  font-size: 13.75px;
+  font-weight: 600;
+  margin: 0.85em 0 0.3em;
+  color: var(--dcc-secondary);
+}
+
+.dcc-prose ul {
+  list-style-type: disc;
+  padding-left: 1.35rem;
+  margin: 0.58em 0;
+}
+
+.dcc-prose ol {
+  list-style-type: decimal;
+  padding-left: 1.45rem;
+  margin: 0.58em 0;
+}
+
+.dcc-prose li {
+  margin: 0.3em 0;
+  padding-left: 0.15rem;
+}
+
+.dcc-prose li::marker {
+  color: var(--dcc-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.dcc-prose li > p {
+  margin: 0.22em 0;
+}
+
+.dcc-prose ul ul,
+.dcc-prose ol ul {
+  list-style-type: circle;
+  margin: 0.24em 0;
+}
+
+.dcc-prose ul ol,
+.dcc-prose ol ol {
+  margin: 0.24em 0;
+}
+
+.dcc-prose li.task-list-item {
+  list-style-type: none;
+  margin-left: -1.15rem;
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.dcc-prose table code {
+  white-space: nowrap;
+}
+
+@keyframes dcc-route-flow {
+  to { stroke-dashoffset: -36; }
+}
+
+@keyframes dcc-pulse {
+  0%, 100% { opacity: 0.38; }
+  50% { opacity: 1; }
+}
+
+@keyframes dcc-wave {
+  0%, 100% { transform: scaleY(0.32); }
+  50% { transform: scaleY(1); }
+}
+
+@keyframes dcc-paw-slam {
+  0%, 100% { transform: translateY(0) scale(1); }
+  45% { transform: translateY(8px) scale(1.14, 0.86); }
+}
+
+@keyframes dcc-voxy-bob {
+  0%, 100% { transform: translateY(2%) scale(1.02, 0.98) rotate(0deg); }
+  25% { transform: translateY(-7%) scale(0.985, 1.025) rotate(-1.8deg); }
+  50% { transform: translateY(-10%) scale(0.98, 1.03) rotate(0deg); }
+  75% { transform: translateY(-5%) scale(0.99, 1.015) rotate(1.8deg); }
+}
+
+@keyframes dcc-voxy-active {
+  0%, 100% { transform: translateY(2%) scale(1.05, 0.94) rotate(-2.5deg); }
+  50% { transform: translateY(-13%) scale(0.95, 1.06) rotate(2.5deg); }
+}
+
+@keyframes dcc-voxy-blink {
+  0%, 42%, 48%, 54%, 100% { transform: scaleY(1); }
+  45%, 51% { transform: scaleY(0.08); }
+}
+
+@keyframes dcc-voxy-gaze {
+  0%, 30%, 100% { transform: translate(0, 0); }
+  40%, 58% { transform: translate(0.07px, -0.02px); }
+  68%, 86% { transform: translate(-0.07px, 0.01px); }
+}
+
+@keyframes dcc-voxy-accessory {
+  0%, 100% { transform: rotate(0deg) translateY(0); }
+  35% { transform: rotate(-6deg) translateY(-0.04px); }
+  70% { transform: rotate(6deg) translateY(-0.02px); }
+}
+
+@keyframes dcc-voxy-shadow-pulse {
+  0%, 100% { transform: scaleX(1.04); opacity: 0.26; }
+  50% { transform: scaleX(0.76); opacity: 0.13; }
+}
+
+@keyframes dcc-cam-flash {
+  0% { opacity: 0.65; }
+  100% { opacity: 0; }
+}
+
+.dcc-route-flow { animation: dcc-route-flow 1.25s linear infinite; }
+.dcc-pulse { animation: dcc-pulse 1.5s ease-in-out infinite; }
+.dcc-wave-bar { animation: dcc-wave 0.72s ease-in-out infinite; }
+.dcc-voxy-bob { transform-box: fill-box; transform-origin: center bottom; animation: dcc-voxy-bob 2.5s ease-in-out infinite; }
+.dcc-voxy-bob-fast { transform-box: fill-box; transform-origin: center bottom; animation: dcc-voxy-active 0.68s ease-in-out infinite; }
+.dcc-voxy-eyes { transform-box: fill-box; transform-origin: center; animation: dcc-voxy-blink 3.8s ease-in-out infinite; }
+.dcc-voxy-pupils { animation: dcc-voxy-gaze 5.4s ease-in-out infinite; }
+.dcc-voxy-ears { transform-box: fill-box; transform-origin: center bottom; animation: dcc-voxy-accessory 2.4s ease-in-out infinite; }
+.dcc-voxy-shadow { transform-origin: center; animation: dcc-voxy-shadow-pulse 2.5s ease-in-out infinite; }
+.dcc-paw-hit { transform-box: fill-box; transform-origin: center; animation: dcc-paw-slam 160ms ease-out; }
+.dcc-paw-loop { transform-box: fill-box; transform-origin: center; animation: dcc-paw-slam 200ms ease-in-out infinite; }
+.dcc-paw-loop-alt { transform-box: fill-box; transform-origin: center; animation: dcc-paw-slam 200ms 100ms ease-in-out infinite; }
+.dcc-cam-flash { animation: dcc-cam-flash 320ms ease-out; }
+
+.tray-window,
+.magpie-panel {
+  background: #17171a;
+  border: 1px solid #303036;
+  border-radius: 11px;
+  box-shadow: 0 18px 48px rgb(0 0 0 / 48%);
+  animation: magpie-panel-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.magpie-tab-view {
+  animation: magpie-tab-glide 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes magpie-tab-glide {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes magpie-panel-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .magpie-panel,
+  .magpie-tab-view,
+  .dcc-route-flow,
+  .dcc-pulse,
+  .dcc-wave-bar,
+  .dcc-voxy-bob,
+  .dcc-voxy-bob-fast,
+  .dcc-paw-hit,
+  .dcc-paw-loop,
+  .dcc-paw-loop-alt {
     animation: none;
   }
 }

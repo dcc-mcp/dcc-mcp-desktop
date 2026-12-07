@@ -30,6 +30,7 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
     let server = sidecar_version(app, "dcc-mcp-server", &["--version"]).await;
     let cli = sidecar_version(app, crate::sidecar::CLI_SIDECAR, &["--version"]).await;
     let buddy = sidecar_version(app, crate::sidecar::BUDDY_SIDECAR, &["--version"]).await;
+    let cuemesh = probe_cuemesh_version();
     let cua = check_dcc_cua(app).await;
     let core_release = pinned_release_tag("dcc-mcp-server");
     let embedded_sdk_version = dcc_mcp_gateway::GatewayConfig::default().server_version;
@@ -91,6 +92,15 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
             update_supported: cua.update_supported,
         },
         ComponentVersionStatus {
+            id: "cuemesh".to_string(),
+            label: "CueMesh Kernel".to_string(),
+            version: cuemesh.0,
+            path: cuemesh.1,
+            status: cuemesh.2,
+            managed_by: "CueMesh runtime updater".to_string(),
+            update_supported: true,
+        },
+        ComponentVersionStatus {
             id: "core".to_string(),
             label: "dcc-mcp-core release".to_string(),
             status: if core_release.is_some() {
@@ -145,6 +155,47 @@ fn first_line(bytes: &[u8]) -> Option<String> {
         .map(str::trim)
         .find(|line| !line.is_empty())
         .map(ToOwned::to_owned)
+}
+
+fn probe_cuemesh_version() -> (Option<String>, Option<String>, String) {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(if cfg!(windows) {
+                "cuemesh.exe"
+            } else {
+                "cuemesh"
+            }));
+        }
+    }
+    if let Some(path_os) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_os) {
+            let bin = dir.join(if cfg!(windows) {
+                "cuemesh.exe"
+            } else {
+                "cuemesh"
+            });
+            if bin.is_file() {
+                candidates.push(bin);
+                break;
+            }
+        }
+    }
+    for cand in candidates {
+        if !cand.is_file() {
+            continue;
+        }
+        if let Ok(out) = std::process::Command::new(&cand).arg("--version").output() {
+            if out.status.success() {
+                return (
+                    first_line(&out.stdout),
+                    Some(cand.to_string_lossy().into_owned()),
+                    "installed".to_string(),
+                );
+            }
+        }
+    }
+    (None, None, "external-or-not-found".to_string())
 }
 
 pub async fn check_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> RuntimeUpdateStatus {

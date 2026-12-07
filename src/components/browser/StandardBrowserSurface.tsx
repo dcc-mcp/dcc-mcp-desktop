@@ -1,0 +1,438 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Download,
+  ExternalLink,
+  Globe,
+  KeyRound,
+  Lock,
+  MousePointerClick,
+  RotateCw,
+} from 'lucide-react';
+import {
+  type BrowserAuthLiveStatus,
+  embeddedBrowserAction,
+  fetchBrowserAuthLiveStatus,
+  isTauriRuntime,
+  launchSharedCdpBrowser,
+  LIVE_BRIDGE_HTTP,
+  openExternalUrl,
+  syncEmbeddedBrowser,
+} from '../../api/workbenchCommands';
+import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import type { RightTab } from '../../types/workbench';
+
+function normalizeNavigationInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return 'about:blank';
+  if (/^https?:\/\//i.test(trimmed) || /^about:/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/.*)?$/i.test(trimmed)) {
+    return `http://${trimmed}`;
+  }
+  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(trimmed) && !/\s/.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return `https://www.bing.com/search?q=${encodeURIComponent(trimmed)}`;
+}
+
+/**
+ * Standard Full-Kernel Built-in Browser Surface (`StandardBrowserSurface`):
+ * - Uses the genuine standard browser engine directly — NO stripped-down "simplified Markdown/Reader" view!
+ * - In Tauri v2 Desktop: mounts a real native child `Webview` (Windows Edge/Chromium WebView2 / macOS WKWebView)
+ *   over the exact pane bounds with persistent login profile (`~/.dcc-buddy/browser-profile`), full JS/CSS/WebGL/video,
+ *   and zero `X-Frame-Options` restrictions.
+ * - In Web / Dev Preview Runtime: renders the standard Chromium viewport frame directly (transparently stripping
+ *   framing headers via `/api/web-proxy` only for external origins that forbid cross-origin framing, preserving
+ *   100% of original HTML/CSS/JS styling).
+ */
+export function StandardBrowserSurface({
+  tab,
+  anyModalOpen,
+  onOpenLightbox,
+}: {
+  tab: RightTab;
+  anyModalOpen: boolean;
+  onOpenLightbox: (url: string) => void;
+}) {
+  const {
+    rightPaneCollapsed,
+    runtimeConfig,
+    openBrowserTab,
+    setQuotedSelection,
+    showToast,
+  } = useWorkbenchStore();
+
+  const activeUrl = tab.url || 'https://github.com/dcc-mcp/dcc-mcp-desktop';
+  const [addressInput, setAddressInput] = useState(activeUrl);
+  const [addressFocused, setAddressFocused] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [historyStack, setHistoryStack] = useState<string[]>([activeUrl]);
+  const [historyIdx, setHistoryIdx] = useState(0);
+  const [authPopoverOpen, setAuthPopoverOpen] = useState(false);
+  const [authStatus, setAuthStatus] = useState<BrowserAuthLiveStatus | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    setAddressInput(activeUrl);
+    setHistoryStack((prev) => {
+      if (prev[historyIdx] === activeUrl) return prev;
+      const next = [...prev.slice(0, historyIdx + 1), activeUrl];
+      setHistoryIdx(next.length - 1);
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeUrl]);
+
+  useEffect(() => {
+    if (!authPopoverOpen) return;
+    void fetchBrowserAuthLiveStatus().then(setAuthStatus);
+  }, [authPopoverOpen]);
+
+  const isVideoUrl = useMemo(
+    () =>
+      Boolean(
+        /\.(mp4|webm|mov)(\?.*)?$/i.test(activeUrl) ||
+          (activeUrl.includes('/api/media?') &&
+            /\.(mp4|webm|mov)(?:$|&)/i.test(decodeURIComponent(activeUrl))),
+      ),
+    [activeUrl],
+  );
+
+  const isImageUrl = useMemo(
+    () =>
+      Boolean(
+        !isVideoUrl &&
+          (/\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i.test(activeUrl) ||
+            activeUrl.includes('/api/image-preview?') ||
+            activeUrl.includes('/api/media?')),
+      ),
+    [activeUrl, isVideoUrl],
+  );
+
+  const isLoopbackUrl = useMemo(
+    () => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/i.test(activeUrl),
+    [activeUrl],
+  );
+
+  const shouldMountNativeKernel = Boolean(
+    isTauriRuntime() &&
+      !rightPaneCollapsed &&
+      !isImageUrl &&
+      !isVideoUrl &&
+      !anyModalOpen &&
+      !authPopoverOpen &&
+      activeUrl,
+  );
+
+  // Sync exact native child WebView2 bounds in Tauri Desktop
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+
+    const syncBounds = () => {
+      const el = containerRef.current;
+      if (!el || !shouldMountNativeKernel) {
+        void syncEmbeddedBrowser({
+          url: activeUrl || 'about:blank',
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+          visible: false,
+        });
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      void syncEmbeddedBrowser({
+        url: activeUrl,
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.max(0, Math.round(rect.width)),
+        height: Math.max(0, Math.round(rect.height)),
+        visible: rect.width > 40 && rect.height > 40,
+      });
+    };
+
+    syncBounds();
+    const ro = new ResizeObserver(() => syncBounds());
+    if (containerRef.current) ro.observe(containerRef.current);
+    window.addEventListener('resize', syncBounds);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', syncBounds);
+      void syncEmbeddedBrowser({
+        url: activeUrl || 'about:blank',
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        visible: false,
+      });
+    };
+  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed]);
+
+  const navigateTo = (rawTarget: string) => {
+    const normalized = normalizeNavigationInput(rawTarget);
+    const shortTitle = normalized
+      .replace(/^https?:\/\//i, '')
+      .replace(/\/$/, '')
+      .slice(0, 28);
+    openBrowserTab(normalized, shortTitle || '网页');
+  };
+
+  const handleBack = () => {
+    if (isTauriRuntime()) {
+      void embeddedBrowserAction('back');
+    }
+    if (historyIdx > 0) {
+      const prevUrl = historyStack[historyIdx - 1]!;
+      setHistoryIdx(historyIdx - 1);
+      openBrowserTab(prevUrl, prevUrl.replace(/^https?:\/\//i, '').slice(0, 28));
+    }
+  };
+
+  const handleForward = () => {
+    if (isTauriRuntime()) {
+      void embeddedBrowserAction('forward');
+    }
+    if (historyIdx + 1 < historyStack.length) {
+      const nextUrl = historyStack[historyIdx + 1]!;
+      setHistoryIdx(historyIdx + 1);
+      openBrowserTab(nextUrl, nextUrl.replace(/^https?:\/\//i, '').slice(0, 28));
+    }
+  };
+
+  const handleReload = () => {
+    if (isTauriRuntime()) {
+      void embeddedBrowserAction('reload');
+    }
+    setReloadNonce((n) => n + 1);
+  };
+
+  const displayOmnibox = addressFocused
+    ? addressInput
+    : addressInput.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+
+  const isHttps = /^https:\/\//i.test(activeUrl);
+
+  // In non-Tauri browser preview mode, loopback renders directly; external sites pass through full HTML/CSS/JS web-proxy so X-Frame-Options never blocks standard rendering
+  const standardFrameSrc = isLoopbackUrl
+    ? activeUrl
+    : `${LIVE_BRIDGE_HTTP}/api/web-proxy?url=${encodeURIComponent(activeUrl)}`;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
+      {/* Standard Browser Navigation Chrome (Back / Forward / Reload / Omnibox / Session / External) */}
+      <div className="relative flex h-[40px] shrink-0 items-center gap-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2.5 text-[12px] select-none">
+        <button
+          type="button"
+          disabled={!isTauriRuntime() && historyIdx <= 0}
+          onClick={handleBack}
+          title="后退"
+          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-35"
+        >
+          <ArrowLeft size={13.5} />
+        </button>
+
+        <button
+          type="button"
+          disabled={!isTauriRuntime() && historyIdx + 1 >= historyStack.length}
+          onClick={handleForward}
+          title="前进"
+          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-35"
+        >
+          <ArrowRight size={13.5} />
+        </button>
+
+        <button
+          type="button"
+          onClick={handleReload}
+          title="重新加载"
+          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+        >
+          <RotateCw size={12.5} />
+        </button>
+
+        {/* Standard Browser Omnibox (URL or Search Query) */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            navigateTo(addressInput);
+          }}
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1 transition-colors focus-within:border-[var(--dcc-focus-border)]"
+        >
+          {isHttps ? (
+            <Lock size={11.5} className="shrink-0 text-[#22c55e]" />
+          ) : (
+            <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+          )}
+          <input
+            type="text"
+            value={displayOmnibox}
+            onFocus={() => setAddressFocused(true)}
+            onBlur={() => setAddressFocused(false)}
+            onChange={(e) => setAddressInput(e.target.value)}
+            placeholder="输入网址或搜索内容…"
+            className="w-full min-w-0 bg-transparent font-mono-tabular text-[12px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)]"
+          />
+        </form>
+
+        {/* Persistent Login Profile & Session Popover */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setAuthPopoverOpen((v) => !v)}
+            title="标准浏览器内核登录态与持久化 Profile"
+            className={`grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md transition-colors ${
+              authPopoverOpen
+                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <KeyRound size={13} />
+          </button>
+
+          {authPopoverOpen && (
+            <div
+              className="absolute right-0 top-[34px] z-40 w-[300px] space-y-2.5 rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-3 text-[11.5px]"
+              style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+            >
+              <div className="font-semibold text-[var(--dcc-text)]">
+                标准 Chromium / WebView2 浏览器内核
+              </div>
+              <div className="rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[11px]">
+                <div className="flex items-center justify-between font-medium text-[var(--dcc-text)]">
+                  <span>持久化用户数据目录</span>
+                  <span className="font-mono-tabular text-[10px] text-[#22c55e]">
+                    {isTauriRuntime() ? '● WebView2 原生内核' : '● 标准 Chromium 渲染'}
+                  </span>
+                </div>
+                <div className="mt-0.5 truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                  {authStatus?.webviewProfileDir || '~/.dcc-buddy/browser-profile'}
+                </div>
+              </div>
+
+              <div className="rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[11px]">
+                <div className="flex items-center justify-between font-medium text-[var(--dcc-text)]">
+                  <span>本机 Chrome / Edge 登录态同步</span>
+                  <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                    {authStatus?.cdpOnline ? '● CDP 已连接' : '可选'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const msg = await launchSharedCdpBrowser('chrome', 9222, activeUrl);
+                    if (!isTauriRuntime()) {
+                      await navigator.clipboard.writeText(msg).catch(() => undefined);
+                      showToast('已复制 Chrome CDP 登录态桥接命令');
+                    } else {
+                      showToast(msg);
+                    }
+                  }}
+                  className="mt-1.5 rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                >
+                  {isTauriRuntime() ? '同步本机 Chrome 会话' : '复制 CDP 启动命令'}
+                </button>
+              </div>
+
+              {runtimeConfig?.browserAuth?.authorizedDomains && (
+                <div className="flex flex-wrap gap-1">
+                  {runtimeConfig.browserAuth.authorizedDomains.slice(0, 5).map((dom) => (
+                    <span
+                      key={dom}
+                      className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]"
+                    >
+                      {dom}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            const a = document.createElement('a');
+            a.href = activeUrl;
+            a.download = activeUrl.split('?')[0]!.split('/').pop() || 'download';
+            a.target = '_blank';
+            a.rel = 'noreferrer';
+            a.click();
+          }}
+          title="下载当前资源"
+          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+        >
+          <Download size={13} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setQuotedSelection(`[网页上下文: ${activeUrl}]`);
+            showToast('已引用当前浏览器网址到对话框');
+          }}
+          title="引用当前网页到对话"
+          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+        >
+          <MousePointerClick size={13} />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void openExternalUrl(activeUrl)}
+          title="在系统默认浏览器中打开"
+          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+        >
+          <ExternalLink size={13} />
+        </button>
+      </div>
+
+      {/* Genuine Standard Browser Viewport (Native Tauri WebView2 Child Surface OR Full-Engine Frame) */}
+      <div
+        ref={containerRef}
+        className="relative min-h-0 flex-1 overflow-hidden bg-white dark:bg-[#141417]"
+      >
+        {isVideoUrl ? (
+          <div className="flex h-full w-full items-center justify-center overflow-auto bg-black p-4">
+            <video
+              key={`${activeUrl}-${reloadNonce}`}
+              src={activeUrl}
+              controls
+              autoPlay
+              playsInline
+              preload="metadata"
+              className="max-h-full max-w-full rounded-[10px] bg-black object-contain"
+            />
+          </div>
+        ) : isImageUrl ? (
+          <div className="flex h-full w-full items-center justify-center overflow-auto bg-[#141417] p-4">
+            <img
+              key={`${activeUrl}-${reloadNonce}`}
+              src={activeUrl}
+              alt={tab.title}
+              onClick={() => onOpenLightbox(activeUrl)}
+              className="max-h-full max-w-full cursor-zoom-in rounded-[10px] object-contain"
+            />
+          </div>
+        ) : (
+          !shouldMountNativeKernel && (
+            <iframe
+              ref={iframeRef}
+              key={`${activeUrl}-${reloadNonce}`}
+              src={standardFrameSrc}
+              title={tab.title}
+              allow="autoplay; clipboard-read; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+              className="h-full w-full border-0 bg-white"
+            />
+          )
+        )}
+      </div>
+    </div>
+  );
+}

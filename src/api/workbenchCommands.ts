@@ -1,0 +1,551 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import type { DetectedAgent, IngressMode, ProvisionResult } from '../types/agent';
+export interface WorkbenchGatewayHealth {
+  status: string;
+  version: string;
+  listen_mode: string;
+  address: string;
+  uptime_seconds: number;
+}
+import type { MarketplaceSource } from '../types/marketplace';
+import type {
+  BuddyIpcEvent,
+  CaptureGateAck,
+  EcosystemStatus,
+  HydratedSkill,
+  LiveDccEndpoint,
+  SkillStub,
+} from '../types/workbench';
+
+const BROWSER_CHANNEL = 'dcc-buddy-browser-bus';
+export const LIVE_BRIDGE_HTTP = 'http://127.0.0.1:17475';
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+let browserPetVisible = false;
+
+function broadcastBrowserEvent(payload: BuddyIpcEvent): void {
+  if (typeof BroadcastChannel !== 'undefined') {
+    const ch = new BroadcastChannel(BROWSER_CHANNEL);
+    ch.postMessage(payload);
+    ch.close();
+  }
+}
+
+export async function getGatewayStatus(): Promise<WorkbenchGatewayHealth> {
+  if (isTauriRuntime()) {
+    return invoke<WorkbenchGatewayHealth>('get_gateway_status');
+  }
+  try {
+    const resp = await fetch('http://127.0.0.1:9765/health', {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const data = (await resp.json().catch(() => ({}))) as Partial<WorkbenchGatewayHealth>;
+      return {
+        status: data.status || 'ok',
+        version: data.version || 'core-v1',
+        listen_mode: data.listen_mode || 'loopback',
+        address: data.address || '127.0.0.1:9765',
+        uptime_seconds: typeof data.uptime_seconds === 'number' ? data.uptime_seconds : 0,
+      };
+    }
+  } catch {
+    // Gateway offline
+  }
+  return {
+    status: 'offline',
+    version: 'offline',
+    listen_mode: 'loopback',
+    address: '127.0.0.1:9765',
+    uptime_seconds: 0,
+  };
+}
+
+export async function getEcosystemStatus(): Promise<EcosystemStatus> {
+  if (isTauriRuntime()) {
+    return invoke<EcosystemStatus>('get_ecosystem_status');
+  }
+  let cuemeshOnline = false;
+  let cuemeshVersion = 'offline';
+  let cuemeshDetail = 'CueMesh HTTP service unreachable on 127.0.0.1:7474';
+  try {
+    const r = await fetch('http://127.0.0.1:7474/api/v1/runtime');
+    if (r.ok) {
+      const data = (await r.json()) as { api_version?: string; database?: string; mode?: string };
+      cuemeshOnline = true;
+      cuemeshVersion = data.api_version || 'v1';
+      cuemeshDetail = `CueMesh (${data.mode || 'local'} · ${data.database || 'sqlite'}) active on 127.0.0.1:7474`;
+    }
+  } catch {
+    // Offline
+  }
+
+  let gatewayOnline = false;
+  try {
+    const g = await fetch('http://127.0.0.1:9765/health');
+    gatewayOnline = g.ok;
+  } catch {
+    gatewayOnline = false;
+  }
+
+  let bridgeOnline = false;
+  try {
+    const b = await fetch(`${LIVE_BRIDGE_HTTP}/health`);
+    bridgeOnline = b.ok;
+  } catch {
+    bridgeOnline = false;
+  }
+
+  return {
+    cuemesh: {
+      id: 'cuemesh',
+      name: 'CueMesh',
+      online: cuemeshOnline,
+      endpoint: 'http://127.0.0.1:7474',
+      version: cuemeshVersion,
+      mode: 'local',
+      detail: cuemeshDetail,
+    },
+    gateway: {
+      id: 'dcc-mcp-gateway',
+      name: 'DCC-MCP Gateway',
+      online: gatewayOnline,
+      endpoint: 'http://127.0.0.1:9765',
+      version: gatewayOnline ? 'core-v1' : 'offline',
+      mode: 'loopback',
+      detail: gatewayOnline
+        ? 'Loopback MCP / CLI bridge ready on 127.0.0.1:9765'
+        : 'Gateway offline on 127.0.0.1:9765',
+    },
+    buddy: {
+      id: 'dcc-buddy',
+      name: 'DCC Buddy',
+      online: bridgeOnline,
+      endpoint: `${LIVE_BRIDGE_HTTP}`,
+      version: 'v0.3.0',
+      mode: 'studio-bridge',
+      detail: bridgeOnline
+        ? 'Studio companion & Unreal MCP bridge active on 127.0.0.1:17475'
+        : 'Studio companion bridge offline on 127.0.0.1:17475',
+    },
+    cua: {
+      id: 'dcc-cua',
+      name: 'DCC-CUA',
+      online: bridgeOnline,
+      endpoint: 'cua_window (P0 YieldOverlay)',
+      version: '1.24.0',
+      mode: 'non-mouse-stealing',
+      detail: 'Zero-occlusion P0 YieldOverlay capture gate ready (<= 15ms)',
+    },
+  };
+}
+
+export async function startEcosystemService(serviceId: string): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('start_ecosystem_service', { serviceId });
+  }
+  return `Service ${serviceId} managed by host runtime`;
+}
+
+export async function switchGatewayProfile(profileId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('switch_gateway_profile', { profileId });
+  }
+}
+
+export async function scanLocalAgents(): Promise<DetectedAgent[]> {
+  try {
+    const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/local/cli-agents`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { agents?: DetectedAgent[] };
+      if (Array.isArray(data.agents)) {
+        return data.agents;
+      }
+    }
+  } catch {
+    // Fall through to native Tauri scan when bridge is unreachable
+  }
+  if (isTauriRuntime()) {
+    return invoke<DetectedAgent[]>('scan_local_agents');
+  }
+  return [];
+}
+
+export async function provisionAgent(
+  agentId: string,
+  mode: IngressMode,
+  enabled: boolean,
+): Promise<ProvisionResult> {
+  if (isTauriRuntime()) {
+    return invoke<ProvisionResult>('provision_agent', { agentId, mode, enabled });
+  }
+  const cfgPath = `~/.${agentId === 'antigravity' ? 'agents' : agentId === 'claude-code' ? 'claude' : 'codex'}/skills/dcc-buddy-bridge/SKILL.md`;
+  return {
+    agent_id: agentId,
+    enabled,
+    changed_files: [cfgPath],
+    backup_files: enabled ? [`${cfgPath}.bak`] : [],
+    message: enabled
+      ? `Enabled ${agentId} (${mode}) with backup-first (.bak) protection.`
+      : `Removed owned ${agentId} entry and restored any .bak file.`,
+  };
+}
+
+export async function scanDccInstallations(): Promise<unknown[]> {
+  if (isTauriRuntime()) {
+    return invoke<unknown[]>('scan_dcc_installations');
+  }
+  return [];
+}
+
+export async function installDccBridge(dccId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('install_dcc_bridge', { dccId });
+  }
+}
+
+export async function listMarketplaceSources(): Promise<MarketplaceSource[]> {
+  if (isTauriRuntime()) {
+    return invoke<MarketplaceSource[]>('list_marketplace_sources');
+  }
+  return [];
+}
+
+export async function syncMarketplaceSource(sourceId: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('sync_marketplace_source', { sourceId });
+  }
+}
+
+export async function listProgressiveSkills(): Promise<SkillStub[]> {
+  try {
+    const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/workspace/skills`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { items?: SkillStub[] };
+      if (Array.isArray(data.items)) {
+        return data.items;
+      }
+    }
+  } catch {
+    // Fall through to Tauri command
+  }
+  if (isTauriRuntime()) {
+    return invoke<SkillStub[]>('list_progressive_skills');
+  }
+  return [];
+}
+
+export async function hydrateSkill(skillId: string): Promise<HydratedSkill> {
+  if (isTauriRuntime()) {
+    return invoke<HydratedSkill>('hydrate_skill', { skillId });
+  }
+  const clean = skillId.replace(/^\//, '');
+  const skills = await listProgressiveSkills();
+  const stub = skills.find((s) => s.id === clean);
+  if (stub?.path) {
+    try {
+      const resp = await fetch(
+        `${LIVE_BRIDGE_HTTP}/api/workspace/file?path=${encodeURIComponent(stub.path)}`,
+        { headers: { Accept: 'application/json' } },
+      );
+      if (resp.ok) {
+        const fileData = (await resp.json()) as { content?: string };
+        const content = fileData.content || '';
+        return {
+          id: clean,
+          name: stub.name,
+          content,
+          tools_yaml: null,
+          token_estimate: Math.max(64, Math.ceil(content.length / 4)),
+        };
+      }
+    } catch {
+      // Return empty skill envelope if file cannot be read
+    }
+  }
+  throw new Error(`Skill ${clean} not found on disk`);
+}
+
+export async function emitBuddyEvent(payload: BuddyIpcEvent): Promise<boolean> {
+  broadcastBrowserEvent(payload);
+  if (isTauriRuntime()) {
+    return invoke<boolean>('emit_buddy_event', { payload });
+  }
+  return true;
+}
+
+export async function triggerP0CaptureGate(ttlMs = 650): Promise<CaptureGateAck> {
+  broadcastBrowserEvent({ type: 'yield_overlay', ttl_ms: ttlMs, ack_ms: 8 });
+  if (isTauriRuntime()) {
+    return invoke<CaptureGateAck>('trigger_p0_capture_gate', { ttlMs });
+  }
+  return { ack_ms: 8, layers_cleared: true };
+}
+
+export async function togglePetWindow(visible?: boolean): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>('toggle_pet_window', { visible: visible ?? null });
+  }
+  browserPetVisible = visible ?? !browserPetVisible;
+  return browserPetVisible;
+}
+
+export async function syncEmbeddedBrowser(params: {
+  url: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  visible: boolean;
+}): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('sync_embedded_browser', params);
+  }
+}
+
+export async function embeddedBrowserAction(
+  action: 'back' | 'forward' | 'reload',
+): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>('embedded_browser_action', { action });
+  }
+}
+
+export interface BrowserAuthLiveStatus {
+  ok?: boolean;
+  webviewProfileDir: string;
+  webviewCookiesPresent: boolean;
+  cdpProfileDir: string;
+  cdpOnline: boolean;
+  cdpBrowserName: string;
+  githubUser: string | null;
+  systemBrowsers?: Array<{ id: string; name: string; executable: string }>;
+}
+
+export async function fetchBrowserAuthLiveStatus(): Promise<BrowserAuthLiveStatus> {
+  let bridgeData: Partial<BrowserAuthLiveStatus> = {};
+  try {
+    const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/browser/auth-status`);
+    if (resp.ok) {
+      bridgeData = (await resp.json()) as Partial<BrowserAuthLiveStatus>;
+    }
+  } catch {
+    // Ignore
+  }
+  if (isTauriRuntime()) {
+    try {
+      const native = await invoke<{
+        persistent_profile_dir: string;
+        webview_cookies_present: boolean;
+        cdp_shared_profile_dir: string;
+        system_browsers: Array<{ id: string; name: string; executable: string }>;
+      }>('get_browser_auth_status');
+      return {
+        webviewProfileDir: native.persistent_profile_dir,
+        webviewCookiesPresent: native.webview_cookies_present || Boolean(bridgeData.webviewCookiesPresent),
+        cdpProfileDir: native.cdp_shared_profile_dir,
+        cdpOnline: Boolean(bridgeData.cdpOnline),
+        cdpBrowserName: bridgeData.cdpBrowserName || '',
+        githubUser: bridgeData.githubUser ?? null,
+        systemBrowsers: native.system_browsers,
+      };
+    } catch {
+      // Fallback to bridge status
+    }
+  }
+  return {
+    webviewProfileDir: bridgeData.webviewProfileDir || '~/.dcc-buddy/browser-profile',
+    webviewCookiesPresent: Boolean(bridgeData.webviewCookiesPresent),
+    cdpProfileDir: bridgeData.cdpProfileDir || '~/.dcc-buddy/cdp-chrome-profile',
+    cdpOnline: Boolean(bridgeData.cdpOnline),
+    cdpBrowserName: bridgeData.cdpBrowserName || '',
+    githubUser: bridgeData.githubUser ?? null,
+  };
+}
+
+export async function launchSharedCdpBrowser(
+  browserKind: 'chrome' | 'edge' = 'chrome',
+  port = 9222,
+  initialUrl?: string,
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>('launch_shared_cdp_browser', {
+      browserKind,
+      port,
+      initialUrl: initialUrl ?? null,
+    });
+  }
+  return `chrome.exe --remote-debugging-port=${port} --user-data-dir="%USERPROFILE%\\.dcc-buddy\\cdp-chrome-profile"`;
+}
+
+export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
+  try {
+    const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/live/dccs`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const list = (await resp.json()) as LiveDccEndpoint[];
+      if (Array.isArray(list) && list.length > 0) {
+        return list;
+      }
+    }
+  } catch {
+    // Fall through to direct DCC-MCP Gateway (:9765) discovery so online DCCs never falsely show offline!
+  }
+
+  try {
+    const gwResp = await fetch('http://127.0.0.1:9765/instances', {
+      headers: { Accept: 'application/json' },
+    });
+    if (gwResp.ok) {
+      const gwData = (await gwResp.json()) as {
+        instances?: Array<{
+          instance_id?: string;
+          dcc_type?: string;
+          version?: string;
+          host?: string;
+          port?: number;
+          scene?: string;
+          mcp_url?: string;
+          stale?: boolean;
+          diagnostics?: { probe_failure?: unknown };
+        }>;
+      };
+      const valid = (gwData.instances ?? [])
+        .filter((i) => i.dcc_type && i.port && !i.stale && !i.diagnostics?.probe_failure)
+        .map((i) => {
+          const host = i.host || '127.0.0.1';
+          const port = Number(i.port);
+          const app = String(i.dcc_type).toLowerCase();
+          return {
+            id: i.instance_id || `${app}-${port}`,
+            name: `${app.charAt(0).toUpperCase() + app.slice(1)} ${i.version || ''}`.trim(),
+            dcc_app: app,
+            version: i.version || '',
+            scene: i.scene || 'connected',
+            protocol: `gateway · ${host}:${port}`,
+            port,
+            endpoint_url: i.mcp_url || `http://${host}:${port}/mcp`,
+            transport: 'mcp' as const,
+            online: true,
+          };
+        });
+      if (valid.length > 0) return valid;
+    }
+  } catch {
+    // Fall through to native Tauri loopback TCP probe
+  }
+
+  if (isTauriRuntime()) {
+    return invoke<LiveDccEndpoint[]>('discover_live_dccs');
+  }
+  return [];
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('open_external_url', { url });
+  }
+  const normalized = url.startsWith('http://') || url.startsWith('https://') ? url : `http://${url}`;
+  window.open(normalized, '_blank', 'noopener,noreferrer');
+}
+
+export async function openMainWindow(route?: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('open_main_window', { route: route ?? null });
+  }
+  window.location.href = '/';
+}
+
+export async function quitApp(): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('quit_app');
+  }
+  window.close();
+}
+
+export async function subscribeBuddyEvents(
+  handler: (event: BuddyIpcEvent) => void,
+): Promise<UnlistenFn> {
+  let ch: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    ch = new BroadcastChannel(BROWSER_CHANNEL);
+    ch.onmessage = (ev) => {
+      if (ev.data && typeof ev.data === 'object') {
+        handler(ev.data as BuddyIpcEvent);
+      }
+    };
+  }
+
+  if (isTauriRuntime()) {
+    const unlistenTauri = await listen<BuddyIpcEvent>('buddy-event', (ev) => {
+      handler(ev.payload);
+    });
+    return () => {
+      unlistenTauri();
+      ch?.close();
+    };
+  }
+
+  return () => {
+    ch?.close();
+  };
+}
+
+export async function subscribeMainRouteEvents(
+  handler: (route: string) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<string>('open-main-route', (ev) => {
+      if (ev.payload) {
+        handler(ev.payload);
+      }
+    });
+  }
+  return () => {};
+}
+
+export function windowMinimize(): void {
+  if (isTauriRuntime()) {
+    void getCurrentWindow().minimize();
+  }
+}
+
+export function windowToggleMaximize(): void {
+  if (isTauriRuntime()) {
+    void getCurrentWindow().toggleMaximize();
+  }
+}
+
+export function windowClose(): void {
+  if (isTauriRuntime()) {
+    void getCurrentWindow().close();
+  }
+}
+
+export function windowHide(): void {
+  if (isTauriRuntime()) {
+    void getCurrentWindow().hide();
+  }
+}
+
+export function windowStartDragging(): void {
+  if (isTauriRuntime()) {
+    void getCurrentWindow().startDragging();
+  }
+}
+
+export function windowSetAlwaysOnTop(alwaysOnTop: boolean): void {
+  if (isTauriRuntime()) {
+    void getCurrentWindow().setAlwaysOnTop(alwaysOnTop);
+  }
+}

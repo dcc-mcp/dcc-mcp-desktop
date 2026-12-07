@@ -1,0 +1,1696 @@
+import type {
+  ActivePersonalLane,
+  AutonomousTaskItem,
+  BotChannelBinding,
+  CueMeshAgentProfile,
+  CueMeshBotJob,
+  CueMeshRuntimeEntry,
+  DccAdapterInstallResult,
+  DccDeepLinkResult,
+  DccLiveFramePayload,
+  DccSceneObjectItem,
+  DccSetupStatus,
+  ExternalAgentMemoryItem,
+  FederationSyncStatus,
+  FeedCuratedItem,
+  FeedPreferences,
+  FeedResponse,
+  ImBotPlatform,
+  LoadedWorkspaceFile,
+  ModelOptionItem,
+  PersonalAgentBackend,
+  PersonalEpisodeSummary,
+  PersonalMemoryGauge,
+  PersonalMemoryOverview,
+  ProactiveRuntimeConfig,
+  RemoteMcpRegistryEntry,
+  SessionModelCatalog,
+  SkillStub,
+  StudioAutomationJob,
+  StudioPluginEntry,
+  StudioRuntimeConfig,
+  TraceLogEntry,
+  WebReaderPayload,
+  WorldSensorSnapshot,
+  WorkspaceFileItem,
+  WorkspaceGitDiff,
+} from '../types/workbench';
+
+export interface CueMeshRuntimeSummary {
+  product?: string;
+  mode?: string;
+  bind?: string;
+  api_version?: string;
+  database?: string;
+  storage?: string;
+}
+
+export interface CueMeshRawSession {
+  id: string;
+  agent_id: string;
+  status?: string;
+  title?: string | null;
+  created_at?: string;
+  updated_at: string;
+}
+
+export interface CueMeshRawMessage {
+  id: string;
+  role: string;
+  content: string;
+  run_id?: string;
+  seq?: number;
+  created_at?: string;
+  context?: {
+    kind?: string;
+    app?: string;
+    host?: string;
+    origin_source?: string;
+    bot_name?: string;
+    trigger_name?: string;
+    attrs?: Record<string, unknown>;
+  };
+}
+
+export interface CueMeshMessageHistory {
+  messages: CueMeshRawMessage[];
+  event_cursor: number;
+}
+
+export interface CueMeshRunRecord {
+  id: string;
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | string;
+  session_id?: string | null;
+  agent_id?: string | null;
+  output?: string | null;
+  error?: string | null;
+  options?: {
+    model?: string | null;
+    effort?: string | null;
+    tier?: string | null;
+  } | null;
+}
+
+export interface CueMeshPromptEvent {
+  seq: number;
+  event_type: string;
+  data: {
+    run_id?: string;
+    session_id?: string;
+    delta?: string;
+    message_id?: string;
+    role?: string;
+    model?: string;
+    effort?: string;
+    provider?: string;
+    error?: string | null;
+    status?: string;
+    title?: string;
+    detail?: string;
+    summary?: string;
+    tool_id?: string;
+    tool_name?: string;
+    kind?: string;
+    layers?: Record<string, unknown>;
+  };
+}
+
+export interface CueMeshEventPage {
+  events: CueMeshPromptEvent[];
+  next_after: number;
+}
+
+export interface CueMeshDccGatewayInstance {
+  id: string;
+  app: string;
+  label: string;
+  version?: string | null;
+  instance_type?: string | null;
+  host_pid?: number;
+  files?: string[];
+}
+
+interface RawAcpOption {
+  id: string;
+  name: string;
+  category: 'model' | 'thought_level' | string;
+  currentValue?: string | null;
+  options?: Array<
+    | { value: string; name: string }
+    | { group?: string; name?: string; options?: Array<{ value: string; name: string }> }
+  >;
+}
+
+function flattenAcpChoices(raw: RawAcpOption['options']): ModelOptionItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: ModelOptionItem[] = [];
+  for (const entry of raw) {
+    if ('value' in entry && typeof entry.value === 'string') {
+      items.push({ value: entry.value, label: entry.name || entry.value });
+    } else if ('options' in entry && Array.isArray(entry.options)) {
+      for (const nested of entry.options) {
+        items.push({ value: nested.value, label: nested.name || nested.value });
+      }
+    }
+  }
+  return items;
+}
+
+function makeIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `key_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export class CueMeshClient {
+  private baseUrl: string;
+  private studioBridgeUrl: string;
+  private bearerToken?: string;
+
+  constructor(
+    baseUrl = 'http://127.0.0.1:7474',
+    studioBridgeUrl = 'http://127.0.0.1:17475',
+    bearerToken?: string,
+  ) {
+    this.baseUrl = baseUrl.replace(/\/$/, '');
+    this.studioBridgeUrl = studioBridgeUrl.replace(/\/$/, '');
+    this.bearerToken = bearerToken;
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
+  setEndpoint(baseUrl: string, bearerToken?: string): void {
+    this.baseUrl = baseUrl.replace(/\/$/, '');
+    if (bearerToken !== undefined) {
+      this.bearerToken = bearerToken;
+    }
+  }
+
+  private headers(json = false, extra?: Record<string, string>): HeadersInit {
+    const h: Record<string, string> = { Accept: 'application/json' };
+    if (json) {
+      h['Content-Type'] = 'application/json';
+    }
+    if (this.bearerToken) {
+      h.Authorization = `Bearer ${this.bearerToken}`;
+    }
+    if (extra) {
+      Object.assign(h, extra);
+    }
+    return h;
+  }
+
+  private async requestJson<T>(
+    path: string,
+    init?: RequestInit & { jsonBody?: unknown; extraHeaders?: Record<string, string> },
+  ): Promise<{ data: T; etag: number | null }> {
+    const resp = await fetch(`${this.baseUrl}${path}`, {
+      method: init?.method ?? 'GET',
+      headers: this.headers(init?.jsonBody !== undefined, init?.extraHeaders),
+      body: init?.jsonBody !== undefined ? JSON.stringify(init.jsonBody) : init?.body,
+      signal: init?.signal,
+    });
+    if (!resp.ok) {
+      let detail = '';
+      try {
+        const errBody = (await resp.json()) as { error?: string };
+        if (errBody?.error) detail = `: ${errBody.error}`;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      throw new Error(`CueMesh HTTP ${resp.status} (${path})${detail}`);
+    }
+    const rawEtag = resp.headers.get('ETag');
+    const etag = rawEtag ? Number.parseInt(rawEtag.replace(/"/g, ''), 10) || null : null;
+    const text = await resp.text();
+    const data = (text ? JSON.parse(text) : null) as T;
+    return { data, etag };
+  }
+
+  async getRuntime(): Promise<CueMeshRuntimeSummary> {
+    const { data } = await this.requestJson<CueMeshRuntimeSummary>('/api/v1/runtime');
+    return data;
+  }
+
+  async listAgents(): Promise<CueMeshAgentProfile[]> {
+    const { data } = await this.requestJson<{ agents?: Array<Record<string, unknown>> }>('/api/v1/agents');
+    const list = Array.isArray(data?.agents) ? data.agents : [];
+    return list.map((raw) => {
+      const id = String(raw.id ?? '');
+      return {
+        id,
+        type: typeof raw.type === 'string' ? raw.type : 'generic',
+        name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : id,
+        provider: typeof raw.provider === 'string' ? raw.provider : null,
+        avatar: typeof raw.avatar === 'string' ? raw.avatar : null,
+        description: typeof raw.description === 'string' ? raw.description : '',
+        instructions: typeof raw.instructions === 'string' ? raw.instructions : '',
+        model: typeof raw.model === 'string' ? raw.model : null,
+        isLead: id === 'voxy-lead' || id === 'claude-lead',
+        capabilities: (raw.capabilities as CueMeshAgentProfile['capabilities']) ?? undefined,
+      };
+    });
+  }
+
+  async listRuntimes(): Promise<{
+    runtimes: CueMeshRuntimeEntry[];
+    installedCommands: Array<{ id: string; name: string; command: string }>;
+  }> {
+    const { data } = await this.requestJson<{
+      runtimes?: CueMeshRuntimeEntry[];
+      installed_commands?: Array<{ id: string; name: string; command: string }>;
+    }>('/api/v1/runtimes');
+    return {
+      runtimes: Array.isArray(data?.runtimes) ? data.runtimes : [],
+      installedCommands: Array.isArray(data?.installed_commands) ? data.installed_commands : [],
+    };
+  }
+
+  async createSpecialistAgent(params: {
+    templateId: string;
+    name: string;
+    avatar: string;
+    description: string;
+    instructions: string;
+  }): Promise<CueMeshAgentProfile> {
+    const { data } = await this.requestJson<Record<string, unknown>>('/api/v1/agents', {
+      method: 'POST',
+      jsonBody: {
+        template_id: params.templateId,
+        name: params.name.trim(),
+        avatar: params.avatar,
+        description: params.description.trim(),
+        instructions: params.instructions.trim(),
+      },
+    });
+    const id = String(data.id ?? '');
+    return {
+      id,
+      type: typeof data.type === 'string' ? data.type : 'generic',
+      name: typeof data.name === 'string' && data.name.trim() ? data.name : params.name,
+      provider: typeof data.provider === 'string' ? data.provider : null,
+      avatar: typeof data.avatar === 'string' ? data.avatar : params.avatar,
+      description: typeof data.description === 'string' ? data.description : params.description,
+      instructions: typeof data.instructions === 'string' ? data.instructions : params.instructions,
+      model: typeof data.model === 'string' ? data.model : null,
+      isLead: false,
+      templateId: params.templateId,
+    };
+  }
+
+  async updateAgentProfile(
+    agentId: string,
+    profile: { name: string; avatar: string; description: string; instructions: string },
+  ): Promise<void> {
+    const current = await this.requestJson<Record<string, unknown>>(
+      `/api/v1/agents/${encodeURIComponent(agentId)}`,
+    );
+    const headers: Record<string, string> = {};
+    if (current.etag !== null) {
+      headers['If-Match'] = `"${current.etag}"`;
+    }
+    await this.requestJson(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
+      method: 'PATCH',
+      extraHeaders: headers,
+      jsonBody: profile,
+    });
+  }
+
+  async listDccInstances(): Promise<CueMeshDccGatewayInstance[]> {
+    const { data } = await this.requestJson<{ instances?: CueMeshDccGatewayInstance[] }>(
+      '/api/v1/dcc/instances',
+    );
+    return Array.isArray(data?.instances) ? data.instances : [];
+  }
+
+  async listSessions(): Promise<CueMeshRawSession[]> {
+    const { data } = await this.requestJson<{ sessions?: CueMeshRawSession[] }>('/api/v1/sessions');
+    return Array.isArray(data?.sessions) ? data.sessions : [];
+  }
+
+  async listRuns(): Promise<CueMeshRunRecord[]> {
+    const { data } = await this.requestJson<{ runs?: CueMeshRunRecord[] }>('/api/v1/runs');
+    return Array.isArray(data?.runs) ? data.runs : [];
+  }
+
+  async createSession(agentId: string): Promise<CueMeshRawSession> {
+    const { data } = await this.requestJson<CueMeshRawSession>('/api/v1/sessions', {
+      method: 'POST',
+      jsonBody: { agent_id: agentId },
+    });
+    return data;
+  }
+
+  async forkSession(params: {
+    sourceSessionId: string;
+    targetAgentId: string;
+    throughSeq?: number;
+  }): Promise<CueMeshRawSession> {
+    const key = makeIdempotencyKey();
+    const body: Record<string, unknown> = {
+      agent_id: params.targetAgentId,
+      key,
+    };
+    if (params.throughSeq !== undefined) {
+      body.through_seq = params.throughSeq;
+    }
+    const { data } = await this.requestJson<{ session: CueMeshRawSession }>(
+      `/api/v1/sessions/${encodeURIComponent(params.sourceSessionId)}/fork`,
+      {
+        method: 'POST',
+        extraHeaders: { 'Idempotency-Key': key },
+        jsonBody: body,
+      },
+    );
+    return data.session;
+  }
+
+  async getSessionMessages(sessionId: string): Promise<CueMeshMessageHistory> {
+    const { data } = await this.requestJson<CueMeshMessageHistory>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
+    );
+    return {
+      messages: Array.isArray(data?.messages) ? data.messages : [],
+      event_cursor: typeof data?.event_cursor === 'number' ? data.event_cursor : -1,
+    };
+  }
+
+  async discoverModelCatalog(
+    agentId: string,
+    sessionId?: string,
+    backendOverride?: PersonalAgentBackend,
+  ): Promise<SessionModelCatalog> {
+    // 1. Query Studio Bridge unified model catalog (reads full ~/.claude/settings.json 70+ models + ~/.codex/models_cache.json + CueMesh run-options)
+    try {
+      const qs = backendOverride ? `?backend=${encodeURIComponent(backendOverride)}` : '';
+      const resp = await fetch(`${this.studioBridgeUrl}/api/models/catalog${qs}`);
+      if (resp.ok) {
+        const payload = (await resp.json()) as {
+          backend?: PersonalAgentBackend;
+          defaultModel?: string | null;
+          models?: Array<{ value: string; label: string }>;
+          efforts?: Array<{ value: string; label: string }>;
+        };
+        if (Array.isArray(payload.models) && payload.models.length > 0) {
+          const isCodex = (backendOverride || payload.backend) === 'codex';
+          const preferredDefault =
+            (payload.defaultModel &&
+            payload.models.some((m) => m.value === payload.defaultModel)
+              ? payload.defaultModel
+              : null) ||
+            (isCodex
+              ? payload.models[0].value
+              : payload.models.find((m) => m.value === 'sonnet')?.value ||
+                payload.models.find((m) => m.value.includes('claude-sonnet'))?.value ||
+                payload.models[0].value);
+          const efforts =
+            Array.isArray(payload.efforts) && payload.efforts.length > 0
+              ? payload.efforts
+              : [
+                  { value: 'low', label: 'Low' },
+                  { value: 'medium', label: 'Medium' },
+                  { value: 'high', label: 'High' },
+                ];
+          return {
+            source: 'run_options',
+            models: payload.models,
+            currentModel: preferredDefault,
+            efforts,
+            currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
+            tiers: ['standard'],
+            currentTier: 'standard',
+          };
+        }
+      }
+    } catch {
+      // Fall through to direct CueMesh discovery
+    }
+
+    // 2. Try session ACP options (Codex app-server live model + reasoning effort discovery)
+    if (sessionId) {
+      try {
+        const { data } = await this.requestJson<{ configOptions?: RawAcpOption[] }>(
+          `/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`,
+        );
+        const options = Array.isArray(data?.configOptions) ? data.configOptions : [];
+        const modelOpt = options.find((o) => o.category === 'model');
+        const effortOpt = options.find((o) => o.category === 'thought_level');
+        const models = flattenAcpChoices(modelOpt?.options);
+        const efforts = flattenAcpChoices(effortOpt?.options);
+        if (models.length > 0) {
+          return {
+            source: 'acp_options',
+            models,
+            currentModel: modelOpt?.currentValue || models[0].value,
+            efforts: efforts.length > 0 ? efforts : [
+              { value: 'low', label: 'Low' },
+              { value: 'medium', label: 'Medium' },
+              { value: 'high', label: 'High' },
+            ],
+            currentEffort: effortOpt?.currentValue || 'medium',
+            tiers: ['standard'],
+            currentTier: 'standard',
+            modelConfigId: modelOpt?.id || 'model',
+            effortConfigId: effortOpt?.id || 'reasoning_effort',
+          };
+        }
+      } catch {
+        // Fall through to agent run-options
+      }
+    }
+
+    // 2. Try agent run-options (Claude CLI & static runtimes)
+    try {
+      const { data } = await this.requestJson<{
+        models?: string[];
+        model_labels?: Record<string, string>;
+        efforts?: string[];
+        tiers?: string[];
+      }>(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`);
+      if (Array.isArray(data?.models) && data.models.length > 0) {
+        const labels = data.model_labels ?? {};
+        const models = data.models.map((m) => ({ value: m, label: labels[m] || m }));
+        const efforts = (data.efforts ?? ['low', 'medium', 'high']).map((e) => ({
+          value: e,
+          label: e,
+        }));
+        return {
+          source: 'run_options',
+          models,
+          currentModel: models[0].value,
+          efforts,
+          currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
+          tiers: data.tiers ?? ['standard'],
+          currentTier: data.tiers?.[0] || 'standard',
+        };
+      }
+    } catch {
+      // Fall through
+    }
+
+    return {
+      source: 'default',
+      models: [{ value: 'default', label: 'Auto (ACP Runtime)' }],
+      currentModel: 'default',
+      efforts: [
+        { value: 'low', label: 'Low' },
+        { value: 'medium', label: 'Medium' },
+        { value: 'high', label: 'High' },
+      ],
+      currentEffort: 'medium',
+      tiers: ['standard'],
+      currentTier: 'standard',
+    };
+  }
+
+  async setSessionAcpOption(sessionId: string, configId: string, value: string): Promise<void> {
+    await this.requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/acp-options`, {
+      method: 'PUT',
+      jsonBody: { configId, value },
+    });
+  }
+
+  async uploadSessionImage(params: {
+    sessionId: string;
+    name: string;
+    mimeType: string;
+    base64Data: string;
+  }): Promise<{ id: string }> {
+    const { data } = await this.requestJson<{ id: string }>(
+      `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/images`,
+      {
+        method: 'POST',
+        jsonBody: {
+          name: params.name,
+          mime_type: params.mimeType,
+          data: params.base64Data,
+        },
+      },
+    );
+    return data;
+  }
+
+  async startSessionRun(params: {
+    sessionId: string;
+    content: string;
+    options?: {
+      model?: string;
+      effort?: string;
+      tier?: string;
+      skill_ids?: string[];
+    };
+    context?: Record<string, unknown>;
+  }): Promise<CueMeshRunRecord> {
+    const key = makeIdempotencyKey();
+    const cleanOptions: Record<string, unknown> = {};
+    if (params.options?.model && params.options.model !== 'default') {
+      cleanOptions.model = params.options.model;
+    }
+    if (params.options?.effort) {
+      cleanOptions.effort = params.options.effort;
+    }
+    if (params.options?.tier) {
+      cleanOptions.tier = params.options.tier;
+    }
+    if (params.options?.skill_ids && params.options.skill_ids.length > 0) {
+      cleanOptions.skill_ids = params.options.skill_ids;
+    }
+    const body: Record<string, unknown> = {
+      content: params.content,
+      options: cleanOptions,
+    };
+    if (params.context) {
+      body.context = params.context;
+    }
+    const { data } = await this.requestJson<CueMeshRunRecord>(
+      `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/runs`,
+      {
+        method: 'POST',
+        extraHeaders: { 'Idempotency-Key': key },
+        jsonBody: body,
+      },
+    );
+    return data;
+  }
+
+  async getRun(runId: string): Promise<CueMeshRunRecord> {
+    const { data } = await this.requestJson<CueMeshRunRecord>(
+      `/api/v1/runs/${encodeURIComponent(runId)}`,
+    );
+    return data;
+  }
+
+  async cancelRun(runId: string): Promise<void> {
+    await this.requestJson(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
+      method: 'POST',
+      jsonBody: {},
+    });
+  }
+
+  async getSessionEvents(sessionId: string, after: number): Promise<CueMeshEventPage> {
+    const { data } = await this.requestJson<CueMeshEventPage>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/events.json?after=${after}`,
+    );
+    return {
+      events: Array.isArray(data?.events) ? data.events : [],
+      next_after: typeof data?.next_after === 'number' ? data.next_after : after,
+    };
+  }
+
+  async watchSessionRun(params: {
+    sessionId: string;
+    runId: string;
+    initialCursor: number;
+    signal: AbortSignal;
+    onEvents: (events: CueMeshPromptEvent[], nextCursor: number) => void;
+  }): Promise<CueMeshRunRecord> {
+    let cursor = params.initialCursor;
+    let terminalRun: CueMeshRunRecord | null = null;
+    let tick = 0;
+    let lastKnownRun: CueMeshRunRecord | null = null;
+    while (!params.signal.aborted) {
+      const sawTerminalBefore = terminalRun !== null;
+      const shouldCheckRun = tick % 3 === 0 || terminalRun !== null || !lastKnownRun;
+      const [run, page] = await Promise.all([
+        shouldCheckRun ? this.getRun(params.runId) : Promise.resolve(lastKnownRun!),
+        this.getSessionEvents(params.sessionId, cursor),
+      ]);
+      lastKnownRun = run;
+      tick += 1;
+      const matching = page.events.filter(
+        (ev) => !ev.data?.run_id || ev.data.run_id === params.runId,
+      );
+      cursor = page.next_after;
+      if (matching.length > 0) {
+        params.onEvents(matching, cursor);
+      }
+      if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
+        terminalRun = run;
+      }
+      if (terminalRun && sawTerminalBefore) {
+        return terminalRun;
+      }
+      if (terminalRun) {
+        continue;
+      }
+      await new Promise<void>((resolve) => {
+        const timer = window.setTimeout(resolve, 70);
+        params.signal.addEventListener(
+          'abort',
+          () => {
+            window.clearTimeout(timer);
+            resolve();
+          },
+          { once: true },
+        );
+      });
+    }
+    return this.getRun(params.runId);
+  }
+
+  async assignSubagent(params: {
+    sessionId: string;
+    agentId: string;
+    label: string;
+    task: string;
+    instructions?: string;
+    skillIds?: string[];
+  }): Promise<unknown> {
+    const key = makeIdempotencyKey();
+    const { data } = await this.requestJson(
+      `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/subagents/assign`,
+      {
+        method: 'POST',
+        extraHeaders: { 'Idempotency-Key': key },
+        jsonBody: {
+          key,
+          recipient: {
+            agent_id: params.agentId,
+            label: params.label,
+            task: params.task,
+            instructions: params.instructions ?? '',
+            skill_ids: params.skillIds ?? [],
+          },
+        },
+      },
+    );
+    return data;
+  }
+
+  async listBots(): Promise<CueMeshBotJob[]> {
+    const { data } = await this.requestJson<{ bots?: CueMeshBotJob[] }>('/api/v1/bots');
+    return Array.isArray(data?.bots) ? data.bots : [];
+  }
+
+  // ============================================================================
+  // Studio Bridge: Real IM Bot Channel Bindings (Feishu / DingTalk / WeCom)
+  // ============================================================================
+
+  async listBotBindings(): Promise<BotChannelBinding[]> {
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/bot-bindings`);
+      if (resp.ok) {
+        const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
+        return Array.isArray(body.bindings) ? body.bindings : [];
+      }
+    } catch {
+      // Fall back to direct CueMesh /api/v1/channels
+    }
+    try {
+      const { data } = await this.requestJson<{
+        channels?: Array<{
+          id: string;
+          type: string;
+          route?: { default_agent?: string; platform?: ImBotPlatform; bot_name?: string };
+          status?: { configured?: boolean };
+        }>;
+      }>('/api/v1/channels');
+      return (data?.channels ?? []).map((ch) => ({
+        id: ch.id,
+        agentId: ch.route?.default_agent || 'voxy-lead',
+        platform: ch.route?.platform || (ch.type === 'wecom' ? 'wecom' : 'feishu'),
+        botName: ch.route?.bot_name || ch.id,
+        cuemeshChannelId: ch.type === 'bridge' ? ch.id : null,
+        appId: '',
+        webhookUrl: '',
+        secretSign: '',
+        verificationToken: '',
+        enabled: Boolean(ch.status?.configured),
+        autoReply: true,
+        callbackUrl: `${this.baseUrl}/api/v1/channels/${ch.id}/ingress`,
+        lastStatus: ch.status?.configured ? 'ready' : 'unconfigured',
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async saveBotBinding(
+    binding: Partial<BotChannelBinding> & { agentId: string; platform: ImBotPlatform; botName: string },
+  ): Promise<BotChannelBinding[]> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/bot-bindings`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(binding),
+    });
+    if (!resp.ok) {
+      throw new Error(`Save bot binding HTTP ${resp.status}`);
+    }
+    const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
+    return Array.isArray(body.bindings) ? body.bindings : [];
+  }
+
+  async deleteBotBinding(bindingId: string): Promise<BotChannelBinding[]> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/bot-bindings/${encodeURIComponent(bindingId)}`,
+      { method: 'DELETE' },
+    );
+    if (!resp.ok) {
+      throw new Error(`Delete bot binding HTTP ${resp.status}`);
+    }
+    const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
+    return Array.isArray(body.bindings) ? body.bindings : [];
+  }
+
+  async testBotBindingDispatch(params: {
+    bindingId: string;
+    text: string;
+    sender?: string;
+  }): Promise<{
+    ok: boolean;
+    sessionId: string;
+    runId: string;
+    agentId: string;
+    platform: ImBotPlatform;
+  }> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/bot-bindings/${encodeURIComponent(params.bindingId)}/test`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text: params.text,
+          sender: params.sender || 'Studio TD',
+        }),
+      },
+    );
+    if (!resp.ok) {
+      const err = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Bot test dispatch HTTP ${resp.status}`);
+    }
+    return resp.json();
+  }
+
+  // ============================================================================
+  // Studio Bridge: Real Workspace File Explorer, Git Diff & Installed Skills
+  // ============================================================================
+
+  async searchWorkspaceFiles(query = ''): Promise<WorkspaceFileItem[]> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/workspace/files?q=${encodeURIComponent(query)}`,
+    );
+    if (!resp.ok) return [];
+    const body = (await resp.json()) as { items?: WorkspaceFileItem[] };
+    return Array.isArray(body.items) ? body.items : [];
+  }
+
+  async readWorkspaceFile(filePath: string): Promise<LoadedWorkspaceFile> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/workspace/file?path=${encodeURIComponent(filePath)}`,
+    );
+    if (!resp.ok) {
+      throw new Error(`Read file HTTP ${resp.status}`);
+    }
+    return (await resp.json()) as LoadedWorkspaceFile;
+  }
+
+  async saveWorkspaceFile(filePath: string, content: string): Promise<LoadedWorkspaceFile> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/workspace/file`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: filePath, content }),
+    });
+    if (!resp.ok) {
+      const err = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Save file HTTP ${resp.status}`);
+    }
+    return (await resp.json()) as LoadedWorkspaceFile;
+  }
+
+  async getWorkspaceGitDiff(): Promise<WorkspaceGitDiff> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/workspace/git-diff`);
+    if (!resp.ok) {
+      return { branch: 'main', totalAdded: 0, totalRemoved: 0, files: [], patchPreview: '' };
+    }
+    return (await resp.json()) as WorkspaceGitDiff;
+  }
+
+  async listInstalledSkills(): Promise<SkillStub[]> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/workspace/skills`);
+    if (!resp.ok) return [];
+    const body = (await resp.json()) as { items?: SkillStub[] };
+    return Array.isArray(body.items) ? body.items : [];
+  }
+
+  // ============================================================================
+  // Plugins Manager & Official MCP Registry (DCC-MCP Default + Ecosystem Plugins)
+  // ============================================================================
+
+  async listPlugins(): Promise<StudioPluginEntry[]> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/plugins`);
+    if (!resp.ok) return [];
+    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+    return Array.isArray(body.plugins) ? body.plugins : [];
+  }
+
+  async searchRemoteMcpRegistry(query: string): Promise<RemoteMcpRegistryEntry[]> {
+    const q = query.trim();
+    if (q.length < 3) return [];
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/plugins/registry-search?q=${encodeURIComponent(q)}`,
+    );
+    if (!resp.ok) return [];
+    const body = (await resp.json()) as { plugins?: RemoteMcpRegistryEntry[] };
+    return Array.isArray(body.plugins) ? body.plugins : [];
+  }
+
+  async installPlugin(pluginId: string): Promise<StudioPluginEntry[]> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/install`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    if (!resp.ok) throw new Error(`Install plugin HTTP ${resp.status}`);
+    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+    return Array.isArray(body.plugins) ? body.plugins : [];
+  }
+
+  async installRemoteMcpPlugin(entry: RemoteMcpRegistryEntry): Promise<StudioPluginEntry[]> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/plugins/install-remote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: entry.id,
+        name: entry.name,
+        version: entry.version,
+        description: entry.description || '',
+        endpoint: entry.remotes?.[0]?.endpoint || '',
+      }),
+    });
+    if (!resp.ok) throw new Error(`Install remote MCP plugin HTTP ${resp.status}`);
+    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+    return Array.isArray(body.plugins) ? body.plugins : [];
+  }
+
+  async uninstallPlugin(pluginId: string): Promise<StudioPluginEntry[]> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/uninstall`,
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    );
+    if (!resp.ok) {
+      const err = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Uninstall plugin HTTP ${resp.status}`);
+    }
+    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+    return Array.isArray(body.plugins) ? body.plugins : [];
+  }
+
+  async togglePlugin(
+    pluginId: string,
+    params: { enabled?: boolean; boundAgentIds?: string[] },
+  ): Promise<StudioPluginEntry[]> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/toggle`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      },
+    );
+    if (!resp.ok) throw new Error(`Toggle plugin HTTP ${resp.status}`);
+    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+    return Array.isArray(body.plugins) ? body.plugins : [];
+  }
+
+  async configurePlugin(
+    pluginId: string,
+    params: { endpoint?: string; secretValue?: string; boundAgentIds?: string[] },
+  ): Promise<StudioPluginEntry[]> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/plugins/${encodeURIComponent(pluginId)}/configure`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      },
+    );
+    if (!resp.ok) throw new Error(`Configure plugin HTTP ${resp.status}`);
+    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+    return Array.isArray(body.plugins) ? body.plugins : [];
+  }
+
+  async listDccSceneObjects(dcc: string): Promise<DccSceneObjectItem[]> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/dcc/scene-objects?dcc=${encodeURIComponent(dcc)}`,
+    );
+    if (!resp.ok) return [];
+    const body = (await resp.json()) as { items?: DccSceneObjectItem[] };
+    return Array.isArray(body.items) ? body.items : [];
+  }
+
+  async executeDccDeepLink(params: {
+    uri?: string;
+    dcc?: string;
+    target?: string;
+    focusWindow?: boolean;
+  }): Promise<DccDeepLinkResult> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/deeplink`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const body = (await resp.json()) as DccDeepLinkResult & { error?: string };
+    if (!resp.ok) {
+      throw new Error(body.error || `DCC deep-link HTTP ${resp.status}`);
+    }
+    return body;
+  }
+
+  async listAutomations(): Promise<StudioAutomationJob[]> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/automations`);
+    if (!resp.ok) return [];
+    const body = (await resp.json()) as { automations?: StudioAutomationJob[] };
+    return Array.isArray(body.automations) ? body.automations : [];
+  }
+
+  async saveAutomation(params: {
+    id?: string;
+    name: string;
+    agentId: string;
+    targetDcc?: string | null;
+    scheduleExpr: string;
+    scheduleLabel?: string;
+    prompt: string;
+    notifyBotBindingId?: string | null;
+    enabled?: boolean;
+  }): Promise<StudioAutomationJob[]> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/automations`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    if (!resp.ok) {
+      const err = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Save automation HTTP ${resp.status}`);
+    }
+    const body = (await resp.json()) as { automations?: StudioAutomationJob[] };
+    return Array.isArray(body.automations) ? body.automations : [];
+  }
+
+  async toggleAutomation(id: string, enabled: boolean): Promise<StudioAutomationJob[]> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/automations/${encodeURIComponent(id)}/toggle`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      },
+    );
+    if (!resp.ok) throw new Error(`Toggle automation HTTP ${resp.status}`);
+    const body = (await resp.json()) as { automations?: StudioAutomationJob[] };
+    return Array.isArray(body.automations) ? body.automations : [];
+  }
+
+  async runAutomationNow(id: string): Promise<{
+    triggered: { automationId: string; sessionId: string; runId: string | null };
+    automations: StudioAutomationJob[];
+  }> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/automations/${encodeURIComponent(id)}/run`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      },
+    );
+    if (!resp.ok) {
+      const err = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Run automation HTTP ${resp.status}`);
+    }
+    const body = (await resp.json()) as {
+      triggered: { automationId: string; sessionId: string; runId: string | null };
+      automations?: StudioAutomationJob[];
+    };
+    return {
+      triggered: body.triggered,
+      automations: Array.isArray(body.automations) ? body.automations : [],
+    };
+  }
+
+  async deleteAutomation(id: string): Promise<StudioAutomationJob[]> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/automations/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    );
+    if (!resp.ok) throw new Error(`Delete automation HTTP ${resp.status}`);
+    const body = (await resp.json()) as { automations?: StudioAutomationJob[] };
+    return Array.isArray(body.automations) ? body.automations : [];
+  }
+
+  // ==========================================================================
+  // Personal Agent Infinite Timeline & Cross-DCC Shared Memory (`/api/v1/personal/...`)
+  // ==========================================================================
+
+  async getPersonalTimeline(
+    agentId = 'voxy-lead',
+    params?: { limit?: number; beforeSeq?: number },
+  ): Promise<{
+    identity_name?: string;
+    session: CueMeshRawSession;
+    messages: CueMeshRawMessage[];
+    total_messages: number;
+    has_more: boolean;
+    earliest_seq: number | null;
+    event_cursor: number;
+    episodes: PersonalEpisodeSummary[];
+    memory_gauge: PersonalMemoryGauge;
+  }> {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (typeof params?.beforeSeq === 'number') qs.set('before_seq', String(params.beforeSeq));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const { data } = await this.requestJson<{
+      identity_name?: string;
+      session: CueMeshRawSession;
+      messages: CueMeshRawMessage[];
+      total_messages: number;
+      has_more: boolean;
+      earliest_seq: number | null;
+      event_cursor: number;
+      episodes: PersonalEpisodeSummary[];
+      memory_gauge: PersonalMemoryGauge;
+    }>(`/api/v1/personal/${encodeURIComponent(agentId)}/timeline${suffix}`);
+    return data;
+  }
+
+  async startPersonalRun(params: {
+    agentId?: string;
+    content: string;
+    source?: string;
+    lane?: 'auto' | 'parallel' | 'worker' | 'frontdesk' | 'serial';
+    dccLock?: string;
+    parentRunId?: string;
+    context?: Record<string, unknown>;
+    options?: Record<string, unknown>;
+  }): Promise<CueMeshRunRecord & { personal_session_id?: string; lane_id?: string; dcc_lock?: string | null }> {
+    const agentId = params.agentId || 'voxy-lead';
+    const { data } = await this.requestJson<
+      CueMeshRunRecord & { personal_session_id?: string; lane_id?: string; dcc_lock?: string | null }
+    >(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/runs`,
+      {
+        method: 'POST',
+        extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
+        jsonBody: {
+          content: params.content,
+          source: params.source || 'desktop',
+          lane: params.lane || 'auto',
+          ...(params.dccLock ? { dcc_lock: params.dccLock } : {}),
+          ...(params.parentRunId ? { parent_run_id: params.parentRunId } : {}),
+          context: params.context ?? { kind: 'other', app: params.source || 'desktop' },
+          options: params.options ?? {},
+        },
+      },
+    );
+    return data;
+  }
+
+  async listPersonalLanes(
+    agentId = 'voxy-lead',
+  ): Promise<{ active: ActivePersonalLane[]; recent: ActivePersonalLane[] }> {
+    const { data } = await this.requestJson<{
+      active?: ActivePersonalLane[];
+      recent?: ActivePersonalLane[];
+    }>(`/api/v1/personal/${encodeURIComponent(agentId)}/lanes`);
+    return {
+      active: Array.isArray(data.active) ? data.active : [],
+      recent: Array.isArray(data.recent) ? data.recent : [],
+    };
+  }
+
+  async steerPersonalRun(
+    params: {
+      runId: string;
+      note: string;
+      mode?: 'preempt' | 'steer';
+      source?: string;
+      options?: Record<string, unknown>;
+    },
+    agentId = 'voxy-lead',
+  ): Promise<
+    CueMeshRunRecord & {
+      personal_session_id?: string;
+      lane_id?: string;
+      steered_from_run_id?: string;
+      cancelled_previous?: boolean;
+    }
+  > {
+    const { data } = await this.requestJson<
+      CueMeshRunRecord & {
+        personal_session_id?: string;
+        lane_id?: string;
+        steered_from_run_id?: string;
+        cancelled_previous?: boolean;
+      }
+    >(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(params.runId)}/steer`,
+      {
+        method: 'POST',
+        jsonBody: {
+          note: params.note,
+          mode: params.mode || 'preempt',
+          source: params.source || 'desktop',
+          options: params.options ?? {},
+        },
+      },
+    );
+    return data;
+  }
+
+  async getDccLiveFrame(dcc: string): Promise<DccLiveFramePayload> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/dcc/live-frame?dcc=${encodeURIComponent(dcc)}`,
+    );
+    if (!resp.ok) {
+      return { ok: false, dcc, liveWindowFound: false, source: 'none' };
+    }
+    return (await resp.json()) as DccLiveFramePayload;
+  }
+
+  async snapDccWindow(
+    dcc: string,
+    mode: 'snap-side-by-side' | 'focus-dcc' = 'snap-side-by-side',
+  ): Promise<{ ok: boolean; dcc: string; mode?: string; title?: string; reason?: string }> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/window-snap`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dcc, mode }),
+    });
+    return (await resp.json()) as {
+      ok: boolean;
+      dcc: string;
+      mode?: string;
+      title?: string;
+      reason?: string;
+    };
+  }
+
+  async getPersonalMemory(agentId = 'voxy-lead'): Promise<PersonalMemoryOverview> {
+    const { data } = await this.requestJson<PersonalMemoryOverview>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/memory`,
+    );
+    return data;
+  }
+
+  async readPersonalMemoryFile(
+    path: string,
+    agentId = 'voxy-lead',
+  ): Promise<{ path: string; content: string; hash: string; bytes: number }> {
+    const { data } = await this.requestJson<{
+      path: string;
+      text?: string;
+      content?: string;
+      hash: string;
+      bytes: number;
+    }>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/memory/file?path=${encodeURIComponent(path)}`,
+    );
+    return {
+      path: data.path,
+      content: data.text ?? data.content ?? '',
+      hash: data.hash,
+      bytes: data.bytes,
+    };
+  }
+
+  async writePersonalMemoryFile(params: {
+    agentId?: string;
+    path: string;
+    content: string;
+    expectedHash?: string;
+  }): Promise<{ ok: boolean; path: string; hash: string; gauge: PersonalMemoryGauge }> {
+    const agentId = params.agentId || 'voxy-lead';
+    const { data } = await this.requestJson<{
+      ok: boolean;
+      path: string;
+      hash: string;
+      gauge: PersonalMemoryGauge;
+    }>(`/api/v1/personal/${encodeURIComponent(agentId)}/memory/file`, {
+      method: 'PUT',
+      jsonBody: {
+        path: params.path,
+        text: params.content,
+        expected_hash: params.expectedHash,
+      },
+    });
+    return data;
+  }
+
+  async updatePersonalMemory(params: {
+    agentId?: string;
+    action: 'remember' | 'forget' | 'topic';
+    content: string;
+    topic?: string;
+    source?: string;
+    until?: string;
+  }): Promise<Record<string, unknown>> {
+    const agentId = params.agentId || 'voxy-lead';
+    const { data } = await this.requestJson<Record<string, unknown>>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/memory/update`,
+      {
+        method: 'POST',
+        jsonBody: {
+          action: params.action,
+          content: params.content,
+          topic: params.topic,
+          source: params.source || 'desktop',
+          until: params.until,
+        },
+      },
+    );
+    return data;
+  }
+
+  async recallPersonalMemory(
+    query: string,
+    agentId = 'voxy-lead',
+  ): Promise<{ query: string; results: string[] }> {
+    const { data } = await this.requestJson<{
+      query: string;
+      hits?: string[];
+      results?: string[];
+    }>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/memory/recall?q=${encodeURIComponent(query)}`,
+    );
+    const list = Array.isArray(data?.hits)
+      ? data.hits
+      : Array.isArray(data?.results)
+        ? data.results
+        : [];
+    return { query: data?.query || query, results: list };
+  }
+
+  async deletePersonalMemoryFile(path: string, agentId = 'voxy-lead'): Promise<void> {
+    await this.requestJson(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/memory/file?path=${encodeURIComponent(path)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async listExternalAgentMemories(): Promise<ExternalAgentMemoryItem[]> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/memory/external-sources`);
+    if (!resp.ok) return [];
+    const body = (await resp.json()) as { items?: ExternalAgentMemoryItem[] };
+    return Array.isArray(body.items) ? body.items : [];
+  }
+
+  async importExternalMemoryToPersonal(item: ExternalAgentMemoryItem): Promise<{
+    ok: boolean;
+    topicPath: string;
+  }> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/memory/import-external`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item }),
+    });
+    if (!resp.ok) throw new Error(`Import memory HTTP ${resp.status}`);
+    return (await resp.json()) as { ok: boolean; topicPath: string };
+  }
+
+  async compactPersonalTimeline(
+    agentId = 'voxy-lead',
+    keepTail = 6,
+  ): Promise<{ ok: boolean; compacted: number; episodes: PersonalEpisodeSummary[] }> {
+    const { data } = await this.requestJson<{
+      ok: boolean;
+      compacted: number;
+      episodes: PersonalEpisodeSummary[];
+    }>(`/api/v1/personal/${encodeURIComponent(agentId)}/compact`, {
+      method: 'POST',
+      jsonBody: { keep_tail: keepTail },
+    });
+    return data;
+  }
+
+  // ==========================================================================
+  // Real Prompt-Curated Live Feed (`/api/feed`)
+  // ==========================================================================
+
+  async getFeed(refresh = false): Promise<FeedResponse> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/feed${refresh ? '?refresh=1' : ''}`,
+    );
+    if (!resp.ok) throw new Error(`Feed HTTP ${resp.status}`);
+    return (await resp.json()) as FeedResponse;
+  }
+
+  async refreshFeed(patch?: Partial<FeedPreferences>): Promise<FeedResponse> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/feed/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch ?? {}),
+    });
+    if (!resp.ok) throw new Error(`Feed refresh HTTP ${resp.status}`);
+    return (await resp.json()) as FeedResponse;
+  }
+
+  async updateFeedPreferences(
+    patch: Partial<FeedPreferences> & { refresh?: boolean },
+  ): Promise<FeedResponse> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/feed/preferences`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!resp.ok) throw new Error(`Feed prefs HTTP ${resp.status}`);
+    return (await resp.json()) as FeedResponse;
+  }
+
+  async toggleFeedLike(
+    id: string,
+    item?: FeedCuratedItem,
+  ): Promise<{ ok: boolean; id: string; liked: boolean; likedIds: string[] }> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/feed/like`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, item }),
+    });
+    if (!resp.ok) throw new Error(`Feed like HTTP ${resp.status}`);
+    return (await resp.json()) as { ok: boolean; id: string; liked: boolean; likedIds: string[] };
+  }
+
+  // ==========================================================================
+  // Dynamic DCC-MCP Gateway & Independent MCP Server Configuration + Web Reader
+  // ==========================================================================
+
+  async getRuntimeConfig(): Promise<StudioRuntimeConfig> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/config`);
+    if (!resp.ok) throw new Error(`Get config HTTP ${resp.status}`);
+    const body = (await resp.json()) as { config: StudioRuntimeConfig };
+    return body.config;
+  }
+
+  async updateRuntimeConfig(patch: Partial<StudioRuntimeConfig>): Promise<StudioRuntimeConfig> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/config`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    if (!resp.ok) {
+      const err = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Update config HTTP ${resp.status}`);
+    }
+    const body = (await resp.json()) as { config: StudioRuntimeConfig };
+    return body.config;
+  }
+
+  async getManifestYaml(): Promise<{ path: string; yaml: string }> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/config/manifest`);
+    if (!resp.ok) throw new Error(`Get manifest HTTP ${resp.status}`);
+    const body = (await resp.json()) as { path: string; yaml: string };
+    return { path: body.path, yaml: body.yaml };
+  }
+
+  async saveManifestYaml(yaml: string): Promise<{ ok: boolean; path: string }> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/config/manifest`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ yaml }),
+    });
+    if (!resp.ok) {
+      const err = (await resp.json().catch(() => ({}))) as { error?: string };
+      throw new Error(err.error || `Save manifest HTTP ${resp.status}`);
+    }
+    return (await resp.json()) as { ok: boolean; path: string };
+  }
+
+  async fetchWebReader(url: string): Promise<WebReaderPayload> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/reader?url=${encodeURIComponent(url)}`,
+    );
+    return (await resp.json()) as WebReaderPayload;
+  }
+
+  // ==========================================================================
+  // Unified Debug & Audit Trace Logs (`/api/logs`) & Proactive Personal Worker
+  // ==========================================================================
+
+  async getTraceLogs(params?: {
+    limit?: number;
+    category?: string;
+    q?: string;
+  }): Promise<{ file: string; items: TraceLogEntry[] }> {
+    const qs = new URLSearchParams();
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.category && params.category !== 'all') qs.set('category', params.category);
+    if (params?.q) qs.set('q', params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const resp = await fetch(`${this.studioBridgeUrl}/api/logs${suffix}`);
+    if (!resp.ok) return { file: '', items: [] };
+    const body = (await resp.json()) as { file?: string; items?: TraceLogEntry[] };
+    return {
+      file: body.file || '',
+      items: Array.isArray(body.items) ? body.items : [],
+    };
+  }
+
+  async postTraceLog(entry: {
+    level?: 'info' | 'warn' | 'error';
+    category: string;
+    action: string;
+    summary: string;
+    sessionId?: string;
+    runId?: string;
+    agentId?: string;
+    data?: Record<string, unknown>;
+  }): Promise<void> {
+    await fetch(`${this.studioBridgeUrl}/api/logs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+    }).catch(() => undefined);
+  }
+
+  async clearTraceLogs(): Promise<void> {
+    await fetch(`${this.studioBridgeUrl}/api/logs`, { method: 'DELETE' }).catch(() => undefined);
+  }
+
+  async getProactiveConfig(agentId = 'voxy-lead'): Promise<ProactiveRuntimeConfig> {
+    const { data } = await this.requestJson<{ proactive: ProactiveRuntimeConfig }>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/proactive`,
+    );
+    return data.proactive;
+  }
+
+  async updateProactiveConfig(
+    patch: Partial<ProactiveRuntimeConfig>,
+    agentId = 'voxy-lead',
+  ): Promise<ProactiveRuntimeConfig> {
+    const { data } = await this.requestJson<{ proactive: ProactiveRuntimeConfig }>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/proactive`,
+      {
+        method: 'PUT',
+        jsonBody: patch,
+      },
+    );
+    return data.proactive;
+  }
+
+  async triggerProactivePulse(
+    reason?: string,
+    agentId = 'voxy-lead',
+  ): Promise<{ ok: boolean; run_id?: string; session_id?: string }> {
+    const { data } = await this.requestJson<{ ok: boolean; run_id?: string; session_id?: string }>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/proactive/pulse`,
+      {
+        method: 'POST',
+        jsonBody: reason ? { reason } : {},
+      },
+    );
+    return data;
+  }
+
+  // ==========================================================================
+  // CueMesh Self-Directed Autonomous Tasks & Sovereign Cloud Federation Sync
+  // ==========================================================================
+
+  async listAutonomyTasks(
+    agentId = 'voxy-lead',
+  ): Promise<{ tasks: AutonomousTaskItem[]; sensor_state: WorldSensorSnapshot }> {
+    const { data } = await this.requestJson<{
+      tasks: AutonomousTaskItem[];
+      sensor_state: WorldSensorSnapshot;
+    }>(`/api/v1/personal/${encodeURIComponent(agentId)}/autonomy/tasks`);
+    return data;
+  }
+
+  async saveAutonomyTask(
+    params: {
+      id?: string;
+      title: string;
+      goal: string;
+      trigger_kind?: string;
+      status?: string;
+      priority?: string;
+      due_at?: string;
+    },
+    agentId = 'voxy-lead',
+  ): Promise<AutonomousTaskItem[]> {
+    const { data } = await this.requestJson<{ ok: boolean; tasks: AutonomousTaskItem[] }>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/autonomy/tasks`,
+      {
+        method: 'POST',
+        jsonBody: params,
+      },
+    );
+    return Array.isArray(data.tasks) ? data.tasks : [];
+  }
+
+  async runAutonomyTaskNow(
+    taskId: string,
+    agentId = 'voxy-lead',
+  ): Promise<{ ok: boolean; run_id?: string; session_id?: string; tasks: AutonomousTaskItem[] }> {
+    const { data } = await this.requestJson<{
+      ok: boolean;
+      run_id?: string;
+      session_id?: string;
+      tasks: AutonomousTaskItem[];
+    }>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/autonomy/tasks/${encodeURIComponent(taskId)}/run`,
+      {
+        method: 'POST',
+        jsonBody: {},
+      },
+    );
+    return data;
+  }
+
+  async deleteAutonomyTask(taskId: string, agentId = 'voxy-lead'): Promise<AutonomousTaskItem[]> {
+    const { data } = await this.requestJson<{ ok: boolean; tasks: AutonomousTaskItem[] }>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/autonomy/tasks/${encodeURIComponent(taskId)}`,
+      {
+        method: 'DELETE',
+      },
+    );
+    return Array.isArray(data.tasks) ? data.tasks : [];
+  }
+
+  async getFederationSyncStatus(agentId = 'voxy-lead'): Promise<FederationSyncStatus> {
+    const { data } = await this.requestJson<FederationSyncStatus>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/sync/status`,
+    );
+    return data;
+  }
+
+  async updateFederationSyncConfig(
+    params: {
+      node_label?: string;
+      node_role?: string;
+      cloud_upstream_url?: string;
+      auto_sync_enabled?: boolean;
+      auto_sync_interval_sec?: number;
+      join_pairing_token?: string;
+      rotate_secret?: boolean;
+    },
+    agentId = 'voxy-lead',
+  ): Promise<FederationSyncStatus> {
+    const { data } = await this.requestJson<{ ok: boolean; status: FederationSyncStatus }>(
+      `/api/v1/personal/${encodeURIComponent(agentId)}/sync/config`,
+      {
+        method: 'PUT',
+        jsonBody: params,
+      },
+    );
+    return data.status;
+  }
+
+  async triggerFederationSyncNow(agentId = 'voxy-lead'): Promise<{
+    ok: boolean;
+    pushed_accepted: number;
+    pulled_applied: number;
+    merged_remote_facts: number;
+    status: FederationSyncStatus;
+  }> {
+    const { data } = await this.requestJson<{
+      ok: boolean;
+      pushed_accepted: number;
+      pulled_applied: number;
+      merged_remote_facts: number;
+      status: FederationSyncStatus;
+    }>(`/api/v1/personal/${encodeURIComponent(agentId)}/sync/now`, {
+      method: 'POST',
+      jsonBody: {},
+    });
+    return data;
+  }
+
+  async getDccSetupStatus(dcc: string): Promise<DccSetupStatus> {
+    const resp = await fetch(
+      `${this.studioBridgeUrl}/api/dcc/setup-status?dcc=${encodeURIComponent(dcc)}`,
+    );
+    if (!resp.ok) {
+      throw new Error(`Setup status failed (${resp.status})`);
+    }
+    return (await resp.json()) as DccSetupStatus;
+  }
+
+  async configureDccApp(params: {
+    dcc: string;
+    executablePath?: string;
+    customEndpointUrl?: string;
+    transport?: 'mcp' | 'ue_http';
+  }): Promise<DccSetupStatus> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/configure-app`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const body = (await resp.json()) as DccSetupStatus & { error?: string };
+    if (!resp.ok || !body.ok) {
+      throw new Error(body.error || `Configure DCC failed (${resp.status})`);
+    }
+    return body;
+  }
+
+  async installDccAdapter(params: {
+    dcc: string;
+    dccPath?: string;
+    execute?: boolean;
+  }): Promise<DccAdapterInstallResult> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/install-adapter`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const body = (await resp.json()) as DccAdapterInstallResult;
+    return body;
+  }
+
+  async refreshDccScene(dcc: string): Promise<{
+    ok: boolean;
+    dcc: string;
+    scene?: string;
+    objects: DccSceneObjectItem[];
+    selectedPaths?: string[];
+    refreshedAt?: string;
+  }> {
+    const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/refresh-scene`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dcc }),
+    });
+    if (!resp.ok) {
+      throw new Error(`Refresh scene failed (${resp.status})`);
+    }
+    const body = (await resp.json()) as {
+      ok: boolean;
+      dcc: string;
+      scene?: string;
+      objects?: DccSceneObjectItem[];
+      selectedPaths?: string[];
+      refreshedAt?: string;
+    };
+    return {
+      ok: Boolean(body.ok),
+      dcc: body.dcc || dcc,
+      scene: body.scene,
+      objects: Array.isArray(body.objects) ? body.objects : [],
+      selectedPaths: body.selectedPaths,
+      refreshedAt: body.refreshedAt,
+    };
+  }
+}
+
+export const cuemeshClient = new CueMeshClient();

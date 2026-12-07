@@ -1,0 +1,677 @@
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  AlertCircle,
+  BookOpen,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  Copy,
+  CornerUpLeft,
+  Link2,
+  PanelLeft,
+  PanelRight,
+  PanelRightOpen,
+} from 'lucide-react';
+import { AttachedFileCardList } from '../../components/AgUiWidgets';
+import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
+import {
+  DCC_ECOSYSTEM_CATALOG,
+  DCC_OFFICIAL_LOGO_MAP,
+  DccBrandLogo,
+  normalizeDccKey,
+  resolveDccReferenceMeta,
+} from '../../components/DccBrandLogo';
+import {
+  resolvePreviewableMediaUrl,
+  RichMarkdown,
+} from '../../components/RichMarkdown';
+import { VoxyAvatar } from '../../components/VoxyMascot';
+import {
+  resolveAgentDisplayName,
+  resolveCurrentSurfaceSource,
+  stripLeadingMetadataBlocks,
+  useWorkbenchStore,
+} from '../../stores/useWorkbenchStore';
+import type { ChatSkinId, ChatTurn } from '../../types/workbench';
+import { HybridComposer } from './HybridComposer';
+
+function formatSourceBadge(
+  source?: string,
+  currentSurface = 'desktop',
+): { label: string; dccApp?: string } | null {
+  if (!source) return null;
+  const low = source.trim().toLowerCase();
+  if (!low) return null;
+  if (low === 'desktop') {
+    return currentSurface !== 'desktop' ? { label: '桌面主控台同步' } : null;
+  }
+  if (low === 'feishu') return { label: '飞书同步' };
+  if (low === 'dingtalk') return { label: '钉钉同步' };
+  if (low === 'wecom') return { label: '企微同步' };
+  if (low === 'schedule') return { label: '定时触发' };
+  if (low === 'proactive') return { label: '主动巡检' };
+  if (low === 'autonomy') return { label: '自主推进' };
+
+  const dccKey = normalizeDccKey(low);
+  const catalog = DCC_ECOSYSTEM_CATALOG.find((p) => p.id === dccKey);
+  if (catalog || DCC_OFFICIAL_LOGO_MAP[dccKey]) {
+    const shortName = catalog
+      ? catalog.name.replace(/^(?:Autodesk|Adobe|SideFX|Foundry|Maxon)\s+/i, '')
+      : dccKey.toUpperCase();
+    return {
+      label: dccKey === currentSurface ? `${shortName} 当前面板` : `${shortName} 面板同步`,
+      dccApp: dccKey,
+    };
+  }
+  return { label: source };
+}
+
+function resolveAssistantSurfaceClass(chatSkin: ChatSkinId): string {
+  switch (chatSkin) {
+    case 'codex-minimal':
+      return 'border-0 bg-transparent px-1 py-1';
+    case 'graphite-dcc':
+      return 'rounded-[10px] border border-[var(--dcc-card-border)] border-l-2 border-l-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-4 py-3';
+    case 'compact-td':
+      return 'rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5';
+    case 'warm-editorial':
+      return 'rounded-[16px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3.5 sm:px-5';
+    case 'antigravity-studio':
+    default:
+      return 'rounded-[16px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3.5 sm:px-5 sm:py-4';
+  }
+}
+
+function resolveUserBubbleClass(chatSkin: ChatSkinId): string {
+  switch (chatSkin) {
+    case 'codex-minimal':
+      return 'border border-transparent bg-[var(--dcc-user)] px-4 py-2.5';
+    case 'graphite-dcc':
+      return 'border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-3.5 py-2';
+    case 'compact-td':
+      return 'border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-3 py-1.5';
+    case 'warm-editorial':
+    case 'antigravity-studio':
+    default:
+      return 'border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5';
+  }
+}
+
+const TurnItem = memo(function TurnItem({
+  turn,
+  showTimestamp,
+}: {
+  turn: ChatTurn;
+  showTimestamp: boolean;
+}) {
+  const { t } = useTranslation();
+  const {
+    chatSkin,
+    reasoningDisplayMode,
+    instances,
+    setComposerText,
+    setQuotedSelection,
+    openFileInRightPane,
+    openMediaInRightPane,
+    openBrowserTab,
+    openReportTab,
+    openDccSetupDrawer,
+    captureBrowserImageToChat,
+    setLightboxImageUrl,
+    triggerDccDeepLink,
+    sendPrompt,
+    showToast,
+  } = useWorkbenchStore();
+
+  const [copiedKind, setCopiedKind] = useState<'reply' | 'thought' | 'user' | null>(null);
+
+  const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);
+  const sourceBadge = formatSourceBadge(turn.source, currentSurface);
+  const cleanUserText = useMemo(
+    () => stripLeadingMetadataBlocks(turn.userText || ''),
+    [turn.userText],
+  );
+
+  const copyText = async (text: string, kind: 'reply' | 'thought' | 'user') => {
+    await navigator.clipboard.writeText(text).catch(() => undefined);
+    setCopiedKind(kind);
+    showToast(t('toast.copied'));
+    window.setTimeout(() => setCopiedKind(null), 1400);
+  };
+
+  return (
+    <article className={`group ${chatSkin === 'compact-td' ? 'space-y-2' : 'space-y-3'}`}>
+      {showTimestamp && turn.timestamp && (
+        <div className="py-1 text-center font-mono-tabular text-[11px] text-[var(--dcc-muted)] select-none">
+          {turn.timestamp}
+        </div>
+      )}
+
+      {/* 1. User Message Card (Skin-aware tail geometry + clean RichMarkdown + Antigravity side quick-actions) */}
+      {cleanUserText && (
+        <div className="group/user flex flex-col items-end gap-1.5">
+          {sourceBadge && (
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[var(--dcc-secondary)]">
+              {sourceBadge.dccApp && <DccBrandLogo dccApp={sourceBadge.dccApp} size={13.5} />}
+              <span>{sourceBadge.label}</span>
+            </div>
+          )}
+
+          {turn.quotedText && (
+            <div className="flex max-w-[82%] items-center gap-1.5 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11.5px] text-[var(--dcc-muted)]">
+              <span>↳</span>
+              <span className="truncate">{turn.quotedText}</span>
+            </div>
+          )}
+
+          {(turn.imageRefs.length > 0 ||
+            (turn.feedRefs && turn.feedRefs.length > 0) ||
+            turn.dccRefs.length > 0 ||
+            turn.fileRefs.length > 0 ||
+            turn.skillChips.length > 0) && (
+            <div className="flex max-w-[86%] flex-wrap justify-end gap-1.5">
+              {(turn.feedRefs ?? []).map((feed) => (
+                <button
+                  key={feed.id}
+                  type="button"
+                  onClick={() => {
+                    if (feed.linkUrl) {
+                      openBrowserTab(feed.linkUrl, feed.title.slice(0, 28));
+                    }
+                  }}
+                  title={`${feed.title}\n点击在右侧内置容器中打开原文`}
+                  className="inline-flex max-w-[320px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11.5px] text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-border-strong)]"
+                >
+                  <Compass size={12} className="shrink-0 text-[var(--dcc-link)]" />
+                  <span className="shrink-0 rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+                    {feed.topicTag || '动态引用'}
+                  </span>
+                  <span className="truncate font-medium">{feed.title}</span>
+                </button>
+              ))}
+              {turn.dccRefs.map((dccLabel) => {
+                const meta = resolveDccReferenceMeta(dccLabel, instances);
+                return (
+                  <button
+                    key={dccLabel}
+                    type="button"
+                    onClick={() => void openDccSetupDrawer(meta.dccId)}
+                    title={
+                      meta.online
+                        ? `${meta.displayName} 在线 · 点击查看实例与网关状态`
+                        : `${meta.displayName} · 点击打开官方 dccmcp 安装与接入配置`
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-border-strong)]"
+                  >
+                    <DccBrandLogo dccApp={normalizeDccKey(meta.dccId)} size={12.5} />
+                    <span>@{meta.displayName}</span>
+                  </button>
+                );
+              })}
+              {turn.imageRefs.map((img) => (
+                <button
+                  key={img.id}
+                  type="button"
+                  onClick={() => openMediaInRightPane(img.dataUrl, img.name, 'image')}
+                  className="h-[56px] w-[56px] overflow-hidden rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]"
+                  title={`${img.name}（点击在右侧容器查看）`}
+                >
+                  <img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover" />
+                </button>
+              ))}
+              {turn.skillChips.map((sk) => (
+                <span
+                  key={sk}
+                  className="rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[11px] text-[var(--dcc-secondary)]"
+                >
+                  ${sk}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {turn.fileRefs.length > 0 && (
+            <AttachedFileCardList
+              files={turn.fileRefs}
+              alignRight
+              onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
+            />
+          )}
+
+          <div className="flex max-w-[92%] items-center justify-end gap-1.5 sm:max-w-[84%]">
+            <div className="hidden shrink-0 items-center gap-0.5 text-[var(--dcc-muted)] opacity-0 transition-opacity group-hover/user:opacity-100 sm:flex">
+              <button
+                type="button"
+                onClick={() => void copyText(cleanUserText, 'user')}
+                title={t('chat.copyReply')}
+                className="grid h-6 w-6 place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                {copiedKind === 'user' ? <Check size={11.5} /> : <Copy size={11.5} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setQuotedSelection(cleanUserText.slice(0, 140))}
+                title={t('chat.quoteReply')}
+                className="grid h-6 w-6 place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <CornerUpLeft size={11.5} />
+              </button>
+            </div>
+
+            <div
+              style={{ borderRadius: 'var(--dcc-user-radius, 16px)' }}
+              className={`min-w-0 ${resolveUserBubbleClass(chatSkin)}`}
+            >
+              <RichMarkdown
+                content={cleanUserText}
+                variant="user"
+                onOpenFile={(fp) => void openFileInRightPane(fp)}
+                onOpenWebLink={(url, label) => {
+                  const media = resolvePreviewableMediaUrl(url);
+                  if (media) {
+                    openMediaInRightPane(media.url, label || url.split('/').pop(), media.kind);
+                    return;
+                  }
+                  openBrowserTab(url, (label || url).replace(/^https?:\/\//i, '').slice(0, 32));
+                }}
+                onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 2. Assistant Turn — Minimalist Default-Collapsed Activity Trace + Skin-Aware Surface */}
+      <div className="space-y-1.5">
+        <ActivityTraceDisclosure
+          thoughtText={turn.thoughtText}
+          thoughtDurationSec={turn.thoughtDurationSec}
+          steps={turn.steps}
+          streaming={turn.streaming}
+          hasReplyText={Boolean(turn.replyMarkdown)}
+          displayMode={reasoningDisplayMode}
+          onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
+        />
+
+        {(Boolean(turn.replyMarkdown) || Boolean(turn.errorText)) && (
+          <div className={`min-w-0 ${resolveAssistantSurfaceClass(chatSkin)}`}>
+            {turn.replyMarkdown && (
+              <RichMarkdown
+                content={turn.replyMarkdown}
+                onOpenFile={async (filePath) => {
+                  const media = resolvePreviewableMediaUrl(filePath);
+                  if (media) {
+                    openMediaInRightPane(
+                      media.url,
+                      filePath.split(/[/\\]/).pop() || 'Media',
+                      media.kind,
+                    );
+                    return;
+                  }
+                  const prevToast = useWorkbenchStore.getState().toastMessage;
+                  await openFileInRightPane(filePath);
+                  const afterToast = useWorkbenchStore.getState().toastMessage;
+                  if (
+                    afterToast &&
+                    afterToast !== prevToast &&
+                    /HTTP 404/i.test(afterToast) &&
+                    !/[/\\:]/.test(filePath)
+                  ) {
+                    const combined = `${turn.userText}\n${turn.replyMarkdown}`;
+                    const ghMatch =
+                      combined.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i) ||
+                      combined.match(/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\b/);
+                    if (ghMatch?.[1] && !ghMatch[1].startsWith('P:')) {
+                      openBrowserTab(
+                        `https://github.com/${ghMatch[1]}/search?q=${encodeURIComponent(filePath)}`,
+                        `${ghMatch[1]} · ${filePath}`,
+                      );
+                    }
+                  }
+                }}
+                onOpenWebLink={(url, label) => {
+                  const media = resolvePreviewableMediaUrl(url);
+                  if (media) {
+                    openMediaInRightPane(media.url, label || url.split('/').pop(), media.kind);
+                    return;
+                  }
+                  const title = (label || url)
+                    .replace(/^https?:\/\//i, '')
+                    .slice(0, 32);
+                  openBrowserTab(url, title);
+                }}
+                onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
+                onZoomImage={(url) => setLightboxImageUrl(url)}
+                onPinImageToBrowser={(url, title) => {
+                  const media = resolvePreviewableMediaUrl(url);
+                  openMediaInRightPane(url, title, media?.kind || 'image');
+                }}
+                onQuoteImageToChat={(url, label) => void captureBrowserImageToChat(url, label)}
+                onSelectAgUiChoice={(choiceText, mode) => {
+                  if (mode === 'send') {
+                    void sendPrompt(choiceText);
+                  } else {
+                    setComposerText(choiceText);
+                    showToast('已将选项填入对话框，可补充说明后发送');
+                  }
+                }}
+              />
+            )}
+
+            {turn.errorText && (
+              <div className="mt-2 flex items-start gap-2 rounded-[10px] border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-[12.5px] text-[#ef4444]">
+                <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                <span className="font-mono-tabular">{turn.errorText}</span>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Quiet Action Bar */}
+        {!turn.streaming && (turn.replyMarkdown || turn.errorText) && (
+          <div className="flex items-center gap-1 px-1 text-[11.5px] text-[var(--dcc-muted)] opacity-0 transition-opacity group-hover:opacity-100">
+            <button
+              type="button"
+              onClick={() => void copyText(turn.replyMarkdown, 'reply')}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              {copiedKind === 'reply' ? <Check size={11.5} /> : <Copy size={11.5} />}
+              <span>{copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setQuotedSelection((turn.replyMarkdown || turn.userText).slice(0, 140))
+              }
+              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <CornerUpLeft size={11.5} />
+              <span>{t('chat.quoteReply')}</span>
+            </button>
+
+            {turn.replyMarkdown.length > 120 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const headingMatch = turn.replyMarkdown.match(/^#+\s+(.+)$/m);
+                  const reportTitle =
+                    headingMatch?.[1]?.trim() ||
+                    turn.userText.slice(0, 26) ||
+                    '分析报告';
+                  openReportTab(reportTitle, turn.replyMarkdown);
+                }}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <PanelRightOpen size={11.5} />
+                <span>在右侧容器展开</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+});
+
+export function CenterChatPane() {
+  const {
+    skin,
+    chatSkin,
+    oraPhase,
+    threads,
+    activeThreadId,
+    instances,
+    sidebarCollapsed,
+    rightPaneCollapsed,
+    runtimeConfig,
+    personalMemory,
+    cuemeshAgents,
+    leadAgentId,
+    agentProfileOpen,
+    personalHasMore,
+    personalEpisodes,
+    personalMemoryGauge,
+    toggleSidebar,
+    toggleRightPane,
+    setRailView,
+    setBotDrawerAgentId,
+    setAgentProfileOpen,
+    sendPrompt,
+    syncPersonalTimeline,
+    loadOlderPersonalTurns,
+  } = useWorkbenchStore();
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const activeThread =
+    threads.find((th) => th.id === activeThreadId) ??
+    threads.find((th) => th.id === 'personal_voxy-lead') ??
+    null;
+  const turns = activeThread?.turns ?? [];
+  const agentDisplayName = resolveAgentDisplayName({
+    runtimeConfig,
+    personalMemory,
+    cuemeshAgents,
+    leadAgentId,
+  });
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      void syncPersonalTimeline();
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [syncPersonalTimeline]);
+
+  const lastTurnReplyLen = turns[turns.length - 1]?.replyMarkdown.length ?? 0;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [turns.length, lastTurnReplyLen]);
+
+  const starters = useMemo(
+    () => [
+      {
+        title: '快速巡检当前在线 DCC 场景',
+        desc: '单次并发采集网关内所有在线 DCC 场景状态，以表格呈现并附带 dcc:// 模型定位链接。',
+        prompt: '帮我看看当前场景',
+      },
+      {
+        title: '写入跨桌面端与 DCC 互通记忆',
+        desc: '记录项目单位、命名或导出规范，在 Maya / Houdini 面板与桌面端自动同步。',
+        prompt:
+          '记住：当前项目资产统一使用厘米单位，Maya 烘焙动画默认导出至 P:/tmp/dcc_buddy_e2e 并保留 1-48 帧关键帧。',
+      },
+      {
+        title: '在右侧内置容器对照阅读仓库或文档',
+        desc: '输出带链接的技术摘要，左键点击即可在右侧内置容器中直接阅读，右键可在外部浏览器打开。',
+        prompt:
+          '请简要列出 dcc-mcp-core (https://github.com/loonghao/dcc-mcp-core) 与 qtpy-mcp (https://pypi.org/project/qtpy-mcp/) 的核心定位对比表格，方便我点击链接在右侧对比查看。',
+      },
+    ],
+    [],
+  );
+
+  return (
+    <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
+      {/* OpenMausBot / Codex Companion Stage Top Bar — Prominent Proportions (`50×50` stage) & Expressive Live Motion */}
+      <header className="grid h-[64px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:h-[70px] sm:px-4">
+        {/* Left: DCC Gateway Context Drawer Toggle + Live Gateway Pill */}
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            title={sidebarCollapsed ? '展开 DCC-MCP 网关与场景大纲侧栏' : '收起网关侧栏'}
+            className={`inline-flex h-[30px] items-center gap-1.5 rounded-[9px] border px-2.5 text-[12px] font-medium transition-colors ${
+              !sidebarCollapsed
+                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <PanelLeft size={13.5} />
+            <span>对话</span>
+            {instances.length > 0 && (
+              <span className="ml-0.5 inline-flex items-center gap-1 border-l border-[var(--dcc-divider)] pl-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+                <span>{instances.length}</span>
+              </span>
+            )}
+          </button>
+        </div>
+
+        {/* Center: Prominent Animated Personal Agent Mascot Stage (Clicks toggle Right-Docked Agent Sidebar!) */}
+        <button
+          type="button"
+          onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+          title={`${agentDisplayName} · 点击在右侧展开/收起个人智能体面板（主动日程 / Claude & Codex 后端 / SOUL & MEMORY / 追溯日志）`}
+          className="group flex flex-col items-center justify-center gap-1 px-4 py-1"
+        >
+          <span
+            className={`relative grid h-[46px] w-[46px] place-items-center rounded-full border bg-[var(--dcc-card)] transition-transform duration-150 group-hover:scale-[1.06] ${
+              agentProfileOpen
+                ? 'border-[var(--dcc-focus-border)] ring-2 ring-[var(--dcc-active)]'
+                : 'border-[var(--dcc-border-strong)]'
+            }`}
+          >
+            <VoxyAvatar
+              skin={skin}
+              size={34}
+              animated
+              active={Boolean(activeThread?.running || oraPhase !== 'idle')}
+            />
+            <span
+              className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--dcc-canvas)] ${
+                activeThread?.running ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
+              }`}
+            />
+          </span>
+          <span className="inline-flex items-center gap-0.5 text-[11.5px] font-semibold leading-none tracking-[-0.01em] text-[var(--dcc-text)]">
+            <span>{agentDisplayName}</span>
+            <ChevronDown size={10.5} className="text-[var(--dcc-muted)]" />
+          </span>
+        </button>
+
+        {/* Right: Memory Gauge + IM Channel + Right Built-in Container Toggle */}
+        <div className="flex items-center justify-end gap-1.5">
+          <button
+            type="button"
+            onClick={() => setRailView('memory')}
+            title="跨端互通记忆 (MEMORY.md)"
+            className="hidden h-[28px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] sm:inline-flex"
+          >
+            <BookOpen size={11.5} />
+            <span>
+              {personalMemoryGauge ? `${personalMemoryGauge.lines}/200` : '记忆'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setBotDrawerAgentId('voxy-lead')}
+            title="飞书 / 钉钉机器人通道"
+            className="hidden h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-flex"
+          >
+            <Link2 size={12} />
+            <span>频道</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleRightPane}
+            title={rightPaneCollapsed ? '展开右侧内置容器' : '收起右侧内置容器'}
+            className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
+              !rightPaneCollapsed
+                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <PanelRight size={13} />
+            <span className="hidden sm:inline">容器</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Single Infinite Personal Conversation Stream (Fluid Responsive Widths + ZERO Horizontal Scrollbar!) */}
+      <div
+        ref={scrollRef}
+        className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 sm:px-5 sm:py-5 lg:px-7"
+      >
+        <div
+          className={`mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px] 2xl:max-w-[1000px] ${
+            chatSkin === 'compact-td' ? 'space-y-3.5' : 'space-y-5'
+          }`}
+        >
+          {(personalHasMore || personalEpisodes.length > 0) && (
+            <div className="flex flex-col items-center gap-2 pb-1">
+              {personalHasMore && (
+                <button
+                  type="button"
+                  onClick={() => void loadOlderPersonalTurns()}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                >
+                  <ChevronUp size={13} />
+                  <span>加载更早历史消息</span>
+                </button>
+              )}
+
+              {personalEpisodes.length > 0 && (
+                <div className="w-full rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-3.5 py-2 text-[11.5px] text-[var(--dcc-muted)]">
+                  <span className="font-medium text-[var(--dcc-secondary)]">
+                    近期自动归档摘要：
+                  </span>
+                  <span>{personalEpisodes[personalEpisodes.length - 1]?.summary}</span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {turns.length === 0 && (
+            <div className="flex flex-col items-center justify-center pt-10 pb-6 text-center">
+              <div className="mb-3 grid h-[52px] w-[52px] place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
+                <VoxyAvatar skin={skin} size={32} />
+              </div>
+              <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
+                你好，我是 {agentDisplayName}
+              </h1>
+              <p className="mt-1.5 max-w-[460px] text-[13.5px] leading-[1.6] text-[var(--dcc-secondary)]">
+                你的跨端个人 AI 助手。由 DCC-MCP 网关动态识别本机与局域网的 40+ 款创作软件，点击消息中的链接或报告将优先在右侧内置容器中对照展示。
+              </p>
+
+              <div className="mt-6 grid w-full max-w-[660px] gap-2.5 sm:grid-cols-3">
+                {starters.map((item) => (
+                  <button
+                    key={item.title}
+                    type="button"
+                    onClick={() => void sendPrompt(item.prompt)}
+                    className="flex flex-col justify-between rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3.5 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                  >
+                    <div className="text-[13px] font-semibold text-[var(--dcc-text)]">
+                      {item.title}
+                    </div>
+                    <div className="mt-1.5 text-[11.5px] leading-[1.52] text-[var(--dcc-muted)]">
+                      {item.desc}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {turns.map((turn, idx) => {
+            const prevTs = idx > 0 ? turns[idx - 1]?.timestamp : '';
+            const showTimestamp = idx === 0 || (Boolean(turn.timestamp) && turn.timestamp !== prevTs);
+            return <TurnItem key={turn.id} turn={turn} showTimestamp={showTimestamp} />;
+          })}
+        </div>
+      </div>
+
+      {/* Bottom Calm Composer */}
+      <HybridComposer />
+    </main>
+  );
+}
