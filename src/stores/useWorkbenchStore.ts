@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { resolveAgentHostSurface } from '@auroraview/agent-ui';
 import {
   cuemeshClient,
   type CueMeshPromptEvent,
@@ -15,17 +16,14 @@ import {
 /**
  * Parameterized surface identity resolver:
  * - Default desktop control plane -> `'desktop'`
- * - Embedded DCC Copilot (`?surface=auroraview&dcc=maya`, `?surface=dcc-dock&dcc=blender`, or `?dccHost=blender`)
- *   -> normalized DCC key (`'maya'`, `'blender'`, `'houdini'`, etc., with zero hardcoded DCC assumptions).
+ * - Embedded DCC Copilot (`?surface=auroraview&dcc=<app>`, `?surface=dcc-dock&dcc=<app>`, or `?dccHost=<app>`)
+ *   -> normalized DCC key (or neutral `'dcc'` when unspecified; zero hardcoded Maya assumptions).
  */
 export function resolveCurrentSurfaceSource(): string {
   if (typeof window === 'undefined') return 'desktop';
-  const qs = new URLSearchParams(window.location.search);
-  const explicitHost = (qs.get('dccHost') || '').trim().toLowerCase();
-  if (explicitHost) return normalizeDccKey(explicitHost);
-  const surface = (qs.get('surface') || '').trim().toLowerCase();
-  if (surface === 'auroraview' || surface === 'dcc-dock') {
-    return normalizeDccKey(qs.get('dcc') || 'maya');
+  const surface = resolveAgentHostSurface(window.location.search, normalizeDccKey);
+  if (surface.isEmbeddedDcc) {
+    return surface.dccApp || 'dcc';
   }
   return 'desktop';
 }

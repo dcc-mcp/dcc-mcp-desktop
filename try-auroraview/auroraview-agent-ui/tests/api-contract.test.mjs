@@ -24,5 +24,6 @@ test("root index exposes the shared core API", async () => {
     "AgentActivityList", "AgentCommandCard", "AgentDiffPreview", "AgentThread",
     "AgentToolCard", "AgentWorkspace", "parseAgentActivityFences",
     "parseUnifiedDiff", "readAgentActivities",
+    "AGENT_HOST_CONTRACT_SCHEMA", "resolveAgentHostSurface",
   ]) assert.match(index, new RegExp(`\\b${symbol}\\b`));
 });
