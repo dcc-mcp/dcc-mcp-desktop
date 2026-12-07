@@ -19,8 +19,10 @@ import {
   MobileBottomNav,
   type MobilePrimaryTab,
 } from '../../components/mobile/MobileBottomNav';
+import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanner';
 import { VoxyAvatar } from '../../components/VoxyMascot';
 import { detectPlatformCapabilities } from '../../platform/platformAdapter';
+import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 import PetApp from '../pet/PetApp';
@@ -68,6 +70,8 @@ export default function MainWorkbench() {
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440,
   );
+
+  useEffect(() => startDesktopAutoUpdateDaemon(), []);
 
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
@@ -370,6 +374,8 @@ export default function MainWorkbench() {
       ) : (
         <CustomTitlebar />
       )}
+
+      <DesktopUpdateBanner />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!auroraDockMeta.isAuroraDock && (

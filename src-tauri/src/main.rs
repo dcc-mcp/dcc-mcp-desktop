@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_workspace;
+mod app_updater;
 mod browser_webview;
 mod commands;
 mod cuemesh;
@@ -147,6 +148,9 @@ fn run() {
             commands::check_dcc_cua_update,
             commands::update_dcc_cua,
             commands::get_component_versions,
+            app_updater::check_desktop_app_update,
+            app_updater::install_desktop_app_update,
+            app_updater::prepare_for_desktop_update,
             browser_webview::sync_embedded_browser,
             browser_webview::embedded_browser_action,
             voice::start_native_voice,
@@ -159,13 +163,7 @@ fn run() {
 
     app.run(|app, event| {
         if matches!(event, RunEvent::Exit) {
-            app.state::<Arc<sidecar::BuddySidecarManager<tauri::Wry>>>()
-                .shutdown();
-            app.state::<Arc<sidecar::SidecarManager<tauri::Wry>>>()
-                .shutdown();
-            app.state::<Arc<agent_workspace::AgentSessionManager>>()
-                .stop_all();
-            app.state::<Arc<voice::VoiceManager>>().stop_all();
+            app_updater::shutdown_managed_subsystems(app);
         }
     });
 }

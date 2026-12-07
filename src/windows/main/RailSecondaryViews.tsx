@@ -22,6 +22,7 @@ import { CHAT_FONT_PRESETS, CHAT_SKIN_PRESETS } from './HybridComposer';
 import { PluginsMarketplaceView } from './PluginsMarketplaceView';
 import { ConversationDisplayCard } from './settings/ConversationDisplayCard';
 import { DccMcpBindingCard } from './settings/DccMcpBindingCard';
+import { DesktopUpdateCard } from './DesktopUpdateCard';
 import { EcosystemVersionsCard } from './settings/EcosystemVersionsCard';
 import { MagpieMcpCard } from './settings/MagpieMcpCard';
 import { MobileHttpAccessCard } from './settings/MobileHttpAccessCard';
@@ -558,7 +559,10 @@ export function RailSecondaryView() {
         {/* 2. CueMesh Artifact MCP (Magpie Mode for Local Agents & Gateway #3069 Coexistence) */}
         <MagpieMcpCard />
 
-        {/* 3. Ecosystem Stack Versions & Background Auto-Updater (`dcc-mcp` / `dcc-cua` / `dcc-buddy` / `cuemesh` / `desktop`) */}
+        {/* 3. Signed Tauri v2 Desktop Client Auto-Updater (Stable / Nightly + Background Upgrade) */}
+        <DesktopUpdateCard />
+
+        {/* 4. Ecosystem Stack Versions & Background Auto-Updater (`dcc-mcp` / `dcc-cua` / `dcc-buddy` / `cuemesh` / `desktop`) */}
         <EcosystemVersionsCard />
 
         {/* 4. Flexible DCC-MCP Default Binding & User Config Coexistence */}

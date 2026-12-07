@@ -1,21 +1,137 @@
 name: Release
 
 on:
-  workflow_dispatch:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
+  schedule:
+    - cron: '0 20 * * 0'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel to build (stable, nightly, or dry-run)'
+        required: false
+        default: 'nightly'
+        type: choice
+        options:
+          - nightly
+          - stable
+          - dry-run
+      tag:
+        description: 'Explicit tag to build/publish (optional; defaults to nightly or v<package.json>)'
+        required: false
+        type: string
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}-${{ github.event.inputs.channel || github.event_name }}
   cancel-in-progress: false
 
 jobs:
+  release-please:
+    name: Release Please (version PR & tag)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.rp.outputs.release_created }}
+      tag_name: ${{ steps.rp.outputs.tag_name }}
+      version: ${{ steps.rp.outputs.version }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: rp
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.PERSONAL_ACCESS_TOKEN || github.token }}
+          target-branch: main
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  plan:
+    name: Resolve release plan
+    needs: [release-please]
+    if: always()
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.resolve.outputs.should_build }}
+      should_publish: ${{ steps.resolve.outputs.should_publish }}
+      channel: ${{ steps.resolve.outputs.channel }}
+      tag: ${{ steps.resolve.outputs.tag }}
+      checkout_ref: ${{ steps.resolve.outputs.checkout_ref }}
+      manifest_name: ${{ steps.resolve.outputs.manifest_name }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Determine release mode
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+          pkg_ver="$(node -p "require('./package.json').version")"
+          should_build="false"
+          should_publish="false"
+          channel="stable"
+          tag="v${pkg_ver}"
+          checkout_ref="${GITHUB_SHA}"
+          manifest_name="latest.json"
+          prerelease="false"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            should_build="true"
+            should_publish="true"
+            channel="stable"
+            tag="${GITHUB_REF_NAME}"
+            checkout_ref="${GITHUB_REF}"
+          elif [[ "${{ needs.release-please.outputs.release_created }}" == "true" ]]; then
+            should_build="true"
+            should_publish="true"
+            channel="stable"
+            tag="${{ needs.release-please.outputs.tag_name }}"
+            checkout_ref="${{ needs.release-please.outputs.tag_name }}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
+            should_build="true"
+            should_publish="true"
+            channel="nightly"
+            tag="nightly"
+            manifest_name="latest-nightly.json"
+            prerelease="true"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            should_build="true"
+            channel="${{ inputs.channel || 'nightly' }}"
+            custom_tag="${{ inputs.tag || '' }}"
+            if [[ "${channel}" == "nightly" ]]; then
+              should_publish="true"
+              tag="${custom_tag:-nightly}"
+              manifest_name="latest-nightly.json"
+              prerelease="true"
+            elif [[ "${channel}" == "stable" ]]; then
+              should_publish="true"
+              tag="${custom_tag:-v${pkg_ver}}"
+              checkout_ref="${custom_tag:-${GITHUB_SHA}}"
+            else
+              should_publish="false"
+              tag="${custom_tag:-v${pkg_ver}}"
+            fi
+          fi
+
+          {
+            echo "should_build=${should_build}"
+            echo "should_publish=${should_publish}"
+            echo "channel=${channel}"
+            echo "tag=${tag}"
+            echo "checkout_ref=${checkout_ref}"
+            echo "manifest_name=${manifest_name}"
+            echo "prerelease=${prerelease}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Resolved release plan: build=${should_build} publish=${should_publish} channel=${channel} tag=${tag} manifest=${manifest_name}"
+
   build:
     name: Build (${{ matrix.platform }})
+    needs: [plan]
+    if: needs.plan.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -29,17 +145,26 @@ jobs:
             platform: aarch64-apple-darwin
             bundles: app,dmg
             validation: darwin
+          - os: macos-latest
+            platform: x86_64-apple-darwin
+            bundles: app,dmg
+            validation: darwin
           - os: ubuntu-22.04
             platform: x86_64-unknown-linux-gnu
             bundles: appimage,deb
             validation: linux
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.checkout_ref }}
       - uses: loonghao/vx@v0.9.38
         with:
           version: "0.9.34"
           cache-key-prefix: "vx-tools-v0.9.34"
           setup: "true"
+      - name: Ensure target Rust toolchain on macOS cross-arch
+        if: matrix.platform == 'x86_64-apple-darwin'
+        run: rustup target add x86_64-apple-darwin || vx rustup target add x86_64-apple-darwin || true
       - name: Install Windows packaging tools
         if: runner.os == 'Windows'
         run: choco install wixtoolset -y --no-progress
@@ -50,82 +175,103 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
             libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
       - name: Check version contract
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: vx node scripts/ci/check-version.mjs ${{ github.ref_name }}
         shell: bash
-      - name: Build Tauri bundles
+        run: |
+          if [[ "${{ needs.plan.outputs.channel }}" == "stable" && "${{ needs.plan.outputs.tag }}" == v* ]]; then
+            vx node scripts/ci/check-version.mjs "${{ needs.plan.outputs.tag }}"
+          else
+            vx node scripts/ci/check-version.mjs
+          fi
+      - name: Build signed Tauri bundles
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
       - name: Start all pinned sidecars on the target OS
+        if: matrix.platform != 'x86_64-apple-darwin'
         run: vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
-      - name: Verify bundle outputs
+      - name: Verify bundle outputs & updater signatures
         run: vx just verify-bundle ${{ matrix.validation }} ${{ matrix.platform }}
-      - name: Hash release artifacts
-        shell: bash
-        run: |
-          find src-tauri/target/${{ matrix.platform }}/release/bundle -type f \
-            \( -iname '*.exe' -o -iname '*.msi' -o -iname '*.dmg' -o -iname '*.app.tar.gz' -o -iname '*.AppImage' -o -iname '*.deb' -o -iname '*.sig' \) \
-            -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS-${{ matrix.platform }}.txt
-          cat SHA256SUMS-${{ matrix.platform }}.txt
-      - name: Upload release artifacts
+      - name: Stage normalized platform release artifacts & SHA-256 sums
+        run: vx node scripts/ci/stage-platform-artifacts.mjs ${{ matrix.platform }} staged-release
+      - name: Upload platform artifacts
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}
-          path: |
-            src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.exe
-            src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.msi
-            src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.dmg
-            src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.app.tar.gz
-            src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.AppImage
-            src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.deb
-            src-tauri/target/${{ matrix.platform }}/release/bundle/**/*.sig
-            SHA256SUMS-${{ matrix.platform }}.txt
+          path: staged-release/${{ matrix.platform }}/*
           if-no-files-found: error
 
   publish:
-    name: Publish release
-    needs: build
+    name: Publish multi-platform release & updater manifest
+    needs: [plan, build]
+    if: needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.checkout_ref }}
       - uses: actions/download-artifact@v4
         with:
+          pattern: desktop-*
           path: release-artifacts
-      - name: Validate aggregated artifacts
+      - name: Validate aggregated 4-platform artifacts & unify SHA256SUMS.txt
+        shell: bash
         run: |
-          test "$(find release-artifacts -type f -name 'SHA256SUMS-*.txt' | wc -l)" -eq 3
+          set -euo pipefail
+          test "$(find release-artifacts -type f -name 'SHA256SUMS-*.txt' | wc -l)" -eq 4
           test "$(find release-artifacts -type f \( -iname '*.msi' -o -iname '*.exe' \) | wc -l)" -ge 2
-          test "$(find release-artifacts -type f -iname '*.dmg' | wc -l)" -ge 1
-          test "$(find release-artifacts -type f -iname '*.app.tar.gz' | wc -l)" -ge 1
+          test "$(find release-artifacts -type f -iname '*.dmg' | wc -l)" -ge 2
+          test "$(find release-artifacts -type f -iname '*.app.tar.gz' | wc -l)" -ge 2
           test "$(find release-artifacts -type f \( -iname '*.AppImage' -o -iname '*.deb' \) | wc -l)" -ge 2
           test "$(find release-artifacts -type f -iname '*.sig' | wc -l)" -ge 5
-      - name: Create updater manifest
+          cat release-artifacts/*/SHA256SUMS-*.txt | sort -k2 > release-artifacts/SHA256SUMS.txt
+          cat release-artifacts/SHA256SUMS.txt
+      - name: Create signed Tauri v2 updater manifest (${{ needs.plan.outputs.manifest_name }})
         run: |
-          tag="${GITHUB_REF_NAME}"
-          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
-            tag="v$(node -p "require('./package.json').version")"
-          fi
-          node scripts/ci/create-updater-manifest.mjs release-artifacts "${tag}"
-          cat release-artifacts/latest.json
-      - name: Upload release draft
-        if: startsWith(github.ref, 'refs/tags/v')
+          node scripts/ci/create-updater-manifest.mjs release-artifacts "${{ needs.plan.outputs.tag }}" "${GITHUB_REPOSITORY}" --output "${{ needs.plan.outputs.manifest_name }}"
+          cat "release-artifacts/${{ needs.plan.outputs.manifest_name }}"
+      - name: Upload updater manifest workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-updater-manifest
+          path: |
+            release-artifacts/${{ needs.plan.outputs.manifest_name }}
+            release-artifacts/SHA256SUMS.txt
+          if-no-files-found: error
+      - name: Flatten release assets for GitHub Releases upload
+        if: needs.plan.outputs.should_publish == 'true'
+        run: |
+          mkdir -p publish-flat
+          find release-artifacts -maxdepth 2 -type f -exec cp -f {} publish-flat/ \;
+          ls -lh publish-flat/
+      - name: Remove stale rolling nightly tag/release before refresh
+        if: needs.plan.outputs.should_publish == 'true' && needs.plan.outputs.channel == 'nightly'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "${{ needs.plan.outputs.tag }}" --yes --cleanup-tag || true
+      - name: Upload GitHub Release draft
+        if: needs.plan.outputs.should_publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.plan.outputs.channel == 'nightly' && 'DCC Buddy Nightly Preview' || format('DCC Buddy {0}', needs.plan.outputs.tag) }}
           draft: true
-          files: |
-            release-artifacts/**/*
+          prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: publish-flat/*
           fail_on_unmatched_files: true
-      - name: Check the updater manifest against the uploaded assets
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Verify updater manifest URLs against uploaded GitHub Release assets
+        if: needs.plan.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "${GITHUB_REF_NAME}" --json assets --jq '[.assets[].name]' > asset-names.json
-          node scripts/ci/verify-updater-manifest.mjs release-artifacts/latest.json asset-names.json
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+          gh release view "${{ needs.plan.outputs.tag }}" --json assets --jq '[.assets[].name]' > asset-names.json
+          node scripts/ci/verify-updater-manifest.mjs "publish-flat/${{ needs.plan.outputs.manifest_name }}" asset-names.json
+      - name: Publish verified GitHub Release
+        if: needs.plan.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "${GITHUB_REF_NAME}" --draft=false
+        run: |
+          gh release edit "${{ needs.plan.outputs.tag }}" --draft=false --prerelease=${{ needs.plan.outputs.prerelease }}
