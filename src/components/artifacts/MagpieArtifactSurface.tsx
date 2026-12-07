@@ -365,15 +365,15 @@ export function MagpieArtifactSurface({
       {/* Selector & Version Bar */}
       {sourceTab === 'magpie' ? (
         activeArtifact ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-3 py-1.5 text-[11.5px]">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-3 py-1.5 text-[11.5px]">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
               <select
                 value={activeArtifact.id}
                 onChange={(e) => {
                   setSelectedArtifactId(e.target.value);
                   setSelectedVersion(null);
                 }}
-                className="h-[27px] max-w-[220px] truncate rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11.5px] text-[var(--dcc-text)]"
+                className="h-[27px] min-w-[130px] max-w-[200px] flex-1 truncate rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11.5px] text-[var(--dcc-text)]"
               >
                 {artifacts.map((art) => (
                   <option key={art.id} value={art.id}>
@@ -385,7 +385,7 @@ export function MagpieArtifactSurface({
               <select
                 value={selectedVersion || activeArtifact.version}
                 onChange={(e) => setSelectedVersion(Number(e.target.value))}
-                className="h-[27px] rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-mono-tabular text-[11px] text-[var(--dcc-secondary)]"
+                className="h-[27px] max-w-[140px] truncate rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-mono-tabular text-[11px] text-[var(--dcc-secondary)]"
               >
                 {(versions.length > 0 ? versions : [activeArtifact]).map((v) => (
                   <option key={v.version} value={v.version}>
@@ -397,7 +397,7 @@ export function MagpieArtifactSurface({
               </select>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setShowDbDrawer((v) => !v)}
