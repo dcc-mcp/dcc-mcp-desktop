@@ -1,54 +1,151 @@
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-const [artifactRoot, tag = process.env.GITHUB_REF_NAME] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const positional = [];
+let outputName = 'latest.json';
+let changelogPath = path.resolve('CHANGELOG.md');
+let allowOptionalTargets = false;
+
+for (let i = 0; i < args.length; i += 1) {
+  if (args[i] === '--output' && args[i + 1]) {
+    outputName = args[i + 1];
+    i += 1;
+  } else if (args[i] === '--changelog' && args[i + 1]) {
+    changelogPath = path.resolve(args[i + 1]);
+    i += 1;
+  } else if (args[i] === '--allow-partial') {
+    allowOptionalTargets = true;
+  } else {
+    positional.push(args[i]);
+  }
+}
+
+const [
+  artifactRoot,
+  tag = process.env.GITHUB_REF_NAME,
+  repoSlug = process.env.GITHUB_REPOSITORY || 'dcc-mcp/dcc-mcp-desktop',
+] = positional;
 
 if (!artifactRoot || !tag) {
-  throw new Error('usage: node scripts/ci/create-updater-manifest.mjs <artifact-root> <release-tag>');
+  throw new Error(
+    'usage: node scripts/ci/create-updater-manifest.mjs <artifact-root> <release-tag> [owner/repo] [--output latest.json]',
+  );
 }
 
 const root = path.resolve(artifactRoot);
-const files = await readdir(root, { recursive: true });
-
-// Tauri updates Windows from the NSIS installer, macOS from the zipped app bundle
-// and Linux from the AppImage. Each is accompanied by a detached `.sig` file.
-const platforms = [
-  { key: 'windows-x86_64', suffix: '-setup.exe' },
-  { key: 'darwin-aarch64', suffix: '.app.tar.gz' },
-  { key: 'linux-x86_64', suffix: '.AppImage' },
-];
+const rawFiles = await readdir(root, { recursive: true });
+const files = rawFiles.map((f) => f.replace(/\\/g, '/'));
 
 // GitHub replaces whitespace in an uploaded asset name with a period.
-const releaseAssetName = (fileName) => fileName.replace(/\s/g, '.');
+const releaseAssetName = (fileName) => fileName.replace(/\s+/g, '.');
 
-const assetFor = async ({ key, suffix }) => {
-  const selected = files.find((file) => file.endsWith(suffix));
-  if (!selected) {
-    throw new Error(`no updater asset found for ${key}`);
+/**
+ * Extract release notes for `version` from `CHANGELOG.md` when available.
+ */
+async function resolveReleaseNotes(cleanVersion, rawTag) {
+  try {
+    const changelog = await readFile(changelogPath, 'utf8');
+    const escaped = cleanVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const sectionRegex = new RegExp(
+      `^##\\s+\\[?v?${escaped}\\]?[^\\n]*\\n([\\s\\S]*?)(?=^##\\s+\\[?v?\\d|(?![\\s\\S]))`,
+      'm',
+    );
+    const match = changelog.match(sectionRegex);
+    if (match?.[1]?.trim()) {
+      return match[1].trim();
+    }
+  } catch {
+    // Fall back to concise tag headline when CHANGELOG.md is absent
   }
+  return `DCC Buddy ${rawTag}`;
+}
 
-  const signaturePath = `${selected}.sig`;
-  if (!files.includes(signaturePath)) {
-    throw new Error(`no updater signature found for ${selected}`);
-  }
+/**
+ * Platform descriptors covering all 4 desktop targets plus Tauri v2 installer-specific keys
+ * (`{os}-{arch}-{installer}` and `{os}-{arch}`).
+ */
+const platformSpecs = [
+  {
+    keys: ['windows-x86_64'],
+    required: true,
+    match: (f) => f.endsWith('-setup.exe'),
+  },
+  {
+    keys: ['windows-x86_64-msi'],
+    required: false,
+    match: (f) => f.toLowerCase().endsWith('.msi'),
+  },
+  {
+    keys: ['darwin-aarch64'],
+    required: true,
+    match: (f) =>
+      f.endsWith('.app.tar.gz') &&
+      (f.includes('aarch64') || f.includes('arm64')) &&
+      !f.includes('x86_64'),
+  },
+  {
+    keys: ['darwin-x86_64'],
+    required: false,
+    match: (f) =>
+      f.endsWith('.app.tar.gz') &&
+      (f.includes('x86_64') || f.includes('_x64.') || f.includes('-x64.')),
+  },
+  {
+    keys: ['linux-x86_64'],
+    required: true,
+    match: (f) => f.endsWith('.AppImage'),
+  },
+];
 
-  return {
-    url: `https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/${tag}/${encodeURIComponent(releaseAssetName(path.basename(selected)))}`,
-    signature: (await readFile(path.join(root, signaturePath), 'utf8')).trim(),
-  };
-};
+// Fallback for legacy single-arch macOS `.app.tar.gz` without arch tag in path
+const fallbackDarwinApp = (f) => f.endsWith('.app.tar.gz');
 
-const version = tag.replace(/^v/, '');
+const version = tag.replace(/^v/, '').trim();
+const notes = await resolveReleaseNotes(version, tag);
 const manifest = {
   version,
-  notes: `DCC Buddy ${tag}`,
+  notes,
   pub_date: new Date().toISOString(),
   platforms: {},
 };
 
-for (const platform of platforms) {
-  manifest.platforms[platform.key] = await assetFor(platform);
+for (const spec of platformSpecs) {
+  let selected = files.find(spec.match);
+  if (!selected && spec.keys.includes('darwin-aarch64')) {
+    selected = files.find(fallbackDarwinApp);
+  }
+  if (!selected) {
+    if (spec.required && !allowOptionalTargets) {
+      throw new Error(`no updater asset found for ${spec.keys[0]}`);
+    }
+    continue;
+  }
+
+  const signaturePath = `${selected}.sig`;
+  if (!files.includes(signaturePath)) {
+    if (spec.required && !allowOptionalTargets) {
+      throw new Error(`no updater signature found for ${selected}`);
+    }
+    continue;
+  }
+
+  const signature = (await readFile(path.join(root, signaturePath), 'utf8')).trim();
+  const entry = {
+    url: `https://github.com/${repoSlug}/releases/download/${tag}/${encodeURIComponent(
+      releaseAssetName(path.basename(selected)),
+    )}`,
+    signature,
+  };
+  for (const key of spec.keys) {
+    manifest.platforms[key] = entry;
+  }
 }
 
-await writeFile(path.join(root, 'latest.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-console.log(`wrote ${path.join(root, 'latest.json')}`);
+if (Object.keys(manifest.platforms).length === 0) {
+  throw new Error('updater manifest generated zero signed platform entries');
+}
+
+const outPath = path.join(root, outputName);
+await writeFile(outPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+console.log(`wrote ${outPath} (${Object.keys(manifest.platforms).length} platform keys)`);

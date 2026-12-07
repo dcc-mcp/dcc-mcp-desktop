@@ -12,6 +12,7 @@ import {
   updateEcosystemPolicy,
   upgradeEcosystemComponent,
 } from '../../../api/ecosystemClient';
+import { useDesktopUpdaterStore } from '../../../services/desktopUpdater';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import type {
   EcosystemComponentCard,
@@ -51,6 +52,7 @@ export function EcosystemVersionsCard() {
 
   const handleToggleGlobalAuto = async (enabled: boolean) => {
     try {
+      useDesktopUpdaterStore.getState().setAutoUpdateEnabled(enabled);
       const snap = await updateEcosystemPolicy({ auto_upgrade_enabled: enabled });
       setPolicy(snap.policy);
       setComponents(snap.components);
@@ -62,6 +64,7 @@ export function EcosystemVersionsCard() {
 
   const handleChannelChange = async (channel: 'stable' | 'nightly') => {
     try {
+      void useDesktopUpdaterStore.getState().setChannel(channel);
       const snap = await updateEcosystemPolicy({ channel });
       setPolicy(snap.policy);
       setComponents(snap.components);
@@ -73,6 +76,9 @@ export function EcosystemVersionsCard() {
 
   const handleToggleComponentAuto = async (componentId: string, enabled: boolean) => {
     try {
+      if (componentId === 'dcc-mcp-desktop' || componentId === 'desktop') {
+        useDesktopUpdaterStore.getState().setAutoUpdateEnabled(enabled);
+      }
       const snap = await updateEcosystemPolicy({
         component_id: componentId,
         component_auto_upgrade: enabled,
@@ -87,6 +93,7 @@ export function EcosystemVersionsCard() {
   const handleCheckNow = async () => {
     setChecking(true);
     try {
+      void useDesktopUpdaterStore.getState().checkForUpdate({ silentAutoInstall: false });
       const snap = await checkEcosystemUpdatesNow();
       setPolicy(snap.policy);
       setComponents(snap.components);
@@ -102,6 +109,14 @@ export function EcosystemVersionsCard() {
   const handleUpgradeComponent = async (comp: EcosystemComponentCard) => {
     setUpgradingId(comp.id);
     try {
+      if (comp.id === 'dcc-mcp-desktop' || comp.id === 'desktop') {
+        const updater = useDesktopUpdaterStore.getState();
+        await updater.checkForUpdate({ silentAutoInstall: false });
+        if (useDesktopUpdaterStore.getState().phase === 'available') {
+          await useDesktopUpdaterStore.getState().installUpdate({ restartAfterInstall: true });
+          return;
+        }
+      }
       const res = await upgradeEcosystemComponent(comp.id);
       setPolicy(res.policy);
       setComponents(res.components);

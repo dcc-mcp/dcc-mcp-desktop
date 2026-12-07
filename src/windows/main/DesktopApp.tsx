@@ -7,9 +7,13 @@ import '@lobehub/ui/theme.css';
 import '@lobehub/ui/css/Button.css';
 import '@lobehub/ui/css/Segmented.css';
 import '../../styles/tokens.css';
+import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanner';
+import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
 import GatewayCenter from './GatewayCenterPrototype';
 
 function DesktopApp() {
+  useEffect(() => startDesktopAutoUpdateDaemon(), []);
+
   useEffect(() => {
     const fonts = document.createElement('link');
     fonts.rel = 'stylesheet';
@@ -21,6 +25,7 @@ function DesktopApp() {
   }, []);
 
   return <ConfigProvider motion={motion} locale="zh-CN" enableCustomFonts={false}>
+    <DesktopUpdateBanner />
     <GatewayCenter />
   </ConfigProvider>;
 }
