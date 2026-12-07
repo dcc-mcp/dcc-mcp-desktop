@@ -206,6 +206,18 @@ try {
     $env:CUEMESH_WORKSPACE = Join-Path $env:CUEMESH_HOME 'workspace'
     $env:CUEMESH_DATABASE_URL = Join-Path $env:CUEMESH_HOME 'cue.db'
     $env:CUEMESH_AUTO_UPGRADE = 'off'
+    if (!$env:CUEMESH_WEB_DIR) {
+        foreach ($candidateWeb in @(
+            (Join-Path $PSScriptRoot 'web'),
+            (Join-Path $PSScriptRoot 'dist'),
+            [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\dist'))
+        )) {
+            if (Test-Path -LiteralPath (Join-Path $candidateWeb 'index.html') -PathType Leaf) {
+                $env:CUEMESH_WEB_DIR = $candidateWeb
+                break
+            }
+        }
+    }
     $env:Path = $PSScriptRoot + [IO.Path]::PathSeparator + $env:Path
     New-Item -ItemType Directory -Path $env:CUEMESH_DIR,$env:CUEMESH_WORKSPACE -Force | Out-Null
 

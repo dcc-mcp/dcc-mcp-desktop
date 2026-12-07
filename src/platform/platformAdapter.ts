@@ -182,3 +182,75 @@ export function detectPlatformCapabilities(viewportWidth?: number): PlatformCapa
     canProvisionLocalAgentFiles: isTauri || !isRemoteOrigin,
   };
 }
+
+export type WorkbenchEntrySurface = 'pet' | 'personal' | 'gateway';
+export type SavedWorkbenchMode = 'personal' | 'gateway';
+
+const WORKBENCH_MODE_STORAGE_KEY = 'dcc_workbench_mode';
+
+export function readSavedWorkbenchMode(): SavedWorkbenchMode | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(WORKBENCH_MODE_STORAGE_KEY);
+    if (raw === 'personal' || raw === 'gateway') return raw;
+  } catch {
+    // Ignore restricted sandbox storage
+  }
+  return null;
+}
+
+export function resolveWorkbenchEntrySurface(options?: {
+  search?: string;
+  pathname?: string;
+  isTauri?: boolean;
+  savedMode?: SavedWorkbenchMode | null;
+}): WorkbenchEntrySurface {
+  const search =
+    options?.search ?? (typeof window !== 'undefined' ? window.location.search : '');
+  const pathname =
+    options?.pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '/');
+  const isTauri = options?.isTauri ?? isTauriShell();
+  const savedMode =
+    options?.savedMode !== undefined ? options.savedMode : readSavedWorkbenchMode();
+
+  const qs = new URLSearchParams(search);
+  if (qs.get('window') === 'pet') {
+    return 'pet';
+  }
+  const explicitWorkbench = (qs.get('workbench') || '').trim().toLowerCase();
+  if (explicitWorkbench === 'gateway') {
+    return 'gateway';
+  }
+  if (explicitWorkbench === 'personal') {
+    return 'personal';
+  }
+
+  const surface = (qs.get('surface') || '').trim().toLowerCase();
+  const hasDccHost = Boolean((qs.get('dccHost') || '').trim());
+  if (
+    hasDccHost ||
+    surface === 'auroraview' ||
+    surface === 'dcc-dock' ||
+    surface === 'mobile' ||
+    qs.get('mobile') === '1' ||
+    extractCloudRelayNodePrefix(pathname) !== null ||
+    !isTauri ||
+    savedMode === 'personal'
+  ) {
+    return 'personal';
+  }
+
+  return 'gateway';
+}
+
+export function switchWorkbenchMode(mode: SavedWorkbenchMode): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(WORKBENCH_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Fall back to query parameter navigation if storage is unavailable
+  }
+  const url = new URL(window.location.href);
+  url.searchParams.delete('workbench');
+  window.location.assign(url.toString());
+}

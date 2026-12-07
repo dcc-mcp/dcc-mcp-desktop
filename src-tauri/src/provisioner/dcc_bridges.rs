@@ -54,10 +54,21 @@ pub fn scan() -> Vec<DetectedDcc> {
             app_name: "Maya",
             protocol: "command_port",
             command_names: &["maya"],
-            fixed_paths: &["C:/Program Files/Autodesk/Maya2025/bin/maya.exe"],
+            fixed_paths: &[],
             directory_roots: &["Autodesk"],
             directory_prefix: "Maya",
             bridge_skill: Some("maya"),
+            software_installer: None,
+        },
+        DccCandidate {
+            id: "3dsmax",
+            app_name: "3ds Max",
+            protocol: "python_socket",
+            command_names: &["3dsmax"],
+            fixed_paths: &[],
+            directory_roots: &["Autodesk"],
+            directory_prefix: "3ds Max ",
+            bridge_skill: Some("3dsmax"),
             software_installer: None,
         },
         DccCandidate {
@@ -197,6 +208,8 @@ fn install_args(dcc_id: &str) -> Result<Vec<String>, String> {
     let (adapter, known_path) = match id.to_ascii_lowercase().as_str() {
         "blender" => ("blender", None),
         "maya" => ("maya", None),
+        "3dsmax" => ("3dsmax", None),
+        "houdini" => ("houdini", None),
         "unreal" => ("unreal", None),
         "blender-4.2" => ("blender", Some(BLENDER_42)),
         "maya-2025" => ("maya", Some(MAYA_2025)),
@@ -267,12 +280,70 @@ pub fn uninstall_open_source(dcc_id: &str) -> Result<(), String> {
     }
 }
 
+const VERSIONED_EXECUTABLES: &[&str] = &[
+    "blender.exe",
+    "bin/maya.exe",
+    "3dsmax.exe",
+    "Engine/Binaries/Win64/UnrealEditor.exe",
+    "bin/houdinifx.exe",
+    "ZBrush.exe",
+    "Adobe Substance 3D Painter.exe",
+    "Cinema 4D.exe",
+];
+
+fn version_sort_key(folder_name: &str, prefix: &str) -> Vec<u32> {
+    let suffix = folder_name.strip_prefix(prefix).unwrap_or(folder_name);
+    let mut numbers = Vec::new();
+    let mut current = String::new();
+    for ch in suffix.chars() {
+        if ch.is_ascii_digit() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            if let Ok(parsed) = current.parse::<u32>() {
+                numbers.push(parsed);
+            }
+            current.clear();
+        }
+    }
+    if !current.is_empty() {
+        if let Ok(parsed) = current.parse::<u32>() {
+            numbers.push(parsed);
+        }
+    }
+    numbers
+}
+
+fn select_best_versioned_install(folders: &[PathBuf], directory_prefix: &str) -> Option<PathBuf> {
+    folders
+        .iter()
+        .filter_map(|folder| {
+            let name = folder.file_name()?.to_str()?;
+            if !name.starts_with(directory_prefix) {
+                return None;
+            }
+            let exe = VERSIONED_EXECUTABLES
+                .iter()
+                .map(|rel| folder.join(rel))
+                .find(|path| path.is_file())?;
+            Some((
+                version_sort_key(name, directory_prefix),
+                name.to_string(),
+                exe,
+            ))
+        })
+        .max_by(|(ver_a, name_a, _), (ver_b, name_b, _)| {
+            ver_a.cmp(ver_b).then_with(|| name_a.cmp(name_b))
+        })
+        .map(|(_, _, exe)| exe)
+}
+
 fn find_versioned_install(candidate: &DccCandidate) -> Option<PathBuf> {
     let roots = [
         env::var("ProgramFiles").ok().map(PathBuf::from),
         env::var("ProgramFiles(x86)").ok().map(PathBuf::from),
         env::var("LOCALAPPDATA").ok().map(PathBuf::from),
     ];
+    let mut folders = Vec::new();
     for root in roots.into_iter().flatten() {
         for relative in candidate.directory_roots {
             let base = root.join(relative);
@@ -280,29 +351,11 @@ fn find_versioned_install(candidate: &DccCandidate) -> Option<PathBuf> {
                 continue;
             };
             for entry in entries.flatten() {
-                let folder = entry.path();
-                let Some(name) = folder.file_name().and_then(|value| value.to_str()) else {
-                    continue;
-                };
-                if !name.starts_with(candidate.directory_prefix) {
-                    continue;
-                }
-                let candidates = [
-                    folder.join("blender.exe"),
-                    folder.join("bin/maya.exe"),
-                    folder.join("Engine/Binaries/Win64/UnrealEditor.exe"),
-                    folder.join("bin/houdinifx.exe"),
-                    folder.join("ZBrush.exe"),
-                    folder.join("Adobe Substance 3D Painter.exe"),
-                    folder.join("Cinema 4D.exe"),
-                ];
-                if let Some(path) = candidates.into_iter().find(|path| path.exists()) {
-                    return Some(path);
-                }
+                folders.push(entry.path());
             }
         }
     }
-    None
+    select_best_versioned_install(&folders, candidate.directory_prefix)
 }
 
 fn find_command(commands: &[&str]) -> Option<PathBuf> {
@@ -399,6 +452,57 @@ mod tests {
         assert!(install_args(&format!("blender@{detected_path}"))
             .unwrap()
             .ends_with(&["--dcc-path".to_string(), detected_path.to_string()]));
+        assert_eq!(
+            install_args("3dsmax").unwrap(),
+            ["install", "--dcc-type", "3dsmax", "--execute", "--json"].map(String::from)
+        );
         assert!(install_args("dcc-cua").is_err());
+    }
+
+    #[test]
+    fn selects_highest_installed_version_and_skips_empty_leftover_folders() {
+        let root = env::temp_dir().join(format!("dcc-bridges-scan-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let maya_2022 = root.join("Maya2022");
+        let maya_2025 = root.join("Maya2025");
+        let maya_2026 = root.join("Maya2026");
+        for dir in [&maya_2022, &maya_2025, &maya_2026] {
+            std::fs::create_dir_all(dir.join("bin")).unwrap();
+            std::fs::write(dir.join("bin/maya.exe"), b"stub").unwrap();
+        }
+        let chosen_maya = select_best_versioned_install(
+            &[maya_2022.clone(), maya_2026.clone(), maya_2025.clone()],
+            "Maya",
+        )
+        .unwrap();
+        assert_eq!(
+            version_from_path(&chosen_maya, "Maya").as_deref(),
+            Some("Maya2026")
+        );
+
+        let blender_51 = root.join("Blender 5.1");
+        let blender_52_empty = root.join("Blender 5.2");
+        std::fs::create_dir_all(&blender_51).unwrap();
+        std::fs::write(blender_51.join("blender.exe"), b"stub").unwrap();
+        std::fs::create_dir_all(&blender_52_empty).unwrap();
+        let chosen_blender =
+            select_best_versioned_install(&[blender_51.clone(), blender_52_empty], "Blender ")
+                .unwrap();
+        assert_eq!(
+            version_from_path(&chosen_blender, "Blender ").as_deref(),
+            Some("Blender 5.1")
+        );
+
+        let max_2024 = root.join("3ds Max 2024");
+        std::fs::create_dir_all(&max_2024).unwrap();
+        std::fs::write(max_2024.join("3dsmax.exe"), b"stub").unwrap();
+        let chosen_max = select_best_versioned_install(&[max_2024], "3ds Max ").unwrap();
+        assert_eq!(
+            version_from_path(&chosen_max, "3ds Max ").as_deref(),
+            Some("3ds Max 2024")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
