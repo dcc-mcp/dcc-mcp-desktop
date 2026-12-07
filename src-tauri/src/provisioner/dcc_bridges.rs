@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tauri::{AppHandle, Runtime};
 
-const BLENDER_42: &str = "C:/Program Files/Blender Foundation/Blender 4.2/blender.exe";
-const MAYA_2025: &str = "C:/Program Files/Autodesk/Maya2025/bin/maya.exe";
-const UNREAL_54: &str = "C:/Program Files/Epic Games/UE_5.4/Engine/Binaries/Win64/UnrealEditor.exe";
+use crate::provisioner::dcc_catalog::{
+    self, DccCatalog, DccCatalogEntry, DccDetectionSpec, PlatformDetectionSpec,
+};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DetectedDcc {
@@ -24,165 +24,83 @@ pub struct DetectedDcc {
     pub installer: Option<String>,
 }
 
-struct DccCandidate {
-    id: &'static str,
-    app_name: &'static str,
-    protocol: &'static str,
-    command_names: &'static [&'static str],
-    fixed_paths: &'static [&'static str],
-    directory_roots: &'static [&'static str],
-    directory_prefix: &'static str,
-    bridge_skill: Option<&'static str>,
-    software_installer: Option<&'static str>,
+pub fn scan() -> Vec<DetectedDcc> {
+    let catalog = dcc_catalog::load_effective_catalog();
+    scan_with_catalog(&catalog)
 }
 
-pub fn scan() -> Vec<DetectedDcc> {
-    let candidates = [
-        DccCandidate {
-            id: "blender",
-            app_name: "Blender",
-            protocol: "python_socket",
-            command_names: &["blender"],
-            fixed_paths: &[],
-            directory_roots: &["Blender Foundation"],
-            directory_prefix: "Blender ",
-            bridge_skill: Some("blender"),
-            software_installer: Some("winget:BlenderFoundation.Blender"),
-        },
-        DccCandidate {
-            id: "maya",
-            app_name: "Maya",
-            protocol: "command_port",
-            command_names: &["maya"],
-            fixed_paths: &[],
-            directory_roots: &["Autodesk"],
-            directory_prefix: "Maya",
-            bridge_skill: Some("maya"),
-            software_installer: None,
-        },
-        DccCandidate {
-            id: "3dsmax",
-            app_name: "3ds Max",
-            protocol: "python_socket",
-            command_names: &["3dsmax"],
-            fixed_paths: &[],
-            directory_roots: &["Autodesk"],
-            directory_prefix: "3ds Max ",
-            bridge_skill: Some("3dsmax"),
-            software_installer: None,
-        },
-        DccCandidate {
-            id: "unreal",
-            app_name: "Unreal Engine",
-            protocol: "editor_ws",
-            command_names: &["UnrealEditor"],
-            fixed_paths: &[],
-            directory_roots: &["Epic Games"],
-            directory_prefix: "UE_",
-            bridge_skill: Some("unreal"),
-            software_installer: None,
-        },
-        DccCandidate {
-            id: "houdini",
-            app_name: "Houdini",
-            protocol: "python_socket",
-            command_names: &["houdinifx"],
-            fixed_paths: &[],
-            directory_roots: &["Side Effects Software"],
-            directory_prefix: "Houdini",
-            bridge_skill: Some("houdini"),
-            software_installer: None,
-        },
-        DccCandidate {
-            id: "zbrush",
-            app_name: "ZBrush",
-            protocol: "cua_window",
-            command_names: &["ZBrush"],
-            fixed_paths: &[
-                "C:/Program Files/Maxon ZBrush 2026/ZBrush.exe",
-                "C:/Program Files/Maxon/ZBrush 2026/ZBrush.exe",
-                "C:/Program Files/Pixologic/ZBrush 2026/ZBrush.exe",
-            ],
-            directory_roots: &["Maxon", "Maxon ZBrush", "Pixologic"],
-            directory_prefix: "ZBrush",
-            bridge_skill: Some("zbrush"),
-            software_installer: None,
-        },
-        DccCandidate {
-            id: "substance-painter",
-            app_name: "Adobe Substance 3D Painter",
-            protocol: "cua_window",
-            command_names: &["Adobe Substance 3D Painter", "substance-painter"],
-            fixed_paths: &[
-                "C:/Program Files/Adobe/Adobe Substance 3D Painter/Adobe Substance 3D Painter.exe",
-                "C:/Program Files/Adobe/Adobe Substance 3D Painter 2025/Adobe Substance 3D Painter.exe",
-            ],
-            directory_roots: &["Adobe"],
-            directory_prefix: "Adobe Substance 3D Painter",
-            bridge_skill: Some("substance"),
-            software_installer: None,
-        },
-        DccCandidate {
-            id: "cinema4d",
-            app_name: "Cinema 4D",
-            protocol: "command_port",
-            command_names: &["Cinema 4D", "Cinema4D"],
-            fixed_paths: &[],
-            directory_roots: &["Maxon"],
-            directory_prefix: "Cinema 4D",
-            bridge_skill: Some("c4d"),
-            software_installer: None,
-        },
-    ];
-
-    candidates.iter().map(DetectedDcc::from_candidate).collect()
+pub fn scan_with_catalog(catalog: &DccCatalog) -> Vec<DetectedDcc> {
+    catalog
+        .scannable_entries()
+        .map(DetectedDcc::from_catalog_entry)
+        .collect()
 }
 
 impl DetectedDcc {
-    fn from_candidate(candidate: &DccCandidate) -> Self {
+    fn from_catalog_entry(entry: &DccCatalogEntry) -> Self {
         let mut detected_from = Vec::new();
-        let mut executable = candidate
-            .fixed_paths
-            .iter()
-            .map(PathBuf::from)
-            .find(|path| path.exists());
+        let detection = entry.detection.as_ref();
+        let platform_spec = detection.and_then(current_platform_spec);
+
+        let mut executable = platform_spec.and_then(|spec| {
+            spec.fixed_paths
+                .iter()
+                .map(PathBuf::from)
+                .find(|path| path.is_file())
+        });
         if executable.is_some() {
             detected_from.push("known path".to_string());
         }
 
         if executable.is_none() {
-            if let Some(path) = find_command(candidate.command_names) {
-                executable = Some(path);
-                detected_from.push("PATH".to_string());
+            if let Some(commands) = detection.map(|spec| spec.command_names.as_slice()) {
+                if let Some(path) = find_command(commands) {
+                    executable = Some(path);
+                    detected_from.push("PATH".to_string());
+                }
             }
         }
 
         if executable.is_none() {
-            if let Some(path) = find_versioned_install(candidate) {
-                executable = Some(path);
-                detected_from.push("install directory".to_string());
+            if let Some(spec) = platform_spec {
+                if let Some(path) = find_platform_install(spec) {
+                    executable = Some(path);
+                    detected_from.push("install directory".to_string());
+                }
             }
         }
 
         let installed = executable.is_some();
+        let prefix = platform_spec
+            .map(|spec| spec.directory_prefix.as_str())
+            .unwrap_or("");
         let version = executable
             .as_deref()
-            .and_then(|path| version_from_path(path, candidate.directory_prefix))
-            .unwrap_or_else(|| "not detected".to_string());
+            .and_then(|path| version_from_path(path, prefix))
+            .unwrap_or_else(|| {
+                if installed {
+                    "installed".to_string()
+                } else {
+                    "not detected".to_string()
+                }
+            });
+
+        let installer = entry.current_platform_installer();
+        let bridge_skill = entry.bridge_skill.as_deref();
 
         Self {
-            id: candidate.id.to_string(),
-            app_name: candidate.app_name.to_string(),
+            id: entry.id.clone(),
+            app_name: entry.display_name().to_string(),
             version,
-            protocol: candidate.protocol.to_string(),
+            protocol: entry.protocol.clone(),
             installed,
             executable_path: executable.map(|path| path.to_string_lossy().into_owned()),
             detected_from,
-            bridge_installed: candidate.bridge_skill.is_some_and(has_skill),
-            bridge_supported: candidate.bridge_skill.is_some(),
-            software_install_supported: candidate.software_installer.is_some(),
-            software_uninstall_supported: candidate.software_installer.is_some(),
-            installer: candidate.software_installer.map(ToOwned::to_owned),
+            bridge_installed: bridge_skill.is_some_and(has_skill),
+            bridge_supported: entry.adapter.is_some() || bridge_skill.is_some(),
+            software_install_supported: installer.is_some(),
+            software_uninstall_supported: installer.is_some(),
+            installer,
         }
     }
 }
@@ -200,96 +118,134 @@ pub async fn install<R: Runtime>(app: &AppHandle<R>, dcc_id: &str) -> Result<(),
     }
 }
 
-fn install_args(dcc_id: &str) -> Result<Vec<String>, String> {
+pub fn install_args(dcc_id: &str) -> Result<Vec<String>, String> {
+    let catalog = dcc_catalog::load_effective_catalog();
+    install_args_with_catalog(&catalog, dcc_id)
+}
+
+fn install_args_with_catalog(catalog: &DccCatalog, dcc_id: &str) -> Result<Vec<String>, String> {
     if dcc_id.trim().is_empty() {
         return Err("DCC id cannot be empty".to_string());
     }
-    let (id, selected_host) = dcc_id.split_once('@').unwrap_or((dcc_id, ""));
-    let (adapter, known_path) = match id.to_ascii_lowercase().as_str() {
-        "blender" => ("blender", None),
-        "maya" => ("maya", None),
-        "3dsmax" => ("3dsmax", None),
-        "houdini" => ("houdini", None),
-        "unreal" => ("unreal", None),
-        "blender-4.2" => ("blender", Some(BLENDER_42)),
-        "maya-2025" => ("maya", Some(MAYA_2025)),
-        "unreal-5.4" => ("unreal", Some(UNREAL_54)),
-        "dcc-cua" => {
-            return Err(
-                "install the independently released dcc-cua runtime for CUA support".to_string(),
-            );
-        }
-        _ => return Err(format!("unsupported DCC id: {id}")),
-    };
+    let (raw_id, selected_host) = dcc_id.split_once('@').unwrap_or((dcc_id, ""));
+    let normalized = dcc_catalog::normalize_token(raw_id);
+    if normalized == "dcc-cua" {
+        return Err(
+            "install the independently released dcc-cua runtime for CUA support".to_string(),
+        );
+    }
+
+    let entry = catalog
+        .resolve(&normalized)
+        .ok_or_else(|| format!("unsupported DCC id: {raw_id}"))?;
+    let adapter = entry
+        .adapter
+        .as_deref()
+        .or(entry.bridge_skill.as_deref())
+        .ok_or_else(|| format!("no bridge adapter is configured for DCC id: {}", entry.id))?;
+
     // Only the explicit Desktop install command requests execution. The CLI
     // applies its normal catalog and install policy and returns its exit code.
     let mut args = ["install", "--dcc-type", adapter, "--execute", "--json"]
         .map(String::from)
         .to_vec();
-    let selected_path = if selected_host.is_empty() {
-        known_path
-    } else {
-        Some(selected_host)
-    };
-    if let Some(path) = selected_path {
-        args.extend(["--dcc-path".to_string(), path.to_string()]);
+    let trimmed_host = selected_host.trim();
+    if !trimmed_host.is_empty() {
+        args.extend(["--dcc-path".to_string(), trimmed_host.to_string()]);
     }
     Ok(args)
 }
 
 pub fn install_open_source(dcc_id: &str) -> Result<(), String> {
-    if !dcc_id.eq_ignore_ascii_case("blender") {
-        return Err(format!(
-            "one-click software installation is not enabled for {dcc_id}"
-        ));
-    }
-    let status = Command::new("winget")
-        .args([
-            "install",
-            "--id",
-            "BlenderFoundation.Blender",
-            "--exact",
-            "--accept-source-agreements",
-            "--accept-package-agreements",
-        ])
-        .status()
-        .map_err(|error| format!("failed to launch winget: {error}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("winget Blender installation exited with {status}"))
-    }
+    let catalog = dcc_catalog::load_effective_catalog();
+    let entry = catalog
+        .resolve(dcc_id)
+        .ok_or_else(|| format!("unsupported DCC id: {dcc_id}"))?;
+    let installer = entry.current_platform_installer().ok_or_else(|| {
+        format!(
+            "one-click software installation is not enabled for {}",
+            entry.id
+        )
+    })?;
+    run_package_manager(&installer, &entry.id, true)
 }
 
 pub fn uninstall_open_source(dcc_id: &str) -> Result<(), String> {
-    if !dcc_id.eq_ignore_ascii_case("blender") {
-        return Err(format!(
-            "one-click software uninstallation is not enabled for {dcc_id}"
-        ));
-    }
-    let status = Command::new("winget")
-        .args(["uninstall", "--id", "BlenderFoundation.Blender", "--exact"])
+    let catalog = dcc_catalog::load_effective_catalog();
+    let entry = catalog
+        .resolve(dcc_id)
+        .ok_or_else(|| format!("unsupported DCC id: {dcc_id}"))?;
+    let installer = entry.current_platform_installer().ok_or_else(|| {
+        format!(
+            "one-click software uninstallation is not enabled for {}",
+            entry.id
+        )
+    })?;
+    run_package_manager(&installer, &entry.id, false)
+}
+
+fn run_package_manager(installer: &str, dcc_id: &str, install: bool) -> Result<(), String> {
+    let (provider, package_id) = installer
+        .split_once(':')
+        .ok_or_else(|| format!("invalid installer contract for {dcc_id}: {installer}"))?;
+    let (program, args): (&str, Vec<&str>) = match (provider, install) {
+        ("winget", true) => (
+            "winget",
+            vec![
+                "install",
+                "--id",
+                package_id,
+                "--exact",
+                "--accept-source-agreements",
+                "--accept-package-agreements",
+            ],
+        ),
+        ("winget", false) => ("winget", vec!["uninstall", "--id", package_id, "--exact"]),
+        ("brew-cask", true) => ("brew", vec!["install", "--cask", package_id]),
+        ("brew-cask", false) => ("brew", vec!["uninstall", "--cask", package_id]),
+        ("flatpak", true) => ("flatpak", vec!["install", "-y", package_id]),
+        ("flatpak", false) => ("flatpak", vec!["uninstall", "-y", package_id]),
+        _ => {
+            return Err(format!(
+                "unsupported package manager provider `{provider}` for {dcc_id}"
+            ));
+        }
+    };
+    let action = if install {
+        "installation"
+    } else {
+        "uninstallation"
+    };
+    let status = Command::new(program)
+        .args(&args)
         .status()
-        .map_err(|error| format!("failed to launch winget: {error}"))?;
+        .map_err(|error| format!("failed to launch {program}: {error}"))?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!(
-            "winget Blender uninstallation exited with {status}"
-        ))
+        Err(format!("{program} {dcc_id} {action} exited with {status}"))
     }
 }
 
-const VERSIONED_EXECUTABLES: &[&str] = &[
-    "blender.exe",
-    "bin/maya.exe",
-    "3dsmax.exe",
-    "Engine/Binaries/Win64/UnrealEditor.exe",
-    "bin/houdinifx.exe",
-    "ZBrush.exe",
-    "Adobe Substance 3D Painter.exe",
-    "Cinema 4D.exe",
-];
+fn current_platform_spec(detection: &DccDetectionSpec) -> Option<&PlatformDetectionSpec> {
+    #[cfg(target_os = "windows")]
+    {
+        detection.windows.as_ref()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        detection.macos.as_ref()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        detection.linux.as_ref()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = detection;
+        None
+    }
+}
 
 fn version_sort_key(folder_name: &str, prefix: &str) -> Vec<u32> {
     let suffix = folder_name.strip_prefix(prefix).unwrap_or(folder_name);
@@ -313,15 +269,19 @@ fn version_sort_key(folder_name: &str, prefix: &str) -> Vec<u32> {
     numbers
 }
 
-fn select_best_versioned_install(folders: &[PathBuf], directory_prefix: &str) -> Option<PathBuf> {
+fn select_best_versioned_install(
+    folders: &[PathBuf],
+    directory_prefix: &str,
+    executable_rel_paths: &[String],
+) -> Option<PathBuf> {
     folders
         .iter()
         .filter_map(|folder| {
             let name = folder.file_name()?.to_str()?;
-            if !name.starts_with(directory_prefix) {
+            if !directory_prefix.is_empty() && !name.starts_with(directory_prefix) {
                 return None;
             }
-            let exe = VERSIONED_EXECUTABLES
+            let exe = executable_rel_paths
                 .iter()
                 .map(|rel| folder.join(rel))
                 .find(|path| path.is_file())?;
@@ -337,16 +297,64 @@ fn select_best_versioned_install(folders: &[PathBuf], directory_prefix: &str) ->
         .map(|(_, _, exe)| exe)
 }
 
-fn find_versioned_install(candidate: &DccCandidate) -> Option<PathBuf> {
-    let roots = [
+fn find_platform_install(spec: &PlatformDetectionSpec) -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    let base_roots: Vec<PathBuf> = [
         env::var("ProgramFiles").ok().map(PathBuf::from),
         env::var("ProgramFiles(x86)").ok().map(PathBuf::from),
         env::var("LOCALAPPDATA").ok().map(PathBuf::from),
-    ];
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+
+    #[cfg(target_os = "macos")]
+    let base_roots: Vec<PathBuf> = {
+        let mut roots = vec![PathBuf::from("/Applications")];
+        if let Ok(home) = env::var("HOME") {
+            roots.push(PathBuf::from(home).join("Applications"));
+        }
+        roots
+    };
+
+    #[cfg(target_os = "linux")]
+    let base_roots: Vec<PathBuf> = {
+        let mut roots = vec![PathBuf::from("/opt"), PathBuf::from("/usr")];
+        if let Ok(home) = env::var("HOME") {
+            roots.push(PathBuf::from(home).join(".local"));
+        }
+        roots
+    };
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let base_roots: Vec<PathBuf> = Vec::new();
+
+    for bundle in &spec.app_bundles {
+        for root in &base_roots {
+            let candidate = root.join(bundle);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
     let mut folders = Vec::new();
-    for root in roots.into_iter().flatten() {
-        for relative in candidate.directory_roots {
-            let base = root.join(relative);
+    for relative in &spec.directory_roots {
+        let rel_path = Path::new(relative);
+        if rel_path.is_absolute() {
+            if let Ok(entries) = std::fs::read_dir(rel_path) {
+                for entry in entries.flatten() {
+                    folders.push(entry.path());
+                }
+            }
+            continue;
+        }
+        for root in &base_roots {
+            let base = if relative.is_empty() {
+                root.clone()
+            } else {
+                root.join(relative)
+            };
             let Ok(entries) = std::fs::read_dir(base) else {
                 continue;
             };
@@ -355,10 +363,11 @@ fn find_versioned_install(candidate: &DccCandidate) -> Option<PathBuf> {
             }
         }
     }
-    select_best_versioned_install(&folders, candidate.directory_prefix)
+
+    select_best_versioned_install(&folders, &spec.directory_prefix, &spec.executable_rel_paths)
 }
 
-fn find_command(commands: &[&str]) -> Option<PathBuf> {
+fn find_command(commands: &[String]) -> Option<PathBuf> {
     commands.iter().find_map(|command| {
         let probe = if cfg!(windows) { "where" } else { "which" };
         let mut process = Command::new(probe);
@@ -380,6 +389,9 @@ fn find_command(commands: &[&str]) -> Option<PathBuf> {
 }
 
 fn version_from_path(path: &Path, directory_prefix: &str) -> Option<String> {
+    if directory_prefix.is_empty() {
+        return None;
+    }
     path.ancestors().skip(1).find_map(|item| {
         let name = item.file_name().and_then(|value| value.to_str())?;
         name.starts_with(directory_prefix).then(|| name.to_string())
@@ -427,36 +439,33 @@ mod tests {
     }
 
     #[test]
-    fn bridge_installs_use_the_execution_contract_and_selected_host() {
-        for (id, adapter, path) in [
-            ("maya-2025", "maya", MAYA_2025),
-            ("blender-4.2", "blender", BLENDER_42),
-            ("unreal-5.4", "unreal", UNREAL_54),
+    fn bridge_installs_resolve_from_catalog_without_hardcoded_paths() {
+        for (id, adapter) in [
+            ("maya", "maya"),
+            ("maya-2025", "maya"),
+            ("blender", "blender"),
+            ("blender-4.2", "blender"),
+            ("unreal", "unreal"),
+            ("unreal-5.4", "unreal"),
+            ("3dsmax", "3dsmax"),
+            ("houdini", "houdini"),
+            ("cinema4d", "c4d"),
+            ("c4d", "c4d"),
+            ("substance-painter", "substance"),
+            ("nuke", "nuke"),
+            ("krita", "krita"),
         ] {
-            let with_path = [
-                "install",
-                "--dcc-type",
-                adapter,
-                "--execute",
-                "--json",
-                "--dcc-path",
-                path,
-            ]
-            .map(String::from);
-            assert_eq!(install_args(id).unwrap(), with_path);
-            let without_path =
+            let expected =
                 ["install", "--dcc-type", adapter, "--execute", "--json"].map(String::from);
-            assert_eq!(install_args(adapter).unwrap(), without_path);
+            assert_eq!(install_args(id).unwrap(), expected);
         }
+
         let detected_path = r"D:\Tools\Blender\blender.exe";
         assert!(install_args(&format!("blender@{detected_path}"))
             .unwrap()
             .ends_with(&["--dcc-path".to_string(), detected_path.to_string()]));
-        assert_eq!(
-            install_args("3dsmax").unwrap(),
-            ["install", "--dcc-type", "3dsmax", "--execute", "--json"].map(String::from)
-        );
         assert!(install_args("dcc-cua").is_err());
+        assert!(install_args("unknown-proprietary-tool").is_err());
     }
 
     #[test]
@@ -474,6 +483,7 @@ mod tests {
         let chosen_maya = select_best_versioned_install(
             &[maya_2022.clone(), maya_2026.clone(), maya_2025.clone()],
             "Maya",
+            &["bin/maya.exe".to_string()],
         )
         .unwrap();
         assert_eq!(
@@ -486,9 +496,12 @@ mod tests {
         std::fs::create_dir_all(&blender_51).unwrap();
         std::fs::write(blender_51.join("blender.exe"), b"stub").unwrap();
         std::fs::create_dir_all(&blender_52_empty).unwrap();
-        let chosen_blender =
-            select_best_versioned_install(&[blender_51.clone(), blender_52_empty], "Blender ")
-                .unwrap();
+        let chosen_blender = select_best_versioned_install(
+            &[blender_51.clone(), blender_52_empty],
+            "Blender ",
+            &["blender.exe".to_string()],
+        )
+        .unwrap();
         assert_eq!(
             version_from_path(&chosen_blender, "Blender ").as_deref(),
             Some("Blender 5.1")
@@ -497,12 +510,25 @@ mod tests {
         let max_2024 = root.join("3ds Max 2024");
         std::fs::create_dir_all(&max_2024).unwrap();
         std::fs::write(max_2024.join("3dsmax.exe"), b"stub").unwrap();
-        let chosen_max = select_best_versioned_install(&[max_2024], "3ds Max ").unwrap();
+        let chosen_max =
+            select_best_versioned_install(&[max_2024], "3ds Max ", &["3dsmax.exe".to_string()])
+                .unwrap();
         assert_eq!(
             version_from_path(&chosen_max, "3ds Max ").as_deref(),
             Some("3ds Max 2024")
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_with_catalog_returns_canonical_ids_and_package_managers() {
+        let catalog = dcc_catalog::load_embedded_catalog();
+        let scanned = scan_with_catalog(catalog);
+        assert!(scanned
+            .iter()
+            .any(|item| item.id == "blender" && item.software_install_supported));
+        assert!(scanned.iter().any(|item| item.id == "c4d"));
+        assert!(scanned.iter().any(|item| item.id == "maya"));
     }
 }

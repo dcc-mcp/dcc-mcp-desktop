@@ -1,0 +1,814 @@
+{
+  "schema": "dcc-mcp.catalog/v1",
+  "products": [
+    {
+      "id": "maya",
+      "name": "Autodesk Maya",
+      "shortName": "Maya",
+      "aliases": ["autodesk maya"],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "M",
+      "bg": "#0d2b30",
+      "fg": "#22d3ee",
+      "logo": { "src": "/dcc-logos/maya.svg", "pad": true, "tileBg": "#0c2228" },
+      "adapter": "maya",
+      "protocol": "command_port",
+      "bridgeSkill": "maya",
+      "featuredBinding": true,
+      "detection": {
+        "commandNames": ["maya"],
+        "windows": {
+          "directoryRoots": ["Autodesk"],
+          "directoryPrefix": "Maya",
+          "executableRelPaths": ["bin/maya.exe"]
+        },
+        "macos": {
+          "directoryRoots": ["Autodesk"],
+          "directoryPrefix": "maya",
+          "executableRelPaths": ["Maya.app/Contents/bin/maya"]
+        },
+        "linux": {
+          "directoryRoots": ["/usr/autodesk"],
+          "directoryPrefix": "maya",
+          "executableRelPaths": ["bin/maya"]
+        }
+      }
+    },
+    {
+      "id": "3dsmax",
+      "name": "Autodesk 3ds Max",
+      "shortName": "3ds Max",
+      "aliases": ["3ds max", "3ds", "max", "autodesk 3ds max"],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "3M",
+      "bg": "#0f292a",
+      "fg": "#2dd4bf",
+      "logo": { "src": "/dcc-logos/3dsmax.svg" },
+      "adapter": "3dsmax",
+      "protocol": "python_socket",
+      "bridgeSkill": "3dsmax",
+      "featuredBinding": true,
+      "detection": {
+        "commandNames": ["3dsmax"],
+        "windows": {
+          "directoryRoots": ["Autodesk"],
+          "directoryPrefix": "3ds Max ",
+          "executableRelPaths": ["3dsmax.exe"]
+        }
+      }
+    },
+    {
+      "id": "blender",
+      "name": "Blender",
+      "shortName": "Blender",
+      "aliases": ["blender foundation"],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "Bl",
+      "bg": "#291a10",
+      "fg": "#f97316",
+      "logo": { "src": "/dcc-logos/blender.svg", "pad": true, "tileBg": "#231810" },
+      "adapter": "blender",
+      "protocol": "python_socket",
+      "bridgeSkill": "blender",
+      "featuredBinding": true,
+      "detection": {
+        "commandNames": ["blender"],
+        "windows": {
+          "directoryRoots": ["Blender Foundation"],
+          "directoryPrefix": "Blender ",
+          "executableRelPaths": ["blender.exe"]
+        },
+        "macos": {
+          "appBundles": ["Blender.app/Contents/MacOS/Blender"]
+        },
+        "linux": {
+          "fixedPaths": ["/usr/bin/blender", "/usr/local/bin/blender"]
+        }
+      },
+      "packageManagers": {
+        "windowsWinget": "BlenderFoundation.Blender",
+        "macosBrewCask": "blender",
+        "linuxFlatpak": "org.blender.Blender"
+      }
+    },
+    {
+      "id": "c4d",
+      "name": "Cinema 4D",
+      "shortName": "Cinema 4D",
+      "aliases": ["cinema4d", "cinema 4d", "cinema", "maxon cinema 4d"],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "C4",
+      "bg": "#151b36",
+      "fg": "#818cf8",
+      "logo": { "src": "/dcc-logos/c4d.svg", "pad": true, "tileBg": "#121933" },
+      "adapter": "c4d",
+      "protocol": "command_port",
+      "bridgeSkill": "c4d",
+      "detection": {
+        "commandNames": ["Cinema 4D", "Cinema4D"],
+        "windows": {
+          "directoryRoots": ["Maxon"],
+          "directoryPrefix": "Cinema 4D",
+          "executableRelPaths": ["Cinema 4D.exe"]
+        },
+        "macos": {
+          "directoryRoots": ["Maxon Cinema 4D"],
+          "directoryPrefix": "Cinema 4D",
+          "executableRelPaths": ["Cinema 4D.app/Contents/MacOS/Cinema 4D"]
+        }
+      }
+    },
+    {
+      "id": "zbrush",
+      "name": "Maxon ZBrush",
+      "shortName": "ZBrush",
+      "aliases": ["zbrush-cua", "maxon zbrush", "pixologic zbrush"],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "ZB",
+      "bg": "#241a18",
+      "fg": "#fb923c",
+      "logo": { "src": "/dcc-logos/zbrush.jpg" },
+      "adapter": "zbrush",
+      "protocol": "cua_window",
+      "bridgeSkill": "zbrush",
+      "detection": {
+        "commandNames": ["ZBrush"],
+        "windows": {
+          "directoryRoots": ["", "Maxon", "Maxon ZBrush", "Pixologic"],
+          "directoryPrefix": "ZBrush",
+          "executableRelPaths": ["ZBrush.exe"],
+          "fixedPaths": [
+            "C:/Program Files/Maxon ZBrush 2026/ZBrush.exe",
+            "C:/Program Files/Maxon/ZBrush 2026/ZBrush.exe",
+            "C:/Program Files/Pixologic/ZBrush 2026/ZBrush.exe"
+          ]
+        }
+      }
+    },
+    {
+      "id": "motionbuilder",
+      "name": "MotionBuilder",
+      "shortName": "MotionBuilder",
+      "aliases": ["mobu", "autodesk motionbuilder"],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "MB",
+      "bg": "#112826",
+      "fg": "#34d399",
+      "logo": { "src": "/dcc-logos/autodesk.svg", "pad": true, "tileBg": "#0f252c" },
+      "adapter": "mobu",
+      "protocol": "python_socket",
+      "bridgeSkill": "mobu"
+    },
+    {
+      "id": "modo",
+      "name": "Foundry Modo",
+      "shortName": "Modo",
+      "aliases": ["foundry modo"],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "Mo",
+      "bg": "#272212",
+      "fg": "#facc15",
+      "protocol": "cua_window"
+    },
+    {
+      "id": "cascadeur",
+      "name": "Cascadeur",
+      "shortName": "Cascadeur",
+      "aliases": [],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "Cs",
+      "bg": "#182433",
+      "fg": "#60a5fa",
+      "protocol": "cua_window"
+    },
+    {
+      "id": "blockbench",
+      "name": "Blockbench",
+      "shortName": "Blockbench",
+      "aliases": [],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "Bb",
+      "bg": "#172536",
+      "fg": "#38bdf8",
+      "logo": { "src": "/dcc-logos/blockbench.svg", "pad": true, "tileBg": "#132235" },
+      "protocol": "cua_window"
+    },
+    {
+      "id": "sketchup",
+      "name": "SketchUp",
+      "shortName": "SketchUp",
+      "aliases": [],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "SU",
+      "bg": "#102538",
+      "fg": "#38bdf8",
+      "logo": { "src": "/dcc-logos/sketchup.svg", "pad": true, "tileBg": "#102538" },
+      "protocol": "cua_window"
+    },
+    {
+      "id": "nomad",
+      "name": "Nomad Sculpt",
+      "shortName": "Nomad",
+      "aliases": ["nomad sculpt"],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "Nm",
+      "bg": "#261e18",
+      "fg": "#fdba74",
+      "protocol": "cua_window"
+    },
+    {
+      "id": "marmoset",
+      "name": "Marmoset Toolbag",
+      "shortName": "Toolbag",
+      "aliases": ["toolbag", "marmoset toolbag"],
+      "category": "3d",
+      "categoryLabel": "三维建模与动画",
+      "monogram": "TB",
+      "bg": "#2b161a",
+      "fg": "#f87171",
+      "logo": { "src": "/dcc-logos/marmoset.png" },
+      "adapter": "marmoset",
+      "protocol": "python_socket",
+      "bridgeSkill": "marmoset"
+    },
+    {
+      "id": "houdini",
+      "name": "SideFX Houdini",
+      "shortName": "Houdini",
+      "aliases": ["sidefx houdini", "houdinifx"],
+      "category": "fx",
+      "categoryLabel": "特效解算与灯光",
+      "monogram": "H",
+      "bg": "#2c1608",
+      "fg": "#fb923c",
+      "logo": { "src": "/dcc-logos/houdini.svg" },
+      "adapter": "houdini",
+      "protocol": "python_socket",
+      "bridgeSkill": "houdini",
+      "featuredBinding": true,
+      "detection": {
+        "commandNames": ["houdinifx", "houdini"],
+        "windows": {
+          "directoryRoots": ["Side Effects Software"],
+          "directoryPrefix": "Houdini",
+          "executableRelPaths": ["bin/houdinifx.exe", "bin/houdini.exe"]
+        },
+        "macos": {
+          "directoryRoots": ["Houdini"],
+          "directoryPrefix": "Houdini",
+          "executableRelPaths": ["Houdini FX.app/Contents/MacOS/houdinifx"]
+        },
+        "linux": {
+          "directoryRoots": ["/opt"],
+          "directoryPrefix": "hfs",
+          "executableRelPaths": ["bin/houdinifx", "bin/houdini"]
+        }
+      }
+    },
+    {
+      "id": "marvelous",
+      "name": "Marvelous Designer",
+      "shortName": "Marvelous",
+      "aliases": ["marvelous designer"],
+      "category": "fx",
+      "categoryLabel": "特效解算与灯光",
+      "monogram": "MD",
+      "bg": "#282210",
+      "fg": "#fde047",
+      "protocol": "cua_window"
+    },
+    {
+      "id": "clo3d",
+      "name": "CLO 3D",
+      "shortName": "CLO 3D",
+      "aliases": ["clo 3d"],
+      "category": "fx",
+      "categoryLabel": "特效解算与灯光",
+      "monogram": "CL",
+      "bg": "#1f2329",
+      "fg": "#e2e8f0",
+      "protocol": "cua_window"
+    },
+    {
+      "id": "speedtree",
+      "name": "SpeedTree",
+      "shortName": "SpeedTree",
+      "aliases": [],
+      "category": "fx",
+      "categoryLabel": "特效解算与灯光",
+      "monogram": "ST",
+      "bg": "#13281c",
+      "fg": "#4ade80",
+      "protocol": "cua_window"
+    },
+    {
+      "id": "katana",
+      "name": "Foundry Katana",
+      "shortName": "Katana",
+      "aliases": ["foundry katana"],
+      "category": "fx",
+      "categoryLabel": "特效解算与灯光",
+      "monogram": "Kt",
+      "bg": "#292110",
+      "fg": "#fbbf24",
+      "logo": { "src": "/dcc-logos/katana.png", "pad": true, "tileBg": "#1f190c" },
+      "adapter": "katana",
+      "protocol": "python_socket",
+      "bridgeSkill": "katana"
+    },
+    {
+      "id": "gaffer",
+      "name": "Gaffer",
+      "shortName": "Gaffer",
+      "aliases": [],
+      "category": "fx",
+      "categoryLabel": "特效解算与灯光",
+      "monogram": "Gf",
+      "bg": "#162724",
+      "fg": "#5eead4",
+      "protocol": "python_socket"
+    },
+    {
+      "id": "clarisse",
+      "name": "Isotropix Clarisse",
+      "shortName": "Clarisse",
+      "aliases": ["isotropix clarisse"],
+      "category": "fx",
+      "categoryLabel": "特效解算与灯光",
+      "monogram": "Cl",
+      "bg": "#231a2e",
+      "fg": "#c084fc",
+      "protocol": "python_socket"
+    },
+    {
+      "id": "embergen",
+      "name": "JangaFX EmberGen",
+      "shortName": "EmberGen",
+      "aliases": ["jangafx embergen"],
+      "category": "fx",
+      "categoryLabel": "特效解算与灯光",
+      "monogram": "EG",
+      "bg": "#2e1610",
+      "fg": "#fb7185",
+      "protocol": "cua_window"
+    },
+    {
+      "id": "liquigen",
+      "name": "JangaFX LiquiGen",
+      "shortName": "LiquiGen",
+      "aliases": ["jangafx liquigen"],
+      "category": "fx",
+      "categoryLabel": "特效解算与灯光",
+      "monogram": "LG",
+      "bg": "#122634",
+      "fg": "#38bdf8",
+      "protocol": "cua_window"
+    },
+    {
+      "id": "gaeaea",
+      "name": "QuadSpinner Gaea",
+      "shortName": "Gaea",
+      "aliases": ["gaea", "quadspinner gaea"],
+      "category": "fx",
+      "categoryLabel": "特效解算与灯光",
+      "monogram": "Ga",
+      "bg": "#1c2618",
+      "fg": "#a3e635",
+      "protocol": "cua_window"
+    },
+    {
+      "id": "unreal",
+      "name": "Unreal Engine",
+      "shortName": "Unreal",
+      "aliases": ["ue", "ue5", "unreal engine", "unrealeditor"],
+      "category": "engine",
+      "categoryLabel": "实时游戏与世界引擎",
+      "monogram": "UE",
+      "bg": "#1b1c21",
+      "fg": "#f4f4f5",
+      "logo": { "src": "/dcc-logos/unreal.svg" },
+      "adapter": "unreal",
+      "protocol": "editor_ws",
+      "bridgeSkill": "unreal",
+      "featuredBinding": true,
+      "detection": {
+        "commandNames": ["UnrealEditor"],
+        "windows": {
+          "directoryRoots": ["Epic Games"],
+          "directoryPrefix": "UE_",
+          "executableRelPaths": ["Engine/Binaries/Win64/UnrealEditor.exe"]
+        },
+        "macos": {
+          "directoryRoots": ["Epic Games"],
+          "directoryPrefix": "UE_",
+          "executableRelPaths": ["Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"]
+        }
+      }
+    },
+    {
+      "id": "unity",
+      "name": "Unity Editor",
+      "shortName": "Unity",
+      "aliases": ["unity editor"],
+      "category": "engine",
+      "categoryLabel": "实时游戏与世界引擎",
+      "monogram": "Un",
+      "bg": "#1f2024",
+      "fg": "#d4d4d8",
+      "logo": { "src": "/dcc-logos/unity.svg" },
+      "adapter": "unity",
+      "protocol": "editor_ws",
+      "bridgeSkill": "unity"
+    },
+    {
+      "id": "godot",
+      "name": "Godot Engine",
+      "shortName": "Godot",
+      "aliases": ["godot engine"],
+      "category": "engine",
+      "categoryLabel": "实时游戏与世界引擎",
+      "monogram": "Gd",
+      "bg": "#142536",
+      "fg": "#60a5fa",
+      "logo": { "src": "/dcc-logos/godot.svg", "pad": true, "tileBg": "#132334" },
+      "adapter": "godot",
+      "protocol": "editor_ws",
+      "bridgeSkill": "godot",
+      "packageManagers": {
+        "windowsWinget": "GodotEngine.GodotEngine",
+        "macosBrewCask": "godot",
+        "linuxFlatpak": "org.godotengine.Godot"
+      }
+    },
+    {
+      "id": "o3de",
+      "name": "Open 3D Engine",
+      "shortName": "O3DE",
+      "aliases": ["open 3d engine"],
+      "category": "engine",
+      "categoryLabel": "实时游戏与世界引擎",
+      "monogram": "O3",
+      "bg": "#172133",
+      "fg": "#93c5fd",
+      "protocol": "cua_window"
+    },
+    {
+      "id": "omniverse",
+      "name": "NVIDIA Omniverse",
+      "shortName": "Omniverse",
+      "aliases": ["nvidia omniverse"],
+      "category": "engine",
+      "categoryLabel": "实时游戏与世界引擎",
+      "monogram": "OV",
+      "bg": "#172914",
+      "fg": "#84cc16",
+      "logo": { "src": "/dcc-logos/omniverse.svg", "pad": true, "tileBg": "#152411" },
+      "protocol": "python_socket"
+    },
+    {
+      "id": "touchdesigner",
+      "name": "TouchDesigner",
+      "shortName": "TouchDesigner",
+      "aliases": [],
+      "category": "engine",
+      "categoryLabel": "实时游戏与世界引擎",
+      "monogram": "TD",
+      "bg": "#1a232e",
+      "fg": "#7dd3fc",
+      "adapter": "touchdesigner",
+      "protocol": "python_socket",
+      "bridgeSkill": "touchdesigner"
+    },
+    {
+      "id": "wwise",
+      "name": "Audiokinetic Wwise",
+      "shortName": "Wwise",
+      "aliases": ["audiokinetic wwise"],
+      "category": "engine",
+      "categoryLabel": "实时游戏与世界引擎",
+      "monogram": "Ww",
+      "bg": "#191c24",
+      "fg": "#a5b4fc",
+      "logo": { "src": "/dcc-logos/wwise.png" },
+      "protocol": "editor_ws",
+      "hiddenInCatalogGrid": true
+    },
+    {
+      "id": "tiled",
+      "name": "Tiled Map Editor",
+      "shortName": "Tiled",
+      "aliases": ["tiled map editor"],
+      "category": "engine",
+      "categoryLabel": "实时游戏与世界引擎",
+      "monogram": "Ti",
+      "bg": "#191c24",
+      "fg": "#93c5fd",
+      "logo": { "src": "/dcc-logos/tiled.png" },
+      "protocol": "cua_window",
+      "hiddenInCatalogGrid": true
+    },
+    {
+      "id": "nuke",
+      "name": "Foundry Nuke",
+      "shortName": "Nuke",
+      "aliases": ["foundry nuke", "nukex"],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "Nk",
+      "bg": "#2b220e",
+      "fg": "#facc15",
+      "logo": { "src": "/dcc-logos/nuke.png", "pad": true, "tileBg": "#211b0b" },
+      "adapter": "nuke",
+      "protocol": "python_socket",
+      "bridgeSkill": "nuke",
+      "featuredBinding": true
+    },
+    {
+      "id": "substance-painter",
+      "name": "Adobe Substance 3D Painter",
+      "shortName": "Substance Painter",
+      "aliases": ["substance 3d painter", "substance3d_painter", "painter", "substance"],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "Pt",
+      "bg": "#261419",
+      "fg": "#fb7185",
+      "logo": { "src": "/dcc-logos/substance-painter.svg" },
+      "adapter": "substance",
+      "protocol": "cua_window",
+      "bridgeSkill": "substance",
+      "detection": {
+        "commandNames": ["Adobe Substance 3D Painter", "substance-painter"],
+        "windows": {
+          "directoryRoots": ["Adobe"],
+          "directoryPrefix": "Adobe Substance 3D Painter",
+          "executableRelPaths": ["Adobe Substance 3D Painter.exe"],
+          "fixedPaths": [
+            "C:/Program Files/Adobe/Adobe Substance 3D Painter/Adobe Substance 3D Painter.exe",
+            "C:/Program Files/Adobe/Adobe Substance 3D Painter 2025/Adobe Substance 3D Painter.exe"
+          ]
+        }
+      }
+    },
+    {
+      "id": "substance-designer",
+      "name": "Substance 3D Designer",
+      "shortName": "Substance Designer",
+      "aliases": ["substance 3d designer", "substance3d_designer"],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "Ds",
+      "bg": "#281712",
+      "fg": "#f97316",
+      "logo": { "src": "/dcc-logos/substance-designer.svg" },
+      "adapter": "substance-designer",
+      "protocol": "python_socket",
+      "bridgeSkill": "substance3d_designer"
+    },
+    {
+      "id": "material-maker",
+      "name": "Material Maker",
+      "shortName": "Material Maker",
+      "aliases": ["materialmaker"],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "MM",
+      "bg": "#1e1f24",
+      "fg": "#e4e4e7",
+      "logo": { "src": "/dcc-logos/material-maker.png" },
+      "protocol": "cua_window",
+      "hiddenInCatalogGrid": true
+    },
+    {
+      "id": "mari",
+      "name": "Foundry Mari",
+      "shortName": "Mari",
+      "aliases": ["foundry mari"],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "Mr",
+      "bg": "#291f12",
+      "fg": "#fbbf24",
+      "protocol": "python_socket"
+    },
+    {
+      "id": "photoshop",
+      "name": "Adobe Photoshop",
+      "shortName": "Photoshop",
+      "aliases": ["ps", "adobe photoshop"],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "Ps",
+      "bg": "#0c2238",
+      "fg": "#38bdf8",
+      "logo": { "src": "/dcc-logos/photoshop.svg" },
+      "adapter": "photoshop",
+      "protocol": "cua_window",
+      "bridgeSkill": "photoshop",
+      "featuredBinding": true
+    },
+    {
+      "id": "after-effects",
+      "name": "Adobe After Effects",
+      "shortName": "After Effects",
+      "aliases": ["ae", "aftereffects", "after effects", "adobe after effects"],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "Ae",
+      "bg": "#1d1736",
+      "fg": "#a78bfa",
+      "logo": { "src": "/dcc-logos/after-effects.svg" },
+      "adapter": "aftereffects",
+      "protocol": "cua_window",
+      "bridgeSkill": "aftereffects"
+    },
+    {
+      "id": "premiere",
+      "name": "Adobe Premiere Pro",
+      "shortName": "Premiere Pro",
+      "aliases": ["pr", "premiere pro", "adobe premiere"],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "Pr",
+      "bg": "#201638",
+      "fg": "#c4b5fd",
+      "logo": { "src": "/dcc-logos/premiere.svg" },
+      "adapter": "premiere",
+      "protocol": "cua_window",
+      "bridgeSkill": "premiere"
+    },
+    {
+      "id": "illustrator",
+      "name": "Adobe Illustrator",
+      "shortName": "Illustrator",
+      "aliases": ["ai", "adobe illustrator"],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "Ai",
+      "bg": "#2a1b0e",
+      "fg": "#fb923c",
+      "logo": { "src": "/dcc-logos/illustrator.svg" },
+      "adapter": "illustrator",
+      "protocol": "cua_window",
+      "bridgeSkill": "illustrator",
+      "hiddenInCatalogGrid": true
+    },
+    {
+      "id": "davinci",
+      "name": "DaVinci Resolve",
+      "shortName": "DaVinci",
+      "aliases": ["resolve", "davinci resolve"],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "DR",
+      "bg": "#19222d",
+      "fg": "#93c5fd",
+      "logo": { "src": "/dcc-logos/davinci.svg" },
+      "protocol": "python_socket"
+    },
+    {
+      "id": "krita",
+      "name": "Krita",
+      "shortName": "Krita",
+      "aliases": [],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "Kr",
+      "bg": "#23172e",
+      "fg": "#e879f9",
+      "logo": { "src": "/dcc-logos/krita.svg" },
+      "adapter": "krita",
+      "protocol": "python_socket",
+      "bridgeSkill": "krita",
+      "featuredBinding": true,
+      "packageManagers": {
+        "windowsWinget": "KDE.Krita",
+        "macosBrewCask": "krita",
+        "linuxFlatpak": "org.kde.krita"
+      }
+    },
+    {
+      "id": "gimp",
+      "name": "GIMP",
+      "shortName": "GIMP",
+      "aliases": [],
+      "category": "comp",
+      "categoryLabel": "贴图合成与调色",
+      "monogram": "Gi",
+      "bg": "#241e18",
+      "fg": "#d6d3d1",
+      "logo": { "src": "/dcc-logos/gimp.png", "pad": true, "tileBg": "#241e18" },
+      "adapter": "gimp",
+      "protocol": "python_socket",
+      "bridgeSkill": "gimp",
+      "hiddenInCatalogGrid": true,
+      "packageManagers": {
+        "windowsWinget": "GIMP.GIMP",
+        "macosBrewCask": "gimp",
+        "linuxFlatpak": "org.gimp.GIMP"
+      }
+    },
+    {
+      "id": "comfyui",
+      "name": "ComfyUI",
+      "shortName": "ComfyUI",
+      "aliases": ["comfy"],
+      "category": "pipeline",
+      "categoryLabel": "CAD 与制片管线",
+      "monogram": "CF",
+      "bg": "#17232b",
+      "fg": "#67e8f9",
+      "logo": { "src": "/dcc-logos/comfyui.svg" },
+      "adapter": "comfyui",
+      "protocol": "http_bridge",
+      "bridgeSkill": "comfyui"
+    },
+    {
+      "id": "shotgrid",
+      "name": "Flow Production Tracking",
+      "shortName": "ShotGrid",
+      "aliases": ["fpt", "flow production tracking"],
+      "category": "pipeline",
+      "categoryLabel": "CAD 与制片管线",
+      "monogram": "SG",
+      "bg": "#12262e",
+      "fg": "#38bdf8",
+      "logo": { "src": "/dcc-logos/autodesk.svg", "pad": true, "tileBg": "#102330" },
+      "adapter": "fpt",
+      "protocol": "http_bridge",
+      "bridgeSkill": "fpt"
+    },
+    {
+      "id": "renderdoc",
+      "name": "RenderDoc",
+      "shortName": "RenderDoc",
+      "aliases": [],
+      "category": "pipeline",
+      "categoryLabel": "CAD 与制片管线",
+      "monogram": "RD",
+      "bg": "#192820",
+      "fg": "#6ee7b7",
+      "logo": { "src": "/dcc-logos/renderdoc.svg" },
+      "protocol": "python_socket"
+    },
+    {
+      "id": "freecad",
+      "name": "FreeCAD",
+      "shortName": "FreeCAD",
+      "aliases": [],
+      "category": "pipeline",
+      "categoryLabel": "CAD 与制片管线",
+      "monogram": "FC",
+      "bg": "#2b191c",
+      "fg": "#fca5a5",
+      "logo": { "src": "/dcc-logos/freecad.svg", "pad": true, "tileBg": "#1f1820" },
+      "adapter": "freecad",
+      "protocol": "python_socket",
+      "bridgeSkill": "freecad",
+      "packageManagers": {
+        "windowsWinget": "FreeCAD.FreeCAD",
+        "macosBrewCask": "freecad",
+        "linuxFlatpak": "org.freecad.FreeCAD"
+      }
+    },
+    {
+      "id": "openusd",
+      "name": "OpenUSD",
+      "shortName": "OpenUSD",
+      "aliases": ["usd"],
+      "category": "pipeline",
+      "categoryLabel": "CAD 与制片管线",
+      "monogram": "US",
+      "bg": "#12222e",
+      "fg": "#38bdf8",
+      "logo": { "src": "/dcc-logos/openusd.svg", "pad": true, "tileBg": "#12222e" },
+      "adapter": "openusd",
+      "protocol": "python_socket",
+      "bridgeSkill": "openusd"
+    },
+    {
+      "id": "rhino",
+      "name": "Rhino 3D",
+      "shortName": "Rhino 3D",
+      "aliases": ["rhino 3d", "rhinoceros"],
+      "category": "pipeline",
+      "categoryLabel": "CAD 与制片管线",
+      "monogram": "Rh",
+      "bg": "#212226",
+      "fg": "#e4e4e7",
+      "logo": { "src": "/dcc-logos/rhino.svg", "pad": true, "tileBg": "#1e2026" },
+      "protocol": "cua_window"
+    }
+  ]
+}

@@ -11,6 +11,7 @@ import {
   saveDccMcpBindingPolicy,
 } from '../../../api/ecosystemClient';
 import { DccBrandLogo } from '../../../components/DccBrandLogo';
+import { getFeaturedBindingTargets } from '../../../config/dccCatalog';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import type {
   DccMcpBindingMode,
@@ -20,16 +21,7 @@ import type {
   DccMcpTransportPref,
 } from '../../../types/ecosystem';
 
-const COMMON_DCC_TARGETS = [
-  { id: 'maya', label: 'Maya' },
-  { id: 'blender', label: 'Blender' },
-  { id: 'houdini', label: 'Houdini' },
-  { id: '3dsmax', label: '3ds Max' },
-  { id: 'unreal', label: 'Unreal' },
-  { id: 'nuke', label: 'Nuke' },
-  { id: 'photoshop', label: 'Photoshop' },
-  { id: 'krita', label: 'Krita' },
-];
+const COMMON_DCC_TARGETS = getFeaturedBindingTargets();
 
 const MODE_CARDS: Array<{
   id: DccMcpBindingMode;
@@ -88,7 +80,7 @@ export function DccMcpBindingCard() {
     external_gateway_url: 'http://127.0.0.1:9765',
     respect_user_configs: true,
     backup_before_provision: true,
-    selected_dccs: ['maya', 'blender', 'houdini'],
+    selected_dccs: [],
   });
   const [discovery, setDiscovery] = useState<DccMcpEnvironmentDiscovery | null>(null);
   const [liveCount, setLiveCount] = useState(0);

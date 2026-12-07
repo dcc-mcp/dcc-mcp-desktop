@@ -86,15 +86,7 @@ export default function IntegrationIcon({
     );
   }
 
-  const dccKey = normalizeDccKey(
-    normalizedId === 'cinema4d'
-      ? 'c4d'
-      : normalizedId === 'ue'
-        ? 'unreal'
-        : normalizedId === 'zbrush-cua'
-          ? 'zbrush'
-          : normalizedId,
-  );
+  const dccKey = normalizeDccKey(normalizedId);
   const official = DCC_OFFICIAL_LOGO_MAP[dccKey];
   const catalog = DCC_ECOSYSTEM_CATALOG.find((item) => item.id === dccKey);
   const label = catalog?.name ?? integrationId;
