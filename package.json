@@ -11,7 +11,8 @@
     "test": "node --test tests/*.test.mjs",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "i18n:check": "node scripts/check-locales.mjs"
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.38",
@@ -29,6 +30,10 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.0.3",
+    "i18next": "^25.0.0",
+    "react-i18next": "^15.4.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "three": "^0.187.0"
   },
   "devDependencies": {

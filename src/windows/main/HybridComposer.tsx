@@ -1,0 +1,1566 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Blocks,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Compass,
+  Cpu,
+  FileCode2,
+  FolderOpen,
+  HardDrive,
+  ImagePlus,
+  ListPlus,
+  Mic,
+  MonitorPlay,
+  Palette,
+  Pencil,
+  Plus,
+  Search,
+  Shield,
+  ShieldAlert,
+  Sparkles,
+  Square,
+  Trash2,
+  Type,
+  X,
+  Zap,
+} from 'lucide-react';
+import { startVoiceDictation, type DictationSession } from '../../api/voiceClient';
+import {
+  DCC_ECOSYSTEM_CATALOG,
+  DccBrandLogo,
+  normalizeDccKey,
+  resolveDccReferenceMeta,
+} from '../../components/DccBrandLogo';
+import {
+  resolveAgentDisplayName,
+  useWorkbenchStore,
+} from '../../stores/useWorkbenchStore';
+import type { ChatFontPreset, ChatSkinId } from '../../types/workbench';
+
+export const CHAT_SKIN_PRESETS: ReadonlyArray<{
+  id: ChatSkinId;
+  label: string;
+  shortLabel: string;
+  desc: string;
+  swatchBg: string;
+  swatchAccent: string;
+}> = [
+  {
+    id: 'antigravity-studio',
+    label: 'Antigravity 工坊',
+    shortLabel: 'Antigravity',
+    desc: '非对称对话尾角、微立体卡片与钴蓝胶囊发送键',
+    swatchBg: '#1e2026',
+    swatchAccent: '#3b82f6',
+  },
+  {
+    id: 'codex-minimal',
+    label: 'Codex 极简无框',
+    shortLabel: 'Codex',
+    desc: '无边框纯净回答正文流与圆润悬浮输入框',
+    swatchBg: '#18181b',
+    swatchAccent: '#f0f0f2',
+  },
+  {
+    id: 'graphite-dcc',
+    label: 'DCC 石墨视口',
+    shortLabel: '石墨视口',
+    desc: '10px 工程硬朗倒角与左缘导轨线，契合 Maya/Houdini',
+    swatchBg: '#141517',
+    swatchAccent: '#94a3b8',
+  },
+  {
+    id: 'warm-editorial',
+    label: '暖砂手稿',
+    shortLabel: '暖砂',
+    desc: '温润纸感底色与柔和对比，适合长篇技术方案阅读',
+    swatchBg: '#242320',
+    swatchAccent: '#d6d3cd',
+  },
+  {
+    id: 'compact-td',
+    label: 'TD 紧凑终端',
+    shortLabel: 'TD 紧凑',
+    desc: '高信息密度排版与紧凑间距，同屏展示更多工具回执',
+    swatchBg: '#191a1d',
+    swatchAccent: '#a1a1aa',
+  },
+];
+
+export const CHAT_FONT_PRESETS: ReadonlyArray<{
+  id: ChatFontPreset;
+  label: string;
+  shortLabel: string;
+  weightTag: string;
+  desc: string;
+}> = [
+  {
+    id: 'codex-sans',
+    label: 'Codex 标准均衡',
+    shortLabel: 'Codex',
+    weightTag: '440',
+    desc: 'Inter + Segoe UI Variable + 微软雅黑 ClearType 原生渲染',
+  },
+  {
+    id: 'antigravity-sans',
+    label: 'Antigravity 现代几何',
+    shortLabel: '现代几何',
+    weightTag: '450',
+    desc: 'Google Sans / Plus Jakarta Sans + 苹方/雅黑饱满字重',
+  },
+  {
+    id: 'crisp-medium',
+    label: '高清晰中黑增强',
+    shortLabel: '中黑增强',
+    weightTag: '500',
+    desc: '针对高分屏与多倍率缩放增强中英文笔画厚度',
+  },
+];
+
+function getEffortMeta(value: string): { hint: string; level: number } {
+  const v = value.toLowerCase();
+  if (v === 'low' || v === 'minimal') return { hint: '极速响应', level: 1 };
+  if (v === 'medium') return { hint: '均衡推理', level: 2 };
+  if (v === 'high') return { hint: '深度思考', level: 3 };
+  if (v.includes('xhigh') || v.includes('extra')) return { hint: '架构推演', level: 4 };
+  if (v === 'max') return { hint: '极限算力', level: 5 };
+  return { hint: '标准推理', level: 2 };
+}
+
+function EffortSignalBars({ level }: { level: number }) {
+  return (
+    <span className="inline-flex items-end gap-[2px]" aria-hidden="true">
+      {[1, 2, 3, 4].map((bar) => {
+        const active = level >= bar;
+        const h = bar === 1 ? 'h-[5px]' : bar === 2 ? 'h-[7px]' : bar === 3 ? 'h-[9px]' : 'h-[11px]';
+        return (
+          <span
+            key={bar}
+            className={`w-[2px] rounded-[1px] transition-colors ${h} ${
+              active ? 'bg-current opacity-90' : 'bg-current opacity-25'
+            }`}
+          />
+        );
+      })}
+    </span>
+  );
+}
+
+export function HybridComposer() {
+  const { t } = useTranslation();
+  const {
+    locale,
+    chatSkin,
+    chatFont,
+    voiceEngine,
+    openAiApiKey,
+    voiceListening,
+    runtimeConfig,
+    personalMemory,
+    cuemeshAgents,
+    leadAgentId,
+    modelCatalog,
+    permissionMode,
+    skills,
+    instances,
+    workspaceFiles,
+    threads,
+    activeThreadId,
+    composerText,
+    quotedSelection,
+    pendingFiles,
+    pendingImages,
+    pendingFeedRefs,
+    pendingDccRefs,
+    pendingSkillIds,
+    queuedPrompts,
+    activeLanes,
+    setRailView,
+    setChatSkin,
+    setChatFont,
+    setComposerText,
+    setQuotedSelection,
+    setFilePickerOpen,
+    attachWorkspaceFile,
+    attachNativeFileList,
+    removePendingFile,
+    removePendingImage,
+    removePendingFeedRef,
+    togglePendingDccRef,
+    togglePendingSkill,
+    selectModelOption,
+    selectEffortOption,
+    switchAgentBackend,
+    openBrowserTab,
+    openDccLiveViewportTab,
+    openDccSetupDrawer,
+    setPermissionMode,
+    setVoiceListening,
+    sendPrompt,
+    cancelActiveRun,
+    cancelLaneRun,
+    steerActiveTurn,
+    enqueueComposerPrompt,
+    editQueuedPrompt,
+    removeQueuedPrompt,
+  } = useWorkbenchStore();
+
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+  const [plusSubView, setPlusSubView] = useState<'root' | 'dcc'>('root');
+  const [dccFilterQuery, setDccFilterQuery] = useState('');
+  const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
+  const [effortPopoverOpen, setEffortPopoverOpen] = useState(false);
+  const [skinPopoverOpen, setSkinPopoverOpen] = useState(false);
+  const [modelSearchQuery, setModelSearchQuery] = useState('');
+  const [queueCollapsed, setQueueCollapsed] = useState(false);
+  const [acIndex, setAcIndex] = useState(0);
+
+  const rootContainerRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const diskFileInputRef = useRef<HTMLInputElement | null>(null);
+  const dictationRef = useRef<DictationSession | null>(null);
+
+  const agentDisplayName = resolveAgentDisplayName({
+    runtimeConfig,
+    personalMemory,
+    cuemeshAgents,
+    leadAgentId,
+  });
+  const activeThread =
+    threads.find((th) => th.id === activeThreadId) ??
+    threads.find((th) => th.id === 'personal_voxy-lead') ??
+    null;
+  const isRunning = Boolean(activeThread?.running);
+
+  // Dismiss any open popover cleanly on outside pointerdown or Escape key
+  useEffect(() => {
+    if (!plusMenuOpen && !modelPopoverOpen && !effortPopoverOpen && !skinPopoverOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (rootContainerRef.current && !rootContainerRef.current.contains(ev.target as Node)) {
+        setPlusMenuOpen(false);
+        setPlusSubView('root');
+        setModelPopoverOpen(false);
+        setEffortPopoverOpen(false);
+        setSkinPopoverOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setPlusMenuOpen(false);
+        setPlusSubView('root');
+        setModelPopoverOpen(false);
+        setEffortPopoverOpen(false);
+        setSkinPopoverOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [plusMenuOpen, modelPopoverOpen, effortPopoverOpen, skinPopoverOpen]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    const nextScrollHeight = el.scrollHeight;
+    el.style.overflowY = nextScrollHeight > 180 ? 'auto' : 'hidden';
+    el.style.height = `${Math.min(nextScrollHeight, 180)}px`;
+  }, [composerText]);
+
+  // Searchable 43-DCC Catalog + Live Running Instances list inside `+` -> `DCC 环境`
+  const filteredDccPicker = useMemo(() => {
+    const q = dccFilterQuery.trim().toLowerCase();
+    const live = instances.filter(
+      (i) =>
+        !q ||
+        i.name.toLowerCase().includes(q) ||
+        i.dccApp.toLowerCase().includes(q) ||
+        i.scene.toLowerCase().includes(q),
+    );
+    const liveKeys = new Set(instances.map((i) => normalizeDccKey(i.dccApp)));
+    const catalogRest = DCC_ECOSYSTEM_CATALOG.filter(
+      (c) =>
+        !liveKeys.has(c.id) &&
+        (!q ||
+          c.name.toLowerCase().includes(q) ||
+          c.id.toLowerCase().includes(q) ||
+          c.categoryLabel.toLowerCase().includes(q)),
+    );
+    return { live, catalogRest };
+  }, [instances, dccFilterQuery]);
+
+  const inlineMenu = useMemo(() => {
+    const match = composerText.match(/(?:^|\s)([@$/])([^\s@$/]*)$/);
+    if (!match) return null;
+    const trigger = match[1] as '@' | '$' | '/';
+    const q = match[2].toLowerCase();
+
+    if (trigger === '$' || trigger === '/') {
+      const setupCommands = DCC_ECOSYSTEM_CATALOG.filter((c) => {
+        if (!q) return ['maya', 'blender', 'houdini', 'unreal', 'krita', '3dsmax'].includes(c.id);
+        const stripped = q.replace(/^setup[-:\s]*/i, '');
+        return (
+          'setup'.includes(q) ||
+          c.id.toLowerCase().includes(stripped) ||
+          c.name.toLowerCase().includes(stripped)
+        );
+      })
+        .slice(0, 5)
+        .map((c) => ({
+          key: `setup:${c.id}`,
+          group: '官方 DCC 接入配置',
+          label: `${trigger}setup ${c.id}`,
+          sub: `${c.name} · 检查本机路径与官方 dccmcp 适配器安装`,
+          onSelect: () => {
+            if (!pendingDccRefs.includes(`dcc-target:${c.id}`)) {
+              togglePendingDccRef(`dcc-target:${c.id}`);
+            }
+            void openDccSetupDrawer(c.id);
+          },
+        }));
+
+      const matchedSkills = skills
+        .filter((s) => s.id.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
+        .slice(0, 7)
+        .map((s) => ({
+          key: `skill:${s.id}`,
+          group: t('composer.mentionHeaderSkills'),
+          label: `$${s.id}`,
+          sub: s.description,
+          onSelect: () => {
+            void togglePendingSkill(s.id);
+          },
+        }));
+      const combinedSlash = [...setupCommands, ...matchedSkills];
+      return combinedSlash.length > 0 ? combinedSlash : null;
+    }
+
+    const liveAppKeys = new Set(instances.map((i) => normalizeDccKey(i.dccApp)));
+    const dccItems = instances
+      .filter((i) => i.name.toLowerCase().includes(q) || i.dccApp.toLowerCase().includes(q))
+      .slice(0, 6)
+      .map((i) => ({
+        key: `dcc:${i.id}`,
+        group: t('composer.mentionHeaderDccs'),
+        label: `@${i.name}`,
+        sub: `在线 · ${i.protocol} · ${i.scene}`,
+        onSelect: () => togglePendingDccRef(i.id),
+      }));
+
+    const catalogDccItems = DCC_ECOSYSTEM_CATALOG.filter(
+      (c) =>
+        !liveAppKeys.has(c.id) &&
+        (c.name.toLowerCase().includes(q) ||
+          c.id.toLowerCase().includes(q) ||
+          c.categoryLabel.toLowerCase().includes(q)),
+    )
+      .slice(0, q ? 8 : 4)
+      .map((c) => ({
+        key: `dcc-cat:${c.id}`,
+        group: 'DCC 软件目录',
+        label: `@${c.name}`,
+        sub: `${c.categoryLabel} · 未在线（自动注入官方 dccmcp 接入诊断）`,
+        onSelect: () => togglePendingDccRef(`dcc-target:${c.id}`),
+      }));
+
+    const fileItems = workspaceFiles
+      .filter(
+        (f) => f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q),
+      )
+      .slice(0, 5)
+      .map((f) => ({
+        key: `file:${f.path}`,
+        group: t('composer.mentionHeaderFiles'),
+        label: f.name,
+        sub: f.relativePath,
+        onSelect: () => {
+          void attachWorkspaceFile(f);
+        },
+      }));
+
+    const combined = [...dccItems, ...catalogDccItems, ...fileItems];
+    return combined.length > 0 ? combined : null;
+  }, [
+    composerText,
+    skills,
+    instances,
+    pendingDccRefs,
+    workspaceFiles,
+    t,
+    togglePendingSkill,
+    togglePendingDccRef,
+    openDccSetupDrawer,
+    attachWorkspaceFile,
+  ]);
+
+  const applyInlineItem = (index: number) => {
+    if (!inlineMenu || !inlineMenu[index]) return;
+    const chosen = inlineMenu[index];
+    const nextText = composerText.replace(/(?:^|\s)[@$/][^\s@$/]*$/, (m) =>
+      m.startsWith(' ') ? ' ' : '',
+    );
+    setComposerText(nextText);
+    chosen.onSelect();
+    setAcIndex(0);
+  };
+
+  const canSend =
+    composerText.trim().length > 0 ||
+    pendingFiles.length > 0 ||
+    pendingImages.length > 0 ||
+    pendingFeedRefs.length > 0;
+
+  useEffect(() => {
+    if (pendingFeedRefs.length > 0) {
+      window.setTimeout(() => {
+        textareaRef.current?.focus();
+      }, 40);
+    }
+  }, [pendingFeedRefs.length]);
+
+  const handleKeyDown = (ev: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (inlineMenu && inlineMenu.length > 0) {
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        setAcIndex((i) => (i + 1) % inlineMenu.length);
+        return;
+      }
+      if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        setAcIndex((i) => (i - 1 + inlineMenu.length) % inlineMenu.length);
+        return;
+      }
+      if (ev.key === 'Enter' || ev.key === 'Tab') {
+        ev.preventDefault();
+        applyInlineItem(acIndex % inlineMenu.length);
+        return;
+      }
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        setComposerText(composerText.replace(/[@$/][^\s@$/]*$/, ''));
+        return;
+      }
+    }
+
+    if (ev.key === 'Enter' && ev.altKey) {
+      ev.preventDefault();
+      if (canSend) {
+        enqueueComposerPrompt();
+      }
+      return;
+    }
+
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      if (canSend) {
+        void sendPrompt();
+      }
+    }
+  };
+
+  const handlePaste = (ev: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = ev.clipboardData?.files;
+    if (files && files.length > 0) {
+      const hasImage = Array.from(files).some((f) => f.type.startsWith('image/'));
+      if (hasImage) {
+        ev.preventDefault();
+        void attachNativeFileList(files);
+      }
+    }
+  };
+
+  const toggleVoice = async () => {
+    if (voiceListening) {
+      setVoiceListening(false);
+      await dictationRef.current?.stop();
+      dictationRef.current = null;
+      return;
+    }
+    setVoiceListening(true);
+    dictationRef.current = await startVoiceDictation({
+      engine: voiceEngine,
+      locale,
+      openAiApiKey,
+      instanceHint: agentDisplayName,
+      onPartial: (partial) => setComposerText(partial),
+      onFinal: (finalText) => {
+        setComposerText(finalText);
+        setVoiceListening(false);
+      },
+    });
+  };
+
+  const currentModelObj =
+    modelCatalog.models.find((m) => m.value === modelCatalog.currentModel) ??
+    modelCatalog.models[0];
+  const activeBackend = runtimeConfig?.backend || 'claude-code';
+  const groupedModels = useMemo(() => {
+    const q = modelSearchQuery.trim().toLowerCase();
+    const base = !q
+      ? modelCatalog.models
+      : modelCatalog.models.filter(
+          (m) => m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q),
+        );
+
+    const isRoutingEntry = (m: { value: string; label: string }) =>
+      m.value.toLowerCase().startsWith('auto/') || /routing\s*group/i.test(m.label);
+
+    const scoreNativeModel = (m: { value: string; label: string }) => {
+      const hay = `${m.value} ${m.label}`.toLowerCase();
+      if (m.value === modelCatalog.currentModel) return -10;
+      if (activeBackend === 'claude-code') {
+        if (/sonnet|opus|claude/i.test(hay)) return 0;
+        if (/haiku|default/i.test(hay)) return 1;
+        return 2;
+      }
+      if (/codex|gpt-5|o3|o4/i.test(hay)) return 0;
+      if (/gpt-4|default/i.test(hay)) return 1;
+      return 2;
+    };
+
+    const primary = base
+      .filter((m) => !isRoutingEntry(m))
+      .sort((a, b) => scoreNativeModel(a) - scoreNativeModel(b));
+    const routing = base.filter((m) => isRoutingEntry(m));
+    return { primary, routing, total: base.length };
+  }, [modelCatalog.models, modelCatalog.currentModel, modelSearchQuery, activeBackend]);
+
+  const currentEffortObj =
+    modelCatalog.efforts.find((ef) => ef.value === modelCatalog.currentEffort) ??
+    modelCatalog.efforts[0];
+  const shortEffort =
+    currentEffortObj?.label ||
+    modelCatalog.currentEffort.charAt(0).toUpperCase() + modelCatalog.currentEffort.slice(1);
+  const activeEffortMeta = getEffortMeta(modelCatalog.currentEffort);
+  const activeSkinPreset =
+    CHAT_SKIN_PRESETS.find((s) => s.id === chatSkin) ?? CHAT_SKIN_PRESETS[0];
+
+  return (
+    <div ref={rootContainerRef} className="shrink-0 px-3 pb-4 pt-1 sm:px-5 lg:px-6">
+      <div className="relative mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px]">
+        {/* Queued Messages Card */}
+        {queuedPrompts.length > 0 && (
+          <div className="mb-2.5 overflow-hidden rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[12px]">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-[var(--dcc-text)]">排队消息</span>
+                <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[var(--dcc-active)] px-1.5 font-mono-tabular text-[11px] font-medium text-[var(--dcc-text)]">
+                  {queuedPrompts.length}
+                </span>
+                <span className="text-[11.5px] text-[var(--dcc-muted)]">
+                  {isRunning ? '当前回复完成后自动顺序执行' : '待发送'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setQueueCollapsed((v) => !v)}
+                className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <ChevronDown
+                  size={14}
+                  className={`transition-transform ${queueCollapsed ? '-rotate-90' : ''}`}
+                />
+              </button>
+            </div>
+
+            {!queueCollapsed && (
+              <div className="mt-2 space-y-1.5">
+                {queuedPrompts.map((qp) => (
+                  <div
+                    key={qp.id}
+                    className="flex items-center justify-between gap-3 rounded-[10px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2.5 py-2"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      {qp.thumbnailUrl && (
+                        <img
+                          src={qp.thumbnailUrl}
+                          alt="Queued attachment"
+                          className="h-[34px] w-[34px] shrink-0 rounded-[6px] border border-[var(--dcc-divider)] object-cover"
+                        />
+                      )}
+                      <p className="line-clamp-2 text-[12.5px] leading-[1.48] text-[var(--dcc-text)]">
+                        {qp.text}
+                      </p>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-1 text-[var(--dcc-muted)]">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          removeQueuedPrompt(qp.id);
+                          void steerActiveTurn(qp.text);
+                        }}
+                        title="立即插队发送"
+                        className="grid h-7 w-7 place-items-center rounded-lg hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                      >
+                        <ArrowRight size={13.5} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          editQueuedPrompt(qp.id);
+                          textareaRef.current?.focus();
+                        }}
+                        title="编辑排队消息"
+                        className="grid h-7 w-7 place-items-center rounded-lg hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                      >
+                        <Pencil size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => removeQueuedPrompt(qp.id)}
+                        title="删除排队消息"
+                        className="grid h-7 w-7 place-items-center rounded-lg hover:bg-[var(--dcc-hover)] hover:text-[#ef4444]"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Inline @ / $ / / Autocomplete Menu */}
+        {inlineMenu && inlineMenu.length > 0 && (
+          <div
+            className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[248px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5"
+            style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+          >
+            {inlineMenu.map((item, idx) => {
+              const active = idx === acIndex % inlineMenu.length;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onMouseEnter={() => setAcIndex(idx)}
+                  onClick={() => applyInlineItem(idx)}
+                  className={`flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-1.5 text-left transition-colors ${
+                    active ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
+                      {item.label}
+                    </div>
+                    <div className="truncate text-[11px] text-[var(--dcc-muted)]">{item.sub}</div>
+                  </div>
+                  <span className="shrink-0 rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 text-[10px] text-[var(--dcc-muted)]">
+                    {item.group}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Active Parallel Shared-Brain Lanes Bar (Maya AuroraView + Desktop + Background Workers) */}
+        {activeLanes.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-2.5 py-1.5 text-[11px]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--dcc-secondary)]">
+              <span className="dcc-pulse h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+              <span>并行车道 ({activeLanes.length})</span>
+            </span>
+            {activeLanes.map((lane) => {
+              const isDccSource = /^(maya|blender|houdini|unreal|3dsmax|krita|photoshop|nuke)$/i.test(
+                lane.source,
+              );
+              return (
+                <span
+                  key={lane.run_id}
+                  className="inline-flex max-w-[260px] items-center gap-1.5 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] pl-2 pr-1 py-0.5 text-[11px] text-[var(--dcc-text)]"
+                  title={`${lane.source.toUpperCase()} · ${lane.lane_id}\n${lane.prompt_preview}`}
+                >
+                  {isDccSource ? (
+                    <DccBrandLogo dccApp={lane.source} size={11.5} />
+                  ) : (
+                    <Zap size={10.5} className="shrink-0 text-[#38bdf8]" />
+                  )}
+                  <span className="shrink-0 font-mono-tabular text-[10px] uppercase text-[var(--dcc-muted)]">
+                    {lane.source}
+                  </span>
+                  <span className="truncate">{lane.prompt_preview || lane.run_id.slice(0, 10)}</span>
+                  {isDccSource && (
+                    <button
+                      type="button"
+                      onClick={() => openDccLiveViewportTab(lane.source)}
+                      title="在右侧边栏打开实时视口"
+                      className="rounded p-0.5 text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                    >
+                      <MonitorPlay size={10.5} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void cancelLaneRun(lane.run_id)}
+                    title="单独停止该并行任务"
+                    className="rounded-full p-0.5 text-[var(--dcc-muted)] hover:bg-[#ef4444]/15 hover:text-[#ef4444]"
+                  >
+                    <X size={10.5} />
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Unified Single-Surface Composer Box (Skin-aware radius, ZERO inner focus rectangle, ZERO empty scrollbar thumb!) */}
+        <div
+          style={{ borderRadius: 'var(--dcc-composer-radius, 20px)' }}
+          className="relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
+        >
+          {quotedSelection && (
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2.5 py-1.5 text-[11.5px] text-[var(--dcc-secondary)]">
+              <span className="truncate">↳ {quotedSelection}</span>
+              <button
+                type="button"
+                onClick={() => setQuotedSelection(null)}
+                className="text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+
+          {(pendingImages.length > 0 ||
+            pendingFeedRefs.length > 0 ||
+            pendingFiles.length > 0 ||
+            pendingDccRefs.length > 0 ||
+            pendingSkillIds.length > 0) && (
+            <div className="mb-2 flex flex-wrap items-center gap-2">
+              {pendingFeedRefs.map((feed) => (
+                <div
+                  key={feed.id}
+                  className="inline-flex h-[28px] max-w-[340px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] pl-2 pr-1.5 text-[11.5px] text-[var(--dcc-text)]"
+                >
+                  <Compass size={12.5} className="shrink-0 text-[var(--dcc-link)]" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (feed.linkUrl) {
+                        openBrowserTab(feed.linkUrl, feed.title.slice(0, 28));
+                      }
+                    }}
+                    title={`${feed.title}\n点击在右侧内置容器中预览原文`}
+                    className="flex min-w-0 items-center gap-1.5 text-left hover:underline"
+                  >
+                    <span className="shrink-0 rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+                      {feed.topicTag || '动态'}
+                    </span>
+                    <span className="truncate font-medium">{feed.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removePendingFeedRef(feed.id)}
+                    title="移除动态引用"
+                    className="rounded p-0.5 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+
+              {pendingImages.map((img) => (
+                <div
+                  key={img.id}
+                  className="relative h-[50px] w-[50px] shrink-0 rounded-[9px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)]"
+                >
+                  <img
+                    src={img.dataUrl}
+                    alt={img.name}
+                    className="h-full w-full rounded-[8px] object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => removePendingImage(img.id)}
+                    className="absolute -right-1.5 -top-1.5 grid h-[18px] w-[18px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)] hover:bg-[#ef4444] hover:text-white"
+                  >
+                    <X size={10} />
+                  </button>
+                </div>
+              ))}
+
+              {pendingFiles.map((file) => (
+                <div
+                  key={file.id}
+                  className="inline-flex h-[26px] max-w-[230px] items-center gap-1.5 rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] pl-2 pr-1.5 text-[11.5px] text-[var(--dcc-text)]"
+                >
+                  <FileCode2 size={12} className="shrink-0 text-[var(--dcc-muted)]" />
+                  <span className="truncate font-mono-tabular">{file.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => removePendingFile(file.id)}
+                    className="rounded p-0.5 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+
+              {pendingDccRefs.map((dccId) => {
+                const meta = resolveDccReferenceMeta(dccId, instances);
+                return (
+                  <div
+                    key={dccId}
+                    className="inline-flex h-[26px] items-center gap-1.5 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] pl-2 pr-1.5 text-[11px] text-[var(--dcc-text)]"
+                  >
+                    <DccBrandLogo dccApp={meta.dccId} size={12.5} />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (meta.online) {
+                          openDccLiveViewportTab(meta.dccId, `${meta.displayName} 实时视口`);
+                        } else {
+                          void openDccSetupDrawer(meta.dccId);
+                        }
+                      }}
+                      title={
+                        meta.online
+                          ? `${meta.displayName} 在线 (${meta.scene || 'untitled'}) · 点击在右侧边栏打开实时视口与磁吸分屏`
+                          : `${meta.displayName} 未在线 · 点击查看官方 dccmcp 适配器安装与路径配置`
+                      }
+                      className="inline-flex items-center gap-1 text-left"
+                    >
+                      <span>@{meta.displayName}</span>
+                      {!meta.online && (
+                        <span className="rounded bg-[var(--dcc-hover)] px-1 py-0.2 text-[9.5px] text-[var(--dcc-muted)]">
+                          待接入
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => togglePendingDccRef(dccId)}
+                      className="rounded p-0.5 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                );
+              })}
+
+              {pendingSkillIds.map((sk) => (
+                <div
+                  key={sk}
+                  className="inline-flex h-[26px] items-center gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] pl-2.5 pr-1.5 font-mono-tabular text-[11px] text-[var(--dcc-secondary)]"
+                >
+                  <span>${sk}</span>
+                  <button
+                    type="button"
+                    onClick={() => void togglePendingSkill(sk)}
+                    className="rounded p-0.5 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={composerText}
+            onChange={(ev) => setComposerText(ev.target.value)}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            placeholder={`发消息给 ${agentDisplayName}，输入 @ 引用文件或 DCC 软件，输入 $ 调用技能…`}
+            style={{ fontWeight: 'var(--dcc-chat-weight, 440)' }}
+            className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14.25px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0"
+          />
+
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                void attachNativeFileList(e.target.files);
+              }
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={diskFileInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                void attachNativeFileList(e.target.files);
+              }
+              e.target.value = '';
+            }}
+          />
+
+          <div className="mt-2 flex items-center justify-between gap-2 select-none">
+            <div className="flex min-w-0 items-center gap-1">
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlusMenuOpen((v) => !v);
+                    setPlusSubView('root');
+                    setDccFilterQuery('');
+                    setModelPopoverOpen(false);
+                    setEffortPopoverOpen(false);
+                    setSkinPopoverOpen(false);
+                  }}
+                  className={`grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
+                    plusMenuOpen
+                      ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                      : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                  title={t('composer.plusFiles')}
+                >
+                  <Plus size={15.5} />
+                </button>
+
+                {plusMenuOpen && (
+                  <div
+                    className="absolute bottom-[36px] left-0 z-40 w-[268px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
+                    style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+                  >
+                    {plusSubView === 'root' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            setFilePickerOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <FolderOpen size={14} className="shrink-0" />
+                          <span>工作区与 DCC 产物文件…</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            diskFileInputRef.current?.click();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <HardDrive size={14} className="shrink-0" />
+                          <span>从本机磁盘添加文件…</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            imageInputRef.current?.click();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <ImagePlus size={14} className="shrink-0" />
+                          <span>上传参考截图 / 图像…</span>
+                        </button>
+
+                        <div className="my-1 h-[1px] bg-[var(--dcc-divider)]" />
+
+                        {/* Clean Scalable Entry for 40+ DCC Softwares (no inline row dump!) */}
+                        <button
+                          type="button"
+                          onClick={() => setPlusSubView('dcc')}
+                          className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <span className="flex items-center gap-2.5">
+                            <Cpu size={14} className="shrink-0" />
+                            <span>指定 DCC 软件环境 (@)</span>
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+                            <span>{instances.length} 在线</span>
+                            <ChevronRight size={12.5} />
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            setComposerText(composerText ? `${composerText} $` : '$');
+                            textareaRef.current?.focus();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <Zap size={14} className="shrink-0" />
+                          <span>调用技能 ($skills)</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            setRailView('plugins');
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <Blocks size={14} className="shrink-0" />
+                          <span>插件与技能中心</span>
+                        </button>
+                      </>
+                    ) : (
+                      /* Searchable 43-DCC Selector Sub-Panel */
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-1.5 border-b border-[var(--dcc-divider)] pb-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPlusSubView('root')}
+                            className="grid h-6 w-6 place-items-center rounded hover:bg-[var(--dcc-hover)]"
+                          >
+                            <ArrowLeft size={13} />
+                          </button>
+                          <div className="relative flex-1">
+                            <Search
+                              size={12}
+                              className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+                            />
+                            <input
+                              autoFocus
+                              value={dccFilterQuery}
+                              onChange={(e) => setDccFilterQuery(e.target.value)}
+                              placeholder={`搜索 ${DCC_ECOSYSTEM_CATALOG.length}+ 款 DCC 软件…`}
+                              className="h-[26px] w-full rounded-[6px] bg-[var(--dcc-canvas)] pl-6 pr-2 text-[11.5px] text-[var(--dcc-text)]"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="max-h-[230px] space-y-2 overflow-y-auto pr-0.5">
+                          {filteredDccPicker.live.length > 0 && (
+                            <div className="space-y-0.5">
+                              <div className="px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                                当前在线实例 ({filteredDccPicker.live.length})
+                              </div>
+                              {filteredDccPicker.live.map((inst) => {
+                                const selected = pendingDccRefs.includes(inst.id);
+                                return (
+                                  <button
+                                    key={inst.id}
+                                    type="button"
+                                    onClick={() => {
+                                      togglePendingDccRef(inst.id);
+                                      setPlusMenuOpen(false);
+                                      setPlusSubView('root');
+                                    }}
+                                    className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12px] hover:bg-[var(--dcc-hover)]"
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      <DccBrandLogo dccApp={inst.dccApp} size={14} />
+                                      <span className="truncate text-[var(--dcc-text)]">
+                                        {inst.name}
+                                      </span>
+                                    </span>
+                                    <span className="flex shrink-0 items-center gap-1.5">
+                                      <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+                                      {selected && <Check size={12} />}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+
+                          <div className="space-y-0.5">
+                            <div className="px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                              DCC 生态目录 ({filteredDccPicker.catalogRest.length})
+                            </div>
+                            {filteredDccPicker.catalogRest.map((prod) => {
+                              const selected = pendingDccRefs.includes(prod.id);
+                              return (
+                                <button
+                                  key={prod.id}
+                                  type="button"
+                                  onClick={() => {
+                                    togglePendingDccRef(prod.id);
+                                    setPlusMenuOpen(false);
+                                    setPlusSubView('root');
+                                  }}
+                                  className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                                >
+                                  <span className="flex min-w-0 items-center gap-2">
+                                    <DccBrandLogo dccApp={prod.id} size={14} />
+                                    <span className="truncate">{prod.name}</span>
+                                  </span>
+                                  {selected ? (
+                                    <Check size={12} />
+                                  ) : (
+                                    <span className="shrink-0 text-[10px] text-[var(--dcc-muted)]">
+                                      {prod.categoryLabel.slice(0, 4)}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* 1. Decoupled Model & Backend Pill (Prioritizes primary Claude/Codex models at top!) */}
+              <div className="relative min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModelPopoverOpen((v) => !v);
+                    setPlusMenuOpen(false);
+                    setEffortPopoverOpen(false);
+                    setSkinPopoverOpen(false);
+                  }}
+                  title="切换智能体后端 (Claude Code / Codex) 与模型"
+                  className={`inline-flex h-[28px] max-w-[176px] items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-colors sm:max-w-[220px] ${
+                    modelPopoverOpen
+                      ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                      : 'border-transparent text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                >
+                  <span className="truncate font-medium">
+                    {(currentModelObj?.label || modelCatalog.currentModel).replace(
+                      /\s*\(Default Alias\)/i,
+                      '',
+                    )}
+                  </span>
+                  <ChevronDown size={11.5} className="shrink-0 opacity-70" />
+                </button>
+
+                {modelPopoverOpen && (
+                  <div
+                    className="absolute bottom-[36px] left-0 z-40 w-[min(312px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                    style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+                  >
+                    {/* Inline Personal Agent Backend Switcher (`Claude Code` vs `Codex`) */}
+                    <div className="mb-1.5 flex items-center justify-between gap-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
+                      {(
+                        [
+                          { id: 'claude-code' as const, label: 'Claude Code' },
+                          { id: 'codex' as const, label: 'Codex' },
+                        ] as const
+                      ).map((bk) => {
+                        const active = activeBackend === bk.id;
+                        return (
+                          <button
+                            key={bk.id}
+                            type="button"
+                            onClick={() => {
+                              setModelSearchQuery('');
+                              void switchAgentBackend(bk.id);
+                            }}
+                            className={`flex-1 rounded-[7px] py-1 text-center text-[11.5px] transition-colors ${
+                              active
+                                ? 'bg-[var(--dcc-card)] font-semibold text-[var(--dcc-text)] shadow-sm'
+                                : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                            }`}
+                          >
+                            {bk.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mb-1.5 px-0.5">
+                      <div className="relative">
+                        <Search
+                          size={12}
+                          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+                        />
+                        <input
+                          autoFocus
+                          value={modelSearchQuery}
+                          onChange={(e) => setModelSearchQuery(e.target.value)}
+                          placeholder={`搜索全部 ${modelCatalog.models.length} 个模型…`}
+                          className="h-[28px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-2 text-[11.5px] text-[var(--dcc-text)]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="max-h-[256px] space-y-1.5 overflow-y-auto pr-0.5">
+                      {groupedModels.primary.length > 0 && (
+                        <div className="space-y-0.5">
+                          <div className="flex items-center justify-between px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                            <span>
+                              {activeBackend === 'claude-code' ? '推荐主力模型' : 'Codex 主力模型'}
+                            </span>
+                            <span className="font-mono-tabular text-[10px]">
+                              {groupedModels.primary.length}
+                            </span>
+                          </div>
+                          {groupedModels.primary.map((m) => {
+                            const selected = m.value === modelCatalog.currentModel;
+                            return (
+                              <button
+                                key={m.value}
+                                type="button"
+                                onClick={() => {
+                                  void selectModelOption(m.value);
+                                  setModelPopoverOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                                  selected
+                                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                                    : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate">{m.label}</div>
+                                  {m.label !== m.value && (
+                                    <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                                      {m.value}
+                                    </div>
+                                  )}
+                                </div>
+                                {selected && <Check size={12.5} className="shrink-0 text-[#22c55e]" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {groupedModels.routing.length > 0 && (
+                        <div className="space-y-0.5 border-t border-[var(--dcc-divider)] pt-1.5">
+                          <div className="flex items-center justify-between px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                            <span>网关路由组 (Routing Groups)</span>
+                            <span className="font-mono-tabular text-[10px]">
+                              {groupedModels.routing.length}
+                            </span>
+                          </div>
+                          {groupedModels.routing.map((m) => {
+                            const selected = m.value === modelCatalog.currentModel;
+                            return (
+                              <button
+                                key={m.value}
+                                type="button"
+                                onClick={() => {
+                                  void selectModelOption(m.value);
+                                  setModelPopoverOpen(false);
+                                }}
+                                className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
+                                  selected
+                                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                                    : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="truncate">{m.label}</div>
+                                  {m.label !== m.value && (
+                                    <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                                      {m.value}
+                                    </div>
+                                  )}
+                                </div>
+                                {selected && <Check size={12.5} className="shrink-0 text-[#22c55e]" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {groupedModels.total === 0 && (
+                        <div className="py-4 text-center text-[11.5px] text-[var(--dcc-muted)]">
+                          未匹配到模型
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. Independent Reasoning Effort Pill (Compact vertical menu with 4-bar meter) */}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEffortPopoverOpen((v) => !v);
+                    setPlusMenuOpen(false);
+                    setModelPopoverOpen(false);
+                    setSkinPopoverOpen(false);
+                  }}
+                  title={`推理思考强度：${shortEffort}（${activeEffortMeta.hint}）`}
+                  className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] transition-colors ${
+                    effortPopoverOpen
+                      ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                      : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                >
+                  <EffortSignalBars level={activeEffortMeta.level} />
+                  <span className="hidden font-medium sm:inline">{shortEffort}</span>
+                  <ChevronDown size={11} className="shrink-0 opacity-70" />
+                </button>
+
+                {effortPopoverOpen && (
+                  <div
+                    className="absolute bottom-[36px] left-0 z-40 w-[216px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
+                    style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+                  >
+                    <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                      {t('composer.effortPopoverTitle')}
+                    </div>
+                    <div className="space-y-0.5">
+                      {modelCatalog.efforts.map((ef) => {
+                        const selected = ef.value === modelCatalog.currentEffort;
+                        const meta = getEffortMeta(ef.value);
+                        return (
+                          <button
+                            key={ef.value}
+                            type="button"
+                            onClick={() => {
+                              void selectEffortOption(ef.value);
+                              setEffortPopoverOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left transition-colors ${
+                              selected
+                                ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                                : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <EffortSignalBars level={meta.level} />
+                              <span>{ef.label}</span>
+                            </div>
+                            <span className="flex items-center gap-1.5 text-[10.5px] text-[var(--dcc-muted)]">
+                              <span>{meta.hint}</span>
+                              {selected && <Check size={12} className="text-[#22c55e]" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Quick Chat Skin & Font Weight Popover (Antigravity + Codex + DCC Presets) */}
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSkinPopoverOpen((v) => !v);
+                    setPlusMenuOpen(false);
+                    setModelPopoverOpen(false);
+                    setEffortPopoverOpen(false);
+                  }}
+                  title={`自定义对话框皮肤与字体（当前：${activeSkinPreset.label}）`}
+                  className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2 text-[11.5px] transition-colors ${
+                    skinPopoverOpen
+                      ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                      : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                >
+                  <Palette size={13} />
+                  <span className="hidden md:inline">{activeSkinPreset.shortLabel}</span>
+                </button>
+
+                {skinPopoverOpen && (
+                  <div
+                    className="absolute bottom-[36px] left-0 z-40 w-[min(296px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                    style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+                  >
+                    <div className="flex items-center justify-between px-2 py-1">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--dcc-text)]">
+                        <Sparkles size={12} className="text-[var(--dcc-link)]" />
+                        <span>对话气泡与输入框皮肤</span>
+                      </span>
+                      <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                        5 款预设
+                      </span>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      {CHAT_SKIN_PRESETS.map((preset) => {
+                        const active = preset.id === chatSkin;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setChatSkin(preset.id)}
+                            className={`flex w-full items-start justify-between gap-2.5 rounded-[9px] px-2.5 py-1.5 text-left transition-colors ${
+                              active
+                                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                                : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                            }`}
+                          >
+                            <div className="flex min-w-0 items-start gap-2.5">
+                              <span
+                                className="mt-1 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--dcc-border-strong)]"
+                                style={{ backgroundColor: preset.swatchBg }}
+                              >
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full"
+                                  style={{ backgroundColor: preset.swatchAccent }}
+                                />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="truncate text-[12px] font-medium text-[var(--dcc-text)]">
+                                  {preset.label}
+                                </div>
+                                <div className="line-clamp-1 text-[10.5px] text-[var(--dcc-muted)]">
+                                  {preset.desc}
+                                </div>
+                              </div>
+                            </div>
+                            {active && <Check size={12.5} className="mt-1 shrink-0 text-[#22c55e]" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="my-1.5 h-[1px] bg-[var(--dcc-divider)]" />
+
+                    <div className="flex items-center justify-between px-2 py-1">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--dcc-text)]">
+                        <Type size={12} className="text-[var(--dcc-secondary)]" />
+                        <span>对话字体与笔画字重</span>
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1 px-1 pb-0.5">
+                      {CHAT_FONT_PRESETS.map((fp) => {
+                        const active = fp.id === chatFont;
+                        return (
+                          <button
+                            key={fp.id}
+                            type="button"
+                            onClick={() => setChatFont(fp.id)}
+                            title={fp.desc}
+                            className={`rounded-[8px] border px-2 py-1.5 text-center transition-colors ${
+                              active
+                                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-semibold text-[var(--dcc-text)]'
+                                : 'border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                            }`}
+                          >
+                            <div className="truncate text-[11px]">{fp.shortLabel}</div>
+                            <div className="font-mono-tabular text-[9.5px] opacity-75">
+                              W{fp.weightTag}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={() =>
+                  setPermissionMode(permissionMode === 'auto' ? 'approval' : 'auto')
+                }
+                className="grid h-[28px] w-[28px] place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                title={
+                  permissionMode === 'auto' ? t('composer.permAuto') : t('composer.permApproval')
+                }
+              >
+                {permissionMode === 'auto' ? (
+                  <Shield size={14} />
+                ) : (
+                  <ShieldAlert size={14} className="text-[#f59e0b]" />
+                )}
+              </button>
+
+              {canSend && (
+                <button
+                  type="button"
+                  onClick={enqueueComposerPrompt}
+                  className="grid h-[28px] w-[28px] place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  title="加入排队消息 (Alt+Enter)"
+                >
+                  <ListPlus size={14} />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => void toggleVoice()}
+                className={`grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
+                  voiceListening
+                    ? 'bg-[#ef4444]/15 text-[#ef4444]'
+                    : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                }`}
+                title={t('composer.micTooltip')}
+              >
+                <Mic size={14} />
+              </button>
+
+              {isRunning && canSend && (
+                <button
+                  type="button"
+                  onClick={() => void steerActiveTurn(undefined, 'preempt')}
+                  className="inline-flex h-[30px] items-center gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
+                  title="实时打断当前任务并按最新输入调整方向"
+                >
+                  <Zap size={11.5} className="text-[#f59e0b]" />
+                  <span>打断纠偏</span>
+                </button>
+              )}
+
+              {isRunning && !canSend ? (
+                <button
+                  type="button"
+                  onClick={() => void cancelActiveRun()}
+                  className="grid h-[30px] w-[30px] place-items-center rounded-full bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-85"
+                  title={t('composer.stopTooltip')}
+                >
+                  <Square size={10.5} fill="currentColor" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!canSend}
+                  onClick={() => void sendPrompt()}
+                  className={`inline-flex h-[30px] items-center justify-center rounded-full transition-all ${
+                    chatSkin === 'antigravity-studio' || (isRunning && canSend)
+                      ? 'gap-1 px-3'
+                      : 'w-[30px]'
+                  } ${
+                    canSend
+                      ? 'bg-[var(--dcc-send-bg)] text-[var(--dcc-send-fg)] hover:opacity-90'
+                      : 'bg-[var(--dcc-hover)] text-[var(--dcc-subtle)]'
+                  }`}
+                  title={
+                    isRunning
+                      ? '不打断正在运行的任务，立即并行对话或派发新任务 (Enter)'
+                      : t('composer.sendTooltip')
+                  }
+                >
+                  {isRunning && canSend ? (
+                    <>
+                      <span className="text-[11px] font-semibold">并行发送</span>
+                      <ArrowUp size={13.5} strokeWidth={2.3} />
+                    </>
+                  ) : chatSkin === 'antigravity-studio' ? (
+                    <>
+                      <span className="hidden text-[11.5px] font-semibold sm:inline">发送</span>
+                      <ArrowRight size={14.5} strokeWidth={2.3} />
+                    </>
+                  ) : (
+                    <ArrowUp size={15.5} strokeWidth={2.2} />
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

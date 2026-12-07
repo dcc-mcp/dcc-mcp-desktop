@@ -1,0 +1,4077 @@
+import { create } from 'zustand';
+import {
+  cuemeshClient,
+  type CueMeshPromptEvent,
+  type CueMeshRawMessage,
+  type CueMeshRawSession,
+} from '../api/cuemeshClient';
+import { normalizeDccKey, resolveDccReferenceMeta } from '../components/DccBrandLogo';
+
+/**
+ * Parameterized surface identity resolver:
+ * - Default desktop control plane -> `'desktop'`
+ * - Embedded DCC Copilot (`?surface=auroraview&dcc=maya`, `?surface=dcc-dock&dcc=blender`, or `?dccHost=blender`)
+ *   -> normalized DCC key (`'maya'`, `'blender'`, `'houdini'`, etc., with zero hardcoded DCC assumptions).
+ */
+export function resolveCurrentSurfaceSource(): string {
+  if (typeof window === 'undefined') return 'desktop';
+  const qs = new URLSearchParams(window.location.search);
+  const explicitHost = (qs.get('dccHost') || '').trim().toLowerCase();
+  if (explicitHost) return normalizeDccKey(explicitHost);
+  const surface = (qs.get('surface') || '').trim().toLowerCase();
+  if (surface === 'auroraview' || surface === 'dcc-dock') {
+    return normalizeDccKey(qs.get('dcc') || 'maya');
+  }
+  return 'desktop';
+}
+import {
+  discoverLiveDccs,
+  emitBuddyEvent,
+  getEcosystemStatus,
+  hydrateSkill,
+  listProgressiveSkills,
+  provisionAgent,
+  scanLocalAgents,
+  startEcosystemService,
+  togglePetWindow,
+  triggerP0CaptureGate,
+} from '../api/workbenchCommands';
+import { speakCompanionReply } from '../api/voiceClient';
+import i18n, { getLocaleMeta, normalizeLocaleCode, setAppLocale } from '../i18n';
+import type { DetectedAgent, IngressMode } from '../types/agent';
+import type {
+  ActivePersonalLane,
+  AgentDccAffinity,
+  AttachedFeedRef,
+  AttachedFileRef,
+  AttachedImageRef,
+  BotChannelBinding,
+  BuddyInstance,
+  ChatFontPreset,
+  ChatSkinId,
+  ChatTurn,
+  CueMeshAgentProfile,
+  CueMeshBotJob,
+  CueMeshRuntimeEntry,
+  DccAdapterInstallResult,
+  DccDeepLinkResult,
+  DccSceneObjectItem,
+  DccSetupStatus,
+  EcosystemStatus,
+  ExecutionStep,
+  ExternalAgentMemoryItem,
+  FeedCuratedItem,
+  FeedLayoutMode,
+  FeedPreferences,
+  HydratedSkill,
+  ImBotPlatform,
+  LoadedWorkspaceFile,
+  OraPhase,
+  PersonalAgentBackend,
+  PersonalEpisodeSummary,
+  PersonalMemoryGauge,
+  PersonalMemoryOverview,
+  ProactiveRuntimeConfig,
+  QueuedPrompt,
+  QuickPromptPhrase,
+  RailViewId,
+  RemoteMcpRegistryEntry,
+  ReplyLanguageMode,
+  RightTab,
+  SessionModelCatalog,
+  SkillStub,
+  SnapshotGateCheck,
+  StudioAutomationJob,
+  StudioPluginEntry,
+  StudioRuntimeConfig,
+  TraceLogEntry,
+  UiLocale,
+  VoiceEngineId,
+  VoxySkin,
+  WorkbenchThread,
+  WorkspaceFileItem,
+  WorkspaceGitDiff,
+} from '../types/workbench';
+
+const PREFS_KEY = 'dcc_buddy_workbench_prefs_v2';
+const RUN_TRACE_CACHE_KEY = 'dcc_buddy_run_traces_v1';
+
+interface CachedRunTrace {
+  thoughtText: string;
+  thoughtDurationSec: string;
+  steps: ExecutionStep[];
+  modelUsed?: string;
+  effortUsed?: string;
+}
+
+function loadRunTraceMap(): Record<string, CachedRunTrace> {
+  try {
+    const raw = localStorage.getItem(RUN_TRACE_CACHE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as Record<string, CachedRunTrace>;
+  } catch {
+    return {};
+  }
+}
+
+function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void {
+  if (!runId) return;
+  try {
+    const current = loadRunTraceMap();
+    const keys = Object.keys(current);
+    if (keys.length >= 60) {
+      for (const oldKey of keys.slice(0, keys.length - 59)) {
+        delete current[oldKey];
+      }
+    }
+    current[runId] = {
+      thoughtText: trace.thoughtText.slice(0, 16_000),
+      thoughtDurationSec: trace.thoughtDurationSec,
+      steps: trace.steps.slice(0, 32),
+      modelUsed: trace.modelUsed,
+      effortUsed: trace.effortUsed,
+    };
+    localStorage.setItem(RUN_TRACE_CACHE_KEY, JSON.stringify(current));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+interface PersistedPrefs {
+  skin?: VoxySkin;
+  theme?: 'dark' | 'light';
+  brightness?: number;
+  chatSkin?: ChatSkinId;
+  chatFont?: ChatFontPreset;
+  locale?: UiLocale;
+  voiceEngine?: VoiceEngineId;
+  openAiApiKey?: string;
+  leadAgentId?: string;
+  activeAgentId?: string;
+  permissionMode?: 'auto' | 'approval';
+  agentAffinities?: Record<string, AgentDccAffinity>;
+  topBannerCustomText?: string;
+  topBannerVisible?: boolean;
+  customQuickPrompts?: QuickPromptPhrase[];
+}
+
+function loadPrefs(): PersistedPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as PersistedPrefs;
+    if (parsed.skin !== 'classic' && parsed.skin !== 'fold') {
+      delete parsed.skin;
+    }
+    return parsed;
+  } catch {
+    return {};
+  }
+}
+
+function savePrefs(prefs: PersistedPrefs): void {
+  try {
+    const current = loadPrefs();
+    localStorage.setItem(PREFS_KEY, JSON.stringify({ ...current, ...prefs }));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function applyDocumentAppearance(
+  theme: 'dark' | 'light',
+  brightness: number,
+  chatSkin: ChatSkinId = 'antigravity-studio',
+  chatFont: ChatFontPreset = 'codex-sans',
+): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.setAttribute('data-theme', theme);
+  document.documentElement.setAttribute('data-chat-skin', chatSkin);
+  document.documentElement.setAttribute('data-chat-font', chatFont);
+  document.documentElement.style.setProperty('--dcc-bright', brightness.toFixed(2));
+}
+
+function formatClock(iso?: string): string {
+  if (!iso) {
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+const METADATA_HEADER_RE =
+  /^\[(?:Enabled Plugins|Target Live DCC Instances|DCC-MCP Live Online Instances|Explicitly Mentioned DCC Targets|Official DCC-MCP Provisioning & Setup Diagnosis|Referenced Feed Item|Requested Skills|Attached Workspace File|Uploaded Reference Image|Pinned DCC Target|Scheduled Automation|Target DCC|Proactive Check-In)[^\]]*\]/i;
+
+function extractPersistedTurnAttachments(raw: string): {
+  cleanText: string;
+  dccRefs: string[];
+  feedRefs: AttachedFeedRef[];
+} {
+  let s = raw.trim();
+  const dccRefs: string[] = [];
+  const feedRefs: AttachedFeedRef[] = [];
+
+  for (let guard = 0; guard < 16; guard += 1) {
+    if (s.startsWith('> Quoted context:')) {
+      const nextDouble = s.indexOf('\n\n');
+      if (nextDouble < 0) break;
+      s = s.slice(nextDouble + 2).trim();
+      continue;
+    }
+    if (!METADATA_HEADER_RE.test(s)) break;
+    const closeIdx = s.indexOf(']');
+    if (closeIdx < 0) break;
+    const header = s.slice(1, closeIdx);
+    if (/^Explicitly Mentioned DCC Targets:/i.test(header)) {
+      const payload = header.replace(/^Explicitly Mentioned DCC Targets:\s*/i, '');
+      for (const item of payload.split(';')) {
+        const label = item.split('(')[0]?.trim();
+        if (label) dccRefs.push(label);
+      }
+    } else if (/^Referenced Feed Item:/i.test(header)) {
+      const payload = header.replace(/^Referenced Feed Item:\s*/i, '');
+      const parts = Object.fromEntries(
+        payload
+          .split('|')
+          .map((seg) => {
+            const eq = seg.indexOf('=');
+            if (eq < 0) return null;
+            return [
+              seg.slice(0, eq).trim(),
+              seg.slice(eq + 1).trim().replace(/^"|"$/g, ''),
+            ];
+          })
+          .filter((pair): pair is [string, string] => Boolean(pair)),
+      );
+      feedRefs.push({
+        id: parts.id || `feed_${feedRefs.length}`,
+        title: parts.title || 'Feed Item',
+        linkText: parts.source || parts.title || 'Source',
+        linkUrl: parts.url || '',
+        topicTag: parts.topic || 'Feed',
+        sourceKind: parts.kind || 'github',
+        summary: parts.summary || '',
+      });
+    }
+    s = s.slice(closeIdx + 1).trim();
+    if (/^Official DCC-MCP Provisioning & Setup Diagnosis/i.test(header)) {
+      const nextDouble = s.indexOf('\n\n');
+      if (nextDouble >= 0) {
+        s = s.slice(nextDouble + 2).trim();
+      } else {
+        s = s.replace(/^(?:-\s+[^\n]+\n?)+/, '').trim();
+      }
+    }
+    if (s.startsWith('```')) {
+      const endFence = s.indexOf('```', 3);
+      if (endFence >= 0) {
+        s = s.slice(endFence + 3).trim();
+      }
+    }
+  }
+
+  return {
+    cleanText: s || raw.trim(),
+    dccRefs,
+    feedRefs,
+  };
+}
+
+export function stripLeadingMetadataBlocks(raw: string): string {
+  return extractPersistedTurnAttachments(raw).cleanText;
+}
+
+function extractRunIdFromMsg(msg: CueMeshRawMessage): string | undefined {
+  if (msg.run_id) return msg.run_id;
+  const m = String(msg.id || '').match(/^msg_(run_[A-Za-z0-9_-]+)_(?:user|assistant)$/);
+  return m?.[1];
+}
+
+function parsePersistedMessagesToTurns(
+  messages: CueMeshRawMessage[],
+  agentId: string,
+): ChatTurn[] {
+  const turns: ChatTurn[] = [];
+  const turnIdxByRunId = new Map<string, number>();
+  let fallbackUnpairedIdx: number | null = null;
+  const traceMap = loadRunTraceMap();
+
+  for (const msg of messages) {
+    const resolvedRunId = extractRunIdFromMsg(msg);
+    if (msg.role === 'user') {
+      const parsed = extractPersistedTurnAttachments(msg.content);
+      let displayUserText = parsed.cleanText;
+      const proactiveMatch = displayUserText.match(/^\[Proactive Check-in\s*·\s*([^\]]+)\]/);
+      const autonomyMatch = displayUserText.match(
+        /^\[Self-Directed Autonomous Execution\s*·\s*([^\]]+)\]/,
+      );
+      const scheduleMatch = displayUserText.match(/^\[Scheduled Task\s*·\s*([^\]]+)\]/);
+      const steerMatch = displayUserText.match(
+        /^\[(?:实时插话纠偏|并行实时沟通)\s*·\s*[^\]]+\][\s\S]*?(?:用户最新实时调整指令|用户实时插话)：([\s\S]*?)(?:\n\n请|$)/,
+      );
+      if (proactiveMatch) {
+        const reason = proactiveMatch[1].trim();
+        displayUserText = reason.startsWith('world_delta:')
+          ? `⚡ 环境变化主动感知 (${reason.replace(/^world_delta:/, '').slice(0, 48)})`
+          : reason.includes('manual')
+            ? '⚡ 手动触发主动巡检'
+            : '⚡ 后台定时主动巡检';
+      } else if (autonomyMatch) {
+        displayUserText = `✦ 自主推进待办：${autonomyMatch[1].trim()}`;
+      } else if (scheduleMatch) {
+        displayUserText = `⏰ 定时任务：${scheduleMatch[1].trim()}`;
+      } else if (steerMatch) {
+        displayUserText = `⚡ ${steerMatch[1].trim()}`;
+      }
+      const attrDccRefs = Array.isArray(msg.context?.attrs?.dcc_refs)
+        ? (msg.context!.attrs!.dcc_refs as unknown[]).map((x) => String(x)).filter(Boolean)
+        : [];
+      const attrFeedRefs = Array.isArray(msg.context?.attrs?.feed_refs)
+        ? (msg.context!.attrs!.feed_refs as AttachedFeedRef[])
+        : [];
+      const attrSkillChips = Array.isArray(msg.context?.attrs?.skill_chips)
+        ? (msg.context!.attrs!.skill_chips as unknown[]).map((x) => String(x)).filter(Boolean)
+        : [];
+      const cached = resolvedRunId ? traceMap[resolvedRunId] : undefined;
+      const newTurn: ChatTurn = {
+        id: msg.id,
+        runId: resolvedRunId,
+        seq: msg.seq,
+        agentId,
+        source: msg.context?.origin_source || msg.context?.app,
+        userText: displayUserText,
+        fileRefs: [],
+        imageRefs: [],
+        feedRefs: attrFeedRefs.length > 0 ? attrFeedRefs : parsed.feedRefs,
+        dccRefs: attrDccRefs.length > 0 ? attrDccRefs : parsed.dccRefs,
+        skillChips: attrSkillChips,
+        modelUsed: cached?.modelUsed,
+        effortUsed: cached?.effortUsed,
+        thoughtText: cached?.thoughtText || '',
+        thoughtDurationSec: cached?.thoughtDurationSec || '0.0',
+        steps: cached?.steps || [],
+        steeredNotes: [],
+        replyMarkdown: '',
+        streaming: false,
+        timestamp: formatClock(msg.created_at),
+      };
+      const idx = turns.length;
+      turns.push(newTurn);
+      if (resolvedRunId) {
+        turnIdxByRunId.set(resolvedRunId, idx);
+      }
+      fallbackUnpairedIdx = idx;
+    } else if (msg.role === 'assistant') {
+      const cached = resolvedRunId ? traceMap[resolvedRunId] : undefined;
+      const targetIdx =
+        resolvedRunId && turnIdxByRunId.has(resolvedRunId)
+          ? turnIdxByRunId.get(resolvedRunId)!
+          : fallbackUnpairedIdx;
+
+      if (targetIdx === null || targetIdx === undefined || !turns[targetIdx]) {
+        turns.push({
+          id: msg.id,
+          runId: resolvedRunId,
+          seq: msg.seq,
+          agentId,
+          userText: '',
+          fileRefs: [],
+          imageRefs: [],
+          dccRefs: [],
+          skillChips: [],
+          modelUsed: cached?.modelUsed,
+          effortUsed: cached?.effortUsed,
+          thoughtText: cached?.thoughtText || '',
+          thoughtDurationSec: cached?.thoughtDurationSec || '0.0',
+          steps: cached?.steps || [],
+          steeredNotes: [],
+          replyMarkdown: msg.content,
+          streaming: false,
+          timestamp: formatClock(msg.created_at),
+        });
+      } else {
+        const matchedTurn = turns[targetIdx];
+        matchedTurn.replyMarkdown = matchedTurn.replyMarkdown
+          ? `${matchedTurn.replyMarkdown}\n\n${msg.content}`
+          : msg.content;
+        matchedTurn.seq = msg.seq ?? matchedTurn.seq;
+        if (!matchedTurn.runId && resolvedRunId) {
+          matchedTurn.runId = resolvedRunId;
+        }
+        if (cached) {
+          if (!matchedTurn.thoughtText && cached.thoughtText) {
+            matchedTurn.thoughtText = cached.thoughtText;
+          }
+          if (matchedTurn.thoughtDurationSec === '0.0' && cached.thoughtDurationSec) {
+            matchedTurn.thoughtDurationSec = cached.thoughtDurationSec;
+          }
+          if (matchedTurn.steps.length === 0 && cached.steps.length > 0) {
+            matchedTurn.steps = cached.steps;
+          }
+          matchedTurn.modelUsed = matchedTurn.modelUsed || cached.modelUsed;
+          matchedTurn.effortUsed = matchedTurn.effortUsed || cached.effortUsed;
+        }
+      }
+    }
+  }
+  return turns;
+}
+
+function deriveSessionTitle(raw: CueMeshRawSession, turns: ChatTurn[], fallbackTitle: string): string {
+  if (raw.title && raw.title.trim()) {
+    const cleanRaw = stripLeadingMetadataBlocks(raw.title);
+    if (cleanRaw) return cleanRaw.length > 38 ? `${cleanRaw.slice(0, 38)}…` : cleanRaw;
+  }
+  const firstUser = turns.find((t) => t.userText.trim().length > 0)?.userText.trim();
+  if (firstUser) {
+    const stripped = stripLeadingMetadataBlocks(firstUser).replace(/^\[[^\]]+\]\s*/, '');
+    if (stripped) {
+      return stripped.length > 38 ? `${stripped.slice(0, 38)}…` : stripped;
+    }
+  }
+  return `${fallbackTitle} · ${raw.id.slice(-6)}`;
+}
+
+export function resolveAgentDisplayName(state: {
+  runtimeConfig?: StudioRuntimeConfig | null;
+  personalMemory?: PersonalMemoryOverview | null;
+  cuemeshAgents?: CueMeshAgentProfile[];
+  leadAgentId?: string;
+}): string {
+  const fromRuntime = state.runtimeConfig?.agentName?.trim();
+  if (fromRuntime) return fromRuntime;
+  const fromIdentity = state.personalMemory?.identity_name?.trim();
+  if (fromIdentity) return fromIdentity;
+  const leadId = state.leadAgentId || 'voxy-lead';
+  const fromCatalog = state.cuemeshAgents?.find((a) => a.id === leadId)?.name?.trim();
+  if (fromCatalog) return fromCatalog;
+  return 'Voxy';
+}
+
+const activeRunControllers = new Map<string, AbortController>();
+
+export interface WorkbenchState {
+  // Navigation & layout
+  railView: RailViewId;
+  sidebarCollapsed: boolean;
+  rightPaneCollapsed: boolean;
+
+  // Companion & Appearance (strictly official Voxy & Fold — zero KuroCat)
+  skin: VoxySkin;
+  theme: 'dark' | 'light';
+  brightness: number;
+  chatSkin: ChatSkinId;
+  chatFont: ChatFontPreset;
+  locale: UiLocale;
+  oraPhase: OraPhase;
+  petWindowOpen: boolean;
+
+  // Voice & TTS
+  voiceEngine: VoiceEngineId;
+  openAiApiKey: string;
+  autoSpeakReplies: boolean;
+  voiceListening: boolean;
+
+  // Real CueMesh Multi-Agent Hierarchy & Runtimes
+  cuemeshOnline: boolean;
+  cuemeshError: string | null;
+  cuemeshAgents: CueMeshAgentProfile[];
+  cuemeshRuntimes: CueMeshRuntimeEntry[];
+  leadAgentId: string;
+  activeAgentId: string;
+  modelCatalog: SessionModelCatalog;
+  permissionMode: 'auto' | 'approval';
+
+  // Specialist Agent Creator & IM Bot Bindings (Feishu / DingTalk / WeCom)
+  specialistModalOpen: boolean;
+  botDrawerAgentId: string | null;
+  botBindings: BotChannelBinding[];
+  cuemeshBots: CueMeshBotJob[];
+
+  // Real Ecosystem, Plugins, Skills, DCC Instances
+  ecosystem: EcosystemStatus | null;
+  detectedAgents: DetectedAgent[];
+  plugins: StudioPluginEntry[];
+  remoteRegistryPlugins: RemoteMcpRegistryEntry[];
+  activePluginDetailId: string | null;
+  skills: SkillStub[];
+  hydratedSkills: Record<string, HydratedSkill>;
+  instances: BuddyInstance[];
+  activeBoundDccId: string | null;
+
+  // Real CueMesh Sessions & Streaming Turns (ZERO mock seed threads!)
+  threads: WorkbenchThread[];
+  activeThreadId: string | null;
+  sidebarQuery: string;
+
+  // Composer State & Real File/Context Pickers
+  composerText: string;
+  quotedSelection: string | null;
+  pendingFiles: AttachedFileRef[];
+  pendingImages: AttachedImageRef[];
+  pendingFeedRefs: AttachedFeedRef[];
+  pendingDccRefs: string[];
+  pendingSkillIds: string[];
+  queuedPrompts: QueuedPrompt[];
+  filePickerOpen: boolean;
+  workspaceFiles: WorkspaceFileItem[];
+  loadedFiles: Record<string, LoadedWorkspaceFile>;
+  gitDiff: WorkspaceGitDiff;
+
+  // Right Multi-Tab Pane (Real Diff, Real Code, Built-in Native Browser, + New Tab Launcher, Render Slides)
+  rightTabs: RightTab[];
+  activeRightTabId: string;
+  browserAddressInput: string;
+  lightboxImageUrl: string | null;
+
+  // Agent DCC + Version Affinity (Auto Software-Agnostic vs Pinned App+Version)
+  agentAffinities: Record<string, AgentDccAffinity>;
+
+  // Live DCC Scene Outliner & Deep-Links (dcc://<app>/select/<target>)
+  sceneOutlinerDcc: string;
+  sceneOutlinerObjects: DccSceneObjectItem[];
+  sceneOutlinerLoading: boolean;
+  activeSelectedSceneUri: string | null;
+  selectingSceneUri: string | null;
+
+  // Official DCC-MCP Provisioning & Setup Drawer
+  dccSetupTargetId: string | null;
+  dccSetupStatuses: Record<string, DccSetupStatus>;
+  dccSetupLoading: boolean;
+  dccSetupInstalling: boolean;
+  dccSetupLastResult: DccAdapterInstallResult | null;
+
+  // Real Persistent Cron / Interval Automations
+  automations: StudioAutomationJob[];
+
+  // Gemini-style Top Festival / Milestone Banner & Custom Quick Prompts
+  topBannerCustomText: string;
+  topBannerVisible: boolean;
+  customQuickPrompts: QuickPromptPhrase[];
+  pluginsCategoryFilter: string;
+  customizeSection: 'plugins' | 'skills' | 'mcp';
+  runtimeConfig: StudioRuntimeConfig | null;
+
+  // Personal Agent Infinite Timeline, Shared Memory & Prompt-Curated Feed
+  personalHasMore: boolean;
+  personalEarliestSeq: number | null;
+  personalTotalMessages: number;
+  personalEpisodes: PersonalEpisodeSummary[];
+  personalMemoryGauge: PersonalMemoryGauge | null;
+  personalMemory: PersonalMemoryOverview | null;
+  externalMemories: ExternalAgentMemoryItem[];
+  feedItems: FeedCuratedItem[];
+  feedPreferences: FeedPreferences;
+  feedFetchedAt: string | null;
+  feedLoading: boolean;
+
+  // Personal Agent Floating Profile Card & Unified Audit Trace Logs
+  agentProfileOpen: boolean;
+  agentProfileTab: 'activity' | 'backend' | 'identity' | 'logs';
+  activeLanes: ActivePersonalLane[];
+  traceLogs: TraceLogEntry[];
+  traceLogFile: string;
+  traceLogCategory: string;
+
+  // Toast & P0 Gate Telemetry
+  toastMessage: string | null;
+  lastCaptureAckMs: number | null;
+  snapshotGates: SnapshotGateCheck[];
+
+  // Actions
+  setRailView: (view: RailViewId) => void;
+  toggleSidebar: () => void;
+  toggleRightPane: () => void;
+  setSkin: (skin: VoxySkin) => void;
+  setTheme: (theme: 'dark' | 'light') => void;
+  setBrightness: (value: number) => void;
+  setChatSkin: (chatSkin: ChatSkinId) => void;
+  setChatFont: (chatFont: ChatFontPreset) => void;
+  setLocale: (locale: UiLocale) => void;
+  setVoiceEngine: (engine: VoiceEngineId) => void;
+  setOpenAiApiKey: (key: string) => void;
+  setAutoSpeakReplies: (enabled: boolean) => void;
+  setVoiceListening: (listening: boolean) => void;
+  setPermissionMode: (mode: 'auto' | 'approval') => void;
+  showToast: (msg: string) => void;
+
+  // Multi-Agent & CueMesh Session Actions
+  bootstrapEcosystem: () => Promise<void>;
+  refreshLiveDccsAndFiles: () => Promise<void>;
+  selectAgent: (agentId: string) => Promise<void>;
+  setLeadAgent: (agentId: string) => Promise<void>;
+  selectModelOption: (modelValue: string) => Promise<void>;
+  selectEffortOption: (effortValue: string) => Promise<void>;
+  createNewThread: (agentId?: string) => Promise<string | null>;
+  selectThread: (threadId: string) => Promise<void>;
+  setSidebarQuery: (q: string) => void;
+  togglePinThread: (threadId: string) => void;
+
+  // Specialist Agent Creation & Feishu/DingTalk Bot Actions
+  setSpecialistModalOpen: (open: boolean) => void;
+  setBotDrawerAgentId: (agentId: string | null) => void;
+  createSpecialistAgent: (input: {
+    templateId: string;
+    name: string;
+    avatar: VoxySkin;
+    description: string;
+    instructions: string;
+    bindPlatform?: ImBotPlatform | 'none';
+    botName?: string;
+    webhookUrl?: string;
+    appId?: string;
+    secretSign?: string;
+  }) => Promise<CueMeshAgentProfile | null>;
+  saveBotBinding: (
+    binding: Partial<BotChannelBinding> & { agentId: string; platform: ImBotPlatform; botName: string },
+  ) => Promise<void>;
+  deleteBotBinding: (bindingId: string) => Promise<void>;
+  testBotChannelMessage: (bindingId: string, text: string, sender?: string) => Promise<void>;
+  delegateToSpecialist: (specialistAgentId: string, promptText: string) => Promise<void>;
+
+  // Composer, File Picker & Streaming Run Actions
+  setComposerText: (text: string) => void;
+  setQuotedSelection: (text: string | null) => void;
+  setFilePickerOpen: (open: boolean) => void;
+  searchFiles: (query: string) => Promise<void>;
+  attachWorkspaceFile: (item: WorkspaceFileItem) => Promise<void>;
+  attachNativeFileList: (files: FileList) => Promise<void>;
+  removePendingFile: (id: string) => void;
+  removePendingImage: (id: string) => void;
+  removePendingFeedRef: (id: string) => void;
+  togglePendingDccRef: (dccId: string) => void;
+  setActiveBoundDccId: (dccId: string | null) => void;
+  togglePendingSkill: (skillId: string) => Promise<void>;
+  sendPrompt: (overrideText?: string) => Promise<void>;
+  cancelActiveRun: () => Promise<void>;
+  cancelLaneRun: (runId: string) => Promise<void>;
+  refreshActiveLanes: () => Promise<void>;
+  steerActiveTurn: (note?: string, mode?: 'preempt' | 'steer') => Promise<void>;
+  enqueueComposerPrompt: () => void;
+  editQueuedPrompt: (id: string) => void;
+  removeQueuedPrompt: (id: string) => void;
+  forkTurnToThread: (turnId: string, targetAgentId?: string) => Promise<void>;
+  toggleTurnReaction: (turnId: string, emoji: string) => void;
+
+  // Right Pane & Companion Actions
+  selectRightTab: (tabId: string) => void;
+  closeRightTab: (tabId: string) => void;
+  openFileInRightPane: (filePath: string, title?: string) => Promise<void>;
+  openMarkdownEditorTab: (params: {
+    path: string;
+    title?: string;
+    scope: 'personal-memory' | 'workspace';
+  }) => Promise<void>;
+  openMediaInRightPane: (
+    url: string,
+    title?: string,
+    mediaKind?: 'image' | 'video',
+  ) => void;
+  openDccLiveViewportTab: (dccApp: string, title?: string) => void;
+  snapLocalDccWindow: (
+    dccApp: string,
+    mode?: 'snap-side-by-side' | 'focus-dcc',
+  ) => Promise<void>;
+  openBrowserTab: (url?: string, title?: string) => void;
+  openReportTab: (title: string, markdown: string) => void;
+  openNewLauncherTab: () => void;
+  openSlideshowTab: () => void;
+  captureBrowserImageToChat: (imageUrl: string, label?: string) => Promise<void>;
+  setLightboxImageUrl: (url: string | null) => void;
+  navigateActiveBrowserTab: (url: string) => void;
+  setBrowserAddressInput: (val: string) => void;
+  openStandalonePet: () => Promise<void>;
+  runP0CaptureVerification: () => Promise<void>;
+  toggleAgentProvision: (agentId: string, mode: IngressMode, enabled: boolean) => Promise<void>;
+  startService: (serviceId: string) => Promise<void>;
+
+  // Agent Affinity, Live Scene Outliner, dcc:// Deep-Link & Automations Actions
+  setAgentDccAffinity: (agentId: string, affinity: AgentDccAffinity) => void;
+  refreshSceneOutliner: (dcc?: string, forceRefresh?: boolean) => Promise<void>;
+  triggerDccDeepLink: (uriOrParams: string | { uri?: string; dcc?: string; target?: string }) => Promise<DccDeepLinkResult | null>;
+  openDccSetupDrawer: (dccId: string | null) => Promise<void>;
+  refreshDccSetupStatus: (dccId: string) => Promise<DccSetupStatus | null>;
+  configureDccHostApp: (params: {
+    dcc: string;
+    executablePath?: string;
+    customEndpointUrl?: string;
+    transport?: 'mcp' | 'ue_http';
+  }) => Promise<void>;
+  runOfficialDccAdapterInstall: (params: {
+    dcc: string;
+    dccPath?: string;
+    execute?: boolean;
+  }) => Promise<DccAdapterInstallResult | null>;
+  setReplyLanguage: (lang: ReplyLanguageMode) => Promise<void>;
+  refreshAutomations: () => Promise<void>;
+  saveAutomationJob: (params: {
+    id?: string;
+    name: string;
+    agentId: string;
+    targetDcc?: string | null;
+    scheduleExpr: string;
+    scheduleLabel?: string;
+    prompt: string;
+    notifyBotBindingId?: string | null;
+    enabled?: boolean;
+  }) => Promise<void>;
+  toggleAutomationJob: (id: string, enabled: boolean) => Promise<void>;
+  runAutomationJobNow: (id: string) => Promise<void>;
+  deleteAutomationJob: (id: string) => Promise<void>;
+  setTopBannerCustomText: (text: string) => void;
+  setTopBannerVisible: (visible: boolean) => void;
+  addCustomQuickPrompt: (label: string, prompt: string) => void;
+  removeCustomQuickPrompt: (id: string) => void;
+  setPluginsCategoryFilter: (cat: string) => void;
+  setCustomizeSection: (sec: 'plugins' | 'skills' | 'mcp') => void;
+  refreshRuntimeConfig: () => Promise<void>;
+  saveRuntimeConfig: (patch: Partial<StudioRuntimeConfig>) => Promise<void>;
+
+  // Plugins Marketplace & Built-in DCC-MCP Plugin Actions
+  setActivePluginDetailId: (pluginId: string | null) => void;
+  searchRemoteMcpPlugins: (query: string) => Promise<void>;
+  installPlugin: (pluginId: string) => Promise<void>;
+  installRemoteMcpPlugin: (entry: RemoteMcpRegistryEntry) => Promise<void>;
+  uninstallPlugin: (pluginId: string) => Promise<void>;
+  togglePluginEnabled: (pluginId: string, enabled: boolean, boundAgentIds?: string[]) => Promise<void>;
+  savePluginConfiguration: (
+    pluginId: string,
+    params: { endpoint?: string; secretValue?: string; boundAgentIds?: string[] },
+  ) => Promise<void>;
+
+  // Personal Agent Infinite Timeline, Shared Memory & Feed Actions
+  syncPersonalTimeline: () => Promise<void>;
+  loadOlderPersonalTurns: () => Promise<void>;
+  refreshPersonalMemory: () => Promise<void>;
+  compactNowPersonalTimeline: () => Promise<void>;
+  importExternalMemory: (item: ExternalAgentMemoryItem) => Promise<void>;
+  loadFeed: (force?: boolean) => Promise<void>;
+  refreshFeedWithPrompt: (prompt: string, topics?: string[]) => Promise<void>;
+  setFeedLayout: (layout: FeedLayoutMode) => Promise<void>;
+  toggleLikeFeedItem: (item: FeedCuratedItem) => Promise<void>;
+  discussFeedItemInChat: (item: FeedCuratedItem) => Promise<void>;
+  setAgentProfileOpen: (
+    open: boolean,
+    tab?: 'activity' | 'backend' | 'identity' | 'logs',
+  ) => void;
+  setAgentProfileTab: (tab: 'activity' | 'backend' | 'identity' | 'logs') => void;
+  switchAgentBackend: (backend: PersonalAgentBackend) => Promise<void>;
+  updateProactiveSettings: (patch: Partial<ProactiveRuntimeConfig>) => Promise<void>;
+  triggerProactiveCheckIn: (reason?: string) => Promise<void>;
+  createAutonomyTask: (params: {
+    title: string;
+    goal: string;
+    trigger_kind?: string;
+  }) => Promise<void>;
+  runAutonomyTask: (taskId: string) => Promise<void>;
+  deleteAutonomyTask: (taskId: string) => Promise<void>;
+  updateFederationConfig: (params: {
+    node_label?: string;
+    node_role?: string;
+    cloud_upstream_url?: string;
+    auto_sync_enabled?: boolean;
+    auto_sync_interval_sec?: number;
+    join_pairing_token?: string;
+    rotate_secret?: boolean;
+  }) => Promise<void>;
+  syncWithCloudNow: () => Promise<void>;
+  refreshTraceLogs: (category?: string, q?: string) => Promise<void>;
+  clearAllTraceLogs: () => Promise<void>;
+}
+
+const initialPrefs = loadPrefs();
+
+function applyLiveCueMeshEventsToTurn(
+  tr: ChatTurn,
+  events: CueMeshPromptEvent[],
+  elapsedSec?: string,
+): ChatTurn {
+  let md = tr.replyMarkdown;
+  let modelUsed = tr.modelUsed;
+  let effortUsed = tr.effortUsed;
+  let thought = tr.thoughtText;
+  let steps: ExecutionStep[] = [...tr.steps];
+
+  for (const ev of events) {
+    if (ev.event_type === 'prompt.delta' && ev.data.delta) {
+      md += ev.data.delta;
+    } else if (ev.event_type === 'prompt.thought.delta' && ev.data.delta) {
+      thought += ev.data.delta;
+    } else if (ev.event_type === 'prompt.reply.promote_to_thought') {
+      const promoted = (ev.data.delta || md).trim();
+      if (promoted && !thought.includes(promoted)) {
+        thought = thought ? `${thought.trimEnd()}\n\n${promoted}\n\n` : `${promoted}\n\n`;
+      }
+      md = '';
+    } else if (
+      ev.event_type === 'prompt.tool.started' ||
+      ev.event_type === 'prompt.tool.updated'
+    ) {
+      const stepId = `tool_${ev.data.tool_id || ev.seq}`;
+      const label = ev.data.title || ev.data.tool_name || 'MCP Tool Call';
+      const idx = steps.findIndex((st) => st.id === stepId);
+      if (idx >= 0) {
+        steps[idx] = {
+          ...steps[idx],
+          text: label,
+          status: 'running',
+        };
+      } else {
+        steps.push({
+          id: stepId,
+          status: 'running',
+          text: label,
+        });
+      }
+    } else if (ev.event_type === 'prompt.tool.completed') {
+      const stepId = `tool_${ev.data.tool_id || ''}`;
+      const nextStatus: 'done' | 'failed' = ev.data.status === 'failed' ? 'failed' : 'done';
+      let matched = false;
+      steps = steps.map((st) => {
+        if (st.id === stepId) {
+          matched = true;
+          return {
+            ...st,
+            status: nextStatus,
+            durationMs: elapsedSec ? `${elapsedSec}s` : st.durationMs,
+          };
+        }
+        return st;
+      });
+      if (!matched) {
+        for (let i = steps.length - 1; i >= 0; i -= 1) {
+          if (steps[i].id.startsWith('tool_') && steps[i].status === 'running') {
+            steps[i] = {
+              ...steps[i],
+              status: nextStatus,
+              durationMs: elapsedSec ? `${elapsedSec}s` : steps[i].durationMs,
+            };
+            break;
+          }
+        }
+      }
+    } else if (ev.event_type === 'prompt.options.accepted') {
+      modelUsed = ev.data.model || modelUsed;
+      effortUsed = ev.data.effort || effortUsed;
+      const receiptLine = `Runtime confirmed: provider=${ev.data.provider || 'acp'}, model=${modelUsed}, reasoning_effort=${effortUsed}`;
+      if (!thought.includes(receiptLine)) {
+        thought = thought ? `${thought.trimEnd()}\n\n${receiptLine}\n\n` : `${receiptLine}\n\n`;
+      }
+    } else if (ev.event_type === 'personal.context.assembled') {
+      const memLine =
+        ev.data.summary ||
+        '5-Layer Personal Context Assembled (IDENTITY + SOUL + MEMORY + Recall + Episodes + Rolling Tail)';
+      if (!thought.includes(memLine)) {
+        thought = thought ? `${memLine}\n\n${thought}` : `${memLine}\n\n`;
+      }
+      if (!steps.some((st) => st.id === 'step_mem_layers')) {
+        steps = [
+          {
+            id: 'step_mem_layers',
+            status: 'done',
+            text: memLine,
+          },
+          ...steps,
+        ];
+      }
+    }
+  }
+
+  return {
+    ...tr,
+    replyMarkdown: md,
+    modelUsed,
+    effortUsed,
+    thoughtText: thought,
+    steps,
+    thoughtDurationSec: elapsedSec ?? tr.thoughtDurationSec,
+  };
+}
+const initialTheme = initialPrefs.theme ?? 'dark';
+const initialBrightness = initialPrefs.brightness ?? 1;
+const initialChatSkin: ChatSkinId = initialPrefs.chatSkin ?? 'antigravity-studio';
+const initialChatFont: ChatFontPreset = initialPrefs.chatFont ?? 'codex-sans';
+const initialLocale = normalizeLocaleCode(initialPrefs.locale ?? i18n.language ?? 'zh-CN');
+applyDocumentAppearance(initialTheme, initialBrightness, initialChatSkin, initialChatFont);
+if (i18n.language !== initialLocale) {
+  void setAppLocale(initialLocale);
+}
+
+export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
+  railView: 'home',
+  sidebarCollapsed: true,
+  rightPaneCollapsed: true,
+
+  skin: initialPrefs.skin ?? 'classic',
+  theme: initialTheme,
+  brightness: initialBrightness,
+  chatSkin: initialChatSkin,
+  chatFont: initialChatFont,
+  locale: initialLocale,
+  oraPhase: 'idle',
+  petWindowOpen: false,
+
+  voiceEngine: initialPrefs.voiceEngine ?? 'codex-openai',
+  openAiApiKey: initialPrefs.openAiApiKey ?? '',
+  autoSpeakReplies: false,
+  voiceListening: false,
+
+  cuemeshOnline: false,
+  cuemeshError: null,
+  cuemeshAgents: [],
+  cuemeshRuntimes: [],
+  leadAgentId: initialPrefs.leadAgentId ?? 'voxy-lead',
+  activeAgentId: initialPrefs.activeAgentId ?? 'voxy-lead',
+  modelCatalog: {
+    source: 'default',
+    models: [{ value: 'default', label: 'Loading CueMesh ACP…' }],
+    currentModel: 'default',
+    efforts: [
+      { value: 'low', label: 'Low' },
+      { value: 'medium', label: 'Medium' },
+      { value: 'high', label: 'High' },
+    ],
+    currentEffort: 'medium',
+    tiers: ['standard'],
+    currentTier: 'standard',
+  },
+  permissionMode: initialPrefs.permissionMode ?? 'auto',
+
+  specialistModalOpen: false,
+  botDrawerAgentId: null,
+  botBindings: [],
+  cuemeshBots: [],
+
+  ecosystem: null,
+  detectedAgents: [],
+  plugins: [],
+  remoteRegistryPlugins: [],
+  activePluginDetailId: null,
+  skills: [],
+  hydratedSkills: {},
+  instances: [],
+  activeBoundDccId: null,
+
+  threads: [],
+  activeThreadId: null,
+  sidebarQuery: '',
+
+  composerText: '',
+  quotedSelection: null,
+  pendingFiles: [],
+  pendingImages: [],
+  pendingFeedRefs: [],
+  pendingDccRefs: [],
+  pendingSkillIds: [],
+  queuedPrompts: [],
+  filePickerOpen: false,
+  workspaceFiles: [],
+  loadedFiles: {},
+  gitDiff: {
+    branch: 'main',
+    totalAdded: 0,
+    totalRemoved: 0,
+    files: [],
+    patchPreview: '',
+  },
+
+  rightTabs: [
+    {
+      id: 'tab-diff',
+      fav: '±',
+      favBg: '#1c2c24',
+      title: 'Changes',
+      kind: 'diff',
+    },
+    {
+      id: 'tab-browser-1',
+      fav: '🌐',
+      favBg: '#1e293b',
+      title: 'CueMesh Console',
+      kind: 'browser',
+      url: 'http://127.0.0.1:7474/api/v1/runtime',
+    },
+    {
+      id: 'tab-newtab',
+      fav: '+',
+      favBg: '#23252d',
+      title: '新标签页',
+      kind: 'newtab',
+    },
+  ],
+  activeRightTabId: 'tab-diff',
+  browserAddressInput: 'http://127.0.0.1:7474/api/v1/runtime',
+  lightboxImageUrl: null,
+
+  agentAffinities: initialPrefs.agentAffinities ?? {
+    'voxy-lead': { mode: 'auto' },
+    'codex-lead': { mode: 'auto' },
+    'maya-cloth-rig': { mode: 'pinned', dccApp: 'maya', version: '2027' },
+    'houdini-fx-fracture': { mode: 'pinned', dccApp: 'houdini', version: '21.0' },
+    'unreal-assembly-light': { mode: 'pinned', dccApp: 'unreal', version: '5.7.4' },
+  },
+
+  sceneOutlinerDcc: 'maya',
+  sceneOutlinerObjects: [],
+  sceneOutlinerLoading: false,
+  activeSelectedSceneUri: null,
+  selectingSceneUri: null,
+
+  dccSetupTargetId: null,
+  dccSetupStatuses: {},
+  dccSetupLoading: false,
+  dccSetupInstalling: false,
+  dccSetupLastResult: null,
+
+  automations: [],
+
+  topBannerCustomText: initialPrefs.topBannerCustomText ?? '',
+  topBannerVisible: false,
+  customQuickPrompts: initialPrefs.customQuickPrompts ?? [],
+  pluginsCategoryFilter: 'all',
+  customizeSection: 'plugins',
+  runtimeConfig: null,
+
+  personalHasMore: false,
+  personalEarliestSeq: null,
+  personalTotalMessages: 0,
+  personalEpisodes: [],
+  personalMemoryGauge: null,
+  personalMemory: null,
+  externalMemories: [],
+  feedItems: [],
+  feedPreferences: {
+    prompt:
+      '关注 DCC-MCP、Blender / Houdini / Maya / UE5 智能体工作流、Rust 工具链与最新 AI Agent 开源动态；遇到值得借鉴的仓库请直接给出你能帮我做的落地建议。',
+    topics: ['DCC & 3D AI', 'MCP 生态', 'Agent & LLM', 'Rust & Graphics'],
+    layout: 'x',
+    likedIds: [],
+  },
+  feedFetchedAt: null,
+  feedLoading: false,
+
+  agentProfileOpen: false,
+  agentProfileTab: 'activity',
+  activeLanes: [],
+  traceLogs: [],
+  traceLogFile: '',
+  traceLogCategory: 'all',
+
+  toastMessage: null,
+  lastCaptureAckMs: null,
+  snapshotGates: [],
+
+  setRailView: (railView) => set({ railView }),
+  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
+  toggleRightPane: () => set((s) => ({ rightPaneCollapsed: !s.rightPaneCollapsed })),
+
+  setSkin: (skin) => {
+    savePrefs({ skin });
+    set({ skin });
+    void emitBuddyEvent({ type: 'skin_changed', skin });
+  },
+
+  setTheme: (theme) => {
+    savePrefs({ theme });
+    applyDocumentAppearance(theme, get().brightness, get().chatSkin, get().chatFont);
+    set({ theme });
+  },
+
+  setBrightness: (brightness) => {
+    const clamped = Math.max(0.85, Math.min(1.15, brightness));
+    savePrefs({ brightness: clamped });
+    applyDocumentAppearance(get().theme, clamped, get().chatSkin, get().chatFont);
+    set({ brightness: clamped });
+  },
+
+  setChatSkin: (chatSkin) => {
+    savePrefs({ chatSkin });
+    applyDocumentAppearance(get().theme, get().brightness, chatSkin, get().chatFont);
+    set({ chatSkin });
+  },
+
+  setChatFont: (chatFont) => {
+    savePrefs({ chatFont });
+    applyDocumentAppearance(get().theme, get().brightness, get().chatSkin, chatFont);
+    set({ chatFont });
+  },
+
+  setLocale: (rawLocale) => {
+    const locale = normalizeLocaleCode(rawLocale);
+    savePrefs({ locale });
+    void setAppLocale(locale);
+    set({ locale });
+    void emitBuddyEvent({ type: 'locale_changed', locale });
+    const meta = getLocaleMeta(locale);
+    get().showToast(i18n.t('toast.switchedLanguage', { name: meta.nativeName }));
+  },
+
+  setVoiceEngine: (voiceEngine) => {
+    savePrefs({ voiceEngine });
+    set({ voiceEngine });
+  },
+
+  setOpenAiApiKey: (openAiApiKey) => {
+    savePrefs({ openAiApiKey });
+    set({ openAiApiKey });
+  },
+
+  setAutoSpeakReplies: (autoSpeakReplies) => set({ autoSpeakReplies }),
+  setVoiceListening: (voiceListening) => set({ voiceListening }),
+
+  setPermissionMode: (permissionMode) => {
+    savePrefs({ permissionMode });
+    set({ permissionMode });
+  },
+
+  showToast: (msg) => {
+    set({ toastMessage: msg });
+    window.setTimeout(() => {
+      if (get().toastMessage === msg) {
+        set({ toastMessage: null });
+      }
+    }, 3200);
+  },
+
+  bootstrapEcosystem: async () => {
+    const [eco, localAgents] = await Promise.all([
+      getEcosystemStatus().catch(() => null),
+      scanLocalAgents().catch(() => []),
+    ]);
+    if (eco) set({ ecosystem: eco });
+    set({ detectedAgents: localAgents });
+
+    // 1. Connect to REAL CueMesh server (http://127.0.0.1:7474)
+    try {
+      await cuemeshClient.getRuntime();
+      const [agents, runtimeData, rawSessions, botBindings, bots] = await Promise.all([
+        cuemeshClient.listAgents(),
+        cuemeshClient.listRuntimes().catch(() => ({ runtimes: [], installedCommands: [] })),
+        cuemeshClient.listSessions().catch(() => []),
+        cuemeshClient.listBotBindings().catch(() => []),
+        cuemeshClient.listBots().catch(() => []),
+      ]);
+
+      const preferredLead = 'voxy-lead';
+      const preferredActive = 'voxy-lead';
+
+      // 1a. Hydrate canonical Personal Agent Infinite Timeline (`personal_voxy-lead`)
+      const personalTl = await cuemeshClient
+        .getPersonalTimeline(preferredLead, { limit: 60 })
+        .catch(() => null);
+
+      const personalTurns = personalTl
+        ? parsePersistedMessagesToTurns(personalTl.messages, preferredLead)
+        : [];
+      const personalSessionId = personalTl?.session?.id || 'personal_voxy-lead';
+      const personalThread: WorkbenchThread = {
+        id: personalSessionId,
+        cuemeshSessionId: personalSessionId,
+        agentId: preferredLead,
+        title:
+          personalTl?.identity_name ||
+          agents.find((a) => a.id === preferredLead)?.name ||
+          resolveAgentDisplayName(get()),
+        running: false,
+        eventCursor: personalTl?.event_cursor ?? -1,
+        updatedAt: personalTl?.session?.updated_at || new Date().toISOString(),
+        turns: personalTurns,
+      };
+
+      // Keep any extra sessions accessible behind the scenes without cluttering default Personal view
+      const sortedSessions = [...rawSessions]
+        .filter((s) => s.id !== personalSessionId)
+        .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
+
+      const extraThreads: WorkbenchThread[] = sortedSessions.slice(0, 8).map((sess) => ({
+        id: sess.id,
+        cuemeshSessionId: sess.id,
+        agentId: sess.agent_id,
+        title: sess.title || sess.id,
+        running: false,
+        eventCursor: -1,
+        updatedAt: sess.updated_at,
+        turns: [],
+      }));
+
+      set({
+        cuemeshOnline: true,
+        cuemeshError: null,
+        cuemeshAgents: agents,
+        cuemeshRuntimes: runtimeData.runtimes,
+        leadAgentId: preferredLead,
+        activeAgentId: preferredActive,
+        threads: [personalThread, ...extraThreads],
+        activeThreadId: personalThread.id,
+        personalHasMore: Boolean(personalTl?.has_more),
+        personalEarliestSeq: personalTl?.earliest_seq ?? null,
+        personalTotalMessages: personalTl?.total_messages ?? personalTurns.length,
+        personalEpisodes: personalTl?.episodes ?? [],
+        personalMemoryGauge: personalTl?.memory_gauge ?? null,
+        botBindings,
+        cuemeshBots: bots,
+      });
+
+      const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, personalSessionId);
+      set({ modelCatalog: catalog });
+    } catch (err) {
+      set({
+        cuemeshOnline: false,
+        cuemeshError: err instanceof Error ? err.message : String(err),
+      });
+    }
+
+    await Promise.all([
+      get().refreshRuntimeConfig(),
+      get().refreshLiveDccsAndFiles(),
+      get().refreshPersonalMemory(),
+      get().loadFeed(false),
+      get().refreshTraceLogs('all'),
+    ]);
+    const configuredBackend = get().runtimeConfig?.backend;
+    if (configuredBackend) {
+      const refreshedCatalog = await cuemeshClient
+        .discoverModelCatalog('voxy-lead', 'personal_voxy-lead', configuredBackend)
+        .catch(() => null);
+      if (refreshedCatalog) {
+        set({ modelCatalog: refreshedCatalog });
+      }
+    }
+  },
+
+  refreshLiveDccsAndFiles: async () => {
+    const [liveProbedDccs, wsFiles, gitDiff, bridgeSkills, fallbackSkills, pluginItems, autoItems] =
+      await Promise.all([
+        discoverLiveDccs().catch(() => []),
+        cuemeshClient.searchWorkspaceFiles('').catch(() => []),
+        cuemeshClient
+          .getWorkspaceGitDiff()
+          .catch(() => ({ branch: 'main', totalAdded: 0, totalRemoved: 0, files: [], patchPreview: '' })),
+        cuemeshClient.listInstalledSkills().catch(() => []),
+        listProgressiveSkills().catch(() => []),
+        cuemeshClient.listPlugins().catch(() => []),
+        cuemeshClient.listAutomations().catch(() => []),
+      ]);
+
+    // Only include health-verified reachable DCC endpoints (never re-inject stale unreachable registry ghosts!)
+    const mergedDccMap = new Map<string, BuddyInstance>();
+    for (const ep of liveProbedDccs) {
+      mergedDccMap.set(`${ep.dcc_app}:${ep.port}`, {
+        id: ep.id,
+        name: ep.name,
+        dccApp: ep.dcc_app,
+        version: ep.version,
+        scene: ep.scene,
+        protocol: ep.protocol,
+        port: String(ep.port),
+        transport: ep.transport,
+        endpointUrl: ep.endpoint_url,
+        online: true,
+        nodes: [],
+        loadedSkills: ['dcc-mcp'],
+      });
+    }
+
+    const realInstances = [...mergedDccMap.values()];
+    const realSkills = bridgeSkills.length > 0 ? bridgeSkills : fallbackSkills;
+
+    set((s) => ({
+      instances: realInstances,
+      activeBoundDccId:
+        s.activeBoundDccId && realInstances.some((i) => i.id === s.activeBoundDccId)
+          ? s.activeBoundDccId
+          : (realInstances[0]?.id ?? null),
+      workspaceFiles: wsFiles,
+      gitDiff,
+      skills: realSkills,
+      plugins: pluginItems,
+      automations: autoItems,
+    }));
+
+    const outlinerTarget = realInstances[0]?.dccApp || get().sceneOutlinerDcc || 'maya';
+    void get().refreshSceneOutliner(outlinerTarget);
+  },
+
+  selectAgent: async (agentId) => {
+    savePrefs({ activeAgentId: agentId });
+    const existing = get().threads.find((t) => t.agentId === agentId);
+    set({
+      activeAgentId: agentId,
+      activeThreadId: existing?.id ?? null,
+      railView: 'home',
+    });
+
+    if (existing) {
+      if (existing.turns.length === 0) {
+        const hist = await cuemeshClient
+          .getSessionMessages(existing.cuemeshSessionId)
+          .catch(() => null);
+        if (hist && hist.messages.length > 0) {
+          const turns = parsePersistedMessagesToTurns(hist.messages, agentId);
+          set((s) => ({
+            threads: s.threads.map((t) =>
+              t.id === existing.id ? { ...t, turns, eventCursor: hist.event_cursor } : t,
+            ),
+          }));
+        }
+      }
+      const catalog = await cuemeshClient.discoverModelCatalog(agentId, existing.cuemeshSessionId);
+      set({ modelCatalog: catalog });
+    } else {
+      await get().createNewThread(agentId);
+    }
+  },
+
+  setLeadAgent: async (agentId) => {
+    savePrefs({ leadAgentId: agentId, activeAgentId: agentId });
+    set({ leadAgentId: agentId });
+    await get().selectAgent(agentId);
+  },
+
+  selectModelOption: async (modelValue) => {
+    const { modelCatalog, activeThreadId, threads } = get();
+    set({ modelCatalog: { ...modelCatalog, currentModel: modelValue } });
+    const activeThread = threads.find((t) => t.id === activeThreadId);
+    if (
+      modelCatalog.source === 'acp_options' &&
+      activeThread?.cuemeshSessionId &&
+      modelCatalog.modelConfigId
+    ) {
+      await cuemeshClient
+        .setSessionAcpOption(activeThread.cuemeshSessionId, modelCatalog.modelConfigId, modelValue)
+        .catch(() => undefined);
+    }
+  },
+
+  selectEffortOption: async (effortValue) => {
+    const { modelCatalog, activeThreadId, threads } = get();
+    set({ modelCatalog: { ...modelCatalog, currentEffort: effortValue } });
+    const activeThread = threads.find((t) => t.id === activeThreadId);
+    if (
+      modelCatalog.source === 'acp_options' &&
+      activeThread?.cuemeshSessionId &&
+      modelCatalog.effortConfigId
+    ) {
+      await cuemeshClient
+        .setSessionAcpOption(
+          activeThread.cuemeshSessionId,
+          modelCatalog.effortConfigId,
+          effortValue,
+        )
+        .catch(() => undefined);
+    }
+  },
+
+  createNewThread: async (targetAgentId) => {
+    const agentId = targetAgentId || get().activeAgentId || get().leadAgentId;
+    try {
+      const sess = await cuemeshClient.createSession(agentId);
+      const fresh: WorkbenchThread = {
+        id: sess.id,
+        cuemeshSessionId: sess.id,
+        agentId,
+        title: i18n.t('sidebar.newConversation'),
+        running: false,
+        eventCursor: -1,
+        updatedAt: sess.updated_at,
+        turns: [],
+      };
+      set((s) => ({
+        activeAgentId: agentId,
+        threads: [fresh, ...s.threads.filter((t) => t.id !== sess.id)],
+        activeThreadId: sess.id,
+        railView: 'home',
+      }));
+      const catalog = await cuemeshClient.discoverModelCatalog(agentId, sess.id);
+      set({ modelCatalog: catalog });
+      return sess.id;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+
+  selectThread: async (threadId) => {
+    const thread = get().threads.find((t) => t.id === threadId);
+    if (!thread) return;
+    set({
+      activeThreadId: threadId,
+      activeAgentId: thread.agentId,
+      railView: 'home',
+    });
+    const hist = await cuemeshClient
+      .getSessionMessages(thread.cuemeshSessionId)
+      .catch(() => null);
+    if (hist) {
+      const turns = parsePersistedMessagesToTurns(hist.messages, thread.agentId);
+      const agentObj = get().cuemeshAgents.find((a) => a.id === thread.agentId);
+      set((s) => ({
+        threads: s.threads.map((t) =>
+          t.id === threadId
+            ? {
+                ...t,
+                turns: t.running ? t.turns : turns,
+                eventCursor: Math.max(t.eventCursor, hist.event_cursor),
+                title:
+                  turns.length > 0
+                    ? deriveSessionTitle(
+                        { id: t.cuemeshSessionId, agent_id: t.agentId, updated_at: t.updatedAt },
+                        turns,
+                        agentObj?.name || t.agentId,
+                      )
+                    : t.title,
+              }
+            : t,
+        ),
+      }));
+    }
+    const catalog = await cuemeshClient.discoverModelCatalog(
+      thread.agentId,
+      thread.cuemeshSessionId,
+    );
+    set({ modelCatalog: catalog });
+  },
+
+  setSidebarQuery: (sidebarQuery) => set({ sidebarQuery }),
+
+  togglePinThread: (threadId) =>
+    set((s) => ({
+      threads: s.threads.map((t) => (t.id === threadId ? { ...t, pinned: !t.pinned } : t)),
+    })),
+
+  setSpecialistModalOpen: (specialistModalOpen) => set({ specialistModalOpen }),
+  setBotDrawerAgentId: (botDrawerAgentId) => set({ botDrawerAgentId }),
+
+  createSpecialistAgent: async (input) => {
+    try {
+      const created = await cuemeshClient.createSpecialistAgent({
+        templateId: input.templateId,
+        name: input.name,
+        avatar: input.avatar,
+        description: input.description,
+        instructions: input.instructions,
+      });
+
+      const updatedAgents = await cuemeshClient.listAgents();
+      set({ cuemeshAgents: updatedAgents, specialistModalOpen: false });
+
+      if (input.bindPlatform && input.bindPlatform !== 'none') {
+        const bindings = await cuemeshClient.saveBotBinding({
+          agentId: created.id,
+          platform: input.bindPlatform,
+          botName: input.botName?.trim() || `${created.name} Bot`,
+          webhookUrl: input.webhookUrl || '',
+          appId: input.appId || '',
+          secretSign: input.secretSign || '',
+          enabled: true,
+          autoReply: true,
+        });
+        set({ botBindings: bindings });
+      }
+
+      await get().createNewThread(created.id);
+      get().showToast(i18n.t('agents.toastCreated', { name: created.name }));
+      return created;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+
+  saveBotBinding: async (binding) => {
+    try {
+      const bindings = await cuemeshClient.saveBotBinding(binding);
+      set({ botBindings: bindings });
+      get().showToast(i18n.t('bots.toastSaved', { name: binding.botName }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  deleteBotBinding: async (bindingId) => {
+    try {
+      const bindings = await cuemeshClient.deleteBotBinding(bindingId);
+      set({ botBindings: bindings });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  testBotChannelMessage: async (bindingId, text, sender) => {
+    try {
+      const dispatched = await cuemeshClient.testBotBindingDispatch({
+        bindingId,
+        text,
+        sender,
+      });
+      const bindings = await cuemeshClient.listBotBindings();
+      set({ botBindings: bindings, botDrawerAgentId: null });
+
+      // Refresh sessions from CueMesh so the real bot session & active run appear immediately!
+      const rawSessions = await cuemeshClient.listSessions();
+      const existingIds = new Set(get().threads.map((t) => t.id));
+      const targetRaw = rawSessions.find((s) => s.id === dispatched.sessionId);
+
+      const optimisticTurn: ChatTurn = {
+        id: `turn_${dispatched.runId}`,
+        runId: dispatched.runId,
+        agentId: dispatched.agentId,
+        source: dispatched.platform.toUpperCase(),
+        userText: `[${dispatched.platform.toUpperCase()} Bot] ${text}`,
+        fileRefs: [],
+        imageRefs: [],
+        dccRefs: [],
+        skillChips: [],
+        thoughtText: `Inbound ${dispatched.platform.toUpperCase()} webhook routed via CueMesh to agent ${dispatched.agentId} (run ${dispatched.runId})`,
+        thoughtDurationSec: '0.4',
+        steps: [
+          {
+            id: `step_ing_${dispatched.runId}`,
+            status: 'done',
+            text: `${dispatched.platform.toUpperCase()} Channel Ingress -> ${dispatched.agentId}`,
+          },
+          {
+            id: `step_run_${dispatched.runId}`,
+            status: 'running',
+            text: `CueMesh ACP Run (${dispatched.runId.slice(0, 12)})`,
+          },
+        ],
+        steeredNotes: [],
+        replyMarkdown: '',
+        streaming: true,
+        timestamp: formatClock(),
+      };
+
+      if (!existingIds.has(dispatched.sessionId)) {
+        const newThread: WorkbenchThread = {
+          id: dispatched.sessionId,
+          cuemeshSessionId: dispatched.sessionId,
+          agentId: dispatched.agentId,
+          title: `[${dispatched.platform.toUpperCase()}] ${text.slice(0, 28)}`,
+          sourceChannel: dispatched.platform,
+          running: true,
+          activeRunId: dispatched.runId,
+          eventCursor: -1,
+          updatedAt: targetRaw?.updated_at || new Date().toISOString(),
+          turns: [optimisticTurn],
+        };
+        set((s) => ({
+          threads: [newThread, ...s.threads],
+          activeThreadId: newThread.id,
+          activeAgentId: dispatched.agentId,
+          railView: 'home',
+        }));
+      } else {
+        set((s) => ({
+          threads: s.threads.map((t) =>
+            t.id === dispatched.sessionId
+              ? {
+                  ...t,
+                  running: true,
+                  activeRunId: dispatched.runId,
+                  sourceChannel: dispatched.platform,
+                  turns: [...t.turns, optimisticTurn],
+                }
+              : t,
+          ),
+          activeThreadId: dispatched.sessionId,
+          activeAgentId: dispatched.agentId,
+          railView: 'home',
+        }));
+      }
+
+      get().showToast(
+        i18n.t('bots.toastDispatched', {
+          platform: dispatched.platform.toUpperCase(),
+          runId: dispatched.runId.slice(0, 10),
+        }),
+      );
+
+      // Stream the live bot run to completion!
+      const ctrl = new AbortController();
+      activeRunControllers.set(dispatched.runId, ctrl);
+      const finalRun = await cuemeshClient.watchSessionRun({
+        sessionId: dispatched.sessionId,
+        runId: dispatched.runId,
+        initialCursor: -1,
+        signal: ctrl.signal,
+        onEvents: (events, nextCursor) => {
+          set((s) => ({
+            threads: s.threads.map((t) => {
+              if (t.id !== dispatched.sessionId) return t;
+              return {
+                ...t,
+                eventCursor: nextCursor,
+                turns: t.turns.map((turn) =>
+                  turn.runId === dispatched.runId
+                    ? applyLiveCueMeshEventsToTurn(turn, events)
+                    : turn,
+                ),
+              };
+            }),
+          }));
+        },
+      });
+      activeRunControllers.delete(dispatched.runId);
+
+      set((s) => ({
+        threads: s.threads.map((t) =>
+          t.id === dispatched.sessionId
+            ? {
+                ...t,
+                running: false,
+                activeRunId: undefined,
+                turns: t.turns.map((turn) =>
+                  turn.runId === dispatched.runId
+                    ? {
+                        ...turn,
+                        streaming: false,
+                        replyMarkdown: turn.replyMarkdown || finalRun.output || '',
+                        errorText: finalRun.status === 'failed' ? finalRun.error || 'Run failed' : undefined,
+                        steps: turn.steps.map((st) => ({
+                          ...st,
+                          status: finalRun.status === 'failed' ? 'failed' : 'done',
+                        })),
+                      }
+                    : turn,
+                ),
+              }
+            : t,
+        ),
+      }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  delegateToSpecialist: async (specialistAgentId, promptText) => {
+    const newThreadId = await get().createNewThread(specialistAgentId);
+    if (!newThreadId) return;
+    await get().sendPrompt(promptText);
+  },
+
+  setComposerText: (composerText) => set({ composerText }),
+  setQuotedSelection: (quotedSelection) => set({ quotedSelection }),
+  setFilePickerOpen: (filePickerOpen) => {
+    set({ filePickerOpen });
+    if (filePickerOpen) {
+      void get().searchFiles('');
+    }
+  },
+
+  searchFiles: async (query) => {
+    const items = await cuemeshClient.searchWorkspaceFiles(query);
+    set({ workspaceFiles: items });
+  },
+
+  attachWorkspaceFile: async (item) => {
+    if (get().pendingFiles.some((f) => f.path === item.path)) {
+      set({ filePickerOpen: false });
+      return;
+    }
+    let previewContent = '';
+    try {
+      const loaded = await cuemeshClient.readWorkspaceFile(item.path);
+      previewContent = loaded.content.slice(0, 3000);
+      set((s) => ({ loadedFiles: { ...s.loadedFiles, [item.path]: loaded } }));
+    } catch {
+      previewContent = '';
+    }
+    const ref: AttachedFileRef = {
+      id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: item.name,
+      path: item.path,
+      relativePath: item.relativePath,
+      ext: item.ext,
+      sizeBytes: item.sizeBytes,
+      language: item.language,
+      previewContent,
+    };
+    set((s) => ({
+      pendingFiles: [...s.pendingFiles, ref],
+      filePickerOpen: false,
+    }));
+  },
+
+  attachNativeFileList: async (files) => {
+    for (const file of Array.from(files)) {
+      if (file.type.startsWith('image/')) {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.readAsDataURL(file);
+        });
+        const commaIdx = dataUrl.indexOf(',');
+        const base64Data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
+        const imgRef: AttachedImageRef = {
+          id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          mimeType: file.type || 'image/png',
+          dataUrl,
+          base64Data,
+          kind: 'upload',
+        };
+        set((s) => ({ pendingImages: [...s.pendingImages, imgRef] }));
+      } else {
+        const textSample = await file.text().catch(() => '');
+        const ext = file.name.includes('.') ? `.${file.name.split('.').pop()}` : '';
+        const ref: AttachedFileRef = {
+          id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: file.name,
+          path: file.name,
+          relativePath: file.name,
+          ext,
+          sizeBytes: file.size,
+          language: ext.replace('.', '') || 'plaintext',
+          previewContent: textSample.slice(0, 3000),
+        };
+        set((s) => ({ pendingFiles: [...s.pendingFiles, ref] }));
+      }
+    }
+    set({ filePickerOpen: false });
+  },
+
+  removePendingFile: (id) =>
+    set((s) => ({ pendingFiles: s.pendingFiles.filter((f) => f.id !== id) })),
+
+  removePendingImage: (id) =>
+    set((s) => ({ pendingImages: s.pendingImages.filter((img) => img.id !== id) })),
+
+  removePendingFeedRef: (id) =>
+    set((s) => ({ pendingFeedRefs: s.pendingFeedRefs.filter((item) => item.id !== id) })),
+
+  togglePendingDccRef: (dccId) =>
+    set((s) => ({
+      pendingDccRefs: s.pendingDccRefs.includes(dccId)
+        ? s.pendingDccRefs.filter((x) => x !== dccId)
+        : [...s.pendingDccRefs, dccId],
+    })),
+
+  setActiveBoundDccId: (activeBoundDccId) => set({ activeBoundDccId }),
+
+  togglePendingSkill: async (skillId) => {
+    const exists = get().pendingSkillIds.includes(skillId);
+    if (exists) {
+      set((s) => ({ pendingSkillIds: s.pendingSkillIds.filter((id) => id !== skillId) }));
+      return;
+    }
+    set((s) => ({ pendingSkillIds: [...s.pendingSkillIds, skillId] }));
+    if (!get().hydratedSkills[skillId]) {
+      const hydrated = await hydrateSkill(skillId).catch(() => null);
+      if (hydrated) {
+        set((s) => ({ hydratedSkills: { ...s.hydratedSkills, [skillId]: hydrated } }));
+      }
+    }
+  },
+
+  sendPrompt: async (overrideText) => {
+    const state = get();
+    const rawText = (overrideText ?? state.composerText).trim();
+    if (
+      !rawText &&
+      state.pendingFiles.length === 0 &&
+      state.pendingImages.length === 0 &&
+      state.pendingFeedRefs.length === 0
+    ) {
+      return;
+    }
+
+    let thread = state.threads.find((t) => t.id === state.activeThreadId);
+    if (!thread) {
+      const createdId = await get().createNewThread(state.activeAgentId);
+      if (!createdId) return;
+      thread = get().threads.find((t) => t.id === createdId);
+      if (!thread) return;
+    }
+
+    // Full-Duplex Multi-Lane Streaming for Personal Agent (`personal_voxy-lead`):
+    // Do NOT block in `queuedPrompts` when a background/parallel lane is already running — dispatch immediately on a parallel lane!
+    const isPersonalSharedBrain = thread.cuemeshSessionId === 'personal_voxy-lead';
+    const wasAlreadyRunning = thread.running;
+    if (thread.running && !isPersonalSharedBrain) {
+      const queued: QueuedPrompt = {
+        id: `q_${Date.now()}`,
+        text: rawText,
+        createdAt: formatClock(),
+        thumbnailUrl: state.pendingImages[0]?.dataUrl,
+      };
+      set((s) => ({
+        queuedPrompts: [...s.queuedPrompts, queued],
+        composerText: overrideText ? s.composerText : '',
+      }));
+      get().showToast(i18n.t('chat.queuedCount', { count: get().queuedPrompts.length }));
+      return;
+    }
+
+    const files = [...state.pendingFiles];
+    const images = [...state.pendingImages];
+    const feedRefs = [...state.pendingFeedRefs];
+    const dccRefs = [...state.pendingDccRefs];
+    const skillIds = [...state.pendingSkillIds];
+    const quoted = state.quotedSelection;
+    const sessionId = thread.cuemeshSessionId;
+    const agentId = thread.agentId;
+
+    const turnId = `turn_${Date.now()}`;
+    const startedAtMs = performance.now();
+
+    const surfaceSource = resolveCurrentSurfaceSource();
+
+    const optimisticTurn: ChatTurn = {
+      id: turnId,
+      agentId,
+      source: surfaceSource,
+      userText:
+        rawText ||
+        feedRefs.map((f) => f.title).join(', ') ||
+        files.map((f) => f.name).join(', '),
+      quotedText: quoted ?? undefined,
+      fileRefs: files,
+      imageRefs: images,
+      feedRefs,
+      dccRefs: dccRefs.map((id) => resolveDccReferenceMeta(id, state.instances).displayName),
+      skillChips: skillIds,
+      modelUsed: state.modelCatalog.currentModel,
+      effortUsed: state.modelCatalog.currentEffort,
+      thoughtText: '',
+      thoughtDurationSec: '0.0',
+      steps: [],
+      steeredNotes: [],
+      replyMarkdown: '',
+      streaming: true,
+      timestamp: formatClock(),
+    };
+
+    set((s) => ({
+      composerText: overrideText ? s.composerText : '',
+      quotedSelection: null,
+      pendingFiles: [],
+      pendingImages: [],
+      pendingFeedRefs: [],
+      pendingDccRefs: [],
+      pendingSkillIds: [],
+      oraPhase: 'observe',
+      threads: s.threads.map((t) =>
+        t.id === thread!.id
+          ? {
+              ...t,
+              running: true,
+              title:
+                t.turns.length === 0 && rawText
+                  ? rawText.slice(0, 36)
+                  : t.title,
+              turns: [...t.turns, optimisticTurn],
+            }
+          : t,
+      ),
+    }));
+    void emitBuddyEvent({ type: 'orav', phase: 'observe' });
+
+    try {
+      // 0. Ensure live DCC inventory from dcc-mcp-desktop control plane is fresh so @Maya 2027 never falsely reports offline
+      let verifiedInstances = get().instances;
+      if (verifiedInstances.length === 0 || dccRefs.length > 0) {
+        const freshlyProbed = await discoverLiveDccs().catch(() => []);
+        if (freshlyProbed.length > 0) {
+          verifiedInstances = freshlyProbed.map((ep) => ({
+            id: ep.id,
+            name: ep.name,
+            dccApp: ep.dcc_app,
+            version: ep.version,
+            scene: ep.scene,
+            protocol: ep.protocol,
+            port: String(ep.port),
+            transport: ep.transport,
+            endpointUrl: ep.endpoint_url,
+            online: true,
+            nodes: [],
+            loadedSkills: ['dcc-mcp'],
+          }));
+          set({ instances: verifiedInstances });
+        }
+      }
+
+      // 1. Upload any attached reference images to real CueMesh session
+      const uploadedImageMarkers: string[] = [];
+      for (const img of images) {
+        if (img.base64Data) {
+          const up = await cuemeshClient
+            .uploadSessionImage({
+              sessionId,
+              name: img.name,
+              mimeType: img.mimeType,
+              base64Data: img.base64Data,
+            })
+            .catch(() => null);
+          if (up?.id) {
+            uploadedImageMarkers.push(`[Uploaded Reference Image: ${img.name} (id=${up.id})]`);
+          }
+        }
+      }
+
+      // 2. Build contextual prompt with dcc-mcp-desktop live DCC control-plane inventory + explicit attachments
+      const contextBlocks: string[] = [];
+      if (surfaceSource !== 'desktop') {
+        contextBlocks.push(
+          `[Active Embedded DCC Copilot Surface: ${surfaceSource} (shared Personal Agent brain personal_voxy-lead)]`,
+        );
+      }
+      if (verifiedInstances.length > 0) {
+        const liveInventory = verifiedInstances
+          .map(
+            (inst) =>
+              `${inst.name} (app=${inst.dccApp}, endpoint=${inst.endpointUrl || inst.protocol}, scene=${inst.scene || 'untitled'})`,
+          )
+          .join('; ');
+        contextBlocks.push(`[DCC-MCP Live Online Instances: ${liveInventory}]`);
+      }
+      const affinity = state.agentAffinities[agentId];
+      if (affinity?.mode === 'pinned' && affinity.dccApp) {
+        contextBlocks.push(
+          `[Pinned DCC Target: ${affinity.dccApp}${affinity.version ? ` ${affinity.version}` : ''}]`,
+        );
+      }
+      if (quoted) {
+        contextBlocks.push(`> Quoted context:\n> ${quoted.replace(/\n/g, '\n> ')}`);
+      }
+      if (dccRefs.length > 0) {
+        const mentionSummaries: string[] = [];
+        const offlineSetupBlocks: string[] = [];
+        for (const rawRef of dccRefs) {
+          const meta = resolveDccReferenceMeta(rawRef, verifiedInstances);
+          if (meta.online) {
+            mentionSummaries.push(
+              `${meta.displayName} (ONLINE, app=${meta.dccId}, endpoint=${meta.endpointUrl}, scene=${meta.scene || 'untitled'})`,
+            );
+          } else {
+            mentionSummaries.push(`${meta.displayName} (NOT CURRENTLY ONLINE, app=${meta.dccId})`);
+            const setupInfo = await cuemeshClient.getDccSetupStatus(meta.dccId).catch(() => null);
+            if (setupInfo) {
+              set((s) => ({
+                dccSetupStatuses: { ...s.dccSetupStatuses, [meta.dccId]: setupInfo },
+              }));
+              offlineSetupBlocks.push(
+                [
+                  `[Official DCC-MCP Provisioning & Setup Diagnosis for @${meta.displayName} (${meta.dccId})]`,
+                  `- canonical_dcc_type: ${setupInfo.canonicalDccType}`,
+                  `- live_online: false (0 active registered rows)`,
+                  `- host_software_installed: ${setupInfo.hostInstalled}${
+                    setupInfo.detectedHostPaths.length > 0
+                      ? ` (detected: ${setupInfo.detectedHostPaths.join(', ')})`
+                      : setupInfo.officialDownloadUrl
+                        ? ` (official host download: ${setupInfo.officialDownloadUrl})`
+                        : ''
+                  }`,
+                  `- official_dccmcp_cli: ${setupInfo.dccmcpVersion || 'available'}`,
+                  `- official_adapter_available: ${setupInfo.officialAdapter.available}${
+                    setupInfo.officialAdapter.name
+                      ? ` (${setupInfo.officialAdapter.name} v${setupInfo.officialAdapter.version || 'latest'} · ${setupInfo.officialAdapter.repoUrl || ''})`
+                      : ''
+                  }`,
+                  `- control_route: ${setupInfo.controlRoute}`,
+                  setupInfo.planCommand ? `- official_plan_command: ${setupInfo.planCommand}` : '',
+                  setupInfo.executeCommand
+                    ? `- official_consent_gated_install_command: ${setupInfo.executeCommand}`
+                    : '',
+                  setupInfo.officialAdapter.instructionsUrl
+                    ? `- official_install_runbook: ${setupInfo.officialAdapter.instructionsUrl}`
+                    : '',
+                  `- STRICT CLIENT RULE: NEVER invent custom bridge scripts, NEVER use hardcoded ports, NEVER borrow another DCC's Python interpreter to probe the OS, and NEVER modify desktop client source code. Use inspect_dcc_setup / prepare_dcc_adapter_plan / official dccmcp CLI commands (or dcc-cua when control_route=dcc-cua), and ask user consent via an a2ui choices block before running --execute.`,
+                ]
+                  .filter(Boolean)
+                  .join('\n'),
+              );
+            }
+          }
+        }
+        if (mentionSummaries.length > 0) {
+          contextBlocks.push(`[Explicitly Mentioned DCC Targets: ${mentionSummaries.join('; ')}]`);
+        }
+        for (const blk of offlineSetupBlocks) {
+          contextBlocks.push(blk);
+        }
+      }
+      for (const feed of feedRefs) {
+        const cleanTitle = feed.title.replace(/["\]|]/g, ' ').trim();
+        const cleanSummary = feed.summary.replace(/["\]|\r\n]/g, ' ').slice(0, 280).trim();
+        contextBlocks.push(
+          `[Referenced Feed Item: id="${feed.id}" | title="${cleanTitle}" | source="${feed.linkText}" | topic="${feed.topicTag}" | kind="${feed.sourceKind}" | url="${feed.linkUrl}" | summary="${cleanSummary}"]`,
+        );
+      }
+      if (skillIds.length > 0) {
+        contextBlocks.push(`[Requested Skills: ${skillIds.map((s) => `$${s}`).join(', ')}]`);
+      }
+      for (const f of files) {
+        contextBlocks.push(
+          `[Attached Workspace File: ${f.path} (${(f.sizeBytes / 1024).toFixed(1)} KB)]` +
+            (f.previewContent ? `\n\`\`\`${f.language}\n${f.previewContent.slice(0, 1800)}\n\`\`\`` : ''),
+        );
+      }
+      for (const marker of uploadedImageMarkers) {
+        contextBlocks.push(marker);
+      }
+
+      const cleanUserPrompt =
+        rawText ||
+        feedRefs.map((f) => f.title).join(', ') ||
+        files.map((f) => f.name).join(', ');
+      const turnContextBlock = contextBlocks.join('\n\n');
+
+      const currentCatalog = get().modelCatalog;
+      const runOptions =
+        currentCatalog.source === 'run_options'
+          ? {
+              model: currentCatalog.currentModel,
+              effort: currentCatalog.currentEffort,
+              tier: currentCatalog.currentTier,
+            }
+          : {};
+
+      const explicitMentionedDcc =
+        dccRefs.length > 0
+          ? verifiedInstances.find((i) => i.id === dccRefs[0] || i.name === dccRefs[0])
+          : undefined;
+      const implicitSurfaceDcc =
+        surfaceSource !== 'desktop'
+          ? verifiedInstances.find((i) => normalizeDccKey(i.dccApp) === surfaceSource)
+          : undefined;
+      const primaryMentionedDcc = explicitMentionedDcc ?? implicitSurfaceDcc;
+
+      void cuemeshClient.postTraceLog({
+        category: 'chat',
+        action: 'chat.turn_submitted',
+        summary: `Turn submitted (${surfaceSource} · ${get().runtimeConfig?.backend || 'claude-code'} · ${currentCatalog.currentModel}): ${cleanUserPrompt.slice(0, 90)}`,
+        sessionId,
+        agentId,
+        data: {
+          surface: surfaceSource,
+          backend: get().runtimeConfig?.backend || 'claude-code',
+          model: currentCatalog.currentModel,
+          effort: currentCatalog.currentEffort,
+          dccRefs: optimisticTurn.dccRefs,
+          feedRefs: feedRefs.map((f) => ({ id: f.id, title: f.title, url: f.linkUrl })),
+          fileRefs: files.map((f) => f.path),
+          onlineDccs: verifiedInstances.map((i) => `${i.name}@${i.port}`),
+        },
+      });
+
+      const sharedAttrs: Record<string, unknown> = {
+        ...(turnContextBlock ? { turn_context: turnContextBlock } : {}),
+        ...(optimisticTurn.dccRefs.length > 0 ? { dcc_refs: optimisticTurn.dccRefs } : {}),
+        ...(feedRefs.length > 0 ? { feed_refs: feedRefs } : {}),
+        ...(skillIds.length > 0 ? { skill_chips: skillIds } : {}),
+      };
+
+      const runContextPayload = primaryMentionedDcc
+        ? {
+            kind: 'dcc',
+            app: primaryMentionedDcc.dccApp,
+            host: primaryMentionedDcc.name,
+            origin_source: surfaceSource,
+            attrs: {
+              version: primaryMentionedDcc.version,
+              scene: primaryMentionedDcc.scene,
+              endpoint_url: primaryMentionedDcc.endpointUrl || '',
+              ...sharedAttrs,
+            },
+          }
+        : surfaceSource !== 'desktop'
+          ? {
+              kind: 'dcc',
+              app: surfaceSource,
+              origin_source: surfaceSource,
+              attrs: sharedAttrs,
+            }
+          : {
+              kind: 'other',
+              app: 'desktop',
+              origin_source: 'desktop',
+              attrs: sharedAttrs,
+            };
+
+      const startCursor = thread.eventCursor;
+      const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
+      const resolvedDccLock =
+        primaryMentionedDcc?.dccApp || (surfaceSource !== 'desktop' ? surfaceSource : undefined);
+      const run = isCanonicalPersonal
+        ? await cuemeshClient.startPersonalRun({
+            agentId,
+            content: cleanUserPrompt,
+            source: surfaceSource,
+            lane: wasAlreadyRunning ? 'parallel' : 'auto',
+            dccLock: resolvedDccLock,
+            context: runContextPayload,
+            options: runOptions,
+          })
+        : await cuemeshClient.startSessionRun({
+            sessionId,
+            content: cleanUserPrompt,
+            context: runContextPayload,
+            options: runOptions,
+          });
+      void get().refreshActiveLanes();
+
+      set((s) => ({
+        oraPhase: 'reason',
+        threads: s.threads.map((t) =>
+          t.id === thread!.id
+            ? {
+                ...t,
+                activeRunId: run.id,
+                turns: t.turns.map((tr) =>
+                  tr.id === turnId
+                    ? {
+                        ...tr,
+                        runId: run.id,
+                        steps: [
+                          ...tr.steps,
+                          {
+                            id: `step_cuemesh_${run.id}`,
+                            status: 'running',
+                            text: `CueMesh Run · ${agentId} (${run.id.slice(0, 12)})`,
+                          },
+                        ],
+                      }
+                    : tr,
+                ),
+              }
+            : t,
+        ),
+      }));
+      void emitBuddyEvent({ type: 'orav', phase: 'reason' });
+
+      const ctrl = new AbortController();
+      activeRunControllers.set(run.id, ctrl);
+
+      const finalRun = await cuemeshClient.watchSessionRun({
+        sessionId,
+        runId: run.id,
+        initialCursor: startCursor,
+        signal: ctrl.signal,
+        onEvents: (events, nextCursor) => {
+          const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+          set((s) => ({
+            threads: s.threads.map((t) => {
+              if (t.id !== thread!.id) return t;
+              return {
+                ...t,
+                eventCursor: nextCursor,
+                turns: t.turns.map((tr) =>
+                  tr.id === turnId ? applyLiveCueMeshEventsToTurn(tr, events, elapsedSec) : tr,
+                ),
+              };
+            }),
+          }));
+        },
+      });
+
+      activeRunControllers.delete(run.id);
+      const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+      let completedReplyText = finalRun.output || '';
+
+      set((s) => ({
+        oraPhase: activeRunControllers.size > 0 ? s.oraPhase : 'idle',
+        threads: s.threads.map((t) => {
+          if (t.id !== thread!.id) return t;
+          const updatedTurns = t.turns.map((tr) => {
+            if (tr.id !== turnId) return tr;
+            // Prefer authoritative finalRun.output so intermediate pre-tool narration never pollutes final reply bubble
+            const cleanFinalOutput = (finalRun.output || '').trim();
+            let nextThought = tr.thoughtText;
+            let resolvedReply = tr.replyMarkdown;
+            if (cleanFinalOutput) {
+              if (
+                tr.replyMarkdown &&
+                tr.replyMarkdown.trim() !== cleanFinalOutput &&
+                tr.replyMarkdown.includes(cleanFinalOutput)
+              ) {
+                const leakedPrefix = tr.replyMarkdown
+                  .slice(0, tr.replyMarkdown.lastIndexOf(cleanFinalOutput))
+                  .trim();
+                if (leakedPrefix && !nextThought.includes(leakedPrefix)) {
+                  nextThought = nextThought ? `${nextThought}\n\n${leakedPrefix}` : leakedPrefix;
+                }
+              }
+              resolvedReply = cleanFinalOutput;
+            }
+            completedReplyText = resolvedReply;
+            const finishedSteps = tr.steps.map((st) => ({
+              ...st,
+              status:
+                st.status === 'failed'
+                  ? ('failed' as const)
+                  : finalRun.status === 'failed' && st.status === 'running'
+                    ? ('failed' as const)
+                    : ('done' as const),
+              durationMs: st.durationMs || `${totalSec}s`,
+            }));
+            persistRunTrace(run.id, {
+              thoughtText: nextThought,
+              thoughtDurationSec: totalSec,
+              steps: finishedSteps,
+              modelUsed: tr.modelUsed,
+              effortUsed: tr.effortUsed,
+            });
+            return {
+              ...tr,
+              streaming: false,
+              thoughtText: nextThought,
+              thoughtDurationSec: totalSec,
+              replyMarkdown: resolvedReply,
+              errorText:
+                finalRun.status === 'failed'
+                  ? finalRun.error || 'CueMesh run failed'
+                  : undefined,
+              steps: finishedSteps,
+            };
+          });
+          const otherStreaming = updatedTurns.find((tr) => tr.streaming);
+          return {
+            ...t,
+            running: Boolean(otherStreaming),
+            activeRunId: otherStreaming?.runId,
+            updatedAt: new Date().toISOString(),
+            turns: updatedTurns,
+          };
+        }),
+      }));
+      void get().refreshActiveLanes();
+      void emitBuddyEvent({ type: 'orav', phase: 'idle' });
+
+      // Automatically surface any newly rendered DCC viewport video (.mp4/.webm) or PNG in the right-pane built-in container
+      if (completedReplyText) {
+        const httpVideoMatch = completedReplyText.match(
+          /https?:\/\/127\.0\.0\.1:17475\/artifacts\/([^\s)`'"]+\.(?:mp4|webm|mov))/i,
+        );
+        const diskVideoMatch = completedReplyText.match(
+          /P:[/\\]tmp[/\\]dcc_buddy_e2e[/\\]([^\s)`'"/\\]+\.(?:mp4|webm|mov))/i,
+        );
+        const videoFilename = httpVideoMatch?.[1] || diskVideoMatch?.[1];
+        if (videoFilename) {
+          get().openMediaInRightPane(
+            `http://127.0.0.1:17475/artifacts/${encodeURIComponent(videoFilename)}?t=${Date.now()}`,
+            videoFilename,
+            'video',
+          );
+        } else {
+          const httpPngMatch = completedReplyText.match(
+            /https?:\/\/127\.0\.0\.1:17475\/artifacts\/([^\s)`'"]+\.(?:png|jpg|jpeg|webp|gif))/i,
+          );
+          const diskPngMatch = completedReplyText.match(
+            /P:[/\\]tmp[/\\]dcc_buddy_e2e[/\\]([^\s)`'"/\\]+\.(?:png|jpg|jpeg|webp|gif))/i,
+          );
+          const pngFilename = httpPngMatch?.[1] || diskPngMatch?.[1];
+          if (pngFilename) {
+            get().openMediaInRightPane(
+              `http://127.0.0.1:17475/artifacts/${encodeURIComponent(pngFilename)}?t=${Date.now()}`,
+              pngFilename,
+              'image',
+            );
+          }
+        }
+      }
+
+      if (get().autoSpeakReplies && completedReplyText) {
+        speakCompanionReply(completedReplyText.slice(0, 220), get().locale);
+      }
+
+      // Refresh runtime config (in case Agent updated reply language / preferences via MCP), live DCC scenes, memory & trace logs
+      void get().refreshRuntimeConfig();
+      void get().refreshLiveDccsAndFiles();
+      void get().refreshSceneOutliner(get().sceneOutlinerDcc, true);
+      void get().refreshPersonalMemory();
+      void get().refreshTraceLogs(get().traceLogCategory);
+
+      // Drain next queued prompt automatically!
+      const nextQueued = get().queuedPrompts[0];
+      if (nextQueued) {
+        set((s) => ({ queuedPrompts: s.queuedPrompts.slice(1) }));
+        void get().sendPrompt(nextQueued.text);
+      }
+    } catch (err) {
+      set((s) => ({
+        oraPhase: 'idle',
+        threads: s.threads.map((t) =>
+          t.id === thread!.id
+            ? {
+                ...t,
+                running: false,
+                activeRunId: undefined,
+                turns: t.turns.map((tr) =>
+                  tr.id === turnId
+                    ? {
+                        ...tr,
+                        streaming: false,
+                        errorText: err instanceof Error ? err.message : String(err),
+                        steps: tr.steps.map((st) => ({ ...st, status: 'failed' })),
+                      }
+                    : tr,
+                ),
+              }
+            : t,
+        ),
+      }));
+      void emitBuddyEvent({ type: 'orav', phase: 'idle' });
+    }
+  },
+
+  cancelActiveRun: async () => {
+    const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
+    if (!activeThread?.activeRunId) return;
+    await get().cancelLaneRun(activeThread.activeRunId);
+  },
+
+  cancelLaneRun: async (runId) => {
+    activeRunControllers.get(runId)?.abort();
+    activeRunControllers.delete(runId);
+    await cuemeshClient.cancelRun(runId).catch(() => undefined);
+    set((s) => ({
+      oraPhase: activeRunControllers.size > 0 ? s.oraPhase : 'idle',
+      activeLanes: s.activeLanes.filter((l) => l.run_id !== runId),
+      threads: s.threads.map((t) => {
+        const updatedTurns = t.turns.map((tr) =>
+          tr.runId === runId ? { ...tr, streaming: false } : tr,
+        );
+        const stillStreaming = updatedTurns.find((tr) => tr.streaming);
+        return {
+          ...t,
+          running: Boolean(stillStreaming),
+          activeRunId: stillStreaming?.runId,
+          turns: updatedTurns,
+        };
+      }),
+    }));
+    void get().refreshActiveLanes();
+  },
+
+  refreshActiveLanes: async () => {
+    try {
+      const res = await cuemeshClient.listPersonalLanes('voxy-lead');
+      set({ activeLanes: res.active });
+    } catch {
+      // Ignore offline CueMesh
+    }
+  },
+
+  steerActiveTurn: async (note, mode = 'preempt') => {
+    const text = (note ?? get().composerText).trim();
+    if (!text) return;
+    const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
+    const targetRunId = activeThread?.activeRunId || get().activeLanes[0]?.run_id;
+    if (!note) set({ composerText: '' });
+    if (!targetRunId || activeThread?.cuemeshSessionId !== 'personal_voxy-lead') {
+      await get().cancelActiveRun();
+      await get().sendPrompt(text);
+      return;
+    }
+
+    if (mode === 'preempt') {
+      activeRunControllers.get(targetRunId)?.abort();
+      activeRunControllers.delete(targetRunId);
+    }
+
+    const turnId = `turn_steer_${Date.now()}`;
+    const startedAtMs = performance.now();
+    const optimisticTurn: ChatTurn = {
+      id: turnId,
+      agentId: 'voxy-lead',
+      userText: `⚡ ${text}`,
+      fileRefs: [],
+      imageRefs: [],
+      dccRefs: [],
+      skillChips: [],
+      modelUsed: get().modelCatalog.currentModel,
+      effortUsed: get().modelCatalog.currentEffort,
+      thoughtText: '',
+      thoughtDurationSec: '0.0',
+      steps: [],
+      steeredNotes: [text],
+      replyMarkdown: '',
+      streaming: true,
+      timestamp: formatClock(),
+    };
+
+    set((s) => ({
+      threads: s.threads.map((t) =>
+        t.id === 'personal_voxy-lead'
+          ? {
+              ...t,
+              running: true,
+              turns: [
+                ...t.turns.map((tr) =>
+                  mode === 'preempt' && tr.runId === targetRunId
+                    ? { ...tr, streaming: false }
+                    : tr,
+                ),
+                optimisticTurn,
+              ],
+            }
+          : t,
+      ),
+    }));
+
+    try {
+      const currentCatalog = get().modelCatalog;
+      const runOptions =
+        currentCatalog.source === 'run_options'
+          ? {
+              model: currentCatalog.currentModel,
+              effort: currentCatalog.currentEffort,
+              tier: currentCatalog.currentTier,
+            }
+          : {};
+      const steeredRun = await cuemeshClient.steerPersonalRun({
+        runId: targetRunId,
+        note: text,
+        mode,
+        source: 'desktop',
+        options: runOptions,
+      });
+      void get().refreshActiveLanes();
+
+      set((s) => ({
+        threads: s.threads.map((t) =>
+          t.id === 'personal_voxy-lead'
+            ? {
+                ...t,
+                activeRunId: steeredRun.id,
+                turns: t.turns.map((tr) =>
+                  tr.id === turnId ? { ...tr, runId: steeredRun.id } : tr,
+                ),
+              }
+            : t,
+        ),
+      }));
+
+      const ctrl = new AbortController();
+      activeRunControllers.set(steeredRun.id, ctrl);
+      const finalRun = await cuemeshClient.watchSessionRun({
+        sessionId: 'personal_voxy-lead',
+        runId: steeredRun.id,
+        initialCursor: activeThread?.eventCursor ?? -1,
+        signal: ctrl.signal,
+        onEvents: (events, nextCursor) => {
+          const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+          set((s) => ({
+            threads: s.threads.map((t) =>
+              t.id === 'personal_voxy-lead'
+                ? {
+                    ...t,
+                    eventCursor: nextCursor,
+                    turns: t.turns.map((tr) =>
+                      tr.id === turnId
+                        ? applyLiveCueMeshEventsToTurn(tr, events, elapsedSec)
+                        : tr,
+                    ),
+                  }
+                : t,
+            ),
+          }));
+        },
+      });
+      activeRunControllers.delete(steeredRun.id);
+      const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+      set((s) => ({
+        threads: s.threads.map((t) => {
+          if (t.id !== 'personal_voxy-lead') return t;
+          const updated = t.turns.map((tr) =>
+            tr.id === turnId
+              ? {
+                  ...tr,
+                  streaming: false,
+                  thoughtDurationSec: totalSec,
+                  replyMarkdown: (finalRun.output || '').trim() || tr.replyMarkdown,
+                }
+              : tr,
+          );
+          const stillStreaming = updated.find((tr) => tr.streaming);
+          return {
+            ...t,
+            running: Boolean(stillStreaming),
+            activeRunId: stillStreaming?.runId,
+            turns: updated,
+          };
+        }),
+      }));
+      void get().refreshActiveLanes();
+      void get().syncPersonalTimeline();
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  enqueueComposerPrompt: () => {
+    const state = get();
+    const rawText = state.composerText.trim();
+    if (!rawText) return;
+    const queued: QueuedPrompt = {
+      id: `q_${Date.now()}`,
+      text: rawText,
+      createdAt: formatClock(),
+      thumbnailUrl: state.pendingImages[0]?.dataUrl,
+    };
+    set((s) => ({
+      queuedPrompts: [...s.queuedPrompts, queued],
+      composerText: '',
+    }));
+    get().showToast(i18n.t('chat.queuedCount', { count: get().queuedPrompts.length }));
+  },
+
+  editQueuedPrompt: (id) => {
+    const item = get().queuedPrompts.find((q) => q.id === id);
+    if (!item) return;
+    set((s) => ({
+      queuedPrompts: s.queuedPrompts.filter((q) => q.id !== id),
+      composerText: item.text,
+    }));
+  },
+
+  removeQueuedPrompt: (id) =>
+    set((s) => ({ queuedPrompts: s.queuedPrompts.filter((q) => q.id !== id) })),
+
+  forkTurnToThread: async (turnId, targetAgentId) => {
+    const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
+    if (!activeThread) return;
+    const turn = activeThread.turns.find((t) => t.id === turnId);
+    const destAgentId = targetAgentId || activeThread.agentId;
+    try {
+      const forkedSess = await cuemeshClient.forkSession({
+        sourceSessionId: activeThread.cuemeshSessionId,
+        targetAgentId: destAgentId,
+        throughSeq: turn?.seq,
+      });
+      const hist = await cuemeshClient
+        .getSessionMessages(forkedSess.id)
+        .catch(() => ({ messages: [], event_cursor: -1 }));
+      const turns = parsePersistedMessagesToTurns(hist.messages, destAgentId);
+      const newThread: WorkbenchThread = {
+        id: forkedSess.id,
+        cuemeshSessionId: forkedSess.id,
+        agentId: destAgentId,
+        title: `⑂ ${activeThread.title}`,
+        forkedFrom: activeThread.id,
+        running: false,
+        eventCursor: hist.event_cursor,
+        updatedAt: forkedSess.updated_at,
+        turns,
+      };
+      set((s) => ({
+        threads: [newThread, ...s.threads],
+        activeThreadId: newThread.id,
+        activeAgentId: destAgentId,
+      }));
+      get().showToast(i18n.t('toast.forkedSession', { title: newThread.title }));
+    } catch {
+      // Fallback: create a clean session seeded with transcript summary if runtime doesn't support fork
+      const createdId = await get().createNewThread(destAgentId);
+      if (createdId && turn) {
+        set({ composerText: `[Forked context]\n${turn.userText}\n\n` });
+      }
+    }
+  },
+
+  toggleTurnReaction: (turnId, emoji) =>
+    set((s) => ({
+      threads: s.threads.map((t) =>
+        t.id === s.activeThreadId
+          ? {
+              ...t,
+              turns: t.turns.map((tr) =>
+                tr.id === turnId
+                  ? { ...tr, reaction: tr.reaction === emoji ? undefined : emoji }
+                  : tr,
+              ),
+            }
+          : t,
+      ),
+    })),
+
+  selectRightTab: (tabId) => {
+    const tab = get().rightTabs.find((t) => t.id === tabId);
+    set({
+      activeRightTabId: tabId,
+      rightPaneCollapsed: false,
+      browserAddressInput: tab?.kind === 'browser' && tab.url ? tab.url : get().browserAddressInput,
+    });
+  },
+
+  closeRightTab: (tabId) =>
+    set((s) => {
+      if (s.rightTabs.length <= 1) return s;
+      const next = s.rightTabs.filter((t) => t.id !== tabId);
+      const nextActive =
+        s.activeRightTabId === tabId ? next[next.length - 1].id : s.activeRightTabId;
+      return { rightTabs: next, activeRightTabId: nextActive };
+    }),
+
+  openFileInRightPane: async (filePath, title) => {
+    try {
+      // Check if it's a Personal Memory file (`IDENTITY.md`, `SOUL.md`, `MEMORY.md`, `HEARTBEAT.md`, `memory/*.md`)
+      const trimmed = filePath.trim();
+      if (
+        /^(?:IDENTITY|SOUL|MEMORY|HEARTBEAT)\.md$/i.test(trimmed) ||
+        /^memory\/[^/\\]+\.md$/i.test(trimmed.replace(/\\/g, '/'))
+      ) {
+        await get().openMarkdownEditorTab({
+          path: trimmed.replace(/\\/g, '/'),
+          title: title || trimmed.split(/[/\\]/).pop() || trimmed,
+          scope: 'personal-memory',
+        });
+        return;
+      }
+
+      const loaded = await cuemeshClient.readWorkspaceFile(trimmed);
+      void cuemeshClient.postTraceLog({
+        category: 'file',
+        action: 'file.opened_in_container',
+        summary: `Opened ${loaded.name} (${loaded.mediaKind || loaded.ext || 'text'}) in right container`,
+        data: { requestedPath: trimmed, resolvedPath: loaded.path, mediaKind: loaded.mediaKind },
+      });
+
+      if (
+        (loaded.mediaKind === 'image' || loaded.mediaKind === 'video') &&
+        loaded.mediaUrl &&
+        loaded.exists !== false
+      ) {
+        get().openMediaInRightPane(loaded.mediaUrl, title || loaded.name, loaded.mediaKind);
+        return;
+      }
+
+      if (
+        loaded.exists === false ||
+        loaded.mediaKind === 'model3d' ||
+        loaded.mediaKind === 'hdr_image' ||
+        loaded.mediaKind === 'dcc_scene' ||
+        loaded.mediaKind === 'directory' ||
+        loaded.mediaKind === 'html' ||
+        loaded.mediaKind === 'pdf' ||
+        loaded.mediaKind === 'audio'
+      ) {
+        const safeKey = loaded.path.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-48);
+        const tabId = `tab-asset-${safeKey}`;
+        const fav =
+          loaded.mediaKind === 'model3d'
+            ? '3D'
+            : loaded.mediaKind === 'hdr_image'
+              ? 'HDR'
+              : loaded.mediaKind === 'directory'
+                ? '📁'
+                : '◈';
+        set((s) => {
+          const exists = s.rightTabs.some((t) => t.id === tabId);
+          const tab: RightTab = {
+            id: tabId,
+            fav,
+            favBg: '#1b2638',
+            title: title || loaded.name,
+            kind: 'asset',
+            filePath: loaded.path,
+            url: loaded.mediaUrl || undefined,
+            mediaKind: loaded.mediaKind || 'pending',
+          };
+          return {
+            loadedFiles: { ...s.loadedFiles, [loaded.path]: loaded },
+            rightTabs: exists
+              ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
+              : [...s.rightTabs, tab],
+            activeRightTabId: tabId,
+            rightPaneCollapsed: false,
+            railView: s.railView === 'home' || s.railView === 'files' ? s.railView : 'home',
+          };
+        });
+        return;
+      }
+
+      if (loaded.ext.toLowerCase() === '.md' || loaded.ext.toLowerCase() === '.mdx') {
+        const tabId = `tab-editor-ws-${loaded.name}`;
+        set((s) => {
+          const exists = s.rightTabs.some((t) => t.id === tabId);
+          const tab: RightTab = {
+            id: tabId,
+            fav: '✎',
+            favBg: '#1e293b',
+            title: title || loaded.name,
+            kind: 'editor',
+            filePath: loaded.path,
+            editorPath: loaded.path,
+            editorScope: 'workspace',
+            markdown: loaded.content,
+          };
+          return {
+            loadedFiles: { ...s.loadedFiles, [loaded.path]: loaded },
+            rightTabs: exists
+              ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
+              : [...s.rightTabs, tab],
+            activeRightTabId: tabId,
+            rightPaneCollapsed: false,
+          };
+        });
+        return;
+      }
+
+      const tabId = `tab-file-${loaded.name}`;
+      set((s) => {
+        const exists = s.rightTabs.some((t) => t.id === tabId);
+        const tab: RightTab = {
+          id: tabId,
+          fav: '</>',
+          favBg: '#1e2433',
+          title: title || loaded.name,
+          kind: 'code',
+          filePath: loaded.path,
+        };
+        return {
+          loadedFiles: { ...s.loadedFiles, [loaded.path]: loaded },
+          rightTabs: exists
+            ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
+            : [...s.rightTabs, tab],
+          activeRightTabId: tabId,
+          rightPaneCollapsed: false,
+        };
+      });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  openMarkdownEditorTab: async ({ path, title, scope }) => {
+    try {
+      const normalizedPath = path.trim();
+      let content = '';
+      let hash = '';
+      if (scope === 'personal-memory') {
+        const fileRes = await cuemeshClient.readPersonalMemoryFile(normalizedPath, 'voxy-lead');
+        content = fileRes.content;
+        hash = fileRes.hash;
+      } else {
+        const wsRes = await cuemeshClient.readWorkspaceFile(normalizedPath);
+        content = wsRes.content;
+      }
+      const displayTitle = title || normalizedPath.split(/[/\\]/).pop() || normalizedPath;
+      const tabId = `tab-editor-${scope}-${normalizedPath.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const tab: RightTab = {
+        id: tabId,
+        fav: '✎',
+        favBg: '#232938',
+        title: displayTitle,
+        kind: 'editor',
+        editorPath: normalizedPath,
+        editorScope: scope,
+        editorHash: hash,
+        markdown: content,
+      };
+      set((s) => {
+        const exists = s.rightTabs.some((t) => t.id === tabId);
+        return {
+          rightTabs: exists
+            ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
+            : [...s.rightTabs, tab],
+          activeRightTabId: tabId,
+          rightPaneCollapsed: false,
+          railView: s.railView === 'home' || s.railView === 'memory' ? s.railView : 'home',
+        };
+      });
+      void cuemeshClient.postTraceLog({
+        category: 'memory',
+        action: 'memory.editor_opened',
+        summary: `Opened ${displayTitle} (${scope}) in right Markdown editor`,
+        data: { path: normalizedPath, scope },
+      });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  openMediaInRightPane: (url, title, mediaKind) => {
+    const cleanUrl = url.trim();
+    const inferredKind: 'image' | 'video' =
+      mediaKind ||
+      (/\.(?:mp4|webm|mov)(?:$|[?#])/i.test(cleanUrl) ? 'video' : 'image');
+    const resolvedUrl = /^https?:\/\//i.test(cleanUrl) || cleanUrl.startsWith('data:')
+      ? cleanUrl
+      : `http://127.0.0.1:17475/api/media?path=${encodeURIComponent(cleanUrl)}`;
+    const displayTitle =
+      title ||
+      cleanUrl.split(/[?#]/)[0].split(/[/\\]/).pop() ||
+      (inferredKind === 'video' ? 'Video Preview' : 'Image Preview');
+    const existing = get().rightTabs.find(
+      (t) => t.kind === 'media' && t.url === resolvedUrl,
+    );
+    if (existing) {
+      set({
+        activeRightTabId: existing.id,
+        rightPaneCollapsed: false,
+      });
+      return;
+    }
+    const id = `tab-media-${Date.now()}`;
+    const tab: RightTab = {
+      id,
+      fav: inferredKind === 'video' ? '▶' : '▣',
+      favBg: inferredKind === 'video' ? '#2c1e2e' : '#1e2c2b',
+      title: displayTitle,
+      kind: 'media',
+      url: resolvedUrl,
+      mediaKind: inferredKind,
+    };
+    set((s) => ({
+      rightTabs: [...s.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+      railView: s.railView === 'home' || s.railView === 'feed' ? s.railView : 'home',
+    }));
+    void cuemeshClient.postTraceLog({
+      category: 'media',
+      action: 'media.preview_opened',
+      summary: `Opened ${inferredKind} "${displayTitle}" in right container`,
+      data: { url: resolvedUrl, mediaKind: inferredKind },
+    });
+  },
+
+  openDccLiveViewportTab: (dccApp, title) => {
+    const cleanDcc = dccApp.trim().toLowerCase().replace(/^dcc-target:/, '') || 'maya';
+    const tabId = `tab-dcc-viewport-${cleanDcc}`;
+    const displayTitle = title || `${cleanDcc.toUpperCase()} 实时视口`;
+    set((s) => {
+      const exists = s.rightTabs.some((t) => t.id === tabId);
+      const tab: RightTab = {
+        id: tabId,
+        fav: '◈',
+        favBg: '#1e293b',
+        title: displayTitle,
+        kind: 'dcc-viewport',
+        dccApp: cleanDcc,
+      };
+      return {
+        rightTabs: exists
+          ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
+          : [...s.rightTabs, tab],
+        activeRightTabId: tabId,
+        rightPaneCollapsed: false,
+        railView: 'home',
+      };
+    });
+  },
+
+  snapLocalDccWindow: async (dccApp, mode = 'snap-side-by-side') => {
+    const cleanDcc = dccApp.trim().toLowerCase().replace(/^dcc-target:/, '') || 'maya';
+    try {
+      const res = await cuemeshClient.snapDccWindow(cleanDcc, mode);
+      if (res.ok) {
+        get().showToast(
+          mode === 'snap-side-by-side'
+            ? `✓ 已将 ${res.title || cleanDcc.toUpperCase()} 磁吸分屏至右侧 (0ms 原生交互)`
+            : `✓ 已唤起 ${res.title || cleanDcc.toUpperCase()} 原生窗口`,
+        );
+      } else {
+        get().showToast(
+          `当前本机未检测到运行中的 ${cleanDcc.toUpperCase()} 窗口，已在侧边栏展示视口预览容器`,
+        );
+      }
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  openBrowserTab: (url = 'http://127.0.0.1:7474/api/v1/runtime', title = 'Browser') => {
+    const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    const existing = get().rightTabs.find((t) => t.kind === 'browser' && t.url === normalized);
+    if (existing) {
+      set({
+        activeRightTabId: existing.id,
+        browserAddressInput: normalized,
+        rightPaneCollapsed: false,
+      });
+      return;
+    }
+    const id = `tab-browser-${Date.now()}`;
+    const tab: RightTab = {
+      id,
+      fav: '🌐',
+      favBg: '#1e293b',
+      title,
+      kind: 'browser',
+      url: normalized,
+    };
+    set((s) => ({
+      rightTabs: [...s.rightTabs, tab],
+      activeRightTabId: id,
+      browserAddressInput: normalized,
+      rightPaneCollapsed: false,
+      railView: s.railView === 'home' || s.railView === 'feed' ? s.railView : 'home',
+    }));
+  },
+
+  openReportTab: (title, markdown) => {
+    const id = `tab-report-${Date.now()}`;
+    const tab: RightTab = {
+      id,
+      fav: '📄',
+      favBg: '#222631',
+      title: title.slice(0, 36),
+      kind: 'report',
+      markdown,
+    };
+    set((s) => ({
+      rightTabs: [...s.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+      railView: 'home',
+    }));
+  },
+
+  navigateActiveBrowserTab: (rawUrl) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return;
+    const normalized = /^https?:\/\//i.test(trimmed)
+      ? trimmed
+      : trimmed.startsWith('127.0.0.1') || trimmed.startsWith('localhost')
+        ? `http://${trimmed}`
+        : `https://${trimmed}`;
+    let hostTitle = normalized;
+    try {
+      hostTitle = new URL(normalized).host || normalized;
+    } catch {
+      // Keep raw string
+    }
+    set((s) => ({
+      browserAddressInput: normalized,
+      rightTabs: s.rightTabs.map((t) =>
+        t.id === s.activeRightTabId && t.kind === 'browser'
+          ? { ...t, url: normalized, title: hostTitle }
+          : t,
+      ),
+    }));
+  },
+
+  setBrowserAddressInput: (browserAddressInput) => set({ browserAddressInput }),
+
+  openStandalonePet: async () => {
+    const nextOpen = await togglePetWindow();
+    set({ petWindowOpen: nextOpen });
+    if (nextOpen && typeof window !== 'undefined' && !('__TAURI_INTERNALS__' in window)) {
+      window.open(
+        `/pet.html?skin=${get().skin}&locale=${get().locale}`,
+        'dcc-buddy-pet',
+        'width=260,height=210,menubar=no,toolbar=no,location=no,status=no',
+      );
+    }
+  },
+
+  runP0CaptureVerification: async () => {
+    const ack = await triggerP0CaptureGate(600);
+    set({
+      lastCaptureAckMs: ack.ack_ms,
+      snapshotGates: [
+        {
+          id: 'p0-yield',
+          label: 'P0 YieldOverlay Gate',
+          passed: ack.ack_ms <= 25 && ack.layers_cleared,
+          detail: `ack=${ack.ack_ms}ms (<= 25ms SLA)`,
+        },
+      ],
+    });
+    get().showToast(i18n.t('toast.captureGatePassed', { ms: ack.ack_ms }));
+  },
+
+  toggleAgentProvision: async (agentId, mode, enabled) => {
+    try {
+      const res = await provisionAgent(agentId, mode, enabled);
+      const refreshed = await scanLocalAgents();
+      set({ detectedAgents: refreshed });
+      get().showToast(res.message);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  startService: async (serviceId) => {
+    try {
+      const msg = await startEcosystemService(serviceId);
+      await get().bootstrapEcosystem();
+      get().showToast(msg);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  setActivePluginDetailId: (activePluginDetailId) => set({ activePluginDetailId }),
+
+  searchRemoteMcpPlugins: async (query) => {
+    const items = await cuemeshClient.searchRemoteMcpRegistry(query);
+    set({ remoteRegistryPlugins: items });
+  },
+
+  installPlugin: async (pluginId) => {
+    try {
+      const updated = await cuemeshClient.installPlugin(pluginId);
+      const item = updated.find((p) => p.id === pluginId);
+      set({ plugins: updated });
+      get().showToast(i18n.t('pluginsMarket.toastInstalled', { name: item?.name || pluginId }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  installRemoteMcpPlugin: async (entry) => {
+    try {
+      const updated = await cuemeshClient.installRemoteMcpPlugin(entry);
+      set({ plugins: updated });
+      get().showToast(i18n.t('pluginsMarket.toastInstalled', { name: entry.name || entry.id }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  uninstallPlugin: async (pluginId) => {
+    try {
+      const updated = await cuemeshClient.uninstallPlugin(pluginId);
+      set((s) => ({
+        plugins: updated,
+        activePluginDetailId: s.activePluginDetailId === pluginId ? null : s.activePluginDetailId,
+      }));
+      get().showToast(i18n.t('pluginsMarket.toastUninstalled', { name: pluginId }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  togglePluginEnabled: async (pluginId, enabled, boundAgentIds) => {
+    try {
+      const updated = await cuemeshClient.togglePlugin(pluginId, { enabled, boundAgentIds });
+      set({ plugins: updated });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  savePluginConfiguration: async (pluginId, params) => {
+    try {
+      const updated = await cuemeshClient.configurePlugin(pluginId, params);
+      const item = updated.find((p) => p.id === pluginId);
+      set({ plugins: updated });
+      get().showToast(i18n.t('pluginsMarket.toastConfigured', { name: item?.name || pluginId }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  openNewLauncherTab: () => {
+    const existing = get().rightTabs.find((t) => t.kind === 'newtab');
+    if (existing) {
+      set({ activeRightTabId: existing.id, rightPaneCollapsed: false });
+      return;
+    }
+    const id = `tab-newtab-${Date.now()}`;
+    set((s) => ({
+      rightTabs: [
+        ...s.rightTabs,
+        { id, fav: '+', favBg: '#23252d', title: i18n.t('rightPane.newTabTitle', { defaultValue: '新标签页' }), kind: 'newtab' },
+      ],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+    }));
+  },
+
+  openSlideshowTab: () => {
+    const existing = get().rightTabs.find((t) => t.kind === 'slides');
+    if (existing) {
+      set({ activeRightTabId: existing.id, rightPaneCollapsed: false });
+      return;
+    }
+    const id = `tab-slides-${Date.now()}`;
+    set((s) => ({
+      rightTabs: [
+        ...s.rightTabs,
+        { id, fav: '▣', favBg: '#272235', title: i18n.t('rightPane.slidesTabTitle', { defaultValue: '视口幻灯片' }), kind: 'slides' },
+      ],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+    }));
+  },
+
+  captureBrowserImageToChat: async (imageUrl, label = 'viewport_capture.png') => {
+    try {
+      const resp = await fetch(imageUrl);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const blob = await resp.blob();
+      const mimeType = blob.type || 'image/png';
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read image blob'));
+        reader.readAsDataURL(blob);
+      });
+      const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+      set((s) => ({
+        pendingImages: [
+          ...s.pendingImages,
+          {
+            id: `img_${Date.now()}`,
+            name: label,
+            mimeType,
+            dataUrl,
+            base64Data,
+            kind: 'viewport',
+          },
+        ],
+        railView: 'home',
+      }));
+      get().showToast(`已将截图「${label}」附加到输入框`);
+    } catch {
+      set({
+        quotedSelection: `[参考视口截图: ${imageUrl}]`,
+        railView: 'home',
+      });
+      get().showToast('已引用当前浏览器视图地址到对话框');
+    }
+  },
+
+  setLightboxImageUrl: (lightboxImageUrl) => set({ lightboxImageUrl }),
+
+  setAgentDccAffinity: (agentId, affinity) => {
+    const next = { ...get().agentAffinities, [agentId]: affinity };
+    savePrefs({ agentAffinities: next });
+    set({ agentAffinities: next });
+  },
+
+  refreshSceneOutliner: async (dcc, forceRefresh = false) => {
+    const targetDcc = (dcc || get().sceneOutlinerDcc || 'maya').toLowerCase();
+    set({ sceneOutlinerDcc: targetDcc, sceneOutlinerLoading: true });
+    try {
+      if (forceRefresh) {
+        const refreshed = await cuemeshClient.refreshDccScene(targetDcc);
+        const firstSel = refreshed.objects.find((o) => o.selected);
+        set({
+          sceneOutlinerObjects: refreshed.objects,
+          sceneOutlinerLoading: false,
+          activeSelectedSceneUri: firstSel?.uri ?? get().activeSelectedSceneUri,
+        });
+        return;
+      }
+      const items = await cuemeshClient.listDccSceneObjects(targetDcc).catch(() => []);
+      const firstSel = items.find((o) => o.selected);
+      set({
+        sceneOutlinerObjects: items,
+        sceneOutlinerLoading: false,
+        activeSelectedSceneUri: firstSel?.uri ?? get().activeSelectedSceneUri,
+      });
+    } catch {
+      set({ sceneOutlinerLoading: false });
+    }
+  },
+
+  triggerDccDeepLink: async (uriOrParams) => {
+    const targetUri = typeof uriOrParams === 'string' ? uriOrParams : uriOrParams.uri || null;
+    set({ selectingSceneUri: targetUri });
+    try {
+      const payload =
+        typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams;
+      const res = await cuemeshClient.executeDccDeepLink(payload);
+      if (res.ok) {
+        const matchedInst = get().instances.find((i) => i.dccApp === res.dcc);
+        const selSet = new Set(res.selected || []);
+        set((s) => ({
+          activeBoundDccId: matchedInst ? matchedInst.id : s.activeBoundDccId,
+          activeSelectedSceneUri: targetUri ?? s.activeSelectedSceneUri,
+          selectingSceneUri: null,
+          sceneOutlinerObjects: s.sceneOutlinerObjects.map((obj) => ({
+            ...obj,
+            selected:
+              obj.uri === targetUri ||
+              selSet.has(obj.path) ||
+              selSet.has(obj.name),
+          })),
+        }));
+        get().showToast(`已定位并选中：${res.selected?.[0] || res.detail}`);
+      } else if (res.staleScene) {
+        if (Array.isArray(res.freshObjects)) {
+          set({
+            sceneOutlinerObjects: res.freshObjects,
+            activeSelectedSceneUri: null,
+            selectingSceneUri: null,
+          });
+        } else {
+          set({ selectingSceneUri: null });
+          void get().refreshSceneOutliner(res.dcc || get().sceneOutlinerDcc, true);
+        }
+        get().showToast(res.detail || '场景已发生变化，已自动刷新最新大纲节点');
+      } else {
+        set({ selectingSceneUri: null });
+        get().showToast(`未能选中：${res.detail}`);
+      }
+      return res;
+    } catch (err) {
+      set({ selectingSceneUri: null });
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+
+  openDccSetupDrawer: async (dccId) => {
+    if (!dccId) {
+      set({ dccSetupTargetId: null, dccSetupLastResult: null });
+      return;
+    }
+    const cleanId = resolveDccReferenceMeta(dccId, get().instances).dccId;
+    set({
+      dccSetupTargetId: cleanId,
+      dccSetupLastResult: null,
+      sidebarCollapsed: false,
+      railView: 'home',
+    });
+    await get().refreshDccSetupStatus(cleanId);
+  },
+
+  refreshDccSetupStatus: async (dccId) => {
+    const cleanId = resolveDccReferenceMeta(dccId, get().instances).dccId;
+    set({ dccSetupLoading: true });
+    try {
+      const status = await cuemeshClient.getDccSetupStatus(cleanId);
+      set((s) => ({
+        dccSetupLoading: false,
+        dccSetupStatuses: { ...s.dccSetupStatuses, [cleanId]: status },
+      }));
+      return status;
+    } catch (err) {
+      set({ dccSetupLoading: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+
+  configureDccHostApp: async (params) => {
+    set({ dccSetupLoading: true });
+    try {
+      const updated = await cuemeshClient.configureDccApp(params);
+      set((s) => ({
+        dccSetupLoading: false,
+        dccSetupStatuses: { ...s.dccSetupStatuses, [updated.dccId]: updated },
+      }));
+      await get().refreshRuntimeConfig();
+      await get().refreshLiveDccsAndFiles();
+      get().showToast(`已保存 ${updated.displayName} 本机路径与接入配置`);
+    } catch (err) {
+      set({ dccSetupLoading: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  runOfficialDccAdapterInstall: async (params) => {
+    set({ dccSetupInstalling: true });
+    try {
+      const res = await cuemeshClient.installDccAdapter(params);
+      set({ dccSetupInstalling: false, dccSetupLastResult: res });
+      await get().refreshDccSetupStatus(params.dcc);
+      await get().refreshLiveDccsAndFiles();
+      get().showToast(
+        res.ok
+          ? params.execute
+            ? `官方适配器安装完成：${res.adapterName || params.dcc}`
+            : `已生成官方安装计划：${res.command}`
+          : res.error || '适配器安装未完成',
+      );
+      return res;
+    } catch (err) {
+      set({ dccSetupInstalling: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+
+  setReplyLanguage: async (replyLanguage) => {
+    try {
+      const runtimeConfig = await cuemeshClient.updateRuntimeConfig({ replyLanguage });
+      set({ runtimeConfig });
+      const labels: Record<ReplyLanguageMode, string> = {
+        'zh-CN': '简体中文 (zh-CN)',
+        'en-US': 'English (en-US)',
+        'ja-JP': '日本語 (ja-JP)',
+        auto: '自动跟随提问语言 (Auto)',
+      };
+      get().showToast(`已更新全局智能体回复语言：${labels[replyLanguage]}`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  refreshAutomations: async () => {
+    const automations = await cuemeshClient.listAutomations().catch(() => []);
+    set({ automations });
+  },
+
+  saveAutomationJob: async (params) => {
+    try {
+      const automations = await cuemeshClient.saveAutomation(params);
+      set({ automations });
+      get().showToast(`✓ 已保存定时任务：${params.name}`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  toggleAutomationJob: async (id, enabled) => {
+    try {
+      const automations = await cuemeshClient.toggleAutomation(id, enabled);
+      set({ automations });
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  runAutomationJobNow: async (id) => {
+    try {
+      const { triggered, automations } = await cuemeshClient.runAutomationNow(id);
+      set({ automations });
+      get().showToast(`▶ 已触发定时任务运行 (${triggered.sessionId.slice(0, 10)})`);
+      await get().bootstrapEcosystem();
+      if (triggered.sessionId) {
+        await get().selectThread(triggered.sessionId);
+      }
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  deleteAutomationJob: async (id) => {
+    try {
+      const automations = await cuemeshClient.deleteAutomation(id);
+      set({ automations });
+      get().showToast('已删除定时任务');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  setTopBannerCustomText: (topBannerCustomText) => {
+    savePrefs({ topBannerCustomText });
+    set({ topBannerCustomText });
+  },
+
+  setTopBannerVisible: (topBannerVisible) => {
+    savePrefs({ topBannerVisible });
+    set({ topBannerVisible });
+  },
+
+  addCustomQuickPrompt: (label, prompt) => {
+    const trimmedLabel = label.trim();
+    const trimmedPrompt = prompt.trim();
+    if (!trimmedLabel || !trimmedPrompt) return;
+    const next: QuickPromptPhrase[] = [
+      ...get().customQuickPrompts,
+      { id: `qp_${Date.now().toString(36)}`, label: trimmedLabel, prompt: trimmedPrompt },
+    ];
+    savePrefs({ customQuickPrompts: next });
+    set({ customQuickPrompts: next });
+  },
+
+  removeCustomQuickPrompt: (id) => {
+    const next = get().customQuickPrompts.filter((p) => p.id !== id);
+    savePrefs({ customQuickPrompts: next });
+    set({ customQuickPrompts: next });
+  },
+
+  setPluginsCategoryFilter: (pluginsCategoryFilter) => set({ pluginsCategoryFilter }),
+  setCustomizeSection: (customizeSection) => set({ customizeSection, activePluginDetailId: null }),
+  refreshRuntimeConfig: async () => {
+    try {
+      const runtimeConfig = await cuemeshClient.getRuntimeConfig();
+      const displayName = runtimeConfig.agentName?.trim() || 'Voxy';
+      if (typeof document !== 'undefined') {
+        document.title = `${displayName} · DCC Buddy`;
+      }
+      set((s) => ({
+        runtimeConfig,
+        threads: s.threads.map((th) =>
+          th.id === 'personal_voxy-lead' ? { ...th, title: displayName } : th,
+        ),
+      }));
+    } catch {
+      // Ignore offline bridge
+    }
+  },
+  saveRuntimeConfig: async (patch) => {
+    try {
+      const prevName = get().runtimeConfig?.agentName;
+      const runtimeConfig = await cuemeshClient.updateRuntimeConfig(patch);
+      const displayName = runtimeConfig.agentName?.trim() || 'Voxy';
+      if (typeof document !== 'undefined') {
+        document.title = `${displayName} · DCC Buddy`;
+      }
+      set((s) => ({
+        runtimeConfig,
+        cuemeshAgents: s.cuemeshAgents.map((ag) =>
+          ag.id === 'voxy-lead' ? { ...ag, name: displayName } : ag,
+        ),
+        threads: s.threads.map((th) =>
+          th.id === 'personal_voxy-lead' ? { ...th, title: displayName } : th,
+        ),
+      }));
+      if (patch.agentName && patch.agentName.trim() && patch.agentName.trim() !== prevName) {
+        void emitBuddyEvent({ type: 'agent_renamed', message: displayName });
+        await Promise.all([
+          get().refreshPersonalMemory(),
+          get().loadFeed(true),
+        ]);
+        get().showToast(`已将智能体全局名称更新为「${displayName}」，并同步至 IDENTITY.md 与全部界面`);
+        return;
+      }
+      await get().refreshLiveDccsAndFiles();
+      get().showToast('已更新 DCC-MCP 网关与独立 MCP 配置并热重载 CueMesh');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  syncPersonalTimeline: async () => {
+    try {
+      const [tl, lanesRes] = await Promise.all([
+        cuemeshClient.getPersonalTimeline('voxy-lead', { limit: 60 }),
+        cuemeshClient
+          .listPersonalLanes('voxy-lead')
+          .catch(() => ({ active: get().activeLanes })),
+      ]);
+
+      const stateSnap = get();
+      const prevLaneKey = stateSnap.activeLanes.map((l) => `${l.run_id}:${l.status}`).join('|');
+      const nextLaneKey = lanesRes.active.map((l) => `${l.run_id}:${l.status}`).join('|');
+      if (prevLaneKey !== nextLaneKey) {
+        set({ activeLanes: lanesRes.active });
+      }
+      const activeLaneRunIds = new Set(lanesRes.active.map((l) => l.run_id));
+
+      const active = get().threads.find((t) => t.id === 'personal_voxy-lead');
+      const latestRawLast = tl.messages[tl.messages.length - 1];
+      const existingTurns = active?.turns ?? [];
+      const existingLast = existingTurns[existingTurns.length - 1];
+
+      // Fast no-op bailout: if no active parallel lanes changed and message count, event cursor,
+      // last message content, and memory gauge are unchanged, skip state mutation completely so
+      // historical DOM nodes (especially <video> elements) NEVER re-render!
+      if (
+        active &&
+        prevLaneKey === nextLaneKey &&
+        activeLaneRunIds.size === 0 &&
+        !active.running &&
+        tl.total_messages === stateSnap.personalTotalMessages &&
+        tl.event_cursor <= active.eventCursor &&
+        tl.episodes.length === stateSnap.personalEpisodes.length &&
+        tl.memory_gauge?.lines === stateSnap.personalMemoryGauge?.lines &&
+        (!latestRawLast ||
+          (existingLast &&
+            (existingLast.seq === latestRawLast.seq ||
+              existingLast.replyMarkdown === latestRawLast.content)))
+      ) {
+        return;
+      }
+
+      const latestTurns = parsePersistedMessagesToTurns(tl.messages, 'voxy-lead');
+      const remoteInFlightRunIds: string[] = [];
+
+      set((s) => ({
+        personalHasMore: tl.has_more,
+        personalEarliestSeq: tl.earliest_seq,
+        personalTotalMessages: tl.total_messages,
+        personalEpisodes: tl.episodes,
+        personalMemoryGauge: tl.memory_gauge,
+        threads: s.threads.map((th) => {
+          if (th.id !== 'personal_voxy-lead') return th;
+          const byId = new Map(th.turns.map((tr) => [tr.id, tr]));
+          const byRun = new Map(
+            th.turns.filter((tr) => tr.runId).map((tr) => [tr.runId!, tr]),
+          );
+          const persistedRunIds = new Set(
+            latestTurns.map((lt) => lt.runId).filter((rid): rid is string => Boolean(rid)),
+          );
+
+          const mergedTurns = latestTurns.map((lt) => {
+            const isLaneActive = Boolean(lt.runId && activeLaneRunIds.has(lt.runId) && !lt.replyMarkdown);
+            const isLocallyWatched = Boolean(lt.runId && activeRunControllers.has(lt.runId));
+
+            if (lt.runId && isLaneActive && !isLocallyWatched) {
+              remoteInFlightRunIds.push(lt.runId);
+            }
+
+            // If a run is currently watched via live SSE (either local or remote), keep its live streaming state!
+            if (lt.runId && isLocallyWatched) {
+              const liveExisting = byRun.get(lt.runId);
+              if (liveExisting && liveExisting.streaming) {
+                return {
+                  ...liveExisting,
+                  seq: lt.seq ?? liveExisting.seq,
+                  source: lt.source || liveExisting.source,
+                };
+              }
+            }
+
+            const exactPrev = byId.get(lt.id);
+            if (
+              exactPrev &&
+              !exactPrev.streaming &&
+              !isLaneActive &&
+              exactPrev.seq === lt.seq &&
+              exactPrev.userText === lt.userText &&
+              exactPrev.replyMarkdown === lt.replyMarkdown
+            ) {
+              // Preserve exact object reference so memoized TurnItem skips re-rendering!
+              return exactPrev;
+            }
+            const existing = (lt.runId ? byRun.get(lt.runId) : undefined) ?? exactPrev;
+            if (!existing) {
+              return isLaneActive ? { ...lt, streaming: true } : lt;
+            }
+            return {
+              ...lt,
+              streaming: isLaneActive || existing.streaming && !lt.replyMarkdown,
+              replyMarkdown: lt.replyMarkdown || existing.replyMarkdown,
+              thoughtText: lt.thoughtText || existing.thoughtText,
+              thoughtDurationSec:
+                lt.thoughtDurationSec !== '0.0'
+                  ? lt.thoughtDurationSec
+                  : existing.thoughtDurationSec,
+              steps: lt.steps.length > 0 ? lt.steps : existing.steps,
+              modelUsed: lt.modelUsed || existing.modelUsed,
+              effortUsed: lt.effortUsed || existing.effortUsed,
+            };
+          });
+
+          // Preserve brand-new local optimistic turns whose POST /runs has not yet appeared in SQLite messages
+          const pendingOptimistic = th.turns.filter(
+            (tr) => tr.streaming && (!tr.runId || !persistedRunIds.has(tr.runId)),
+          );
+          const allTurns =
+            pendingOptimistic.length > 0 ? [...mergedTurns, ...pendingOptimistic] : mergedTurns;
+          const anyStreaming = allTurns.find((tr) => tr.streaming);
+
+          return {
+            ...th,
+            running: Boolean(anyStreaming),
+            activeRunId: anyStreaming?.runId ?? th.activeRunId,
+            turns: allTurns,
+            eventCursor: Math.max(th.eventCursor, tl.event_cursor),
+            updatedAt: tl.session?.updated_at || th.updatedAt,
+          };
+        }),
+      }));
+
+      // Automatically attach live token/thought stream followers for remote runs initiated inside Maya or Blender!
+      for (const remoteRunId of remoteInFlightRunIds) {
+        if (activeRunControllers.has(remoteRunId)) continue;
+        const ctrl = new AbortController();
+        activeRunControllers.set(remoteRunId, ctrl);
+        const startedAtMs = performance.now();
+        void cuemeshClient
+          .watchSessionRun({
+            sessionId: 'personal_voxy-lead',
+            runId: remoteRunId,
+            initialCursor: -1,
+            signal: ctrl.signal,
+            onEvents: (events, nextCursor) => {
+              const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+              set((s) => ({
+                threads: s.threads.map((t) =>
+                  t.id === 'personal_voxy-lead'
+                    ? {
+                        ...t,
+                        eventCursor: Math.max(t.eventCursor, nextCursor),
+                        turns: t.turns.map((tr) =>
+                          tr.runId === remoteRunId
+                            ? applyLiveCueMeshEventsToTurn(tr, events, elapsedSec)
+                            : tr,
+                        ),
+                      }
+                    : t,
+                ),
+              }));
+            },
+          })
+          .then((finalRun) => {
+            activeRunControllers.delete(remoteRunId);
+            const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+            set((s) => ({
+              threads: s.threads.map((t) => {
+                if (t.id !== 'personal_voxy-lead') return t;
+                const updatedTurns = t.turns.map((tr) => {
+                  if (tr.runId !== remoteRunId) return tr;
+                  const cleanOut = (finalRun.output || '').trim();
+                  const resolvedReply = cleanOut || tr.replyMarkdown;
+                  persistRunTrace(remoteRunId, {
+                    thoughtText: tr.thoughtText,
+                    thoughtDurationSec: totalSec,
+                    steps: tr.steps,
+                    modelUsed: tr.modelUsed,
+                    effortUsed: tr.effortUsed,
+                  });
+                  return {
+                    ...tr,
+                    streaming: false,
+                    replyMarkdown: resolvedReply,
+                    thoughtDurationSec: totalSec,
+                    steps: tr.steps.map((st) => ({
+                      ...st,
+                      status: finalRun.status === 'failed' ? ('failed' as const) : ('done' as const),
+                    })),
+                  };
+                });
+                const otherStreaming = updatedTurns.find((tr) => tr.streaming);
+                return {
+                  ...t,
+                  running: Boolean(otherStreaming),
+                  activeRunId: otherStreaming?.runId,
+                  turns: updatedTurns,
+                };
+              }),
+            }));
+            void get().syncPersonalTimeline();
+            void get().refreshLiveDccsAndFiles();
+            void get().refreshPersonalMemory();
+          })
+          .catch(() => {
+            activeRunControllers.delete(remoteRunId);
+          });
+      }
+    } catch {
+      // Ignore transient poll failure
+    }
+  },
+
+  loadOlderPersonalTurns: async () => {
+    const { personalHasMore, personalEarliestSeq } = get();
+    if (!personalHasMore || personalEarliestSeq === null) return;
+    try {
+      const older = await cuemeshClient.getPersonalTimeline('voxy-lead', {
+        limit: 50,
+        beforeSeq: personalEarliestSeq,
+      });
+      const olderTurns = parsePersistedMessagesToTurns(older.messages, 'voxy-lead');
+      set((s) => ({
+        personalHasMore: older.has_more,
+        personalEarliestSeq: older.earliest_seq,
+        threads: s.threads.map((th) =>
+          th.id === 'personal_voxy-lead'
+            ? {
+                ...th,
+                turns: [
+                  ...olderTurns.filter((ot) => !th.turns.some((et) => et.id === ot.id)),
+                  ...th.turns,
+                ],
+              }
+            : th,
+        ),
+      }));
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  refreshPersonalMemory: async () => {
+    const [mem, ext] = await Promise.all([
+      cuemeshClient.getPersonalMemory('voxy-lead').catch(() => null),
+      cuemeshClient.listExternalAgentMemories().catch(() => []),
+    ]);
+    if (mem) {
+      set({
+        personalMemory: mem,
+        personalMemoryGauge: mem.gauge,
+        personalEpisodes: mem.episodes,
+        externalMemories: ext,
+      });
+    } else {
+      set({ externalMemories: ext });
+    }
+  },
+
+  compactNowPersonalTimeline: async () => {
+    try {
+      const res = await cuemeshClient.compactPersonalTimeline('voxy-lead', 6);
+      set({ personalEpisodes: res.episodes });
+      await get().refreshPersonalMemory();
+      get().showToast(`已归档压缩历史上下文（新增 ${res.compacted} 条消息至分集摘要）`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  importExternalMemory: async (item) => {
+    try {
+      const res = await cuemeshClient.importExternalMemoryToPersonal(item);
+      await get().refreshPersonalMemory();
+      get().showToast(`已同步 ${item.provider.toUpperCase()} 记忆至 ${res.topicPath}`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  loadFeed: async (force = false) => {
+    set({ feedLoading: true });
+    try {
+      const resp = await cuemeshClient.getFeed(force);
+      set({
+        feedItems: resp.items,
+        feedPreferences: resp.preferences,
+        feedFetchedAt: resp.fetchedAt,
+        feedLoading: false,
+      });
+    } catch {
+      set({ feedLoading: false });
+    }
+  },
+
+  refreshFeedWithPrompt: async (prompt, topics) => {
+    set({ feedLoading: true });
+    try {
+      const resp = await cuemeshClient.refreshFeed({
+        prompt,
+        ...(topics ? { topics } : {}),
+      });
+      set({
+        feedItems: resp.items,
+        feedPreferences: resp.preferences,
+        feedFetchedAt: resp.fetchedAt,
+        feedLoading: false,
+      });
+      get().showToast('已按提示词实时重排热点动态');
+    } catch (err) {
+      set({ feedLoading: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  setFeedLayout: async (layout) => {
+    set((s) => ({ feedPreferences: { ...s.feedPreferences, layout } }));
+    try {
+      const resp = await cuemeshClient.updateFeedPreferences({ layout, refresh: false });
+      set({ feedPreferences: resp.preferences });
+    } catch {
+      // Keep optimistic layout
+    }
+  },
+
+  toggleLikeFeedItem: async (item) => {
+    const nextLiked = !item.liked;
+    set((s) => ({
+      feedItems: s.feedItems.map((it) => (it.id === item.id ? { ...it, liked: nextLiked } : it)),
+    }));
+    try {
+      await cuemeshClient.toggleFeedLike(item.id, item);
+      if (nextLiked) {
+        void get().refreshPersonalMemory();
+      }
+    } catch {
+      // Keep optimistic toggle
+    }
+  },
+
+  discussFeedItemInChat: async (item) => {
+    const summaryText = `${item.summaryBeforeLink} ${item.linkText} ${item.summaryAfterLink}`
+      .replace(/\s+/g, ' ')
+      .trim();
+    const ref: AttachedFeedRef = {
+      id: item.id,
+      title: item.title,
+      linkText: item.linkText || item.metrics.source || item.sourceKind,
+      linkUrl: item.linkUrl,
+      topicTag: item.topicTag,
+      sourceKind: item.sourceKind,
+      summary: summaryText,
+      actionKind: item.actionKind,
+    };
+    const defaultEditableDraft =
+      item.actionKind === 'do_it'
+        ? '帮我拆解这条动态的核心实现，并结合我们本地管线给出最小可落地步骤。'
+        : '结合这条动态的核心信息，帮我梳理关键变化与我们可以借鉴的点。';
+
+    set((s) => ({
+      railView: 'home',
+      activeThreadId: 'personal_voxy-lead',
+      activeAgentId: 'voxy-lead',
+      pendingFeedRefs: s.pendingFeedRefs.some((f) => f.id === ref.id)
+        ? s.pendingFeedRefs
+        : [...s.pendingFeedRefs, ref],
+      composerText: s.composerText.trim() ? s.composerText : defaultEditableDraft,
+    }));
+
+    void cuemeshClient.postTraceLog({
+      category: 'feed',
+      action: 'feed.referenced_in_chat',
+      summary: `Attached Feed item "${item.title}" to chat composer for user edit/confirmation`,
+      data: {
+        feedId: item.id,
+        title: item.title,
+        url: item.linkUrl,
+        actionKind: item.actionKind,
+      },
+    });
+    void get().refreshTraceLogs(get().traceLogCategory);
+    get().showToast('已将热点动态作为引用卡片加入输入框，确认或编辑后即可发送');
+  },
+
+  setAgentProfileOpen: (open, tab) => {
+    set((s) => ({
+      agentProfileOpen: open,
+      agentProfileTab: tab ?? s.agentProfileTab,
+    }));
+    if (open) {
+      void get().refreshPersonalMemory();
+      void get().refreshTraceLogs(get().traceLogCategory);
+    }
+  },
+
+  setAgentProfileTab: (agentProfileTab) => {
+    set({ agentProfileTab });
+    if (agentProfileTab === 'logs') {
+      void get().refreshTraceLogs(get().traceLogCategory);
+    } else if (agentProfileTab === 'identity' || agentProfileTab === 'activity') {
+      void get().refreshPersonalMemory();
+    }
+  },
+
+  switchAgentBackend: async (backend) => {
+    try {
+      const updatedConfig = await cuemeshClient.updateRuntimeConfig({ backend });
+      set({ runtimeConfig: updatedConfig });
+      // Give CueMesh manifest file watcher ~350ms to pick up the rewritten runtime type
+      await new Promise((resolve) => window.setTimeout(resolve, 380));
+      const [agents, catalog] = await Promise.all([
+        cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
+        cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', backend),
+      ]);
+      set({
+        cuemeshAgents: agents,
+        modelCatalog: catalog,
+      });
+      await get().refreshTraceLogs(get().traceLogCategory);
+      get().showToast(
+        `已切换 Personal Agent 后端至 ${backend === 'codex' ? 'Codex' : 'Claude Code'}（共 ${catalog.models.length} 个模型）`,
+      );
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  updateProactiveSettings: async (patch) => {
+    try {
+      const proactive = await cuemeshClient.updateProactiveConfig(patch, 'voxy-lead');
+      set((s) => ({
+        personalMemory: s.personalMemory ? { ...s.personalMemory, proactive } : s.personalMemory,
+      }));
+      void cuemeshClient.postTraceLog({
+        category: 'proactive',
+        action: 'proactive.config_updated',
+        summary: `Updated proactive loop: enabled=${proactive.enabled}, interval=${proactive.interval_minutes ?? proactive.heartbeat_interval_minutes ?? 60}m`,
+        data: proactive as unknown as Record<string, unknown>,
+      });
+      void get().refreshTraceLogs(get().traceLogCategory);
+      get().showToast('已更新 Personal Agent 主动巡检与后台整理策略');
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  triggerProactiveCheckIn: async (reason) => {
+    try {
+      const agentDisplayName = resolveAgentDisplayName(get());
+      const res = await cuemeshClient.triggerProactivePulse(
+        reason || `Manual proactive studio pulse for ${agentDisplayName}`,
+        'voxy-lead',
+      );
+      set({
+        railView: 'home',
+        activeThreadId: 'personal_voxy-lead',
+        activeAgentId: 'voxy-lead',
+      });
+      void cuemeshClient.postTraceLog({
+        category: 'proactive',
+        action: 'proactive.pulse_triggered',
+        summary: `Triggered proactive check-in run (${res.run_id || 'queued'})`,
+        runId: res.run_id,
+        sessionId: 'personal_voxy-lead',
+      });
+      get().showToast(`⚡ 已触发 ${agentDisplayName} 主动巡检脉冲，结果将自动写入主时间线`);
+      if (res.run_id) {
+        const runId = res.run_id;
+        const optimisticTurn: ChatTurn = {
+          id: `turn_${runId}`,
+          runId,
+          agentId: 'voxy-lead',
+          source: 'PROACTIVE',
+          userText: `⚡ ${agentDisplayName} 主动巡检脉冲 (HEARTBEAT.md)`,
+          fileRefs: [],
+          imageRefs: [],
+          dccRefs: [],
+          skillChips: [],
+          thoughtText: 'CueMesh background proactive worker dispatched HEARTBEAT.md check-in',
+          thoughtDurationSec: '0.1',
+          steps: [
+            {
+              id: `step_proactive_${runId}`,
+              status: 'running',
+              text: `Proactive Heartbeat Run (${runId.slice(0, 12)})`,
+            },
+          ],
+          steeredNotes: [],
+          replyMarkdown: '',
+          streaming: true,
+          timestamp: formatClock(),
+        };
+        set((s) => ({
+          threads: s.threads.map((t) =>
+            t.id === 'personal_voxy-lead'
+              ? {
+                  ...t,
+                  running: true,
+                  activeRunId: runId,
+                  turns: [...t.turns, optimisticTurn],
+                }
+              : t,
+          ),
+        }));
+        const ctrl = new AbortController();
+        activeRunControllers.set(runId, ctrl);
+        const finalRun = await cuemeshClient.watchSessionRun({
+          sessionId: 'personal_voxy-lead',
+          runId,
+          initialCursor: -1,
+          signal: ctrl.signal,
+          onEvents: (events, nextCursor) => {
+            set((s) => ({
+              threads: s.threads.map((t) => {
+                if (t.id !== 'personal_voxy-lead') return t;
+                return {
+                  ...t,
+                  eventCursor: nextCursor,
+                  turns: t.turns.map((tr) => {
+                    if (tr.runId !== runId) return tr;
+                    let md = tr.replyMarkdown;
+                    for (const ev of events) {
+                      if (ev.event_type === 'prompt.delta' && ev.data.delta) {
+                        md += ev.data.delta;
+                      }
+                    }
+                    return { ...tr, replyMarkdown: md };
+                  }),
+                };
+              }),
+            }));
+          },
+        });
+        activeRunControllers.delete(runId);
+        set((s) => ({
+          threads: s.threads.map((t) =>
+            t.id === 'personal_voxy-lead'
+              ? {
+                  ...t,
+                  running: false,
+                  activeRunId: undefined,
+                  turns: t.turns.map((tr) =>
+                    tr.runId === runId
+                      ? {
+                          ...tr,
+                          streaming: false,
+                          replyMarkdown: tr.replyMarkdown || finalRun.output || '',
+                          steps: tr.steps.map((st) => ({
+                            ...st,
+                            status: finalRun.status === 'failed' ? 'failed' : 'done',
+                          })),
+                        }
+                      : tr,
+                  ),
+                }
+              : t,
+          ),
+        }));
+      }
+      await get().syncPersonalTimeline();
+      await get().refreshPersonalMemory();
+      await get().refreshTraceLogs(get().traceLogCategory);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  createAutonomyTask: async (params) => {
+    try {
+      await cuemeshClient.saveAutonomyTask(params, 'voxy-lead');
+      await get().refreshPersonalMemory();
+      await get().refreshTraceLogs(get().traceLogCategory);
+      get().showToast(`已添加自主目标：${params.title}`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  runAutonomyTask: async (taskId) => {
+    try {
+      const res = await cuemeshClient.runAutonomyTaskNow(taskId, 'voxy-lead');
+      const agentDisplayName = resolveAgentDisplayName(get());
+      get().showToast(`▶ ${agentDisplayName} 已开始自主执行任务 (${res.run_id?.slice(0, 10) || taskId})`);
+      set({ railView: 'home' });
+      await get().selectThread('personal_voxy-lead');
+      await get().refreshPersonalMemory();
+      await get().syncPersonalTimeline();
+      await get().refreshTraceLogs(get().traceLogCategory);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  deleteAutonomyTask: async (taskId) => {
+    try {
+      await cuemeshClient.deleteAutonomyTask(taskId, 'voxy-lead');
+      await get().refreshPersonalMemory();
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  updateFederationConfig: async (params) => {
+    try {
+      const status = await cuemeshClient.updateFederationSyncConfig(params, 'voxy-lead');
+      set((s) => ({
+        personalMemory: s.personalMemory ? { ...s.personalMemory, federation: status } : null,
+      }));
+      await get().refreshPersonalMemory();
+      await get().refreshTraceLogs(get().traceLogCategory);
+      get().showToast(
+        params.join_pairing_token
+          ? `✓ 已加入统一智能体身份 (${status.agent_uid.slice(0, 16)}…)`
+          : '✓ 已保存跨设备一体身份与云同步配置',
+      );
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  syncWithCloudNow: async () => {
+    try {
+      const res = await cuemeshClient.triggerFederationSyncNow('voxy-lead');
+      set((s) => ({
+        personalMemory: s.personalMemory ? { ...s.personalMemory, federation: res.status } : null,
+      }));
+      await Promise.all([
+        get().syncPersonalTimeline(),
+        get().refreshPersonalMemory(),
+        get().refreshTraceLogs(get().traceLogCategory),
+      ]);
+      get().showToast(
+        `✓ 双向同步完成：推送 ${res.pushed_accepted} 条消息 · 拉取 ${res.pulled_applied} 条消息 · 合并 ${res.merged_remote_facts} 条记忆`,
+      );
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  refreshTraceLogs: async (category, q) => {
+    const cat = category ?? get().traceLogCategory ?? 'all';
+    set({ traceLogCategory: cat });
+    const res = await cuemeshClient.getTraceLogs({ limit: 150, category: cat, q });
+    set({ traceLogs: res.items, traceLogFile: res.file });
+  },
+
+  clearAllTraceLogs: async () => {
+    await cuemeshClient.clearTraceLogs();
+    await get().refreshTraceLogs(get().traceLogCategory);
+    get().showToast('已清空调试追溯日志');
+  },
+}));

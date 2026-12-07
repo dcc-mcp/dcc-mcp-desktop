@@ -1,0 +1,802 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  BarChart2,
+  Bookmark,
+  ExternalLink,
+  Heart,
+  LayoutGrid,
+  List,
+  MessageCircle,
+  MoreHorizontal,
+  Package,
+  RefreshCw,
+  Repeat2,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  FloatingLinkContextMenu,
+  type LinkContextMenuState,
+} from '../../components/RichMarkdown';
+import { VoxyAvatar } from '../../components/VoxyMascot';
+import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import type { FeedCuratedItem } from '../../types/workbench';
+
+const TOPIC_TABS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: '全部', label: '为你推荐' },
+  { id: 'DCC & 3D AI', label: 'DCC & 3D AI' },
+  { id: 'MCP 生态', label: 'MCP 生态' },
+  { id: 'Agent & LLM', label: 'Agent & LLM' },
+  { id: 'Rust & Graphics', label: 'Rust & 图形' },
+];
+
+function formatXRelativeTime(iso: string): string {
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '刚刚';
+  const diffSec = Math.max(30, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 3600) return `${Math.max(1, Math.floor(diffSec / 60))}分钟`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}小时`;
+  const days = Math.floor(diffSec / 86400);
+  if (days <= 14) return `${days}天`;
+  return iso.slice(5, 10).replace('-', '月') + '日';
+}
+
+function formatCompactMetric(n?: number): string {
+  if (!n || n <= 0) return '';
+  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}K`;
+  return String(n);
+}
+
+function VerifiedCheckBadge() {
+  return (
+    <svg
+      viewBox="0 0 22 22"
+      aria-label="Verified Source"
+      className="h-[15px] w-[15px] shrink-0 fill-[#1d9bf0]"
+    >
+      <path d="M20.396 11c-.018-.646-.215-1.275-.57-1.816-.354-.54-.852-.972-1.438-1.246.223-.607.27-1.264.14-1.897-.131-.634-.437-1.218-.882-1.687-.47-.445-1.053-.75-1.687-.882-.633-.13-1.29-.083-1.897.14-.273-.587-.704-1.086-1.245-1.44S11.647 1.62 11 1.604c-.646.017-1.273.213-1.813.568s-.969.854-1.24 1.44c-.608-.223-1.267-.272-1.902-.14-.635.13-1.22.436-1.69.882-.445.47-.749 1.055-.878 1.688-.13.633-.08 1.29.144 1.896-.587.274-1.087.705-1.443 1.245-.356.54-.555 1.17-.574 1.817.02.647.218 1.276.574 1.817.356.54.856.972 1.443 1.245-.224.606-.274 1.263-.144 1.896.13.634.433 1.218.877 1.688.47.443 1.054.747 1.687.878.633.132 1.29.084 1.897-.136.274.586.705 1.084 1.246 1.439.54.354 1.17.551 1.816.569.647-.016 1.276-.213 1.817-.567s.972-.854 1.245-1.44c.604.239 1.266.296 1.903.164.636-.132 1.22-.447 1.68-.907.46-.46.776-1.044.908-1.681s.075-1.299-.165-1.903c.586-.274 1.084-.705 1.439-1.246.354-.54.551-1.17.569-1.816zM9.662 14.85l-3.429-3.428 1.293-1.302 2.072 2.072 4.4-4.794 1.347 1.246z" />
+    </svg>
+  );
+}
+
+function deriveXAuthorMeta(item: FeedCuratedItem, agentName: string): {
+  displayName: string;
+  handle: string;
+  avatarUrl: string | null;
+  monogram: string;
+  isVoxy: boolean;
+  domainLabel: string;
+} {
+  let domainLabel = item.metrics.source || 'github.com';
+  try {
+    if (item.linkUrl) {
+      domainLabel = new URL(item.linkUrl).hostname.replace(/^www\./, '');
+    }
+  } catch {
+    // Keep fallback
+  }
+
+  if (item.sourceKind === 'proposal') {
+    const ghOwner = item.linkText.includes('/') ? item.linkText.split('/')[0] : 'cuemesh';
+    const agentHandle =
+      agentName.toLowerCase().replace(/[^a-z0-9_]/g, '') || 'agent';
+    return {
+      displayName: `${agentName} · 管线落地提案`,
+      handle: `@${agentHandle}_${ghOwner.toLowerCase().replace(/[^a-z0-9_]/g, '')}`,
+      avatarUrl: null,
+      monogram: agentName.slice(0, 2).toUpperCase(),
+      isVoxy: true,
+      domainLabel,
+    };
+  }
+
+  if (item.sourceKind === 'github') {
+    const parts = item.linkText.split('/');
+    const owner = parts[0]?.trim() || 'github';
+    const repo = parts[1]?.trim() || owner;
+    return {
+      displayName: owner,
+      handle: `@${owner.toLowerCase()} · ${repo}`,
+      avatarUrl: `https://github.com/${encodeURIComponent(owner)}.png?size=80`,
+      monogram: owner.slice(0, 2).toUpperCase(),
+      isVoxy: false,
+      domainLabel: 'github.com',
+    };
+  }
+
+  if (item.sourceKind === 'pypi') {
+    const author = item.packageCard?.author || 'PyPI Release';
+    const pkgName = item.packageCard?.name || item.linkText.split(' ')[0] || 'pypi';
+    return {
+      displayName: pkgName,
+      handle: `@${author.replace(/\s+/g, '_').toLowerCase().slice(0, 18)} · PyPI`,
+      avatarUrl: null,
+      monogram: 'Py',
+      isVoxy: false,
+      domainLabel: 'pypi.org',
+    };
+  }
+
+  const hnAuthor = (item.packageCard?.author || '@hackernews').replace(/^@/, '');
+  return {
+    displayName: domainLabel,
+    handle: `@${hnAuthor} · HN`,
+    avatarUrl: null,
+    monogram: 'HN',
+    isVoxy: false,
+    domainLabel,
+  };
+}
+
+function XTimelinePost({
+  item,
+  agentName,
+  onLike,
+  onDiscuss,
+  onDoIt,
+  onOpenContainer,
+  onContextLink,
+}: {
+  item: FeedCuratedItem;
+  agentName: string;
+  onLike: (it: FeedCuratedItem) => void;
+  onDiscuss: (it: FeedCuratedItem) => void;
+  onDoIt: (it: FeedCuratedItem) => void;
+  onOpenContainer: (url: string, title: string) => void;
+  onContextLink: (e: React.MouseEvent, url: string, label: string) => void;
+}) {
+  const { skin } = useWorkbenchStore();
+  const [avatarFailed, setAvatarFailed] = useState(false);
+  const [coverFailed, setCoverFailed] = useState(false);
+  const [coverLoaded, setCoverLoaded] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  const author = useMemo(() => deriveXAuthorMeta(item, agentName), [item, agentName]);
+
+  const fullBody = `${item.summaryBeforeLink}${item.linkText}${item.summaryAfterLink}`.trim();
+  const isLongCopy = fullBody.length > 168;
+
+  const primaryCount =
+    item.metrics.stars ||
+    item.metrics.points ||
+    (item.sourceKind === 'pypi' ? 128 : 42);
+  const commentCount =
+    item.metrics.comments ||
+    Math.max(3, Math.min(96, Math.round((primaryCount || 24) * 0.06)));
+  const likeCount = Math.max(
+    item.liked ? 1 : 0,
+    Math.round((primaryCount || 18) * 0.18) + (item.liked ? 1 : 0),
+  );
+
+  return (
+    <article className="flex items-start gap-3 border-b border-[var(--dcc-divider)] px-4 py-3.5 transition-colors hover:bg-[var(--dcc-hover)]/45">
+      {/* Left 40x40 Circular Avatar (X Signature Column) */}
+      <button
+        type="button"
+        onClick={() => onOpenContainer(item.linkUrl, item.linkText || item.title)}
+        title={`在右侧内置容器中查看 ${author.displayName}`}
+        className="mt-0.5 flex h-[40px] w-[40px] shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-opacity hover:opacity-90"
+      >
+        {author.isVoxy ? (
+          <VoxyAvatar skin={skin} size={27} />
+        ) : author.avatarUrl && !avatarFailed ? (
+          <img
+            src={author.avatarUrl}
+            alt={author.displayName}
+            onError={() => setAvatarFailed(true)}
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          <span className="font-mono-tabular text-[12px] font-bold text-[var(--dcc-secondary)]">
+            {author.monogram}
+          </span>
+        )}
+      </button>
+
+      {/* Right Main Post Column */}
+      <div className="min-w-0 flex-1">
+        {/* 1. X Header Row: Display Name + Verified Check + @handle · Time + More Menu */}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[14px] leading-tight">
+            <button
+              type="button"
+              onClick={() => onOpenContainer(item.linkUrl, item.linkText || item.title)}
+              className="truncate font-bold text-[var(--dcc-text)] hover:underline"
+            >
+              {author.displayName}
+            </button>
+            <VerifiedCheckBadge />
+            <span className="truncate text-[13px] text-[var(--dcc-muted)]">
+              {author.handle}
+            </span>
+            <span className="text-[13px] text-[var(--dcc-muted)]">·</span>
+            <time className="shrink-0 text-[13px] text-[var(--dcc-muted)]">
+              {formatXRelativeTime(item.publishedAt)}
+            </time>
+            {item.sourceKind === 'proposal' && (
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-[#1d9bf0]/12 px-2 py-0.5 text-[10.5px] font-medium text-[#1d9bf0]">
+                <Sparkles size={10} />
+                <span>{agentName} 提案</span>
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={(e) => onContextLink(e, item.linkUrl, item.linkText || item.title)}
+            title="更多操作（在右侧容器打开 / 外部浏览器打开 / 复制链接）"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[#1d9bf0]/12 hover:text-[#1d9bf0]"
+          >
+            <MoreHorizontal size={15.5} />
+          </button>
+        </div>
+
+        {/* 2. X Multi-Line Post Text (`14.75px`, crisp stroke weight + `显示更多`) */}
+        <div
+          style={{ fontWeight: 'var(--dcc-chat-weight, 440)' }}
+          className="mt-1 space-y-1.5 text-[14.75px] leading-[1.58] text-[var(--dcc-text)]"
+        >
+          <div className="font-semibold leading-[1.48] tracking-[-0.008em] text-[var(--dcc-text)]">
+            {item.title}
+          </div>
+
+          <p
+            className={`text-[14.25px] leading-[1.6] text-[var(--dcc-secondary)] ${
+              !expanded && isLongCopy ? 'line-clamp-3' : ''
+            }`}
+          >
+            <span>{item.summaryBeforeLink}</span>
+            <a
+              href={item.linkUrl}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => {
+                if (!e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) {
+                  e.preventDefault();
+                  onOpenContainer(item.linkUrl, item.linkText);
+                }
+              }}
+              onContextMenu={(e) => onContextLink(e, item.linkUrl, item.linkText)}
+              className="font-medium text-[#1d9bf0] hover:underline"
+            >
+              {item.linkText}
+            </a>
+            <span>{item.summaryAfterLink}</span>{' '}
+            <span className="text-[13px] text-[#1d9bf0]">
+              #{item.topicTag.replace(/\s+&\s+|\s+/g, '')}
+            </span>
+          </p>
+
+          {isLongCopy && (
+            <button
+              type="button"
+              onClick={() => setExpanded((v) => !v)}
+              className="text-[13.5px] font-medium text-[#1d9bf0] hover:underline"
+            >
+              {expanded ? '收起' : '显示更多'}
+            </button>
+          )}
+        </div>
+
+        {/* 3. X Rounded-16px Media / Link Card Preview (Instant crisp summary card + smooth OpenGraph upgrade on load) */}
+        <a
+          href={item.linkUrl}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => {
+            if (!e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) {
+              e.preventDefault();
+              onOpenContainer(item.linkUrl, item.linkText);
+            }
+          }}
+          onContextMenu={(e) => onContextLink(e, item.linkUrl, item.linkText)}
+          className="group/card relative mt-2.5 block overflow-hidden rounded-[16px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-colors hover:border-[var(--dcc-border-strong)]"
+        >
+          {item.coverImageUrl && !coverFailed && (
+            <img
+              src={item.coverImageUrl}
+              alt={item.title}
+              onLoad={() => setCoverLoaded(true)}
+              onError={() => setCoverFailed(true)}
+              className={`aspect-[16/8.6] max-h-[276px] w-full object-cover transition-all duration-200 group-hover/card:scale-[1.01] ${
+                coverLoaded ? 'block opacity-100' : 'hidden opacity-0'
+              }`}
+            />
+          )}
+
+          {item.coverImageUrl && !coverFailed && coverLoaded ? (
+            <div className="pointer-events-none absolute bottom-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-[6px] bg-black/75 px-2 py-0.5 font-mono-tabular text-[11px] font-medium text-white backdrop-blur-sm">
+              <span>{author.domainLabel}</span>
+              {item.metrics.stars ? (
+                <span>· ★ {formatCompactMetric(item.metrics.stars)}</span>
+              ) : item.metrics.language ? (
+                <span>· {item.metrics.language}</span>
+              ) : null}
+            </div>
+          ) : (
+            <div className="flex items-stretch transition-colors hover:bg-[var(--dcc-hover)]/40">
+              <div className="flex w-[88px] shrink-0 flex-col items-center justify-center border-r border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2 py-3.5 text-[var(--dcc-secondary)] sm:w-[104px]">
+                <Package size={22} strokeWidth={1.6} />
+                <span className="mt-1 truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                  {item.metrics.stars
+                    ? `★ ${formatCompactMetric(item.metrics.stars)}`
+                    : item.metrics.version || item.metrics.language || item.sourceKind.toUpperCase()}
+                </span>
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col justify-center px-3.5 py-2.5">
+                <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--dcc-muted)]">
+                  <span className="truncate font-mono-tabular">
+                    {author.domainLabel}
+                    {item.metrics.language ? ` · ${item.metrics.language}` : ''}
+                  </span>
+                  <ExternalLink size={11.5} className="shrink-0 opacity-70" />
+                </div>
+                <div className="mt-0.5 truncate text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                  {item.packageCard?.name || item.linkText}
+                </div>
+                <div className="mt-0.5 line-clamp-2 text-[12px] leading-[1.48] text-[var(--dcc-secondary)]">
+                  {item.packageCard?.summary ||
+                    `${item.topicTag} · 点击在右侧内置容器中直接打开原文阅读`}
+                </div>
+              </div>
+            </div>
+          )}
+        </a>
+
+        {/* 4. X Signature 5-Column Interactive Action Row */}
+        <div className="-ml-2 mt-2 flex max-w-[500px] items-center justify-between text-[12.5px] text-[var(--dcc-muted)] select-none">
+          {/* Slot 1: Reply / Quote to Chat Composer */}
+          <button
+            type="button"
+            onClick={() => onDiscuss(item)}
+            title="作为引用卡片填入主对话框（可补充编辑后发送）"
+            className="group/btn inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
+          >
+            <MessageCircle size={15.5} strokeWidth={1.75} />
+            <span className="font-mono-tabular text-[12px]">{commentCount}</span>
+            <span className="hidden text-[11.5px] sm:inline">聊聊</span>
+          </button>
+
+          {/* Slot 2: Repost / Delegate Implementation */}
+          <button
+            type="button"
+            onClick={() => onDoIt(item)}
+            title={`让 ${agentName} 拆解核心实现并结合本地 DCC 管线给出落地步骤`}
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[#00ba7c]/10 hover:text-[#00ba7c] ${
+              item.actionKind === 'do_it' ? 'text-[#00ba7c]' : ''
+            }`}
+          >
+            <Repeat2 size={16} strokeWidth={1.75} />
+            <span className="text-[11.5px]">落地</span>
+          </button>
+
+          {/* Slot 3: Like / Sync to Shared Memory */}
+          <button
+            type="button"
+            onClick={() => onLike(item)}
+            title={`点赞并同步至 ${agentName} 长期兴趣记忆 (MEMORY.md)`}
+            className={`inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[#f91880]/10 hover:text-[#f91880] ${
+              item.liked ? 'text-[#f91880]' : ''
+            }`}
+          >
+            <Heart
+              size={15.5}
+              strokeWidth={1.75}
+              fill={item.liked ? 'currentColor' : 'none'}
+            />
+            <span className="font-mono-tabular text-[12px]">{formatCompactMetric(likeCount)}</span>
+          </button>
+
+          {/* Slot 4: Reach / Stars / Points Metric */}
+          <button
+            type="button"
+            onClick={() => onOpenContainer(item.linkUrl, item.linkText)}
+            title="社区热度与星标指标（点击在右侧容器打开）"
+            className="inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
+          >
+            <BarChart2 size={15.5} strokeWidth={1.75} />
+            <span className="font-mono-tabular text-[12px]">
+              {formatCompactMetric(primaryCount) || item.metrics.version || 'LIVE'}
+            </span>
+          </button>
+
+          {/* Slot 5: Bookmark + Open in Right Container */}
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => onLike(item)}
+              title="加入收藏书签"
+              className={`grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0] ${
+                item.liked ? 'text-[#1d9bf0]' : ''
+              }`}
+            >
+              <Bookmark
+                size={14.5}
+                strokeWidth={1.75}
+                fill={item.liked ? 'currentColor' : 'none'}
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenContainer(item.linkUrl, item.linkText)}
+              title="在右侧内置容器中打开原文（右键可在外部浏览器打开）"
+              onContextMenu={(e) => onContextLink(e, item.linkUrl, item.linkText)}
+              className="grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
+            >
+              <ExternalLink size={14} strokeWidth={1.75} />
+            </button>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function RedNoteGridCard({
+  item,
+  agentName,
+  onLike,
+  onDiscuss,
+  onOpenExternal,
+  onContextLink,
+}: {
+  item: FeedCuratedItem;
+  agentName: string;
+  onLike: (it: FeedCuratedItem) => void;
+  onDiscuss: (it: FeedCuratedItem) => void;
+  onOpenExternal: (url: string, title: string) => void;
+  onContextLink: (e: React.MouseEvent, url: string, label: string) => void;
+}) {
+  const { skin } = useWorkbenchStore();
+  const [imgFailed, setImgFailed] = useState(false);
+
+  return (
+    <article className="mb-4 break-inside-avoid overflow-hidden rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-colors hover:border-[var(--dcc-border-strong)]">
+      {item.coverImageUrl && !imgFailed ? (
+        <a
+          href={item.linkUrl}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => {
+            if (!e.ctrlKey && !e.metaKey && !e.shiftKey && e.button === 0) {
+              e.preventDefault();
+              onOpenExternal(item.linkUrl, item.linkText);
+            }
+          }}
+          onContextMenu={(e) => onContextLink(e, item.linkUrl, item.linkText)}
+          className="block overflow-hidden border-b border-[var(--dcc-divider)] bg-[var(--dcc-canvas)]"
+        >
+          <img
+            src={item.coverImageUrl}
+            alt={item.title}
+            onError={() => setImgFailed(true)}
+            className="aspect-[16/10] w-full object-cover"
+          />
+        </a>
+      ) : (
+        <div className="flex min-h-[132px] flex-col justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] p-4">
+          <div className="flex items-center justify-between gap-2">
+            <span className="rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
+              {item.topicTag}
+            </span>
+            <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+              {item.metrics.version ||
+                (item.metrics.stars ? `★ ${item.metrics.stars.toLocaleString()}` : item.metrics.source)}
+            </span>
+          </div>
+          <div className="mt-3 font-mono-tabular text-[13px] font-semibold leading-snug text-[var(--dcc-text)]">
+            {item.linkText}
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-2.5 p-3.5">
+        <h3 className="line-clamp-2 text-[14px] font-semibold leading-snug text-[var(--dcc-text)]">
+          {item.title}
+        </h3>
+
+        <p className="line-clamp-3 text-[12.5px] leading-[1.58] text-[var(--dcc-secondary)]">
+          {item.summaryBeforeLink}
+          {item.linkText}
+          {item.summaryAfterLink}
+        </p>
+
+        <div className="flex items-center justify-between gap-2 pt-1 text-[11.5px] text-[var(--dcc-muted)]">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <VoxyAvatar skin={skin} size={15} />
+            <span className="truncate">
+              {(item.metrics.source || agentName).replace(/^Voxy\b/i, agentName)}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => onLike(item)}
+              className={`inline-flex items-center gap-1 ${
+                item.liked ? 'text-[#f91880]' : 'hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <Heart size={13.5} fill={item.liked ? 'currentColor' : 'none'} />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onDiscuss(item)}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
+            >
+              <MessageCircle size={11.5} />
+              <span>{item.actionKind === 'do_it' ? '帮我落地' : '去聊聊'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export function FeedView() {
+  const {
+    runtimeConfig,
+    feedItems,
+    feedPreferences,
+    feedFetchedAt,
+    feedLoading,
+    loadFeed,
+    refreshFeedWithPrompt,
+    setFeedLayout,
+    toggleLikeFeedItem,
+    discussFeedItemInChat,
+    openBrowserTab,
+  } = useWorkbenchStore();
+
+  const [curatorOpen, setCuratorOpen] = useState(false);
+  const [promptDraft, setPromptDraft] = useState(feedPreferences.prompt);
+  const [activeTopic, setActiveTopic] = useState('全部');
+  const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
+
+  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const isXLayout = feedPreferences.layout !== 'xiaohongshu';
+
+  const handleContextLink = (e: React.MouseEvent, url: string, label: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCtxMenu({ x: e.clientX, y: e.clientY, url, label });
+  };
+
+  useEffect(() => {
+    setPromptDraft(feedPreferences.prompt);
+  }, [feedPreferences.prompt]);
+
+  useEffect(() => {
+    if (feedItems.length === 0 && !feedLoading) {
+      void loadFeed(false);
+    }
+  }, [feedItems.length, feedLoading, loadFeed]);
+
+  const filteredItems = useMemo(() => {
+    if (activeTopic === '全部') return feedItems;
+    return feedItems.filter((it) => it.topicTag === activeTopic);
+  }, [feedItems, activeTopic]);
+
+  return (
+    <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)]">
+      <div
+        className={`mx-auto min-h-full w-full ${
+          isXLayout
+            ? 'max-w-[656px] border-x border-[var(--dcc-divider)]'
+            : 'max-w-[980px] px-4 py-5 sm:px-6'
+        }`}
+      >
+        {/* Sticky Translucent X Header + Underline Topic Tabs */}
+        <header
+          className={`sticky top-0 z-20 backdrop-blur-md ${
+            isXLayout
+              ? 'border-b border-[var(--dcc-divider)] bg-[var(--dcc-canvas)]/88'
+              : 'mb-4 rounded-[14px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)]/92'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-3">
+            <div className="flex min-w-0 items-baseline gap-2.5">
+              <h1 className="truncate text-[18px] font-bold tracking-[-0.02em] text-[var(--dcc-text)] sm:text-[20px]">
+                动态 · Feed
+              </h1>
+              {feedFetchedAt && (
+                <span className="shrink-0 font-mono-tabular text-[11.5px] text-[var(--dcc-muted)]">
+                  {formatXRelativeTime(feedFetchedAt)}前更新
+                </span>
+              )}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              {/* X Timeline vs RedNote Cards Switcher */}
+              <div className="inline-flex items-center rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)] p-0.5 text-[11.5px]">
+                <button
+                  type="button"
+                  onClick={() => void setFeedLayout('x')}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition-colors ${
+                    isXLayout
+                      ? 'bg-[var(--dcc-canvas)] font-semibold text-[var(--dcc-text)] shadow-sm'
+                      : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                  }`}
+                >
+                  <List size={12.5} />
+                  <span>X 资讯流</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void setFeedLayout('xiaohongshu')}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 transition-colors ${
+                    !isXLayout
+                      ? 'bg-[var(--dcc-canvas)] font-semibold text-[var(--dcc-text)] shadow-sm'
+                      : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                  }`}
+                >
+                  <LayoutGrid size={12.5} />
+                  <span className="hidden sm:inline">卡片瀑布</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void loadFeed(true)}
+                disabled={feedLoading}
+                title="实时刷新 GitHub · PyPI · Hacker News 热点"
+                className="grid h-[30px] w-[30px] place-items-center rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] disabled:opacity-50"
+              >
+                <RefreshCw size={13.5} className={feedLoading ? 'animate-spin' : ''} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCuratorOpen((v) => !v)}
+                title="自定义热点算法提示词"
+                className={`grid h-[30px] w-[30px] place-items-center rounded-full border transition-colors ${
+                  curatorOpen
+                    ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)]'
+                    : 'border-[var(--dcc-divider)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+                }`}
+              >
+                <SlidersHorizontal size={13.5} />
+              </button>
+            </div>
+          </div>
+
+          {/* X-Style Horizontal Underline Topic Navigation Tabs */}
+          <nav className="flex items-center overflow-x-auto select-none">
+            {TOPIC_TABS.map((tab) => {
+              const active = activeTopic === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setActiveTopic(tab.id)}
+                  className={`relative flex-1 whitespace-nowrap px-3 py-2.5 text-center text-[13px] transition-colors hover:bg-[var(--dcc-hover)] ${
+                    active
+                      ? 'font-bold text-[var(--dcc-text)]'
+                      : 'font-medium text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]'
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  {active && (
+                    <span className="absolute bottom-0 left-1/2 h-[3.5px] w-[44px] -translate-x-1/2 rounded-full bg-[#1d9bf0]" />
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </header>
+
+        {/* Expandable Prompt-Driven Feed Curator Panel */}
+        {curatorOpen && (
+          <div className="border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] p-4">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
+                自定义信息流编排提示词（实时检索 GitHub · PyPI · Hacker News）
+              </span>
+              <button
+                type="button"
+                onClick={() => setCuratorOpen(false)}
+                className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <X size={13.5} />
+              </button>
+            </div>
+
+            <textarea
+              rows={3}
+              value={promptDraft}
+              onChange={(e) => setPromptDraft(e.target.value)}
+              placeholder="输入你想关注的技术领域、DCC 软件、开源生态或资讯偏好…"
+              className="w-full rounded-[10px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] p-3 text-[13px] leading-relaxed text-[var(--dcc-text)] outline-none focus:border-[var(--dcc-border-strong)]"
+            />
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap gap-1.5 text-[11px] text-[var(--dcc-muted)]">
+                {[
+                  'Houdini Vellum 破碎与 USD 资产流转',
+                  'Blender / Maya MCP 智能体插件与 Rust 工具链',
+                  'UE5 PCG 场景生成与实时渲染最新开源项目',
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setPromptDraft(preset)}
+                    className="rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2.5 py-0.5 hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                disabled={feedLoading || !promptDraft.trim()}
+                onClick={() => {
+                  void refreshFeedWithPrompt(promptDraft.trim());
+                  setCuratorOpen(false);
+                }}
+                className="inline-flex h-[30px] items-center gap-1.5 rounded-full bg-[#1d9bf0] px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={feedLoading ? 'animate-spin' : ''} />
+                <span>重排信息流</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Feed Stream Body */}
+        {feedLoading && filteredItems.length === 0 ? (
+          <div className="py-16 text-center text-[13.5px] text-[var(--dcc-muted)]">
+            正在根据提示词实时聚合最新技术与 DCC 热点…
+          </div>
+        ) : filteredItems.length === 0 ? (
+          <div className="py-16 text-center text-[13.5px] text-[var(--dcc-muted)]">
+            当前分类暂无匹配动态，可切换顶部标签或调整提示词重新抓取。
+          </div>
+        ) : isXLayout ? (
+          <div className="pb-12">
+            {filteredItems.map((item) => (
+              <XTimelinePost
+                key={item.id}
+                item={item}
+                agentName={agentName}
+                onLike={(it) => void toggleLikeFeedItem(it)}
+                onDiscuss={(it) =>
+                  void discussFeedItemInChat({ ...it, actionKind: 'discuss' })
+                }
+                onDoIt={(it) =>
+                  void discussFeedItemInChat({ ...it, actionKind: 'do_it' })
+                }
+                onOpenContainer={(url, title) => openBrowserTab(url, title)}
+                onContextLink={handleContextLink}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="columns-1 gap-4 pt-3 sm:columns-2 lg:columns-3">
+            {filteredItems.map((item) => (
+              <RedNoteGridCard
+                key={item.id}
+                item={item}
+                agentName={agentName}
+                onLike={(it) => void toggleLikeFeedItem(it)}
+                onDiscuss={(it) => void discussFeedItemInChat(it)}
+                onOpenExternal={(url, title) => openBrowserTab(url, title)}
+                onContextLink={handleContextLink}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      <FloatingLinkContextMenu
+        menu={ctxMenu}
+        onClose={() => setCtxMenu(null)}
+        onOpenInContainer={(url, label) => openBrowserTab(url, label)}
+      />
+    </main>
+  );
+}
