@@ -50,7 +50,35 @@ test('PlatformAdapter resolves same-origin CueMesh URL on mobile/LAN HTTP and lo
   assert.equal(mobileCaps.canManageNativeTrayAndPet, false);
   assert.equal(mobileCaps.canEmbedNativeChildWebview, false);
 
-  // 2. Desktop Tauri shell (`__TAURI_INTERNALS__` present)
+  // 2. 4G/5G Mobile phone visiting through CueMesh Cloud Relay reverse tunnel (`/r/<node_id>/`)
+  globalThis.window = {
+    location: {
+      protocol: 'https:',
+      hostname: 'relay.cuemesh.example',
+      port: '',
+      origin: 'https://relay.cuemesh.example',
+      pathname: '/r/node_studio_01/',
+      search: '?mobile=1',
+    },
+    innerWidth: 393,
+    navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)' },
+    localStorage: { getItem: () => null },
+  };
+  assert.equal(mod.extractCloudRelayNodePrefix('/r/node_studio_01/'), '/r/node_studio_01');
+  assert.equal(
+    mod.resolveCueMeshOrigin(),
+    'https://relay.cuemesh.example/r/node_studio_01',
+  );
+  assert.equal(mod.resolveLocalStudioBridgeOrigin(), null);
+  assert.equal(
+    mod.resolveWorkspaceStreamUrl('P:/tmp/dcc_buddy_e2e/shot04.exr'),
+    'https://relay.cuemesh.example/r/node_studio_01/api/v1/files/stream?path=P%3A%2Ftmp%2Fdcc_buddy_e2e%2Fshot04.exr',
+  );
+  const relayCaps = mod.detectPlatformCapabilities(393);
+  assert.equal(relayCaps.surface, 'mobile-web');
+  assert.equal(relayCaps.isRemoteOrigin, true);
+
+  // 3. Desktop Tauri shell (`__TAURI_INTERNALS__` present)
   globalThis.window = {
     __TAURI_INTERNALS__: {},
     location: {
@@ -79,6 +107,7 @@ test('Magpie & Mobile HTTP UI modules remain zero-coupled from @tauri-apps/api',
     'src/components/artifacts/MagpieArtifactSurface.tsx',
     'src/components/mobile/MobileBottomNav.tsx',
     'src/windows/main/settings/MobileHttpAccessCard.tsx',
+    'src/windows/main/settings/CloudRelayTunnelSection.tsx',
   ];
   for (const rel of pureWebFiles) {
     const src = fs.readFileSync(path.resolve(rootDir, rel), 'utf8');
