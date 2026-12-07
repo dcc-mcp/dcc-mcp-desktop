@@ -66,11 +66,8 @@ pub fn sync_embedded_browser(
     let profile_dir = persistent_browser_profile_dir();
     let _ = std::fs::create_dir_all(&profile_dir);
 
-    let builder = WebviewBuilder::new(
-        EMBEDDED_BROWSER_LABEL,
-        WebviewUrl::External(parsed_url),
-    )
-    .data_directory(profile_dir);
+    let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
+        .data_directory(profile_dir);
 
     let child = main_win
         .add_child(

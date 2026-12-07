@@ -161,12 +161,20 @@ fn probe_cuemesh_version() -> (Option<String>, Option<String>, String) {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join(if cfg!(windows) { "cuemesh.exe" } else { "cuemesh" }));
+            candidates.push(dir.join(if cfg!(windows) {
+                "cuemesh.exe"
+            } else {
+                "cuemesh"
+            }));
         }
     }
     if let Some(path_os) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_os) {
-            let bin = dir.join(if cfg!(windows) { "cuemesh.exe" } else { "cuemesh" });
+            let bin = dir.join(if cfg!(windows) {
+                "cuemesh.exe"
+            } else {
+                "cuemesh"
+            });
             if bin.is_file() {
                 candidates.push(bin);
                 break;
