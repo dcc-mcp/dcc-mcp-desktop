@@ -1,0 +1,914 @@
+export type VoxySkin = 'classic' | 'fold';
+
+export type ChatSkinId =
+  | 'codex-minimal'
+  | 'antigravity-studio'
+  | 'graphite-dcc'
+  | 'warm-editorial'
+  | 'compact-td';
+
+export type ChatFontPreset = 'codex-sans' | 'antigravity-sans' | 'crisp-medium';
+
+export type UiLocale = string;
+
+export type RailViewId =
+  | 'home'
+  | 'feed'
+  | 'memory'
+  | 'agents'
+  | 'files'
+  | 'automations'
+  | 'plugins'
+  | 'settings';
+
+export type VoiceEngineId = 'codex-openai' | 'webspeech';
+
+export type PersonalAgentBackend = 'claude-code' | 'codex';
+
+export type OraPhase = 'idle' | 'observe' | 'reason' | 'act' | 'verify';
+
+export type ImBotPlatform = 'feishu' | 'dingtalk' | 'wecom' | 'webhook';
+
+export interface ServiceProbe {
+  id: string;
+  name: string;
+  online: boolean;
+  endpoint: string;
+  version: string;
+  mode: string;
+  detail: string;
+}
+
+export interface EcosystemStatus {
+  cuemesh: ServiceProbe;
+  gateway: ServiceProbe;
+  buddy: ServiceProbe;
+  cua: ServiceProbe;
+}
+
+export interface SkillStub {
+  id: string;
+  name: string;
+  description: string;
+  category: string;
+  source: string;
+  path: string;
+  has_tools_yaml: boolean;
+  estimated_tokens: number;
+}
+
+export interface HydratedSkill {
+  id: string;
+  name: string;
+  content: string;
+  tools_yaml: string | null;
+  token_estimate: number;
+}
+
+export interface CaptureGateAck {
+  ack_ms: number;
+  layers_cleared: boolean;
+}
+
+export interface CueMeshAgentProfile {
+  id: string;
+  type?: string;
+  name: string;
+  provider: string | null;
+  avatar: string | null;
+  description: string;
+  instructions: string;
+  model: string | null;
+  isLead?: boolean;
+  templateId?: string;
+  capabilities?: {
+    acp?: string;
+    sessions?: string;
+  };
+}
+
+export interface CueMeshRuntimeEntry {
+  agent_id: string;
+  name?: string;
+  provider?: string;
+  type?: string;
+  entrypoints?: Record<
+    string,
+    {
+      available?: boolean;
+      configured?: boolean;
+      transport?: string;
+      controls?: {
+        model?: string;
+        effort?: string;
+        instructions?: string;
+      } | null;
+    }
+  >;
+}
+
+export interface ModelOptionItem {
+  value: string;
+  label: string;
+}
+
+export interface SessionModelCatalog {
+  source: 'acp_options' | 'run_options' | 'default';
+  models: ModelOptionItem[];
+  currentModel: string;
+  efforts: ModelOptionItem[];
+  currentEffort: string;
+  tiers: string[];
+  currentTier: string;
+  modelConfigId?: string;
+  effortConfigId?: string;
+}
+
+export interface BotChannelBinding {
+  id: string;
+  agentId: string;
+  platform: ImBotPlatform;
+  botName: string;
+  cuemeshChannelId?: string | null;
+  appId: string;
+  webhookUrl: string;
+  secretSign: string;
+  verificationToken: string;
+  enabled: boolean;
+  autoReply: boolean;
+  callbackUrl: string;
+  sessionId?: string | null;
+  lastRunId?: string | null;
+  lastStatus?: string | null;
+  lastTriggeredAt?: string | null;
+}
+
+export interface BuddyInstance {
+  id: string;
+  name: string;
+  dccApp: string;
+  version: string;
+  scene: string;
+  protocol: string;
+  port: string;
+  transport?: 'mcp' | 'ue_http' | 'cuemesh_gateway';
+  endpointUrl?: string;
+  gatewayId?: string;
+  online: boolean;
+  nodes: string[];
+  loadedSkills: string[];
+}
+
+export interface LiveDccEndpoint {
+  id: string;
+  name: string;
+  dcc_app: string;
+  version: string;
+  scene: string;
+  protocol: string;
+  port: number;
+  endpoint_url: string;
+  transport: 'mcp' | 'ue_http';
+  online: boolean;
+}
+
+export interface LivePipelineTurnResponse {
+  ok: boolean;
+  dcc_app: string;
+  stage_id: string;
+  summary_markdown: string;
+  thought_trace: string;
+  script_name: string;
+  script_code: string;
+  artifact_file?: string;
+  screenshot_url?: string;
+  metrics?: Record<string, unknown>;
+}
+
+export interface AttachedFileRef {
+  id: string;
+  name: string;
+  path: string;
+  relativePath: string;
+  ext: string;
+  sizeBytes: number;
+  language: string;
+  previewContent?: string;
+}
+
+export interface AttachedImageRef {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+  base64Data: string;
+  uploadedImageId?: string;
+  kind: 'anatomy' | 'viewport' | 'upload';
+}
+
+export interface AttachedFeedRef {
+  id: string;
+  title: string;
+  linkText: string;
+  linkUrl: string;
+  topicTag: string;
+  sourceKind: 'github' | 'pypi' | 'hn' | 'proposal' | string;
+  summary: string;
+  actionKind?: 'discuss' | 'do_it';
+}
+
+export interface ExecutionStep {
+  id: string;
+  status: 'running' | 'done' | 'failed';
+  text: string;
+  durationMs?: string;
+  file?: {
+    id: string;
+    name: string;
+    path: string;
+    tag: '</>' | 'M+';
+  };
+}
+
+export interface ChatTurn {
+  id: string;
+  runId?: string;
+  seq?: number;
+  agentId: string;
+  source?: string;
+  userText: string;
+  quotedText?: string;
+  fileRefs: AttachedFileRef[];
+  imageRefs: AttachedImageRef[];
+  feedRefs?: AttachedFeedRef[];
+  dccRefs: string[];
+  skillChips: string[];
+  modelUsed?: string;
+  effortUsed?: string;
+  thoughtText: string;
+  thoughtDurationSec: string;
+  steps: ExecutionStep[];
+  steeredNotes: string[];
+  replyMarkdown: string;
+  streaming: boolean;
+  errorText?: string;
+  reaction?: string;
+  timestamp: string;
+}
+
+export interface WorkbenchThread {
+  id: string;
+  cuemeshSessionId: string;
+  agentId: string;
+  boundDccId?: string;
+  title: string;
+  pinned?: boolean;
+  sourceChannel?: ImBotPlatform;
+  running: boolean;
+  activeRunId?: string;
+  eventCursor: number;
+  forkedFrom?: string;
+  updatedAt: string;
+  turns: ChatTurn[];
+}
+
+export interface QueuedPrompt {
+  id: string;
+  text: string;
+  createdAt: string;
+  thumbnailUrl?: string;
+}
+
+export type RightTabKind =
+  | 'diff'
+  | 'code'
+  | 'browser'
+  | 'newtab'
+  | 'slides'
+  | 'report'
+  | 'editor'
+  | 'media'
+  | 'asset'
+  | 'dcc-viewport';
+
+export interface RightTab {
+  id: string;
+  fav: string;
+  favBg: string;
+  title: string;
+  kind: RightTabKind;
+  url?: string;
+  filePath?: string;
+  dccApp?: string;
+  markdown?: string;
+  mediaKind?:
+    | 'image'
+    | 'video'
+    | 'audio'
+    | 'pdf'
+    | 'html'
+    | 'model3d'
+    | 'hdr_image'
+    | 'dcc_scene'
+    | 'directory'
+    | 'pending';
+  editorPath?: string;
+  editorScope?: 'personal-memory' | 'workspace';
+  editorHash?: string;
+}
+
+export interface IndependentMcpServerConfig {
+  id: string;
+  name: string;
+  transport: 'streamable-http' | 'sse' | 'stdio' | string;
+  endpoint: string;
+  enabled: boolean;
+  builtin?: boolean;
+  description?: string;
+}
+
+export interface CustomDccEndpointConfig {
+  id?: string;
+  name?: string;
+  dcc_app: string;
+  version?: string;
+  endpoint_url: string;
+  transport?: 'mcp' | 'ue_http';
+  port?: number;
+  enabled?: boolean;
+}
+
+export interface BrowserAuthConfig {
+  agentAccessEnabled: boolean;
+  mode: 'persistent-webview' | 'cdp-attach';
+  cdpEndpoint: string;
+  authorizedDomains: string[];
+}
+
+export type ReplyLanguageMode = 'zh-CN' | 'en-US' | 'ja-JP' | 'auto';
+
+export interface StudioRuntimeConfig {
+  agentName: string;
+  backend?: PersonalAgentBackend;
+  replyLanguage?: ReplyLanguageMode;
+  studioWorkspaceDir?: string;
+  dccAppPaths?: Record<string, string>;
+  dccMcpGatewayUrl: string;
+  cuemeshUrl: string;
+  autoScanLocalPorts: boolean;
+  browserAuth?: BrowserAuthConfig;
+  customDccEndpoints: CustomDccEndpointConfig[];
+  independentMcpServers: IndependentMcpServerConfig[];
+}
+
+export interface DccOfficialAdapterSummary {
+  available: boolean;
+  canonicalDccType: string;
+  name?: string;
+  version?: string;
+  description?: string;
+  repoUrl?: string;
+  pipPackage?: string;
+  instructionsUrl?: string;
+  catalogInstallAvailable?: boolean;
+}
+
+export interface DccSetupStatus {
+  ok: boolean;
+  dccId: string;
+  displayName: string;
+  canonicalDccType: string;
+  liveOnline: boolean;
+  liveInstances: Array<{
+    id: string;
+    name: string;
+    endpointUrl: string;
+    scene: string;
+  }>;
+  hostInstalled: boolean;
+  configuredExecutablePath: string | null;
+  detectedHostPaths: string[];
+  officialDownloadUrl?: string;
+  dccmcpCliFound: boolean;
+  dccmcpVersion: string | null;
+  officialAdapter: DccOfficialAdapterSummary;
+  controlRoute: 'typed-adapter' | 'dcc-cua' | 'custom-mcp';
+  planCommand: string | null;
+  executeCommand: string | null;
+  installSteps: Array<{ name: string; description: string }>;
+  nextSteps: Array<{ name: string; description: string; command?: string; url?: string }>;
+  guidanceSummary: string;
+}
+
+export interface DccAdapterInstallResult {
+  ok: boolean;
+  dccId: string;
+  canonicalDccType: string;
+  executed: boolean;
+  command: string;
+  adapterName?: string;
+  adapterVersion?: string;
+  steps?: Array<{ name: string; description: string; status?: string }>;
+  outputSummary: string;
+  instructionsUrl?: string;
+  error?: string;
+}
+
+export interface GitHubEntityPayload {
+  kind: 'pull' | 'issue' | 'repo';
+  owner: string;
+  repo: string;
+  repoFullName: string;
+  number?: number;
+  title: string;
+  state: string;
+  draft?: boolean;
+  author: string;
+  createdAt?: string;
+  updatedAt?: string;
+  headRef?: string;
+  baseRef?: string;
+  additions?: number | null;
+  deletions?: number | null;
+  changedFiles?: number | null;
+  labels?: string[];
+  reviewers?: string[];
+  assignees?: string[];
+  stars?: number;
+  forks?: number;
+  language?: string;
+  license?: string;
+  description?: string;
+  body?: string;
+  timeline?: Array<{
+    id: string;
+    actor: string;
+    createdAt: string;
+    body: string;
+  }>;
+}
+
+export interface WebReaderPayload {
+  ok: boolean;
+  url: string;
+  host?: string;
+  title?: string;
+  description?: string;
+  frameAllowed: boolean;
+  proxyUrl?: string;
+  githubEntity?: GitHubEntityPayload;
+  markdown?: string;
+  error?: string;
+}
+
+export interface DccSceneObjectItem {
+  name: string;
+  shortName?: string;
+  path: string;
+  type: string;
+  uri: string;
+  selected?: boolean;
+}
+
+export interface DccDeepLinkResult {
+  ok: boolean;
+  dcc: string;
+  selected: string[];
+  activeSelection?: string[];
+  nodeType?: string;
+  bbox?: number[];
+  staleScene?: boolean;
+  freshObjects?: DccSceneObjectItem[];
+  detail: string;
+}
+
+export interface AutomationHistoryEvent {
+  id: string;
+  ts: string;
+  status: string;
+  title: string;
+  detail: string;
+}
+
+export interface StudioAutomationJob {
+  id: string;
+  name: string;
+  agentId: string;
+  targetDcc: string | null;
+  scheduleExpr: string;
+  scheduleLabel: string;
+  prompt: string;
+  notifyBotBindingId: string | null;
+  enabled: boolean;
+  createdAt: string;
+  lastRunAt: string | null;
+  nextRunAt?: string | null;
+  lastSessionId: string | null;
+  lastRunId: string | null;
+  lastStatus: string;
+  runCount: number;
+  history?: AutomationHistoryEvent[];
+}
+
+export interface AgentDccAffinity {
+  mode: 'auto' | 'pinned';
+  dccApp?: string;
+  version?: string;
+}
+
+export interface QuickPromptPhrase {
+  id: string;
+  label: string;
+  prompt: string;
+}
+
+export interface WorkspaceFileItem {
+  path: string;
+  relativePath: string;
+  name: string;
+  ext: string;
+  language: string;
+  sizeBytes: number;
+  updatedAt: string;
+  source: 'workspace' | 'dcc_output';
+}
+
+export interface DirectoryPreviewEntry {
+  name: string;
+  path: string;
+  isDir?: boolean;
+  ext: string;
+  sizeBytes: number;
+  updatedAt?: string;
+  mediaKind?: string;
+  mediaUrl?: string | null;
+}
+
+export interface LoadedWorkspaceFile {
+  exists?: boolean;
+  path: string;
+  name: string;
+  ext: string;
+  language: string;
+  sizeBytes: number;
+  updatedAt: string;
+  content: string;
+  mediaKind?:
+    | 'image'
+    | 'video'
+    | 'audio'
+    | 'pdf'
+    | 'html'
+    | 'model3d'
+    | 'hdr_image'
+    | 'dcc_scene'
+    | 'directory'
+    | 'pending'
+    | null;
+  mediaUrl?: string | null;
+  companionMtlUrl?: string | null;
+  directoryEntries?: DirectoryPreviewEntry[];
+  relatedFiles?: DirectoryPreviewEntry[];
+}
+
+export interface ActivePersonalLane {
+  run_id: string;
+  lane_id: string;
+  source: string;
+  status: 'queued' | 'running' | 'retry_wait' | 'completed' | 'failed' | 'cancelled' | string;
+  prompt_preview: string;
+  dcc_lock?: string | null;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string | null;
+}
+
+export interface DccLiveFramePayload {
+  ok: boolean;
+  dcc: string;
+  liveWindowFound: boolean;
+  iconic?: boolean;
+  pid?: number | null;
+  windowTitle?: string;
+  width?: number;
+  height?: number;
+  source: 'win32_dwm' | 'recent_snapshot' | 'none' | string;
+  snapshotName?: string | null;
+  frameUrl?: string | null;
+  capturedAt?: string;
+  error?: string;
+}
+
+export interface GitDiffFileEntry {
+  status: string;
+  relativePath: string;
+  fullPath: string;
+  added: number;
+  removed: number;
+}
+
+export interface WorkspaceGitDiff {
+  branch: string;
+  totalAdded: number;
+  totalRemoved: number;
+  files: GitDiffFileEntry[];
+  patchPreview: string;
+}
+
+export interface CueMeshBotJob {
+  id: string;
+  revision: number;
+  config: {
+    name: string;
+    agent_id: string;
+    workflow_id: string;
+    instance_id: string;
+    input: Record<string, unknown>;
+    enabled: boolean;
+  };
+}
+
+export type PluginCategory = 'dcc' | 'dev' | 'browser' | 'collab' | 'cloud';
+
+export interface StudioPluginEntry {
+  id: string;
+  name: string;
+  publisher: string;
+  category: PluginCategory;
+  version: string;
+  iconBg: string;
+  iconFg: string;
+  monogram: string;
+  isBuiltInDefault: boolean;
+  installed: boolean;
+  enabled: boolean;
+  transport: string;
+  endpoint: string;
+  authType: string;
+  repoUrl: string;
+  summaryZh: string;
+  summaryEn: string;
+  summaryJa: string;
+  mcpServers: string[];
+  bundledSkills: string[];
+  configKeyLabel: string;
+  configuredSecretMasked: string;
+  boundAgentIds: string[];
+  runtimeStatus: 'live' | 'ready' | 'disabled' | 'available' | string;
+  runtimeDetail: string;
+}
+
+export interface RemoteMcpRegistryEntry {
+  id: string;
+  name: string;
+  description?: string | null;
+  version: string;
+  remotes?: Array<{
+    transport: string;
+    endpoint: string;
+    host?: string | null;
+  }>;
+}
+
+export interface SnapshotGateCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface BuddyIpcEvent {
+  type:
+    | 'orav'
+    | 'status'
+    | 'yield_overlay'
+    | 'approval'
+    | 'typing'
+    | 'skin_changed'
+    | 'locale_changed'
+    | 'agent_renamed';
+  phase?: OraPhase;
+  skin?: VoxySkin;
+  locale?: string;
+  ttl_ms?: number;
+  ack_ms?: number;
+  command?: string;
+  agent?: string;
+  message?: string;
+}
+
+export interface PersonalEpisodeSummary {
+  id: string;
+  start_seq: number;
+  end_seq: number;
+  created_at: string;
+  reason: string;
+  summary: string;
+}
+
+export interface PersonalMemoryGauge {
+  lines: number;
+  max_lines: number;
+  bytes: number;
+  max_bytes: number;
+  pct: number;
+  status: 'ok' | 'warning' | 'full' | string;
+}
+
+export interface PersonalTopicMeta {
+  name: string;
+  path: string;
+  title: string;
+  description: string;
+  bytes: number;
+  updated_at: string;
+}
+
+export interface AutonomousTaskItem {
+  id: string;
+  title: string;
+  goal: string;
+  trigger_kind: 'idle' | 'dcc_change' | 'interval' | 'follow_up' | string;
+  status: 'pending' | 'running' | 'completed' | 'snoozed' | string;
+  priority: 'low' | 'normal' | 'high' | string;
+  origin_node_id?: string;
+  created_at: string;
+  due_at?: string | null;
+  completed_at?: string | null;
+  last_run_id?: string | null;
+  last_result?: string | null;
+}
+
+export interface WorldSensorSnapshot {
+  checked_at: string;
+  live_dcc_signature: string;
+  live_dcc_count: number;
+  memory_lines: number;
+  pending_autonomy_tasks: number;
+  last_delta?: string | null;
+  silent_heartbeat_count?: number;
+}
+
+export interface FederationPeerNode {
+  node_id: string;
+  node_label: string;
+  node_role: 'local-primary' | 'peer-workstation' | 'cloud-hub' | string;
+  os: string;
+  hostname?: string;
+  capabilities: string[];
+  last_seen_at?: string | null;
+  last_seq?: number;
+}
+
+export interface FederationSyncStatus {
+  agent_uid: string;
+  node_id: string;
+  node_label: string;
+  node_role: string;
+  os: string;
+  hostname: string;
+  pairing_token: string;
+  pairing_token_masked: string;
+  cloud_upstream_url?: string | null;
+  auto_sync_enabled: boolean;
+  auto_sync_interval_sec: number;
+  local_latest_seq?: number;
+  last_pushed_seq: number;
+  last_pulled_seq: number;
+  last_sync_at?: string | null;
+  last_sync_status?: string | null;
+  last_sync_error?: string | null;
+  known_peers: FederationPeerNode[];
+  forget_tombstones_count?: number;
+}
+
+export interface ProactiveRuntimeConfig {
+  enabled: boolean;
+  auto_on_delta?: boolean;
+  silent_when_ok?: boolean;
+  interval_minutes?: number;
+  heartbeat_interval_minutes?: number;
+  idle_consolidation_minutes?: number;
+  quiet_start_hour?: number;
+  quiet_end_hour?: number;
+  pulse_count?: number;
+  silent_ok_count?: number;
+  last_pulse_at?: string | null;
+  last_run_id?: string | null;
+  last_delta?: string | null;
+}
+
+export interface PersonalScheduleEntry {
+  id: string;
+  name: string;
+  cron: string;
+  prompt: string;
+  kind?: string;
+  enabled: boolean;
+  target_dcc?: string | null;
+  last_run_at?: string | null;
+  last_run_id?: string | null;
+  last_status?: string | null;
+  run_count?: number;
+}
+
+export interface TraceLogEntry {
+  id: string;
+  ts: string;
+  level: 'info' | 'warn' | 'error' | string;
+  category: string;
+  action: string;
+  summary: string;
+  sessionId?: string | null;
+  runId?: string | null;
+  agentId?: string | null;
+  data?: Record<string, unknown>;
+}
+
+export interface PersonalMemoryOverview {
+  agent_id: string;
+  identity_name?: string;
+  workspace_path: string;
+  gauge: PersonalMemoryGauge;
+  memory_md: string;
+  memory_updated_at?: string;
+  identity_md?: string;
+  identity_updated_at?: string;
+  soul_md?: string;
+  soul_updated_at?: string;
+  heartbeat_md?: string;
+  heartbeat_updated_at?: string;
+  hash: string;
+  topics: PersonalTopicMeta[];
+  logs: string[];
+  episodes: PersonalEpisodeSummary[];
+  proactive?: ProactiveRuntimeConfig;
+  schedules?: PersonalScheduleEntry[];
+  autonomy_tasks?: AutonomousTaskItem[];
+  sensor_state?: WorldSensorSnapshot;
+  federation?: FederationSyncStatus;
+}
+
+export interface ExternalAgentMemoryItem {
+  id: string;
+  provider: 'claude' | 'codex' | 'antigravity';
+  memoryType: 'project' | 'user' | 'feedback' | 'reference' | 'rollout' | 'summary';
+  slug: string;
+  title: string;
+  description: string;
+  projectLabel: string;
+  updatedAt: string;
+  preview: string;
+  fullMarkdown: string;
+  selectedForPhase2?: boolean;
+}
+
+export type FeedLayoutMode = 'x' | 'moments' | 'xiaohongshu';
+
+export interface FeedPreferences {
+  prompt: string;
+  topics: string[];
+  layout: FeedLayoutMode;
+  likedIds: string[];
+}
+
+export interface FeedPackageCard {
+  name: string;
+  author: string;
+  version: string;
+  summary: string;
+  meta: string;
+}
+
+export interface FeedCuratedItem {
+  id: string;
+  sourceKind: 'github' | 'pypi' | 'hn' | 'proposal';
+  topicTag: string;
+  title: string;
+  summaryBeforeLink: string;
+  linkText: string;
+  linkUrl: string;
+  summaryAfterLink: string;
+  publishedAt: string;
+  coverImageUrl: string | null;
+  packageCard: FeedPackageCard | null;
+  metrics: {
+    stars?: number;
+    points?: number;
+    comments?: number;
+    language?: string;
+    version?: string;
+    source?: string;
+  };
+  actionKind: 'discuss' | 'do_it';
+  actionLabel: string;
+  chatPrompt: string;
+  liked: boolean;
+}
+
+export interface FeedResponse {
+  ok: boolean;
+  fetchedAt: string;
+  preferences: FeedPreferences;
+  items: FeedCuratedItem[];
+}

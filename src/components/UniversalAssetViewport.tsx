@@ -1,0 +1,1078 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  Box,
+  Camera,
+  Code2,
+  Download,
+  Eye,
+  FileCode2,
+  FileText,
+  Film,
+  FolderOpen,
+  Grid3x3,
+  Image as ImageIcon,
+  Pause,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Sun,
+  Volume2,
+  Zap,
+} from 'lucide-react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
+import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
+import { USDZLoader } from 'three/examples/jsm/loaders/USDZLoader.js';
+import type { DirectoryPreviewEntry, LoadedWorkspaceFile } from '../types/workbench';
+
+interface ModelStats {
+  meshes: number;
+  vertices: number;
+  triangles: number;
+  clips: string[];
+  durationSec: number;
+  boundsText: string;
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function inferDccOwnerFromExt(ext: string): { label: string; dccId: string } {
+  const low = ext.toLowerCase();
+  if (low === '.ma' || low === '.mb') return { label: 'Autodesk Maya', dccId: 'maya' };
+  if (low === '.hip' || low === '.hiplc' || low === '.hipnc' || low === '.vdb')
+    return { label: 'SideFX Houdini', dccId: 'houdini' };
+  if (low === '.blend') return { label: 'Blender', dccId: 'blender' };
+  if (low === '.uasset' || low === '.umap') return { label: 'Unreal Engine', dccId: 'unreal' };
+  if (low === '.max') return { label: 'Autodesk 3ds Max', dccId: '3dsmax' };
+  if (low === '.kra') return { label: 'Krita', dccId: 'krita' };
+  if (low === '.psd') return { label: 'Adobe Photoshop', dccId: 'photoshop' };
+  if (low === '.nk') return { label: 'Foundry Nuke', dccId: 'nuke' };
+  if (low === '.c4d') return { label: 'Cinema 4D', dccId: 'c4d' };
+  if (low.startsWith('.usd') || low === '.abc') return { label: 'OpenUSD / Alembic', dccId: 'maya' };
+  return { label: 'DCC Pipeline Asset', dccId: 'maya' };
+}
+
+function ThreeDModelSurface({
+  file,
+  onCaptureToChat,
+}: {
+  file: LoadedWorkspaceFile;
+  onCaptureToChat?: (dataUrl: string, label: string) => void;
+}) {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const initialCamPosRef = useRef<THREE.Vector3>(new THREE.Vector3(4, 3, 5));
+  const initialTargetRef = useRef<THREE.Vector3>(new THREE.Vector3(0, 0, 0));
+  const gridRef = useRef<THREE.GridHelper | null>(null);
+  const axesRef = useRef<THREE.AxesHelper | null>(null);
+  const rootObjRef = useRef<THREE.Object3D | null>(null);
+  const mixerRef = useRef<THREE.AnimationMixer | null>(null);
+  const activeActionRef = useRef<THREE.AnimationAction | null>(null);
+  const clipsRef = useRef<THREE.AnimationClip[]>([]);
+  const playingRef = useRef<boolean>(true);
+  const turntableRef = useRef<boolean>(false);
+  const speedRef = useRef<number>(1);
+
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [wireframe, setWireframe] = useState(false);
+  const [showGrid, setShowGrid] = useState(true);
+  const [turntable, setTurntable] = useState(false);
+  const [animPlaying, setAnimPlaying] = useState(true);
+  const [animSpeed, setAnimSpeed] = useState<number>(1);
+  const [activeClipIdx, setActiveClipIdx] = useState(0);
+  const [scrubTime, setScrubTime] = useState(0);
+  const [stats, setStats] = useState<ModelStats>({
+    meshes: 0,
+    vertices: 0,
+    triangles: 0,
+    clips: [],
+    durationSec: 0,
+    boundsText: '—',
+  });
+
+  useEffect(() => {
+    turntableRef.current = turntable;
+  }, [turntable]);
+
+  useEffect(() => {
+    playingRef.current = animPlaying;
+  }, [animPlaying]);
+
+  useEffect(() => {
+    speedRef.current = animSpeed;
+  }, [animSpeed]);
+
+  useEffect(() => {
+    const root = rootObjRef.current;
+    if (!root) return;
+    root.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mesh = obj as THREE.Mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (m && 'wireframe' in m) {
+            (m as THREE.MeshStandardMaterial).wireframe = wireframe;
+          }
+        }
+      }
+    });
+  }, [wireframe]);
+
+  useEffect(() => {
+    if (gridRef.current) gridRef.current.visible = showGrid;
+    if (axesRef.current) axesRef.current.visible = showGrid;
+  }, [showGrid]);
+
+  useEffect(() => {
+    const container = mountRef.current;
+    const url = file.mediaUrl;
+    if (!container || !url) return;
+
+    let cancelled = false;
+    setLoading(true);
+    setErrorMsg(null);
+
+    const width = Math.max(320, container.clientWidth);
+    const height = Math.max(260, container.clientHeight);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x121317);
+
+    const camera = new THREE.PerspectiveCamera(42, width / height, 0.01, 10000);
+    cameraRef.current = camera;
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      preserveDrawingBuffer: true,
+      powerPreference: 'high-performance',
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(width, height);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    container.innerHTML = '';
+    container.appendChild(renderer.domElement);
+    rendererRef.current = renderer;
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.07;
+    controlsRef.current = controls;
+
+    // Balanced 3-point studio lighting (guarantees PBR & Phong/Lambert meshes are always readable)
+    const hemi = new THREE.HemisphereLight(0xe2e8f0, 0x1e2028, 1.15);
+    scene.add(hemi);
+
+    const keyLight = new THREE.DirectionalLight(0xfffbeb, 1.85);
+    keyLight.position.set(6, 10, 8);
+    scene.add(keyLight);
+
+    const fillLight = new THREE.DirectionalLight(0x93c5fd, 0.75);
+    fillLight.position.set(-8, 4, -6);
+    scene.add(fillLight);
+
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.65);
+    rimLight.position.set(0, -6, -8);
+    scene.add(rimLight);
+
+    const defaultMat = new THREE.MeshStandardMaterial({
+      color: 0xd4d4d8,
+      roughness: 0.46,
+      metalness: 0.12,
+      side: THREE.DoubleSide,
+    });
+
+    const mountLoadedObject = (root: THREE.Object3D, animations: THREE.AnimationClip[] = []) => {
+      if (cancelled) return;
+      let meshCount = 0;
+      let vertCount = 0;
+      let triCount = 0;
+
+      root.traverse((node) => {
+        if ((node as THREE.Mesh).isMesh) {
+          const mesh = node as THREE.Mesh;
+          meshCount += 1;
+          const geom = mesh.geometry;
+          if (geom) {
+            if (!geom.attributes.normal) {
+              geom.computeVertexNormals();
+            }
+            const pos = geom.attributes.position;
+            if (pos) vertCount += pos.count;
+            if (geom.index) {
+              triCount += Math.floor(geom.index.count / 3);
+            } else if (pos) {
+              triCount += Math.floor(pos.count / 3);
+            }
+          }
+          if (!mesh.material) {
+            mesh.material = defaultMat;
+          }
+        }
+      });
+
+      scene.add(root);
+      rootObjRef.current = root;
+
+      // Auto-frame bounding box across arbitrary DCC unit scales (millimeters, centimeters, meters)
+      const box = new THREE.Box3().setFromObject(root);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      if (!box.isEmpty()) {
+        box.getSize(size);
+        box.getCenter(center);
+      } else {
+        size.set(2, 2, 2);
+      }
+      const maxDim = Math.max(size.x, size.y, size.z, 0.001);
+      const gridSize = Number((maxDim * 2.5).toPrecision(2));
+      const grid = new THREE.GridHelper(gridSize, 20, 0x3f3f46, 0x24252d);
+      grid.position.y = box.isEmpty() ? 0 : box.min.y;
+      scene.add(grid);
+      gridRef.current = grid;
+
+      const axes = new THREE.AxesHelper(maxDim * 0.65);
+      axes.position.copy(center);
+      axes.position.y = grid.position.y + maxDim * 0.002;
+      scene.add(axes);
+      axesRef.current = axes;
+
+      const fovRad = (camera.fov * Math.PI) / 180;
+      const dist = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.65;
+      camera.near = Math.max(0.0005, maxDim / 2000);
+      camera.far = Math.max(500, maxDim * 120);
+      camera.position.set(
+        center.x + dist * 0.78,
+        center.y + dist * 0.56,
+        center.z + dist * 0.86,
+      );
+      camera.updateProjectionMatrix();
+
+      controls.target.copy(center);
+      controls.update();
+      initialCamPosRef.current.copy(camera.position);
+      initialTargetRef.current.copy(center);
+
+      keyLight.position.set(center.x + maxDim * 2, center.y + maxDim * 3, center.z + maxDim * 2.4);
+      fillLight.position.set(center.x - maxDim * 2.2, center.y + maxDim, center.z - maxDim * 2);
+
+      // Skinned / Baked AnimationMixer setup (`threejs-gltf-loading` pattern)
+      const validClips = animations.filter((c) => c && c.duration > 0);
+      clipsRef.current = validClips;
+      let dur = 0;
+      if (validClips.length > 0) {
+        const mixer = new THREE.AnimationMixer(root);
+        mixerRef.current = mixer;
+        const first = validClips[0];
+        dur = first.duration;
+        const action = mixer.clipAction(first);
+        action.play();
+        activeActionRef.current = action;
+        setActiveClipIdx(0);
+      }
+
+      setStats({
+        meshes: meshCount,
+        vertices: vertCount,
+        triangles: triCount,
+        clips: validClips.map((c, idx) => c.name || `Clip ${idx + 1}`),
+        durationSec: dur,
+        boundsText: `${size.x.toFixed(2)} × ${size.y.toFixed(2)} × ${size.z.toFixed(2)}`,
+      });
+      setLoading(false);
+    };
+
+    const loadAsset = async () => {
+      const ext = file.ext.toLowerCase();
+      try {
+        if (ext === '.glb' || ext === '.gltf') {
+          const gltfLoader = new GLTFLoader();
+          const draco = new DRACOLoader();
+          draco.setDecoderPath('/draco/');
+          gltfLoader.setDRACOLoader(draco);
+          const gltf = await gltfLoader.loadAsync(url);
+          mountLoadedObject(gltf.scene, gltf.animations || []);
+        } else if (ext === '.fbx') {
+          const fbxLoader = new FBXLoader();
+          const fbx = await fbxLoader.loadAsync(url);
+          mountLoadedObject(fbx, fbx.animations || []);
+        } else if (ext === '.obj') {
+          const objLoader = new OBJLoader();
+          if (file.companionMtlUrl) {
+            try {
+              const mtlLoader = new MTLLoader();
+              const materials = await mtlLoader.loadAsync(file.companionMtlUrl);
+              materials.preload();
+              objLoader.setMaterials(materials);
+            } catch {
+              // Fallback to default studio clay material if MTL references external missing textures
+            }
+          }
+          const obj = await objLoader.loadAsync(url);
+          mountLoadedObject(obj, []);
+        } else if (ext === '.stl') {
+          const stlLoader = new STLLoader();
+          const geom = await stlLoader.loadAsync(url);
+          const mesh = new THREE.Mesh(geom, defaultMat);
+          mountLoadedObject(mesh, []);
+        } else if (ext === '.ply') {
+          const plyLoader = new PLYLoader();
+          const geom = await plyLoader.loadAsync(url);
+          geom.computeVertexNormals();
+          const hasColors = Boolean(geom.attributes.color);
+          const mat = new THREE.MeshStandardMaterial({
+            color: hasColors ? 0xffffff : 0xd4d4d8,
+            vertexColors: hasColors,
+            roughness: 0.48,
+            metalness: 0.1,
+            side: THREE.DoubleSide,
+          });
+          const mesh = new THREE.Mesh(geom, mat);
+          mountLoadedObject(mesh, []);
+        } else if (ext === '.dae') {
+          const daeLoader = new ColladaLoader();
+          const dae = await daeLoader.loadAsync(url);
+          mountLoadedObject(dae.scene, dae.scene.animations || []);
+        } else if (ext === '.usdz') {
+          const usdzLoader = new USDZLoader();
+          const group = await usdzLoader.loadAsync(url);
+          mountLoadedObject(group, []);
+        } else {
+          throw new Error(`暂不支持直接 WebGL 解码 ${ext}，请导出为 FBX / GLB / OBJ / USDZ`);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+          setLoading(false);
+        }
+      }
+    };
+
+    void loadAsset();
+
+    const clock = new THREE.Clock();
+    let uiTimer = 0;
+    renderer.setAnimationLoop(() => {
+      const dt = clock.getDelta();
+      if (mixerRef.current && playingRef.current) {
+        mixerRef.current.update(dt * speedRef.current);
+        uiTimer += dt;
+        if (uiTimer > 0.08 && activeActionRef.current) {
+          uiTimer = 0;
+          setScrubTime(activeActionRef.current.time);
+        }
+      }
+      if (turntableRef.current && rootObjRef.current) {
+        rootObjRef.current.rotation.y += dt * 0.65;
+      }
+      controls.update();
+      renderer.render(scene, camera);
+    });
+
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect || rect.width < 40 || rect.height < 40) return;
+      camera.aspect = rect.width / rect.height;
+      camera.updateProjectionMatrix();
+      renderer.setSize(rect.width, rect.height);
+    });
+    ro.observe(container);
+
+    return () => {
+      cancelled = true;
+      ro.disconnect();
+      renderer.setAnimationLoop(null);
+      controls.dispose();
+      scene.traverse((node) => {
+        if ((node as THREE.Mesh).isMesh) {
+          const m = node as THREE.Mesh;
+          m.geometry?.dispose();
+          const mats = Array.isArray(m.material) ? m.material : [m.material];
+          for (const mat of mats) {
+            mat?.dispose?.();
+          }
+        }
+      });
+      renderer.dispose();
+    };
+  }, [file.path, file.mediaUrl, file.ext, file.companionMtlUrl]);
+
+  const handleSelectClip = (idx: number) => {
+    const mixer = mixerRef.current;
+    const clip = clipsRef.current[idx];
+    if (!mixer || !clip) return;
+    mixer.stopAllAction();
+    const next = mixer.clipAction(clip);
+    next.reset().play();
+    activeActionRef.current = next;
+    setActiveClipIdx(idx);
+    setStats((s) => ({ ...s, durationSec: clip.duration }));
+  };
+
+  const handleScrub = (nextSec: number) => {
+    const mixer = mixerRef.current;
+    const action = activeActionRef.current;
+    if (!mixer || !action) return;
+    setAnimPlaying(false);
+    action.paused = false;
+    action.time = nextSec;
+    mixer.update(0);
+    setScrubTime(nextSec);
+  };
+
+  const handleResetView = () => {
+    if (!cameraRef.current || !controlsRef.current) return;
+    cameraRef.current.position.copy(initialCamPosRef.current);
+    controlsRef.current.target.copy(initialTargetRef.current);
+    controlsRef.current.update();
+  };
+
+  const handleCaptureFrame = () => {
+    const canvas = rendererRef.current?.domElement;
+    if (!canvas || !onCaptureToChat) return;
+    const dataUrl = canvas.toDataURL('image/png');
+    onCaptureToChat(dataUrl, `${file.name} (3D 视口快照)`);
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-[#121317]">
+      {/* 3D Viewport Studio Header */}
+      <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[11.5px] select-none">
+        <div className="flex min-w-0 items-center gap-2">
+          <Box size={14} className="shrink-0 text-[#38bdf8]" />
+          <span className="truncate font-mono-tabular font-semibold text-[var(--dcc-text)]">
+            {file.name}
+          </span>
+          <span className="shrink-0 rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[10px] uppercase text-[var(--dcc-secondary)]">
+            {file.ext.replace('.', '')} · {formatBytes(file.sizeBytes)}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setWireframe((v) => !v)}
+            className={`rounded-[7px] border px-2 py-1 text-[11px] transition-colors ${
+              wireframe
+                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            线框
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowGrid((v) => !v)}
+            title="显示/隐藏世界网格与坐标轴"
+            className={`grid h-[26px] w-[26px] place-items-center rounded-[7px] border ${
+              showGrid
+                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)]'
+            }`}
+          >
+            <Grid3x3 size={12} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setTurntable((v) => !v)}
+            className={`rounded-[7px] border px-2 py-1 text-[11px] transition-colors ${
+              turntable
+                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            转台
+          </button>
+          <button
+            type="button"
+            onClick={handleResetView}
+            title="重置摄像机视角"
+            className="grid h-[26px] w-[26px] place-items-center rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+          >
+            <RotateCcw size={12} />
+          </button>
+          {onCaptureToChat && (
+            <button
+              type="button"
+              onClick={handleCaptureFrame}
+              className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
+            >
+              <Camera size={11.5} />
+              <span>截帧微调</span>
+            </button>
+          )}
+          {file.mediaUrl && (
+            <a
+              href={file.mediaUrl}
+              download={file.name}
+              className="grid h-[26px] w-[26px] place-items-center rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+              title="下载原始模型资产"
+            >
+              <Download size={12} />
+            </a>
+          )}
+        </div>
+      </div>
+
+      {/* WebGL Interactive Canvas */}
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
+
+        {loading && (
+          <div className="pointer-events-none absolute inset-0 grid place-items-center bg-[#121317]/80 text-[12.5px] text-white/80">
+            <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/60 px-4 py-2">
+              <RefreshCw size={13} className="animate-spin text-[#38bdf8]" />
+              <span>正在解码 3D 几何体与骨骼动画 ({file.name})…</span>
+            </div>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="absolute inset-0 grid place-items-center bg-[#121317]/90 p-6">
+            <div className="max-w-[380px] space-y-2 rounded-[12px] border border-white/10 bg-[#1b1c22] p-4 text-center text-[12.5px] text-white/85">
+              <div className="font-semibold text-[#f87171]">3D 模型解析失败</div>
+              <div className="font-mono-tabular text-[11.5px] text-white/60">{errorMsg}</div>
+            </div>
+          </div>
+        )}
+
+        {/* Bottom-Left Geometry Telemetry Overlay */}
+        {!loading && !errorMsg && (
+          <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-2 rounded-[9px] border border-white/10 bg-black/65 px-3 py-1.5 font-mono-tabular text-[10.5px] text-white/85 backdrop-blur-sm">
+            <span>Meshes: {stats.meshes}</span>
+            <span>·</span>
+            <span>Verts: {stats.vertices.toLocaleString()}</span>
+            <span>·</span>
+            <span>Tris: {stats.triangles.toLocaleString()}</span>
+            <span>·</span>
+            <span>BBox: {stats.boundsText}</span>
+            <span className="text-white/50">· 左键旋转 / 右键平移 / 滚轮缩放</span>
+          </div>
+        )}
+      </div>
+
+      {/* Skinned / Keyframe Animation Transport Bar (Appears automatically for animated FBX / GLB!) */}
+      {stats.clips.length > 0 && (
+        <div className="flex h-[40px] shrink-0 items-center gap-2.5 border-t border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[11.5px]">
+          <button
+            type="button"
+            onClick={() => setAnimPlaying((p) => !p)}
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]"
+          >
+            {animPlaying ? <Pause size={12} /> : <Play size={12} />}
+          </button>
+
+          {stats.clips.length > 1 && (
+            <select
+              value={activeClipIdx}
+              onChange={(e) => handleSelectClip(Number(e.target.value))}
+              className="h-7 max-w-[140px] rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-text)]"
+            >
+              {stats.clips.map((name, i) => (
+                <option key={`${name}-${i}`} value={i}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <input
+            type="range"
+            min={0}
+            max={Math.max(0.01, stats.durationSec)}
+            step={0.01}
+            value={Math.min(scrubTime, stats.durationSec || 0.01)}
+            onChange={(e) => handleScrub(Number(e.target.value))}
+            className="h-1.5 min-w-0 flex-1 accent-[#38bdf8]"
+          />
+
+          <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+            {scrubTime.toFixed(2)}s / {stats.durationSec.toFixed(2)}s (F
+            {Math.max(1, Math.round(scrubTime * 24) + 1)})
+          </span>
+
+          <button
+            type="button"
+            onClick={() => setAnimSpeed((s) => (s === 1 ? 0.5 : s === 0.5 ? 2 : 1))}
+            className="h-6 rounded border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]"
+          >
+            {animSpeed}x
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function HdrExrPreviewSurface({
+  file,
+  onCaptureToChat,
+}: {
+  file: LoadedWorkspaceFile;
+  onCaptureToChat?: (dataUrl: string, label: string) => void;
+}) {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
+  const sceneRef = useRef<THREE.Scene | null>(null);
+  const camRef = useRef<THREE.OrthographicCamera | null>(null);
+
+  const [exposureEv, setExposureEv] = useState(0);
+  const [resolutionText, setResolutionText] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [errText, setErrText] = useState<string | null>(null);
+
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    const scene = sceneRef.current;
+    const cam = camRef.current;
+    if (!renderer || !scene || !cam) return;
+    renderer.toneMappingExposure = Math.pow(2, exposureEv);
+    renderer.render(scene, cam);
+  }, [exposureEv]);
+
+  useEffect(() => {
+    const container = mountRef.current;
+    const url = file.mediaUrl;
+    if (!container || !url) return;
+
+    let cancelled = false;
+    setLoading(true);
+    setErrText(null);
+
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      preserveDrawingBuffer: true,
+    });
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.0;
+    rendererRef.current = renderer;
+
+    const scene = new THREE.Scene();
+    sceneRef.current = scene;
+    const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    camRef.current = cam;
+
+    let loadedTex: THREE.DataTexture | null = null;
+    const loadHdr = async () => {
+      try {
+        const isHdr = file.ext.toLowerCase() === '.hdr';
+        const tex = isHdr
+          ? await new RGBELoader().loadAsync(url)
+          : await new EXRLoader().loadAsync(url);
+        if (cancelled) {
+          tex.dispose();
+          return;
+        }
+        loadedTex = tex;
+        const imgW = tex.image?.width || 1024;
+        const imgH = tex.image?.height || 576;
+        setResolutionText(`${imgW} × ${imgH} · Linear Float HDR`);
+
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(imgW, imgH));
+        const outW = Math.max(240, Math.round(imgW * scale));
+        const outH = Math.max(160, Math.round(imgH * scale));
+        renderer.setSize(outW, outH);
+        renderer.domElement.style.maxWidth = '100%';
+        renderer.domElement.style.maxHeight = '100%';
+        renderer.domElement.style.height = 'auto';
+        renderer.domElement.style.width = 'auto';
+        renderer.domElement.style.borderRadius = '10px';
+
+        const quad = new THREE.Mesh(
+          new THREE.PlaneGeometry(2, 2),
+          new THREE.MeshBasicMaterial({ map: tex }),
+        );
+        scene.add(quad);
+        container.innerHTML = '';
+        container.appendChild(renderer.domElement);
+        renderer.render(scene, cam);
+        setLoading(false);
+      } catch (err) {
+        if (!cancelled) {
+          setErrText(err instanceof Error ? err.message : String(err));
+          setLoading(false);
+        }
+      }
+    };
+
+    void loadHdr();
+
+    return () => {
+      cancelled = true;
+      loadedTex?.dispose();
+      renderer.dispose();
+    };
+  }, [file.path, file.mediaUrl, file.ext]);
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-[#111114]">
+      <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[11.5px]">
+        <div className="flex min-w-0 items-center gap-2">
+          <Sun size={14} className="shrink-0 text-[#f59e0b]" />
+          <span className="truncate font-mono-tabular font-semibold text-[var(--dcc-text)]">
+            {file.name}
+          </span>
+          {resolutionText && (
+            <span className="hidden font-mono-tabular text-[10.5px] text-[var(--dcc-muted)] sm:inline">
+              {resolutionText}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
+            EV {exposureEv >= 0 ? `+${exposureEv.toFixed(1)}` : exposureEv.toFixed(1)}
+          </span>
+          <input
+            type="range"
+            min={-3.5}
+            max={3.5}
+            step={0.1}
+            value={exposureEv}
+            onChange={(e) => setExposureEv(Number(e.target.value))}
+            className="w-20 accent-[#f59e0b]"
+          />
+          {onCaptureToChat && (
+            <button
+              type="button"
+              onClick={() => {
+                const canvas = rendererRef.current?.domElement;
+                if (canvas) {
+                  onCaptureToChat(canvas.toDataURL('image/png'), `${file.name} (EV ${exposureEv})`);
+                }
+              }}
+              className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)]"
+            >
+              <Camera size={11.5} />
+              <span>引用到对话</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-5">
+        <div ref={mountRef} className="flex max-h-full max-w-full items-center justify-center" />
+        {loading && (
+          <div className="text-[12.5px] text-white/75">正在解码线性 OpenEXR / HDR 通道…</div>
+        )}
+        {errText && <div className="text-[12.5px] text-[#f87171]">{errText}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function UniversalAssetViewport({
+  file,
+  agentName = '光仔',
+  onOpenFile,
+  onAskAgentToGenerate,
+  onCaptureToChat,
+}: {
+  file: LoadedWorkspaceFile;
+  agentName?: string;
+  onOpenFile: (path: string, title?: string) => void;
+  onAskAgentToGenerate: (prompt: string) => void;
+  onCaptureToChat?: (dataUrl: string, label: string) => void;
+}) {
+  const [htmlSourceMode, setHtmlSourceMode] = useState(false);
+
+  // 1. Not-Yet-Exported / Planned File Inspector (Zero HTTP 400!)
+  if (file.exists === false) {
+    const extLabel = (file.ext || '.asset').replace('.', '').toUpperCase();
+    return (
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-[var(--dcc-canvas)] p-5">
+        <div className="mx-auto w-full max-w-[620px] space-y-4">
+          <div className="rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-4">
+            <div className="flex items-start gap-3">
+              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-[10px] bg-[var(--dcc-active)] text-[#f59e0b]">
+                <Box size={18} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono-tabular text-[14px] font-semibold text-[var(--dcc-text)]">
+                    {file.name}
+                  </span>
+                  <span className="rounded-full border border-[#f59e0b]/40 bg-[#f59e0b]/10 px-2 py-0.5 font-mono-tabular text-[10px] font-medium text-[#f59e0b]">
+                    待导出 / 尚未落盘 ({extLabel})
+                  </span>
+                </div>
+                <p className="mt-1 text-[12.5px] leading-[1.6] text-[var(--dcc-secondary)]">
+                  该文件是对话中提到的计划产物路径（<code className="font-mono-tabular">{file.path}</code>
+                  ），当前磁盘上尚未生成实体文件。你可以一键让 {agentName} 立即生成或导出该文件，或直接预览下方已落盘的同目录 3D 模型与渲染资产。
+                </p>
+
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onAskAgentToGenerate(
+                        `请帮我生成并导出文件 \`${file.path}\`（如对应 DCC 在线请按当前规范导出，完成后附上可预览链接）。`,
+                      )
+                    }
+                    className="inline-flex h-[30px] items-center gap-1.5 rounded-[8px] bg-[var(--dcc-send-bg)] px-3 text-[12px] font-medium text-[var(--dcc-send-fg)] transition-opacity hover:opacity-90"
+                  >
+                    <Zap size={12.5} />
+                    <span>让 {agentName} 立即生成 / 导出 {file.name}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {(file.relatedFiles?.length ?? 0) > 0 && (
+            <div className="space-y-2">
+              <div className="text-[12px] font-semibold text-[var(--dcc-secondary)]">
+                工作区中已落盘、可直接交互预览的 3D 模型与资产 ({file.relatedFiles!.length})
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {file.relatedFiles!.map((rel) => (
+                  <button
+                    key={rel.path}
+                    type="button"
+                    onClick={() => onOpenFile(rel.path, rel.name)}
+                    className="flex items-center justify-between gap-2.5 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-2.5 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      {rel.mediaKind === 'model3d' ? (
+                        <Box size={14} className="shrink-0 text-[#38bdf8]" />
+                      ) : rel.mediaKind === 'video' ? (
+                        <Film size={14} className="shrink-0 text-[#a78bfa]" />
+                      ) : rel.mediaKind === 'image' || rel.mediaKind === 'hdr_image' ? (
+                        <ImageIcon size={14} className="shrink-0 text-[#22c55e]" />
+                      ) : (
+                        <FileText size={14} className="shrink-0 text-[var(--dcc-secondary)]" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
+                          {rel.name}
+                        </div>
+                        <div className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+                          {rel.mediaKind?.toUpperCase()} · {formatBytes(rel.sizeBytes)}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-[11px] text-[var(--dcc-link)]">预览 →</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // 2. Interactive Three.js WebGL 3D Model Viewport (`.fbx`, `.glb`, `.gltf`, `.obj`, `.stl`, `.ply`, `.dae`, `.usdz`)
+  if (file.mediaKind === 'model3d') {
+    return <ThreeDModelSurface file={file} onCaptureToChat={onCaptureToChat} />;
+  }
+
+  // 3. Linear Float OpenEXR / Radiance HDR Preview (`.exr`, `.hdr`)
+  if (file.mediaKind === 'hdr_image') {
+    return <HdrExrPreviewSurface file={file} onCaptureToChat={onCaptureToChat} />;
+  }
+
+  // 4. Interactive Directory & Studio Asset Gallery (`P:/tmp/dcc_buddy_e2e/` etc.)
+  if (file.mediaKind === 'directory') {
+    const entries: DirectoryPreviewEntry[] = file.directoryEntries ?? [];
+    return (
+      <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
+        <div className="flex h-[42px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[12px]">
+          <div className="flex min-w-0 items-center gap-2">
+            <FolderOpen size={14} className="shrink-0 text-[#f59e0b]" />
+            <span className="truncate font-mono-tabular font-semibold text-[var(--dcc-text)]">
+              {file.path}
+            </span>
+          </div>
+          <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+            {entries.length} 项资产
+          </span>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4">
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {entries.map((entry) => (
+              <button
+                key={entry.path}
+                type="button"
+                onClick={() => onOpenFile(entry.path, entry.name)}
+                className="group flex flex-col overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+              >
+                {entry.mediaKind === 'image' && entry.mediaUrl && (
+                  <div className="h-[112px] w-full overflow-hidden border-b border-[var(--dcc-divider)] bg-[#111114]">
+                    <img
+                      src={entry.mediaUrl}
+                      alt={entry.name}
+                      loading="lazy"
+                      className="h-full w-full object-cover transition-transform group-hover:scale-[1.02]"
+                    />
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 p-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    {entry.isDir ? (
+                      <FolderOpen size={14} className="shrink-0 text-[#f59e0b]" />
+                    ) : entry.mediaKind === 'model3d' ? (
+                      <Box size={14} className="shrink-0 text-[#38bdf8]" />
+                    ) : entry.mediaKind === 'video' ? (
+                      <Film size={14} className="shrink-0 text-[#a78bfa]" />
+                    ) : entry.mediaKind === 'hdr_image' ? (
+                      <Sun size={14} className="shrink-0 text-[#f59e0b]" />
+                    ) : (
+                      <FileCode2 size={14} className="shrink-0 text-[var(--dcc-secondary)]" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
+                        {entry.name}
+                      </div>
+                      <div className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+                        {entry.isDir
+                          ? '文件夹'
+                          : `${(entry.mediaKind || entry.ext || 'file').toUpperCase()} · ${formatBytes(entry.sizeBytes)}`}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 5. HTML Live Sandbox + Source Dual Viewer (`krita_showcase.html`, interactive HTML reports)
+  if (file.mediaKind === 'html') {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
+        <div className="flex h-[42px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[12px]">
+          <span className="truncate font-mono-tabular font-semibold text-[var(--dcc-text)]">
+            {file.name}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setHtmlSourceMode((v) => !v)}
+              className="inline-flex h-[26px] items-center gap-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)]"
+            >
+              {htmlSourceMode ? <Eye size={12} /> : <Code2 size={12} />}
+              <span>{htmlSourceMode ? '实时渲染预览' : '查看源码'}</span>
+            </button>
+          </div>
+        </div>
+        {htmlSourceMode ? (
+          <pre className="flex-1 overflow-auto bg-[var(--dcc-code-block)] p-3.5 font-mono-tabular text-[12px] leading-[1.6] text-[var(--dcc-text)]">
+            {file.content}
+          </pre>
+        ) : (
+          <iframe
+            src={file.mediaUrl || undefined}
+            srcDoc={!file.mediaUrl ? file.content : undefined}
+            title={file.name}
+            sandbox="allow-scripts allow-same-origin"
+            className="h-full w-full flex-1 border-0 bg-white"
+          />
+        )}
+      </div>
+    );
+  }
+
+  // 6. Native PDF Reader
+  if (file.mediaKind === 'pdf' && file.mediaUrl) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
+        <div className="flex h-[40px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[12px]">
+          <span className="truncate font-mono-tabular font-semibold text-[var(--dcc-text)]">
+            {file.name}
+          </span>
+          <a
+            href={file.mediaUrl}
+            download={file.name}
+            className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-1 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+          >
+            <Download size={11.5} />
+            <span>下载 PDF</span>
+          </a>
+        </div>
+        <iframe src={file.mediaUrl} title={file.name} className="h-full w-full flex-1 border-0" />
+      </div>
+    );
+  }
+
+  // 7. Studio Audio Preview (`.mp3`, `.wav`, `.flac`, `.ogg`)
+  if (file.mediaKind === 'audio' && file.mediaUrl) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center bg-[var(--dcc-canvas)] p-6">
+        <div className="w-full max-w-[440px] space-y-4 rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-5">
+          <div className="flex items-center gap-3">
+            <div className="grid h-10 w-10 place-items-center rounded-[10px] bg-[var(--dcc-active)] text-[var(--dcc-text)]">
+              <Volume2 size={18} />
+            </div>
+            <div className="min-w-0">
+              <div className="truncate font-mono-tabular text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                {file.name}
+              </div>
+              <div className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+                {file.ext.toUpperCase()} · {formatBytes(file.sizeBytes)}
+              </div>
+            </div>
+          </div>
+          <audio src={file.mediaUrl} controls className="w-full" />
+        </div>
+      </div>
+    );
+  }
+
+  // 8. DCC Proprietary Scene & USD/Alembic/VDB Asset Inspector (`.ma`, `.mb`, `.blend`, `.hip`, `.usd*`, `.abc`, `.vdb`)
+  const dccInfo = inferDccOwnerFromExt(file.ext);
+  return (
+    <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
+      <div className="flex h-[42px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[12px]">
+        <div className="flex min-w-0 items-center gap-2">
+          <Sparkles size={13.5} className="shrink-0 text-[#38bdf8]" />
+          <span className="truncate font-mono-tabular font-semibold text-[var(--dcc-text)]">
+            {file.name}
+          </span>
+          <span className="rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+            {dccInfo.label} · {formatBytes(file.sizeBytes)}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            onAskAgentToGenerate(
+              `请在 ${dccInfo.label} 中打开工程文件 \`${file.path}\`，并导出一份供侧边栏 3D 视口直接交互预览的 \`.glb\` 或 \`.fbx\` 副本。`,
+            )
+          }
+          className="inline-flex h-[26px] items-center gap-1 rounded-[7px] bg-[var(--dcc-send-bg)] px-2.5 text-[11px] font-medium text-[var(--dcc-send-fg)]"
+        >
+          <Box size={11.5} />
+          <span>转译 3D 视口预览</span>
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-auto bg-[var(--dcc-code-block)] p-4 font-mono-tabular text-[12px] leading-[1.6] text-[var(--dcc-text)]">
+        <pre className="whitespace-pre-wrap">{file.content}</pre>
+      </div>
+    </div>
+  );
+}
