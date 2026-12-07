@@ -1,0 +1,165 @@
+/**
+ * Single-responsibility Platform & Transport Adapter.
+ *
+ * Isolates Tauri desktop capabilities from pure HTTP / Mobile Web / DCC AuroraView
+ * surfaces and eliminates hardcoded `127.0.0.1` multi-port assumptions when the
+ * workbench is accessed remotely or from a mobile browser over HTTP/HTTPS.
+ */
+
+export type WorkbenchPlatformSurface =
+  | 'desktop-tauri'
+  | 'dcc-auroraview'
+  | 'mobile-web'
+  | 'desktop-web';
+
+export interface PlatformCapabilities {
+  surface: WorkbenchPlatformSurface;
+  isTauri: boolean;
+  isAuroraDock: boolean;
+  isMobileWeb: boolean;
+  isRemoteOrigin: boolean;
+  canManageNativeTrayAndPet: boolean;
+  canEmbedNativeChildWebview: boolean;
+  canProvisionLocalAgentFiles: boolean;
+}
+
+const DEV_PREVIEW_PORTS = new Set(['1420', '4173', '5173']);
+
+export function isTauriShell(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+export function isLoopbackHostname(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase();
+  return h === '127.0.0.1' || h === 'localhost' || h === '::1' || h === '[::1]';
+}
+
+/**
+ * Resolve the authoritative CueMesh HTTP origin without hardcoding `127.0.0.1:7474`
+ * on mobile or LAN/Tailscale browsers:
+ * 1. Explicit `?cuemesh=` URL parameter or `localStorage.cuemesh_base_url`.
+ * 2. When served directly by `cuemesh` over HTTP/HTTPS (any non-Vite port, or any
+ *    non-loopback host whose port is not a local Vite dev server), return same-origin
+ *    `window.location.origin` so single-port routing & `HttpOnly` session cookies work.
+ * 3. When previewing via Vite dev/preview (`:1420` / `:4173`) over a LAN IP
+ *    (e.g. `http://192.168.1.20:4173`), target `http://192.168.1.20:7474`.
+ * 4. Desktop Tauri & local dev fallback: `http://127.0.0.1:7474`.
+ */
+export function resolveCueMeshOrigin(): string {
+  if (typeof window === 'undefined') {
+    return 'http://127.0.0.1:7474';
+  }
+
+  try {
+    const qs = new URLSearchParams(window.location.search);
+    const fromQuery = qs.get('cuemesh');
+    if (fromQuery && /^https?:\/\//i.test(fromQuery)) {
+      return fromQuery.trim().replace(/\/+$/, '');
+    }
+  } catch {
+    // Ignore malformed query string
+  }
+
+  try {
+    const saved = window.localStorage.getItem('cuemesh_base_url');
+    if (saved && /^https?:\/\//i.test(saved)) {
+      return saved.trim().replace(/\/+$/, '');
+    }
+  } catch {
+    // Storage unavailable in private sandbox
+  }
+
+  if (!isTauriShell() && /^https?:$/i.test(window.location.protocol)) {
+    const { protocol, hostname, port, origin } = window.location;
+    if (!DEV_PREVIEW_PORTS.has(port)) {
+      return origin.replace(/\/+$/, '');
+    }
+    if (!isLoopbackHostname(hostname)) {
+      return `${protocol}//${hostname}:7474`;
+    }
+  }
+
+  return 'http://127.0.0.1:7474';
+}
+
+/**
+ * Resolve the optional desktop Studio Companion Bridge URL.
+ * Returns `null` when accessed from a remote/mobile non-loopback host so callers
+ * route exclusively through CueMesh's single-port HTTP endpoints (`/api/v1/...`).
+ */
+export function resolveLocalStudioBridgeOrigin(): string | null {
+  if (typeof window !== 'undefined' && !isTauriShell()) {
+    if (!isLoopbackHostname(window.location.hostname)) {
+      return null;
+    }
+    const qs = new URLSearchParams(window.location.search);
+    if (qs.get('mobile') === '1') {
+      return null;
+    }
+  }
+  return 'http://127.0.0.1:17475';
+}
+
+/**
+ * Build a single-port streamable asset URL (`/api/v1/files/stream?path=...`)
+ * playable on both Mobile Safari/Chrome (HTTP Range) and Desktop WebGL/Video.
+ */
+export function resolveWorkspaceStreamUrl(filePath: string): string {
+  const clean = filePath.trim();
+  if (/^(https?:|blob:|data:)/i.test(clean)) {
+    return clean;
+  }
+  const cuemesh = resolveCueMeshOrigin();
+  return `${cuemesh}/api/v1/files/stream?path=${encodeURIComponent(clean)}`;
+}
+
+/**
+ * Detect current platform surface & UI capabilities given `viewportWidth`.
+ */
+export function detectPlatformCapabilities(viewportWidth?: number): PlatformCapabilities {
+  const isTauri = isTauriShell();
+  let isAuroraDock = false;
+  let forcedMobile = false;
+  let isRemoteOrigin = false;
+  let mobileUa = false;
+
+  if (typeof window !== 'undefined') {
+    const qs = new URLSearchParams(window.location.search);
+    const surface = (qs.get('surface') || '').toLowerCase();
+    isAuroraDock =
+      Boolean((qs.get('dccHost') || '').trim()) ||
+      surface === 'auroraview' ||
+      surface === 'dcc-dock';
+    forcedMobile = qs.get('mobile') === '1' || surface === 'mobile';
+    isRemoteOrigin = !isTauri && !isLoopbackHostname(window.location.hostname);
+    mobileUa = /iphone|ipad|ipod|android|mobile/i.test(window.navigator.userAgent || '');
+  }
+
+  const width =
+    typeof viewportWidth === 'number'
+      ? viewportWidth
+      : typeof window !== 'undefined'
+        ? window.innerWidth
+        : 1440;
+
+  const isMobileWeb = !isTauri && !isAuroraDock && (forcedMobile || width < 768 || (mobileUa && width < 960));
+
+  const surface: WorkbenchPlatformSurface = isAuroraDock
+    ? 'dcc-auroraview'
+    : isTauri
+      ? 'desktop-tauri'
+      : isMobileWeb
+        ? 'mobile-web'
+        : 'desktop-web';
+
+  return {
+    surface,
+    isTauri,
+    isAuroraDock,
+    isMobileWeb,
+    isRemoteOrigin,
+    canManageNativeTrayAndPet: isTauri,
+    canEmbedNativeChildWebview: isTauri,
+    canProvisionLocalAgentFiles: isTauri || !isRemoteOrigin,
+  };
+}

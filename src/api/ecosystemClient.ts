@@ -1,4 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
+import {
+  resolveCueMeshOrigin,
+  resolveLocalStudioBridgeOrigin,
+} from '../platform/platformAdapter';
 import type {
   BeginWecomScanResponse,
   DccMcpBindingPolicy,
@@ -9,30 +13,25 @@ import type {
   WecomInstallation,
   WecomScanStatusResponse,
 } from '../types/ecosystem';
-import { isTauriRuntime, LIVE_BRIDGE_HTTP } from './workbenchCommands';
+import { isTauriRuntime } from './workbenchCommands';
 
-const CUEMESH_DEFAULT_HTTP = 'http://127.0.0.1:7474';
-
-function resolveCueMeshBase(): string {
-  if (typeof window !== 'undefined') {
-    const saved = window.localStorage.getItem('cuemesh_base_url');
-    if (saved && /^https?:\/\//i.test(saved)) {
-      return saved.replace(/\/+$/, '');
-    }
-  }
-  return CUEMESH_DEFAULT_HTTP;
+function resolveCandidateBases(): string[] {
+  const primary = resolveCueMeshOrigin();
+  const bridge = resolveLocalStudioBridgeOrigin();
+  return bridge && bridge !== primary ? [primary, bridge] : [primary];
 }
 
 async function fetchJsonWithBridgeFallback<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const bases = [resolveCueMeshBase(), LIVE_BRIDGE_HTTP];
+  const bases = resolveCandidateBases();
   let lastError: Error | null = null;
   for (const base of bases) {
     try {
       const resp = await fetch(`${base}${path}`, {
         ...init,
+        credentials: 'include',
         headers: {
           Accept: 'application/json',
           ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
