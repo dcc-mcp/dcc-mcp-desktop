@@ -2,6 +2,36 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.2](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.1...v0.1.2) (2026-12-07)
+
+
+### Features
+
+* add multi-archetype CueMesh UI kit and team workboard ([#12](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/12)) ([dc09ebd](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/dc09ebd616415847e6cd99f4174a573ed61f61c1))
+* bootstrap desktop gateway client ([6d891dd](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6d891dd2c42ccf37796df1a3166ab64b8cabf249))
+* **branding:** bundle 34 high-definition multi-color official DCC vector logos ([#18](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/18)) ([8e0bf6b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8e0bf6bb8ff579773cca8cc42120acd02986a8ea))
+* **buddy:** integrate dcc-buddy-daemon sidecar, live WS/SSE status stream, DCC Buddy branding, and vx.lock ([#14](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/14)) ([66bcf63](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/66bcf63f9f67b076d57639970c2b6676bf4041fc))
+* host gateway, control plane, and marketplace in-process via dcc-mcp-sdk ([#13](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/13)) ([fe22f6e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/fe22f6ee6bfa790f653e754fee27929a19420d87))
+* implement desktop release pipeline ([#1](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/1)) ([4abfbc3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/4abfbc3c8202bac54584d127666d2791928f7115))
+* integrate cross-platform brand assets ([02f8c03](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/02f8c0394c24e10f6866853cf9edeea9534c57d0))
+* integrate personal agent workspace with CueMesh chat ([#8](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/8)) ([f472f15](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/f472f15e3be25623ff5d828bbc3f9ded7505cb35))
+* **mobile:** add Cloud Relay 4G/5G reverse tunnel UI and /r/&lt;node_id&gt; prefix routing ([#23](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/23)) ([8f38b17](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8f38b17b60573c5804ce413348f9eb11b7866fe2))
+* **mobile:** add single-port mobile HTTP workbench, PlatformAdapter, and Magpie artifact viewer ([#21](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/21)) ([1ad72e5](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/1ad72e52d367e86d0d0296792033cba989ae5d97))
+* refine tray quick panel interaction ([6123397](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6123397d16f214d57fe6e08918a7b73e3759fc79))
+* **release:** automate 4-platform CI releases, release-please versioning, and client auto-updater ([#24](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/24)) ([3732aaa](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/3732aaace4b44ad8c379724fb09fd45ad8571145))
+* upgrade sidecars to v0.22.5/v0.23.4, route mobile/web workbench, and sort multi-version DCC scan ([#26](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/26)) ([d4421a2](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/d4421a2cf1df45c17df37f3478c2fbc379410e17))
+* **viewport:** add universal 3D model, HDR EXR, and directory asset previewer ([#19](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/19)) ([2067919](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2067919c4d2db4657d3c039f03cb3a7f4990369c))
+* **workbench:** add Personal Agent multi-lane studio workbench and Maya/Blender shared-brain sync ([#20](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/20)) ([0dfdb4a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/0dfdb4a1e3381cd18bd87d00f6b35f2d3a06156b))
+
+
+### Bug Fixes
+
+* build and verify signed updater assets for every platform ([#10](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/10)) ([85cafcc](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/85cafcc95047ad0333cf561b1117bbb50e1cab06))
+* bundle the official Ubuntu 22.04 sidecars ([6ffb9d9](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6ffb9d9c091714ce7d521d3c46d0e4b223d6e04b))
+* execute bridge installs and smoke test native sidecars ([a11f4b7](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a11f4b70e9e50462e7a0d458df39e3ace2edc66c))
+* normalize release tag versions ([#2](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/2)) ([ed44f81](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ed44f8138c4c96b4896a25edd223165db54f5b3c))
+* use the standalone CLI sidecar for provisioning ([d46402f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/d46402f7c99094d78a2f941dc97e2372bf86b9d5))
+
 ## [0.1.1] - 2026-12-07
 
 ### Features
