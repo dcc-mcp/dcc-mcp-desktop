@@ -14,10 +14,8 @@ import {
   PanelRight,
   PanelRightOpen,
 } from 'lucide-react';
-import {
-  AttachedFileCardList,
-  ProgressiveThoughtDisclosure,
-} from '../../components/AgUiWidgets';
+import { AttachedFileCardList } from '../../components/AgUiWidgets';
+import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
 import {
   DCC_ECOSYSTEM_CATALOG,
   DCC_OFFICIAL_LOGO_MAP,
@@ -111,6 +109,7 @@ const TurnItem = memo(function TurnItem({
   const { t } = useTranslation();
   const {
     chatSkin,
+    reasoningDisplayMode,
     instances,
     setComposerText,
     setQuotedSelection,
@@ -284,95 +283,91 @@ const TurnItem = memo(function TurnItem({
         </div>
       )}
 
-      {/* 2. Assistant Turn — Progressive Auto-Collapsing Thought Accordion + Skin-Aware Surface */}
+      {/* 2. Assistant Turn — Minimalist Default-Collapsed Activity Trace + Skin-Aware Surface */}
       <div className="space-y-1.5">
-        <ProgressiveThoughtDisclosure
+        <ActivityTraceDisclosure
           thoughtText={turn.thoughtText}
           thoughtDurationSec={turn.thoughtDurationSec}
           steps={turn.steps}
           streaming={turn.streaming}
           hasReplyText={Boolean(turn.replyMarkdown)}
+          displayMode={reasoningDisplayMode}
           onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
         />
 
-        <div className={`min-w-0 ${resolveAssistantSurfaceClass(chatSkin)}`}>
-          {turn.streaming && !turn.replyMarkdown && !turn.errorText && (
-            <div className="flex items-center gap-2 py-0.5 text-[13.5px] text-[var(--dcc-muted)]">
-              <span className="dcc-pulse h-1.5 w-1.5 rounded-full bg-[var(--dcc-text)]" />
-              <span>正在响应…</span>
-            </div>
-          )}
-
-          {turn.replyMarkdown && (
-            <RichMarkdown
-              content={turn.replyMarkdown}
-              onOpenFile={async (filePath) => {
-                const media = resolvePreviewableMediaUrl(filePath);
-                if (media) {
-                  openMediaInRightPane(
-                    media.url,
-                    filePath.split(/[/\\]/).pop() || 'Media',
-                    media.kind,
-                  );
-                  return;
-                }
-                const prevToast = useWorkbenchStore.getState().toastMessage;
-                await openFileInRightPane(filePath);
-                const afterToast = useWorkbenchStore.getState().toastMessage;
-                if (
-                  afterToast &&
-                  afterToast !== prevToast &&
-                  /HTTP 404/i.test(afterToast) &&
-                  !/[/\\:]/.test(filePath)
-                ) {
-                  const combined = `${turn.userText}\n${turn.replyMarkdown}`;
-                  const ghMatch =
-                    combined.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i) ||
-                    combined.match(/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\b/);
-                  if (ghMatch?.[1] && !ghMatch[1].startsWith('P:')) {
-                    openBrowserTab(
-                      `https://github.com/${ghMatch[1]}/search?q=${encodeURIComponent(filePath)}`,
-                      `${ghMatch[1]} · ${filePath}`,
+        {(Boolean(turn.replyMarkdown) || Boolean(turn.errorText)) && (
+          <div className={`min-w-0 ${resolveAssistantSurfaceClass(chatSkin)}`}>
+            {turn.replyMarkdown && (
+              <RichMarkdown
+                content={turn.replyMarkdown}
+                onOpenFile={async (filePath) => {
+                  const media = resolvePreviewableMediaUrl(filePath);
+                  if (media) {
+                    openMediaInRightPane(
+                      media.url,
+                      filePath.split(/[/\\]/).pop() || 'Media',
+                      media.kind,
                     );
+                    return;
                   }
-                }
-              }}
-              onOpenWebLink={(url, label) => {
-                const media = resolvePreviewableMediaUrl(url);
-                if (media) {
-                  openMediaInRightPane(media.url, label || url.split('/').pop(), media.kind);
-                  return;
-                }
-                const title = (label || url)
-                  .replace(/^https?:\/\//i, '')
-                  .slice(0, 32);
-                openBrowserTab(url, title);
-              }}
-              onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
-              onZoomImage={(url) => setLightboxImageUrl(url)}
-              onPinImageToBrowser={(url, title) => {
-                const media = resolvePreviewableMediaUrl(url);
-                openMediaInRightPane(url, title, media?.kind || 'image');
-              }}
-              onQuoteImageToChat={(url, label) => void captureBrowserImageToChat(url, label)}
-              onSelectAgUiChoice={(choiceText, mode) => {
-                if (mode === 'send') {
-                  void sendPrompt(choiceText);
-                } else {
-                  setComposerText(choiceText);
-                  showToast('已将选项填入对话框，可补充说明后发送');
-                }
-              }}
-            />
-          )}
+                  const prevToast = useWorkbenchStore.getState().toastMessage;
+                  await openFileInRightPane(filePath);
+                  const afterToast = useWorkbenchStore.getState().toastMessage;
+                  if (
+                    afterToast &&
+                    afterToast !== prevToast &&
+                    /HTTP 404/i.test(afterToast) &&
+                    !/[/\\:]/.test(filePath)
+                  ) {
+                    const combined = `${turn.userText}\n${turn.replyMarkdown}`;
+                    const ghMatch =
+                      combined.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i) ||
+                      combined.match(/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\b/);
+                    if (ghMatch?.[1] && !ghMatch[1].startsWith('P:')) {
+                      openBrowserTab(
+                        `https://github.com/${ghMatch[1]}/search?q=${encodeURIComponent(filePath)}`,
+                        `${ghMatch[1]} · ${filePath}`,
+                      );
+                    }
+                  }
+                }}
+                onOpenWebLink={(url, label) => {
+                  const media = resolvePreviewableMediaUrl(url);
+                  if (media) {
+                    openMediaInRightPane(media.url, label || url.split('/').pop(), media.kind);
+                    return;
+                  }
+                  const title = (label || url)
+                    .replace(/^https?:\/\//i, '')
+                    .slice(0, 32);
+                  openBrowserTab(url, title);
+                }}
+                onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
+                onZoomImage={(url) => setLightboxImageUrl(url)}
+                onPinImageToBrowser={(url, title) => {
+                  const media = resolvePreviewableMediaUrl(url);
+                  openMediaInRightPane(url, title, media?.kind || 'image');
+                }}
+                onQuoteImageToChat={(url, label) => void captureBrowserImageToChat(url, label)}
+                onSelectAgUiChoice={(choiceText, mode) => {
+                  if (mode === 'send') {
+                    void sendPrompt(choiceText);
+                  } else {
+                    setComposerText(choiceText);
+                    showToast('已将选项填入对话框，可补充说明后发送');
+                  }
+                }}
+              />
+            )}
 
-          {turn.errorText && (
-            <div className="mt-2 flex items-start gap-2 rounded-[10px] border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-[12.5px] text-[#ef4444]">
-              <AlertCircle size={14} className="mt-0.5 shrink-0" />
-              <span className="font-mono-tabular">{turn.errorText}</span>
-            </div>
-          )}
-        </div>
+            {turn.errorText && (
+              <div className="mt-2 flex items-start gap-2 rounded-[10px] border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-[12.5px] text-[#ef4444]">
+                <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                <span className="font-mono-tabular">{turn.errorText}</span>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Quiet Action Bar */}
         {!turn.streaming && (turn.replyMarkdown || turn.errorText) && (

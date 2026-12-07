@@ -39,6 +39,7 @@ import {
 import { speakCompanionReply } from '../api/voiceClient';
 import i18n, { getLocaleMeta, normalizeLocaleCode, setAppLocale } from '../i18n';
 import type { DetectedAgent, IngressMode } from '../types/agent';
+import type { ReasoningDisplayMode } from '../types/ecosystem';
 import type {
   ActivePersonalLane,
   AgentDccAffinity,
@@ -143,6 +144,7 @@ interface PersistedPrefs {
   brightness?: number;
   chatSkin?: ChatSkinId;
   chatFont?: ChatFontPreset;
+  reasoningDisplayMode?: ReasoningDisplayMode;
   locale?: UiLocale;
   voiceEngine?: VoiceEngineId;
   openAiApiKey?: string;
@@ -463,6 +465,7 @@ export interface WorkbenchState {
   brightness: number;
   chatSkin: ChatSkinId;
   chatFont: ChatFontPreset;
+  reasoningDisplayMode: ReasoningDisplayMode;
   locale: UiLocale;
   oraPhase: OraPhase;
   petWindowOpen: boolean;
@@ -588,6 +591,7 @@ export interface WorkbenchState {
   setBrightness: (value: number) => void;
   setChatSkin: (chatSkin: ChatSkinId) => void;
   setChatFont: (chatFont: ChatFontPreset) => void;
+  setReasoningDisplayMode: (mode: ReasoningDisplayMode) => void;
   setLocale: (locale: UiLocale) => void;
   setVoiceEngine: (engine: VoiceEngineId) => void;
   setOpenAiApiKey: (key: string) => void;
@@ -892,6 +896,11 @@ const initialTheme = initialPrefs.theme ?? 'dark';
 const initialBrightness = initialPrefs.brightness ?? 1;
 const initialChatSkin: ChatSkinId = initialPrefs.chatSkin ?? 'antigravity-studio';
 const initialChatFont: ChatFontPreset = initialPrefs.chatFont ?? 'codex-sans';
+const initialReasoningDisplayMode: ReasoningDisplayMode =
+  initialPrefs.reasoningDisplayMode === 'steps_only' ||
+  initialPrefs.reasoningDisplayMode === 'expanded'
+    ? initialPrefs.reasoningDisplayMode
+    : 'minimal';
 const initialLocale = normalizeLocaleCode(initialPrefs.locale ?? i18n.language ?? 'zh-CN');
 applyDocumentAppearance(initialTheme, initialBrightness, initialChatSkin, initialChatFont);
 if (i18n.language !== initialLocale) {
@@ -908,6 +917,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   brightness: initialBrightness,
   chatSkin: initialChatSkin,
   chatFont: initialChatFont,
+  reasoningDisplayMode: initialReasoningDisplayMode,
   locale: initialLocale,
   oraPhase: 'idle',
   petWindowOpen: false,
@@ -1095,6 +1105,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     savePrefs({ chatFont });
     applyDocumentAppearance(get().theme, get().brightness, get().chatSkin, chatFont);
     set({ chatFont });
+  },
+
+  setReasoningDisplayMode: (reasoningDisplayMode) => {
+    savePrefs({ reasoningDisplayMode });
+    set({ reasoningDisplayMode });
   },
 
   setLocale: (rawLocale) => {

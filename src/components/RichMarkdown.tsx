@@ -965,18 +965,23 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             ));
 
         if (looksLikeFile || looksLikeFolder) {
+          const segments = trimmedInner.replace(/\\/g, '/').split('/').filter(Boolean);
+          const compactLabel =
+            trimmedInner.length > 44 && segments.length >= 3
+              ? `…/${segments.slice(-2).join('/')}`
+              : inner;
           return (
             <button
               type="button"
               onClick={() => cbRef.current.onOpenFile?.(trimmedInner)}
-              title={
+              title={`${trimmedInner}\n${
                 is3dOrSceneExt
                   ? '点击在右侧内置 3D 视口中交互预览模型/工程资产'
                   : looksLikeFolder
                     ? '点击在右侧内置容器中浏览目录资产画廊'
                     : '点击在右侧内置容器中预览文件'
-              }
-              className="mx-0.5 inline-flex items-center gap-1 rounded-[5px] border border-[var(--dcc-divider)] bg-[var(--dcc-code-pill)] px-1.5 py-0.5 align-baseline font-mono-tabular text-[12.2px] leading-[1.45] text-[var(--dcc-file-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)]"
+              }`}
+              className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-[5px] border border-[var(--dcc-divider)] bg-[var(--dcc-code-pill)] px-1.5 py-0.5 align-baseline font-mono-tabular text-[12.2px] leading-[1.45] text-[var(--dcc-file-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)]"
             >
               {looksLikeFolder ? (
                 <FolderOpen size={11} className="shrink-0 text-[#f59e0b]" />
@@ -987,7 +992,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               ) : (
                 <FileCode2 size={11} className="shrink-0 opacity-75" />
               )}
-              <span>{inner}</span>
+              <span className="truncate">{compactLabel}</span>
             </button>
           );
         }

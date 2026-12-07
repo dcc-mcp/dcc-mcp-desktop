@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ImBotPlatform } from '../../types/workbench';
+import { WeComBindingPanel } from './integrations/WeComBindingPanel';
 
 const PLATFORM_SHORT: Record<ImBotPlatform, string> = {
   feishu: '飞书',
@@ -224,10 +225,7 @@ export function AgentBotBindingDrawer() {
             )}
           </section>
 
-          <form
-            onSubmit={(e) => void handleSave(e)}
-            className="space-y-3 rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4"
-          >
+          <div className="space-y-3 rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
             <div className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
               {t('bots.addChannelHeader')}
             </div>
@@ -249,55 +247,61 @@ export function AgentBotBindingDrawer() {
               ))}
             </div>
 
-            <label className="block space-y-1 text-[11.5px]">
-              <span className="text-[var(--dcc-muted)]">{t('bots.botNameLabel')}</span>
-              <input
-                value={botName}
-                onChange={(e) => setBotName(e.target.value)}
-                placeholder={t('bots.botNamePlaceholder')}
-                className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[12px] text-[var(--dcc-text)]"
-              />
-            </label>
+            {platform === 'wecom' ? (
+              <WeComBindingPanel agentId={botDrawerAgentId} agentName={agentName} />
+            ) : (
+              <form onSubmit={(e) => void handleSave(e)} className="space-y-3">
+                <label className="block space-y-1 text-[11.5px]">
+                  <span className="text-[var(--dcc-muted)]">{t('bots.botNameLabel')}</span>
+                  <input
+                    value={botName}
+                    onChange={(e) => setBotName(e.target.value)}
+                    placeholder={t('bots.botNamePlaceholder')}
+                    className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[12px] text-[var(--dcc-text)]"
+                  />
+                </label>
 
-            <label className="block space-y-1 text-[11.5px]">
-              <span className="text-[var(--dcc-muted)]">{t('bots.appIdLabel')}</span>
-              <input
-                value={appId}
-                onChange={(e) => setAppId(e.target.value)}
-                placeholder="cli_a7... / ding..."
-                className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
-              />
-            </label>
+                <label className="block space-y-1 text-[11.5px]">
+                  <span className="text-[var(--dcc-muted)]">{t('bots.appIdLabel')}</span>
+                  <input
+                    value={appId}
+                    onChange={(e) => setAppId(e.target.value)}
+                    placeholder="cli_a7... / ding..."
+                    className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
+                  />
+                </label>
 
-            <label className="block space-y-1 text-[11.5px]">
-              <span className="text-[var(--dcc-muted)]">{t('bots.webhookUrlLabel')}</span>
-              <input
-                value={webhookUrl}
-                onChange={(e) => setWebhookUrl(e.target.value)}
-                placeholder={t('bots.webhookUrlPlaceholder')}
-                className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 font-mono-tabular text-[11.5px] text-[var(--dcc-text)]"
-              />
-            </label>
+                <label className="block space-y-1 text-[11.5px]">
+                  <span className="text-[var(--dcc-muted)]">{t('bots.webhookUrlLabel')}</span>
+                  <input
+                    value={webhookUrl}
+                    onChange={(e) => setWebhookUrl(e.target.value)}
+                    placeholder={t('bots.webhookUrlPlaceholder')}
+                    className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 font-mono-tabular text-[11.5px] text-[var(--dcc-text)]"
+                  />
+                </label>
 
-            <label className="block space-y-1 text-[11.5px]">
-              <span className="text-[var(--dcc-muted)]">{t('bots.secretSignLabel')}</span>
-              <input
-                type="password"
-                value={secretSign}
-                onChange={(e) => setSecretSign(e.target.value)}
-                placeholder="SEC..."
-                className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
-              />
-            </label>
+                <label className="block space-y-1 text-[11.5px]">
+                  <span className="text-[var(--dcc-muted)]">{t('bots.secretSignLabel')}</span>
+                  <input
+                    type="password"
+                    value={secretSign}
+                    onChange={(e) => setSecretSign(e.target.value)}
+                    placeholder="SEC..."
+                    className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
+                  />
+                </label>
 
-            <button
-              type="submit"
-              className="inline-flex h-[34px] w-full items-center justify-center gap-1.5 rounded-[8px] bg-[var(--dcc-ink-btn)] text-[12.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
-            >
-              <Plus size={14} />
-              <span>{t('bots.saveBindingBtn')}</span>
-            </button>
-          </form>
+                <button
+                  type="submit"
+                  className="inline-flex h-[34px] w-full items-center justify-center gap-1.5 rounded-[8px] bg-[var(--dcc-ink-btn)] text-[12.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+                >
+                  <Plus size={14} />
+                  <span>{t('bots.saveBindingBtn')}</span>
+                </button>
+              </form>
+            )}
+          </div>
         </div>
       </div>
     </div>

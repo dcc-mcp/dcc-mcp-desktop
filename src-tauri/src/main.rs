@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod agent_workspace;
+mod browser_webview;
 mod commands;
 mod cuemesh;
 mod provisioner;
@@ -90,6 +91,7 @@ fn run() {
             app.manage(Arc::clone(&buddy_manager));
             let _initial_buddy = start_buddy_in_background(buddy_manager);
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
+            app.manage(browser_webview::EmbeddedBrowserState::default());
             app.manage(Arc::new(voice::VoiceManager::default()));
             tray::install(app.handle())?;
             if let Some(window) = app.get_webview_window("main") {
@@ -145,6 +147,8 @@ fn run() {
             commands::check_dcc_cua_update,
             commands::update_dcc_cua,
             commands::get_component_versions,
+            browser_webview::sync_embedded_browser,
+            browser_webview::embedded_browser_action,
             voice::start_native_voice,
             voice::finish_native_voice,
             voice::cancel_native_voice,

@@ -20,6 +20,9 @@ import { getAvailableLocales } from '../../i18n';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { CHAT_FONT_PRESETS, CHAT_SKIN_PRESETS } from './HybridComposer';
 import { PluginsMarketplaceView } from './PluginsMarketplaceView';
+import { ConversationDisplayCard } from './settings/ConversationDisplayCard';
+import { DccMcpBindingCard } from './settings/DccMcpBindingCard';
+import { EcosystemVersionsCard } from './settings/EcosystemVersionsCard';
 import { PlatformPill } from './SpecialistAgentModals';
 
 const SCHEDULE_PRESETS = [
@@ -44,6 +47,8 @@ export function RailSecondaryView() {
     setChatSkin,
     chatFont,
     setChatFont,
+    reasoningDisplayMode,
+    setReasoningDisplayMode,
     locale,
     setLocale,
     setReplyLanguage,
@@ -523,17 +528,38 @@ export function RailSecondaryView() {
               {t('views.settingsDesc')}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setCustomizeSection('mcp');
-              setRailView('plugins');
-            }}
-            className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
-          >
-            前往配置 DCC-MCP 网关与独立 MCP →
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setBotDrawerAgentId('voxy-lead')}
+              className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
+            >
+              飞书 / 钉钉 / 企微扫码通道 →
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCustomizeSection('mcp');
+                setRailView('plugins');
+              }}
+              className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
+            >
+              独立 MCP 与插件市场 →
+            </button>
+          </div>
         </div>
+
+        {/* 1. Ecosystem Stack Versions & Background Auto-Updater (`dcc-mcp` / `dcc-cua` / `dcc-buddy` / `cuemesh` / `desktop`) */}
+        <EcosystemVersionsCard />
+
+        {/* 2. Flexible DCC-MCP Default Binding & User Config Coexistence */}
+        <DccMcpBindingCard />
+
+        {/* 3. Minimalist Default-Collapsed Reasoning & Tool Activity Display Mode */}
+        <ConversationDisplayCard
+          mode={reasoningDisplayMode}
+          onChange={setReasoningDisplayMode}
+        />
 
         {/* Official Companion Personas */}
         <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
