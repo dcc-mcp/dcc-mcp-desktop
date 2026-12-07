@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
+import { getOriginHostOptions } from '../../config/dccCatalog';
 import {
   resolveAgentDisplayName,
   useWorkbenchStore,
@@ -31,13 +32,7 @@ const MEMORY_TYPES = [
   { id: 'reference', label: 'Reference · 外部索引' },
 ] as const;
 
-const ORIGIN_HOSTS = [
-  { id: 'desktop', label: 'Desktop' },
-  { id: 'maya', label: 'Maya' },
-  { id: 'houdini', label: 'Houdini' },
-  { id: 'blender', label: 'Blender' },
-  { id: 'unreal', label: 'Unreal' },
-] as const;
+const ORIGIN_HOSTS = getOriginHostOptions();
 
 export function PersonalMemoryView() {
   const {
@@ -283,7 +278,7 @@ export function PersonalMemoryView() {
               />
             </div>
             <div className="mt-1.5 truncate font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-              {personalMemory?.workspace_path || 'P:/tmp/dcc-buddy-cuemesh/personal/voxy-lead'} · 超出自动归档至 archive.md
+              {personalMemory?.workspace_path || '未连接个人记忆工作区'} · 超出自动归档至 archive.md
             </div>
           </div>
 
