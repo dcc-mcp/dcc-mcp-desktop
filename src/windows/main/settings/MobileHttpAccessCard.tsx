@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, QrCode, RefreshCw, ShieldAlert, Smartphone, Wifi } from 'lucide-react';
+import { Check, Cloud, Copy, QrCode, RefreshCw, ShieldAlert, Smartphone, Wifi } from 'lucide-react';
 import {
   createMobilePairingTicket,
   getMobileNetworkStatus,
 } from '../../../api/artifactsClient';
 import { SvgQrCode } from '../../../components/qr/SvgQrCode';
 import type { MobileNetworkStatus, MobilePairTicketPayload } from '../../../types/artifacts';
+import { CloudRelayTunnelSection } from './CloudRelayTunnelSection';
 
 export function MobileHttpAccessCard() {
   const [network, setNetwork] = useState<MobileNetworkStatus | null>(null);
@@ -47,7 +48,10 @@ export function MobileHttpAccessCard() {
     try {
       const created = await createMobilePairingTicket('手机端 HTTP 工作台');
       setTicket(created);
-      setSelectedUrlIdx(0);
+      const relayIdx = created.relay_redeem_url
+        ? created.redeem_urls.indexOf(created.relay_redeem_url)
+        : -1;
+      setSelectedUrlIdx(relayIdx >= 0 ? relayIdx : 0);
       await loadNetwork();
     } finally {
       setLoading(false);
@@ -116,7 +120,7 @@ export function MobileHttpAccessCard() {
         </div>
       )}
 
-      {network?.loopback_only && (
+      {network?.loopback_only && !network?.relay_connected && (
         <div className="flex items-start gap-2 rounded-[11px] border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11.5px] text-[var(--dcc-secondary)]">
           <ShieldAlert size={14} className="mt-0.5 shrink-0 text-amber-400" />
           <div>
@@ -129,6 +133,8 @@ export function MobileHttpAccessCard() {
           </div>
         </div>
       )}
+
+      <CloudRelayTunnelSection onStatusChange={() => void loadNetwork()} />
 
       {ticket && remainingSecs > 0 && activeQrUrl && (
         <div className="flex flex-col items-center gap-4 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-4 sm:flex-row">
@@ -150,20 +156,27 @@ export function MobileHttpAccessCard() {
             </p>
             {ticket.redeem_urls.length > 1 && (
               <div className="flex flex-wrap gap-1.5">
-                {ticket.lan_hosts.map((host, idx) => (
-                  <button
-                    key={host}
-                    type="button"
-                    onClick={() => setSelectedUrlIdx(idx)}
-                    className={`rounded-md border px-2 py-0.5 font-mono-tabular text-[11px] ${
-                      selectedUrlIdx === idx
-                        ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                        : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)]'
-                    }`}
-                  >
-                    {host}
-                  </button>
-                ))}
+                {ticket.redeem_urls.map((url, idx) => {
+                  const isRelay = Boolean(ticket.relay_redeem_url && url === ticket.relay_redeem_url);
+                  const label = isRelay
+                    ? '4G/5G 云端中继'
+                    : ticket.lan_hosts[idx] || `LAN #${idx + 1}`;
+                  return (
+                    <button
+                      key={url}
+                      type="button"
+                      onClick={() => setSelectedUrlIdx(idx)}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono-tabular text-[11px] ${
+                        selectedUrlIdx === idx
+                          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)]'
+                      }`}
+                    >
+                      {isRelay && <Cloud size={11} />}
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
               </div>
             )}
             <div className="flex items-center gap-2">

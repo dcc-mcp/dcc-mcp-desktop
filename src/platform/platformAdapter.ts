@@ -35,6 +35,15 @@ export function isLoopbackHostname(hostname: string): boolean {
 }
 
 /**
+ * Extract `/r/<node_id>` when the SPA is served through a multi-tenant CueMesh
+ * Cloud Relay reverse WebSocket tunnel (`https://relay.example/r/<node_id>/...`).
+ */
+export function extractCloudRelayNodePrefix(pathname: string): string | null {
+  const match = (pathname || '').match(/^\/r\/([A-Za-z0-9_-]{1,80})(?:\/|$)/);
+  return match ? `/r/${match[1]}` : null;
+}
+
+/**
  * Resolve the authoritative CueMesh HTTP origin without hardcoding `127.0.0.1:7474`
  * on mobile or LAN/Tailscale browsers:
  * 1. Explicit `?cuemesh=` URL parameter or `localStorage.cuemesh_base_url`.
@@ -70,7 +79,11 @@ export function resolveCueMeshOrigin(): string {
   }
 
   if (!isTauriShell() && /^https?:$/i.test(window.location.protocol)) {
-    const { protocol, hostname, port, origin } = window.location;
+    const { protocol, hostname, port, origin, pathname } = window.location;
+    const relayPrefix = extractCloudRelayNodePrefix(pathname || '');
+    if (relayPrefix) {
+      return `${origin.replace(/\/+$/, '')}${relayPrefix}`;
+    }
     if (!DEV_PREVIEW_PORTS.has(port)) {
       return origin.replace(/\/+$/, '');
     }
@@ -90,6 +103,9 @@ export function resolveCueMeshOrigin(): string {
 export function resolveLocalStudioBridgeOrigin(): string | null {
   if (typeof window !== 'undefined' && !isTauriShell()) {
     if (!isLoopbackHostname(window.location.hostname)) {
+      return null;
+    }
+    if (extractCloudRelayNodePrefix(window.location.pathname || '')) {
       return null;
     }
     const qs = new URLSearchParams(window.location.search);
@@ -131,7 +147,10 @@ export function detectPlatformCapabilities(viewportWidth?: number): PlatformCapa
       surface === 'auroraview' ||
       surface === 'dcc-dock';
     forcedMobile = qs.get('mobile') === '1' || surface === 'mobile';
-    isRemoteOrigin = !isTauri && !isLoopbackHostname(window.location.hostname);
+    isRemoteOrigin =
+      !isTauri &&
+      (!isLoopbackHostname(window.location.hostname) ||
+        extractCloudRelayNodePrefix(window.location.pathname || '') !== null);
     mobileUa = /iphone|ipad|ipod|android|mobile/i.test(window.navigator.userAgent || '');
   }
 

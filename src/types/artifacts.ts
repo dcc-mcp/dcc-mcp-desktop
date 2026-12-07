@@ -108,6 +108,8 @@ export interface MobileNetworkStatus {
   mcp_http_url: string;
   lan_hosts: string[];
   workbench_urls: string[];
+  relay_connected?: boolean;
+  relay_public_url?: string | null;
   paired_sessions: PairedMobileDeviceSession[];
 }
 
@@ -119,6 +121,41 @@ export interface MobilePairTicketPayload {
   bind: string;
   loopback_only: boolean;
   primary_redeem_url: string;
+  relay_connected?: boolean;
+  relay_public_url?: string | null;
+  relay_redeem_url?: string | null;
   redeem_urls: string[];
   lan_hosts: string[];
+}
+
+export interface HostedTunnelPeer {
+  node_id: string;
+  node_label: string;
+  agent_uid: string;
+  hostname: string;
+  connected_at: string;
+}
+
+export interface RelayStatusSnapshot {
+  enabled: boolean;
+  connected: boolean;
+  relay_url?: string | null;
+  relay_token_configured: boolean;
+  node_id: string;
+  node_label: string;
+  agent_uid: string;
+  public_base_url?: string | null;
+  public_mobile_url?: string | null;
+  last_connected_at?: string | null;
+  last_latency_ms?: number | null;
+  last_error?: string | null;
+  hosted_tunnels: HostedTunnelPeer[];
+}
+
+export interface UpdateRelayConfigRequest {
+  enabled?: boolean;
+  relay_url?: string;
+  relay_token?: string;
+  clear_relay_token?: boolean;
+  node_label_override?: string;
 }
