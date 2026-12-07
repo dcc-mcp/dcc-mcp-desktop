@@ -9,6 +9,10 @@ export interface WorkbenchGatewayHealth {
   address: string;
   uptime_seconds: number;
 }
+import {
+  resolveCueMeshOrigin,
+  resolveLocalStudioBridgeOrigin,
+} from '../platform/platformAdapter';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
   BuddyIpcEvent,
@@ -70,16 +74,18 @@ export async function getEcosystemStatus(): Promise<EcosystemStatus> {
   if (isTauriRuntime()) {
     return invoke<EcosystemStatus>('get_ecosystem_status');
   }
+  const cuemeshOrigin = resolveCueMeshOrigin();
+  const localBridge = resolveLocalStudioBridgeOrigin();
   let cuemeshOnline = false;
   let cuemeshVersion = 'offline';
-  let cuemeshDetail = 'CueMesh HTTP service unreachable on 127.0.0.1:7474';
+  let cuemeshDetail = `CueMesh HTTP service unreachable on ${cuemeshOrigin}`;
   try {
-    const r = await fetch('http://127.0.0.1:7474/api/v1/runtime');
+    const r = await fetch(`${cuemeshOrigin}/api/v1/runtime`, { credentials: 'include' });
     if (r.ok) {
       const data = (await r.json()) as { api_version?: string; database?: string; mode?: string };
       cuemeshOnline = true;
       cuemeshVersion = data.api_version || 'v1';
-      cuemeshDetail = `CueMesh (${data.mode || 'local'} · ${data.database || 'sqlite'}) active on 127.0.0.1:7474`;
+      cuemeshDetail = `CueMesh (${data.mode || 'local'} · ${data.database || 'sqlite'}) active on ${cuemeshOrigin}`;
     }
   } catch {
     // Offline
@@ -87,16 +93,23 @@ export async function getEcosystemStatus(): Promise<EcosystemStatus> {
 
   let gatewayOnline = false;
   try {
-    const g = await fetch('http://127.0.0.1:9765/health');
-    gatewayOnline = g.ok;
+    if (localBridge) {
+      const g = await fetch('http://127.0.0.1:9765/health');
+      gatewayOnline = g.ok;
+    } else {
+      const g = await fetch(`${cuemeshOrigin}/api/v1/gateway`, { credentials: 'include' });
+      gatewayOnline = g.ok;
+    }
   } catch {
     gatewayOnline = false;
   }
 
   let bridgeOnline = false;
   try {
-    const b = await fetch(`${LIVE_BRIDGE_HTTP}/health`);
-    bridgeOnline = b.ok;
+    if (localBridge) {
+      const b = await fetch(`${localBridge}/health`);
+      bridgeOnline = b.ok;
+    }
   } catch {
     bridgeOnline = false;
   }
@@ -106,7 +119,7 @@ export async function getEcosystemStatus(): Promise<EcosystemStatus> {
       id: 'cuemesh',
       name: 'CueMesh',
       online: cuemeshOnline,
-      endpoint: 'http://127.0.0.1:7474',
+      endpoint: cuemeshOrigin,
       version: cuemeshVersion,
       mode: 'local',
       detail: cuemeshDetail,

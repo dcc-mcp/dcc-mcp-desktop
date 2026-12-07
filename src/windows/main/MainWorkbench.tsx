@@ -1,12 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
-import { BookOpen, CalendarClock, Camera, MessageSquare, PanelRightOpen, X } from 'lucide-react';
+import {
+  BookOpen,
+  CalendarClock,
+  Camera,
+  MessageSquare,
+  PanelRightOpen,
+  Smartphone,
+  X,
+} from 'lucide-react';
+import { subscribeArtifactWorkspaceEvents } from '../../api/artifactsClient';
 import {
   isTauriRuntime,
   subscribeBuddyEvents,
   subscribeMainRouteEvents,
 } from '../../api/workbenchCommands';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
+import {
+  MobileBottomNav,
+  type MobilePrimaryTab,
+} from '../../components/mobile/MobileBottomNav';
 import { VoxyAvatar } from '../../components/VoxyMascot';
+import { detectPlatformCapabilities } from '../../platform/platformAdapter';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 import PetApp from '../pet/PetApp';
@@ -42,12 +56,15 @@ export default function MainWorkbench() {
     setFilePickerOpen,
     setLightboxImageUrl,
     openBrowserTab,
+    openArtifactTab,
     captureBrowserImageToChat,
+    instances,
   } = useWorkbenchStore();
 
-  // Responsive percentage split (0.28..0.62) + live viewport breakpoint observer across 420px..4K
+  // Responsive percentage split (0.28..0.62) + live viewport breakpoint observer across 360px..4K
   const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.46);
   const [draggingSplit, setDraggingSplit] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440,
   );
@@ -111,12 +128,23 @@ export default function MainWorkbench() {
       setRailView(mapping[route] ?? 'home');
     });
 
+    const unlistenArtifacts = subscribeArtifactWorkspaceEvents((evt) => {
+      if (evt.kind === 'artifact_open_requested' && evt.artifact_id) {
+        openArtifactTab({
+          artifactId: evt.artifact_id,
+          title: evt.title || 'Artifacts',
+        });
+        setMobileTab('artifacts');
+      }
+    });
+
     return () => {
       window.removeEventListener('keydown', onGlobalKeyDown);
+      unlistenArtifacts();
       void unlistenBuddyPromise.then((fn) => fn());
       void unlistenRoutePromise.then((fn) => fn());
     };
-  }, [bootstrapEcosystem, setSkin, setRailView, setFilePickerOpen]);
+  }, [bootstrapEcosystem, setSkin, setRailView, setFilePickerOpen, openArtifactTab]);
 
   useEffect(() => {
     if (!draggingSplit) return;
@@ -174,6 +202,125 @@ export default function MainWorkbench() {
     310,
     Math.min(Math.round(viewportWidth * rightSplitRatio), maxAllowedDockedRightPx),
   );
+
+  const platformCaps = useMemo(
+    () => detectPlatformCapabilities(viewportWidth),
+    [viewportWidth],
+  );
+  const isMobileHttpLayout = platformCaps.isMobileWeb;
+
+  if (isMobileHttpLayout) {
+    return (
+      <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
+        <header className="flex h-[46px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3.5 pt-[env(safe-area-inset-top)] select-none">
+          <button
+            type="button"
+            onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+            className="flex items-center gap-2 text-left"
+          >
+            <VoxyAvatar skin={skin} size={24} animated active={oraPhase !== 'idle'} />
+            <span className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
+              {runtimeConfig?.agentName || '光仔'}
+            </span>
+            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+              <Smartphone size={10} />
+              <span>Mobile HTTP</span>
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setMobileTab('chat');
+                setRailView('memory');
+              }}
+              className={`rounded-lg px-2 py-1 text-[11px] ${
+                mobileTab === 'chat' && railView === 'memory'
+                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                  : 'text-[var(--dcc-muted)]'
+              }`}
+            >
+              记忆
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileTab('chat');
+                setRailView('automations');
+              }}
+              className={`rounded-lg px-2 py-1 text-[11px] ${
+                mobileTab === 'chat' && railView === 'automations'
+                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                  : 'text-[var(--dcc-muted)]'
+              }`}
+            >
+              定时
+            </button>
+          </div>
+        </header>
+
+        <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          {mobileTab === 'artifacts' ? (
+            <RightMultiTabPane fillOverlay />
+          ) : mobileTab === 'workstation' ? (
+            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [&>aside]:!w-full [&>aside]:!max-w-none">
+              <InstanceSidebar />
+            </div>
+          ) : mobileTab === 'feed' ? (
+            <FeedView />
+          ) : mobileTab === 'settings' ? (
+            <RailSecondaryView />
+          ) : railView === 'memory' ? (
+            <PersonalMemoryView />
+          ) : railView === 'automations' ? (
+            <RailSecondaryView />
+          ) : (
+            <CenterChatPane />
+          )}
+
+          {agentProfileOpen && (
+            <>
+              <div
+                onClick={() => setAgentProfileOpen(false)}
+                className="absolute inset-0 z-30 bg-black/40"
+              />
+              <div className="absolute bottom-0 right-0 top-0 z-40 flex max-w-[92vw]">
+                <PersonalAgentProfileModal />
+              </div>
+            </>
+          )}
+        </main>
+
+        <MobileBottomNav
+          activeTab={mobileTab}
+          onlineDccCount={instances.filter((inst) => inst.online).length}
+          onSelect={(tab, mappedRail) => {
+            setAgentProfileOpen(false);
+            setMobileTab(tab);
+            if (tab === 'artifacts') {
+              openArtifactTab();
+            } else if (mappedRail) {
+              setRailView(mappedRail);
+            }
+          }}
+        />
+
+        <CreateSpecialistAgentModal />
+        <AgentBotBindingDrawer />
+        <WorkspaceFilePickerModal />
+
+        {toastMessage && (
+          <div
+            role="status"
+            className="pointer-events-none fixed bottom-16 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] px-4 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] backdrop-blur-md"
+          >
+            {toastMessage}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">

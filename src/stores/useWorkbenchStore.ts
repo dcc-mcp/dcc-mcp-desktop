@@ -6,6 +6,11 @@ import {
   type CueMeshRawSession,
 } from '../api/cuemeshClient';
 import { normalizeDccKey, resolveDccReferenceMeta } from '../components/DccBrandLogo';
+import {
+  resolveCueMeshOrigin,
+  resolveLocalStudioBridgeOrigin,
+  resolveWorkspaceStreamUrl,
+} from '../platform/platformAdapter';
 
 /**
  * Parameterized surface identity resolver:
@@ -782,6 +787,11 @@ export interface WorkbenchState {
   syncWithCloudNow: () => Promise<void>;
   refreshTraceLogs: (category?: string, q?: string) => Promise<void>;
   clearAllTraceLogs: () => Promise<void>;
+  openArtifactTab: (options?: {
+    artifactId?: string;
+    gatewayReviewId?: string;
+    title?: string;
+  }) => void;
 }
 
 const initialPrefs = loadPrefs();
@@ -995,12 +1005,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       kind: 'diff',
     },
     {
+      id: 'tab-artifacts',
+      fav: '✦',
+      favBg: '#27231e',
+      title: 'Artifacts',
+      kind: 'artifact',
+    },
+    {
       id: 'tab-browser-1',
       fav: '🌐',
       favBg: '#1e293b',
       title: 'CueMesh Console',
       kind: 'browser',
-      url: 'http://127.0.0.1:7474/api/v1/runtime',
+      url: `${resolveCueMeshOrigin()}/api/v1/runtime`,
     },
     {
       id: 'tab-newtab',
@@ -1011,7 +1028,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     },
   ],
   activeRightTabId: 'tab-diff',
-  browserAddressInput: 'http://127.0.0.1:7474/api/v1/runtime',
+  browserAddressInput: `${resolveCueMeshOrigin()}/api/v1/runtime`,
   lightboxImageUrl: null,
 
   agentAffinities: initialPrefs.agentAffinities ?? {
@@ -2805,7 +2822,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       (/\.(?:mp4|webm|mov)(?:$|[?#])/i.test(cleanUrl) ? 'video' : 'image');
     const resolvedUrl = /^https?:\/\//i.test(cleanUrl) || cleanUrl.startsWith('data:')
       ? cleanUrl
-      : `http://127.0.0.1:17475/api/media?path=${encodeURIComponent(cleanUrl)}`;
+      : resolveLocalStudioBridgeOrigin()
+        ? `${resolveLocalStudioBridgeOrigin()}/api/media?path=${encodeURIComponent(cleanUrl)}`
+        : resolveWorkspaceStreamUrl(cleanUrl);
     const displayTitle =
       title ||
       cleanUrl.split(/[?#]/)[0].split(/[/\\]/).pop() ||
@@ -2889,7 +2908,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  openBrowserTab: (url = 'http://127.0.0.1:7474/api/v1/runtime', title = 'Browser') => {
+  openBrowserTab: (url = `${resolveCueMeshOrigin()}/api/v1/runtime`, title = 'Browser') => {
     const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
     const existing = get().rightTabs.find((t) => t.kind === 'browser' && t.url === normalized);
     if (existing) {
@@ -2915,6 +2934,42 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       browserAddressInput: normalized,
       rightPaneCollapsed: false,
       railView: s.railView === 'home' || s.railView === 'feed' ? s.railView : 'home',
+    }));
+  },
+
+  openArtifactTab: (options) => {
+    const existing = get().rightTabs.find((t) => t.kind === 'artifact');
+    if (existing) {
+      set((s) => ({
+        rightTabs: s.rightTabs.map((t) =>
+          t.id === existing.id
+            ? {
+                ...t,
+                title: options?.title || t.title || 'Artifacts',
+                artifactId: options?.artifactId ?? t.artifactId,
+                gatewayReviewId: options?.gatewayReviewId ?? t.gatewayReviewId,
+              }
+            : t,
+        ),
+        activeRightTabId: existing.id,
+        rightPaneCollapsed: false,
+      }));
+      return;
+    }
+    const id = 'tab-artifacts';
+    const tab: RightTab = {
+      id,
+      fav: '✦',
+      favBg: '#27231e',
+      title: options?.title || 'Artifacts',
+      kind: 'artifact',
+      artifactId: options?.artifactId,
+      gatewayReviewId: options?.gatewayReviewId,
+    };
+    set((s) => ({
+      rightTabs: [...s.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
     }));
   },
 

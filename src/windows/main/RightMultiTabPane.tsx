@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { LIVE_BRIDGE_HTTP } from '../../api/workbenchCommands';
+import { MagpieArtifactSurface } from '../../components/artifacts/MagpieArtifactSurface';
 import { StandardBrowserSurface } from '../../components/browser/StandardBrowserSurface';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import { RightMarkdownEditorSurface } from '../../components/editor/RightMarkdownEditorSurface';
@@ -976,6 +977,21 @@ export function RightMultiTabPane({
             </div>
           )}
         </div>
+      )}
+
+      {/* TAB KIND: Magpie-Compatible Interactive Artifacts & Gateway `#3069` Review Ledger (`artifact`) */}
+      {activeTab.kind === 'artifact' && (
+        <MagpieArtifactSurface
+          initialArtifactId={activeTab.artifactId}
+          initialGatewayReviewId={activeTab.gatewayReviewId}
+          agentDisplayName={runtimeConfig?.agentName || '光仔'}
+          onOpenTopLevelUrl={(url, title) => openBrowserTab(url, title)}
+          onSendFeedbackToAgent={(feedback) => {
+            setComposerText(feedback);
+            useWorkbenchStore.setState({ railView: 'home' });
+            showToast('已将评审批注填入对话主脑输入框');
+          }}
+        />
       )}
 
       {/* TAB KIND: Standard Full-Kernel Built-in Browser (`browser`) */}

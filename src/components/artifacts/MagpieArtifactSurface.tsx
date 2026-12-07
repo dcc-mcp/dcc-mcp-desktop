@@ -1,0 +1,660 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  Database,
+  ExternalLink,
+  Layers,
+  MessageSquarePlus,
+  Plus,
+  RefreshCw,
+  Send,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react';
+import {
+  listArtifactComments,
+  listArtifactDataCollection,
+  listGatewayReviews,
+  listMagpieArtifacts,
+  listMagpieArtifactVersions,
+  postArtifactComment,
+  postGatewayReviewComment,
+  publishMagpieArtifact,
+  readGatewayReview,
+  subscribeArtifactWorkspaceEvents,
+} from '../../api/artifactsClient';
+import {
+  detectPlatformCapabilities,
+  resolveCueMeshOrigin,
+} from '../../platform/platformAdapter';
+import type {
+  ArtifactViewerComment,
+  GatewayReviewManifest,
+  GatewayReviewSummary,
+  MagpieArtifactSummary,
+} from '../../types/artifacts';
+
+interface MagpieArtifactSurfaceProps {
+  initialArtifactId?: string;
+  initialGatewayReviewId?: string;
+  agentDisplayName?: string;
+  onSendFeedbackToAgent?: (promptText: string) => void;
+  onOpenTopLevelUrl?: (url: string, title: string) => void;
+}
+
+const DEMO_DCC_PANEL_HTML = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DCC 灯光与表情微调面板</title>
+<style>
+  body { margin: 0; padding: 16px; background: #171715; color: #ecebe6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .card { background: #20201d; border: 1px solid rgba(255,255,255,0.09); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  h3 { margin: 0 0 6px; font-size: 14px; }
+  p { margin: 0 0 12px; font-size: 12px; color: #9c9a92; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; font-size: 12.5px; }
+  input[type=range] { flex: 1; accent-color: #d97757; }
+  .val { font-family: ui-monospace, monospace; width: 46px; text-align: right; color: #ecebe6; }
+  button { background: #ecebe6; color: #161614; border: 0; border-radius: 999px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .status { font-size: 11.5px; color: #9c9a92; margin-left: 8px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h3>实时灯光 / Rig 参数微工具 (Magpie Runtime)</h3>
+    <p>状态通过 <code>await claude.use("db")</code> 自动持久化并跨桌面端与手机端 HTTP 实时同步。</p>
+    <div class="row"><span>Key Light Intensity</span><input id="key" type="range" min="0" max="500" value="180"><span class="val" id="key_v">1.80</span></div>
+    <div class="row"><span>Rim Warmth (K)</span><input id="rim" type="range" min="2500" max="8500" value="4600"><span class="val" id="rim_v">4600</span></div>
+    <div class="row"><span>Brow Up Blendshape</span><input id="brow" type="range" min="0" max="100" value="42"><span class="val" id="brow_v">0.42</span></div>
+    <div>
+      <button id="saveBtn">保存预设到 CueMesh DB</button>
+      <span class="status" id="msg">就绪</span>
+    </div>
+  </div>
+<script>
+  (async function () {
+    const k = document.getElementById("key"), r = document.getElementById("rim"), b = document.getElementById("brow");
+    const kv = document.getElementById("key_v"), rv = document.getElementById("rim_v"), bv = document.getElementById("brow_v");
+    const msg = document.getElementById("msg");
+    function renderVals() {
+      kv.textContent = (Number(k.value) / 100).toFixed(2);
+      rv.textContent = r.value;
+      bv.textContent = (Number(b.value) / 100).toFixed(2);
+    }
+    [k, r, b].forEach((el) => el.addEventListener("input", renderVals));
+    const db = window.claude ? await window.claude.use("db") : null;
+    if (db) {
+      db.doc("rig/preset").onSnapshot(function (snap) {
+        const d = snap && snap.value;
+        if (d) {
+          if (d.key !== undefined) k.value = d.key;
+          if (d.rim !== undefined) r.value = d.rim;
+          if (d.brow !== undefined) b.value = d.brow;
+          renderVals();
+          msg.textContent = "已同步预设";
+        }
+      });
+    }
+    document.getElementById("saveBtn").addEventListener("click", async function () {
+      if (!db) return;
+      await db.doc("rig/preset").set({ key: Number(k.value), rim: Number(r.value), brow: Number(b.value) });
+      msg.textContent = "已写入 SQLite (" + new Date().toLocaleTimeString() + ")";
+    });
+  })();
+</script>
+</body>
+</html>`;
+
+export function MagpieArtifactSurface({
+  initialArtifactId,
+  initialGatewayReviewId,
+  agentDisplayName = '光仔',
+  onSendFeedbackToAgent,
+  onOpenTopLevelUrl,
+}: MagpieArtifactSurfaceProps) {
+  const [sourceTab, setSourceTab] = useState<'magpie' | 'gateway'>(
+    initialGatewayReviewId ? 'gateway' : 'magpie',
+  );
+  const [artifacts, setArtifacts] = useState<MagpieArtifactSummary[]>([]);
+  const [selectedArtifactId, setSelectedArtifactId] = useState<string>(initialArtifactId || '');
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
+  const [versions, setVersions] = useState<MagpieArtifactSummary[]>([]);
+  const [dbDocs, setDbDocs] = useState<Array<{ id: string; data: unknown; updated_at: string }>>(
+    [],
+  );
+  const [showDbDrawer, setShowDbDrawer] = useState(false);
+
+  const [gatewayAvailable, setGatewayAvailable] = useState(false);
+  const [gatewayReviews, setGatewayReviews] = useState<GatewayReviewSummary[]>([]);
+  const [selectedReviewId, setSelectedReviewId] = useState<string>(initialGatewayReviewId || '');
+  const [activeReviewManifest, setActiveReviewManifest] = useState<GatewayReviewManifest | null>(
+    null,
+  );
+
+  const [comments, setComments] = useState<ArtifactViewerComment[]>([]);
+  const [commentText, setCommentText] = useState('');
+  const [commentStatus, setCommentStatus] = useState<
+    'open' | 'approved' | 'changes_requested'
+  >('open');
+  const [alsoNotifyAgent, setAlsoNotifyAgent] = useState(true);
+  const [loading, setLoading] = useState(false);
+  const [publishingDemo, setPublishingDemo] = useState(false);
+
+  const origin = useMemo(() => resolveCueMeshOrigin(), []);
+  const caps = useMemo(() => detectPlatformCapabilities(), []);
+
+  const refreshCatalogs = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [artList, gwResp] = await Promise.all([
+        listMagpieArtifacts({ limit: 40 }).catch(() => []),
+        listGatewayReviews({ limit: 30 }).catch(() => ({
+          available: false,
+          gateway_url: '',
+          publications: [],
+        })),
+      ]);
+      setArtifacts(artList);
+      setGatewayAvailable(gwResp.available);
+      setGatewayReviews(gwResp.publications || []);
+
+      if (!selectedArtifactId && artList[0]) {
+        setSelectedArtifactId(artList[0].id);
+      }
+      if (!selectedReviewId && gwResp.publications?.[0]) {
+        setSelectedReviewId(gwResp.publications[0].id);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedArtifactId, selectedReviewId]);
+
+  useEffect(() => {
+    void refreshCatalogs();
+    return subscribeArtifactWorkspaceEvents((evt) => {
+      if (evt.kind === 'artifact_published' || evt.kind === 'artifact_open_requested') {
+        void refreshCatalogs();
+        if (evt.artifact_id) {
+          setSourceTab('magpie');
+          setSelectedArtifactId(evt.artifact_id);
+          setSelectedVersion(evt.version ?? null);
+        }
+      } else if (
+        evt.kind === 'artifact_comment_created' ||
+        evt.kind === 'gateway_review_comment_created'
+      ) {
+        void refreshCatalogs();
+      }
+    });
+  }, [refreshCatalogs]);
+
+  useEffect(() => {
+    if (initialArtifactId) {
+      setSourceTab('magpie');
+      setSelectedArtifactId(initialArtifactId);
+      setSelectedVersion(null);
+    }
+  }, [initialArtifactId]);
+
+  useEffect(() => {
+    if (initialGatewayReviewId) {
+      setSourceTab('gateway');
+      setSelectedReviewId(initialGatewayReviewId);
+    }
+  }, [initialGatewayReviewId]);
+
+  const activeArtifact = useMemo(
+    () => artifacts.find((a) => a.id === selectedArtifactId) || artifacts[0] || null,
+    [artifacts, selectedArtifactId],
+  );
+
+  useEffect(() => {
+    if (sourceTab !== 'magpie' || !activeArtifact) {
+      setVersions([]);
+      setComments([]);
+      return;
+    }
+    void listMagpieArtifactVersions(activeArtifact.id)
+      .then(setVersions)
+      .catch(() => setVersions([]));
+    void listArtifactComments(activeArtifact.id)
+      .then(setComments)
+      .catch(() => setComments([]));
+    if (showDbDrawer) {
+      void listArtifactDataCollection(activeArtifact.id, 'rig')
+        .then(async (rigDocs) => {
+          const defDocs = await listArtifactDataCollection(activeArtifact.id, 'default').catch(
+            () => [],
+          );
+          setDbDocs([...rigDocs, ...defDocs]);
+        })
+        .catch(() => setDbDocs([]));
+    }
+  }, [sourceTab, activeArtifact, showDbDrawer]);
+
+  useEffect(() => {
+    if (sourceTab !== 'gateway' || !selectedReviewId) {
+      setActiveReviewManifest(null);
+      return;
+    }
+    void readGatewayReview(selectedReviewId)
+      .then((manifest) => {
+        setActiveReviewManifest(manifest);
+        setComments(manifest.comments || []);
+      })
+      .catch(() => setActiveReviewManifest(null));
+  }, [sourceTab, selectedReviewId]);
+
+  const handlePublishStarterPanel = async () => {
+    setPublishingDemo(true);
+    try {
+      const created = await publishMagpieArtifact({
+        title: 'DCC 灯光与表情微调面板',
+        label: 'Initial interactive studio pad',
+        description: 'Magpie-compatible interactive DCC parameter pad with SQLite db sync',
+        html: DEMO_DCC_PANEL_HTML,
+        capabilities: { db: {}, comments: {}, user: {} },
+      });
+      await refreshCatalogs();
+      setSourceTab('magpie');
+      setSelectedArtifactId(created.id);
+      setSelectedVersion(created.version);
+    } finally {
+      setPublishingDemo(false);
+    }
+  };
+
+  const handleSubmitComment = async () => {
+    const trimmed = commentText.trim();
+    if (!trimmed) return;
+    const surfaceName = caps.isMobileWeb ? 'mobile' : caps.isAuroraDock ? 'dcc' : 'desktop';
+
+    if (sourceTab === 'magpie' && activeArtifact) {
+      const ver = selectedVersion || activeArtifact.version;
+      const created = await postArtifactComment(activeArtifact.id, {
+        body: trimmed,
+        version: ver,
+        status: commentStatus,
+        surface: surfaceName,
+      });
+      setComments((prev) => [...prev, created]);
+      setCommentText('');
+      if (alsoNotifyAgent && onSendFeedbackToAgent) {
+        onSendFeedbackToAgent(
+          `[Artifact 评审反馈 · ${activeArtifact.title} (${activeArtifact.id} v${ver}) · 状态:${commentStatus}] ${trimmed}`,
+        );
+      }
+    } else if (sourceTab === 'gateway' && activeReviewManifest) {
+      const created = await postGatewayReviewComment(activeReviewManifest.id, {
+        body: trimmed,
+        version: activeReviewManifest.version,
+        status: commentStatus,
+        surface: surfaceName,
+      });
+      setComments((prev) => [...prev, created]);
+      setCommentText('');
+      if (alsoNotifyAgent && onSendFeedbackToAgent) {
+        onSendFeedbackToAgent(
+          `[Gateway 生产评审反馈 · ${activeReviewManifest.title} (review:${activeReviewManifest.id} v${activeReviewManifest.version}) · 状态:${commentStatus}] ${trimmed}`,
+        );
+      }
+    }
+  };
+
+  const iframeSrc = activeArtifact
+    ? `${origin}/a/${encodeURIComponent(activeArtifact.id)}/v/${
+        selectedVersion || activeArtifact.version
+      }/?embed=1`
+    : '';
+
+  return (
+    <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--dcc-pane)] text-[var(--dcc-text)]">
+      {/* Top Sub-Toolbar: Mode Switcher (`Magpie 交互微应用` vs `Gateway #3069 生产评审台账`) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSourceTab('magpie')}
+            className={`inline-flex h-[28px] items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium transition-colors ${
+              sourceTab === 'magpie'
+                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <Sparkles size={12} />
+            <span>交互微应用 ({artifacts.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSourceTab('gateway')}
+            className={`inline-flex h-[28px] items-center gap-1.5 rounded-lg px-2.5 text-[11.5px] font-medium transition-colors ${
+              sourceTab === 'gateway'
+                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <ShieldCheck size={12} />
+            <span>Gateway 评审台账 ({gatewayReviews.length})</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          {sourceTab === 'magpie' && (
+            <button
+              type="button"
+              disabled={publishingDemo}
+              onClick={() => void handlePublishStarterPanel()}
+              className="inline-flex h-[27px] items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
+            >
+              <Plus size={11} />
+              <span>新建示例微面板</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void refreshCatalogs()}
+            className="inline-flex h-[27px] w-[27px] items-center justify-center rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+            title="刷新列表"
+          >
+            <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+          </button>
+        </div>
+      </div>
+
+      {/* Selector & Version Bar */}
+      {sourceTab === 'magpie' ? (
+        activeArtifact ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-3 py-1.5 text-[11.5px]">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <select
+                value={activeArtifact.id}
+                onChange={(e) => {
+                  setSelectedArtifactId(e.target.value);
+                  setSelectedVersion(null);
+                }}
+                className="h-[27px] max-w-[220px] truncate rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11.5px] text-[var(--dcc-text)]"
+              >
+                {artifacts.map((art) => (
+                  <option key={art.id} value={art.id}>
+                    {art.title} (v{art.head_version})
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={selectedVersion || activeArtifact.version}
+                onChange={(e) => setSelectedVersion(Number(e.target.value))}
+                className="h-[27px] rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-mono-tabular text-[11px] text-[var(--dcc-secondary)]"
+              >
+                {(versions.length > 0 ? versions : [activeArtifact]).map((v) => (
+                  <option key={v.version} value={v.version}>
+                    v{v.version}
+                    {v.version === activeArtifact.head_version ? ' · 最新' : ''}
+                    {v.label ? ` (${v.label})` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowDbDrawer((v) => !v)}
+                className={`inline-flex h-[26px] items-center gap-1 rounded-md border px-2 text-[11px] ${
+                  showDbDrawer
+                    ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                    : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)]'
+                }`}
+              >
+                <Database size={11} />
+                <span>DB</span>
+              </button>
+              <a
+                href={`${origin}/a/${encodeURIComponent(activeArtifact.id)}/`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-[26px] items-center gap-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+              >
+                <ExternalLink size={11} />
+                <span>独立页</span>
+              </a>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <Layers size={26} className="text-[var(--dcc-muted)]" />
+            <div className="space-y-1">
+              <div className="text-[13px] font-medium text-[var(--dcc-text)]">
+                暂无交互式 Artifact 微应用
+              </div>
+              <p className="max-w-[340px] text-[11.5px] text-[var(--dcc-muted)]">
+                本地任意 Agent（Codex / Claude Code / {agentDisplayName}）调用 CueMesh{' '}
+                <code>publish_artifact</code> 后会自动在此呈现，并同步支持手机端 HTTP 访问。
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={publishingDemo}
+              onClick={() => void handlePublishStarterPanel()}
+              className="inline-flex h-[32px] items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-4 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+            >
+              <Sparkles size={13} />
+              <span>生成示例 DCC 交互调参微面板</span>
+            </button>
+          </div>
+        )
+      ) : null}
+
+      {/* Main Content Stage */}
+      {sourceTab === 'magpie' && activeArtifact && (
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <iframe
+            key={iframeSrc}
+            src={iframeSrc}
+            title={activeArtifact.title}
+            className="min-h-0 w-full flex-1 border-0 bg-transparent"
+          />
+          {showDbDrawer && (
+            <div className="max-h-[160px] overflow-y-auto border-t border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] p-2.5 font-mono-tabular text-[11px]">
+              <div className="mb-1 text-[10.5px] font-semibold text-[var(--dcc-muted)]">
+                SQLite 持久化状态 (<code>cuemesh.use(&quot;db&quot;)</code>)
+              </div>
+              {dbDocs.length === 0 ? (
+                <div className="text-[var(--dcc-muted)]">暂无写入文档（在上方微面板点击保存即可实时观察）</div>
+              ) : (
+                dbDocs.map((d) => (
+                  <div
+                    key={`${d.id}-${d.updated_at}`}
+                    className="mb-1 rounded border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-1"
+                  >
+                    <span className="text-[var(--dcc-secondary)]">{d.id}: </span>
+                    <span>{JSON.stringify(d.data)}</span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Gateway `#3069` Immutable Production Review View (Zero `frame-ancestors` iframe trap!) */}
+      {sourceTab === 'gateway' && (
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3">
+          {!gatewayAvailable || gatewayReviews.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+              <ShieldCheck size={24} className="text-[var(--dcc-muted)]" />
+              <div className="text-[13px] font-medium text-[var(--dcc-text)]">
+                当前无 Gateway 生产签收评审页
+              </div>
+              <p className="max-w-[360px] text-[11.5px] text-[var(--dcc-muted)]">
+                对齐 <code>dcc-mcp-core#3069</code>：当 DCC 工具调用{' '}
+                <code>artefact_publication__publish</code> 发布不可变 <code>FileRef</code>{' '}
+                评审台账（<code>/reviews/</code>）后，CueMesh 会单端口安全代理其附件并在此支持手机端查看与外挂批注，不双写存储。
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <select
+                  value={selectedReviewId}
+                  onChange={(e) => setSelectedReviewId(e.target.value)}
+                  className="h-[30px] min-w-[200px] flex-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[12px]"
+                >
+                  {gatewayReviews.map((rev) => (
+                    <option key={`${rev.id}-${rev.version}`} value={rev.id}>
+                      {rev.title} · v{rev.version}
+                      {rev.project_id ? ` [${rev.project_id}]` : ''}
+                    </option>
+                  ))}
+                </select>
+                {activeReviewManifest?.version_url && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onOpenTopLevelUrl && activeReviewManifest.version_url) {
+                        onOpenTopLevelUrl(
+                          activeReviewManifest.version_url,
+                          activeReviewManifest.title,
+                        );
+                      } else if (activeReviewManifest.version_url) {
+                        window.open(activeReviewManifest.version_url, '_blank', 'noopener');
+                      }
+                    }}
+                    className="inline-flex h-[30px] items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+                  >
+                    <ExternalLink size={12} />
+                    <span>顶层打开 /reviews/</span>
+                  </button>
+                )}
+              </div>
+
+              {activeReviewManifest && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {Object.entries(activeReviewManifest.files || {})
+                    .filter(([name]) => name !== 'index.html')
+                    .map(([name, file]) => {
+                      const fileUrl = `${origin}${
+                        file.proxy_url ||
+                        `/api/v1/gateway/reviews/${activeReviewManifest.id}/${activeReviewManifest.version}/files/${name}`
+                      }`;
+                      return (
+                        <div
+                          key={name}
+                          className="overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]"
+                        >
+                          {file.mime.startsWith('image/') ? (
+                            <img
+                              src={fileUrl}
+                              alt={name}
+                              loading="lazy"
+                              className="max-h-[220px] w-full bg-black/20 object-contain"
+                            />
+                          ) : file.mime.startsWith('video/') ? (
+                            <video
+                              src={fileUrl}
+                              controls
+                              preload="metadata"
+                              className="max-h-[220px] w-full bg-black/30"
+                            />
+                          ) : null}
+                          <div className="flex items-center justify-between px-3 py-2 text-[11.5px]">
+                            <span className="truncate font-medium">{name}</span>
+                            <a
+                              href={fileUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="font-mono-tabular text-[11px] text-[var(--dcc-secondary)] underline"
+                            >
+                              {(file.size_bytes / 1024).toFixed(1)} KB
+                            </a>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Unified Viewer Comment & Mobile Sign-Off Bar */}
+      {((sourceTab === 'magpie' && activeArtifact) ||
+        (sourceTab === 'gateway' && activeReviewManifest)) && (
+        <div className="border-t border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] p-2.5">
+          {comments.length > 0 && (
+            <div className="mb-2 max-h-[96px] space-y-1 overflow-y-auto pr-1">
+              {comments.slice(-4).map((c) => (
+                <div
+                  key={c.id}
+                  className="flex items-start justify-between gap-2 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-1.5 text-[11.5px]"
+                >
+                  <div className="min-w-0 flex-1">
+                    <span className="font-medium text-[var(--dcc-text)]">{c.author}</span>
+                    <span className="mx-1.5 text-[10.5px] text-[var(--dcc-muted)]">
+                      [{c.surface} · v{c.version || 1}]
+                    </span>
+                    <span className="text-[var(--dcc-secondary)]">{c.body}</span>
+                  </div>
+                  {c.status === 'approved' && (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
+                      <CheckCircle2 size={10} />
+                      已批准
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              value={commentStatus}
+              onChange={(e) =>
+                setCommentStatus(
+                  e.target.value as 'open' | 'approved' | 'changes_requested',
+                )
+              }
+              className="h-[31px] rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11.5px]"
+            >
+              <option value="open">批注建议</option>
+              <option value="approved">批准签收</option>
+              <option value="changes_requested">请求修改</option>
+            </select>
+            <input
+              type="text"
+              value={commentText}
+              onChange={(e) => setCommentText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSubmitComment();
+                }
+              }}
+              placeholder={`添加评审意见或调参反馈（可直推 ${agentDisplayName}）...`}
+              className="h-[31px] min-w-[160px] flex-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[12px]"
+            />
+            <label className="inline-flex items-center gap-1 text-[11px] text-[var(--dcc-muted)] select-none">
+              <input
+                type="checkbox"
+                checked={alsoNotifyAgent}
+                onChange={(e) => setAlsoNotifyAgent(e.target.checked)}
+              />
+              <span>回流主脑</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleSubmitComment()}
+              className="inline-flex h-[31px] items-center gap-1 rounded-lg bg-[var(--dcc-ink-btn)] px-3 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+            >
+              <MessageSquarePlus size={12} />
+              <span>提交</span>
+              <Send size={11} />
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -289,7 +289,8 @@ export type RightTabKind =
   | 'editor'
   | 'media'
   | 'asset'
-  | 'dcc-viewport';
+  | 'dcc-viewport'
+  | 'artifact';
 
 export interface RightTab {
   id: string;
@@ -300,6 +301,8 @@ export interface RightTab {
   url?: string;
   filePath?: string;
   dccApp?: string;
+  artifactId?: string;
+  gatewayReviewId?: string;
   markdown?: string;
   mediaKind?:
     | 'image'

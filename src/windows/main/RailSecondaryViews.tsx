@@ -23,7 +23,10 @@ import { PluginsMarketplaceView } from './PluginsMarketplaceView';
 import { ConversationDisplayCard } from './settings/ConversationDisplayCard';
 import { DccMcpBindingCard } from './settings/DccMcpBindingCard';
 import { EcosystemVersionsCard } from './settings/EcosystemVersionsCard';
+import { MagpieMcpCard } from './settings/MagpieMcpCard';
+import { MobileHttpAccessCard } from './settings/MobileHttpAccessCard';
 import { PlatformPill } from './SpecialistAgentModals';
+import { detectPlatformCapabilities } from '../../platform/platformAdapter';
 
 const SCHEDULE_PRESETS = [
   { expr: '*/30 * * * *', label: '每 30 分钟巡检 (*/30 * * * *)' },
@@ -549,13 +552,19 @@ export function RailSecondaryView() {
           </div>
         </div>
 
-        {/* 1. Ecosystem Stack Versions & Background Auto-Updater (`dcc-mcp` / `dcc-cua` / `dcc-buddy` / `cuemesh` / `desktop`) */}
+        {/* 1. Mobile HTTP Single-Port Access & QR Pairing */}
+        <MobileHttpAccessCard />
+
+        {/* 2. CueMesh Artifact MCP (Magpie Mode for Local Agents & Gateway #3069 Coexistence) */}
+        <MagpieMcpCard />
+
+        {/* 3. Ecosystem Stack Versions & Background Auto-Updater (`dcc-mcp` / `dcc-cua` / `dcc-buddy` / `cuemesh` / `desktop`) */}
         <EcosystemVersionsCard />
 
-        {/* 2. Flexible DCC-MCP Default Binding & User Config Coexistence */}
+        {/* 4. Flexible DCC-MCP Default Binding & User Config Coexistence */}
         <DccMcpBindingCard />
 
-        {/* 3. Minimalist Default-Collapsed Reasoning & Tool Activity Display Mode */}
+        {/* 5. Minimalist Default-Collapsed Reasoning & Tool Activity Display Mode */}
         <ConversationDisplayCard
           mode={reasoningDisplayMode}
           onChange={setReasoningDisplayMode}
@@ -567,14 +576,16 @@ export function RailSecondaryView() {
             <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
               {t('views.officialPersonasHeader')}
             </h2>
-            <button
-              type="button"
-              onClick={() => void openStandalonePet()}
-              className="inline-flex h-[30px] items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
-            >
-              <Sparkles size={13} />
-              <span>{t('views.togglePetBtn')}</span>
-            </button>
+            {detectPlatformCapabilities().canManageNativeTrayAndPet && (
+              <button
+                type="button"
+                onClick={() => void openStandalonePet()}
+                className="inline-flex h-[30px] items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+              >
+                <Sparkles size={13} />
+                <span>{t('views.togglePetBtn')}</span>
+              </button>
+            )}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">

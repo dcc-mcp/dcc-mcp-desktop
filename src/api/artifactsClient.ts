@@ -1,0 +1,215 @@
+import { resolveCueMeshOrigin } from '../platform/platformAdapter';
+import type {
+  ArtifactViewerComment,
+  GatewayReviewManifest,
+  GatewayReviewsListResponse,
+  MagpieArtifactManifest,
+  MagpieArtifactSummary,
+  MobileNetworkStatus,
+  MobilePairTicketPayload,
+} from '../types/artifacts';
+
+async function fetchCueMeshJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const origin = resolveCueMeshOrigin();
+  const resp = await fetch(`${origin}${path}`, {
+    ...init,
+    credentials: 'include',
+    headers: {
+      Accept: 'application/json',
+      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+  if (!resp.ok) {
+    const errBody = (await resp.json().catch(() => ({}))) as { error?: string; message?: string };
+    throw new Error(errBody.error || errBody.message || `HTTP ${resp.status}`);
+  }
+  return (await resp.json()) as T;
+}
+
+// ============================================================================
+// 1. CueMesh Magpie-Compatible Interactive Artifacts (`/api/v1/artifacts`)
+// ============================================================================
+
+export async function listMagpieArtifacts(options?: {
+  project_id?: string;
+  limit?: number;
+}): Promise<MagpieArtifactSummary[]> {
+  const qs = new URLSearchParams();
+  if (options?.project_id) qs.set('project_id', options.project_id);
+  if (options?.limit) qs.set('limit', String(options.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const data = await fetchCueMeshJson<{ artifacts: MagpieArtifactSummary[] }>(
+    `/api/v1/artifacts${suffix}`,
+  );
+  return data.artifacts || [];
+}
+
+export async function readMagpieArtifact(
+  id: string,
+  version?: number,
+): Promise<MagpieArtifactManifest> {
+  const qs = typeof version === 'number' ? `?version=${version}` : '';
+  return fetchCueMeshJson<MagpieArtifactManifest>(
+    `/api/v1/artifacts/${encodeURIComponent(id)}${qs}`,
+  );
+}
+
+export async function listMagpieArtifactVersions(id: string): Promise<MagpieArtifactSummary[]> {
+  const data = await fetchCueMeshJson<{ versions: MagpieArtifactSummary[] }>(
+    `/api/v1/artifacts/${encodeURIComponent(id)}/versions`,
+  );
+  return data.versions || [];
+}
+
+export async function publishMagpieArtifact(payload: {
+  id?: string;
+  version?: number;
+  title?: string;
+  label?: string;
+  description?: string;
+  html: string;
+  capabilities?: Record<string, unknown>;
+  project_id?: string;
+  gateway_review_id?: string;
+}): Promise<MagpieArtifactManifest> {
+  return fetchCueMeshJson<MagpieArtifactManifest>('/api/v1/artifacts', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function listArtifactDataCollection(
+  id: string,
+  collection = 'default',
+): Promise<Array<{ id: string; data: unknown; updated_at: string }>> {
+  const data = await fetchCueMeshJson<{
+    documents?: Array<{ id: string; data: unknown; updated_at: string }>;
+  }>(
+    `/api/v1/artifacts/${encodeURIComponent(id)}/data?collection=${encodeURIComponent(collection)}`,
+  );
+  return data.documents || [];
+}
+
+export async function listArtifactComments(id: string): Promise<ArtifactViewerComment[]> {
+  const data = await fetchCueMeshJson<{ comments: ArtifactViewerComment[] }>(
+    `/api/v1/artifacts/${encodeURIComponent(id)}/comments`,
+  );
+  return data.comments || [];
+}
+
+export async function postArtifactComment(
+  id: string,
+  payload: {
+    body: string;
+    version?: number;
+    status?: 'open' | 'resolved' | 'approved' | 'changes_requested';
+    surface?: string;
+    author?: string;
+  },
+): Promise<ArtifactViewerComment> {
+  return fetchCueMeshJson<ArtifactViewerComment>(
+    `/api/v1/artifacts/${encodeURIComponent(id)}/comments`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+// ============================================================================
+// 2. `dcc-mcp-core#3069` Gateway Review Publications Single-Port Proxy
+// ============================================================================
+
+export async function listGatewayReviews(options?: {
+  project_id?: string;
+  job_id?: string;
+  id?: string;
+  limit?: number;
+}): Promise<GatewayReviewsListResponse> {
+  const qs = new URLSearchParams();
+  if (options?.project_id) qs.set('project_id', options.project_id);
+  if (options?.job_id) qs.set('job_id', options.job_id);
+  if (options?.id) qs.set('id', options.id);
+  if (options?.limit) qs.set('limit', String(options.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return fetchCueMeshJson<GatewayReviewsListResponse>(`/api/v1/gateway/reviews${suffix}`);
+}
+
+export async function readGatewayReview(
+  id: string,
+  version?: number,
+): Promise<GatewayReviewManifest> {
+  const qs = typeof version === 'number' ? `?version=${version}` : '';
+  return fetchCueMeshJson<GatewayReviewManifest>(
+    `/api/v1/gateway/reviews/${encodeURIComponent(id)}${qs}`,
+  );
+}
+
+export async function postGatewayReviewComment(
+  id: string,
+  payload: {
+    body: string;
+    version?: number;
+    status?: 'open' | 'resolved' | 'approved' | 'changes_requested';
+    surface?: string;
+    author?: string;
+  },
+): Promise<ArtifactViewerComment> {
+  return fetchCueMeshJson<ArtifactViewerComment>(
+    `/api/v1/gateway/reviews/${encodeURIComponent(id)}/comments`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+// ============================================================================
+// 3. Mobile HTTP Network Discovery & One-Time QR Pairing
+// ============================================================================
+
+export async function getMobileNetworkStatus(): Promise<MobileNetworkStatus> {
+  return fetchCueMeshJson<MobileNetworkStatus>('/api/v1/web-auth/network');
+}
+
+export async function createMobilePairingTicket(label?: string): Promise<MobilePairTicketPayload> {
+  return fetchCueMeshJson<MobilePairTicketPayload>('/api/v1/web-auth/pair', {
+    method: 'POST',
+    body: JSON.stringify({ label }),
+  });
+}
+
+export function subscribeArtifactWorkspaceEvents(
+  onEvent: (event: {
+    kind: string;
+    artifact_id?: string;
+    review_id?: string;
+    version?: number;
+    title?: string;
+    url?: string;
+  }) => void,
+): () => void {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    return () => {};
+  }
+  const es = new EventSource(`${resolveCueMeshOrigin()}/api/v1/artifacts/events`, {
+    withCredentials: true,
+  });
+  es.onmessage = (ev) => {
+    try {
+      const parsed = JSON.parse(ev.data) as {
+        kind: string;
+        artifact_id?: string;
+        review_id?: string;
+        version?: number;
+        title?: string;
+        url?: string;
+      };
+      onEvent(parsed);
+    } catch {
+      // Ignore heartbeat
+    }
+  };
+  return () => es.close();
+}

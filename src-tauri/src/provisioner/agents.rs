@@ -374,7 +374,8 @@ fn managed_config_content(
             "_managed_by": OWNED_MARKER,
             "agent": agent_id,
             "ingress": ingress.as_str(),
-            "gateway": gateway
+            "gateway": gateway,
+            "cuemesh_artifacts_mcp": "http://127.0.0.1:7474/mcp"
         })
         .to_string()
     } else {

@@ -1,3 +1,7 @@
+import {
+  resolveCueMeshOrigin,
+  resolveLocalStudioBridgeOrigin,
+} from '../platform/platformAdapter';
 import type {
   ActivePersonalLane,
   AutonomousTaskItem,
@@ -169,8 +173,8 @@ export class CueMeshClient {
   private bearerToken?: string;
 
   constructor(
-    baseUrl = 'http://127.0.0.1:7474',
-    studioBridgeUrl = 'http://127.0.0.1:17475',
+    baseUrl = resolveCueMeshOrigin(),
+    studioBridgeUrl = resolveLocalStudioBridgeOrigin() || resolveCueMeshOrigin(),
     bearerToken?: string,
   ) {
     this.baseUrl = baseUrl.replace(/\/$/, '');
@@ -209,6 +213,7 @@ export class CueMeshClient {
   ): Promise<{ data: T; etag: number | null }> {
     const resp = await fetch(`${this.baseUrl}${path}`, {
       method: init?.method ?? 'GET',
+      credentials: 'include',
       headers: this.headers(init?.jsonBody !== undefined, init?.extraHeaders),
       body: init?.jsonBody !== undefined ? JSON.stringify(init.jsonBody) : init?.body,
       signal: init?.signal,
