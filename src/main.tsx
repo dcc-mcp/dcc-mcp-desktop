@@ -1,17 +1,12 @@
+import { resolveWorkbenchEntrySurface } from './platform/platformAdapter';
+
 document.documentElement.dataset.theme = 'dark';
 
 const container = document.getElementById('root');
 if (container) {
-  const qs = new URLSearchParams(window.location.search);
-  const surface = (qs.get('surface') || '').toLowerCase();
-  const isPersonalStudio =
-    qs.get('workbench') === 'personal' ||
-    Boolean(qs.get('dccHost')) ||
-    surface === 'auroraview' ||
-    surface === 'dcc-dock';
-  const isPetWindow = qs.get('window') === 'pet';
+  const entrySurface = resolveWorkbenchEntrySurface();
 
-  if (isPetWindow) {
+  if (entrySurface === 'pet') {
     void Promise.all([
       import('./styles/tokens.css'),
       import('react'),
@@ -20,7 +15,7 @@ if (container) {
     ]).then(([, React, ReactDOM, { default: PetApp }]) => {
       ReactDOM.createRoot(container).render(React.createElement(PetApp));
     });
-  } else if (isPersonalStudio) {
+  } else if (entrySurface === 'personal') {
     void Promise.all([
       import('./styles/tokens.css'),
       import('./i18n'),

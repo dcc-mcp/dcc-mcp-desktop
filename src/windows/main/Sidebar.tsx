@@ -1,5 +1,6 @@
-import { Settings } from 'lucide-react';
+import { MessageCircle, Settings } from 'lucide-react';
 import DccMcpBrand from '../../components/DccMcpBrand';
+import { isTauriShell, switchWorkbenchMode } from '../../platform/platformAdapter';
 
 export interface SidebarItem {
   id: string;
@@ -35,6 +36,16 @@ export default function Sidebar({ items, activeId, gatewayAddress, onSelect, onS
         ))}
       </nav>
       <div className="border-t border-[#222225] pt-3">
+        {isTauriShell() && (
+          <button
+            type="button"
+            onClick={() => switchWorkbenchMode('personal')}
+            className="mb-1 flex w-full items-center gap-2 px-2 py-2 text-left text-[12px] text-[#8e8e93] hover:bg-[#1a1a1d] hover:text-[#ececef]"
+            title="切换到光仔 Personal Studio 工作台"
+          >
+            <MessageCircle size={13} /> 光仔工作台
+          </button>
+        )}
         <button type="button" onClick={onSettings} className="mb-3 flex w-full items-center gap-2 px-2 py-2 text-left text-[12px] text-[#8e8e93] hover:text-[#ececef]"><Settings size={13} /> 设置</button>
         <div className="flex items-center gap-2 px-2 font-mono text-[10px] text-[#8e8e93]"><span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" /> 网关 {gatewayAddress}</div>
       </div>
