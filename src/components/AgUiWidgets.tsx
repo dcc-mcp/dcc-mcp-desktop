@@ -1,8 +1,15 @@
 import { useMemo, useState } from 'react';
 import {
-  Check,
-  ChevronDown,
-  ChevronRight,
+  AgentChangedFilesCard,
+  AgentChoiceCard,
+  AgentParameterForm,
+  AgentResourceCard,
+  type AgentChangedFile,
+  type AgentChoiceOption,
+  type AgentParameterField,
+  type AgentParameterValue,
+} from '@auroraview/agent-ui';
+import {
   Download,
   FileCode2,
   FileSpreadsheet,
@@ -257,9 +264,8 @@ export function AgUiInteractiveCard({
   onOpenWebLink?: (url: string, label?: string) => void;
 }) {
   const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
-  const [filesExpanded, setFilesExpanded] = useState(true);
-  const [formValues, setFormValues] = useState<Record<string, string | number>>(() => {
-    const init: Record<string, string | number> = {};
+  const [formValues, setFormValues] = useState<Record<string, AgentParameterValue>>(() => {
+    const init: Record<string, AgentParameterValue> = {};
     for (const f of spec.fields ?? []) {
       init[f.key] = f.defaultValue ?? '';
     }
@@ -270,60 +276,71 @@ export function AgUiInteractiveCard({
   const choiceList = spec.options ?? (spec as unknown as { choices?: AgUiBlockPayload['options'] }).choices;
 
   if (normalizedType === 'choices' && Array.isArray(choiceList) && choiceList.length > 0) {
+    const sharedOptions: AgentChoiceOption[] = choiceList.map((rawOpt, idx) =>
+      typeof rawOpt === 'string'
+        ? { id: rawOpt || `choice-${idx}`, label: rawOpt }
+        : {
+            id: rawOpt.value || rawOpt.label || `choice-${idx}`,
+            label: rawOpt.label,
+            description: rawOpt.description,
+          },
+    );
     return (
-      <div className="my-3 space-y-1.5 select-none">
-        {spec.prompt && (
-          <div className="px-0.5 text-[12.5px] font-medium text-[var(--dcc-secondary)]">
-            {spec.prompt}
-          </div>
-        )}
-        <div className="space-y-1.5">
-          {choiceList.map((rawOpt, idx) => {
-            const opt =
-              typeof rawOpt === 'string'
-                ? { label: rawOpt, value: rawOpt, description: undefined }
-                : {
-                    label: rawOpt.label,
-                    value: rawOpt.value || rawOpt.label,
-                    description: rawOpt.description,
-                  };
-            const isChosen = selectedChoice === opt.value;
-            return (
-              <button
-                key={idx}
-                type="button"
-                onClick={() => {
-                  setSelectedChoice(opt.value);
-                  onSelectChoice?.(opt.value, spec.mode || 'draft');
-                }}
-                className={`flex w-full items-center justify-between gap-3 rounded-[10px] border px-3.5 py-2.5 text-left text-[13px] transition-colors ${
-                  isChosen
-                    ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-semibold text-[var(--dcc-text)]'
-                    : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]'
-                }`}
-              >
-                <div className="min-w-0">
-                  <div>{opt.label}</div>
-                  {opt.description && (
-                    <div className="mt-0.5 text-[11.5px] font-normal text-[var(--dcc-muted)]">
-                      {opt.description}
-                    </div>
-                  )}
-                </div>
-                {isChosen ? (
-                  <Check size={14} className="shrink-0 text-[#22c55e]" />
-                ) : (
-                  <ChevronRight size={13.5} className="shrink-0 text-[var(--dcc-muted)]" />
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <AgentChoiceCard
+        title={spec.title}
+        description={spec.prompt}
+        options={sharedOptions}
+        selectedId={selectedChoice ?? undefined}
+        onSelect={(option) => {
+          setSelectedChoice(option.id);
+          onSelectChoice?.(option.id, spec.mode || 'draft');
+        }}
+        className="my-3"
+      />
     );
   }
 
   if (normalizedType === 'form' && Array.isArray(spec.fields) && spec.fields.length > 0) {
+    const hasRangeField = spec.fields.some((field) => field.type === 'range');
+    if (!hasRangeField) {
+      const sharedFields: AgentParameterField[] = spec.fields.map((field) => ({
+        id: field.key,
+        label: field.label,
+        kind:
+          field.type === 'select'
+            ? 'select'
+            : field.type === 'number'
+              ? 'number'
+              : 'text',
+        min: field.min,
+        max: field.max,
+        step: field.step,
+        defaultValue: field.defaultValue,
+        options: field.choices?.map((c) => ({ value: c, label: c })),
+      }));
+      return (
+        <AgentParameterForm
+          title={spec.title || '参数确认面板 (A2UI)'}
+          fields={sharedFields}
+          values={formValues}
+          onChange={(fieldId, val) =>
+            setFormValues((prev) => ({ ...prev, [fieldId]: val }))
+          }
+          onSubmit={(submitted) => {
+            const summary = (spec.fields ?? [])
+              .map((f) => `${f.label}=${submitted[f.key]}`)
+              .join('，');
+            onSelectChoice?.(
+              `${spec.title ? `[${spec.title}] ` : ''}按以下参数执行：${summary}`,
+              spec.mode || 'draft',
+            );
+          }}
+          labels={{ submit: spec.submitLabel || '确认参数至对话框' }}
+          className="my-3"
+        />
+      );
+    }
+
     return (
       <div className="my-3 space-y-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3.5 text-[12.5px]">
         <div className="flex items-center gap-2 font-semibold text-[var(--dcc-text)]">
@@ -338,7 +355,7 @@ export function AgUiInteractiveCard({
                 <span>{field.label}</span>
                 {field.type === 'range' && (
                   <span className="font-mono-tabular text-[var(--dcc-text)]">
-                    {formValues[field.key]}
+                    {String(formValues[field.key] ?? '')}
                   </span>
                 )}
               </div>
@@ -404,83 +421,42 @@ export function AgUiInteractiveCard({
   }
 
   if (normalizedType === 'changed-files' && Array.isArray(spec.files) && spec.files.length > 0) {
-    const totalAdded = spec.files.reduce((acc, f) => acc + (f.added || 0), 0);
-    const totalRemoved = spec.files.reduce((acc, f) => acc + (f.removed || 0), 0);
+    const sharedFiles: AgentChangedFile[] = spec.files.map((file, idx) => ({
+      id: `${file.path}-${idx}`,
+      path: file.path,
+      additions: file.added,
+      deletions: file.removed,
+    }));
     return (
-      <div className="my-3 overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[12.5px]">
-        <div className="flex items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-3.5 py-2">
-          <button
-            type="button"
-            onClick={() => setFilesExpanded((v) => !v)}
-            className="inline-flex items-center gap-2 font-medium text-[var(--dcc-text)]"
-          >
-            <FileCode2 size={13.5} className="text-[var(--dcc-secondary)]" />
-            <span>{spec.title || `已关联 ${spec.files.length} 个文件`}</span>
-            {(totalAdded > 0 || totalRemoved > 0) && (
-              <span className="font-mono-tabular text-[11.5px]">
-                <span className="text-[#16a34a] dark:text-[#22c55e]">+{totalAdded}</span>{' '}
-                <span className="text-[#dc2626] dark:text-[#f87171]">-{totalRemoved}</span>
-              </span>
-            )}
-            <ChevronDown
-              size={13}
-              className={`text-[var(--dcc-muted)] transition-transform ${
-                filesExpanded ? '' : '-rotate-90'
-              }`}
-            />
-          </button>
-        </div>
-        {filesExpanded && (
-          <div className="divide-y divide-[var(--dcc-divider)]">
-            {spec.files.map((file) => (
-              <button
-                key={file.path}
-                type="button"
-                onClick={() => onOpenFile?.(file.path)}
-                className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left font-mono-tabular text-[12px] transition-colors hover:bg-[var(--dcc-hover)]"
-              >
-                <span className="truncate text-[var(--dcc-text)]">{file.path}</span>
-                <span className="shrink-0 text-[11px]">
-                  {typeof file.added === 'number' && (
-                    <span className="text-[#16a34a] dark:text-[#22c55e]">+{file.added} </span>
-                  )}
-                  {typeof file.removed === 'number' && (
-                    <span className="text-[#dc2626] dark:text-[#f87171]">-{file.removed}</span>
-                  )}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
+      <AgentChangedFilesCard
+        files={sharedFiles}
+        title={spec.title || `已关联 ${spec.files.length} 个文件`}
+        defaultExpanded
+        onOpenFile={onOpenFile ? (file) => onOpenFile(file.path) : undefined}
+        labels={{
+          openFile: '查看变更',
+          showFiles: '展开文件列表',
+          hideFiles: '收起文件列表',
+        }}
+        className="my-3"
+      />
     );
   }
 
   if (normalizedType === 'link-card' && spec.url) {
     return (
-      <button
-        type="button"
-        onClick={() => onOpenWebLink?.(spec.url!, spec.title)}
-        className="my-2.5 flex w-full items-center justify-between gap-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3.5 py-2.5 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
-      >
-        <div className="flex min-w-0 items-start gap-2.5">
-          <GitPullRequest size={15} className="mt-0.5 shrink-0 text-[#22c55e]" />
-          <div className="min-w-0">
-            <div className="truncate text-[13px] font-semibold text-[var(--dcc-text)]">
-              {spec.title || spec.url}
-            </div>
-            {spec.subtitle && (
-              <div className="line-clamp-1 text-[11.5px] text-[var(--dcc-muted)]">
-                {spec.subtitle}
-              </div>
-            )}
-          </div>
-        </div>
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--dcc-card)] px-2.5 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
-          <span>{spec.badge || '右侧打开'}</span>
-          <PanelRightOpen size={11} />
-        </span>
-      </button>
+      <AgentResourceCard
+        resource={{
+          id: spec.url,
+          title: spec.title || spec.url,
+          subtitle: spec.subtitle,
+          badge: spec.badge || '右侧打开',
+        }}
+        icon={<GitPullRequest size={15} className="text-[#22c55e]" />}
+        openLabel={spec.badge || '右侧打开'}
+        onOpen={onOpenWebLink ? () => onOpenWebLink(spec.url!, spec.title) : undefined}
+        className="my-2.5 !max-w-full"
+      />
     );
   }
 

@@ -12,9 +12,16 @@ import { subscribeArtifactWorkspaceEvents } from '../../api/artifactsClient';
 import {
   isTauriRuntime,
   subscribeBuddyEvents,
+  subscribeCloseRequestedEvents,
   subscribeMainRouteEvents,
 } from '../../api/workbenchCommands';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
+import {
+  closeDesktopExitModal,
+  DesktopExitPromptModal,
+  requestDesktopWindowClose,
+  useDesktopExitModalOpen,
+} from '../../components/shell/DesktopExitPrompt';
 import {
   MobileBottomNav,
   type MobilePrimaryTab,
@@ -67,6 +74,7 @@ export default function MainWorkbench() {
   const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.46);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
+  const exitModalOpen = useDesktopExitModalOpen();
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440,
   );
@@ -100,6 +108,7 @@ export default function MainWorkbench() {
         setFilePickerOpen(true);
       }
       if (ev.key === 'Escape') {
+        closeDesktopExitModal();
         if (useWorkbenchStore.getState().lightboxImageUrl) {
           useWorkbenchStore.getState().setLightboxImageUrl(null);
         } else if (useWorkbenchStore.getState().agentProfileOpen) {
@@ -132,6 +141,10 @@ export default function MainWorkbench() {
       setRailView(mapping[route] ?? 'home');
     });
 
+    const unlistenCloseRequestedPromise = subscribeCloseRequestedEvents(() => {
+      requestDesktopWindowClose();
+    });
+
     const unlistenArtifacts = subscribeArtifactWorkspaceEvents((evt) => {
       if (evt.kind === 'artifact_open_requested' && evt.artifact_id) {
         openArtifactTab({
@@ -147,6 +160,7 @@ export default function MainWorkbench() {
       unlistenArtifacts();
       void unlistenBuddyPromise.then((fn) => fn());
       void unlistenRoutePromise.then((fn) => fn());
+      void unlistenCloseRequestedPromise.then((fn) => fn());
     };
   }, [bootstrapEcosystem, setSkin, setRailView, setFilePickerOpen, openArtifactTab]);
 
@@ -179,7 +193,7 @@ export default function MainWorkbench() {
   // - < 980px (`isCompactViewport`): Sidebars & Right Container slide over as crisp overlay drawers (zero crushed center pane!)
   // - 980px..1379px (`isMediumViewport`): 2-column split docks cleanly; if Agent Profile is also opened simultaneously, it overlays the right edge so `Today` never clips!
   // - >= 1380px (`isWideViewport`): Full 3-column studio workspace with pixel-clamped bounds.
-  const isCompactViewport = viewportWidth < 980 || auroraDockMeta.isAuroraDock;
+  const isCompactViewport = viewportWidth < 960 || auroraDockMeta.isAuroraDock;
   const isSidebarOverlay =
     !auroraDockMeta.isAuroraDock &&
     viewportWidth < 1080 &&
@@ -188,7 +202,7 @@ export default function MainWorkbench() {
   const isProfileOverlay =
     showDockedAgentProfile &&
     (isCompactViewport ||
-      (viewportWidth < 1380 && (showRightSplit || (!sidebarCollapsed && railView === 'home'))));
+      (viewportWidth < 1140 && (showRightSplit || (!sidebarCollapsed && railView === 'home'))));
   const isRightContainerOverlay = showRightSplit && isCompactViewport;
 
   const dockedLeftWidth =
@@ -440,7 +454,10 @@ export default function MainWorkbench() {
                 className="absolute bottom-0 right-0 top-0 z-30 flex w-[min(680px,calc(100vw-54px))] border-l border-[var(--dcc-divider)]"
                 style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
               >
-                <RightMultiTabPane fillOverlay />
+                <RightMultiTabPane
+                  fillOverlay
+                  overlayOccluding={Boolean(isProfileOverlay || exitModalOpen)}
+                />
               </div>
             </>
           ) : (
@@ -468,6 +485,7 @@ export default function MainWorkbench() {
               <RightMultiTabPane
                 widthPx={clampedDockedRightPx}
                 maxWidthPx={maxAllowedDockedRightPx}
+                overlayOccluding={Boolean(isProfileOverlay || exitModalOpen)}
               />
             </>
           ))}
@@ -477,6 +495,7 @@ export default function MainWorkbench() {
       <CreateSpecialistAgentModal />
       <AgentBotBindingDrawer />
       <WorkspaceFilePickerModal />
+      <DesktopExitPromptModal />
 
       {/* Full-Resolution Inline Render Lightbox */}
       {lightboxImageUrl && (

@@ -11,7 +11,8 @@ test('external sidecars are declared in the Tauri bundle', async () => {
   assert.deepEqual(config.bundle.externalBin, [
     'binaries/dcc-mcp-server',
     'binaries/dccmcp',
-    'binaries/dcc-buddy-daemon',
+    'binaries/agent-buddy-daemon',
+    'binaries/dcc-cua',
   ]);
   assert.match(config.app.security.csp, /ws:\/\/127\.0\.0\.1:\*/);
   assert.match(config.app.security.csp, /ws:\/\/localhost:\*/);
@@ -22,7 +23,8 @@ test('configured target triples map to independently pinned releases', async () 
   assert.deepEqual(config.binaries.map(b => [b.name, b.repository]), [
     ['dcc-mcp-server', 'dcc-mcp/dcc-mcp-core'],
     ['dccmcp', 'dcc-mcp/dcc-mcp-cli'],
-    ['dcc-buddy-daemon', 'dcc-mcp/dcc-buddy'],
+    ['agent-buddy-daemon', 'dcc-mcp/agent-buddy'],
+    ['dcc-cua', 'dcc-mcp/dcc-cua'],
   ]);
   const expected = [
     'x86_64-pc-windows-msvc',
@@ -92,8 +94,8 @@ test('desktop hosts the gateway, control plane, and marketplace in-process via d
   const marketplace = await read('src-tauri/src/provisioner/marketplace.rs');
 
   assert.match(cargoToml, /dcc-mcp-sdk\s*=/);
-  assert.match(cargoToml, /dcc-buddy-protocol\s*=/);
-  assert.match(cargoToml, /dcc-buddy-client\s*=/);
+  assert.match(cargoToml, /agent-buddy-protocol\s*=/);
+  assert.match(cargoToml, /agent-buddy-client\s*=/);
   assert.match(sidecar, /DCC_MCP_DESKTOP_GATEWAY_MODE/);
   assert.match(sidecar, /GatewayLaunchMode::InProcess/);
   assert.match(sidecar, /BUDDY_SIDECAR/);
@@ -102,4 +104,26 @@ test('desktop hosts the gateway, control plane, and marketplace in-process via d
   assert.match(commands, /pub async fn query_buddy_snapshot/);
   assert.match(marketplace, /dcc_mcp_sdk::marketplace/);
   assert.doesNotMatch(marketplace, /run_cli/);
+});
+
+test('desktop integrates sidecarkit 0.3.0 for single-instance takeover, ProcessTreeGuard, and unified 4-step exit', async () => {
+  const cargoToml = await read('src-tauri/Cargo.toml');
+  const mainRs = await read('src-tauri/src/main.rs');
+  const desktopLifecycle = await read('src-tauri/src/desktop_lifecycle.rs');
+  const sidecarLifecycle = await read('src-tauri/src/sidecar/lifecycle.rs');
+  const commandsRs = await read('src-tauri/src/commands.rs');
+  const trayRs = await read('src-tauri/src/tray.rs');
+  const exitPromptTsx = await read('src/components/shell/DesktopExitPrompt.tsx');
+
+  assert.match(cargoToml, /sidecarkit\s*=\s*"0\.3\.0"/);
+  assert.doesNotMatch(cargoToml, /tauri-plugin-single-instance/);
+  assert.match(mainRs, /desktop_lifecycle::bootstrap_single_instance/);
+  assert.match(desktopLifecycle, /SidecarRuntime::start_with_wakeup/);
+  assert.match(desktopLifecycle, /ManagedSidecarGroup/);
+  assert.match(desktopLifecycle, /destroy_embedded_browser/);
+  assert.match(desktopLifecycle, /release_instance_lock/);
+  assert.match(sidecarLifecycle, /ProcessTreeGuard/);
+  assert.match(commandsRs, /perform_graceful_app_exit/);
+  assert.match(trayRs, /perform_graceful_app_exit/);
+  assert.match(exitPromptTsx, /彻底退出并关闭托管服务/);
 });

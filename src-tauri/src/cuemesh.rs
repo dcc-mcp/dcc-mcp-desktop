@@ -1024,6 +1024,13 @@ fn preview_endpoint_matches(base_url: &str, endpoint: &EndpointRecord) -> bool {
         && base_url.trim().trim_end_matches('/') == format!("http://{}", endpoint.bind)
 }
 
+pub(crate) fn preview_bearer_for_base_url(base_url: &str) -> Option<String> {
+    crate::cuemesh_host::hosted_bearer_for_loopback_url(base_url).or_else(|| {
+        let endpoint = read_endpoint();
+        preview_token(base_url, endpoint.as_ref())
+    })
+}
+
 #[cfg(test)]
 mod preview_tests {
     use super::{
@@ -3084,14 +3091,19 @@ pub async fn cuemesh_discover() -> Option<DiscoveredEndpoint> {
         .build()
         .ok()?;
     let entry = read_endpoint();
+    let hosted = crate::cuemesh_host::hosted_loopback_endpoint()
+        .and_then(|(url, _, _)| Url::parse(&url).ok())
+        .and_then(|u| Some(SocketAddr::new(u.host_str()?.parse().ok()?, u.port()?)));
     let default = "127.0.0.1:7474".parse::<SocketAddr>().ok()?;
     let candidates = [
+        hosted.map(|addr| (addr, None)),
         entry.as_ref().map(|value| (value.bind, Some(value))),
         Some((default, None)),
     ];
     for (bind, entry) in candidates.into_iter().flatten() {
         let base_url = format!("http://{bind}");
-        let credential = preview_token(&base_url, entry);
+        let credential = crate::cuemesh_host::hosted_bearer_for_loopback_url(&base_url)
+            .or_else(|| preview_token(&base_url, entry));
         let request = |path: &str| {
             let request = client.get(format!("{base_url}/api/v1/{path}"));
             match credential.as_deref() {
@@ -3150,10 +3162,11 @@ pub async fn cuemesh_request(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let preview_credential = if explicit_token.is_none()
-        && std::env::var_os("DCC_MCP_DESKTOP_CUEMESH_TOKEN").is_some()
-    {
-        preview_token(&base_url, read_endpoint().as_ref())
+    let preview_credential = if explicit_token.is_none() {
+        crate::cuemesh_host::hosted_bearer_for_loopback_url(&base_url).or_else(|| {
+            std::env::var_os("DCC_MCP_DESKTOP_CUEMESH_TOKEN")
+                .and_then(|_| preview_token(&base_url, read_endpoint().as_ref()))
+        })
     } else {
         None
     };
@@ -4019,7 +4032,8 @@ async fn fetch_workbuddy_http_action(
         return Err("Invalid WorkBuddy authentication attempt".into());
     }
     let preview = if token.as_deref().is_none_or(|value| value.trim().is_empty()) {
-        preview_token(base_url, read_endpoint().as_ref())
+        crate::cuemesh_host::hosted_bearer_for_loopback_url(base_url)
+            .or_else(|| preview_token(base_url, read_endpoint().as_ref()))
     } else {
         None
     };

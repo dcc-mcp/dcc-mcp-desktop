@@ -225,26 +225,11 @@ export function resolveWorkbenchEntrySurface(options?: {
     return 'personal';
   }
 
-  const surface = (qs.get('surface') || '').trim().toLowerCase();
-  const hasDccHost = Boolean((qs.get('dccHost') || '').trim());
-  const isDedicatedPersonalSurface =
-    hasDccHost ||
-    surface === 'auroraview' ||
-    surface === 'dcc-dock' ||
-    surface === 'mobile' ||
-    qs.get('mobile') === '1' ||
-    extractCloudRelayNodePrefix(pathname) !== null ||
-    !isTauri;
-
-  if (isDedicatedPersonalSurface) {
-    return 'personal';
-  }
-
-  if (savedMode === 'gateway') {
-    return 'gateway';
-  }
-
-  // Default packaged Tauri Desktop shell directly to DCC Buddy MainWorkbench (the 4173 design).
+  // Gateway Center is now unified inside MainWorkbench -> Plugins (`插件 > 网关中心`).
+  // Always boot into DCC Buddy MainWorkbench (`'personal'`) even if older localStorage cached `'gateway'`.
+  void isTauri;
+  void pathname;
+  void savedMode;
   return 'personal';
 }
 

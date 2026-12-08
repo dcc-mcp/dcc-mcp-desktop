@@ -183,7 +183,7 @@ export class BuddyClient {
     const payload: unknown = await response.json();
     const parsed = parseDaemonSnapshot(payload);
     if (!parsed) {
-      throw new Error('Invalid dcc-buddy snapshot payload');
+      throw new Error('Invalid agent-buddy snapshot payload');
     }
     return parsed;
   }

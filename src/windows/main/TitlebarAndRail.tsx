@@ -8,6 +8,7 @@ import {
   Minus,
   Moon,
   PanelRight,
+  Power,
   Search,
   Settings,
   Square,
@@ -16,11 +17,13 @@ import {
 } from 'lucide-react';
 import {
   isTauriRuntime,
-  windowClose,
   windowMinimize,
   windowToggleMaximize,
 } from '../../api/workbenchCommands';
-import { switchWorkbenchMode } from '../../platform/platformAdapter';
+import {
+  openDesktopQuitConfirm,
+  requestDesktopWindowClose,
+} from '../../components/shell/DesktopExitPrompt';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 
@@ -52,16 +55,6 @@ export function CustomTitlebar() {
       </div>
 
       <div className="flex items-center gap-0.5">
-        <button
-          type="button"
-          onClick={() => switchWorkbenchMode('gateway')}
-          className="mr-1 flex h-[22px] items-center gap-1 rounded border border-[var(--dcc-divider)] bg-[var(--dcc-surface)] px-2 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          title="切换到 Gateway Center 网关中心"
-        >
-          <LayoutGrid size={11.5} />
-          <span>网关中心</span>
-        </button>
-
         <button
           type="button"
           onClick={() => setFilePickerOpen(true)}
@@ -104,7 +97,7 @@ export function CustomTitlebar() {
         </button>
         <button
           type="button"
-          onClick={windowClose}
+          onClick={requestDesktopWindowClose}
           aria-label={t('titlebar.close')}
           className="grid h-[26px] w-[34px] place-items-center rounded text-[var(--dcc-muted)] hover:bg-[#ef4444] hover:text-white"
         >
@@ -186,12 +179,12 @@ export function ActivityRail() {
           <CalendarCheck2 size={17} strokeWidth={1.75} />
         </button>
 
-        {/* #5 自定义：插件 / 技能 / MCP 与网关 (Customize) */}
+        {/* #5 插件：网关中心 / 插件目录 / 技能与 MCP (Plugins & Gateway Center) */}
         <button
           type="button"
           onClick={() => selectView('plugins')}
-          title="自定义：插件、技能与 MCP 网关 (Customize)"
-          aria-label="自定义"
+          title="插件：DCC-MCP 网关中心、插件目录与技能 (Plugins & Gateway)"
+          aria-label="插件"
           className={navBtnClass(railView === 'plugins')}
         >
           <LayoutGrid size={17} strokeWidth={1.75} />
@@ -223,6 +216,18 @@ export function ActivityRail() {
         >
           <Settings size={16.5} strokeWidth={1.75} />
         </button>
+
+        {isTauriRuntime() && (
+          <button
+            type="button"
+            onClick={openDesktopQuitConfirm}
+            title="彻底退出 DCC Buddy 并关闭托管服务"
+            aria-label="退出客户端"
+            className={navBtnClass(false)}
+          >
+            <Power size={15.5} strokeWidth={1.75} />
+          </button>
+        )}
       </div>
     </aside>
   );

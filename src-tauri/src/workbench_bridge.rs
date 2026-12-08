@@ -1,14 +1,17 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use reqwest::redirect::Policy;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, Url, Wry};
 
 use crate::commands;
 use crate::cuemesh;
+use crate::cuemesh_host::CueMeshHostManager;
 use crate::sidecar::{BuddySidecarManager, SidecarManager, SidecarState};
 use crate::skills::{self, HydratedSkill, SkillStub};
 use crate::tray;
@@ -68,13 +71,25 @@ fn find_executable_on_path(binary_stem: &str) -> Option<PathBuf> {
         }
     }
 
-    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
-        let managed = PathBuf::from(home)
-            .join(".dcc-mcp")
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        let official_win = PathBuf::from(local_app_data)
+            .join("dcc-mcp")
             .join("bin")
             .join(&file_name);
-        if managed.is_file() {
-            return Some(managed);
+        if official_win.is_file() {
+            return Some(official_win);
+        }
+    }
+
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let home_dir = PathBuf::from(home);
+        for candidate in [
+            home_dir.join(".dcc-mcp").join("bin").join(&file_name),
+            home_dir.join(".cargo").join("bin").join(&file_name),
+        ] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
 
@@ -92,9 +107,11 @@ fn find_executable_on_path(binary_stem: &str) -> Option<PathBuf> {
 pub async fn get_ecosystem_status(
     gateway: State<'_, Arc<SidecarManager<Wry>>>,
     buddy: State<'_, Arc<BuddySidecarManager<Wry>>>,
+    cuemesh_host: State<'_, Arc<CueMeshHostManager<Wry>>>,
 ) -> Result<EcosystemStatus, String> {
     let gateway_manager = Arc::clone(gateway.inner());
     let buddy_manager = Arc::clone(buddy.inner());
+    let host_snapshot = cuemesh_host.snapshot();
 
     let (sidecar_pair, discovered_cuemesh) = tokio::join!(
         tauri::async_runtime::spawn_blocking(move || {
@@ -107,7 +124,23 @@ pub async fn get_ecosystem_status(
         sidecar_pair.map_err(|error| format!("Ecosystem status probe failed to join: {error}"))?;
 
     let (cuemesh_online, cuemesh_endpoint, cuemesh_version, cuemesh_mode, cuemesh_detail) =
-        if let Some(found) = discovered_cuemesh {
+        if host_snapshot.online {
+            let bind_note = if host_snapshot.lan_enabled {
+                format!("LAN + Loopback ({})", host_snapshot.bind)
+            } else {
+                format!("Loopback ({})", host_snapshot.bind)
+            };
+            (
+                true,
+                host_snapshot.loopback_url.clone(),
+                host_snapshot.version,
+                host_snapshot.mode.clone(),
+                format!(
+                    "CueMesh ({}) active on {} · {}",
+                    host_snapshot.mode, host_snapshot.loopback_url, bind_note
+                ),
+            )
+        } else if let Some(found) = discovered_cuemesh {
             let mode = if found.managed_preview {
                 "managed"
             } else {
@@ -211,8 +244,8 @@ pub async fn get_ecosystem_status(
             detail: gateway_detail,
         },
         buddy: ServiceProbe {
-            id: "dcc-buddy".to_string(),
-            name: "DCC Buddy".to_string(),
+            id: "agent-buddy".to_string(),
+            name: "Agent Buddy".to_string(),
             online: buddy_online,
             endpoint: buddy_endpoint,
             version: buddy_version,
@@ -240,6 +273,7 @@ pub async fn start_ecosystem_service(
     service_id: String,
     gateway: State<'_, Arc<SidecarManager<Wry>>>,
     buddy: State<'_, Arc<BuddySidecarManager<Wry>>>,
+    cuemesh_host: State<'_, Arc<CueMeshHostManager<Wry>>>,
 ) -> Result<String, String> {
     match service_id.trim() {
         "dcc-mcp-gateway" | "gateway" => {
@@ -252,34 +286,22 @@ pub async fn start_ecosystem_service(
                 status.mode, status.host, status.port
             ))
         }
-        "dcc-buddy" | "dcc-buddy-daemon" | "buddy" => {
+        "agent-buddy" | "agent-buddy-daemon" | "dcc-buddy" | "dcc-buddy-daemon" | "buddy" => {
             let manager = Arc::clone(buddy.inner());
             let status = tauri::async_runtime::spawn_blocking(move || manager.start_or_adopt())
                 .await
                 .map_err(|error| format!("Companion daemon startup failed to join: {error}"))??;
             Ok(format!(
-                "DCC Buddy daemon running ({})",
+                "Agent Buddy daemon running ({})",
                 status.http_addr.unwrap_or(status.endpoint)
             ))
         }
         "cuemesh" => {
-            if let Some(found) = cuemesh::cuemesh_discover().await {
-                return Ok(format!("CueMesh already active on {}", found.base_url));
-            }
-            let Some(binary) = find_executable_on_path("cuemesh") else {
-                return Err("CueMesh executable not found on PATH".to_string());
-            };
-            let mut command = Command::new(&binary);
-            command.args(["serve", "--mode", "local", "--bind", "127.0.0.1:7474"]);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x08000000);
-            }
-            command
-                .spawn()
-                .map_err(|error| format!("Failed to start CueMesh: {error}"))?;
-            Ok("Started local CueMesh service on http://127.0.0.1:7474".to_string())
+            let status = cuemesh_host.start_or_adopt().await?;
+            Ok(format!(
+                "CueMesh ({}) running on {} (bind {})",
+                status.mode, status.loopback_url, status.bind
+            ))
         }
         other => Ok(format!("Service {other} is managed automatically")),
     }
@@ -459,6 +481,117 @@ pub async fn discover_live_dccs(app: AppHandle<Wry>) -> Result<Vec<LiveDccEndpoi
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct WorkbenchLoopbackHttpResponse {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: String,
+}
+
+fn workbench_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(120))
+            .build()
+            .expect("failed to initialize workbench loopback HTTP client")
+    })
+}
+
+fn validate_loopback_http_url(raw: &str) -> Result<(Url, String), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 8192 || trimmed.chars().any(char::is_control) {
+        return Err("Invalid loopback HTTP URL".to_string());
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| "Invalid loopback HTTP URL".to_string())?;
+    if parsed.scheme() != "http"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err("Only plain loopback HTTP URLs are permitted".to_string());
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err("Loopback HTTP URL requires a host".to_string());
+    };
+    let clean_host = host.trim_matches(['[', ']']);
+    let is_loopback = clean_host.eq_ignore_ascii_case("localhost")
+        || clean_host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if !is_loopback {
+        return Err("Only loopback HTTP destinations are permitted".to_string());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let base_origin = format!("http://{host}:{port}");
+    Ok((parsed, base_origin))
+}
+
+#[tauri::command]
+pub async fn cuemesh_workbench_fetch(
+    url: String,
+    method: Option<String>,
+    headers: Option<BTreeMap<String, String>>,
+    body: Option<String>,
+) -> Result<WorkbenchLoopbackHttpResponse, String> {
+    let (parsed_url, base_origin) = validate_loopback_http_url(&url)?;
+    let verb = method
+        .as_deref()
+        .unwrap_or("GET")
+        .trim()
+        .to_ascii_uppercase();
+    let req_method = reqwest::Method::from_bytes(verb.as_bytes())
+        .map_err(|_| format!("Unsupported HTTP method: {verb}"))?;
+
+    let mut req = workbench_http_client().request(req_method, parsed_url);
+    let mut has_auth = false;
+    if let Some(hdrs) = headers {
+        for (key, value) in hdrs {
+            if key.eq_ignore_ascii_case("authorization") {
+                has_auth = true;
+            }
+            req = req.header(&key, value);
+        }
+    }
+    if !has_auth {
+        if let Some(token) = cuemesh::preview_bearer_for_base_url(&base_origin) {
+            req = req.bearer_auth(token);
+        }
+    }
+    if let Some(payload) = body {
+        req = req.body(payload);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|error| format!("Loopback HTTP request failed: {error}"))?;
+    let status = resp.status().as_u16();
+    let mut out_headers = BTreeMap::new();
+    for (name, value) in resp.headers() {
+        if matches!(
+            name.as_str(),
+            "content-type" | "etag" | "cache-control" | "x-request-id"
+        ) {
+            if let Ok(text) = value.to_str() {
+                out_headers.insert(name.as_str().to_string(), text.to_string());
+            }
+        }
+    }
+    let text = resp
+        .text()
+        .await
+        .map_err(|error| format!("Failed reading loopback HTTP response body: {error}"))?;
+
+    Ok(WorkbenchLoopbackHttpResponse {
+        status,
+        headers: out_headers,
+        body: text,
+    })
+}
+
 #[tauri::command]
 pub fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
@@ -539,5 +672,15 @@ mod tests {
         assert_eq!(parsed[0].endpoint_url, "http://127.0.0.1:51091/mcp");
         assert_eq!(parsed[0].transport, "mcp");
         assert!(parsed[0].online);
+    }
+
+    #[test]
+    fn loopback_url_validator_accepts_loopback_and_rejects_remote_hosts() {
+        assert!(validate_loopback_http_url("http://127.0.0.1:7474/api/v1/runtime").is_ok());
+        assert!(validate_loopback_http_url("http://[::1]:7474/api/v1/runtime").is_ok());
+        assert!(validate_loopback_http_url("http://localhost:9765/health").is_ok());
+        assert!(validate_loopback_http_url("https://example.com/api/v1/runtime").is_err());
+        assert!(validate_loopback_http_url("http://192.168.1.10:7474/api/v1/runtime").is_err());
+        assert!(validate_loopback_http_url("file:///C:/Windows/win.ini").is_err());
     }
 }

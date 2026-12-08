@@ -24,7 +24,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             "toggle-pet" => {
                 let _ = toggle_pet_window(app, None);
             }
-            "quit" => app.exit(0),
+            "quit" => crate::desktop_lifecycle::perform_graceful_app_exit(app, 0),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| match event {

@@ -5,6 +5,8 @@ mod app_updater;
 mod browser_webview;
 mod commands;
 mod cuemesh;
+mod cuemesh_host;
+mod desktop_lifecycle;
 mod provisioner;
 mod runtime_update;
 mod sidecar;
@@ -15,7 +17,7 @@ mod voice;
 mod workbench_bridge;
 
 use std::sync::Arc;
-use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, Size, WindowEvent};
+use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, Size, WindowEvent};
 
 fn start_gateway_in_background<R: tauri::Runtime>(
     manager: Arc<sidecar::SidecarManager<R>>,
@@ -25,8 +27,22 @@ fn start_gateway_in_background<R: tauri::Runtime>(
 
 fn start_buddy_in_background<R: tauri::Runtime>(
     manager: Arc<sidecar::BuddySidecarManager<R>>,
+    lifecycle: Arc<desktop_lifecycle::DesktopLifecycleState>,
 ) -> tauri::async_runtime::JoinHandle<Result<sidecar::BuddySidecarStatus, String>> {
-    tauri::async_runtime::spawn_blocking(move || manager.start_or_adopt())
+    tauri::async_runtime::spawn_blocking(move || {
+        let res = manager.start_or_adopt();
+        if let Ok(ref st) = res {
+            let owned = !st.adopted && st.mode == "bundled";
+            lifecycle.register_sidecar(sidecar::BUDDY_SIDECAR, "", st.pid, owned);
+        }
+        res
+    })
+}
+
+fn start_cuemesh_in_background<R: tauri::Runtime>(
+    manager: Arc<cuemesh_host::CueMeshHostManager<R>>,
+) -> tauri::async_runtime::JoinHandle<Result<cuemesh_host::CueMeshHostStatus, String>> {
+    tauri::async_runtime::spawn(async move { manager.start_or_adopt().await })
 }
 
 #[cfg(windows)]
@@ -65,11 +81,12 @@ fn run() {
     if start_portable_launcher().unwrap_or(false) {
         return;
     }
+    let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
+        desktop_lifecycle::SingleInstanceBootstrap::Primary(state) => state,
+        desktop_lifecycle::SingleInstanceBootstrap::DelegatedToRunningPeer => return,
+    };
+
     let builder = tauri::Builder::default();
-    #[cfg(desktop)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-        tray::show_main_window(app);
-    }));
 
     let app = builder
         .plugin(tauri_plugin_process::init())
@@ -78,21 +95,48 @@ fn run() {
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
-                    // Keep the primary window alive so the tray and the
-                    // single-instance handler can restore it on demand.
+                    if desktop_lifecycle::is_exiting(window.app_handle()) {
+                        return;
+                    }
                     api.prevent_close();
                     window.state::<Arc<voice::VoiceManager>>().stop_all();
-                    let _ = window.hide();
+                    // If the main window is visible, notify the frontend so the user's
+                    // close preference ('ask' | 'minimize_to_tray' | 'quit_app') is honored;
+                    // if already hidden or frontend is unreachable, hide to tray safely.
+                    if window.is_visible().unwrap_or(false) {
+                        if window.emit("desktop://close-requested", ()).is_err() {
+                            let _ = window.hide();
+                        }
+                    } else {
+                        let _ = window.hide();
+                    }
                 }
             }
         })
-        .setup(|app| {
+        .setup(move |app| {
+            app.manage(Arc::clone(&lifecycle_state));
+            desktop_lifecycle::attach_app_handle(app.handle(), &lifecycle_state);
+
             let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&manager));
-            let _initial_start = start_gateway_in_background(manager);
+            let lifecycle_for_gw = Arc::clone(&lifecycle_state);
+            let gw_task = start_gateway_in_background(manager);
+            let _initial_start = tauri::async_runtime::spawn(async move {
+                if let Ok(Ok(ref st)) = gw_task.await {
+                    let owned = st.mode != "external" && st.mode != "stopped";
+                    lifecycle_for_gw.register_sidecar("dcc-mcp-gateway", "", st.pid, owned);
+                }
+            });
+
             let buddy_manager = Arc::new(sidecar::BuddySidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&buddy_manager));
-            let _initial_buddy = start_buddy_in_background(buddy_manager);
+            let _initial_buddy =
+                start_buddy_in_background(buddy_manager, Arc::clone(&lifecycle_state));
+
+            let cuemesh_manager =
+                Arc::new(cuemesh_host::CueMeshHostManager::new(app.handle().clone()));
+            app.manage(Arc::clone(&cuemesh_manager));
+            let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
             app.manage(browser_webview::EmbeddedBrowserState::default());
             app.manage(Arc::new(voice::VoiceManager::default()));
@@ -143,6 +187,8 @@ fn run() {
             commands::reset_agent_session,
             cuemesh::cuemesh_request,
             cuemesh::cuemesh_discover,
+            cuemesh_host::get_cuemesh_host_status,
+            cuemesh_host::set_cuemesh_lan_access,
             cuemesh::open_workbuddy_consent,
             cuemesh::workbuddy_http_auth_action_status,
             cuemesh::open_workbuddy_http_auth_action,
@@ -166,6 +212,7 @@ fn run() {
             workbench_bridge::toggle_pet_window,
             workbench_bridge::discover_live_dccs,
             workbench_bridge::open_external_url,
+            workbench_bridge::cuemesh_workbench_fetch,
             voice::start_native_voice,
             voice::finish_native_voice,
             voice::cancel_native_voice,
@@ -176,7 +223,7 @@ fn run() {
 
     app.run(|app, event| {
         if matches!(event, RunEvent::Exit) {
-            app_updater::shutdown_managed_subsystems(app);
+            desktop_lifecycle::shutdown_all_subsystems(app, sidecarkit::ShutdownReason::AdminStop);
         }
     });
 }

@@ -1165,12 +1165,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   bootstrapEcosystem: async () => {
-    const [eco, localAgents] = await Promise.all([
-      getEcosystemStatus().catch(() => null),
-      scanLocalAgents().catch(() => []),
-    ]);
+    let eco = await getEcosystemStatus().catch(() => null);
     if (eco) set({ ecosystem: eco });
-    set({ detectedAgents: localAgents });
+
+    // Scan local CLI agents asynchronously so subprocess `--version` probes never block CueMesh startup
+    void scanLocalAgents()
+      .then((localAgents) => set({ detectedAgents: localAgents }))
+      .catch(() => {});
+
+    // Wait briefly on Tauri cold start if embedded in-process CueMesh is finishing SQLite migration
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !eco?.cuemesh?.online) {
+      for (let attempt = 0; attempt < 16 && !eco?.cuemesh?.online; attempt += 1) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+        eco = await getEcosystemStatus().catch(() => null);
+        if (eco) set({ ecosystem: eco });
+      }
+    }
 
     // 1. Connect to REAL CueMesh server (http://127.0.0.1:7474)
     try {
@@ -1183,10 +1193,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshClient.listBots().catch(() => []),
       ]);
 
-      const preferredLead = 'voxy-lead';
-      const preferredActive = 'voxy-lead';
+      const preferredLead =
+        agents.find((a) => a.id === 'voxy-lead')?.id ||
+        agents.find((a) => a.capabilities?.acp === 'supported')?.id ||
+        agents[0]?.id ||
+        'voxy-lead';
+      const preferredActive = preferredLead;
 
-      // 1a. Hydrate canonical Personal Agent Infinite Timeline (`personal_voxy-lead`)
+      // 1a. Hydrate canonical Personal Agent Infinite Timeline (`personal_<lead>`)
       const personalTl = await cuemeshClient
         .getPersonalTimeline(preferredLead, { limit: 60 })
         .catch(() => null);
@@ -1194,7 +1208,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const personalTurns = personalTl
         ? parsePersistedMessagesToTurns(personalTl.messages, preferredLead)
         : [];
-      const personalSessionId = personalTl?.session?.id || 'personal_voxy-lead';
+      const personalSessionId = personalTl?.session?.id || `personal_${preferredLead}`;
       const personalThread: WorkbenchThread = {
         id: personalSessionId,
         cuemeshSessionId: personalSessionId,

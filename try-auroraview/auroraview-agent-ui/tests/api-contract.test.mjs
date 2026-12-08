@@ -21,9 +21,12 @@ test("package keeps the Desktop-facing exports and production versions", async (
 test("root index exposes the shared core API", async () => {
   const index = await readFile(new URL("../src/index.ts", import.meta.url), "utf8");
   for (const symbol of [
-    "AgentActivityList", "AgentCommandCard", "AgentDiffPreview", "AgentThread",
-    "AgentToolCard", "AgentWorkspace", "parseAgentActivityFences",
-    "parseUnifiedDiff", "readAgentActivities",
+    "AgentActivityList", "AgentActivityTrace", "AgentApprovalCard", "AgentAttachmentCard",
+    "AgentBrowser", "AgentChangedFilesCard", "AgentChoiceCard", "AgentCommandCard",
+    "AgentDiffPreview", "AgentMarkdown", "AgentParameterForm", "AgentPresenceStatus",
+    "AgentResourceCard", "AgentThread", "AgentToolCard", "AgentWorkspace",
+    "parseAgentActivityFences", "parseUnifiedDiff", "readAgentActivities", "readAgentApproval",
+    "resolveAgentBrowserAddress", "resolveAgentPresencePhase",
     "AGENT_HOST_CONTRACT_SCHEMA", "resolveAgentHostSurface",
   ]) assert.match(index, new RegExp(`\\b${symbol}\\b`));
 });

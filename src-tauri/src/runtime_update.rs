@@ -74,8 +74,8 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
             update_supported: false,
         },
         ComponentVersionStatus {
-            id: "dcc-buddy-daemon".to_string(),
-            label: "DCC Buddy Daemon".to_string(),
+            id: "agent-buddy-daemon".to_string(),
+            label: "Agent Buddy Daemon".to_string(),
             version: buddy.0,
             path: buddy.1,
             status: buddy.2,
@@ -97,7 +97,7 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
             version: cuemesh.0,
             path: cuemesh.1,
             status: cuemesh.2,
-            managed_by: "CueMesh runtime updater".to_string(),
+            managed_by: cuemesh.3,
             update_supported: true,
         },
         ComponentVersionStatus {
@@ -157,11 +157,36 @@ fn first_line(bytes: &[u8]) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn probe_cuemesh_version() -> (Option<String>, Option<String>, String) {
+fn probe_cuemesh_version() -> (Option<String>, Option<String>, String, String) {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join(if cfg!(windows) {
+                "cuemesh.exe"
+            } else {
+                "cuemesh"
+            }));
+        }
+    }
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            std::path::PathBuf::from(local_app_data)
+                .join("dcc-mcp")
+                .join("bin")
+                .join(if cfg!(windows) {
+                    "cuemesh.exe"
+                } else {
+                    "cuemesh"
+                }),
+        );
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let home_dir = std::path::PathBuf::from(home);
+        for sub in [
+            home_dir.join(".dcc-mcp").join("bin"),
+            home_dir.join(".cargo").join("bin"),
+        ] {
+            candidates.push(sub.join(if cfg!(windows) {
                 "cuemesh.exe"
             } else {
                 "cuemesh"
@@ -185,17 +210,32 @@ fn probe_cuemesh_version() -> (Option<String>, Option<String>, String) {
         if !cand.is_file() {
             continue;
         }
-        if let Ok(out) = std::process::Command::new(&cand).arg("--version").output() {
+        let mut cmd = std::process::Command::new(&cand);
+        cmd.arg("--version");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        if let Ok(out) = cmd.output() {
             if out.status.success() {
                 return (
                     first_line(&out.stdout),
                     Some(cand.to_string_lossy().into_owned()),
                     "installed".to_string(),
+                    "CueMesh runtime updater".to_string(),
                 );
             }
         }
     }
-    (None, None, "external-or-not-found".to_string())
+    (
+        Some(crate::cuemesh_host::CUEMESH_EMBEDDED_VERSION.to_string()),
+        std::env::current_exe()
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned()),
+        "ready".to_string(),
+        "Embedded Rust Runtime (in-process)".to_string(),
+    )
 }
 
 pub async fn check_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> RuntimeUpdateStatus {
@@ -210,6 +250,29 @@ pub async fn check_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> RuntimeUpdateStatu
     match crate::sidecar::run_cli(app, &args).await {
         Ok(output) if output.success => {
             let value = parse_json(output.stdout.as_bytes());
+            let cli_status = value
+                .as_ref()
+                .and_then(|item| item.get("status"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            if cli_status == "missing" {
+                let bundled = sidecar_version(app, "dcc-cua", &["--version"]).await;
+                if let Some(ver_line) = bundled.0 {
+                    let clean_ver = ver_line
+                        .split_whitespace()
+                        .last()
+                        .unwrap_or(&ver_line)
+                        .to_string();
+                    return RuntimeUpdateStatus {
+                        component: "dcc-cua".to_string(),
+                        installed_version: Some(clean_ver),
+                        installed_path: bundled.1,
+                        status: "ready".to_string(),
+                        update_supported: true,
+                        message: "Bundled DCC-CUA sidecar verified and ready.".to_string(),
+                    };
+                }
+            }
             RuntimeUpdateStatus {
                 component: "dcc-cua".to_string(),
                 installed_version: value
@@ -222,12 +285,7 @@ pub async fn check_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> RuntimeUpdateStatu
                     .and_then(|item| item.get("path"))
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned),
-                status: value
-                    .as_ref()
-                    .and_then(|item| item.get("status"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_string(),
+                status: cli_status.to_string(),
                 update_supported: true,
                 message:
                     "Official component status checked. Update uses the verified release manifest."

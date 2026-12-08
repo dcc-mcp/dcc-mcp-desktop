@@ -73,7 +73,7 @@ export interface EcosystemUpdatePolicy {
 }
 
 export interface EcosystemComponentCard {
-  id: 'dcc-mcp' | 'dcc-cua' | 'dcc-buddy' | 'cuemesh' | 'dcc-mcp-desktop' | string;
+  id: 'dcc-mcp' | 'dcc-cua' | 'agent-buddy' | 'dcc-buddy' | 'cuemesh' | 'dcc-mcp-desktop' | string;
   name: string;
   role_desc: string;
   repo: string;

@@ -1819,7 +1819,7 @@ export default function App() {
                     <section className="rounded-[8px] border border-[#2b2b31] bg-[#18181b] p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <div className="text-[12px] font-medium text-[#f4f4f5]">DCC Buddy 状态守护 (dcc-buddy-daemon)</div>
+                          <div className="text-[12px] font-medium text-[#f4f4f5]">Agent Buddy 状态守护 (agent-buddy-daemon)</div>
                           <div className="mt-0.5 font-mono text-[10px] text-[#8e8e93]">
                             {buddySidecar.state} · mode={buddySidecar.mode} · stream={buddyTransport}
                             {buddySidecar.pid ? ` · PID ${buddySidecar.pid}` : ''}

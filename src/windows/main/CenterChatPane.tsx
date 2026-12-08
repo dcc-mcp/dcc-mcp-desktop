@@ -27,7 +27,12 @@ import {
   resolvePreviewableMediaUrl,
   RichMarkdown,
 } from '../../components/RichMarkdown';
-import { VoxyAvatar } from '../../components/VoxyMascot';
+import { AgentPresenceStatus } from '@auroraview/agent-ui';
+import {
+  resolveMuseMicroStatus,
+  resolveMusePresencePhase,
+  VoxyAvatar,
+} from '../../components/VoxyMascot';
 import {
   resolveAgentDisplayName,
   resolveCurrentSurfaceSource,
@@ -434,6 +439,7 @@ export function CenterChatPane() {
     personalHasMore,
     personalEpisodes,
     personalMemoryGauge,
+    activeLanes,
     toggleSidebar,
     toggleRightPane,
     setRailView,
@@ -451,6 +457,20 @@ export function CenterChatPane() {
     threads.find((th) => th.id === 'personal_voxy-lead') ??
     null;
   const turns = activeThread?.turns ?? [];
+  const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
+  const isAgentActive = Boolean(
+    activeThread?.running || latestTurn?.streaming || oraPhase !== 'idle' || activeLanes.length > 0,
+  );
+  const museStatus = useMemo(
+    () =>
+      resolveMuseMicroStatus({
+        running: Boolean(activeThread?.running),
+        oraPhase,
+        latestTurn,
+        activeLanes,
+      }),
+    [activeThread?.running, oraPhase, latestTurn, activeLanes],
+  );
   const agentDisplayName = resolveAgentDisplayName({
     runtimeConfig,
     personalMemory,
@@ -524,35 +544,55 @@ export function CenterChatPane() {
           </button>
         </div>
 
-        {/* Center: Prominent Animated Personal Agent Mascot Stage (Clicks toggle Right-Docked Agent Sidebar!) */}
+        {/* Center: Calm Muse-Style Personal Agent Stage + Whisper Micro-Status */}
         <button
           type="button"
           onClick={() => setAgentProfileOpen(!agentProfileOpen)}
           title={`${agentDisplayName} · 点击在右侧展开/收起个人智能体面板（主动日程 / Claude & Codex 后端 / SOUL & MEMORY / 追溯日志）`}
-          className="group flex flex-col items-center justify-center gap-1 px-4 py-1"
+          className="group flex items-center justify-center gap-2.5 rounded-full px-3 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
         >
-          <span
-            className={`relative grid h-[46px] w-[46px] place-items-center rounded-full border bg-[var(--dcc-card)] transition-transform duration-150 group-hover:scale-[1.06] ${
-              agentProfileOpen
-                ? 'border-[var(--dcc-focus-border)] ring-2 ring-[var(--dcc-active)]'
-                : 'border-[var(--dcc-border-strong)]'
-            }`}
-          >
-            <VoxyAvatar
-              skin={skin}
-              size={34}
-              animated
-              active={Boolean(activeThread?.running || oraPhase !== 'idle')}
-            />
+          <span className="relative">
+            <span
+              className={`grid h-[42px] w-[42px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-colors duration-200 ${
+                agentProfileOpen
+                  ? 'border-[var(--dcc-focus-border)] ring-2 ring-[var(--dcc-active)]'
+                  : isAgentActive
+                    ? 'border-[var(--dcc-border-strong)]'
+                    : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
+              }`}
+            >
+              <VoxyAvatar
+                skin={skin}
+                size={31}
+                animated
+                active={isAgentActive}
+              />
+            </span>
             <span
               className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--dcc-canvas)] ${
-                activeThread?.running ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
+                museStatus ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
               }`}
             />
           </span>
-          <span className="inline-flex items-center gap-0.5 text-[11.5px] font-semibold leading-none tracking-[-0.01em] text-[var(--dcc-text)]">
-            <span>{agentDisplayName}</span>
-            <ChevronDown size={10.5} className="text-[var(--dcc-muted)]" />
+
+          <span className="flex flex-col items-start text-left">
+            <span className="inline-flex items-center gap-0.5 text-[12.5px] font-semibold leading-tight tracking-[-0.01em] text-[var(--dcc-text)]">
+              <span>{agentDisplayName}</span>
+              <ChevronDown size={11} className="text-[var(--dcc-muted)]" />
+            </span>
+            {museStatus ? (
+              <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
+                <AgentPresenceStatus
+                  phase={resolveMusePresencePhase(museStatus)}
+                  detail={museStatus.label}
+                  className="!px-2 !py-[1px] !text-[10.5px]"
+                />
+              </span>
+            ) : (
+              <span className="mt-0.5 text-[10.5px] leading-tight text-[var(--dcc-muted)]">
+                在线待命
+              </span>
+            )}
           </span>
         </button>
 

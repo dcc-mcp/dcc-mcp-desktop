@@ -83,6 +83,7 @@ fn terminate(process: &mut VoiceProcess) -> Result<(), String> {
     if matches!(process.child.try_wait(), Ok(Some(_))) {
         return Ok(());
     }
+    let _ = sidecarkit::terminate_process_tree(process.child.id());
     let killed = process.child.kill();
     let waited = process.child.wait();
     if waited.is_ok() {

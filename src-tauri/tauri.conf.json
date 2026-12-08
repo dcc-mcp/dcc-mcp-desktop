@@ -79,7 +79,8 @@
     "externalBin": [
       "binaries/dcc-mcp-server",
       "binaries/dccmcp",
-      "binaries/dcc-buddy-daemon"
+      "binaries/agent-buddy-daemon",
+      "binaries/dcc-cua"
     ],
     "windows": {
       "webviewInstallMode": {

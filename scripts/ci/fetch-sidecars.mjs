@@ -1,5 +1,7 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 
 const root = process.cwd();
@@ -29,18 +31,45 @@ for (const binary of config.binaries) {
     console.log(`verified cached ${path.relative(root, destination)}`);
     continue;
   }
+
   const url = `https://github.com/${binary.repository}/releases/download/${binary.releaseTag}/${descriptor.asset}`;
   const response = await fetch(url);
   if (!response.ok) {
     throw new Error(`failed to download ${url}: HTTP ${response.status}`);
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  const hash = createHash('sha256').update(buffer).digest('hex');
+  const downloadedBuffer = Buffer.from(await response.arrayBuffer());
+
+  let binaryBuffer = downloadedBuffer;
+  if (descriptor.archiveMember) {
+    const expectedArchiveHash = descriptor.archiveSha256;
+    if (expectedArchiveHash) {
+      const archiveHash = createHash('sha256').update(downloadedBuffer).digest('hex');
+      if (archiveHash !== expectedArchiveHash) {
+        throw new Error(
+          `${descriptor.asset} archive checksum mismatch: expected ${expectedArchiveHash}, got ${archiveHash}`,
+        );
+      }
+    }
+    const extractRoot = await mkdtemp(path.join(os.tmpdir(), `dcc-sidecar-${binary.name}-`));
+    try {
+      const archivePath = path.join(extractRoot, descriptor.asset);
+      await writeFile(archivePath, downloadedBuffer);
+      execFileSync('tar', ['-xf', archivePath, '-C', extractRoot], { stdio: 'pipe' });
+      const extractedMember = path.join(extractRoot, descriptor.archiveMember);
+      binaryBuffer = await readFile(extractedMember);
+    } finally {
+      await rm(extractRoot, { recursive: true, force: true });
+    }
+  }
+
+  const hash = createHash('sha256').update(binaryBuffer).digest('hex');
   if (hash !== descriptor.sha256) {
-    throw new Error(`${descriptor.asset} checksum mismatch: expected ${descriptor.sha256}, got ${hash}`);
+    throw new Error(
+      `${binary.name} (${descriptor.asset}) binary checksum mismatch: expected ${descriptor.sha256}, got ${hash}`,
+    );
   }
   const temporary = `${destination}.download`;
-  await writeFile(temporary, buffer);
+  await writeFile(temporary, binaryBuffer);
   if (!target.includes('windows')) {
     await chmod(temporary, 0o755);
   }

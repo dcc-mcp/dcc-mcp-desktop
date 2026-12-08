@@ -3,6 +3,8 @@ import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
+import { cuemeshClient } from './cuemeshClient';
+import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import type {
   BeginWecomScanResponse,
   DccMcpBindingPolicy,
@@ -16,9 +18,14 @@ import type {
 import { isTauriRuntime } from './workbenchCommands';
 
 function resolveCandidateBases(): string[] {
+  const active = cuemeshClient.getBaseUrl();
   const primary = resolveCueMeshOrigin();
   const bridge = resolveLocalStudioBridgeOrigin();
-  return bridge && bridge !== primary ? [primary, bridge] : [primary];
+  const out: string[] = [];
+  for (const cand of [active, primary, bridge]) {
+    if (cand && !out.includes(cand)) out.push(cand);
+  }
+  return out;
 }
 
 async function fetchJsonWithBridgeFallback<T>(
@@ -146,21 +153,31 @@ export async function fetchEcosystemComponents(): Promise<EcosystemComponentsSna
       const nativeVersions = await invoke<TauriComponentVersionStatus[]>('get_component_versions');
       const byId = new Map(nativeVersions.map((item) => [item.id, item]));
       snapshot.components = snapshot.components.map((comp) => {
+        const isBuddy = comp.id === 'agent-buddy' || comp.id === 'dcc-buddy';
         const mappedKey =
           comp.id === 'dcc-mcp-desktop'
             ? 'desktop'
-            : comp.id === 'dcc-buddy'
-              ? 'dcc-buddy-daemon'
+            : isBuddy
+              ? 'agent-buddy-daemon'
               : comp.id === 'dcc-mcp'
                 ? 'cli'
                 : comp.id;
-        const nativeHit = byId.get(mappedKey);
+        const nativeHit =
+          byId.get(mappedKey) ?? (isBuddy ? byId.get('dcc-buddy-daemon') : undefined);
         if (!nativeHit) return comp;
         return {
           ...comp,
+          ...(isBuddy
+            ? {
+                id: 'agent-buddy',
+                name: 'Agent Buddy Daemon',
+                repo: 'dcc-mcp/agent-buddy',
+              }
+            : {}),
           installed_version: nativeHit.version || comp.installed_version,
           installed_path: nativeHit.path || comp.installed_path,
           managed_by: nativeHit.managed_by || comp.managed_by,
+          status: nativeHit.version && comp.status === 'not_installed' ? 'up_to_date' : comp.status,
         };
       });
     } catch {

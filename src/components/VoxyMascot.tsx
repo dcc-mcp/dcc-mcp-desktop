@@ -1,5 +1,95 @@
+import {
+  resolveAgentPresencePhase,
+  type AgentPresencePhase,
+} from '@auroraview/agent-ui';
 import i18n from '../i18n';
-import type { OraPhase, UiLocale, VoxySkin } from '../types/workbench';
+import type {
+  ActivePersonalLane,
+  ChatTurn,
+  OraPhase,
+  UiLocale,
+  VoxySkin,
+} from '../types/workbench';
+
+export interface MuseMicroStatus {
+  label: string;
+  tone: 'thinking' | 'acting' | 'replying' | 'background';
+}
+
+/**
+ * Derive a subtle, calm Muse-inspired micro-status phrase from live turn/tool activity.
+ * Returns `null` when Voxy is serenely idle so the header stays quiet and distraction-free.
+ */
+export function resolveMuseMicroStatus(params: {
+  running?: boolean;
+  oraPhase?: OraPhase;
+  latestTurn?: ChatTurn | null;
+  activeLanes?: ActivePersonalLane[];
+}): MuseMicroStatus | null {
+  const { running = false, oraPhase = 'idle', latestTurn = null, activeLanes = [] } = params;
+  const activeTurn = latestTurn?.streaming ? latestTurn : null;
+
+  if (activeTurn) {
+    const runningStep = [...(activeTurn.steps ?? [])]
+      .reverse()
+      .find((st) => st.status === 'running');
+    if (runningStep?.text) {
+      const low = runningStep.text.toLowerCase();
+      if (/memory|remember|recall|soul|identity/.test(low)) {
+        return { label: '整理记忆中…', tone: 'acting' };
+      }
+      if (/maya|blender|houdini|unreal|3dsmax|krita|scene|dcc/.test(low)) {
+        return { label: '巡检场景中…', tone: 'acting' };
+      }
+      if (/browser|web|http|fetch|search|cua/.test(low)) {
+        return { label: '检索信息中…', tone: 'acting' };
+      }
+      if (/read|grep|glob|file|edit|write/.test(low)) {
+        return { label: '读取上下文…', tone: 'acting' };
+      }
+      return { label: '执行操作中…', tone: 'acting' };
+    }
+    if (activeTurn.replyMarkdown && activeTurn.replyMarkdown.trim().length > 0) {
+      return { label: '生成回复中…', tone: 'replying' };
+    }
+    return { label: '思考中…', tone: 'thinking' };
+  }
+
+  if (running || oraPhase === 'reason' || oraPhase === 'observe') {
+    return { label: '思考中…', tone: 'thinking' };
+  }
+  if (oraPhase === 'act') {
+    return { label: '执行操作中…', tone: 'acting' };
+  }
+  if (oraPhase === 'verify') {
+    return { label: '校验结果中…', tone: 'acting' };
+  }
+  if (activeLanes.length > 0) {
+    return {
+      label: activeLanes.length > 1 ? `并行处理 (${activeLanes.length})…` : '后台处理中…',
+      tone: 'background',
+    };
+  }
+  return null;
+}
+
+/**
+ * Bridge `MuseMicroStatus` onto `@auroraview/agent-ui`'s shared `AgentPresencePhase`
+ * so Desktop, docked DCC panels, and Web surfaces render identical calm presence pills.
+ */
+export function resolveMusePresencePhase(status: MuseMicroStatus | null): AgentPresencePhase {
+  if (!status) {
+    return resolveAgentPresencePhase({});
+  }
+  if (status.tone === 'replying') {
+    return resolveAgentPresencePhase({ streaming: true });
+  }
+  if (status.tone === 'acting') {
+    const activePhase: AgentPresencePhase = /记忆/.test(status.label) ? 'memory' : 'executing';
+    return resolveAgentPresencePhase({ running: true, activePhase });
+  }
+  return resolveAgentPresencePhase({ running: true });
+}
 
 export function getPersonaName(skin: VoxySkin, lng?: UiLocale): string {
   return i18n.t(`personas.${skin}`, { lng: lng || i18n.language });
@@ -65,7 +155,6 @@ export function VoxyAvatar({
             fill="#E0F2FE"
             stroke="#0E84EE"
             strokeWidth="0.07"
-            className={active ? 'dcc-paw-loop' : ''}
           />
           <circle
             cx="0.54"
@@ -74,7 +163,6 @@ export function VoxyAvatar({
             fill="#E0F2FE"
             stroke="#0E84EE"
             strokeWidth="0.07"
-            className={active ? 'dcc-paw-loop-alt' : ''}
           />
         </g>
       </svg>
@@ -147,7 +235,6 @@ export function VoxyAvatar({
           fill="#FFFEF8"
           stroke="#392735"
           strokeWidth="0.07"
-          className={active ? 'dcc-paw-loop' : ''}
         />
         <circle
           cx="0.48"
@@ -156,7 +243,6 @@ export function VoxyAvatar({
           fill="#FFFEF8"
           stroke="#392735"
           strokeWidth="0.07"
-          className={active ? 'dcc-paw-loop-alt' : ''}
         />
       </g>
     </svg>

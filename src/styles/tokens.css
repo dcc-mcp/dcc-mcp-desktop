@@ -1,4 +1,5 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+@import '@auroraview/agent-ui/styles.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -28,6 +29,21 @@
   --dcc-brand-blue: #0a74da;
   --dcc-brand-cyan: #16b9e6;
   --dcc-brand-teal: #149c9c;
+  --av-agent-canvas: var(--dcc-canvas);
+  --av-agent-card-bg: var(--dcc-card);
+  --av-agent-composer-bg: var(--dcc-card);
+  --av-agent-user-bg: var(--dcc-elevated);
+  --av-agent-border: var(--dcc-divider);
+  --av-agent-card-border: var(--dcc-card-border, var(--dcc-divider));
+  --av-agent-border-strong: var(--dcc-border-strong, var(--dcc-divider));
+  --av-agent-text: var(--dcc-text);
+  --av-agent-muted: var(--dcc-muted);
+  --av-agent-subtle: var(--dcc-subtle);
+  --av-agent-accent: var(--dcc-text);
+  --av-agent-accent-text: var(--dcc-canvas);
+  --av-agent-link: var(--dcc-link, #60a5fa);
+  --av-agent-running: var(--dcc-running);
+  --av-agent-error: var(--dcc-failed);
 }
 
 * {
@@ -587,37 +603,34 @@ button:focus-visible {
 }
 
 @keyframes dcc-voxy-bob {
-  0%, 100% { transform: translateY(2%) scale(1.02, 0.98) rotate(0deg); }
-  25% { transform: translateY(-7%) scale(0.985, 1.025) rotate(-1.8deg); }
-  50% { transform: translateY(-10%) scale(0.98, 1.03) rotate(0deg); }
-  75% { transform: translateY(-5%) scale(0.99, 1.015) rotate(1.8deg); }
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-0.032px); }
 }
 
 @keyframes dcc-voxy-active {
-  0%, 100% { transform: translateY(2%) scale(1.05, 0.94) rotate(-2.5deg); }
-  50% { transform: translateY(-13%) scale(0.95, 1.06) rotate(2.5deg); }
+  0%, 100% { transform: translateY(0.01px); }
+  50% { transform: translateY(-0.055px); }
 }
 
 @keyframes dcc-voxy-blink {
-  0%, 42%, 48%, 54%, 100% { transform: scaleY(1); }
-  45%, 51% { transform: scaleY(0.08); }
+  0%, 46%, 50%, 100% { transform: scaleY(1); }
+  48% { transform: scaleY(0.1); }
 }
 
 @keyframes dcc-voxy-gaze {
-  0%, 30%, 100% { transform: translate(0, 0); }
-  40%, 58% { transform: translate(0.07px, -0.02px); }
-  68%, 86% { transform: translate(-0.07px, 0.01px); }
+  0%, 36%, 100% { transform: translate(0, 0); }
+  48%, 62% { transform: translate(0.045px, -0.012px); }
+  74%, 88% { transform: translate(-0.045px, 0.008px); }
 }
 
 @keyframes dcc-voxy-accessory {
-  0%, 100% { transform: rotate(0deg) translateY(0); }
-  35% { transform: rotate(-6deg) translateY(-0.04px); }
-  70% { transform: rotate(6deg) translateY(-0.02px); }
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(-1.2deg); }
 }
 
 @keyframes dcc-voxy-shadow-pulse {
-  0%, 100% { transform: scaleX(1.04); opacity: 0.26; }
-  50% { transform: scaleX(0.76); opacity: 0.13; }
+  0%, 100% { transform: scaleX(1); opacity: 0.2; }
+  50% { transform: scaleX(0.95); opacity: 0.16; }
 }
 
 @keyframes dcc-cam-flash {
@@ -628,12 +641,12 @@ button:focus-visible {
 .dcc-route-flow { animation: dcc-route-flow 1.25s linear infinite; }
 .dcc-pulse { animation: dcc-pulse 1.5s ease-in-out infinite; }
 .dcc-wave-bar { animation: dcc-wave 0.72s ease-in-out infinite; }
-.dcc-voxy-bob { transform-box: fill-box; transform-origin: center bottom; animation: dcc-voxy-bob 2.5s ease-in-out infinite; }
-.dcc-voxy-bob-fast { transform-box: fill-box; transform-origin: center bottom; animation: dcc-voxy-active 0.68s ease-in-out infinite; }
-.dcc-voxy-eyes { transform-box: fill-box; transform-origin: center; animation: dcc-voxy-blink 3.8s ease-in-out infinite; }
-.dcc-voxy-pupils { animation: dcc-voxy-gaze 5.4s ease-in-out infinite; }
-.dcc-voxy-ears { transform-box: fill-box; transform-origin: center bottom; animation: dcc-voxy-accessory 2.4s ease-in-out infinite; }
-.dcc-voxy-shadow { transform-origin: center; animation: dcc-voxy-shadow-pulse 2.5s ease-in-out infinite; }
+.dcc-voxy-bob { transform-box: fill-box; transform-origin: center bottom; animation: dcc-voxy-bob 4.8s ease-in-out infinite; }
+.dcc-voxy-bob-fast { transform-box: fill-box; transform-origin: center bottom; animation: dcc-voxy-active 2.8s ease-in-out infinite; }
+.dcc-voxy-eyes { transform-box: fill-box; transform-origin: center; animation: dcc-voxy-blink 6.4s ease-in-out infinite; }
+.dcc-voxy-pupils { animation: dcc-voxy-gaze 7.6s ease-in-out infinite; }
+.dcc-voxy-ears { transform-box: fill-box; transform-origin: center bottom; animation: dcc-voxy-accessory 5.2s ease-in-out infinite; }
+.dcc-voxy-shadow { transform-origin: center; animation: dcc-voxy-shadow-pulse 4.8s ease-in-out infinite; }
 .dcc-paw-hit { transform-box: fill-box; transform-origin: center; animation: dcc-paw-slam 160ms ease-out; }
 .dcc-paw-loop { transform-box: fill-box; transform-origin: center; animation: dcc-paw-slam 200ms ease-in-out infinite; }
 .dcc-paw-loop-alt { transform-box: fill-box; transform-origin: center; animation: dcc-paw-slam 200ms 100ms ease-in-out infinite; }

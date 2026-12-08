@@ -25,7 +25,7 @@ import type {
  * background auto-upgrade toggles (global + per-component) for:
  * - `dcc-mcp` (Core CLI & Gateway)
  * - `dcc-cua` (Exact-Window UI & Computer-Use Engine)
- * - `dcc-buddy` (Cross-Host Companion Overlay Daemon)
+ * - `agent-buddy` (Cross-Host Companion Overlay Daemon)
  * - `cuemesh` (Personal Agent Multi-Lane Scheduler & Memory Kernel)
  * - `dcc-mcp-desktop` (Tauri v2 Desktop Control Plane)
  */
@@ -137,7 +137,7 @@ export function EcosystemVersionsCard() {
             <span>生态核心组件版本与后台自动升级</span>
           </h2>
           <p className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
-            统一管理 `dcc-mcp`、`dcc-cua`、`dcc-buddy`、`cuemesh` 与桌面客户端版本；支持开启后台静默升级或随时关闭锁定当前版本。
+            统一管理 `dcc-mcp`、`dcc-cua`、`agent-buddy`、`cuemesh` 与桌面客户端版本；支持开启后台静默升级或随时关闭锁定当前版本。
           </p>
         </div>
 

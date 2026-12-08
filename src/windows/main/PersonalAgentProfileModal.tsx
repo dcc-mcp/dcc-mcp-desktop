@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -26,12 +26,49 @@ import {
   Sparkles,
   Terminal,
   Trash2,
+  Wifi,
   X,
   Zap,
 } from 'lucide-react';
-import { VoxyAvatar } from '../../components/VoxyMascot';
+import { cuemeshClient } from '../../api/cuemeshClient';
+import {
+  type CueMeshHostStatus,
+  getCueMeshHostStatus,
+  isTauriRuntime,
+  setCueMeshLanAccess,
+} from '../../api/workbenchCommands';
+import { resolveMuseMicroStatus, VoxyAvatar } from '../../components/VoxyMascot';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { PersonalAgentBackend, StudioAutomationJob } from '../../types/workbench';
+
+async function writeClipboardReliable(text: string): Promise<boolean> {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall back to DOM selection copy inside desktop WebView contexts
+  }
+  try {
+    if (typeof document !== 'undefined') {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', 'true');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    }
+  } catch {
+    // Ignore
+  }
+  return false;
+}
 
 function formatShortCardDate(iso?: string | null): string {
   const d = iso ? new Date(iso) : new Date();
@@ -77,6 +114,7 @@ export function PersonalAgentProfileModal() {
     automations,
     instances,
     threads,
+    activeLanes,
     traceLogs,
     traceLogFile,
     traceLogCategory,
@@ -103,6 +141,7 @@ export function PersonalAgentProfileModal() {
     syncWithCloudNow,
     refreshTraceLogs,
     clearAllTraceLogs,
+    showToast,
   } = useWorkbenchStore();
 
   const [renaming, setRenaming] = useState(false);
@@ -128,6 +167,14 @@ export function PersonalAgentProfileModal() {
   const [fedJoinToken, setFedJoinToken] = useState('');
   const [fedSyncing, setFedSyncing] = useState(false);
   const [copiedToken, setCopiedToken] = useState(false);
+  const [hostStatus, setHostStatus] = useState<CueMeshHostStatus | null>(null);
+  const [togglingLan, setTogglingLan] = useState(false);
+  const fedPanelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!agentProfileOpen || agentProfileTab !== 'identity') return;
+    void getCueMeshHostStatus().then(setHostStatus);
+  }, [agentProfileOpen, agentProfileTab]);
 
   const agentName = runtimeConfig?.agentName || 'Voxy';
   const activeBackend: PersonalAgentBackend = runtimeConfig?.backend || 'claude-code';
@@ -228,13 +275,87 @@ export function PersonalAgentProfileModal() {
     );
   }, [modelCatalog.models, modelFilter]);
 
-  const isAgentBusy = Boolean(personalThread?.running || oraPhase !== 'idle');
+  const latestPersonalTurn = useMemo(() => {
+    const list = personalThread?.turns ?? [];
+    return list.length > 0 ? list[list.length - 1] ?? null : null;
+  }, [personalThread?.turns]);
+
+  const museStatus = useMemo(
+    () =>
+      resolveMuseMicroStatus({
+        running: Boolean(personalThread?.running),
+        oraPhase,
+        latestTurn: latestPersonalTurn,
+        activeLanes,
+      }),
+    [personalThread?.running, oraPhase, latestPersonalTurn, activeLanes],
+  );
+
+  const isAgentBusy = Boolean(
+    personalThread?.running || latestPersonalTurn?.streaming || oraPhase !== 'idle',
+  );
   const selectedAutomation: StudioAutomationJob | null = useMemo(
     () => automations.find((a) => a.id === selectedAutoId) ?? null,
     [automations, selectedAutoId],
   );
 
   if (!agentProfileOpen) return null;
+
+  const handleOpenMemoryDoc = async (docPath: string, docTitle: string) => {
+    await openMarkdownEditorTab({
+      path: docPath,
+      title: docTitle,
+      scope: 'personal-memory',
+    });
+    if (typeof window !== 'undefined' && window.innerWidth < 1140) {
+      setAgentProfileOpen(false);
+    }
+    showToast(`✓ 已在右侧编辑器打开 ${docTitle}`);
+  };
+
+  const handleCopyPairingToken = async () => {
+    let token = personalMemory?.federation?.pairing_token || '';
+    if (!token) {
+      try {
+        const fresh = await cuemeshClient.getFederationSyncStatus('voxy-lead');
+        token = fresh.pairing_token || '';
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : '无法读取配对令牌');
+        return;
+      }
+    }
+    if (!token) {
+      showToast('当前尚未生成配对令牌，请稍后重试');
+      return;
+    }
+    const ok = await writeClipboardReliable(token);
+    setCopiedToken(true);
+    window.setTimeout(() => setCopiedToken(false), 2000);
+    showToast(
+      ok
+        ? '✓ 已复制 cmfed1 一体配对令牌（可在 WSL / Podman / 远端节点粘贴配对）'
+        : `配对令牌: ${token.slice(0, 24)}…`,
+    );
+  };
+
+  const handleToggleHostLanListener = async () => {
+    if (!isTauriRuntime() || togglingLan) return;
+    setTogglingLan(true);
+    try {
+      const nextEnabled = !(hostStatus?.lan_enabled ?? false);
+      const updated = await setCueMeshLanAccess(nextEnabled);
+      setHostStatus(updated);
+      showToast(
+        updated.lan_enabled
+          ? `✓ 已开启 0.0.0.0:${updated.port} 互通监听（WSL / Podman / 局域网可直接连接）`
+          : `已恢复仅本机回环监听 (${updated.bind})`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTogglingLan(false);
+    }
+  };
 
   const handleBackendSwitch = async (next: PersonalAgentBackend) => {
     if (next === activeBackend || switchingBackend) return;
@@ -268,15 +389,19 @@ export function PersonalAgentProfileModal() {
         <X size={15} />
       </button>
 
-      {/* Avatar + Name + Connected Status Header (Matches 图二 Right-Docked Proportions & Live Motion) */}
+      {/* Avatar + Name + Calm Muse Micro-Status Header */}
       <div className="flex shrink-0 flex-col items-center px-5 pb-3.5 pt-6">
         <div className="relative">
-          <div className="grid h-[88px] w-[88px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
-            <VoxyAvatar skin={skin} size={62} animated active={isAgentBusy} />
+          <div className="grid h-[84px] w-[84px] place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
+            <VoxyAvatar skin={skin} size={58} animated active={isAgentBusy} />
           </div>
           <button
             type="button"
-            onClick={() => setSkin(skin === 'classic' ? 'fold' : 'classic')}
+            onClick={() => {
+              const nextSkin = skin === 'classic' ? 'fold' : 'classic';
+              setSkin(nextSkin);
+              showToast(`✓ 已切换 ${agentName} 形象皮肤`);
+            }}
             title={`切换 ${agentName} 形象皮肤`}
             className="absolute bottom-0 right-0 grid h-[26px] w-[26px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
@@ -314,14 +439,25 @@ export function PersonalAgentProfileModal() {
           </button>
         )}
 
-        <div className="mt-0.5 inline-flex items-center gap-1.5 text-[12px] text-[var(--dcc-secondary)]">
-          <span
-            className={`h-2 w-2 rounded-full ${cuemeshOnline ? 'bg-[#22c55e]' : 'bg-[#ef4444]'}`}
-          />
-          <span>
-            {cuemeshOnline ? 'Connected' : 'Offline'} ·{' '}
-            {activeBackend === 'codex' ? 'Codex' : 'Claude Code'}
+        <div className="mt-0.5 flex flex-wrap items-center justify-center gap-1.5 text-[12px] text-[var(--dcc-secondary)]">
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className={`h-2 w-2 rounded-full ${cuemeshOnline ? 'bg-[#22c55e]' : 'bg-[#ef4444]'}`}
+            />
+            <span>
+              {cuemeshOnline ? 'Connected' : 'Offline'} ·{' '}
+              {activeBackend === 'codex' ? 'Codex' : 'Claude Code'}
+            </span>
           </span>
+          {museStatus && (
+            <span
+              data-testid="inspector-muse-micro-status"
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-text)]"
+            >
+              <span className="dcc-pulse h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />
+              <span>{museStatus.label}</span>
+            </span>
+          )}
         </div>
 
         {/* 4-Tab Segmented Pill Bar */}
@@ -1069,13 +1205,7 @@ export function PersonalAgentProfileModal() {
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  void openMarkdownEditorTab({
-                    path: 'IDENTITY.md',
-                    title: 'IDENTITY.md',
-                    scope: 'personal-memory',
-                  })
-                }
+                onClick={() => void handleOpenMemoryDoc('IDENTITY.md', 'IDENTITY.md')}
                 className="flex h-[34px] w-full items-center justify-center gap-1.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[12.5px] font-medium text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
               >
                 <Pencil size={12.5} />
@@ -1087,13 +1217,7 @@ export function PersonalAgentProfileModal() {
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() =>
-                  void openMarkdownEditorTab({
-                    path: 'SOUL.md',
-                    title: 'SOUL.md',
-                    scope: 'personal-memory',
-                  })
-                }
+                onClick={() => void handleOpenMemoryDoc('SOUL.md', 'SOUL.md')}
                 className="group flex h-[118px] flex-col justify-between rounded-[14px] border border-[#9e3344]/60 bg-[#7a2230] p-3.5 text-left text-white transition-transform hover:scale-[1.01]"
               >
                 <div>
@@ -1112,13 +1236,7 @@ export function PersonalAgentProfileModal() {
 
               <button
                 type="button"
-                onClick={() =>
-                  void openMarkdownEditorTab({
-                    path: 'MEMORY.md',
-                    title: 'MEMORY.md',
-                    scope: 'personal-memory',
-                  })
-                }
+                onClick={() => void handleOpenMemoryDoc('MEMORY.md', 'MEMORY.md')}
                 className="group flex h-[118px] flex-col justify-between rounded-[14px] border border-[#355991]/60 bg-[#1f3a63] p-3.5 text-left text-white transition-transform hover:scale-[1.01]"
               >
                 <div>
@@ -1143,42 +1261,81 @@ export function PersonalAgentProfileModal() {
                   <Sparkles size={13} className="text-[var(--dcc-secondary)]" />
                   <span>5 层记忆架构实时状态</span>
                 </span>
-                <span className="font-mono-tabular text-[11px] text-[#22c55e]">
-                  ● Active
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRailView('memory');
+                    if (typeof window !== 'undefined' && window.innerWidth < 1140) {
+                      setAgentProfileOpen(false);
+                    }
+                  }}
+                  className="font-mono-tabular text-[11px] text-[#22c55e] hover:underline"
+                  title="点击打开完整 5 层互通记忆中心"
+                >
+                  ● Active →
+                </button>
               </div>
 
               <div className="grid grid-cols-3 gap-1.5 pt-0.5 text-center font-mono-tabular text-[11px]">
-                <div className="rounded-[8px] bg-[var(--dcc-canvas)] px-2 py-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleOpenMemoryDoc('MEMORY.md', 'MEMORY.md')}
+                  title="点击在右侧编辑器打开 MEMORY.md"
+                  className="rounded-[8px] border border-transparent bg-[var(--dcc-canvas)] px-2 py-1.5 transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                >
                   <div className="font-semibold text-[var(--dcc-text)]">
                     {personalMemoryGauge ? `${personalMemoryGauge.lines}/200` : 'L2'}
                   </div>
                   <div className="text-[10px] text-[var(--dcc-muted)]">MEMORY 行数</div>
-                </div>
-                <div className="rounded-[8px] bg-[var(--dcc-canvas)] px-2 py-1.5">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstTopic = personalMemory?.topics?.[0];
+                    if (firstTopic) {
+                      void handleOpenMemoryDoc(
+                        firstTopic.path,
+                        firstTopic.path.split('/').pop() || firstTopic.name,
+                      );
+                    } else {
+                      setRailView('memory');
+                      if (typeof window !== 'undefined' && window.innerWidth < 1140) {
+                        setAgentProfileOpen(false);
+                      }
+                      showToast('已打开互通记忆中心（可新建或检索 L3 专题记忆）');
+                    }
+                  }}
+                  title="点击查看或管理 L3 专题记忆"
+                  className="rounded-[8px] border border-transparent bg-[var(--dcc-canvas)] px-2 py-1.5 transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                >
                   <div className="font-semibold text-[var(--dcc-text)]">
                     {personalMemory?.topics?.length ?? 0}
                   </div>
                   <div className="text-[10px] text-[var(--dcc-muted)]">L3 专题记忆</div>
-                </div>
-                <div className="rounded-[8px] bg-[var(--dcc-canvas)] px-2 py-1.5">
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRailView('memory');
+                    if (typeof window !== 'undefined' && window.innerWidth < 1140) {
+                      setAgentProfileOpen(false);
+                    }
+                    showToast('已打开互通记忆中心（L4 分集归档摘要）');
+                  }}
+                  title="点击查看 L4 分集归档摘要"
+                  className="rounded-[8px] border border-transparent bg-[var(--dcc-canvas)] px-2 py-1.5 transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                >
                   <div className="font-semibold text-[var(--dcc-text)]">
                     {personalEpisodes.length}
                   </div>
                   <div className="text-[10px] text-[var(--dcc-muted)]">L4 分集摘要</div>
-                </div>
+                </button>
               </div>
 
               <div className="space-y-1 pt-1">
                 <button
                   type="button"
-                  onClick={() =>
-                    void openMarkdownEditorTab({
-                      path: 'HEARTBEAT.md',
-                      title: 'HEARTBEAT.md',
-                      scope: 'personal-memory',
-                    })
-                  }
+                  onClick={() => void handleOpenMemoryDoc('HEARTBEAT.md', 'HEARTBEAT.md')}
                   className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-[12px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
                   <span className="flex items-center gap-2 font-mono-tabular">
@@ -1193,11 +1350,10 @@ export function PersonalAgentProfileModal() {
                     key={topic.path}
                     type="button"
                     onClick={() =>
-                      void openMarkdownEditorTab({
-                        path: topic.path,
-                        title: topic.path.split('/').pop() || topic.name,
-                        scope: 'personal-memory',
-                      })
+                      void handleOpenMemoryDoc(
+                        topic.path,
+                        topic.path.split('/').pop() || topic.name,
+                      )
                     }
                     className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-[12px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                   >
@@ -1213,14 +1369,24 @@ export function PersonalAgentProfileModal() {
               </div>
             </div>
 
-            {/* Sovereign Unified Identity & Local-First <-> Cloud Federation Sync */}
-            <div className="space-y-2.5 rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3">
+            {/* Sovereign Unified Identity & Local-First <-> WSL / Podman / Cloud Federation Sync */}
+            <div
+              ref={fedPanelRef}
+              className="space-y-2.5 rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3"
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--dcc-text)]">
                   <Cloud size={13.5} className="text-[var(--dcc-secondary)]" />
                   <span>跨设备一体身份与本地/云端互通</span>
                 </span>
-                <span className="rounded bg-[var(--dcc-canvas)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+                <span
+                  className={`rounded px-1.5 py-0.5 font-mono-tabular text-[10px] ${
+                    personalMemory?.federation?.last_sync_status === 'synced' ||
+                    personalMemory?.federation?.last_sync_status === 'paired'
+                      ? 'bg-[#22c55e]/15 font-medium text-[#16a34a] dark:text-[#4ade80]'
+                      : 'bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)]'
+                  }`}
+                >
                   {personalMemory?.federation?.last_sync_status || 'local_only'}
                 </span>
               </div>
@@ -1228,9 +1394,20 @@ export function PersonalAgentProfileModal() {
               <div className="space-y-1 rounded-[9px] bg-[var(--dcc-canvas)] p-2.5 font-mono-tabular text-[10.5px]">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[var(--dcc-muted)]">统一主体 UID</span>
-                  <span className="truncate font-medium text-[var(--dcc-text)]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const uid = personalMemory?.federation?.agent_uid;
+                      if (uid) {
+                        void writeClipboardReliable(uid);
+                        showToast(`✓ 已复制统一主体 UID: ${uid}`);
+                      }
+                    }}
+                    title="点击复制统一主体 UID"
+                    className="truncate font-medium text-[var(--dcc-text)] hover:underline"
+                  >
                     {personalMemory?.federation?.agent_uid || 'initializing…'}
-                  </span>
+                  </button>
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[var(--dcc-muted)]">当前物理节点</span>
@@ -1241,7 +1418,7 @@ export function PersonalAgentProfileModal() {
                 </div>
                 {personalMemory?.federation?.cloud_upstream_url && (
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[var(--dcc-muted)]">远端云节点</span>
+                    <span className="text-[var(--dcc-muted)]">互通对端地址</span>
                     <span className="truncate text-[#22c55e]">
                       {personalMemory.federation.cloud_upstream_url}
                     </span>
@@ -1252,32 +1429,40 @@ export function PersonalAgentProfileModal() {
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    const token = personalMemory?.federation?.pairing_token;
-                    if (!token) return;
-                    void navigator.clipboard?.writeText(token);
-                    setCopiedToken(true);
-                    setTimeout(() => setCopiedToken(false), 1800);
-                  }}
+                  onClick={() => void handleCopyPairingToken()}
                   className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2 text-[11px] font-medium text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
                 >
-                  <Copy size={11.5} />
+                  {copiedToken ? <Check size={11.5} className="text-[#22c55e]" /> : <Copy size={11.5} />}
                   <span>{copiedToken ? '已复制 cmfed1 令牌' : '复制一体配对令牌'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     const fed = personalMemory?.federation;
-                    setFedNodeLabel(fed?.node_label || '');
-                    setFedNodeRole(
-                      (fed?.node_role as 'local-primary' | 'cloud-hub' | 'peer-workstation') ||
-                        'local-primary',
-                    );
-                    setFedCloudUrl(fed?.cloud_upstream_url || '');
-                    setFedJoinToken('');
-                    setFedConfigOpen((v) => !v);
+                    const nextOpen = !fedConfigOpen;
+                    if (nextOpen) {
+                      setFedNodeLabel(fed?.node_label || '');
+                      setFedNodeRole(
+                        (fed?.node_role as 'local-primary' | 'cloud-hub' | 'peer-workstation') ||
+                          'local-primary',
+                      );
+                      setFedCloudUrl(fed?.cloud_upstream_url || '');
+                      setFedJoinToken('');
+                      void getCueMeshHostStatus().then(setHostStatus);
+                      window.setTimeout(() => {
+                        fedPanelRef.current?.scrollIntoView({
+                          behavior: 'smooth',
+                          block: 'end',
+                        });
+                      }, 40);
+                    }
+                    setFedConfigOpen(nextOpen);
                   }}
-                  className="inline-flex h-[28px] items-center justify-center gap-1 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                  className={`inline-flex h-[28px] items-center justify-center gap-1 rounded-[8px] border px-2.5 text-[11px] font-medium transition-colors ${
+                    fedConfigOpen
+                      ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                      : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+                  }`}
                 >
                   <Link2 size={11.5} />
                   <span>配对/云端</span>
@@ -1307,17 +1492,65 @@ export function PersonalAgentProfileModal() {
                 <form
                   onSubmit={async (e) => {
                     e.preventDefault();
-                    await updateFederationConfig({
-                      node_label: fedNodeLabel.trim() || undefined,
-                      node_role: fedNodeRole,
-                      cloud_upstream_url: fedCloudUrl.trim(),
-                      join_pairing_token: fedJoinToken.trim() || undefined,
-                    });
-                    setFedJoinToken('');
-                    setFedConfigOpen(false);
+                    setFedSyncing(true);
+                    try {
+                      await updateFederationConfig({
+                        node_label: fedNodeLabel.trim() || undefined,
+                        node_role: fedNodeRole,
+                        cloud_upstream_url: fedCloudUrl.trim(),
+                        join_pairing_token: fedJoinToken.trim() || undefined,
+                      });
+                      if (fedCloudUrl.trim()) {
+                        await syncWithCloudNow();
+                      }
+                      setFedJoinToken('');
+                      setFedConfigOpen(false);
+                    } finally {
+                      setFedSyncing(false);
+                    }
                   }}
-                  className="space-y-2 rounded-[10px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] p-2.5 text-[11.5px]"
+                  className="space-y-2.5 rounded-[10px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] p-2.5 text-[11.5px]"
                 >
+                  {/* WSL / Podman / LAN Host Listener Toggle right inside Pairing Card */}
+                  {isTauriRuntime() && hostStatus && (
+                    <div className="space-y-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--dcc-text)]">
+                          <Wifi
+                            size={11.5}
+                            className={hostStatus.lan_enabled ? 'text-[#22c55e]' : 'text-[var(--dcc-muted)]'}
+                          />
+                          <span>WSL / Podman / 局域网监听</span>
+                        </span>
+                        <button
+                          type="button"
+                          disabled={togglingLan}
+                          onClick={() => void handleToggleHostLanListener()}
+                          className={`rounded-full border px-2 py-0.5 font-mono-tabular text-[10px] font-medium ${
+                            hostStatus.lan_enabled
+                              ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#16a34a] dark:text-[#4ade80]'
+                              : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+                          }`}
+                        >
+                          {hostStatus.lan_enabled ? `● 0.0.0.0:${hostStatus.port}` : '开启 0.0.0.0 互通'}
+                        </button>
+                      </div>
+                      <div className="text-[10px] leading-[1.45] text-[var(--dcc-muted)]">
+                        推荐：Podman / WSL2 映射端口（如{' '}
+                        <code className="font-mono-tabular text-[var(--dcc-secondary)]">
+                          -p 127.0.0.1:17484:7474
+                        </code>
+                        ）并在下方填入{' '}
+                        <code className="font-mono-tabular text-[var(--dcc-secondary)]">
+                          http://127.0.0.1:17484
+                        </code>
+                        ，无需放行防火墙即可完成双向消息与记忆同步；局域网其他设备直连本机时再开启上方{' '}
+                        <code className="font-mono-tabular text-[var(--dcc-secondary)]">0.0.0.0</code>{' '}
+                        监听。
+                      </div>
+                    </div>
+                  )}
+
                   <div>
                     <div className="mb-1 text-[10.5px] text-[var(--dcc-muted)]">
                       本机节点名称与角色
@@ -1350,19 +1583,19 @@ export function PersonalAgentProfileModal() {
 
                   <div>
                     <div className="mb-1 text-[10.5px] text-[var(--dcc-muted)]">
-                      远端云服务 / 另一台机器 CueMesh 地址
+                      对端 CueMesh 地址（WSL / Podman 映射端口 / 局域网或云端节点）
                     </div>
                     <input
                       value={fedCloudUrl}
                       onChange={(e) => setFedCloudUrl(e.target.value)}
-                      placeholder="https://cuemesh-cloud.example.com 或 http://10.0.0.8:7474"
+                      placeholder="例如 http://127.0.0.1:17484 或 http://10.0.0.8:7474"
                       className="h-[27px] w-full rounded-[6px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-mono-tabular text-[11px] text-[var(--dcc-text)]"
                     />
                   </div>
 
                   <div>
                     <div className="mb-1 text-[10.5px] text-[var(--dcc-muted)]">
-                      加入其他节点的一体配对令牌（可选，粘贴 cmfed1... 共享同一智能体身份）
+                      加入对端一体配对令牌（可选，粘贴 cmfed1... 共享同一智能体身份）
                     </div>
                     <input
                       value={fedJoinToken}
@@ -1382,9 +1615,11 @@ export function PersonalAgentProfileModal() {
                     </button>
                     <button
                       type="submit"
-                      className="rounded bg-[var(--dcc-send-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-send-fg)]"
+                      disabled={fedSyncing}
+                      className="inline-flex items-center gap-1 rounded bg-[var(--dcc-send-bg)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-send-fg)] disabled:opacity-50"
                     >
-                      保存互通配置
+                      {fedSyncing && <RefreshCw size={10.5} className="animate-spin" />}
+                      <span>{fedCloudUrl.trim() ? '保存并立即同步' : '保存互通配置'}</span>
                     </button>
                   </div>
                 </form>

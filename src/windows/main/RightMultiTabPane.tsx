@@ -52,11 +52,13 @@ export function RightMultiTabPane({
   widthPx,
   maxWidthPx,
   fillOverlay = false,
+  overlayOccluding = false,
 }: {
   widthRatio?: number;
   widthPx?: number;
   maxWidthPx?: number;
   fillOverlay?: boolean;
+  overlayOccluding?: boolean;
 }) {
   const { t } = useTranslation();
   const {
@@ -73,6 +75,7 @@ export function RightMultiTabPane({
     specialistModalOpen,
     botDrawerAgentId,
     filePickerOpen,
+    lightboxImageUrl,
     selectRightTab,
     closeRightTab,
     openFileInRightPane,
@@ -136,7 +139,13 @@ export function RightMultiTabPane({
     };
   }, [launcherQuery, workspaceFiles, sceneOutlinerObjects]);
 
-  const anyModalOpen = Boolean(specialistModalOpen || botDrawerAgentId || filePickerOpen);
+  const anyModalOpen = Boolean(
+    specialistModalOpen ||
+      botDrawerAgentId ||
+      filePickerOpen ||
+      lightboxImageUrl ||
+      overlayOccluding,
+  );
 
   if (rightPaneCollapsed || !activeTab) {
     return null;

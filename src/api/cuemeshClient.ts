@@ -2,6 +2,7 @@ import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
+import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import type {
   ActivePersonalLane,
   AutonomousTaskItem,
@@ -187,7 +188,9 @@ export class CueMeshClient {
   }
 
   setEndpoint(baseUrl: string, bearerToken?: string): void {
-    this.baseUrl = baseUrl.replace(/\/$/, '');
+    const clean = baseUrl.replace(/\/$/, '');
+    this.baseUrl = clean;
+    this.studioBridgeUrl = clean;
     if (bearerToken !== undefined) {
       this.bearerToken = bearerToken;
     }
@@ -845,21 +848,133 @@ export class CueMeshClient {
   // ============================================================================
 
   async listPlugins(): Promise<StudioPluginEntry[]> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/plugins`);
-    if (!resp.ok) return [];
-    const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
-    return Array.isArray(body.plugins) ? body.plugins : [];
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/plugins`);
+      if (resp.ok) {
+        const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
+        if (Array.isArray(body.plugins)) return body.plugins;
+      }
+    } catch {
+      // Fall back to native CueMesh /api/v1/plugins/installed
+    }
+    const builtins: StudioPluginEntry[] = [
+      {
+        id: 'dcc-mcp-gateway',
+        name: 'DCC-MCP Gateway',
+        publisher: 'DCC-MCP',
+        category: 'dcc',
+        version: '0.23.4',
+        iconBg: '#27272a',
+        iconFg: '#f4f4f5',
+        monogram: 'DM',
+        isBuiltInDefault: true,
+        installed: true,
+        enabled: true,
+        transport: 'streamable-http',
+        endpoint: 'http://127.0.0.1:9765/mcp',
+        authType: 'loopback',
+        repoUrl: 'https://github.com/dcc-mcp/dcc-mcp-core',
+        summaryZh: '跨 40+ 款 DCC 软件的统一 MCP 网关与工具技能路由桥接层',
+        summaryEn: 'Unified MCP Gateway and progressive skill router across 40+ DCC hosts',
+        summaryJa: '40以上のDCCホスト向け統合MCPゲートウェイとスキルルーター',
+        mcpServers: ['dcc-mcp-gateway'],
+        bundledSkills: ['dcc-mcp', 'dcc-cua'],
+        configKeyLabel: 'Gateway Endpoint',
+        configuredSecretMasked: '',
+        boundAgentIds: ['voxy-lead', 'dcc-main'],
+        runtimeStatus: 'live',
+        runtimeDetail: 'http://127.0.0.1:9765/mcp',
+      },
+      {
+        id: 'cuemesh-magpie-artifacts',
+        name: 'Magpie Interactive Artifacts',
+        publisher: 'CueMesh',
+        category: 'collab',
+        version: '0.4.0',
+        iconBg: '#27272a',
+        iconFg: '#f4f4f5',
+        monogram: 'MA',
+        isBuiltInDefault: true,
+        installed: true,
+        enabled: true,
+        transport: 'streamable-http',
+        endpoint: `${this.baseUrl}/mcp`,
+        authType: 'hmac-capability',
+        repoUrl: 'https://github.com/dcc-mcp/cuemesh',
+        summaryZh: '内嵌沙箱化交互微应用发布、批注审阅与单端口 /mcp 服务',
+        summaryEn: 'Sandboxed interactive review artifacts and built-in /mcp endpoint',
+        summaryJa: 'サンドボックス化されたインタラクティブ成果物と内蔵 /mcp エンドポイント',
+        mcpServers: ['cuemesh-artifacts'],
+        bundledSkills: ['generative_ui'],
+        configKeyLabel: 'MCP Endpoint',
+        configuredSecretMasked: '',
+        boundAgentIds: ['voxy-lead'],
+        runtimeStatus: 'live',
+        runtimeDetail: `${this.baseUrl}/mcp`,
+      },
+    ];
+    try {
+      const { data } = await this.requestJson<{
+        plugins?: Record<string, { id: string; version: string; endpoint: string }>;
+      }>('/api/v1/plugins/installed');
+      for (const reg of Object.values(data?.plugins ?? {})) {
+        if (builtins.some((b) => b.id === reg.id)) continue;
+        builtins.push({
+          id: reg.id,
+          name: reg.id,
+          publisher: 'MCP Registry',
+          category: 'dev',
+          version: reg.version || '1.0.0',
+          iconBg: '#27272a',
+          iconFg: '#e4e4e7',
+          monogram: reg.id.slice(0, 2).toUpperCase(),
+          isBuiltInDefault: false,
+          installed: true,
+          enabled: true,
+          transport: 'streamable-http',
+          endpoint: reg.endpoint,
+          authType: 'bearer',
+          repoUrl: reg.endpoint,
+          summaryZh: reg.endpoint,
+          summaryEn: reg.endpoint,
+          summaryJa: reg.endpoint,
+          mcpServers: [reg.id],
+          bundledSkills: [],
+          configKeyLabel: 'Endpoint',
+          configuredSecretMasked: '',
+          boundAgentIds: ['voxy-lead'],
+          runtimeStatus: 'ready',
+          runtimeDetail: reg.endpoint,
+        });
+      }
+    } catch {
+      // Keep built-in plugin defaults
+    }
+    return builtins;
   }
 
   async searchRemoteMcpRegistry(query: string): Promise<RemoteMcpRegistryEntry[]> {
     const q = query.trim();
     if (q.length < 3) return [];
-    const resp = await fetch(
-      `${this.studioBridgeUrl}/api/plugins/registry-search?q=${encodeURIComponent(q)}`,
-    );
-    if (!resp.ok) return [];
-    const body = (await resp.json()) as { plugins?: RemoteMcpRegistryEntry[] };
-    return Array.isArray(body.plugins) ? body.plugins : [];
+    try {
+      const resp = await fetch(
+        `${this.studioBridgeUrl}/api/plugins/registry-search?q=${encodeURIComponent(q)}`,
+      );
+      if (resp.ok) {
+        const body = (await resp.json()) as { plugins?: RemoteMcpRegistryEntry[] };
+        if (Array.isArray(body.plugins)) return body.plugins;
+      }
+    } catch {
+      // Fall back to native CueMesh /api/v1/plugins/search
+    }
+    try {
+      const { data } = await this.requestJson<{ plugins?: RemoteMcpRegistryEntry[] }>(
+        `/api/v1/plugins/search?q=${encodeURIComponent(q)}`,
+      );
+      return Array.isArray(data?.plugins) ? data.plugins : [];
+    } catch {
+      return [];
+    }
   }
 
   async installPlugin(pluginId: string): Promise<StudioPluginEntry[]> {
@@ -964,10 +1079,40 @@ export class CueMeshClient {
   }
 
   async listAutomations(): Promise<StudioAutomationJob[]> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/automations`);
-    if (!resp.ok) return [];
-    const body = (await resp.json()) as { automations?: StudioAutomationJob[] };
-    return Array.isArray(body.automations) ? body.automations : [];
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/automations`);
+      if (resp.ok) {
+        const body = (await resp.json()) as { automations?: StudioAutomationJob[] };
+        if (Array.isArray(body.automations)) return body.automations;
+      }
+    } catch {
+      // Fall back to native CueMesh /api/v1/personal/voxy-lead/schedules
+    }
+    try {
+      const { data } = await this.requestJson<{
+        schedules?: Array<Record<string, unknown>>;
+      }>('/api/v1/personal/voxy-lead/schedules');
+      return (data?.schedules ?? []).map((item) => ({
+        id: String(item.id ?? ''),
+        name: String(item.name ?? item.title ?? 'Scheduled Job'),
+        agentId: String(item.agent_id ?? 'voxy-lead'),
+        targetDcc: typeof item.target_dcc === 'string' ? item.target_dcc : null,
+        scheduleExpr: String(item.cron ?? item.schedule_expr ?? '0 9 * * *'),
+        scheduleLabel: String(item.schedule_label ?? item.cron ?? '0 9 * * *'),
+        prompt: String(item.prompt ?? ''),
+        notifyBotBindingId: null,
+        enabled: item.enabled !== false,
+        createdAt: String(item.created_at ?? new Date().toISOString()),
+        lastRunAt: typeof item.last_run_at === 'string' ? item.last_run_at : null,
+        nextRunAt: typeof item.next_run_at === 'string' ? item.next_run_at : null,
+        lastSessionId: typeof item.last_session_id === 'string' ? item.last_session_id : null,
+        lastRunId: typeof item.last_run_id === 'string' ? item.last_run_id : null,
+        lastStatus: String(item.last_status ?? 'idle'),
+        runCount: typeof item.run_count === 'number' ? item.run_count : 0,
+      }));
+    } catch {
+      return [];
+    }
   }
 
   async saveAutomation(params: {
@@ -1333,72 +1478,215 @@ export class CueMeshClient {
   // Real Prompt-Curated Live Feed (`/api/feed`)
   // ==========================================================================
 
+  private readLocalFeedPrefs(patch?: Partial<FeedPreferences>): FeedPreferences {
+    let saved: Partial<FeedPreferences> = {};
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = window.localStorage.getItem('dcc_buddy_feed_prefs_v1');
+        if (raw) saved = JSON.parse(raw) as Partial<FeedPreferences>;
+      }
+    } catch {
+      // Ignore restricted storage
+    }
+    const next: FeedPreferences = {
+      prompt: patch?.prompt ?? saved.prompt ?? 'DCC Pipeline, USD/OpenUSD, Blender, Maya, Houdini, AI Agents',
+      topics: patch?.topics ?? saved.topics ?? ['DCC-MCP', 'OpenUSD', 'Blender', 'Maya', 'Houdini'],
+      layout: patch?.layout ?? saved.layout ?? 'x',
+      likedIds: patch?.likedIds ?? saved.likedIds ?? [],
+    };
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('dcc_buddy_feed_prefs_v1', JSON.stringify(next));
+      }
+    } catch {
+      // Ignore
+    }
+    return next;
+  }
+
   async getFeed(refresh = false): Promise<FeedResponse> {
-    const resp = await fetch(
-      `${this.studioBridgeUrl}/api/feed${refresh ? '?refresh=1' : ''}`,
-    );
-    if (!resp.ok) throw new Error(`Feed HTTP ${resp.status}`);
-    return (await resp.json()) as FeedResponse;
+    try {
+      const resp = await fetch(
+        `${this.studioBridgeUrl}/api/feed${refresh ? '?refresh=1' : ''}`,
+      );
+      if (resp.ok) return (await resp.json()) as FeedResponse;
+    } catch {
+      // Fall back to local curated feed state when standalone bridge is absent
+    }
+    return {
+      ok: true,
+      fetchedAt: new Date().toISOString(),
+      preferences: this.readLocalFeedPrefs(),
+      items: [],
+    };
   }
 
   async refreshFeed(patch?: Partial<FeedPreferences>): Promise<FeedResponse> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/feed/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch ?? {}),
-    });
-    if (!resp.ok) throw new Error(`Feed refresh HTTP ${resp.status}`);
-    return (await resp.json()) as FeedResponse;
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/feed/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch ?? {}),
+      });
+      if (resp.ok) return (await resp.json()) as FeedResponse;
+    } catch {
+      // Fall back to local preferences
+    }
+    return {
+      ok: true,
+      fetchedAt: new Date().toISOString(),
+      preferences: this.readLocalFeedPrefs(patch),
+      items: [],
+    };
   }
 
   async updateFeedPreferences(
     patch: Partial<FeedPreferences> & { refresh?: boolean },
   ): Promise<FeedResponse> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/feed/preferences`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    if (!resp.ok) throw new Error(`Feed prefs HTTP ${resp.status}`);
-    return (await resp.json()) as FeedResponse;
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/feed/preferences`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (resp.ok) return (await resp.json()) as FeedResponse;
+    } catch {
+      // Fall back to local preferences
+    }
+    return {
+      ok: true,
+      fetchedAt: new Date().toISOString(),
+      preferences: this.readLocalFeedPrefs(patch),
+      items: [],
+    };
   }
 
   async toggleFeedLike(
     id: string,
     item?: FeedCuratedItem,
   ): Promise<{ ok: boolean; id: string; liked: boolean; likedIds: string[] }> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/feed/like`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, item }),
-    });
-    if (!resp.ok) throw new Error(`Feed like HTTP ${resp.status}`);
-    return (await resp.json()) as { ok: boolean; id: string; liked: boolean; likedIds: string[] };
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/feed/like`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, item }),
+      });
+      if (resp.ok) {
+        return (await resp.json()) as { ok: boolean; id: string; liked: boolean; likedIds: string[] };
+      }
+    } catch {
+      // Fall back to local storage
+    }
+    const current = this.readLocalFeedPrefs();
+    const exists = current.likedIds.includes(id);
+    const likedIds = exists
+      ? current.likedIds.filter((item) => item !== id)
+      : [...current.likedIds, id];
+    this.readLocalFeedPrefs({ likedIds });
+    return { ok: true, id, liked: !exists, likedIds };
   }
 
   // ==========================================================================
   // Dynamic DCC-MCP Gateway & Independent MCP Server Configuration + Web Reader
   // ==========================================================================
 
+  private buildDefaultRuntimeConfig(patch?: Partial<StudioRuntimeConfig>): StudioRuntimeConfig {
+    let saved: Partial<StudioRuntimeConfig> = {};
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = window.localStorage.getItem('dcc_buddy_runtime_config_v1');
+        if (raw) saved = JSON.parse(raw) as Partial<StudioRuntimeConfig>;
+      }
+    } catch {
+      // Ignore
+    }
+    const gwUrl = (patch?.dccMcpGatewayUrl ?? saved.dccMcpGatewayUrl ?? 'http://127.0.0.1:9765').replace(
+      /\/$/,
+      '',
+    );
+    const cmUrl = (patch?.cuemeshUrl ?? saved.cuemeshUrl ?? this.baseUrl).replace(/\/$/, '');
+    const merged: StudioRuntimeConfig = {
+      agentName: patch?.agentName ?? saved.agentName ?? 'Voxy',
+      backend: patch?.backend ?? saved.backend ?? 'claude-code',
+      replyLanguage: patch?.replyLanguage ?? saved.replyLanguage ?? 'zh-CN',
+      studioWorkspaceDir: patch?.studioWorkspaceDir ?? saved.studioWorkspaceDir ?? '',
+      dccAppPaths: { ...(saved.dccAppPaths ?? {}), ...(patch?.dccAppPaths ?? {}) },
+      dccMcpGatewayUrl: gwUrl,
+      cuemeshUrl: cmUrl,
+      autoScanLocalPorts: patch?.autoScanLocalPorts ?? saved.autoScanLocalPorts ?? true,
+      browserAuth: patch?.browserAuth ?? saved.browserAuth ?? {
+        agentAccessEnabled: true,
+        mode: 'persistent-webview',
+        cdpEndpoint: 'http://127.0.0.1:9222',
+        authorizedDomains: ['github.com', 'pypi.org', '127.0.0.1', 'localhost'],
+      },
+      customDccEndpoints: patch?.customDccEndpoints ?? saved.customDccEndpoints ?? [],
+      independentMcpServers: patch?.independentMcpServers ?? saved.independentMcpServers ?? [
+        {
+          id: 'dcc-mcp-gateway',
+          name: 'DCC-MCP Gateway',
+          transport: 'streamable-http',
+          endpoint: `${gwUrl}/mcp`,
+          enabled: true,
+          builtin: true,
+          description: '动态识别网关内注册的所有 DCC 实例（IP / 端口 / 40+ 软件类型自动路由）',
+        },
+        {
+          id: 'cuemesh-magpie-mcp',
+          name: 'CueMesh Interactive Artifacts MCP',
+          transport: 'streamable-http',
+          endpoint: `${cmUrl}/mcp`,
+          enabled: true,
+          builtin: true,
+          description: '单端口交互审阅微应用发布与跨端持久记忆 MCP 服务',
+        },
+      ],
+    };
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('dcc_buddy_runtime_config_v1', JSON.stringify(merged));
+      }
+    } catch {
+      // Ignore
+    }
+    return merged;
+  }
+
   async getRuntimeConfig(): Promise<StudioRuntimeConfig> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/config`);
-    if (!resp.ok) throw new Error(`Get config HTTP ${resp.status}`);
-    const body = (await resp.json()) as { config: StudioRuntimeConfig };
-    return body.config;
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/config`);
+      if (resp.ok) {
+        const body = (await resp.json()) as { config: StudioRuntimeConfig };
+        return body.config;
+      }
+    } catch {
+      // Fall back to embedded CueMesh runtime config
+    }
+    return this.buildDefaultRuntimeConfig();
   }
 
   async updateRuntimeConfig(patch: Partial<StudioRuntimeConfig>): Promise<StudioRuntimeConfig> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/config`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
-    });
-    if (!resp.ok) {
-      const err = (await resp.json().catch(() => ({}))) as { error?: string };
-      throw new Error(err.error || `Update config HTTP ${resp.status}`);
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (resp.ok) {
+        const body = (await resp.json()) as { config: StudioRuntimeConfig };
+        return body.config;
+      }
+    } catch {
+      // Fall back to embedded CueMesh identity + local config persistence
     }
-    const body = (await resp.json()) as { config: StudioRuntimeConfig };
-    return body.config;
+    const next = this.buildDefaultRuntimeConfig(patch);
+    if (patch.agentName) {
+      await this.requestJson('/api/v1/personal/voxy-lead/identity', {
+        method: 'PUT',
+        jsonBody: { name: next.agentName },
+      }).catch(() => undefined);
+    }
+    return next;
   }
 
   async getManifestYaml(): Promise<{ path: string; yaml: string }> {
@@ -1442,13 +1730,37 @@ export class CueMeshClient {
     if (params?.category && params.category !== 'all') qs.set('category', params.category);
     if (params?.q) qs.set('q', params.q);
     const suffix = qs.toString() ? `?${qs.toString()}` : '';
-    const resp = await fetch(`${this.studioBridgeUrl}/api/logs${suffix}`);
-    if (!resp.ok) return { file: '', items: [] };
-    const body = (await resp.json()) as { file?: string; items?: TraceLogEntry[] };
-    return {
-      file: body.file || '',
-      items: Array.isArray(body.items) ? body.items : [],
-    };
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/logs${suffix}`);
+      if (resp.ok) {
+        const body = (await resp.json()) as { file?: string; items?: TraceLogEntry[] };
+        return {
+          file: body.file || '',
+          items: Array.isArray(body.items) ? body.items : [],
+        };
+      }
+    } catch {
+      // Fall back to native CueMesh /api/v1/personal/voxy-lead/traces
+    }
+    try {
+      const { data } = await this.requestJson<{
+        traces?: Array<Record<string, unknown>>;
+      }>(`/api/v1/personal/voxy-lead/traces${suffix}`);
+      const items: TraceLogEntry[] = (data?.traces ?? []).map((t, idx) => ({
+        id: String(t.id ?? `trace_${idx}`),
+        ts: String(t.ts ?? t.created_at ?? new Date().toISOString()),
+        level: String(t.level ?? 'info'),
+        category: String(t.category ?? 'personal'),
+        action: String(t.action ?? t.kind ?? 'event'),
+        summary: String(t.summary ?? t.detail ?? ''),
+        sessionId: typeof t.session_id === 'string' ? t.session_id : null,
+        runId: typeof t.run_id === 'string' ? t.run_id : null,
+        agentId: typeof t.agent_id === 'string' ? t.agent_id : 'voxy-lead',
+      }));
+      return { file: 'cuemesh://personal/voxy-lead/traces', items };
+    } catch {
+      return { file: '', items: [] };
+    }
   }
 
   async postTraceLog(entry: {

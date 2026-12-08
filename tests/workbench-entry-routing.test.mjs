@@ -6,7 +6,7 @@ import { resolveWorkbenchEntrySurface } from '../src/platform/platformAdapter.ts
 
 const root = process.cwd();
 
-test('defaults Tauri desktop shell directly to DCC Buddy Personal Studio (MainWorkbench) unless Gateway Center is explicitly selected', () => {
+test('defaults Tauri desktop shell directly to DCC Buddy Personal Studio (MainWorkbench) with Gateway Center unified inside Plugins', () => {
   assert.equal(
     resolveWorkbenchEntrySurface({ search: '', pathname: '/', isTauri: true, savedMode: null }),
     'personal',
@@ -17,7 +17,7 @@ test('defaults Tauri desktop shell directly to DCC Buddy Personal Studio (MainWo
   );
   assert.equal(
     resolveWorkbenchEntrySurface({ search: '', pathname: '/', isTauri: true, savedMode: 'gateway' }),
-    'gateway',
+    'personal',
   );
   assert.equal(
     resolveWorkbenchEntrySurface({

@@ -23,7 +23,7 @@ export function LiveCallStream({ events, buddyEvents = [] }: LiveCallStreamProps
             <div className="flex items-center justify-between gap-2 text-[11px]">
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#16B9E6]" />
-                <span className="truncate font-medium text-[#e4e4e7]">dcc-buddy</span>
+                <span className="truncate font-medium text-[#e4e4e7]">agent-buddy</span>
                 <span className="shrink-0 rounded bg-[#202024] px-1.5 py-0.5 font-mono text-[10px] text-[#a1a1aa]">
                   {entry.event.type}
                 </span>

@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { DetectedAgent, IngressMode, ProvisionResult } from '../types/agent';
+import type { DetectedDcc } from '../types/dcc';
+import type { SidecarLog, SidecarStatus } from '../types/gateway';
 export interface WorkbenchGatewayHealth {
   status: string;
   version: string;
@@ -169,8 +171,8 @@ export async function getEcosystemStatus(): Promise<EcosystemStatus> {
         : 'Gateway offline on 127.0.0.1:9765',
     },
     buddy: {
-      id: 'dcc-buddy',
-      name: 'DCC Buddy',
+      id: 'agent-buddy',
+      name: 'Agent Buddy',
       online: bridgeOnline,
       endpoint: `${LIVE_BRIDGE_HTTP}`,
       version: 'v0.3.0',
@@ -184,11 +186,42 @@ export async function getEcosystemStatus(): Promise<EcosystemStatus> {
       name: 'DCC-CUA',
       online: bridgeOnline,
       endpoint: 'cua_window (P0 YieldOverlay)',
-      version: '1.24.0',
+      version: '1.25.0',
       mode: 'non-mouse-stealing',
       detail: 'Zero-occlusion P0 YieldOverlay capture gate ready (<= 15ms)',
     },
   };
+}
+
+export interface CueMeshHostStatus {
+  online: boolean;
+  mode: string;
+  bind: string;
+  loopback_url: string;
+  port: number;
+  lan_enabled: boolean;
+  token_required: boolean;
+  web_bundle_hosted: boolean;
+  version: string;
+  home_dir: string;
+  sse_token?: string | null;
+  last_error?: string | null;
+}
+
+export async function getCueMeshHostStatus(): Promise<CueMeshHostStatus | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<CueMeshHostStatus>('get_cuemesh_host_status');
+  } catch {
+    return null;
+  }
+}
+
+export async function setCueMeshLanAccess(enabled: boolean): Promise<CueMeshHostStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error('LAN listener management is only supported inside the DCC Buddy desktop host');
+  }
+  return invoke<CueMeshHostStatus>('set_cuemesh_lan_access', { enabled });
 }
 
 export async function startEcosystemService(serviceId: string): Promise<string> {
@@ -202,6 +235,145 @@ export async function switchGatewayProfile(profileId: string): Promise<void> {
   if (isTauriRuntime()) {
     return invoke<void>('switch_gateway_profile', { profileId });
   }
+}
+
+export async function startNativeGateway(): Promise<SidecarStatus | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<SidecarStatus>('start_gateway');
+}
+
+export async function stopNativeGateway(): Promise<SidecarStatus | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<SidecarStatus>('stop_gateway');
+}
+
+export async function restartNativeGateway(): Promise<SidecarStatus | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<SidecarStatus>('restart_gateway');
+}
+
+export async function getNativeGatewayLogs(): Promise<SidecarLog[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    return await invoke<SidecarLog[]>('get_gateway_logs');
+  } catch {
+    return [];
+  }
+}
+
+export interface GatewayProfileItem {
+  id: string;
+  name: string;
+  base_url: string;
+  active?: boolean;
+  builtin?: boolean;
+}
+
+export async function listNativeGatewayProfiles(): Promise<GatewayProfileItem[]> {
+  if (!isTauriRuntime()) {
+    return [
+      {
+        id: 'local-default',
+        name: 'Local Gateway (127.0.0.1:9765)',
+        base_url: 'http://127.0.0.1:9765',
+        active: true,
+        builtin: true,
+      },
+    ];
+  }
+  try {
+    const raw = await invoke<{
+      active_profile_id?: string;
+      profiles?: Array<{
+        id?: string;
+        name?: string;
+        base_url?: string;
+        url?: string;
+        active?: boolean;
+        builtin?: boolean;
+      }>;
+    }>('list_gateway_profiles');
+    const activeId = raw.active_profile_id || '';
+    return (raw.profiles ?? []).map((p, idx) => {
+      const id = p.id || `profile-${idx}`;
+      return {
+        id,
+        name: p.name || id,
+        base_url: p.base_url || p.url || 'http://127.0.0.1:9765',
+        active: Boolean(p.active) || id === activeId,
+        builtin: Boolean(p.builtin),
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function registerNativeGatewayProfile(
+  name: string,
+  baseUrl: string,
+): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke('register_gateway_profile', { name, baseUrl });
+  }
+}
+
+export interface GatewayToolSearchHit {
+  slug: string;
+  name: string;
+  dcc_type: string;
+  description: string;
+}
+
+export async function searchNativeGatewayTools(
+  query: string,
+  dccType?: string,
+): Promise<GatewayToolSearchHit[]> {
+  if (isTauriRuntime()) {
+    try {
+      const raw = await invoke<{
+        tools?: Array<Record<string, unknown>>;
+        hits?: Array<Record<string, unknown>>;
+        items?: Array<Record<string, unknown>>;
+      }>('search_dcc_tools', {
+        request: {
+          query: query.trim() || undefined,
+          dcc_type: dccType?.trim() || undefined,
+          include_unloaded: true,
+          limit: 24,
+        },
+      });
+      const rows = raw.tools ?? raw.hits ?? raw.items ?? [];
+      return rows.map((row, idx) => ({
+        slug: String(row.slug ?? row.tool_slug ?? row.name ?? `tool_${idx}`),
+        name: String(row.name ?? row.slug ?? `tool_${idx}`),
+        dcc_type: String(row.dcc_type ?? row.dcc ?? 'dcc'),
+        description: String(row.description ?? row.summary ?? ''),
+      }));
+    } catch {
+      // Fall back to HTTP gateway probe below
+    }
+  }
+  try {
+    const qs = new URLSearchParams();
+    if (query.trim()) qs.set('query', query.trim());
+    if (dccType?.trim()) qs.set('dcc_type', dccType.trim());
+    const resp = await fetch(`http://127.0.0.1:9765/tools?${qs.toString()}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { tools?: Array<Record<string, unknown>> };
+      return (data.tools ?? []).slice(0, 24).map((row, idx) => ({
+        slug: String(row.slug ?? row.name ?? `tool_${idx}`),
+        name: String(row.name ?? row.slug ?? `tool_${idx}`),
+        dcc_type: String(row.dcc_type ?? 'dcc'),
+        description: String(row.description ?? ''),
+      }));
+    }
+  } catch {
+    // Ignore when offline
+  }
+  return [];
 }
 
 export async function scanLocalAgents(): Promise<DetectedAgent[]> {
@@ -244,9 +416,13 @@ export async function provisionAgent(
   };
 }
 
-export async function scanDccInstallations(): Promise<unknown[]> {
+export async function scanDccInstallations(): Promise<DetectedDcc[]> {
   if (isTauriRuntime()) {
-    return invoke<unknown[]>('scan_dcc_installations');
+    try {
+      return await invoke<DetectedDcc[]>('scan_dcc_installations');
+    } catch {
+      return [];
+    }
   }
   return [];
 }
@@ -555,6 +731,17 @@ export async function subscribeMainRouteEvents(
       if (ev.payload) {
         handler(ev.payload);
       }
+    });
+  }
+  return () => {};
+}
+
+export async function subscribeCloseRequestedEvents(
+  handler: () => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen('desktop://close-requested', () => {
+      handler();
     });
   }
   return () => {};

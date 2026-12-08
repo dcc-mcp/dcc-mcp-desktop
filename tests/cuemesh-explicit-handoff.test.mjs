@@ -92,7 +92,12 @@ function buttonWithText(renderer, text) {
   return renderer.root.findAll((node) => node.type === 'button' && textContent(node).includes(text))[0];
 }
 
-const flushTasks = () => new Promise((resolve) => setImmediate(resolve));
+const flushTasks = async () => {
+  await new Promise((resolve) => setImmediate(resolve));
+  await crypto.subtle.digest('SHA-256', new Uint8Array(1));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  await new Promise((resolve) => setImmediate(resolve));
+};
 
 test('submits an explicit handoff once and renders the assigned child session', async () => {
   const previousWindow = globalThis.window;

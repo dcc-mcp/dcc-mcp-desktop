@@ -35,6 +35,12 @@ function Get-PreviewOwnedManifestSpecs {
                 'B81ED7A7259CC39379513683C935611AE4398DB6C2D14F1A6CE3FE50A49374BE'
             )
         }
+        'desktop-voxy-lead.cuemesh.yaml' = [pscustomobject]@{
+            Template = 'preview-voxy-lead.cuemesh.yaml'
+            ManifestId = 'dcc-desktop-voxy-lead'
+            LegacyName = 'dcc-desktop-voxy-lead'
+            LegacyHashes = @()
+        }
         'desktop-workbuddy-enterprise.cuemesh.yaml' = [pscustomobject]@{
             Template = 'preview-workbuddy-enterprise.cuemesh.yaml'
             ManifestId = 'dcc-desktop-workbuddy-enterprise'
@@ -316,6 +322,7 @@ foreach ($entry in $ownedSpecs.GetEnumerator()) {
                 'desktop.cuemesh.yaml' { !(Test-AgentIdPresent 'dcc-main') }
                 'desktop-codebuddy.cuemesh.yaml' { !(Test-AgentIdPresent 'codebuddy') }
                 'desktop-codex.cuemesh.yaml' { !(Test-AgentIdPresent 'codex') }
+                'desktop-voxy-lead.cuemesh.yaml' { !(Test-AgentIdPresent 'voxy-lead') }
                 'desktop-workbuddy-enterprise.cuemesh.yaml' { !(Test-AgentIdPresent 'workbuddy-enterprise') }
                 'desktop-workbuddy-local.cuemesh.yaml' { !(Test-AgentIdPresent 'workbuddy-local') }
                 'desktop-workbuddy-cloud.cuemesh.yaml' { !(Test-AgentIdPresent 'workbuddy-cloud') }
