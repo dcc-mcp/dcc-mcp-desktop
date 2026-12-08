@@ -48,6 +48,16 @@ vx node scripts/preview-release-notes.mjs 0.2.0 --output ./release-preview.html
 
 `vx node scripts/ci/prepared-release-notes.mjs validate` で全バージョンの原稿を一括検証できます。リリース時の `prepare stable v0.2.0 prepared.json` は、バージョンが一致し原稿がコミット済みのチェックアウトでのみ実行します。ワークフローはビルド前にスナップショットの artifact ID、SHA-256、コミットを記録します。利用者がこれらを別途取得する必要はありません。読み戻し検証に失敗すると最終公開処理は中止されますが、すでに公開済みのリリースは取り下げられません。
 
+### 公開後：利用者が参照するチャネルを確認する
+
+最後の **Check the public Desktop update channel (read only)** ジョブは、Desktop と同じ Stable / Nightly の URL から HTTPS で匿名取得したマニフェストを検証します。期待する SHA-256 には**公開前に検証したリリース添付ファイル**の値を使い、検証対象の応答から作り直しません。成功時はバージョン、ダイジェスト、言語、プラットフォーム数が Actions のサマリーに記録されます。インストーラーのダウンロードや実行は行いません。
+
+```sh
+vx node scripts/ci/check-public-updater-feed.mjs stable 0.2.0 <検証済みマニフェストのSHA256>
+```
+
+キャッシュの反映待ち、最新ではない保守リリース、または新しい Nightly により一致しない場合は、意図した公開対象を確認し、この読み取り専用ジョブのみを再実行します。再公開やタグの移動は不要です。この検証は自動ロールバックではありません。
+
 ### タグを付ける前に
 
 - [ ] 原稿が対象タグのコミットに含まれている。

@@ -48,6 +48,18 @@ vx node scripts/preview-release-notes.mjs 0.2.0 --output ./release-preview.html
 
 维护者可用 `vx node scripts/ci/prepared-release-notes.mjs validate` 一次检查全部版本目录。发布时，只有在版本号匹配、原稿已提交的 checkout 中才运行同一脚本的 `prepare stable v0.2.0 prepared.json`。工作流在平台构建前记录快照的 artifact ID、SHA-256 和提交；用户无需另外下载这些内部文件。回读不一致会阻止本工作流的最终发布动作，但不会自动撤下已经公开的版本。
 
+### 发布后：检查用户实际会读到的清单
+
+工作流最后的 **Check the public Desktop update channel (read only)** 与上传使用不同凭据边界：它匿名读取 Desktop 实际配置的 Stable 或 Nightly 地址，将响应的 SHA-256 与**发布前已经从 GitHub 附件回读核对**的值比较。成功时，Actions 摘要会列出实测版本、通道、语言和平台数。它不访问安装包，也不会改动发布。
+
+若要手动复核，以下命令只读取公开清单。预期摘要必须来自已验证的发版记录，**不能从正要检查的订阅响应自行计算**：
+
+```sh
+vx node scripts/ci/check-public-updater-feed.mjs stable 0.2.0 <已验证清单的SHA256>
+```
+
+通道仍指向旧版本、缓存尚未刷新、手工维护的旧版并非当前 Stable，或 Nightly 已被后续版本替换时，这项检查不会假报通过。先确认哪一版应该对用户可见；只重跑最后这个只读 job，不要重跑发布、删标签或重传安装包。发布已发生，核验失败不会自动回滚。
+
 ### 提交前检查
 
 - [ ] 手稿在**被打标签的提交**中，版本目录名准确。

@@ -244,6 +244,8 @@ jobs:
 
   publish:
     name: Publish multi-platform release & updater manifest
+    outputs:
+      manifest_sha256: ${{ steps.readback.outputs.manifest_sha256 }}
     needs: [plan, prepare-notes, build]
     if: needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
@@ -321,6 +323,7 @@ jobs:
           files: publish-flat/*
           fail_on_unmatched_files: true
       - name: Read back the exact release manifest and verify bytes, notes and assets
+        id: readback
         if: needs.plan.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -333,6 +336,7 @@ jobs:
           cmp -- "release-artifacts/$manifest" downloaded-manifest.json
           node scripts/ci/prepared-release-notes.mjs verify "${{ needs.plan.outputs.channel }}" "$tag" release-inputs/prepared-notes.json downloaded-manifest.json "$GITHUB_REPOSITORY"
           node scripts/ci/verify-updater-manifest.mjs downloaded-manifest.json asset-names.json
+          echo "manifest_sha256=$(sha256sum downloaded-manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Publish verified GitHub Release
         if: needs.plan.outputs.should_publish == 'true'
         env:
@@ -346,3 +350,32 @@ jobs:
           fi
           node scripts/ci/release-notes.mjs github-body release-inputs/prepared-notes.json technical-notes.md > release-body.md
           gh release edit "${tag}" --notes-file release-body.md --draft=false --prerelease=${{ needs.plan.outputs.prerelease }}
+
+  public-feed:
+    name: Check the public Desktop update channel (read only)
+    needs: [plan, prepare-notes, publish]
+    if: needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-notes.outputs.commit }}
+          persist-credentials: false
+      - name: Compare the anonymous updater response with the verified release asset
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          EXPECTED_SHA256: ${{ needs.publish.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          node scripts/ci/check-public-updater-feed.mjs "$CHANNEL" "$version" "$EXPECTED_SHA256" > public-feed-receipt.json
+          cat public-feed-receipt.json
+          {
+            echo '### Public channel receipt (metadata only; no installer downloaded)'
+            echo '```json'
+            cat public-feed-receipt.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
