@@ -1,0 +1,31 @@
+/* The center pane (not the window) determines how much room the composer has. */
+.personal-composer {
+  container: personal-composer / inline-size;
+  position: relative;
+  z-index: 10;
+}
+
+/* Each popup is positioned from its own trigger on roomy canvases. No ancestor in
+   the toolbar clips it. Keep panel content scrollable when the viewport is short. */
+.personal-composer-popover {
+  max-height: min(52vh, 28rem);
+  max-height: min(52dvh, 28rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* On a dock or phone, use the toolbar as the containing block rather than placing
+   a wide popover off the right edge of its small trigger. Separate the picker row
+   from the action row instead of sacrificing the model trigger's hit area. */
+@container personal-composer (max-width: 36rem) {
+  .personal-composer-toolbar { position: relative; flex-wrap: wrap; }
+  .personal-composer-pickers { flex: 1 1 100%; flex-wrap: wrap; }
+  .personal-composer-picker { position: static; }
+  .personal-composer-model { min-width: min(6rem, 100%); }
+  .personal-composer-popover {
+    left: 0;
+    bottom: calc(100% + 0.375rem);
+    max-width: 100%;
+  }
+  .personal-composer-actions { margin-inline-start: auto; flex-wrap: wrap; max-width: 100%; justify-content: flex-end; }
+}

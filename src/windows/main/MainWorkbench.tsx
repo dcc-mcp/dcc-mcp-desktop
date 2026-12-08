@@ -3,11 +3,8 @@ import { useTranslation } from 'react-i18next';
 import {
   BookOpen,
   CalendarClock,
-  Camera,
   MessageSquare,
-  PanelRightOpen,
   Smartphone,
-  X,
 } from 'lucide-react';
 import { subscribeArtifactWorkspaceEvents } from '../../api/artifactsClient';
 import {
@@ -40,6 +37,7 @@ import { RailSecondaryView } from './RailSecondaryViews';
 import { RightMultiTabPane } from './RightMultiTabPane';
 import { AgentBotBindingDrawer, CreateSpecialistAgentModal } from './SpecialistAgentModals';
 import { ActivityRail, CustomTitlebar } from './TitlebarAndRail';
+import { WorkbenchImageLightbox } from './WorkbenchImageLightbox';
 import { WorkspaceFilePickerModal } from './WorkspaceFilePickerModal';
 
 export default function MainWorkbench() {
@@ -64,7 +62,7 @@ export default function MainWorkbench() {
     setAgentProfileOpen,
     setFilePickerOpen,
     setLightboxImageUrl,
-    openBrowserTab,
+    openMediaInRightPane,
     openArtifactTab,
     captureBrowserImageToChat,
     instances,
@@ -234,8 +232,9 @@ export default function MainWorkbench() {
     const onEscape = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.key !== 'Escape') return;
       const state = useWorkbenchStore.getState();
+      // The native image dialog handles Escape itself without closing layers underneath it.
+      if (state.lightboxImageUrl) return;
       if (exitModalOpen) closeDesktopExitModal();
-      else if (state.lightboxImageUrl) state.setLightboxImageUrl(null);
       else if (state.filePickerOpen) state.setFilePickerOpen(false);
       else if (state.botDrawerAgentId) state.setBotDrawerAgentId(null);
       else if (state.agentProfileOpen) state.setAgentProfileOpen(false);
@@ -278,116 +277,112 @@ export default function MainWorkbench() {
     });
   }, [isMobileHttpLayout]);
 
-  if (isMobileHttpLayout) {
-    return (
-      <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
-        <header className="flex h-[46px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3.5 pt-[env(safe-area-inset-top)] select-none">
+  const shell = isMobileHttpLayout ? (
+    <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
+      <header className="flex h-[46px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3.5 pt-[env(safe-area-inset-top)] select-none">
+        <button
+          type="button"
+          onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+          aria-label={t('conversation.profile', { name: agentName })}
+          aria-expanded={agentProfileOpen}
+          className="flex items-center gap-2 text-left"
+        >
+          <VoxyAvatar skin={skin} size={24} animated={oraPhase !== 'idle'} active={oraPhase !== 'idle'} />
+          <span className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
+            {agentName}
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+            <Smartphone size={10} />
+            <span>Mobile HTTP</span>
+          </span>
+        </button>
+
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-            aria-label={t('conversation.profile', { name: agentName })}
-            aria-expanded={agentProfileOpen}
-            className="flex items-center gap-2 text-left"
+            onClick={() => {
+              setAgentProfileOpen(false);
+              setRailView('memory');
+            }}
+            aria-current={railView === 'memory' ? 'page' : undefined}
+            className={`rounded-lg px-2 py-1 text-[11px] ${
+              railView === 'memory'
+                ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-muted)]'
+            }`}
           >
-            <VoxyAvatar skin={skin} size={24} animated={oraPhase !== 'idle'} active={oraPhase !== 'idle'} />
-            <span className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
-              {agentName}
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
-              <Smartphone size={10} />
-              <span>Mobile HTTP</span>
-            </span>
+            记忆
           </button>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setAgentProfileOpen(false);
-                setRailView('memory');
-              }}
-              aria-current={railView === 'memory' ? 'page' : undefined}
-              className={`rounded-lg px-2 py-1 text-[11px] ${
-                railView === 'memory'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-muted)]'
-              }`}
-            >
-              记忆
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAgentProfileOpen(false);
-                setRailView('automations');
-              }}
-              aria-current={railView === 'automations' ? 'page' : undefined}
-              className={`rounded-lg px-2 py-1 text-[11px] ${
-                railView === 'automations'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-muted)]'
-              }`}
-            >
-              定时
-            </button>
-          </div>
-        </header>
-
-        <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          {railView === 'artifacts' ? (
-            <RightMultiTabPane layout="page" />
-          ) : railView === 'files' ? (
-            <InstanceSidebar dedicated />
-          ) : railView === 'feed' ? (
-            <FeedView />
-          ) : railView === 'memory' ? (
-            <PersonalMemoryView />
-          ) : railView === 'home' ? (
-            <CenterChatPane navigation="mobile" />
-          ) : (
-            <RailSecondaryView />
-          )}
-
-          {agentProfileOpen && (
-            <>
-              <div
-                onClick={() => setAgentProfileOpen(false)}
-                className="absolute inset-0 z-30 bg-black/40"
-              />
-              <div className="absolute bottom-0 right-0 top-0 z-40 flex max-w-[92vw]">
-                <PersonalAgentProfileModal />
-              </div>
-            </>
-          )}
-        </main>
-
-        <MobileBottomNav
-          railView={railView}
-          onlineDccCount={instances.filter((inst) => inst.online).length}
-          onSelect={(view) => {
-            setAgentProfileOpen(false);
-            if (view === 'artifacts') openArtifactTab();
-            setRailView(view);
-          }}
-        />
-
-        <CreateSpecialistAgentModal />
-        <AgentBotBindingDrawer />
-        <WorkspaceFilePickerModal />
-
-        {toastMessage && (
-          <div
-            role="status"
-            className="pointer-events-none fixed bottom-16 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] px-4 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] backdrop-blur-md"
+          <button
+            type="button"
+            onClick={() => {
+              setAgentProfileOpen(false);
+              setRailView('automations');
+            }}
+            aria-current={railView === 'automations' ? 'page' : undefined}
+            className={`rounded-lg px-2 py-1 text-[11px] ${
+              railView === 'automations'
+                ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-muted)]'
+            }`}
           >
-            {toastMessage}
-          </div>
-        )}
-      </div>
-    );
-  }
+            定时
+          </button>
+        </div>
+      </header>
 
-  return (
+      <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {railView === 'artifacts' ? (
+          <RightMultiTabPane layout="page" />
+        ) : railView === 'files' ? (
+          <InstanceSidebar dedicated />
+        ) : railView === 'feed' ? (
+          <FeedView />
+        ) : railView === 'memory' ? (
+          <PersonalMemoryView />
+        ) : railView === 'home' ? (
+          <CenterChatPane navigation="mobile" />
+        ) : (
+          <RailSecondaryView />
+        )}
+
+        {agentProfileOpen && (
+          <>
+            <div
+              onClick={() => setAgentProfileOpen(false)}
+              className="absolute inset-0 z-30 bg-black/40"
+            />
+            <div className="absolute bottom-0 right-0 top-0 z-40 flex max-w-[92vw]">
+              <PersonalAgentProfileModal />
+            </div>
+          </>
+        )}
+      </main>
+
+      <MobileBottomNav
+        railView={railView}
+        onlineDccCount={instances.filter((inst) => inst.online).length}
+        onSelect={(view) => {
+          setAgentProfileOpen(false);
+          if (view === 'artifacts') openArtifactTab();
+          setRailView(view);
+        }}
+      />
+
+      <CreateSpecialistAgentModal />
+      <AgentBotBindingDrawer />
+      <WorkspaceFilePickerModal />
+
+      {toastMessage && (
+        <div
+          role="status"
+          className="pointer-events-none fixed bottom-16 left-1/2 z-50 -translate-x-1/2 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] px-4 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] backdrop-blur-md"
+        >
+          {toastMessage}
+        </div>
+      )}
+    </div>
+  ) : (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
       {auroraDockMeta.isAuroraDock ? (
         <header className="flex h-[42px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3 select-none">
@@ -547,70 +542,6 @@ export default function MainWorkbench() {
       <WorkspaceFilePickerModal />
       <DesktopExitPromptModal />
 
-      {/* Full-Resolution Inline Render Lightbox */}
-      {lightboxImageUrl && (
-        <div
-          onClick={() => setLightboxImageUrl(null)}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/75 p-6 backdrop-blur-sm"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[88vh] max-w-[90vw] flex-col overflow-hidden rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]"
-            style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-          >
-            <div className="flex items-center justify-between gap-4 border-b border-[var(--dcc-divider)] px-4 py-2.5 text-[12px]">
-              <span className="truncate font-mono-tabular text-[var(--dcc-text)]">
-                {decodeURIComponent(lightboxImageUrl.split('?')[0].split('/').pop() || 'preview.png')}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    openBrowserTab(
-                      lightboxImageUrl,
-                      lightboxImageUrl.split('?')[0].split('/').pop() || 'Render',
-                    );
-                    setLightboxImageUrl(null);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
-                >
-                  <PanelRightOpen size={12.5} />
-                  <span>右侧对比</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void captureBrowserImageToChat(
-                      lightboxImageUrl,
-                      lightboxImageUrl.split('?')[0].split('/').pop() || 'viewport.png',
-                    );
-                    setLightboxImageUrl(null);
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--dcc-ink-btn)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
-                >
-                  <Camera size={12.5} />
-                  <span>引用到对话微调</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLightboxImageUrl(null)}
-                  className="rounded-lg p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            </div>
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-black/90 p-4">
-              <img
-                src={lightboxImageUrl}
-                alt="Viewport Render Full Preview"
-                className="max-h-[76vh] max-w-[86vw] object-contain"
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
       {!isTauriRuntime() && petWindowOpen && (
         <div className="fixed bottom-4 right-4 z-40 h-[216px] w-[272px]">
           <PetApp />
@@ -627,5 +558,19 @@ export default function MainWorkbench() {
         </div>
       )}
     </div>
+  );
+
+  return (
+    <>
+      {shell}
+      {lightboxImageUrl && (
+        <WorkbenchImageLightbox
+          url={lightboxImageUrl}
+          onDismiss={() => setLightboxImageUrl(null)}
+          onCompare={auroraDockMeta.isAuroraDock ? undefined : (url, filename) => openMediaInRightPane(url, filename, 'image')}
+          onAttach={(url, filename) => void captureBrowserImageToChat(url, filename)}
+        />
+      )}
+    </>
   );
 }

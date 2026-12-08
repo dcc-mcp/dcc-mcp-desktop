@@ -1,3 +1,4 @@
+import './HybridComposer.css';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -221,6 +222,7 @@ export function HybridComposer() {
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [acIndex, setAcIndex] = useState(0);
 
+  const menuTrigger = useRef<HTMLButtonElement | null>(null);
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -252,7 +254,9 @@ export function HybridComposer() {
       }
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') {
+      if (ev.key === 'Escape' && !ev.defaultPrevented) {
+        ev.preventDefault();
+        menuTrigger.current?.focus();
         setPlusMenuOpen(false);
         setPlusSubView('root');
         setModelPopoverOpen(false);
@@ -546,7 +550,7 @@ export function HybridComposer() {
     CHAT_SKIN_PRESETS.find((s) => s.id === chatSkin) ?? CHAT_SKIN_PRESETS[0];
 
   return (
-    <div ref={rootContainerRef} className="shrink-0 px-3 pb-4 pt-1 sm:px-5 lg:px-6">
+    <div ref={rootContainerRef} className="personal-composer shrink-0 px-3 pb-4 pt-1 sm:px-5 lg:px-6">
       <div className="relative mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px]">
         {/* Queued Messages Card */}
         {queuedPrompts.length > 0 && (
@@ -907,12 +911,14 @@ export function HybridComposer() {
             }}
           />
 
-          <div className="mt-2 flex min-w-0 items-center justify-between gap-1.5 select-none">
-            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-              <div className="relative shrink-0">
+          <div className="personal-composer-toolbar mt-2 flex min-w-0 items-center justify-between gap-1.5 select-none">
+            <div className="personal-composer-pickers flex min-w-0 flex-1 items-center gap-1">
+              <div className="personal-composer-picker relative shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
+                  aria-expanded={plusMenuOpen}
+                  onClick={(event) => {
+                    menuTrigger.current = event.currentTarget;
                     setPlusMenuOpen((v) => !v);
                     setPlusSubView('root');
                     setDccFilterQuery('');
@@ -932,7 +938,7 @@ export function HybridComposer() {
 
                 {plusMenuOpen && (
                   <div
-                    className="absolute bottom-[36px] left-0 z-40 w-[268px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
+                    className="personal-composer-popover absolute bottom-[36px] left-0 z-40 w-[268px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
                     style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
                   >
                     {plusSubView === 'root' ? (
@@ -1117,10 +1123,12 @@ export function HybridComposer() {
               </div>
 
               {/* 1. Decoupled Model & Backend Pill (Prioritizes primary Claude/Codex models at top!) */}
-              <div className="relative min-w-0 shrink">
+              <div className="personal-composer-picker personal-composer-model relative min-w-0 shrink">
                 <button
                   type="button"
-                  onClick={() => {
+                  aria-expanded={modelPopoverOpen}
+                  onClick={(event) => {
+                    menuTrigger.current = event.currentTarget;
                     setModelPopoverOpen((v) => !v);
                     setPlusMenuOpen(false);
                     setEffortPopoverOpen(false);
@@ -1144,7 +1152,7 @@ export function HybridComposer() {
 
                 {modelPopoverOpen && (
                   <div
-                    className="absolute bottom-[36px] left-0 z-40 w-[min(312px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                    className="personal-composer-popover absolute bottom-[36px] left-0 z-40 w-[min(312px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                     style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
                   >
                     {/* Inline Personal Agent Backend Switcher (`Claude Code` vs `Codex`) */}
@@ -1284,10 +1292,12 @@ export function HybridComposer() {
               </div>
 
               {/* 2. Independent Reasoning Effort Pill (Compact vertical menu with 4-bar meter) */}
-              <div className="relative shrink-0">
+              <div className="personal-composer-picker relative shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
+                  aria-expanded={effortPopoverOpen}
+                  onClick={(event) => {
+                    menuTrigger.current = event.currentTarget;
                     setEffortPopoverOpen((v) => !v);
                     setPlusMenuOpen(false);
                     setModelPopoverOpen(false);
@@ -1307,7 +1317,7 @@ export function HybridComposer() {
 
                 {effortPopoverOpen && (
                   <div
-                    className="absolute bottom-[36px] left-0 z-40 w-[216px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
+                    className="personal-composer-popover absolute bottom-[36px] left-0 z-40 w-[216px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
                     style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
                   >
                     <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
@@ -1348,10 +1358,12 @@ export function HybridComposer() {
               </div>
 
               {/* 3. Quick Chat Skin & Font Weight Popover (Antigravity + Codex + DCC Presets) */}
-              <div className="relative shrink-0">
+              <div className="personal-composer-picker relative shrink-0">
                 <button
                   type="button"
-                  onClick={() => {
+                  aria-expanded={skinPopoverOpen}
+                  onClick={(event) => {
+                    menuTrigger.current = event.currentTarget;
                     setSkinPopoverOpen((v) => !v);
                     setPlusMenuOpen(false);
                     setModelPopoverOpen(false);
@@ -1370,7 +1382,7 @@ export function HybridComposer() {
 
                 {skinPopoverOpen && (
                   <div
-                    className="absolute bottom-[36px] left-0 z-40 w-[min(296px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                    className="personal-composer-popover absolute bottom-[36px] left-0 z-40 w-[min(296px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                     style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
                   >
                     <div className="flex items-center justify-between px-2 py-1">
@@ -1459,7 +1471,7 @@ export function HybridComposer() {
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="personal-composer-actions flex shrink-0 items-center gap-1">
               <button
                 type="button"
                 onClick={() =>

@@ -8,7 +8,7 @@ export const fixtureOrigin = 'https://personal-workbench.invalid';
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../..');
 const mime = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html',
-  '.webm': 'video/webm', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
+  '.webm': 'video/webm', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg':'image/jpeg', '.woff2': 'font/woff2' };
 
 // Deliberately no dev/preview server, proxy, host RPC, or TCP listener. Only immutable
 // Rollup outputs and the enumerated fixture/static files can ever reach a browser.
@@ -30,7 +30,7 @@ export async function buildFixture() {
   // Workstation logos are the application's local static assets, never remote requests.
   for (const subdir of ['dcc-logos','branding/dcc']) {
     for (const name of await readdir(resolve(root,'public',subdir))) {
-      if (/\.(?:svg|png)$/i.test(name)) files.set(`/${subdir}/${name}`,await readFile(resolve(root,'public',subdir,name)));
+      if (/\.(?:svg|png|jpg)$/i.test(name)) files.set(`/${subdir}/${name}`,await readFile(resolve(root,'public',subdir,name)));
     }
   }
   const artifact = { id:'fixture-report', version:1, head_version:1, title:'Fixture artifact report',

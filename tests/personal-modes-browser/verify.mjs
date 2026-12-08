@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { buildFixture, fixtureOrigin, installFixtureRoute } from './fixture-bundle.mjs';
 
+import { verifyComposerControls } from './composer-checks.mjs';
 import { compactPair, controlInventory, verifyOwnership, verifyDrawersAndDock } from './surface-checks.mjs';
 
 const require = createRequire(import.meta.url);
@@ -94,6 +95,9 @@ try {
       for (const token of ['Command','git','Exit 0','File changes','+3 / −1','Provider confirmed','codex','Completed']) assert.ok(activity[0].includes(token), `missing public detail ${token}`);
       assert.ok(activity[1].includes('Running')); assert.equal(await page.getByTestId('coding-progress').count(),1);
       const verified = await verifyOwnership(page, name==='wide');
+      const pointerControls=await verifyComposerControls(page,verified);
+      assert.equal(await draft.inputValue(),'Unsaved fixture draft');
+      assert.equal(await select.inputValue(),'coding');
       for (const label of ['并行发送','打断纠偏','Ask Approval']) verified.set(label,'actionable with draft in both modes; not dispatched');
       verified.set('Conversation view','keyboard changed mode, focus and preference checked');
       await page.evaluate(() => { document.addEventListener('fixture:cancel', event=>{ document.body.dataset.fixtureCancel=event.detail; }, {once:true}); });
@@ -119,7 +123,7 @@ try {
       }
       assert.deepEqual(errors, []); assert.deepEqual(unexpected, []);
       results.push({name, viewport, defaultMode:'simple', persistedModes:['coding','simple'],
-        draftPreserved:true, activeStopAndApproval:true, classifiedFailurePreserved:true, activity, coverage, controls,
+        draftPreserved:true, activeStopAndApproval:true, classifiedFailurePreserved:true, activity, coverage, controls, pointerControls,
         navigation: name === 'wide' ? ['chat → profile → chat','chat → workstation split → chat','chat → right split → fixture artifact → chat'] : ['chat → profile → chat','chat → dedicated workstation → dedicated artifacts → chat'],
         inventoryScope:'AX interactive nodes in active chat after closing secondary panels; deduplicated only by Chromium, not by label; untested nested states and native actions excluded.',
         ownership:Object.fromEntries(verified), fixtureReads:[...fixtureReads],
