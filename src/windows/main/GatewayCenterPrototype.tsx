@@ -60,6 +60,7 @@ import SkillMarketplaceView from './SkillMarketplaceView';
 import OpenApiExplorerView from './OpenApiExplorerView';
 import ObservabilityView from './ObservabilityView';
 import IntegrationIcon from '../../components/IntegrationIcon';
+import { DCC_CATALOG, resolveDccCatalogEntry } from '../../config/dccCatalog';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import { useGatewayStore } from '../../stores/useGatewayStore';
 import { BUDDY_ROLE_COLORS, BUDDY_ROLE_LABELS } from '../../types/buddy';
@@ -233,390 +234,6 @@ const INITIAL_AGENTS = [
     callsToday: 0,
     descConnected: '已同步 CLI 与 MCP 双入口配置',
     descUnconnected: '未接入 · 使用 Windsurf 自有配置',
-  },
-];
-
-const INITIAL_DCC_INSTANCES = [
-  {
-    id: 'blender-01',
-    iconId: 'blender',
-    shortTitle: 'Blender 4.2',
-    windowTag: 'Blender #1',
-    scene: 'char_rig.blend',
-    protocol: 'Python Socket',
-    endpoint: '127.0.0.1:51231',
-    pid: 48210,
-    lockedBy: 'Codex (CLI)',
-    bridgePkg: 'dcc-mcp-blender v1.4.2',
-    path: '/Projects/Aether/assets/char_rig.blend',
-    baseHealthy: true,
-  },
-  {
-    id: 'maya-01',
-    iconId: 'maya',
-    shortTitle: 'Maya 2025',
-    windowTag: 'Maya #1',
-    scene: 'lookdev.mb',
-    protocol: 'CommandPort RPC',
-    endpoint: '127.0.0.1:51238',
-    pid: 50112,
-    lockedBy: null,
-    bridgePkg: 'dcc-mcp-maya v1.1.8',
-    path: '/Projects/Aether/shots/lookdev.mb',
-    baseHealthy: true,
-  },
-  {
-    id: 'zbrush-cua',
-    iconId: 'zbrush',
-    shortTitle: 'dcc-cua · ZBrush',
-    windowTag: 'ZBrush 2026',
-    scene: 'armor_high.zpr',
-    protocol: 'CUA 桌面窗口控制',
-    endpoint: 'Win32/HWND 0x00140A',
-    pid: 51890,
-    lockedBy: null,
-    bridgePkg: 'dcc-cua v0.8.6 (免插件)',
-    path: '/Projects/Aether/sculpt/armor_high.zpr',
-    baseHealthy: true,
-  },
-  {
-    id: 'ue-01',
-    iconId: 'unreal',
-    shortTitle: 'Unreal 5.4',
-    windowTag: 'UE5 #1',
-    scene: 'Level_01.umap',
-    protocol: 'Editor WebSocket',
-    endpoint: 'ws://127.0.0.1:51249',
-    pid: 53904,
-    lockedBy: null,
-    bridgePkg: 'dcc-mcp-unreal v0.9.1',
-    path: '/Projects/Aether/UE5/Content/Maps/Level_01.umap',
-    baseHealthy: true,
-  },
-];
-
-// 对齐截图 2 & 3：插件 10 | 应用 16 | MCP 4 | 技能 144 | 市场 2
-const INITIAL_ECOSYSTEM_ITEMS = [
-  // 插件 (Plugins)
-  {
-    id: 'plg-dcc-cua',
-    tab: 'plugins',
-    name: 'dcc-cua',
-    subSlug: 'dcc-cua',
-    desc: 'Automate multi-window CUA tasks for closed-source or plugin-free DCC software',
-    badge: 'CUA 窗口级',
-    cliPrefix: 'dccmcp exec cua',
-    enabled: true,
-    mark: 'CU',
-    markBg: '#2b2118',
-    markColor: '#fb923c',
-  },
-  {
-    id: 'plg-blender',
-    iconId: 'blender',
-    tab: 'plugins',
-    name: 'dcc-mcp-blender',
-    subSlug: 'loonghao/dcc-mcp-blender',
-    desc: 'Blender Python Socket bridge, multi-window PID router, PBR baker & GLB exporter',
-    badge: 'Python Socket',
-    cliPrefix: 'dccmcp exec blender',
-    enabled: true,
-    mark: 'BL',
-    markBg: '#272019',
-    markColor: '#f59e0b',
-  },
-  {
-    id: 'plg-meshy',
-    tab: 'plugins',
-    name: 'meshy-dcc-bridge',
-    subSlug: 'meshy-dcc',
-    desc: 'Generate 3D meshes, retopologize, and import textures directly into active DCC scenes',
-    badge: 'REST + Socket',
-    cliPrefix: 'dccmcp exec meshy',
-    enabled: true,
-    mark: 'MS',
-    markBg: '#1c2520',
-    markColor: '#4ade80',
-  },
-  {
-    id: 'plg-maya',
-    iconId: 'maya',
-    tab: 'plugins',
-    name: 'dcc-mcp-maya',
-    subSlug: 'loonghao/dcc-mcp-maya',
-    desc: 'Maya CommandPort RPC connector for skeleton validation, skin weights, and FBX publishing',
-    badge: 'CommandPort RPC',
-    cliPrefix: 'dccmcp exec maya',
-    enabled: true,
-    mark: 'MY',
-    markBg: '#192326',
-    markColor: '#38bdf8',
-  },
-  {
-    id: 'plg-nuke',
-    tab: 'plugins',
-    name: 'nuke-compositor',
-    subSlug: 'dcc-mcp/nuke',
-    desc: 'Automate NukeX node graphs, AOV EXR channel assembly, and Write node farm submission',
-    badge: 'Nuke Python IPC',
-    cliPrefix: 'dccmcp exec nuke',
-    enabled: true,
-    mark: 'NK',
-    markBg: '#252218',
-    markColor: '#facc15',
-  },
-  {
-    id: 'plg-houdini',
-    iconId: 'houdini',
-    tab: 'plugins',
-    name: 'houdini-hda-runner',
-    subSlug: 'dcc-mcp/houdini',
-    desc: 'Drive Hython / hrpyc procedural HDA parameters, PDG TOPs cooking, and USD Solaris stages',
-    badge: 'hrpyc Socket',
-    cliPrefix: 'dccmcp exec houdini',
-    enabled: true,
-    mark: 'HD',
-    markBg: '#261c19',
-    markColor: '#fb7185',
-  },
-  {
-    id: 'plg-unreal',
-    iconId: 'unreal',
-    tab: 'plugins',
-    name: 'unreal-remote-control',
-    subSlug: 'dcc-mcp/unreal',
-    desc: 'Bridge Unreal Engine 5.4+ Editor WebSocket API, PCG graph updates, and Sequencer renders',
-    badge: 'Editor WebSocket',
-    cliPrefix: 'dccmcp exec unreal',
-    enabled: true,
-    mark: 'UE',
-    markBg: '#1f1f23',
-    markColor: '#e4e4e7',
-  },
-  {
-    id: 'plg-zbrush',
-    iconId: 'zbrush',
-    tab: 'plugins',
-    name: 'zbrush-goz-ipc',
-    subSlug: 'dcc-mcp/zbrush',
-    desc: 'Trigger ZScript routines, ZRemesher decimation, and GoZ mesh transfers via CUA + WatchFolder',
-    badge: 'ZScript + CUA',
-    cliPrefix: 'dccmcp exec zbrush',
-    enabled: true,
-    mark: 'ZB',
-    markBg: '#212126',
-    markColor: '#a1a1aa',
-  },
-  {
-    id: 'plg-c4d',
-    iconId: 'cinema4d',
-    tab: 'plugins',
-    name: 'cinema4d-mograph',
-    subSlug: 'dcc-mcp/c4d',
-    desc: 'Control Cinema 4D MoGraph cloners, Redshift materials, and Alembic scene exports',
-    badge: 'TCP Bridge',
-    cliPrefix: 'dccmcp exec c4d',
-    enabled: false,
-    mark: 'C4',
-    markBg: '#1c1f29',
-    markColor: '#818cf8',
-  },
-  {
-    id: 'plg-lod-guard',
-    tab: 'plugins',
-    name: 'pipeline-lod-guard',
-    subSlug: 'studio/lod-guard',
-    desc: 'Enforce triangle budgets, UV overlap thresholds, and naming conventions prior to export',
-    badge: 'CLI Hook',
-    cliPrefix: 'dccmcp exec guard',
-    enabled: true,
-    mark: 'LG',
-    markBg: '#1d2420',
-    markColor: '#86efac',
-  },
-  // 应用连接器 (Apps)
-  {
-    id: 'app-blender',
-    iconId: 'blender',
-    tab: 'apps',
-    name: 'Blender 4.2 / 4.3',
-    subSlug: 'Startup Script 已安装',
-    desc: '通过 addons/dcc_mcp_bridge 自动监听独立窗口 Socket，支持后台 Headless 与前台视口双模式',
-    badge: '已就绪 · 2 实例',
-    cliPrefix: 'Python Socket :51231',
-    enabled: true,
-    mark: 'B',
-    markBg: '#272019',
-    markColor: '#f59e0b',
-  },
-  {
-    id: 'app-maya',
-    iconId: 'maya',
-    tab: 'apps',
-    name: 'Autodesk Maya 2025',
-    subSlug: 'userSetup.py 已注入',
-    desc: '通过 Maya CommandPort 与主线程 executeDeferred 安全执行 MEL / Python API 调用',
-    badge: '已就绪 · 1 实例',
-    cliPrefix: 'CommandPort :51238',
-    enabled: true,
-    mark: 'M',
-    markBg: '#192326',
-    markColor: '#38bdf8',
-  },
-  {
-    id: 'app-zbrush',
-    iconId: 'zbrush',
-    tab: 'apps',
-    name: 'Maxon ZBrush 2026',
-    subSlug: 'CUA 精确窗口绑定',
-    desc: '无需侵入式 SDK，通过 dcc-cua 锁定指定 HWND 窗口句柄安全完成高模减面与导出任务',
-    badge: 'CUA 托管中',
-    cliPrefix: 'HWND 0x00140A',
-    enabled: true,
-    mark: 'Z',
-    markBg: '#222226',
-    markColor: '#d4d4d8',
-  },
-  {
-    id: 'app-ue5',
-    iconId: 'unreal',
-    tab: 'apps',
-    name: 'Unreal Engine 5.4',
-    subSlug: 'RemoteControl WebSocket',
-    desc: '工程级插件连接器，绑定 uproject 路径防止跨工程资产误写',
-    badge: 'WebSocket :51249',
-    cliPrefix: 'ws://127.0.0.1:51249',
-    enabled: true,
-    mark: 'U',
-    markBg: '#1f1f24',
-    markColor: '#e4e4e7',
-  },
-  // MCP 桥接项 (MCP)
-  {
-    id: 'mcp-meta',
-    tab: 'mcp',
-    name: 'dccmcp-meta-bridge',
-    subSlug: 'stdio / sse 单入口元服务',
-    desc: '仅向不支持 CLI 的纯 MCP 客户端暴露 list_instances / inspect_skill / invoke_action 3 个元工具',
-    badge: '核心内置',
-    cliPrefix: 'dccmcp mcp-shim',
-    enabled: true,
-    mark: 'MC',
-    markBg: '#1e2229',
-    markColor: '#93c5fd',
-  },
-  {
-    id: 'mcp-asset-lib',
-    tab: 'mcp',
-    name: 'studio-usd-catalog-mcp',
-    subSlug: 'http://10.0.4.12:8090/mcp',
-    desc: '团队共享 USD / PBR 材质资产库只读检索 MCP 服务，由本地网关统一代理鉴权',
-    badge: 'Remote SSE',
-    cliPrefix: 'mcp · usd-catalog',
-    enabled: true,
-    mark: 'US',
-    markBg: '#1f2321',
-    markColor: '#6ee7b7',
-  },
-  // 技能 (Skills - 代表 144 个按需 CLI 子技能)
-  {
-    id: 'sk-bake',
-    tab: 'skills',
-    name: 'blender/bake_pbr',
-    subSlug: 'SKILL.md · ~260 tok',
-    desc: '自动拆分非重叠 UV 并调用 Cycles 烘焙 BaseColor / Roughness / Normal 贴图至指定输出目录',
-    badge: 'CLI Skill',
-    cliPrefix: 'dccmcp exec blender bake_pbr',
-    enabled: true,
-    mark: 'SK',
-    markBg: '#202025',
-    markColor: '#d4d4d8',
-  },
-  {
-    id: 'sk-cua-window',
-    tab: 'skills',
-    name: 'cua/exact_window_action',
-    subSlug: 'SKILL.md · ~310 tok',
-    desc: '基于窗口句柄快照与 UI 树坐标在无 API 软件中执行确定性点击、热键与导出对话框填写',
-    badge: 'CUA Skill',
-    cliPrefix: 'dccmcp exec cua run',
-    enabled: true,
-    mark: 'SK',
-    markBg: '#202025',
-    markColor: '#d4d4d8',
-  },
-  {
-    id: 'sk-rig-check',
-    tab: 'skills',
-    name: 'maya/validate_skeleton',
-    subSlug: 'SKILL.md · ~190 tok',
-    desc: '检查关节零旋转冻结、命名对称性与最大骨骼影响数（<=4），输出 JSON 诊断报告',
-    badge: 'CLI Skill',
-    cliPrefix: 'dccmcp exec maya validate_skeleton',
-    enabled: true,
-    mark: 'SK',
-    markBg: '#202025',
-    markColor: '#d4d4d8',
-  },
-  {
-    id: 'sk-nuke-aov',
-    tab: 'skills',
-    name: 'nuke/assemble_aov',
-    subSlug: 'SKILL.md · ~240 tok',
-    desc: '扫描渲染序列目录并自动构建 Beauty / Specular / Cryptomatte 合成节点树',
-    badge: 'CLI Skill',
-    cliPrefix: 'dccmcp exec nuke assemble_aov',
-    enabled: true,
-    mark: 'SK',
-    markBg: '#202025',
-    markColor: '#d4d4d8',
-  },
-];
-
-// 1:1 对应截图 3 的本地/远程 marketplace.json 源
-
-const INITIAL_ARTIFACTS = [
-  {
-    id: 'art-101',
-    name: 'char_rig_baked_2k.glb',
-    spec: 'GLB · 24,800 Tris · 2K PBR',
-    size: '19.4 MB',
-    time: '15:49:29',
-    status: 'completed',
-    agent: 'Codex',
-    ingress: 'CLI',
-    cliCmd: 'dccmcp exec blender bake_pbr --instance blender-01 --res 2048 --export char_rig_baked_2k.glb',
-    targetDcc: 'Blender 4.2 · char_rig.blend',
-    protocol: 'Python Socket (:51231)',
-    traceId: 'tr_8841c09',
-  },
-  {
-    id: 'art-102',
-    name: 'armor_lowpoly_decimated.obj',
-    spec: 'OBJ · 15,000 Quads · CUA 导出',
-    size: '8.7 MB',
-    time: '15:49:20',
-    status: 'completed',
-    agent: 'dcc-agent-sdk',
-    ingress: 'SDK/CLI',
-    cliCmd: 'dccmcp exec cua zremesh_export --hwnd 0x00140A --target-polys 15000',
-    targetDcc: 'dcc-cua · ZBrush 2026',
-    protocol: 'CUA Win32 HWND',
-    traceId: 'tr_8841b72',
-  },
-  {
-    id: 'art-103',
-    name: 'lookdev_turntable_001.exr',
-    spec: 'OpenEXR · ACEScg · 1920×1080',
-    size: '42.1 MB',
-    time: '15:48:52',
-    status: 'completed',
-    agent: 'Claude Code',
-    ingress: 'CLI',
-    cliCmd: 'dccmcp exec maya render_frame --instance maya-01 --cam persp1 --layer beauty',
-    targetDcc: 'Maya 2025 · lookdev.mb',
-    protocol: 'CommandPort RPC (:51238)',
-    traceId: 'tr_8840f18',
   },
 ];
 
@@ -1183,17 +800,22 @@ function TrayMiniWindow({
         {/* === TAB: 实例 (运行中 DCC 软件窗口与协议) === */}
         {miniTab === 'instances' && (
           <div className="bg-[#1c1c20] border border-[#28282d] rounded-[12px] divide-y divide-[#25252a]">
-            {dccInstances.map((inst) => {
-              const isUeErr = inst.id === 'ue-01' && lifecycleState === 'failed';
+            {dccInstances.length === 0 ? (
+              <div className="px-3.5 py-4 text-center text-[11.5px] text-[#71717a]">
+                当前网关暂无在线 DCC 实例
+              </div>
+            ) : dccInstances.map((inst) => {
+              const isErr = inst.status === 'error';
+              const isBusy = inst.status === 'busy';
               return (
                 <div key={inst.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <IntegrationIcon kind="dcc" integrationId={inst.iconId} size={22} muted={isUeErr} />
-                      {isUeErr ? (
+                      <IntegrationIcon kind="dcc" integrationId={inst.iconId} size={22} muted={isErr} />
+                      {isErr ? (
                         <X className="w-3.5 h-3.5 text-[#ef4444]" />
                       ) : (
-                        <StatusDot state={inst.id === 'blender-01' && lifecycleState === 'running' ? 'running' : 'connected'} />
+                        <StatusDot state={isBusy ? 'running' : 'connected'} />
                       )}
                       <span className="text-[12.5px] font-medium text-[#f4f4f5]">{inst.windowTag}</span>
                       <span className="font-mono text-[11px] text-[#9ca3af] truncate">{inst.scene}</span>
@@ -1203,7 +825,7 @@ function TrayMiniWindow({
                     </div>
                   </div>
                   <span className="text-[11px] text-[#8b8b93] shrink-0">
-                    {isUeErr ? '未响应' : inst.lockedBy ? '占用中' : '空闲'}
+                    {isErr ? '未响应' : isBusy || inst.lockedBy ? '占用中' : '空闲'}
                   </span>
                 </div>
               );
@@ -1436,12 +1058,80 @@ export default function App() {
     }
   }, [buddySessions, gatewayEvents, gatewayRuntime]);
 
-  // 核心业务状态
+  // 核心业务状态（实况实例与产物均来自网关实时状态，插件目录来自统一 DCC Catalog）
+  const liveGatewayInstances = useGatewayStore((state) => state.instances);
   const [agents, setAgents] = useState(INITIAL_AGENTS);
   const [unconnectedFolded, setUnconnectedFolded] = useState(false);
-  const [dccInstances] = useState(INITIAL_DCC_INSTANCES);
-  const ecosystemItems = INITIAL_ECOSYSTEM_ITEMS;
-  const [artifacts, setArtifacts] = useState(INITIAL_ARTIFACTS);
+
+  const dccInstances = useMemo(
+    () =>
+      liveGatewayInstances.map((inst) => {
+        const entry = resolveDccCatalogEntry(inst.dcc_app);
+        const appLabel = entry?.shortName ?? entry?.name ?? inst.dcc_app;
+        return {
+          id: inst.instance_id,
+          iconId: entry?.id ?? inst.dcc_app,
+          shortTitle: inst.display_id ?? [appLabel, inst.version].filter(Boolean).join(' '),
+          windowTag: inst.display_id ?? appLabel,
+          scene: inst.scene_basename ?? inst.files?.[0] ?? '未打开场景',
+          protocol: inst.protocol,
+          endpoint: inst.instance_id,
+          pid: inst.pid,
+          lockedBy: inst.active_trace_id ?? null,
+          bridgePkg: entry?.adapter ? `dcc-mcp-${entry.adapter}` : inst.dcc_app,
+          path: inst.scene_path ?? inst.files?.[0] ?? '未绑定场景路径',
+          status: inst.status,
+          baseHealthy: inst.status !== 'error',
+        };
+      }),
+    [liveGatewayInstances],
+  );
+
+  const ecosystemItems = useMemo(
+    () =>
+      DCC_CATALOG.products
+        .filter((entry) => Boolean(entry.adapter || entry.bridgeSkill))
+        .map((entry) => ({
+          id: `catalog-${entry.id}`,
+          tab: 'skills',
+          iconId: entry.id,
+          name: `${entry.id}/${entry.bridgeSkill ?? entry.adapter ?? entry.id}`,
+          subSlug: entry.name,
+          desc: `${entry.name} (${entry.protocol})`,
+          badge: entry.protocol,
+          cliPrefix: `dccmcp exec ${entry.adapter ?? entry.id}`,
+          enabled: true,
+          mark: entry.monogram,
+          markBg: entry.bg,
+          markColor: entry.fg,
+        })),
+    [],
+  );
+
+  const artifacts = useMemo(
+    () =>
+      gatewayEvents
+        .filter((event) => Boolean(event.artifact))
+        .map((event) => ({
+          id: event.artifact!.id,
+          name: event.artifact!.filename,
+          spec: `${event.target.dcc_app} · ${event.skill_action}`,
+          size: event.duration_ms ? `${event.duration_ms} ms` : '—',
+          time: new Date(event.timestamp).toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          }),
+          status: event.status,
+          agent: event.agent.display_name,
+          ingress: event.ingress.toUpperCase(),
+          cliCmd: event.agent.raw_command ?? `${event.ingress} → ${event.skill_action}`,
+          targetDcc: `${event.target.dcc_app}${event.target.scene_name ? ` · ${event.target.scene_name}` : ''}`,
+          protocol: event.target.protocol,
+          traceId: event.trace_id,
+        })),
+    [gatewayEvents],
+  );
 
   const [pluginSearch, setPluginSearch] = useState('');
 
@@ -1501,19 +1191,15 @@ export default function App() {
   }, [gatewayEvents, selectedTopologyNode]);
 
   const topologyNodeLabel = useMemo(() => {
-    const labels = {
-      codex: 'Codex',
-      'dcc-agent-sdk': 'dcc-agent-sdk',
-      'claude-code': 'Claude Code',
-      cursor: 'Cursor',
-      server: 'DCCMCP Server',
-      'blender-01': 'Blender 4.2 #1',
-      'maya-01': 'Maya 2025 #1',
-      'zbrush-cua': 'dcc-cua · ZBrush',
-      'ue-01': 'Unreal 5.4 · Level_01',
-    };
-    return selectedTopologyNode ? labels[selectedTopologyNode] ?? selectedTopologyNode : '全部路由';
-  }, [selectedTopologyNode]);
+    if (!selectedTopologyNode) return '全部路由';
+    if (selectedTopologyNode === 'server') return 'DCCMCP Server';
+    const matchedInstance = dccInstances.find((inst) => inst.id === selectedTopologyNode);
+    if (matchedInstance) return matchedInstance.shortTitle;
+    const matchedAgent = agents.find((agent) => agent.id === selectedTopologyNode);
+    if (matchedAgent) return matchedAgent.name;
+    const matchedEntry = resolveDccCatalogEntry(selectedTopologyNode);
+    return matchedEntry?.name ?? selectedTopologyNode;
+  }, [agents, dccInstances, selectedTopologyNode]);
 
   const navTitleMap = {
     agents: ['接入与使用', 'Agent 接入 (CLI & MCP)'],
@@ -1954,18 +1640,22 @@ export default function App() {
                     </div>
 
                     <div className="border-t border-[#242429] divide-y divide-[#242429]">
-                      {dccInstances.map((inst) => {
-                        const isFailedUe = inst.id === 'ue-01' && lifecycleState === 'failed';
-                        const isRunningBl = inst.id === 'blender-01' && lifecycleState === 'running';
+                      {dccInstances.length === 0 ? (
+                        <div className="py-6 text-center text-[12px] text-[#71717a]">
+                          当前网关暂无在线 DCC 实例。启动 DCC 并加载 Bridge 后会自动显示在此处。
+                        </div>
+                      ) : dccInstances.map((inst) => {
+                        const isFailedInst = inst.status === 'error';
+                        const isRunningInst = inst.status === 'busy';
                         return (
                           <div key={inst.id} className="py-3.5 flex items-center justify-between gap-4">
                             <div className="space-y-1 min-w-0">
                               <div className="flex items-center gap-2 flex-wrap">
-                                <IntegrationIcon kind="dcc" integrationId={inst.iconId} size={26} muted={isFailedUe} />
-                                {isFailedUe ? (
+                                <IntegrationIcon kind="dcc" integrationId={inst.iconId} size={26} muted={isFailedInst} />
+                                {isFailedInst ? (
                                   <X className="w-3.5 h-3.5 text-[#ef4444]" />
                                 ) : (
-                                  <StatusDot state={isRunningBl ? 'running' : 'connected'} />
+                                  <StatusDot state={isRunningInst ? 'running' : 'connected'} />
                                 )}
                                 <span className="text-[13.5px] font-medium text-[#f4f4f5]">
                                   {inst.shortTitle} ({inst.windowTag})
@@ -1983,7 +1673,7 @@ export default function App() {
                             </div>
 
                             <div className="shrink-0 flex items-center gap-2">
-                              {isFailedUe ? (
+                              {isFailedInst ? (
                                 <button
                                   onClick={() => void refreshGateway()}
                                   className="px-2.5 py-1 rounded-[6px] bg-[#2a191b] border border-[#7f1d1d] text-[11.5px] text-[#fca5a5] cursor-pointer"

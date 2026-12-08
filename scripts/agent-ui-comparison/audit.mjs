@@ -92,9 +92,6 @@ export async function auditEnvironment() {
   const desktopPackages = {};
   for (const name of packageNames) desktopPackages[name] = await packageAt(repoRoot, name);
 
-  const vendorDir = join(repoRoot, "vendor", "auroraview-agent-ui");
-  const vendorManifest = await readJson(join(vendorDir, "package.json"));
-  const vendorSize = await treeSize(vendorDir);
   const core = await findAuroraCore();
   const dsh = await findDsh();
   const dshWebFrontend = dsh.available
@@ -118,11 +115,8 @@ export async function auditEnvironment() {
       declaredByAuroraVendor: name === "react-resizable-panels",
     }])),
     auroraVendor: {
-      available: true,
-      version: vendorManifest.version,
-      license: normalizeLicense(vendorManifest.license),
-      bytes: vendorSize.bytes,
-      files: vendorSize.files,
+      available: false,
+      removed: true,
     },
     auroraCoreCheckout: core.available ? {
       available: true,
