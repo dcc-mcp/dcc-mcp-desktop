@@ -82,7 +82,6 @@ fn run() {
     if start_portable_launcher().unwrap_or(false) {
         return;
     }
-    #[cfg(windows)]
     let _ = window_frame::ensure_windows_headless_console();
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
         desktop_lifecycle::SingleInstanceBootstrap::Primary(state) => state,

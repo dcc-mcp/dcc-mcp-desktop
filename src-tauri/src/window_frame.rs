@@ -74,6 +74,7 @@ pub fn compute_fitted_window_geometry(
 }
 
 /// Pure rectangle helper matching Win32 `RECT` (`left`, `top`, `right`, `bottom`).
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PixelRect {
     pub left: i32,
@@ -82,6 +83,7 @@ pub struct PixelRect {
     pub bottom: i32,
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoHideTaskbarEdge {
     None,
@@ -94,6 +96,7 @@ pub enum AutoHideTaskbarEdge {
 /// Clamp a maximized `WM_NCCALCSIZE` client rectangle strictly to the monitor's
 /// work area (`rcWork`), reserving a 2px hover strip if an auto-hide taskbar
 /// lives on an edge where `rcWork == rcMonitor`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn clamp_maximized_client_rect(
     proposed: PixelRect,
     work_area: PixelRect,
@@ -195,6 +198,7 @@ pub enum HeadlessConsoleStatus {
 
 /// Win32 `ALLOC_CONSOLE_OPTIONS` ABI (`consoleapi.h`, Windows 11 24H2+).
 /// `mode = 2` corresponds to `ALLOC_CONSOLE_MODE_NO_WINDOW`.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AllocConsoleOptions {
@@ -203,6 +207,7 @@ pub struct AllocConsoleOptions {
     pub show_window: u16,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub const ALLOC_CONSOLE_MODE_NO_WINDOW: u32 = 2;
 
 /// Prevent black `cmd.exe` / `conhost.exe` windows from flashing when a GUI
