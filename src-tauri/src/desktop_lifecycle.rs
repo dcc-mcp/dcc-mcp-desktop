@@ -20,9 +20,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use sidecarkit::{
-    terminate_process_tree, BootstrapOutcome, ControlTransport, ElectionPolicy, EndpointLayout,
-    IpcKitControlTransport, ManagedSidecarGroup, ServiceSpec, ShutdownReason, SidecarRuntime,
-    WakeupCallback,
+    BootstrapOutcome, ControlTransport, ElectionPolicy, EndpointLayout, IpcKitControlTransport,
+    ManagedSidecarGroup, ServiceSpec, ShutdownReason, SidecarRuntime, WakeupCallback,
 };
 use tauri::{AppHandle, Manager, Runtime, Wry};
 
@@ -294,7 +293,7 @@ fn evict_legacy_pre_sidecarkit_peers() {
             if let Ok(legacy_pid) = line.trim().parse::<u32>() {
                 if legacy_pid != 0
                     && legacy_pid != self_pid
-                    && terminate_process_tree(legacy_pid).unwrap_or(false)
+                    && sidecarkit::terminate_process_tree(legacy_pid).unwrap_or(false)
                 {
                     evicted_any = true;
                 }
