@@ -64,7 +64,7 @@ if (-not $DesktopExecutable) {
         $cargoTarget = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $repoRoot 'src-tauri/target' }
         $builtExe = Join-Path $cargoTarget "$target/release/dcc-mcp-desktop.exe"
         Copy-Item -LiteralPath $builtExe -Destination (Join-Path $bundleDir 'dcc-mcp-desktop.exe')
-        foreach ($sidecar in @('dcc-mcp-server', 'dccmcp', 'dcc-buddy-daemon', 'dcc-cua')) {
+        foreach ($sidecar in @('dcc-mcp-server', 'dccmcp', 'agent-buddy-daemon', 'dcc-cua')) {
             Copy-Item -LiteralPath (Join-Path $repoRoot "src-tauri/binaries/$sidecar-$target.exe") -Destination (Join-Path $bundleDir "$sidecar.exe")
         }
         $DesktopExecutable = Join-Path $bundleDir 'dcc-mcp-desktop.exe'
@@ -91,7 +91,9 @@ try {
     $psi.EnvironmentVariables['DCC_MCP_REMOTE_PORT'] = '0'
     $psi.EnvironmentVariables['DCC_MCP_REGISTRY_DIR'] = $registryDir
     $psi.EnvironmentVariables['DCC_MCP_GATEWAY_ADMIN_DB'] = (Join-Path $root 'gateway-admin.sqlite')
-    $psi.EnvironmentVariables['DCC_BUDDY_ENDPOINT'] = "\\.\pipe\dcc-buddy-fed-$runId"
+    $psi.EnvironmentVariables['AGENT_BUDDY_ENDPOINT'] = "\\.\pipe\agent-buddy-fed-$runId"
+    $psi.EnvironmentVariables['AGENT_BUDDY_HTTP_ADDR'] = "127.0.0.1:$buddyPort"
+    $psi.EnvironmentVariables['DCC_BUDDY_ENDPOINT'] = "\\.\pipe\agent-buddy-fed-$runId"
     $psi.EnvironmentVariables['DCC_BUDDY_HTTP_ADDR'] = "127.0.0.1:$buddyPort"
     $psi.EnvironmentVariables['DCC_BUDDY_CUEMESH_PORT'] = "$cuePort"
     $psi.EnvironmentVariables['CUEMESH_HOME'] = $cueHome

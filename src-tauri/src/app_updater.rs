@@ -4,7 +4,7 @@
 //! - Runtime switching between `stable` (`latest.json`) and `nightly` (`latest-nightly.json`)
 //!   GitHub Releases signed update streams.
 //! - Real-time byte-accurate download progress events (`desktop://updater-progress`).
-//! - Graceful pre-install shutdown of managed sidecars (`dcc-mcp-server`, `dcc-buddy-daemon`,
+//! - Graceful pre-install shutdown of managed sidecars (`dcc-mcp-server`, `agent-buddy-daemon`,
 //!   ACP agent sessions, native voice) before Windows NSIS/MSI or macOS/Linux bundle replacement
 //!   so open child binary handles never block installer file replacement.
 

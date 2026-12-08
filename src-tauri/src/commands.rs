@@ -140,7 +140,7 @@ pub fn get_buddy_logs(manager: State<'_, Arc<BuddySidecarManager<Wry>>>) -> Vec<
 pub async fn query_buddy_snapshot(
     manager: State<'_, Arc<BuddySidecarManager<Wry>>>,
     session: Option<String>,
-) -> Result<dcc_buddy_protocol::DaemonSnapshot, String> {
+) -> Result<agent_buddy_protocol::DaemonSnapshot, String> {
     let manager = Arc::clone(manager.inner());
     tauri::async_runtime::spawn_blocking(move || manager.query_snapshot(session))
         .await

@@ -20,7 +20,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Track GitHub release tags for dcc-mcp-core, dcc-mcp-cli, and dcc-buddy sidecars in config/sidecars.json",
+      "description": "Track GitHub release tags for dcc-mcp-core, dcc-mcp-cli, and agent-buddy sidecars in config/sidecars.json",
       "managerFilePatterns": [
         "config/sidecars.json",
         "**/sidecars.json"
@@ -45,16 +45,18 @@
   ],
   "packageRules": [
     {
-      "description": "Consolidate internal dcc-mcp, dcc-buddy, dcc-cua, ipckit, and AuroraView updates into an off-peak PR with a 2-hour stabilization window",
+      "description": "Consolidate internal dcc-mcp, agent-buddy, dcc-cua, sidecarkit, ipckit, and AuroraView updates into an off-peak PR with a 2-hour stabilization window",
       "matchPackageNames": [
         "dcc-mcp-core",
         "dcc-mcp-*",
-        "dcc-buddy*",
+        "agent-buddy*",
         "dcc-cua*",
+        "sidecarkit",
         "ipckit",
         "auroraview*",
         "@auroraview/*",
         "dcc-mcp/*",
+        "loonghao/sidecarkit",
         "loonghao/ipckit",
         "try-auroraview/*"
       ],

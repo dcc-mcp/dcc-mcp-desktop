@@ -1,5 +1,5 @@
 //! Unified desktop single-instance takeover and multi-subsystem graceful shutdown
-//! powered by `sidecarkit` `0.2.2`.
+//! powered by `sidecarkit` `0.3.0`.
 //!
 //! Coordinates:
 //! 1. Version- and `exe_hash`-aware single-instance election (`SidecarRuntime::start_with_wakeup`)
@@ -141,6 +141,7 @@ pub fn bootstrap_single_instance() -> SingleInstanceBootstrap {
 
     match SidecarRuntime::start_with_wakeup(spec, &policy, Some(wakeup_cb)) {
         Ok(BootstrapOutcome::Running(runtime)) => {
+            sidecarkit::cleanup_old_binary();
             evict_legacy_pre_sidecarkit_peers();
             SingleInstanceBootstrap::Primary(Arc::new(DesktopLifecycleState::new(Some(runtime))))
         }
@@ -178,14 +179,11 @@ pub fn attach_app_handle(app: &AppHandle<Wry>, state: &Arc<DesktopLifecycleState
         let _ = std::thread::Builder::new()
             .name("dcc-desktop-sidecarkit-eviction".to_string())
             .spawn(move || {
-                while !signal.is_triggered() {
-                    if state_for_evict.is_shutting_down() {
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(120));
+                let reason = signal.wait_blocking();
+                if state_for_evict.is_shutting_down() {
+                    return;
                 }
                 let code = signal.recommended_exit_code();
-                let reason = signal.reason().unwrap_or(ShutdownReason::AdminStop);
                 shutdown_all_subsystems(&app_for_evict, reason);
                 app_for_evict.exit(code);
             });

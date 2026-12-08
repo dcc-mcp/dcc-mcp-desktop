@@ -43,7 +43,7 @@ export default function ObservabilityView({
           <div>
             <h3 className="text-[13px] font-medium text-[#f4f4f5]">DCC Buddy 实时状态时间线</h3>
             <p className="mt-0.5 text-[11px] text-[#8b8b93]">
-              订阅 dcc-buddy-daemon 的 Query → Snapshot 与 WS/SSE 事件流 ({transport})
+              订阅 agent-buddy-daemon 的 Query → Snapshot 与 WS/SSE 事件流 ({transport})
             </p>
           </div>
           <span className="font-mono text-[10px] text-[#a1a1aa]">
@@ -107,7 +107,7 @@ export default function ObservabilityView({
           ))}
           {liveEvents.length === 0 && (
             <div className="py-3 text-[11px] text-[#71717a]">
-              暂无 dcc-buddy-daemon 事件，当 Gateway / CLI / CUA 发出状态事件后会实时显示在这里。
+              暂无 agent-buddy-daemon 事件，当 Gateway / CLI / CUA 发出状态事件后会实时显示在这里。
             </div>
           )}
         </div>

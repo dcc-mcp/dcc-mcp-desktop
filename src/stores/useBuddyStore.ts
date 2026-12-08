@@ -26,7 +26,7 @@ const emptyBuddySidecar: BuddySidecarStatus = {
   snapshot_url: null,
   started_at: null,
   last_error: null,
-  binary: 'dcc-buddy-daemon',
+  binary: 'agent-buddy-daemon',
 };
 
 const isTauriRuntime = () =>

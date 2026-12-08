@@ -244,8 +244,8 @@ pub async fn get_ecosystem_status(
             detail: gateway_detail,
         },
         buddy: ServiceProbe {
-            id: "dcc-buddy".to_string(),
-            name: "DCC Buddy".to_string(),
+            id: "agent-buddy".to_string(),
+            name: "Agent Buddy".to_string(),
             online: buddy_online,
             endpoint: buddy_endpoint,
             version: buddy_version,
@@ -286,13 +286,13 @@ pub async fn start_ecosystem_service(
                 status.mode, status.host, status.port
             ))
         }
-        "dcc-buddy" | "dcc-buddy-daemon" | "buddy" => {
+        "agent-buddy" | "agent-buddy-daemon" | "dcc-buddy" | "dcc-buddy-daemon" | "buddy" => {
             let manager = Arc::clone(buddy.inner());
             let status = tauri::async_runtime::spawn_blocking(move || manager.start_or_adopt())
                 .await
                 .map_err(|error| format!("Companion daemon startup failed to join: {error}"))??;
             Ok(format!(
-                "DCC Buddy daemon running ({})",
+                "Agent Buddy daemon running ({})",
                 status.http_addr.unwrap_or(status.endpoint)
             ))
         }

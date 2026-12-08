@@ -74,8 +74,8 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
             update_supported: false,
         },
         ComponentVersionStatus {
-            id: "dcc-buddy-daemon".to_string(),
-            label: "DCC Buddy Daemon".to_string(),
+            id: "agent-buddy-daemon".to_string(),
+            label: "Agent Buddy Daemon".to_string(),
             version: buddy.0,
             path: buddy.1,
             status: buddy.2,

@@ -12,14 +12,16 @@ updates:
       ecosystem-priority:
         patterns:
           - "dcc-mcp-*"
-          - "dcc-buddy*"
+          - "agent-buddy*"
           - "dcc-cua*"
+          - "sidecarkit"
           - "ipckit"
       rust-minor-patch:
         exclude-patterns:
           - "dcc-mcp-*"
-          - "dcc-buddy*"
+          - "agent-buddy*"
           - "dcc-cua*"
+          - "sidecarkit"
           - "ipckit"
         update-types:
           - "minor"

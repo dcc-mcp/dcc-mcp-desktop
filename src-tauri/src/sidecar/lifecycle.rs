@@ -1,6 +1,6 @@
-//! Owned child sidecar lifecycle guard backed by `sidecarkit::ProcessTreeGuard` (`0.2.2`).
+//! Owned child sidecar lifecycle guard backed by `sidecarkit::ProcessTreeGuard` (`0.3.0`).
 //!
-//! Ensures all Desktop-spawned sidecar processes (`dcc-mcp-server`, `dcc-buddy-daemon`) and
+//! Ensures all Desktop-spawned sidecar processes (`dcc-mcp-server`, `agent-buddy-daemon`) and
 //! their descendant trees are terminated cleanly across Windows (Job Object with
 //! `KILL_ON_JOB_CLOSE | BREAKAWAY_OK` + tree sweep), macOS, and Linux, while strictly verifying
 //! direct-child parent PID, executable image, and spawn time window on Windows so unowned or

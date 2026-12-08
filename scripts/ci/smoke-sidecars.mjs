@@ -101,6 +101,7 @@ try {
         ...process.env,
         DCC_MCP_CLI_NO_UPDATE_MAINTENANCE: 'true',
         DCC_MCP_CLI_AUTO_UPDATE: 'false',
+        AGENT_BUDDY_DISABLE: '1',
         DCC_BUDDY_DISABLE: '1',
       },
     })
@@ -120,7 +121,7 @@ try {
 
   const packagedServer = path.join(stagedRoot, `dcc-mcp-server${suffix}`);
   const packagedCli = path.join(stagedRoot, `dccmcp${suffix}`);
-  const packagedBuddy = path.join(stagedRoot, `dcc-buddy-daemon${suffix}`);
+  const packagedBuddy = path.join(stagedRoot, `agent-buddy-daemon${suffix}`);
   const packagedCua = path.join(stagedRoot, `dcc-cua${suffix}`);
 
   const baseEnv = {
@@ -129,7 +130,7 @@ try {
     DCC_MCP_CLI_AUTO_UPDATE: 'false',
   };
 
-  // 2. 1-to-1: Packaged `dccmcp` discovers sibling packaged `dcc-cua` and `dcc-buddy`
+  // 2. 1-to-1: Packaged `dccmcp` discovers sibling packaged `dcc-cua` and `agent-buddy`
   const cuaComponentRaw = execFileSync(
     packagedCli,
     ['--no-update-maintenance', '--output', 'json', 'components', 'status', 'dcc-cua'],
@@ -145,11 +146,11 @@ try {
   assert.equal(cuaComponent.version, expectedCuaVer);
   console.log(`[1to1:dccmcp->dcc-cua] ready (${cuaComponent.version})`);
 
-  // 3. 1-to-1: Packaged `dcc-cua` loads embedded semantic profiles with headless zero-block (`DCC_BUDDY_DISABLE=1`)
+  // 3. 1-to-1: Packaged `dcc-cua` loads embedded semantic profiles with headless zero-block (`AGENT_BUDDY_DISABLE=1`)
   const profilesRaw = execFileSync(packagedCua, ['profiles'], {
     encoding: 'utf8',
     timeout: 20_000,
-    env: { ...baseEnv, DCC_BUDDY_DISABLE: '1' },
+    env: { ...baseEnv, AGENT_BUDDY_DISABLE: '1', DCC_BUDDY_DISABLE: '1' },
   }).trim();
   const profiles = JSON.parse(profilesRaw);
   assert.ok(Array.isArray(profiles) && profiles.length >= 6, 'dcc-cua profiles must return built-in DCC profiles');
@@ -161,11 +162,11 @@ try {
   }
   console.log(`[1to1:dcc-cua:profiles] verified ${profiles.length} built-in semantic profiles`);
 
-  // 4. 1-to-1: Packaged `dcc-buddy-daemon` headless lifecycle, Protocol v2 emit, and HTTP /v1/snapshot
+  // 4. 1-to-1: Packaged `agent-buddy-daemon` headless lifecycle, Protocol v2 emit, and HTTP /v1/snapshot
   const buddyPort = await findFreePort();
   const buddyHttpAddr = `127.0.0.1:${buddyPort}`;
   const buddyEndpoint = isWindows
-    ? `\\\\.\\pipe\\dcc-buddy-ci-1to1-${process.pid}-${buddyPort}`
+    ? `\\\\.\\pipe\\agent-buddy-ci-1to1-${process.pid}-${buddyPort}`
     : path.join(stagedRoot, 'buddy.sock');
 
   const buddyDaemon = spawn(
@@ -186,7 +187,7 @@ try {
       (body) => typeof body === 'object' && body !== null,
       15_000,
     );
-    assert.ok(initialSnap, 'dcc-buddy-daemon /v1/snapshot must respond');
+    assert.ok(initialSnap, 'agent-buddy-daemon /v1/snapshot must respond');
 
     execFileSync(
       packagedBuddy,
@@ -220,7 +221,7 @@ try {
       10_000,
     );
     assert.ok(updatedSnap, 'emitted session must appear in /v1/snapshot');
-    console.log(`[1to1:dcc-buddy-daemon] protocol v${buddyStatus.protocol_version} IPC + HTTP snapshot verified`);
+    console.log(`[1to1:agent-buddy-daemon] protocol v${buddyStatus.protocol_version} IPC + HTTP snapshot verified`);
   } finally {
     await terminateChild(buddyDaemon);
   }

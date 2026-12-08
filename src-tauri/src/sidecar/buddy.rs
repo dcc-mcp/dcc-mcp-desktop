@@ -1,12 +1,14 @@
 use std::collections::VecDeque;
-use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
-use dcc_buddy_client::BuddyClient;
-use dcc_buddy_protocol::{resolve_endpoint, DaemonSnapshot, ENV_DISABLE};
+use agent_buddy_client::BuddyClient;
+use agent_buddy_protocol::{
+    config_env, config_flag, resolve_discovery_path, resolve_endpoint, DaemonSnapshot,
+    DEFAULT_HTTP_ADDR, ENV_DISABLE, ENV_HTTP_ADDR,
+};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -19,9 +21,7 @@ use super::{
     PROBE_TIMEOUT, READY_TIMEOUT,
 };
 
-pub const BUDDY_SIDECAR: &str = "dcc-buddy-daemon";
-const BUDDY_HTTP_ADDR_ENV: &str = "DCC_BUDDY_HTTP_ADDR";
-const DEFAULT_BUDDY_HTTP_ADDR: &str = "127.0.0.1:9770";
+pub const BUDDY_SIDECAR: &str = "agent-buddy-daemon";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuddySidecarStatus {
@@ -107,23 +107,11 @@ pub struct BuddyProbeInfo {
 }
 
 pub fn is_buddy_disabled_by_env() -> bool {
-    env::var(ENV_DISABLE)
-        .map(|value| {
-            let trimmed = value.trim();
-            trimmed == "1"
-                || trimmed.eq_ignore_ascii_case("true")
-                || trimmed.eq_ignore_ascii_case("yes")
-        })
-        .unwrap_or(false)
+    config_flag(ENV_DISABLE)
 }
 
 pub fn default_discovery_path() -> Option<PathBuf> {
-    let home_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    env::var_os(home_var)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .filter(|home| home.is_absolute())
-        .map(|home| home.join(".dcc-mcp").join("buddy-daemon.json"))
+    Some(resolve_discovery_path())
 }
 
 pub fn read_discovery_file(path: &Path) -> Option<BuddyDiscoveryFile> {
@@ -181,11 +169,10 @@ fn resolve_http_addr(
             }
         }
     }
-    env::var(BUDDY_HTTP_ADDR_ENV)
-        .ok()
+    config_env(ENV_HTTP_ADDR)
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .or_else(|| Some(DEFAULT_BUDDY_HTTP_ADDR.to_string()))
+        .or_else(|| Some(DEFAULT_HTTP_ADDR.to_string()))
 }
 
 fn probe_live_buddy(endpoint: &str, discovery_path: Option<&Path>) -> Option<BuddyProbeInfo> {
@@ -404,12 +391,11 @@ impl<R: Runtime> BuddySidecarManager<R> {
     ) -> Result<BuddySidecarStatus, String> {
         let expected_executable = executable_path(BUDDY_SIDECAR)?;
         let spawn_started_at = SystemTime::now();
-        let mut command = self
-            .app
-            .shell()
-            .sidecar(BUDDY_SIDECAR)
-            .map_err(|error| format!("dcc-buddy-daemon sidecar is not configured: {error}"))?;
-        let configured_http = env::var(BUDDY_HTTP_ADDR_ENV).ok();
+        let mut command =
+            self.app.shell().sidecar(BUDDY_SIDECAR).map_err(|error| {
+                format!("agent-buddy-daemon sidecar is not configured: {error}")
+            })?;
+        let configured_http = config_env(ENV_HTTP_ADDR);
         let args = build_bundled_daemon_args(endpoint, configured_http.as_deref());
         command = command
             .args(&args)
@@ -417,7 +403,7 @@ impl<R: Runtime> BuddySidecarManager<R> {
             .kill_on_drop(true);
         let (receiver, child) = command
             .spawn()
-            .map_err(|error| format!("failed to start dcc-buddy-daemon sidecar: {error}"))?;
+            .map_err(|error| format!("failed to start agent-buddy-daemon sidecar: {error}"))?;
         let spawn_finished_at = SystemTime::now();
         let pid = child.pid();
         let lifecycle = match GatewayLifecycleGuard::attach(
@@ -430,7 +416,7 @@ impl<R: Runtime> BuddySidecarManager<R> {
             Err(attach_error) => {
                 let _ = child.kill();
                 let message = format!(
-                    "failed to bind dcc-buddy-daemon sidecar to its Desktop lifecycle: {attach_error}"
+                    "failed to bind agent-buddy-daemon sidecar to its Desktop lifecycle: {attach_error}"
                 );
                 return self.fail(endpoint, message);
             }
@@ -447,11 +433,11 @@ impl<R: Runtime> BuddySidecarManager<R> {
                     )),
                     CommandEvent::Terminated(payload) => Some((
                         "buddy".to_string(),
-                        format!("dcc-buddy-daemon exited: {payload:?}"),
+                        format!("agent-buddy-daemon exited: {payload:?}"),
                     )),
                     CommandEvent::Error(error) => Some((
                         "buddy".to_string(),
-                        format!("dcc-buddy-daemon error: {error}"),
+                        format!("agent-buddy-daemon error: {error}"),
                     )),
                     _ => None,
                 };
@@ -504,7 +490,7 @@ impl<R: Runtime> BuddySidecarManager<R> {
                 self.push_log(
                     "buddy",
                     format!(
-                        "dcc-buddy-daemon ready on {endpoint} (http={})",
+                        "agent-buddy-daemon ready on {endpoint} (http={})",
                         info.http_addr.as_deref().unwrap_or("unknown")
                     ),
                 );
@@ -519,14 +505,14 @@ impl<R: Runtime> BuddySidecarManager<R> {
         let _ = self.stop_inner();
         self.fail(
             endpoint,
-            format!("dcc-buddy-daemon did not become ready on {endpoint}"),
+            format!("agent-buddy-daemon did not become ready on {endpoint}"),
         )
     }
 
     pub fn query_snapshot(&self, session: Option<String>) -> Result<DaemonSnapshot, String> {
         let status = self.inspect();
         if status.mode == "disabled" {
-            return Err("dcc-buddy is disabled by DCC_BUDDY_DISABLE".to_string());
+            return Err("agent-buddy is disabled by AGENT_BUDDY_DISABLE".to_string());
         }
         let client = BuddyClient::try_connect_to(&status.endpoint);
         if client.is_connected() {
@@ -538,7 +524,7 @@ impl<R: Runtime> BuddySidecarManager<R> {
             return fetch_http_snapshot(snapshot_url, session.as_deref());
         }
         Err(format!(
-            "dcc-buddy-daemon is not reachable on {}",
+            "agent-buddy-daemon is not reachable on {}",
             status.endpoint
         ))
     }
@@ -571,7 +557,7 @@ impl<R: Runtime> BuddySidecarManager<R> {
             Ok(()) => BuddySidecarStatus::stopped(endpoint),
             Err(error) => BuddySidecarStatus::failed(
                 endpoint,
-                format!("owned dcc-buddy-daemon cleanup failed: {error}"),
+                format!("owned agent-buddy-daemon cleanup failed: {error}"),
             ),
         };
         emit_buddy_status(&self.app, &state.status);
@@ -606,7 +592,7 @@ fn fetch_http_snapshot(
         .send()
         .map_err(|error| error.to_string())?;
     if !response.status().is_success() {
-        return Err(format!("dcc-buddy snapshot HTTP {}", response.status()));
+        return Err(format!("agent-buddy snapshot HTTP {}", response.status()));
     }
     response
         .json::<DaemonSnapshot>()
@@ -631,7 +617,7 @@ mod tests {
     fn resolves_http_addr_from_pong_then_discovery_file() {
         let discovery = BuddyDiscoveryFile {
             pid: Some(1234),
-            endpoint: Some(r"\\.\pipe\dcc-buddy-v1".to_string()),
+            endpoint: Some(r"\\.\pipe\agent-buddy-v1".to_string()),
             http_addr: Some("127.0.0.1:49888".to_string()),
             ..BuddyDiscoveryFile::default()
         };
@@ -639,12 +625,12 @@ mod tests {
             resolve_http_addr(
                 Some("127.0.0.1:50123".to_string()),
                 Some(&discovery),
-                r"\\.\pipe\dcc-buddy-v1"
+                r"\\.\pipe\agent-buddy-v1"
             ),
             Some("127.0.0.1:50123".to_string())
         );
         assert_eq!(
-            resolve_http_addr(None, Some(&discovery), r"\\.\pipe\dcc-buddy-v1"),
+            resolve_http_addr(None, Some(&discovery), r"\\.\pipe\agent-buddy-v1"),
             Some("127.0.0.1:49888".to_string())
         );
     }
@@ -652,10 +638,10 @@ mod tests {
     #[test]
     fn adopted_status_marks_adopted_and_builds_stream_urls() {
         let status = adopted_status(
-            r"\\.\pipe\dcc-buddy-v1",
+            r"\\.\pipe\agent-buddy-v1",
             BuddyProbeInfo {
                 pid: Some(9001),
-                version: Some("0.2.0".to_string()),
+                version: Some("0.3.0".to_string()),
                 protocol_version: Some(2),
                 http_addr: Some("127.0.0.1:9770".to_string()),
             },
@@ -683,10 +669,10 @@ mod tests {
         {
             let mut state = lock(&manager.state);
             state.status = adopted_status(
-                r"\\.\pipe\dcc-buddy-v1",
+                r"\\.\pipe\agent-buddy-v1",
                 BuddyProbeInfo {
                     pid: Some(4242),
-                    version: Some("0.2.0".to_string()),
+                    version: Some("0.3.0".to_string()),
                     protocol_version: Some(2),
                     http_addr: Some("127.0.0.1:9770".to_string()),
                 },
@@ -752,11 +738,11 @@ mod tests {
     #[test]
     fn bundled_daemon_args_forward_endpoint_and_optional_http_addr() {
         assert_eq!(
-            build_bundled_daemon_args(r"\\.\pipe\dcc-buddy-qa", Some("127.0.0.1:53220")),
+            build_bundled_daemon_args(r"\\.\pipe\agent-buddy-qa", Some("127.0.0.1:53220")),
             vec![
                 "daemon",
                 "--endpoint",
-                r"\\.\pipe\dcc-buddy-qa",
+                r"\\.\pipe\agent-buddy-qa",
                 "--http-addr",
                 "127.0.0.1:53220"
             ]

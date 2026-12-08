@@ -33,7 +33,7 @@ fn start_buddy_in_background<R: tauri::Runtime>(
         let res = manager.start_or_adopt();
         if let Ok(ref st) = res {
             let owned = !st.adopted && st.mode == "bundled";
-            lifecycle.register_sidecar("dcc-buddy-daemon", "", st.pid, owned);
+            lifecycle.register_sidecar(sidecar::BUDDY_SIDECAR, "", st.pid, owned);
         }
         res
     })

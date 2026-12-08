@@ -563,10 +563,10 @@ export function RailSecondaryView() {
         {/* 3. Signed Tauri v2 Desktop Client Auto-Updater (Stable / Nightly + Background Upgrade) */}
         <DesktopUpdateCard />
 
-        {/* 3b. Window Close Behavior & sidecarkit 0.2.2 Graceful Shutdown Policy */}
+        {/* 3b. Window Close Behavior & sidecarkit 0.3.0 Graceful Shutdown Policy */}
         <DesktopCloseBehaviorCard />
 
-        {/* 4. Ecosystem Stack Versions & Background Auto-Updater (`dcc-mcp` / `dcc-cua` / `dcc-buddy` / `cuemesh` / `desktop`) */}
+        {/* 4. Ecosystem Stack Versions & Background Auto-Updater (`dcc-mcp` / `dcc-cua` / `agent-buddy` / `cuemesh` / `desktop`) */}
         <EcosystemVersionsCard />
 
         {/* 4. Flexible DCC-MCP Default Binding & User Config Coexistence */}

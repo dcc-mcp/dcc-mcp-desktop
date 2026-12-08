@@ -251,7 +251,7 @@ export function DesktopCloseBehaviorCard() {
         <div>
           <h2 className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--dcc-text)]">
             <ShieldCheck size={15} className="text-[var(--dcc-secondary)]" />
-            <span>窗口关闭行为与服务生命周期托管 (sidecarkit 0.2.2)</span>
+            <span>窗口关闭行为与服务生命周期托管 (sidecarkit 0.3.0)</span>
           </h2>
           <p className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
             支持新版本自动接管旧客户端实例，并在退出时安全清理托管的 CueMesh、网关及子进程树，不影响外部 DCC 软件。

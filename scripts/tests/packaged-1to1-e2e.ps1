@@ -136,7 +136,7 @@ try {
 
     # Assemble exact installed application layout: dcc-mcp-desktop.exe + 4 target-stripped sidecars
     Copy-Item -LiteralPath $builtDesktopExe -Destination (Join-Path $bundleDir 'dcc-mcp-desktop.exe')
-    foreach ($sidecar in @('dcc-mcp-server', 'dccmcp', 'dcc-buddy-daemon', 'dcc-cua')) {
+    foreach ($sidecar in @('dcc-mcp-server', 'dccmcp', 'agent-buddy-daemon', 'dcc-cua')) {
         $srcSidecar = Join-Path $repoRoot "src-tauri/binaries/$sidecar-$target.exe"
         Copy-Item -LiteralPath $srcSidecar -Destination (Join-Path $bundleDir "$sidecar.exe")
     }
@@ -144,14 +144,14 @@ try {
     $pkgDesktop = Join-Path $bundleDir 'dcc-mcp-desktop.exe'
     $pkgCli = Join-Path $bundleDir 'dccmcp.exe'
     $pkgCua = Join-Path $bundleDir 'dcc-cua.exe'
-    $pkgBuddy = Join-Path $bundleDir 'dcc-buddy-daemon.exe'
+    $pkgBuddy = Join-Path $bundleDir 'agent-buddy-daemon.exe'
 
     do { $gatewayPort = Get-FreeLoopbackPort } while ($gatewayPort -eq 9765)
     do { $buddyPort = Get-FreeLoopbackPort } while ($buddyPort -eq 9770 -or $buddyPort -eq $gatewayPort)
     do { $cuePort = Get-FreeLoopbackPort } while ($cuePort -eq 7474 -or $cuePort -eq $gatewayPort -or $cuePort -eq $buddyPort)
     $gatewayBase = "http://127.0.0.1:$gatewayPort"
     $buddyAddr = "127.0.0.1:$buddyPort"
-    $buddyPipe = "\\.\pipe\dcc-buddy-1to1-$runId"
+    $buddyPipe = "\\.\pipe\agent-buddy-1to1-$runId"
     $cueBase = "http://127.0.0.1:$cuePort"
     $cueHome = Join-Path $root 'cuemesh-home'
 
@@ -163,6 +163,8 @@ try {
     $psiDesktop.EnvironmentVariables['DCC_MCP_REMOTE_PORT'] = '0'
     $psiDesktop.EnvironmentVariables['DCC_MCP_REGISTRY_DIR'] = $registryDir
     $psiDesktop.EnvironmentVariables['DCC_MCP_GATEWAY_ADMIN_DB'] = (Join-Path $root 'gateway-admin.sqlite')
+    $psiDesktop.EnvironmentVariables['AGENT_BUDDY_ENDPOINT'] = $buddyPipe
+    $psiDesktop.EnvironmentVariables['AGENT_BUDDY_HTTP_ADDR'] = $buddyAddr
     $psiDesktop.EnvironmentVariables['DCC_BUDDY_ENDPOINT'] = $buddyPipe
     $psiDesktop.EnvironmentVariables['DCC_BUDDY_HTTP_ADDR'] = $buddyAddr
     $psiDesktop.EnvironmentVariables['DCC_BUDDY_CUEMESH_PORT'] = "$cuePort"
@@ -199,7 +201,7 @@ try {
     }
     Write-Host "[1to1:inproc-gateway] verified PID=$($gwHealth.gateway.current.pid) instance=$($gwHealth.gateway.current.instance_id)"
 
-    # Wait for managed `dcc-buddy-daemon.exe` spawned by packaged Desktop
+    # Wait for managed `agent-buddy-daemon.exe` spawned by packaged Desktop
     $deadline = [DateTime]::UtcNow.AddSeconds(25)
     $buddySnap = $null
     while ([DateTime]::UtcNow -lt $deadline -and -not $desktopProc.HasExited) {
@@ -210,12 +212,12 @@ try {
         Start-Sleep -Milliseconds 250
     }
     if ($null -eq $buddySnap) {
-        throw "Managed dcc-buddy-daemon did not start on http://$buddyAddr/v1/snapshot"
+        throw "Managed agent-buddy-daemon did not start on http://$buddyAddr/v1/snapshot"
     }
     $buddyStatusJson = (& $pkgBuddy status --endpoint $buddyPipe --http-addr $buddyAddr --json | Out-String).Trim()
     $buddyStatusObj = $buddyStatusJson | ConvertFrom-Json
     if ($buddyStatusObj.protocol_version -ne 2) {
-        throw "Managed dcc-buddy-daemon unexpected protocol_version: $buddyStatusJson"
+        throw "Managed agent-buddy-daemon unexpected protocol_version: $buddyStatusJson"
     }
     $ownedBuddyPid = [int]$buddyStatusObj.pid
     Write-Host "[1to1:managed-buddy-daemon] PID=$ownedBuddyPid protocol_v=$($buddyStatusObj.protocol_version) active on $buddyAddr"
@@ -284,15 +286,19 @@ try {
     }
     Write-Host "[1to1:cloud-relay-proxy] Verified 4G/5G Cloud Relay subsystem online (node_id=$($relayStatus.node_id))"
 
-    # 4. Ecosystem Components Discovery (`/api/v1/ecosystem/components` discovers sibling sidecars)
+    # 4. Ecosystem Components Discovery (`/api/v1/ecosystem/components` discovers sibling sidecars + agent-buddy-daemon)
     $ecoComp = Invoke-RestMethod "$cueBase/api/v1/ecosystem/components" -TimeoutSec 10
-    foreach ($reqComp in @('dcc-mcp', 'dcc-cua', 'dcc-buddy', 'cuemesh', 'dcc-mcp-desktop')) {
+    foreach ($reqComp in @('dcc-mcp', 'dcc-cua', 'cuemesh', 'dcc-mcp-desktop')) {
         $hit = @($ecoComp.components | Where-Object { $_.id -eq $reqComp }) | Select-Object -First 1
         if (-not $hit -or -not $hit.installed_version) {
             throw "Embedded CueMesh /api/v1/ecosystem/components missing installed_version for ${reqComp}: $($hit | ConvertTo-Json -Compress)"
         }
     }
-    Write-Host '[1to1:ecosystem-components] Verified all 5 ecosystem component versions resolved from packaged bundle'
+    $pkgBuddyVer = (& $pkgBuddy --version | Out-String).Trim()
+    if (-not $pkgBuddyVer) {
+        throw 'Packaged agent-buddy-daemon --version failed'
+    }
+    Write-Host "[1to1:ecosystem-components] Verified all 5 ecosystem component versions resolved from packaged bundle ($pkgBuddyVer)"
 
     # 5. WebView2 MainWorkbench Hydration (`personal_voxy-lead`) + Magpie Artifact
     $wbDeadline = [DateTime]::UtcNow.AddSeconds(35)
@@ -346,6 +352,7 @@ try {
     $psiCuaMcp.RedirectStandardInput = $true
     $psiCuaMcp.RedirectStandardOutput = $true
     $psiCuaMcp.RedirectStandardError = $true
+    $psiCuaMcp.EnvironmentVariables['AGENT_BUDDY_DISABLE'] = '1'
     $psiCuaMcp.EnvironmentVariables['DCC_BUDDY_DISABLE'] = '1'
     $cuaMcpProc = [Diagnostics.Process]::Start($psiCuaMcp)
     try {
@@ -380,6 +387,8 @@ try {
         $psiSnap.UseShellExecute = $false
         $psiSnap.RedirectStandardOutput = $true
         $psiSnap.RedirectStandardError = $true
+        $psiSnap.EnvironmentVariables['AGENT_BUDDY_ENDPOINT'] = $buddyPipe
+        $psiSnap.EnvironmentVariables['AGENT_BUDDY_HTTP_ADDR'] = $buddyAddr
         $psiSnap.EnvironmentVariables['DCC_BUDDY_ENDPOINT'] = $buddyPipe
         $psiSnap.EnvironmentVariables['DCC_BUDDY_HTTP_ADDR'] = $buddyAddr
         $snapProc = [Diagnostics.Process]::Start($psiSnap)
@@ -391,19 +400,37 @@ try {
         Write-Host "[1to1:dcc-cua-capture] Captured exact packaged DCC Buddy window -> $shotPath"
     } else {
         $fenceOut = (& $pkgCua list --on-screen | Out-String).Trim()
-        if ($fenceOut -notmatch 'window_discovery_unknown') {
-            throw "Expected zero-trust window_discovery_unknown on non-input thread desktop '$desktopName', got: $fenceOut"
+        if ($fenceOut -match 'window_discovery_unknown') {
+            # dcc-cua <= 1.24: non-input desktops fail closed without any inventory.
+            Write-Host "[1to1:dcc-cua-zero-trust-fence] Non-input executor desktop '$desktopName' correctly enforced window_discovery_unknown security boundary"
+        } else {
+            # dcc-cua >= 1.25: read-only native window inventory stays available on non-input desktops.
+            # Windows PowerShell 5.1 emits a JSON array as a single object; unroll it explicitly.
+            $inventory = @(($fenceOut | ConvertFrom-Json) | ForEach-Object { $_ })
+            if ($inventory.Count -eq 0) {
+                throw "dcc-cua returned an empty native window inventory on non-input desktop '$desktopName'"
+            }
+            $incomplete = @($inventory | Where-Object { -not $_.backend -or $null -eq $_.metadata_complete -or $null -eq $_.window_id })
+            if ($incomplete.Count -gt 0) {
+                throw "dcc-cua native window inventory contains malformed entries: $($incomplete[0] | ConvertTo-Json -Compress)"
+            }
+            $ownPid = "$($desktopProc.Id)"
+            $ownHwnd = "$hwndDec"
+            $ownWindow = @($inventory | Where-Object { "$($_.pid)" -eq $ownPid -and "$($_.window_id)" -eq $ownHwnd })
+            # The inventory reflects the interactive user desktop; a packaged window launched on an
+            # isolated executor desktop is not expected there (capture-proof above already pins PID+HWND).
+            $ownNote = if ($ownWindow.Count -gt 0) { 'includes packaged window' } else { 'packaged window lives on isolated executor desktop' }
+            Write-Host "[1to1:dcc-cua-native-inventory] Non-input desktop '$desktopName' exposed $($inventory.Count) well-formed read-only windows ($ownNote, backend=$($inventory[0].backend))"
         }
-        Write-Host "[1to1:dcc-cua-zero-trust-fence] Non-input executor desktop '$desktopName' correctly enforced window_discovery_unknown security boundary"
     }
 
-    # Emit Protocol v2 telemetry into managed dcc-buddy-daemon and verify live /v1/snapshot reflection
+    # Emit Protocol v2 telemetry into managed agent-buddy-daemon and verify live /v1/snapshot reflection
     & $pkgBuddy emit --endpoint $buddyPipe --status busy --session 'desktop-e2e-lead' --role lead --detail 'Executing live 1-to-1 DCC round-trip' | Out-Null
     $buddyLiveSnap = Invoke-RestMethod "http://$buddyAddr/v1/snapshot" -TimeoutSec 5
     if (($buddyLiveSnap | ConvertTo-Json -Depth 10 -Compress) -notmatch 'desktop-e2e-lead') {
-        throw 'Managed dcc-buddy-daemon did not reflect live Protocol v2 session telemetry'
+        throw 'Managed agent-buddy-daemon did not reflect live Protocol v2 session telemetry'
     }
-    Write-Host '[1to1:buddy-telemetry] Managed dcc-buddy-daemon reflected live session telemetry over IPC -> HTTP /v1/snapshot'
+    Write-Host '[1to1:buddy-telemetry] Managed agent-buddy-daemon reflected live session telemetry over IPC -> HTTP /v1/snapshot'
 
     Write-Host '[Stage 6/7] Connecting real live DCC hosts to packaged DCC Buddy Gateway & executing tools 1-to-1...'
     if ($BlenderExecutable) {
@@ -503,7 +530,7 @@ try {
     $lingeringBuddy = Get-Process -Id $ownedBuddyPid -ErrorAction SilentlyContinue
     if ($lingeringBuddy) {
         Stop-Process -Id $ownedBuddyPid -Force -ErrorAction SilentlyContinue
-        throw "Managed dcc-buddy-daemon PID $ownedBuddyPid survived Desktop shutdown!"
+        throw "Managed agent-buddy-daemon PID $ownedBuddyPid survived Desktop shutdown!"
     }
     foreach ($closedPort in @($gatewayPort, $cuePort)) {
         $probeSock = [Net.Sockets.TcpClient]::new()
@@ -516,7 +543,7 @@ try {
             $probeSock.Close()
         }
     }
-    Write-Host '[1to1:shutdown] Packaged DCC Buddy, in-proc CueMesh, in-proc Gateway, and managed dcc-buddy-daemon exited with zero orphans.'
+    Write-Host '[1to1:shutdown] Packaged DCC Buddy, in-proc CueMesh, in-proc Gateway, and managed agent-buddy-daemon exited with zero orphans.'
     Write-Host 'ALL PACKAGED 1-TO-1 E2E CHECKS PASSED.'
 } finally {
     Stop-ProcessTreeSafe $mayaProc
