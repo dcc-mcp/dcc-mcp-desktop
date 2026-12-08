@@ -1,0 +1,2 @@
+- The packaged app now opens directly in the DCC Buddy workbench.
+- CueMesh starts with the desktop app, so you don’t have to start the runtime separately. The desktop installer also includes `dcc-cua`.

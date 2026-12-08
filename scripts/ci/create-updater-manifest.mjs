@@ -1,5 +1,6 @@
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { releaseVersion, resolveReleaseNotes } from './release-notes.mjs';
 
 const args = process.argv.slice(2);
 const positional = [];
@@ -41,27 +42,6 @@ const files = rawFiles.map((f) => f.replace(/\\/g, '/'));
 const releaseAssetName = (fileName) => fileName.replace(/\s+/g, '.');
 
 /**
- * Extract release notes for `version` from `CHANGELOG.md` when available.
- */
-async function resolveReleaseNotes(cleanVersion, rawTag) {
-  try {
-    const changelog = await readFile(changelogPath, 'utf8');
-    const escaped = cleanVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const sectionRegex = new RegExp(
-      `^##\\s+\\[?v?${escaped}\\]?[^\\n]*\\n([\\s\\S]*?)(?=^##\\s+\\[?v?\\d|(?![\\s\\S]))`,
-      'm',
-    );
-    const match = changelog.match(sectionRegex);
-    if (match?.[1]?.trim()) {
-      return match[1].trim();
-    }
-  } catch {
-    // Fall back to concise tag headline when CHANGELOG.md is absent
-  }
-  return `DCC Buddy ${rawTag}`;
-}
-
-/**
  * Platform descriptors covering all 4 desktop targets plus Tauri v2 installer-specific keys
  * (`{os}-{arch}-{installer}` and `{os}-{arch}`).
  */
@@ -101,11 +81,14 @@ const platformSpecs = [
 // Fallback for legacy single-arch macOS `.app.tar.gz` without arch tag in path
 const fallbackDarwinApp = (f) => f.endsWith('.app.tar.gz');
 
-const version = tag.replace(/^v/, '').trim();
-const notes = await resolveReleaseNotes(version, tag);
+// A rolling tag is a download address, not a version. Use the very same
+// checkout/package identity that check-version verified before bundling.
+const version = releaseVersion(tag === 'nightly'
+  ? JSON.parse(await readFile('package.json', 'utf8')).version
+  : tag);
 const manifest = {
   version,
-  notes,
+  ...await resolveReleaseNotes(version, { changelog: changelogPath }),
   pub_date: new Date().toISOString(),
   platforms: {},
 };

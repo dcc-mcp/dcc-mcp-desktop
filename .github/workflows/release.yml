@@ -20,7 +20,7 @@ on:
           - stable
           - dry-run
       tag:
-        description: 'Explicit tag to build/publish (optional; defaults to nightly or v<package.json>)'
+        description: 'Version tag for stable/dry-run (defaults to v<package.json>); nightly always uses nightly'
         required: false
         type: string
 
@@ -68,6 +68,10 @@ jobs:
       - name: Determine release mode
         id: resolve
         shell: bash
+        env:
+          CUSTOM_TAG: ${{ inputs.tag }}
+          REQUESTED_CHANNEL: ${{ inputs.channel }}
+          RELEASE_PLEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
           set -euo pipefail
           pkg_ver="$(node -p "require('./package.json').version")"
@@ -89,8 +93,8 @@ jobs:
             should_build="true"
             should_publish="true"
             channel="stable"
-            tag="${{ needs.release-please.outputs.tag_name }}"
-            checkout_ref="${{ needs.release-please.outputs.tag_name }}"
+            tag="${RELEASE_PLEASE_TAG}"
+            checkout_ref="refs/tags/${tag}"
           elif [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
             should_build="true"
             should_publish="true"
@@ -100,8 +104,8 @@ jobs:
             prerelease="true"
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             should_build="true"
-            channel="${{ inputs.channel || 'nightly' }}"
-            custom_tag="${{ inputs.tag || '' }}"
+            channel="${REQUESTED_CHANNEL:-nightly}"
+            custom_tag="${CUSTOM_TAG}"
             if [[ "${channel}" == "nightly" ]]; then
               should_publish="true"
               tag="${custom_tag:-nightly}"
@@ -110,11 +114,18 @@ jobs:
             elif [[ "${channel}" == "stable" ]]; then
               should_publish="true"
               tag="${custom_tag:-v${pkg_ver}}"
-              checkout_ref="${custom_tag:-${GITHUB_SHA}}"
+              if [[ -n "${custom_tag}" ]]; then checkout_ref="refs/tags/${custom_tag}"; fi
             else
               should_publish="false"
               tag="${custom_tag:-v${pkg_ver}}"
             fi
+          fi
+
+          # Validate before writing GITHUB_OUTPUT or passing any tag to checkout/gh.
+          if [[ "${channel}" == nightly ]]; then
+            [[ "${tag}" == nightly ]] || { echo 'Nightly must use the rolling nightly tag.' >&2; exit 1; }
+          else
+            node --input-type=module -e 'import {releaseVersion} from "./scripts/ci/release-notes.mjs"; releaseVersion(process.argv[1]);' -- "${tag}"
           fi
 
           {
@@ -177,10 +188,10 @@ jobs:
       - name: Check version contract
         shell: bash
         run: |
-          if [[ "${{ needs.plan.outputs.channel }}" == "stable" && "${{ needs.plan.outputs.tag }}" == v* ]]; then
-            vx node scripts/ci/check-version.mjs "${{ needs.plan.outputs.tag }}"
-          else
+          if [[ "${{ needs.plan.outputs.channel }}" == "nightly" ]]; then
             vx node scripts/ci/check-version.mjs
+          else
+            vx node scripts/ci/check-version.mjs "${{ needs.plan.outputs.tag }}"
           fi
       - name: Build signed Tauri bundles
         env:
@@ -261,7 +272,9 @@ jobs:
           name: ${{ needs.plan.outputs.channel == 'nightly' && 'DCC Buddy Nightly Preview' || format('DCC Buddy {0}', needs.plan.outputs.tag) }}
           draft: true
           prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
-          generate_release_notes: true
+          # With no body input this preserves the existing release-please/manual body.
+          # Regenerate technical notes only for a new, empty release below, not on retries.
+          generate_release_notes: false
           files: publish-flat/*
           fail_on_unmatched_files: true
       - name: Verify updater manifest URLs against uploaded GitHub Release assets
@@ -269,11 +282,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "${{ needs.plan.outputs.tag }}" --json assets --jq '[.assets[].name]' > asset-names.json
+          gh release view "${{ needs.plan.outputs.tag }}" --json assets,body > release-metadata.json
+          jq '[.assets[].name]' release-metadata.json > asset-names.json
           node scripts/ci/verify-updater-manifest.mjs "publish-flat/${{ needs.plan.outputs.manifest_name }}" asset-names.json
       - name: Publish verified GitHub Release
         if: needs.plan.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release edit "${{ needs.plan.outputs.tag }}" --draft=false --prerelease=${{ needs.plan.outputs.prerelease }}
+          tag="${{ needs.plan.outputs.tag }}"
+          jq -j '.body // ""' release-metadata.json > technical-notes.md
+          if ! grep -q '[^[:space:]]' technical-notes.md; then
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f "tag_name=${tag}" -f "target_commitish=$(git rev-parse HEAD)" --jq '.body' > technical-notes.md
+          fi
+          node scripts/ci/release-notes.mjs github-body "publish-flat/${{ needs.plan.outputs.manifest_name }}" technical-notes.md > release-body.md
+          gh release edit "${tag}" --notes-file release-body.md --draft=false --prerelease=${{ needs.plan.outputs.prerelease }}

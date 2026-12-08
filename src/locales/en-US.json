@@ -304,5 +304,54 @@
     "toastInstalled": "Installed and enabled plugin: {{name}}",
     "toastUninstalled": "Uninstalled plugin: {{name}}",
     "toastConfigured": "Saved plugin settings: {{name}}"
+  },
+  "desktopUpdate": {
+    "title": "DCC Buddy desktop updates",
+    "installed": "Installed version: v{{version}}",
+    "checkNow": "Check now",
+    "channel": "Release channel",
+    "channels": {
+      "stable": "Stable",
+      "nightly": "Nightly"
+    },
+    "autoCheck": "Check for updates automatically",
+    "autoCheckHint": "Look for new versions while DCC Buddy is running. You can always check manually.",
+    "interval": "Check interval",
+    "minutes": "Every {{minutes}} minutes",
+    "autoInstall": "Install updates and restart automatically",
+    "autoInstallHint": "Allow a background check to download an update, install it and restart DCC Buddy without asking.",
+    "autoInstallPaused": "Paused while automatic checks are off. Manual checks do not install updates.",
+    "whatsNew": "What’s new in v{{version}}",
+    "emptyNotes": "No release notes were provided for this version.",
+    "shortenedNotes": "Long release notes are shortened here.",
+    "fallbackLanguage": "Showing {{language}} notes",
+    "originalNotes": "Showing original release notes",
+    "languages": {
+      "en-US": "English",
+      "zh-CN": "Simplified Chinese",
+      "ja-JP": "Japanese"
+    },
+    "install": "Install and restart",
+    "releaseHistory": "Release history on GitHub",
+    "historyError": "Could not open GitHub. Try opening the link in your browser.",
+    "lastChecked": "Last checked: {{time}}",
+    "banner": "DCC Buddy desktop update",
+    "dismiss": "Dismiss this version",
+    "downloadProgress": "Update download progress",
+    "status": {
+      "idle": "No update check yet.",
+      "checking": "Checking the {{channel}} channel…",
+      "available": "DCC Buddy v{{version}} is available.",
+      "downloading": "Downloading v{{version}}…",
+      "installing": "Installing v{{version}}…",
+      "ready": "v{{version}} is installed. Restarting DCC Buddy…",
+      "current": "You’re up to date on the {{channel}} channel.",
+      "no-release": "No update is published for this platform on the {{channel}} channel.",
+      "web-mode": "Open the desktop app to check for and install desktop updates.",
+      "error": "The update could not be completed. Check your connection and try “Check now” again."
+    },
+    "ecosystemScope": "Manage tool and runtime updates here. The desktop app uses its own update settings.",
+    "manageDesktop": "Review desktop updates",
+    "ecosystemError": "The component update request failed. Check the connection to your runtime and try again."
   }
 }

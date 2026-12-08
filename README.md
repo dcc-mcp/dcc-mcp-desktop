@@ -126,6 +126,8 @@ The NSIS installer uses a per-user installation, while the MSI remains available
 
 Release automation signs updater artifacts with `TAURI_SIGNING_PRIVATE_KEY` and publishes `latest.json` with the release assets. The matching public key is embedded in the Tauri configuration. Keep the private key in the GitHub repository secret and set `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` when the key is password protected.
 
+Maintainers: [write and preview multilingual release highlights](release-notes/README.md) before merging the version PR. The same notes accompany the in-app update and GitHub Release.
+
 Supported targets are `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, and `x86_64-unknown-linux-gnu`.
 
 ## Validation
