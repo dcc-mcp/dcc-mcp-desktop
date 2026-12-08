@@ -101,3 +101,14 @@ test('unusually complex documents use readable bounded plain text instead of a d
   assert.match(html, /Review section 21/);
   assert.doesNotMatch(html, /<li>/);
 });
+
+
+test('release blockquotes keep normal formatting and deep ones downgrade to readable text', () => {
+  const ordinary = render('>   Build notes\n>\n>   > More detail');
+  assert.match(ordinary, /<blockquote>/);
+  assert.match(ordinary, /More detail/);
+  const deep = render('> '.repeat(24) + 'Release highlights');
+  assert.match(deep, /shown as plain text/);
+  assert.match(deep, /Release highlights/);
+  assert.doesNotMatch(deep, /<blockquote>/);
+});

@@ -32,8 +32,20 @@ function readableText(text: string) {
 // Limit parser work as well as *output*: even 16 KiB could consist solely of syntax.
 // For exceptional delimiter density, preserve the original as escaped, plain text.
 function requiresPlainText(text: string) {
-  return (text.match(/[<>*_~`\[\]|()!#\\]/g)?.length ?? 0) > 2000 ||
-    text.split('\n').some((line) => /^\s{96}/.test(line) || /^(?:\s*>\s*){24}/.test(line));
+  if ((text.match(/[<>*_~`\[\]|()!#\\]/g)?.length ?? 0) > 2000) return true;
+  return text.split('\n').some((line) => {
+    let quotes = 0, indent = 0;
+    for (const char of line) {
+      if (char === '>') {
+        if (++quotes >= 24) return true;
+      } else if (/\s/u.test(char)) {
+        if (quotes === 0 && ++indent >= 96) return true;
+      } else {
+        break;
+      }
+    }
+    return false;
+  });
 }
 
 function safeExcerpt(text: string) {
