@@ -6,19 +6,18 @@ composer, streaming state, activity extension model, compact command/tool
 cards, bounded unified diff preview, target/skill pickers, and workspace
 layout used by DCC-MCP Desktop.
 
-## Relationship to the vendor snapshot
+## Upstream relationship
 
-The source was copied from `vendor/auroraview-agent-ui` at the 0.1.0 Desktop
-snapshot and keeps that package's public exports and production dependency
-versions. The Desktop root `package.json` selects this directory through:
+This directory is the in-repository mirror of
+`https://github.com/try-auroraview/auroraview-agent-ui`, selected by the Desktop
+root `package.json` through:
 
 ```json
 "@auroraview/agent-ui": "file:try-auroraview/auroraview-agent-ui"
 ```
 
-The vendor directory remains as a historical snapshot and is not the active
-Desktop dependency. There are no symlinks or source references outside this
-repository. CueMesh continues to own the existing runtime contract.
+The obsolete `vendor/auroraview-agent-ui` historical snapshot has been removed.
+CueMesh continues to own the existing runtime contract.
 
 ## Runtime contract
 

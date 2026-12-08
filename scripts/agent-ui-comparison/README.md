@@ -55,7 +55,7 @@ The fixture is deliberately synthetic and labels itself as such. It is a reprodu
 
 ## Dependency and license notes
 
-- AuroraView Agent UI: MIT, the Desktop package uses the in-repository `try-auroraview/auroraview-agent-ui` source. `vendor/auroraview-agent-ui` is the retained historical snapshot. No package has been published.
+- AuroraView Agent UI: MIT, the Desktop package uses the in-repository `try-auroraview/auroraview-agent-ui` mirror synced with `https://github.com/try-auroraview/auroraview-agent-ui`. The obsolete `vendor/auroraview-agent-ui` snapshot has been removed.
 - assistant-ui: MIT, `0.15.38`, explicitly declared by the Desktop package.
 - 21st.dev Agent Elements: MIT, shadcn-style registry rather than one npm package. A full `AgentChat` install requires missing `ai`, `@tabler/icons-react`, and `tailwind-merge` plus Tailwind v4/shadcn source. Only the visual/interaction slice needed for this comparison is adapted here.
 - Pierre Diffs: Apache-2.0, `1.7.1`. It is currently present as a transitive dependency of `@lobehub/ui`, so this harness may import it only because the existing lockfile supplies it. Production adoption needs a direct dependency decision.

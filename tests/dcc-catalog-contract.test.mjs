@@ -99,6 +99,16 @@ test('regression guard: Rust dcc_bridges.rs and frontend files do not regress to
   const bindingCard = fs.readFileSync('src/windows/main/settings/DccMcpBindingCard.tsx', 'utf8');
   assert.match(bindingCard, /getFeaturedBindingTargets/);
   assert.doesNotMatch(bindingCard, /selected_dccs:\s*\['maya',\s*'blender',\s*'houdini'\]/);
+
+  assert.equal(
+    fs.existsSync('vendor/auroraview-agent-ui'),
+    false,
+    'obsolete vendor/auroraview-agent-ui snapshot must remain removed',
+  );
+
+  const gatewayPrototype = fs.readFileSync('src/windows/main/GatewayCenterPrototype.tsx', 'utf8');
+  assert.doesNotMatch(gatewayPrototype, /const\s+INITIAL_(DCC_INSTANCES|ECOSYSTEM_ITEMS|ARTIFACTS)\b/);
+  assert.doesNotMatch(gatewayPrototype, /inst\.id\s*===\s*'(ue-01|blender-01)'/);
 });
 
 test('HubRoutingGraph renders neutral placeholders when idle instead of hardcoded Blender/Maya labels', async () => {
