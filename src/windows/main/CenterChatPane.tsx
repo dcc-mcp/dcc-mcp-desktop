@@ -45,6 +45,7 @@ import {
 import {
   resolveBotEmblemStyle,
   resolveEffectiveLayoutConfig,
+  resolvePersonalSessionId,
 } from '../../config/workspaceModes';
 import {
   resolveAgentDisplayName,
@@ -481,11 +482,15 @@ export function CenterChatPane() {
     [workspaceMode, layoutOverrides],
   );
 
+  const personalSessionId = useMemo(
+    () => resolvePersonalSessionId(threads, leadAgentId),
+    [threads, leadAgentId],
+  );
   const activeThread =
     threads.find((th) => th.id === activeThreadId) ??
-    threads.find((th) => th.id === 'personal_voxy-lead') ??
+    threads.find((th) => th.id === personalSessionId) ??
     null;
-  const isSideChat = Boolean(activeThread && activeThread.id !== 'personal_voxy-lead');
+  const isSideChat = Boolean(activeThread && activeThread.id !== personalSessionId);
   const activeAgentObj = useMemo(
     () => cuemeshAgents.find((a) => a.id === activeAgentId) ?? null,
     [cuemeshAgents, activeAgentId],
@@ -601,7 +606,7 @@ export function CenterChatPane() {
             {isSideChat && (
               <button
                 type="button"
-                onClick={() => void selectThread('personal_voxy-lead')}
+                onClick={() => void selectThread(personalSessionId)}
                 className="inline-flex h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
               >
                 <ArrowLeft size={12} />

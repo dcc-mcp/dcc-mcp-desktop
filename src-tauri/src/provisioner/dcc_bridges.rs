@@ -200,7 +200,16 @@ fn run_package_manager(installer: &str, dcc_id: &str, install: bool) -> Result<(
                 "--accept-package-agreements",
             ],
         ),
-        ("winget", false) => ("winget", vec!["uninstall", "--id", package_id, "--exact"]),
+        ("winget", false) => (
+            "winget",
+            vec![
+                "uninstall",
+                "--id",
+                package_id,
+                "--exact",
+                "--accept-source-agreements",
+            ],
+        ),
         ("brew-cask", true) => ("brew", vec!["install", "--cask", package_id]),
         ("brew-cask", false) => ("brew", vec!["uninstall", "--cask", package_id]),
         ("flatpak", true) => ("flatpak", vec!["install", "-y", package_id]),

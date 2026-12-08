@@ -38,6 +38,7 @@ import {
   bucketThreadsByRecency,
   resolveBotEmblemStyle,
   resolveEffectiveLayoutConfig,
+  resolvePersonalSessionId,
   WORKSPACE_MODE_LIST,
   type WorkspaceModeId,
 } from '../../config/workspaceModes';
@@ -46,8 +47,6 @@ import {
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
 import type { CueMeshAgentProfile } from '../../types/workbench';
-
-const PERSONAL_SESSION_ID = 'personal_voxy-lead';
 
 function formatShortThreadTime(iso?: string): string {
   if (!iso) return '';
@@ -77,13 +76,19 @@ export function WorkspaceModeSidebar() {
     layoutOverrides,
     railView,
     sidebarCollapsed,
+    dccSetupTargetId,
     setRailView,
     toggleSidebar,
     setWorkspaceMode,
   } = useWorkbenchStore();
 
-  // Plugins & DCC Scene Outliner (`files`) defer to InstanceSidebar's specialized panels
-  if (sidebarCollapsed || railView === 'plugins' || railView === 'files') {
+  // Plugins, DCC Scene Outliner (`files`), and active DCC setup cards defer to InstanceSidebar
+  if (
+    sidebarCollapsed ||
+    railView === 'plugins' ||
+    railView === 'files' ||
+    Boolean(dccSetupTargetId)
+  ) {
     return null;
   }
 
@@ -177,20 +182,24 @@ function MuseSidebar({
     leadAgentId,
   });
 
-  const personalThread = threads.find((t) => t.id === PERSONAL_SESSION_ID) ?? null;
+  const personalSessionId = useMemo(
+    () => resolvePersonalSessionId(threads, leadAgentId),
+    [threads, leadAgentId],
+  );
+  const personalThread = threads.find((t) => t.id === personalSessionId) ?? null;
   const isPersonalSelected =
-    railView === 'home' && (!activeThreadId || activeThreadId === PERSONAL_SESSION_ID);
+    railView === 'home' && (!activeThreadId || activeThreadId === personalSessionId);
 
   const sideChats = useMemo(
     () =>
       threads
-        .filter((t) => t.id !== PERSONAL_SESSION_ID)
+        .filter((t) => t.id !== personalSessionId)
         .sort(
           (a, b) =>
             Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
             new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime(),
         ),
-    [threads],
+    [threads, personalSessionId],
   );
 
   const activeGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
@@ -250,7 +259,7 @@ function MuseSidebar({
             type="button"
             onClick={() => {
               setRailView('home');
-              void selectThread(PERSONAL_SESSION_ID);
+              void selectThread(personalSessionId);
             }}
             className={navBtn(isPersonalSelected)}
           >
@@ -1261,9 +1270,13 @@ function CodexDotsSidebar({
     leadAgentId,
   });
 
-  const personalThread = threads.find((t) => t.id === PERSONAL_SESSION_ID) ?? null;
+  const personalSessionId = useMemo(
+    () => resolvePersonalSessionId(threads, leadAgentId),
+    [threads, leadAgentId],
+  );
+  const personalThread = threads.find((t) => t.id === personalSessionId) ?? null;
   const isDotsSelected =
-    railView === 'home' && (!activeThreadId || activeThreadId === PERSONAL_SESSION_ID);
+    railView === 'home' && (!activeThreadId || activeThreadId === personalSessionId);
 
   const ongoingGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
     (t) => t.status !== 'completed',
@@ -1272,16 +1285,16 @@ function CodexDotsSidebar({
   const filteredThreads = useMemo(() => {
     const q = sidebarQuery.trim().toLowerCase();
     return threads.filter((t) => {
-      if (t.id === PERSONAL_SESSION_ID) return false;
+      if (t.id === personalSessionId) return false;
       if (priorityOnly && !t.pinned && !t.running) return false;
       if (!q) return true;
       return t.title.toLowerCase().includes(q);
     });
-  }, [threads, sidebarQuery, priorityOnly]);
+  }, [threads, sidebarQuery, priorityOnly, personalSessionId]);
 
   const groupedThreads = useMemo(
-    () => bucketThreadsByRecency(filteredThreads, new Date(), PERSONAL_SESSION_ID),
-    [filteredThreads],
+    () => bucketThreadsByRecency(filteredThreads, new Date(), personalSessionId),
+    [filteredThreads, personalSessionId],
   );
 
   return (
@@ -1434,7 +1447,7 @@ function CodexDotsSidebar({
             type="button"
             onClick={() => {
               setRailView('home');
-              void selectThread(PERSONAL_SESSION_ID);
+              void selectThread(personalSessionId);
             }}
             className="flex min-w-0 flex-1 items-center gap-2 text-left text-[13px]"
           >

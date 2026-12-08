@@ -59,6 +59,7 @@ export default function MainWorkbench() {
     agentProfileOpen,
     sidebarCollapsed,
     rightPaneCollapsed,
+    dccSetupTargetId,
     petWindowOpen,
     toastMessage,
     lightboxImageUrl,
@@ -453,7 +454,11 @@ export default function MainWorkbench() {
                   style={{ left: railWidthPx, boxShadow: 'var(--dcc-shadow-pop)' }}
                   className="absolute bottom-0 top-0 z-30 flex"
                 >
-                  {railView === 'files' ? <InstanceSidebar /> : <WorkspaceModeSidebar />}
+                  {railView === 'files' || Boolean(dccSetupTargetId) ? (
+                    <InstanceSidebar />
+                  ) : (
+                    <WorkspaceModeSidebar />
+                  )}
                 </div>
               </>
             ) : (

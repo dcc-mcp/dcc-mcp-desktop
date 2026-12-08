@@ -102,17 +102,25 @@ test('workspaceModes defaults to muse and defines distinct faithful presets for 
 
 test('bucketThreadsByRecency groups priority (running/pinned) and date buckets while excluding personal thread', async () => {
   const mod = await bundleTsModule('src/config/workspaceModes.ts');
-  const now = new Date('2026-12-09T14:00:00Z');
+  const now = new Date(2026, 11, 9, 14, 0, 0);
+  const localIso = (year, monthIndex, day, hour = 12, minute = 0) =>
+    new Date(year, monthIndex, day, hour, minute, 0).toISOString();
 
   const threads = [
-    { id: 'personal_voxy-lead', title: 'Personal', updatedAt: '2026-12-09T13:59:00Z' },
-    { id: 't-run', title: 'Running Job', running: true, updatedAt: '2026-12-01T10:00:00Z' },
-    { id: 't-pin', title: 'Pinned Note', pinned: true, updatedAt: '2026-12-01T09:00:00Z' },
-    { id: 't-today', title: 'Today Thread', updatedAt: '2026-12-09T12:00:00Z' },
-    { id: 't-yest', title: 'Yesterday Thread', updatedAt: '2026-12-08T12:00:00Z' },
-    { id: 't-week', title: 'Week Thread', updatedAt: '2026-12-05T12:00:00Z' },
-    { id: 't-old', title: 'Older Thread', updatedAt: '2026-11-10T12:00:00Z' },
+    { id: 'personal_voxy-lead', title: 'Personal', updatedAt: localIso(2026, 11, 9, 13, 59) },
+    { id: 't-run', title: 'Running Job', running: true, updatedAt: localIso(2026, 11, 1, 10, 0) },
+    { id: 't-pin', title: 'Pinned Note', pinned: true, updatedAt: localIso(2026, 11, 1, 9, 0) },
+    { id: 't-today', title: 'Today Thread', updatedAt: localIso(2026, 11, 9, 12, 0) },
+    { id: 't-yest', title: 'Yesterday Thread', updatedAt: localIso(2026, 11, 8, 12, 0) },
+    { id: 't-week', title: 'Week Thread', updatedAt: localIso(2026, 11, 5, 12, 0) },
+    { id: 't-old', title: 'Older Thread', updatedAt: localIso(2026, 10, 10, 12, 0) },
   ];
+
+  assert.equal(mod.resolvePersonalSessionId(threads, 'voxy-lead'), 'personal_voxy-lead');
+  assert.equal(
+    mod.resolvePersonalSessionId([{ id: 'personal_studio-lead' }], 'studio-lead'),
+    'personal_studio-lead',
+  );
 
   const groups = mod.bucketThreadsByRecency(threads, now, 'personal_voxy-lead');
   assert.deepEqual(

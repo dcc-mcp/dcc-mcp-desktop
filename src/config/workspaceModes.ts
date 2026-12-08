@@ -238,6 +238,18 @@ export function resolveBotEmblemStyle(
   return { shape, accent };
 }
 
+export function resolvePersonalSessionId(
+  threads: ReadonlyArray<Pick<WorkbenchThread, 'id'>>,
+  leadAgentId = 'voxy-lead',
+): string {
+  const preferred = `personal_${leadAgentId || 'voxy-lead'}`;
+  const exact = threads.find((t) => t.id === preferred);
+  if (exact) return exact.id;
+  const anyPersonal = threads.find((t) => t.id.startsWith('personal_'));
+  if (anyPersonal) return anyPersonal.id;
+  return preferred;
+}
+
 export interface ThreadRecencyGroup {
   key: 'priority' | 'today' | 'yesterday' | 'week' | 'earlier';
   label: string;

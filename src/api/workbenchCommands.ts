@@ -777,10 +777,12 @@ export async function subscribeWindowMaximized(
   }
   const win = getCurrentWindow();
   let disposed = false;
+  let latestRequestId = 0;
   const sync = async () => {
+    const requestId = ++latestRequestId;
     try {
       const next = await win.isMaximized();
-      if (!disposed) {
+      if (!disposed && requestId === latestRequestId) {
         if (typeof document !== 'undefined') {
           document.documentElement.dataset.maximized = next ? 'true' : 'false';
         }

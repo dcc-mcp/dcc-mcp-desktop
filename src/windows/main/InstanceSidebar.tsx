@@ -225,9 +225,9 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     );
   }
 
-  // 2. Clean, scalable 43-DCC Gateway Context Drawer for `files` view (or mobile workstation tab).
-  // Primary chat sidebar for `home` is rendered by WorkspaceModeSidebar (`muse` / `grok-bots` / `codex-dots`).
-  if (!forceGatewayDrawer && (railView !== 'files' || sidebarCollapsed)) {
+  // 2. Clean, scalable 43-DCC Gateway Context Drawer for `files` view, active DCC setup cards,
+  // or the mobile workstation tab. Primary chat sidebar is rendered by WorkspaceModeSidebar.
+  if (!forceGatewayDrawer && (sidebarCollapsed || (railView !== 'files' && !dccSetupTargetId))) {
     return null;
   }
 
