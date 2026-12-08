@@ -304,5 +304,60 @@
     "toastInstalled": "已安装并启用插件：{{name}}",
     "toastUninstalled": "已卸载插件：{{name}}",
     "toastConfigured": "已保存插件配置：{{name}}"
+  },
+  "desktopUpdate": {
+    "title": "DCC Buddy 桌面更新",
+    "installed": "已安装版本：v{{version}}",
+    "checkNow": "立即检查",
+    "channel": "发布通道",
+    "channels": {
+      "stable": "Stable 正式版",
+      "nightly": "Nightly 预览版"
+    },
+    "autoCheck": "自动检查更新",
+    "autoCheckHint": "DCC Buddy 运行时按设定间隔检查新版本。关闭后仍可手动检查。",
+    "interval": "检查间隔",
+    "minutes": "每 {{minutes}} 分钟",
+    "autoInstall": "自动安装更新并重启",
+    "autoInstallHint": "允许在后台发现更新时，无需再次确认就下载、安装并重启 DCC Buddy。",
+    "autoInstallPaused": "自动检查已关闭，自动安装也已暂停。手动检查不会安装更新。",
+    "whatsNew": "v{{version}} 更新内容",
+    "emptyNotes": "此版本未提供更新说明。",
+    "shortenedNotes": "此处仅显示较长更新说明的前半部分。",
+    "markdown": {
+      "table": "更新说明表格",
+      "complete": "已完成",
+      "incomplete": "未完成",
+      "simplified": "此处以纯文本显示此部分内容。"
+    },
+    "fallbackLanguage": "当前显示{{language}}版说明",
+    "originalNotes": "当前显示原始发布说明",
+    "languages": {
+      "en-US": "英语",
+      "zh-CN": "简体中文",
+      "ja-JP": "日语"
+    },
+    "install": "安装并重启",
+    "releaseHistory": "在 GitHub 查看历史版本",
+    "historyError": "未能打开 GitHub。请尝试在浏览器中打开此链接。",
+    "lastChecked": "上次检查：{{time}}",
+    "banner": "DCC Buddy 桌面更新通知",
+    "dismiss": "不再提示此版本",
+    "downloadProgress": "更新包下载进度",
+    "status": {
+      "idle": "尚未检查更新。",
+      "checking": "正在检查 {{channel}} 通道…",
+      "available": "DCC Buddy v{{version}} 可供更新。",
+      "downloading": "正在下载 v{{version}}…",
+      "installing": "正在安装 v{{version}}…",
+      "ready": "v{{version}} 已安装，正在重启 DCC Buddy…",
+      "current": "当前已是 {{channel}} 通道的最新版本。",
+      "no-release": "{{channel}} 通道尚未为此平台发布更新。",
+      "web-mode": "请打开桌面应用以检查和安装客户端更新。",
+      "error": "未能完成更新操作。请确认网络连接，然后再次点击“立即检查”。"
+    },
+    "ecosystemScope": "在此管理工具和运行时更新。桌面客户端使用单独的更新设置。",
+    "manageDesktop": "查看桌面更新",
+    "ecosystemError": "组件更新请求失败。请确认运行时连接，然后重试。"
   }
 }

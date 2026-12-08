@@ -20,7 +20,7 @@ on:
           - stable
           - dry-run
       tag:
-        description: 'Explicit tag to build/publish (optional; defaults to nightly or v<package.json>)'
+        description: 'Version tag for stable/dry-run (defaults to v<package.json>); nightly always uses nightly'
         required: false
         type: string
 
@@ -68,6 +68,10 @@ jobs:
       - name: Determine release mode
         id: resolve
         shell: bash
+        env:
+          CUSTOM_TAG: ${{ inputs.tag }}
+          REQUESTED_CHANNEL: ${{ inputs.channel }}
+          RELEASE_PLEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
           set -euo pipefail
           pkg_ver="$(node -p "require('./package.json').version")"
@@ -84,13 +88,13 @@ jobs:
             should_publish="true"
             channel="stable"
             tag="${GITHUB_REF_NAME}"
-            checkout_ref="${GITHUB_REF}"
+            checkout_ref="${GITHUB_SHA}" # Pin the tag-push payload, not a later tag lookup.
           elif [[ "${{ needs.release-please.outputs.release_created }}" == "true" ]]; then
             should_build="true"
             should_publish="true"
             channel="stable"
-            tag="${{ needs.release-please.outputs.tag_name }}"
-            checkout_ref="${{ needs.release-please.outputs.tag_name }}"
+            tag="${RELEASE_PLEASE_TAG}"
+            checkout_ref="refs/tags/${tag}"
           elif [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
             should_build="true"
             should_publish="true"
@@ -100,8 +104,8 @@ jobs:
             prerelease="true"
           elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
             should_build="true"
-            channel="${{ inputs.channel || 'nightly' }}"
-            custom_tag="${{ inputs.tag || '' }}"
+            channel="${REQUESTED_CHANNEL:-nightly}"
+            custom_tag="${CUSTOM_TAG}"
             if [[ "${channel}" == "nightly" ]]; then
               should_publish="true"
               tag="${custom_tag:-nightly}"
@@ -110,11 +114,18 @@ jobs:
             elif [[ "${channel}" == "stable" ]]; then
               should_publish="true"
               tag="${custom_tag:-v${pkg_ver}}"
-              checkout_ref="${custom_tag:-${GITHUB_SHA}}"
+              checkout_ref="refs/tags/${tag}" # A manual stable rebuild also uses the actual tagged revision.
             else
               should_publish="false"
               tag="${custom_tag:-v${pkg_ver}}"
             fi
+          fi
+
+          # Validate before writing GITHUB_OUTPUT or passing any tag to checkout/gh.
+          if [[ "${channel}" == nightly ]]; then
+            [[ "${tag}" == nightly ]] || { echo 'Nightly must use the rolling nightly tag.' >&2; exit 1; }
+          else
+            node --input-type=module -e 'import {releaseVersion} from "./scripts/ci/release-notes.mjs"; releaseVersion(process.argv[1]);' -- "${tag}"
           fi
 
           {
@@ -128,9 +139,37 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
           echo "Resolved release plan: build=${should_build} publish=${should_publish} channel=${channel} tag=${tag} manifest=${manifest_name}"
 
+  prepare-notes:
+    name: Prepare release notes from the release checkout
+    needs: plan
+    if: needs.plan.outputs.should_build == 'true'
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.prepare.outputs.commit }}
+      sha256: ${{ steps.prepare.outputs.sha256 }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.checkout_ref }}
+      - id: prepare
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          node scripts/ci/prepared-release-notes.mjs prepare "$CHANNEL" "$TAG" prepared-notes.json
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum prepared-notes.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: prepared-release-notes-${{ github.run_attempt }}
+          path: prepared-notes.json
+          if-no-files-found: error
+
   build:
     name: Build (${{ matrix.platform }})
-    needs: [plan]
+    needs: [plan, prepare-notes]
     if: needs.plan.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
@@ -156,7 +195,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.checkout_ref }}
+          ref: ${{ needs.prepare-notes.outputs.commit }}
       - uses: loonghao/vx@v0.9.39
         with:
           version: "0.9.34"
@@ -177,10 +216,10 @@ jobs:
       - name: Check version contract
         shell: bash
         run: |
-          if [[ "${{ needs.plan.outputs.channel }}" == "stable" && "${{ needs.plan.outputs.tag }}" == v* ]]; then
-            vx node scripts/ci/check-version.mjs "${{ needs.plan.outputs.tag }}"
-          else
+          if [[ "${{ needs.plan.outputs.channel }}" == "nightly" ]]; then
             vx node scripts/ci/check-version.mjs
+          else
+            vx node scripts/ci/check-version.mjs "${{ needs.plan.outputs.tag }}"
           fi
       - name: Build signed Tauri bundles
         env:
@@ -205,16 +244,29 @@ jobs:
 
   publish:
     name: Publish multi-platform release & updater manifest
-    needs: [plan, build]
+    outputs:
+      manifest_sha256: ${{ steps.readback.outputs.manifest_sha256 }}
+    needs: [plan, prepare-notes, build]
     if: needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.plan.outputs.checkout_ref }}
+          ref: ${{ needs.prepare-notes.outputs.commit }}
+      - name: Download the separately prepared release notes
+        uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.prepare-notes.outputs.artifact }}
+          path: release-inputs
+          merge-multiple: true
+      - name: Verify the prepared snapshot against the preparation job digest
+        env:
+          EXPECTED_SHA256: ${{ needs.prepare-notes.outputs.sha256 }}
+        run: printf '%s  %s\n' "$EXPECTED_SHA256" release-inputs/prepared-notes.json | sha256sum --check --strict
       - uses: actions/download-artifact@v4
         with:
-          pattern: desktop-*
+          # Only the four OS/architecture artifacts, not notes or a previous manifest.
+          pattern: 'desktop-@(x86_64|aarch64)-*'
           path: release-artifacts
       - name: Validate aggregated 4-platform artifacts & unify SHA256SUMS.txt
         shell: bash
@@ -229,13 +281,17 @@ jobs:
           cat release-artifacts/*/SHA256SUMS-*.txt | sort -k2 > release-artifacts/SHA256SUMS.txt
           cat release-artifacts/SHA256SUMS.txt
       - name: Create signed Tauri v2 updater manifest (${{ needs.plan.outputs.manifest_name }})
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          MANIFEST: ${{ needs.plan.outputs.manifest_name }}
         run: |
-          node scripts/ci/create-updater-manifest.mjs release-artifacts "${{ needs.plan.outputs.tag }}" "${GITHUB_REPOSITORY}" --output "${{ needs.plan.outputs.manifest_name }}"
-          cat "release-artifacts/${{ needs.plan.outputs.manifest_name }}"
+          node scripts/ci/create-updater-manifest.mjs release-artifacts "$TAG" "$GITHUB_REPOSITORY" --prepared release-inputs/prepared-notes.json --output "$MANIFEST"
+          node scripts/ci/prepared-release-notes.mjs verify "$CHANNEL" "$TAG" release-inputs/prepared-notes.json "release-artifacts/$MANIFEST" "$GITHUB_REPOSITORY"
       - name: Upload updater manifest workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-updater-manifest
+          name: desktop-updater-manifest-${{ github.run_attempt }}
           path: |
             release-artifacts/${{ needs.plan.outputs.manifest_name }}
             release-artifacts/SHA256SUMS.txt
@@ -257,23 +313,69 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ needs.prepare-notes.outputs.commit }}
           name: ${{ needs.plan.outputs.channel == 'nightly' && 'DCC Buddy Nightly Preview' || format('DCC Buddy {0}', needs.plan.outputs.tag) }}
           draft: true
           prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
-          generate_release_notes: true
+          # With no body input this preserves the existing release-please/manual body.
+          # Regenerate technical notes only for a new, empty release below, not on retries.
+          generate_release_notes: false
           files: publish-flat/*
           fail_on_unmatched_files: true
-      - name: Verify updater manifest URLs against uploaded GitHub Release assets
+      - name: Read back the exact release manifest and verify bytes, notes and assets
+        id: readback
         if: needs.plan.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "${{ needs.plan.outputs.tag }}" --json assets --jq '[.assets[].name]' > asset-names.json
-          node scripts/ci/verify-updater-manifest.mjs "publish-flat/${{ needs.plan.outputs.manifest_name }}" asset-names.json
+          tag="${{ needs.plan.outputs.tag }}"
+          manifest="${{ needs.plan.outputs.manifest_name }}"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets,body > release-metadata.json
+          jq '[.assets[].name]' release-metadata.json > asset-names.json
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$manifest" --output downloaded-manifest.json
+          cmp -- "release-artifacts/$manifest" downloaded-manifest.json
+          node scripts/ci/prepared-release-notes.mjs verify "${{ needs.plan.outputs.channel }}" "$tag" release-inputs/prepared-notes.json downloaded-manifest.json "$GITHUB_REPOSITORY"
+          node scripts/ci/verify-updater-manifest.mjs downloaded-manifest.json asset-names.json
+          echo "manifest_sha256=$(sha256sum downloaded-manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Publish verified GitHub Release
         if: needs.plan.outputs.should_publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release edit "${{ needs.plan.outputs.tag }}" --draft=false --prerelease=${{ needs.plan.outputs.prerelease }}
+          tag="${{ needs.plan.outputs.tag }}"
+          jq -j '.body // ""' release-metadata.json > technical-notes.md
+          if ! grep -q '[^[:space:]]' technical-notes.md; then
+            gh api --method POST "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+              -f "tag_name=${tag}" -f "target_commitish=$(git rev-parse HEAD)" --jq '.body' > technical-notes.md
+          fi
+          node scripts/ci/release-notes.mjs github-body release-inputs/prepared-notes.json technical-notes.md > release-body.md
+          gh release edit "${tag}" --notes-file release-body.md --draft=false --prerelease=${{ needs.plan.outputs.prerelease }}
+
+  public-feed:
+    name: Check the public Desktop update channel (read only)
+    needs: [plan, prepare-notes, publish]
+    if: needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-notes.outputs.commit }}
+          persist-credentials: false
+      - name: Compare the anonymous updater response with the verified release asset
+        env:
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          EXPECTED_SHA256: ${{ needs.publish.outputs.manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          node scripts/ci/check-public-updater-feed.mjs "$CHANNEL" "$version" "$EXPECTED_SHA256" > public-feed-receipt.json
+          cat public-feed-receipt.json
+          {
+            echo '### Public channel receipt (metadata only; no installer downloaded)'
+            echo '```json'
+            cat public-feed-receipt.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

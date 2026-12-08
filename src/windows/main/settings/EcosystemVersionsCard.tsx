@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   ArrowUpCircle,
   CheckCircle2,
@@ -30,6 +31,7 @@ import type {
  * - `dcc-mcp-desktop` (Tauri v2 Desktop Control Plane)
  */
 export function EcosystemVersionsCard() {
+  const { t } = useTranslation();
   const { showToast } = useWorkbenchStore();
   const [policy, setPolicy] = useState<EcosystemUpdatePolicy>({
     auto_upgrade_enabled: true,
@@ -52,41 +54,36 @@ export function EcosystemVersionsCard() {
 
   const handleToggleGlobalAuto = async (enabled: boolean) => {
     try {
-      useDesktopUpdaterStore.getState().setAutoUpdateEnabled(enabled);
       const snap = await updateEcosystemPolicy({ auto_upgrade_enabled: enabled });
       setPolicy(snap.policy);
       setComponents(snap.components);
       showToast(enabled ? '已开启全生态组件后台自动静默升级' : '已关闭后台自动升级（仅手动触发）');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '更新自动升级策略失败');
+    } catch {
+      showToast(t('desktopUpdate.ecosystemError'));
     }
   };
 
   const handleChannelChange = async (channel: 'stable' | 'nightly') => {
     try {
-      void useDesktopUpdaterStore.getState().setChannel(channel);
       const snap = await updateEcosystemPolicy({ channel });
       setPolicy(snap.policy);
       setComponents(snap.components);
       showToast(`已切换更新通道至 ${channel === 'stable' ? 'Stable 正式版' : 'Nightly 预览版'}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '切换通道失败');
+    } catch {
+      showToast(t('desktopUpdate.ecosystemError'));
     }
   };
 
   const handleToggleComponentAuto = async (componentId: string, enabled: boolean) => {
     try {
-      if (componentId === 'dcc-mcp-desktop' || componentId === 'desktop') {
-        useDesktopUpdaterStore.getState().setAutoUpdateEnabled(enabled);
-      }
       const snap = await updateEcosystemPolicy({
         component_id: componentId,
         component_auto_upgrade: enabled,
       });
       setPolicy(snap.policy);
       setComponents(snap.components);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '更新组件策略失败');
+    } catch {
+      showToast(t('desktopUpdate.ecosystemError'));
     }
   };
 
@@ -99,8 +96,8 @@ export function EcosystemVersionsCard() {
       setComponents(snap.components);
       const count = snap.components.filter((c) => c.update_available).length;
       showToast(count > 0 ? `检测到 ${count} 个组件有新版本可升级` : '所有核心生态组件均已是最新版本');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : '检查版本更新失败');
+    } catch {
+      showToast(t('desktopUpdate.ecosystemError'));
     } finally {
       setChecking(false);
     }
@@ -109,20 +106,12 @@ export function EcosystemVersionsCard() {
   const handleUpgradeComponent = async (comp: EcosystemComponentCard) => {
     setUpgradingId(comp.id);
     try {
-      if (comp.id === 'dcc-mcp-desktop' || comp.id === 'desktop') {
-        const updater = useDesktopUpdaterStore.getState();
-        await updater.checkForUpdate({ silentAutoInstall: false });
-        if (useDesktopUpdaterStore.getState().phase === 'available') {
-          await useDesktopUpdaterStore.getState().installUpdate({ restartAfterInstall: true });
-          return;
-        }
-      }
       const res = await upgradeEcosystemComponent(comp.id);
       setPolicy(res.policy);
       setComponents(res.components);
-      showToast(res.message || `${comp.name} 升级校验已完成`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : `${comp.name} 升级失败`);
+      showToast(`${comp.name} 升级校验已完成`);
+    } catch {
+      showToast(t('desktopUpdate.ecosystemError'));
     } finally {
       setUpgradingId(null);
     }
@@ -137,7 +126,7 @@ export function EcosystemVersionsCard() {
             <span>生态核心组件版本与后台自动升级</span>
           </h2>
           <p className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
-            统一管理 `dcc-mcp`、`dcc-cua`、`agent-buddy`、`cuemesh` 与桌面客户端版本；支持开启后台静默升级或随时关闭锁定当前版本。
+            {t('desktopUpdate.ecosystemScope')}
           </p>
         </div>
 
@@ -212,6 +201,7 @@ export function EcosystemVersionsCard() {
       <div className="divide-y divide-[var(--dcc-divider)] overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)]">
         {components.map((comp) => {
           const isBusy = upgradingId === comp.id;
+          const isDesktop = comp.id === 'dcc-mcp-desktop' || comp.id === 'desktop';
           return (
             <div
               key={comp.id}
@@ -223,7 +213,7 @@ export function EcosystemVersionsCard() {
                   <code className="rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[11px] text-[var(--dcc-text)]">
                     {comp.installed_version ? `v${comp.installed_version}` : '未安装'}
                   </code>
-                  {comp.update_available && comp.latest_version ? (
+                  {isDesktop ? null : comp.update_available && comp.latest_version ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#38bdf8]/15 px-2 py-0.5 font-mono-tabular text-[10.5px] font-medium text-[#38bdf8]">
                       <ArrowUpCircle size={11} />
                       <span>可升级至 v{comp.latest_version}</span>
@@ -251,7 +241,11 @@ export function EcosystemVersionsCard() {
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2.5">
+              {isDesktop ? (
+                <a href="#desktop-updates" className="inline-flex min-h-8 items-center rounded px-2 text-[11.5px] font-medium text-[var(--dcc-secondary)] underline underline-offset-2 hover:text-[var(--dcc-text)]">
+                  {t('desktopUpdate.manageDesktop')}
+                </a>
+              ) : <div className="flex shrink-0 items-center gap-2.5">
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--dcc-secondary)]">
                   <input
                     type="checkbox"
@@ -276,7 +270,7 @@ export function EcosystemVersionsCard() {
                   )}
                   <span>{comp.installed_version ? '检查/升级' : '安装组件'}</span>
                 </button>
-              </div>
+              </div>}
             </div>
           );
         })}

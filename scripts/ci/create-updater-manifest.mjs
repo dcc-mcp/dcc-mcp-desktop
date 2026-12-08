@@ -1,16 +1,22 @@
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { releaseVersion, resolveReleaseNotes } from './release-notes.mjs';
+import { readPreparedNotes } from './prepared-release-notes.mjs';
 
 const args = process.argv.slice(2);
 const positional = [];
 let outputName = 'latest.json';
-let changelogPath = path.resolve('CHANGELOG.md');
+let changelogPath;
+let preparedPath;
 let allowOptionalTargets = false;
 
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--output' && args[i + 1]) {
     outputName = args[i + 1];
     i += 1;
+  } else if (args[i] === '--prepared') {
+    preparedPath = args[++i];
+    if (!preparedPath || preparedPath.startsWith('--')) throw new Error('--prepared requires a prepared notes file');
   } else if (args[i] === '--changelog' && args[i + 1]) {
     changelogPath = path.resolve(args[i + 1]);
     i += 1;
@@ -29,7 +35,7 @@ const [
 
 if (!artifactRoot || !tag) {
   throw new Error(
-    'usage: node scripts/ci/create-updater-manifest.mjs <artifact-root> <release-tag> [owner/repo] [--output latest.json]',
+    'usage: node scripts/ci/create-updater-manifest.mjs <artifact-root> <release-tag> [owner/repo] [--output latest.json] [--prepared notes.json | --changelog path]',
   );
 }
 
@@ -39,27 +45,6 @@ const files = rawFiles.map((f) => f.replace(/\\/g, '/'));
 
 // GitHub replaces whitespace in an uploaded asset name with a period.
 const releaseAssetName = (fileName) => fileName.replace(/\s+/g, '.');
-
-/**
- * Extract release notes for `version` from `CHANGELOG.md` when available.
- */
-async function resolveReleaseNotes(cleanVersion, rawTag) {
-  try {
-    const changelog = await readFile(changelogPath, 'utf8');
-    const escaped = cleanVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const sectionRegex = new RegExp(
-      `^##\\s+\\[?v?${escaped}\\]?[^\\n]*\\n([\\s\\S]*?)(?=^##\\s+\\[?v?\\d|(?![\\s\\S]))`,
-      'm',
-    );
-    const match = changelog.match(sectionRegex);
-    if (match?.[1]?.trim()) {
-      return match[1].trim();
-    }
-  } catch {
-    // Fall back to concise tag headline when CHANGELOG.md is absent
-  }
-  return `DCC Buddy ${rawTag}`;
-}
 
 /**
  * Platform descriptors covering all 4 desktop targets plus Tauri v2 installer-specific keys
@@ -101,11 +86,18 @@ const platformSpecs = [
 // Fallback for legacy single-arch macOS `.app.tar.gz` without arch tag in path
 const fallbackDarwinApp = (f) => f.endsWith('.app.tar.gz');
 
-const version = tag.replace(/^v/, '').trim();
-const notes = await resolveReleaseNotes(version, tag);
+// A rolling tag is a download address, not a version. Use the very same
+// checkout/package identity that check-version verified before bundling.
+const version = releaseVersion(tag === 'nightly'
+  ? JSON.parse(await readFile('package.json', 'utf8')).version
+  : tag);
+if (preparedPath && changelogPath) throw new Error('Cannot override prepared release notes with --changelog');
+const fields = preparedPath
+  ? await readPreparedNotes(preparedPath, tag === 'nightly' ? 'nightly' : 'stable', tag)
+  : await resolveReleaseNotes(version, { changelog: changelogPath }); // Legacy/offline callers.
 const manifest = {
   version,
-  notes,
+  ...fields,
   pub_date: new Date().toISOString(),
   platforms: {},
 };

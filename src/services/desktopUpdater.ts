@@ -9,6 +9,7 @@
  */
 
 import { create } from 'zustand';
+import { version as bundledVersion } from '../../package.json';
 import { isTauriShell } from '../platform/platformAdapter';
 
 export type DesktopReleaseChannel = 'stable' | 'nightly';
@@ -25,6 +26,8 @@ export type DesktopUpdaterPhase =
   | 'web-mode'
   | 'error';
 
+export type DesktopUpdateNotesI18n = Partial<Record<'en-US' | 'zh-CN' | 'ja-JP', string>>;
+
 export interface DesktopUpdateCheckResult {
   channel: DesktopReleaseChannel;
   endpoint: string;
@@ -32,6 +35,7 @@ export interface DesktopUpdateCheckResult {
   available: boolean;
   availableVersion?: string | null;
   notes?: string | null;
+  notesI18n?: DesktopUpdateNotesI18n | null;
   pubDate?: string | null;
   downloadUrl?: string | null;
   target?: string | null;
@@ -50,11 +54,13 @@ export interface DesktopUpdateProgressPayload {
 export interface DesktopUpdaterState {
   phase: DesktopUpdaterPhase;
   channel: DesktopReleaseChannel;
+  autoCheckEnabled: boolean;
   autoUpdateEnabled: boolean;
   checkIntervalMinutes: number;
   currentVersion: string;
   availableVersion: string | null;
   notes: string | null;
+  notesI18n: DesktopUpdateNotesI18n | null;
   pubDate: string | null;
   endpoint: string;
   percent: number;
@@ -65,6 +71,7 @@ export interface DesktopUpdaterState {
   bannerDismissedVersion: string | null;
 
   setChannel: (channel: DesktopReleaseChannel, recheck?: boolean) => Promise<void>;
+  setAutoCheckEnabled: (enabled: boolean) => void;
   setAutoUpdateEnabled: (enabled: boolean) => void;
   setCheckIntervalMinutes: (minutes: number) => void;
   dismissBanner: () => void;
@@ -73,6 +80,7 @@ export interface DesktopUpdaterState {
 }
 
 const STORAGE_CHANNEL_KEY = 'dcc_desktop_update_channel';
+const STORAGE_CHECK_KEY = 'dcc_desktop_auto_check';
 const STORAGE_AUTO_KEY = 'dcc_desktop_auto_update';
 const STORAGE_INTERVAL_KEY = 'dcc_desktop_update_interval_min';
 
@@ -93,17 +101,17 @@ function readStoredChannel(): DesktopReleaseChannel {
   return 'stable';
 }
 
-function readStoredAutoUpdate(): boolean {
+function readStoredFlag(key: string, fallback: boolean): boolean {
   try {
     if (typeof window !== 'undefined') {
-      const raw = window.localStorage.getItem(STORAGE_AUTO_KEY);
+      const raw = window.localStorage.getItem(key);
       if (raw === 'false') return false;
       if (raw === 'true') return true;
     }
   } catch {
     // Ignore storage restriction
   }
-  return true;
+  return fallback;
 }
 
 function readStoredInterval(): number {
@@ -170,14 +178,14 @@ async function ensureProgressListener(): Promise<void> {
     const { listen } = await import('@tauri-apps/api/event');
     await listen<DesktopUpdateProgressPayload>('desktop://updater-progress', (event) => {
       const payload = event.payload;
-      if (!payload) return;
+      const state = useDesktopUpdaterStore.getState();
+      if (!payload || payload.version !== state.availableVersion ||
+          (state.phase !== 'downloading' && state.phase !== 'installing')) return;
+      // The command's return is authoritative. Its advisory 'ready' event
+      // must not unlock a second check/install while the command is in flight.
+      if (payload.phase === 'ready') return;
       useDesktopUpdaterStore.setState({
-        phase:
-          payload.phase === 'installing'
-            ? 'installing'
-            : payload.phase === 'ready'
-              ? 'ready'
-              : 'downloading',
+        phase: payload.phase === 'installing' ? 'installing' : 'downloading',
         percent: payload.percent,
         downloadedBytes: payload.downloadedBytes,
         totalBytes: payload.totalBytes ?? null,
@@ -188,17 +196,27 @@ async function ensureProgressListener(): Promise<void> {
   }
 }
 
+const emptyRelease = { availableVersion: null, notes: null, notesI18n: null, pubDate: null };
 const initialChannel = readStoredChannel();
+// Checking a different channel waits for the old transport call, but must never
+// publish its result (even if the user switches away and then switches back).
+let channelRevision = 0;
+let policyRevision = 0;
+let pendingCheck: { revision: number; backgroundOnly: boolean; promise: Promise<void> } | null = null;
+
+function installAllowed(revision: number): boolean {
+  const state = useDesktopUpdaterStore.getState();
+  return revision === policyRevision && state.autoCheckEnabled && state.autoUpdateEnabled;
+}
 
 export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => ({
   phase: 'idle',
   channel: initialChannel,
-  autoUpdateEnabled: readStoredAutoUpdate(),
+  autoCheckEnabled: readStoredFlag(STORAGE_CHECK_KEY, true),
+  autoUpdateEnabled: readStoredFlag(STORAGE_AUTO_KEY, false),
   checkIntervalMinutes: readStoredInterval(),
-  currentVersion: '0.1.1',
-  availableVersion: null,
-  notes: null,
-  pubDate: null,
+  currentVersion: bundledVersion,
+  ...emptyRelease,
   endpoint: endpointForChannel(initialChannel),
   percent: 0,
   downloadedBytes: 0,
@@ -207,24 +225,37 @@ export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => 
   errorMessage: null,
   bannerDismissedVersion: null,
 
-  setChannel: async (channel, recheck = true) => {
-    writeStorage(STORAGE_CHANNEL_KEY, channel);
-    set({
-      channel,
-      endpoint: endpointForChannel(channel),
-      errorMessage: null,
-    });
+  setChannel: async (channel, recheck = get().autoCheckEnabled) => {
+    const { phase } = get();
+    if (phase === 'downloading' || phase === 'installing') return;
+    if (get().channel !== channel) {
+      channelRevision++;
+      writeStorage(STORAGE_CHANNEL_KEY, channel);
+      set({
+        channel, phase: 'idle', endpoint: endpointForChannel(channel), ...emptyRelease,
+        percent: 0, downloadedBytes: 0, totalBytes: null, lastCheckedAt: null,
+        bannerDismissedVersion: null, errorMessage: null,
+      });
+    }
     if (recheck) {
       await get().checkForUpdate({ silentAutoInstall: false });
     }
   },
 
+  setAutoCheckEnabled: (enabled) => {
+    if (enabled !== get().autoCheckEnabled) policyRevision++;
+    writeStorage(STORAGE_CHECK_KEY, String(enabled));
+    set({ autoCheckEnabled: enabled });
+  },
+
   setAutoUpdateEnabled: (enabled) => {
+    if (enabled !== get().autoUpdateEnabled) policyRevision++;
     writeStorage(STORAGE_AUTO_KEY, String(enabled));
     set({ autoUpdateEnabled: enabled });
   },
 
   setCheckIntervalMinutes: (minutes) => {
+    if (!Number.isFinite(minutes)) return;
     const clamped = Math.max(5, Math.min(1440, Math.round(minutes)));
     writeStorage(STORAGE_INTERVAL_KEY, String(clamped));
     set({ checkIntervalMinutes: clamped });
@@ -235,153 +266,141 @@ export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => 
   },
 
   checkForUpdate: async (options) => {
-    const current = get();
-    if (current.phase === 'downloading' || current.phase === 'installing') {
-      return;
-    }
-
+    const { channel, phase, autoCheckEnabled } = get();
+    const background = options?.silentAutoInstall === true;
+    if ((background && !autoCheckEnabled) || phase === 'downloading' || phase === 'installing') return;
     if (!testInvokeOverride && !isTauriShell()) {
-      set({
-        phase: 'web-mode',
-        lastCheckedAt: new Date().toISOString(),
-        errorMessage: null,
-      });
+      set({ ...emptyRelease, phase: 'web-mode', lastCheckedAt: new Date().toISOString(), errorMessage: null });
       return;
     }
 
-    set({ phase: 'checking', errorMessage: null, percent: 0 });
+    const revision = channelRevision;
+    const policy = policyRevision;
+    while (pendingCheck) {
+      if (pendingCheck.revision === revision) {
+        // Coalescing a Check now click must never upgrade it to an install.
+        if (!background) pendingCheck.backgroundOnly = false;
+        return pendingCheck.promise;
+      }
+      await pendingCheck.promise;
+      if (revision !== channelRevision || (background && policy !== policyRevision)) return;
+    }
 
-    try {
-      const res = await invokeTauri<DesktopUpdateCheckResult>('check_desktop_app_update', {
-        channel: current.channel,
-      });
-      const nowIso = new Date().toISOString();
-
-      if (res.error) {
-        set({
-          phase: 'error',
-          currentVersion: res.currentVersion || current.currentVersion,
-          endpoint: res.endpoint || current.endpoint,
-          lastCheckedAt: nowIso,
-          errorMessage: res.error,
-        });
+    // Publish the shared promise before any synchronous store subscribers run.
+    const job = { revision, backgroundOnly: background, promise: null as Promise<void> };
+    pendingCheck = job;
+    job.promise = Promise.resolve().then(async () => {
+      if (revision !== channelRevision) return;
+      if (job.backgroundOnly && !get().autoCheckEnabled) {
+        set({ phase: 'idle' });
         return;
       }
-
-      if (res.noReleasePublished) {
-        set({
-          phase: 'no-release',
-          currentVersion: res.currentVersion || current.currentVersion,
-          endpoint: res.endpoint || current.endpoint,
-          availableVersion: null,
-          notes: null,
-          pubDate: null,
-          lastCheckedAt: nowIso,
-          errorMessage: null,
-        });
-        return;
-      }
-
-      if (res.available && res.availableVersion) {
-        set({
-          phase: 'available',
-          currentVersion: res.currentVersion || current.currentVersion,
-          endpoint: res.endpoint || current.endpoint,
-          availableVersion: res.availableVersion,
-          notes: res.notes ?? null,
-          pubDate: res.pubDate ?? null,
-          lastCheckedAt: nowIso,
-          errorMessage: null,
-        });
-
-        if (options?.silentAutoInstall && get().autoUpdateEnabled) {
-          await get().installUpdate({ restartAfterInstall: true });
+      try {
+        const result = await invokeTauri<DesktopUpdateCheckResult>('check_desktop_app_update', { channel });
+        if (revision !== channelRevision) return;
+        if (result.channel !== channel) throw new Error('Unexpected desktop update channel');
+        const summary = {
+          currentVersion: result.currentVersion || get().currentVersion,
+          endpoint: result.endpoint || endpointForChannel(channel),
+          lastCheckedAt: new Date().toISOString(),
+        };
+        if (result.error || result.noReleasePublished || !result.available || !result.availableVersion) {
+          set({
+            ...summary, ...emptyRelease, errorMessage: result.error || null,
+            phase: result.error ? 'error' : result.noReleasePublished ? 'no-release' : 'current',
+          });
+          return;
         }
-      } else {
         set({
-          phase: 'current',
-          currentVersion: res.currentVersion || current.currentVersion,
-          endpoint: res.endpoint || current.endpoint,
-          availableVersion: null,
-          notes: null,
-          pubDate: null,
-          lastCheckedAt: nowIso,
-          errorMessage: null,
+          ...summary, phase: 'available', errorMessage: null, availableVersion: result.availableVersion,
+          notes: result.notes ?? null, notesI18n: result.notesI18n ?? null, pubDate: result.pubDate ?? null,
         });
+        if (job.backgroundOnly && revision === channelRevision && installAllowed(policy)) {
+          await installCheckedUpdate(true, () => job.backgroundOnly && installAllowed(policy));
+        }
+      } catch (cause) {
+        if (revision === channelRevision) {
+          set({ ...emptyRelease, phase: 'error', lastCheckedAt: new Date().toISOString(),
+            errorMessage: cause instanceof Error ? cause.message : String(cause) });
+        }
       }
-    } catch (cause) {
-      set({
-        phase: 'error',
-        lastCheckedAt: new Date().toISOString(),
-        errorMessage: cause instanceof Error ? cause.message : String(cause),
-      });
-    }
+    }).finally(() => { pendingCheck = null; });
+    set({ ...emptyRelease, phase: 'checking', errorMessage: null, percent: 0 });
+    return job.promise;
   },
 
-  installUpdate: async (options) => {
-    const current = get();
-    if (current.phase === 'downloading' || current.phase === 'installing') {
-      return;
-    }
-    if (!testInvokeOverride && !isTauriShell()) {
-      return;
-    }
-
-    await ensureProgressListener();
-    set({
-      phase: 'downloading',
-      percent: 1,
-      downloadedBytes: 0,
-      totalBytes: null,
-      errorMessage: null,
-    });
-
-    try {
-      await invokeTauri<{ installed: boolean; version: string; restarting: boolean }>(
-        'install_desktop_app_update',
-        {
-          channel: current.channel,
-          restartAfterInstall: options?.restartAfterInstall ?? true,
-        },
-      );
-      set({ phase: 'ready', percent: 100 });
-    } catch (cause) {
-      set({
-        phase: 'error',
-        errorMessage: cause instanceof Error ? cause.message : String(cause),
-      });
-    }
-  },
+  installUpdate: (options) => installCheckedUpdate(options?.restartAfterInstall ?? true),
 }));
 
-let daemonCleanup: (() => void) | null = null;
-
-/**
- * Start the idempotent background update checker inside Tauri desktop windows.
- * Safe to invoke from `useEffect` in either `DesktopApp` or `MainWorkbench`.
- */
-export function startDesktopAutoUpdateDaemon(): () => void {
-  if (typeof window === 'undefined' || !isTauriShell()) {
-    return () => {};
+async function installCheckedUpdate(restartAfterInstall: boolean, stillAllowed = () => true): Promise<void> {
+  const { getState, setState } = useDesktopUpdaterStore;
+  const { phase, channel, availableVersion } = getState();
+  if (phase !== 'available' || !availableVersion || (!testInvokeOverride && !isTauriShell())) return;
+  // Claim the target before awaiting listener setup so two buttons cannot start two installs.
+  setState({ phase: 'downloading', percent: 1, downloadedBytes: 0, totalBytes: null, errorMessage: null });
+  try {
+    await ensureProgressListener();
+    if (!stillAllowed()) {
+      setState({ phase: 'available', percent: 0 });
+      return;
+    }
+    await invokeTauri('install_desktop_app_update', { channel, expectedVersion: availableVersion, restartAfterInstall });
+    setState({ phase: 'ready', percent: 100 });
+  } catch (cause) {
+    setState({ phase: 'error', errorMessage: cause instanceof Error ? cause.message : String(cause) });
   }
-  if (daemonCleanup) {
-    return daemonCleanup;
+}
+
+type UpdateClock = Pick<Window, 'setTimeout' | 'clearTimeout'>;
+let schedule: { owners: number; dispose: () => void } | null = null;
+
+/** Attach one owner to the native updater's shared, testable timer loop. */
+export function attachDesktopUpdateSchedule(clock: UpdateClock): () => void {
+  if (!schedule) {
+    let timer: number | undefined;
+    let active = true;
+    const stopTimer = () => {
+      if (timer !== undefined) clock.clearTimeout(timer);
+      timer = undefined;
+    };
+    const arm = (delay: number) => {
+      stopTimer();
+      if (!active || !useDesktopUpdaterStore.getState().autoCheckEnabled) return;
+      timer = clock.setTimeout(() => {
+        const state = useDesktopUpdaterStore.getState();
+        if (!active || !state.autoCheckEnabled) return;
+        // Only the daemon requests silent installation; the store verifies the
+        // current policy as well as the captured policy before native dispatch.
+        arm(state.checkIntervalMinutes * 60_000);
+        void state.checkForUpdate({ silentAutoInstall: true });
+      }, delay);
+    };
+    const unsubscribe = useDesktopUpdaterStore.subscribe((state, previous) => {
+      if (state.autoCheckEnabled !== previous.autoCheckEnabled) arm(6000);
+      else if (state.checkIntervalMinutes !== previous.checkIntervalMinutes) arm(state.checkIntervalMinutes * 60_000);
+    });
+    arm(6000);
+    schedule = { owners: 0, dispose() {
+      active = false;
+      stopTimer();
+      unsubscribe();
+      policyRevision++; // an outstanding background check cannot install after final unmount
+    } };
   }
-
-  const initialTimer = window.setTimeout(() => {
-    const store = useDesktopUpdaterStore.getState();
-    void store.checkForUpdate({ silentAutoInstall: store.autoUpdateEnabled });
-  }, 6000);
-
-  const periodicTimer = window.setInterval(() => {
-    const store = useDesktopUpdaterStore.getState();
-    void store.checkForUpdate({ silentAutoInstall: store.autoUpdateEnabled });
-  }, Math.max(5, useDesktopUpdaterStore.getState().checkIntervalMinutes) * 60_000);
-
-  daemonCleanup = () => {
-    window.clearTimeout(initialTimer);
-    window.clearInterval(periodicTimer);
-    daemonCleanup = null;
+  const attached = schedule;
+  attached.owners++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    if (--attached.owners === 0) {
+      attached.dispose();
+      schedule = null;
+    }
   };
-  return daemonCleanup;
+}
+
+/** DesktopApp and MainWorkbench may be mounted independently or together. */
+export function startDesktopAutoUpdateDaemon(): () => void {
+  return typeof window !== 'undefined' && isTauriShell() ? attachDesktopUpdateSchedule(window) : () => {};
 }

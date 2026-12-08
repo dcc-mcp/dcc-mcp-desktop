@@ -304,5 +304,60 @@
     "toastInstalled": "プラグインを導入・有効化しました：{{name}}",
     "toastUninstalled": "プラグインを解除しました：{{name}}",
     "toastConfigured": "プラグイン設定を保存しました：{{name}}"
+  },
+  "desktopUpdate": {
+    "title": "DCC Buddy デスクトップの更新",
+    "installed": "インストール済み：v{{version}}",
+    "checkNow": "今すぐ確認",
+    "channel": "リリースチャンネル",
+    "channels": {
+      "stable": "Stable（安定版）",
+      "nightly": "Nightly（開発版）"
+    },
+    "autoCheck": "更新を自動で確認",
+    "autoCheckHint": "DCC Buddy の起動中に新しいバージョンを確認します。オフでも手動で確認できます。",
+    "interval": "確認間隔",
+    "minutes": "{{minutes}} 分ごと",
+    "autoInstall": "自動でインストールして再起動",
+    "autoInstallHint": "自動確認で更新が見つかったら、確認を求めずにダウンロードとインストールを行い、DCC Buddy を再起動します。",
+    "autoInstallPaused": "自動確認がオフのため一時停止中です。手動で確認してもインストールは行いません。",
+    "whatsNew": "v{{version}} の変更点",
+    "emptyNotes": "このバージョンのリリースノートはありません。",
+    "shortenedNotes": "長いリリースノートは一部のみ表示しています。",
+    "markdown": {
+      "table": "リリースノートの表",
+      "complete": "完了",
+      "incomplete": "未完了",
+      "simplified": "この部分はプレーンテキストで表示しています。"
+    },
+    "fallbackLanguage": "{{language}}のノートを表示しています",
+    "originalNotes": "元のリリースノートを表示しています",
+    "languages": {
+      "en-US": "英語",
+      "zh-CN": "簡体字中国語",
+      "ja-JP": "日本語"
+    },
+    "install": "インストールして再起動",
+    "releaseHistory": "GitHub で過去のリリースを見る",
+    "historyError": "GitHub を開けませんでした。ブラウザーでリンクを開いてください。",
+    "lastChecked": "最終確認：{{time}}",
+    "banner": "DCC Buddy デスクトップの更新通知",
+    "dismiss": "このバージョンの通知を閉じる",
+    "downloadProgress": "更新のダウンロード進行状況",
+    "status": {
+      "idle": "まだ更新を確認していません。",
+      "checking": "{{channel}} チャンネルを確認中…",
+      "available": "DCC Buddy v{{version}} が利用できます。",
+      "downloading": "v{{version}} をダウンロード中…",
+      "installing": "v{{version}} をインストール中…",
+      "ready": "v{{version}} をインストールしました。DCC Buddy を再起動中…",
+      "current": "{{channel}} チャンネルの最新版を使用しています。",
+      "no-release": "{{channel}} チャンネルでは、この環境向けの更新は公開されていません。",
+      "web-mode": "デスクトップの更新を確認・インストールするには、デスクトップアプリを開いてください。",
+      "error": "更新処理を完了できませんでした。接続を確認してから「今すぐ確認」をもう一度押してください。"
+    },
+    "ecosystemScope": "ツールとランタイムの更新を管理します。デスクトップアプリの更新は専用の設定で管理します。",
+    "manageDesktop": "デスクトップの更新を確認",
+    "ecosystemError": "コンポーネントの更新リクエストに失敗しました。ランタイムへの接続を確認してから、もう一度お試しください。"
   }
 }

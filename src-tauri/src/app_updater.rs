@@ -9,6 +9,7 @@
 //!   so open child binary handles never block installer file replacement.
 
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Url, Wry};
 use tauri_plugin_updater::UpdaterExt;
@@ -43,6 +44,22 @@ impl ReleaseChannel {
     }
 }
 
+/// Copy only bounded human-facing text from the exact manifest Tauri selected.
+/// Keep `notes` intact for older releases/clients; this metadata never selects
+/// an update endpoint, overrides a signature, or triggers installation.
+fn localized_notes(manifest: &serde_json::Value) -> Option<BTreeMap<String, String>> {
+    let translations = manifest.get("notes_i18n")?.as_object()?;
+    let mut notes = BTreeMap::new();
+    for locale in ["en-US", "zh-CN", "ja-JP"] {
+        if let Some(text) = translations.get(locale).and_then(|s| s.as_str()) {
+            if text.len() <= 16 * 1024 && !text.trim().is_empty() {
+                notes.insert(locale.to_owned(), text.trim().to_owned());
+            }
+        }
+    }
+    (!notes.is_empty()).then_some(notes)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopUpdateCheckResult {
@@ -52,6 +69,7 @@ pub struct DesktopUpdateCheckResult {
     pub available: bool,
     pub available_version: Option<String>,
     pub notes: Option<String>,
+    pub notes_i18n: Option<BTreeMap<String, String>>,
     pub pub_date: Option<String>,
     pub download_url: Option<String>,
     pub target: Option<String>,
@@ -136,6 +154,7 @@ pub async fn check_desktop_app_update(
                 available: false,
                 available_version: None,
                 notes: None,
+                notes_i18n: None,
                 pub_date: None,
                 download_url: None,
                 target: None,
@@ -152,6 +171,7 @@ pub async fn check_desktop_app_update(
             current_version,
             available: true,
             available_version: Some(update.version),
+            notes_i18n: localized_notes(&update.raw_json),
             notes: update.body,
             pub_date: update.date.map(|d| d.to_string()),
             download_url: Some(update.download_url.to_string()),
@@ -166,6 +186,7 @@ pub async fn check_desktop_app_update(
             available: false,
             available_version: None,
             notes: None,
+            notes_i18n: None,
             pub_date: None,
             download_url: None,
             target: None,
@@ -182,6 +203,7 @@ pub async fn check_desktop_app_update(
                 available: false,
                 available_version: None,
                 notes: None,
+                notes_i18n: None,
                 pub_date: None,
                 download_url: None,
                 target: None,
@@ -192,10 +214,19 @@ pub async fn check_desktop_app_update(
     }
 }
 
+fn require_previewed_version(expected: &str, actual: &str) -> Result<(), String> {
+    if !expected.is_empty() && expected == actual {
+        Ok(())
+    } else {
+        Err("The available version changed. Check for updates again before installing.".to_owned())
+    }
+}
+
 #[tauri::command]
 pub async fn install_desktop_app_update(
     app: AppHandle<Wry>,
     channel: Option<String>,
+    expected_version: String,
     restart_after_install: Option<bool>,
 ) -> Result<DesktopUpdateInstallResult, String> {
     let parsed_channel = ReleaseChannel::parse(channel.as_deref());
@@ -206,6 +237,7 @@ pub async fn install_desktop_app_update(
         return Err("No update is currently available on the selected channel.".to_string());
     };
 
+    require_previewed_version(&expected_version, &update.version)?;
     let target_version = update.version.clone();
     let mut downloaded: u64 = 0;
     let emit_app = app.clone();
@@ -297,6 +329,123 @@ pub fn prepare_for_desktop_update(app: AppHandle<Wry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // No windows, production profile or installer. Use the actual updater plugin's public
+    // builder on Tauri's mock runtime, with its ordinary HTTPS and SemVer policies intact.
+    fn metadata_app(version: &str) -> tauri::App<tauri::test::MockRuntime> {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.package_info_mut().version = version.parse().unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), config["plugins"]["updater"].clone());
+        tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap()
+    }
+
+    // Restored metadata is not proof that any package is authentic or installable. Stop at
+    // selection/preview (the plugin still enforces signed version binding on restoration).
+    fn assert_localized_restore(metadata: serde_json::Value) {
+        let app = metadata_app("0.0.0");
+        let updater = app
+            .updater_builder()
+            .target("windows-x86_64")
+            .configure_client(|_| panic!("restoring a manifest must not make a network request"))
+            .build()
+            .unwrap();
+        let update = updater.restore_update(metadata.clone()).unwrap().unwrap();
+        assert_eq!(Some(update.version.as_str()), metadata["version"].as_str());
+        assert_eq!(update.body.as_deref(), metadata["notes"].as_str());
+        assert!(update.body.as_ref().is_some_and(|n| !n.trim().is_empty()));
+        assert_eq!(update.raw_json, metadata);
+        let authored = metadata["notes_i18n"].as_object().unwrap();
+        let presented = localized_notes(&update.raw_json).unwrap();
+        assert_eq!(presented.len(), authored.len());
+        for (locale, note) in authored {
+            assert_eq!(presented[locale], note.as_str().unwrap().trim());
+        }
+        assert_eq!(update.target, "windows-x86_64");
+    }
+
+    #[test]
+    fn restores_offline_multilingual_metadata_through_tauri_updater() {
+        assert_localized_restore(serde_json::json!({
+            "version": "1.0.0", "notes": "## Updates\n- Native preview",
+            "notes_i18n": {"en-US":"## Updates\n- Native preview", "zh-CN":"## 更新\n- 本地预览", "ja-JP":"## 更新\n- プレビュー"},
+            "platforms": {"windows-x86_64": {"url": "https://example.invalid/not-a-package", "signature": "fixture-only"}}
+        }));
+    }
+
+    /// Point DCC_MCP_QA_UPDATER_MANIFEST at a producer-generated static JSON containing
+    /// authored notes, a future version (>0.0.0) and a Windows x64 entry. No network I/O.
+    #[test]
+    #[ignore = "requires an explicitly supplied producer-generated local manifest"]
+    fn restores_author_supplied_manifest_without_downloading_package() {
+        let path = std::env::var_os("DCC_MCP_QA_UPDATER_MANIFEST").expect("supply manifest path");
+        let bytes = std::fs::read(path).unwrap();
+        assert_localized_restore(serde_json::from_slice(&bytes).unwrap());
+    }
+
+    /// Opt-in read-only HTTPS regression; never run as a required offline CI check. Select
+    /// only the published v0.1.3 metadata from GitHub, not the installer it references.
+    #[test]
+    #[ignore = "requires network access to the official immutable v0.1.3 release manifest"]
+    fn checks_published_legacy_manifest_without_downloading_package() {
+        const MANIFEST: &str =
+            "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/v0.1.3/latest.json";
+        let app = metadata_app("0.1.2");
+        let updater = app
+            .updater_builder()
+            .target("windows-x86_64")
+            .endpoints(vec![MANIFEST.parse().unwrap()])
+            .unwrap()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let update = tauri::async_runtime::block_on(updater.check())
+            .unwrap()
+            .unwrap();
+        assert_eq!(update.version, "0.1.3");
+        assert!(update.body.as_ref().is_some_and(|n| !n.trim().is_empty()));
+        assert_eq!(update.body.as_deref(), update.raw_json["notes"].as_str());
+        assert!(localized_notes(&update.raw_json).is_none());
+    }
+
+    #[test]
+    fn do_not_install_an_unseen_replacement_version() {
+        assert!(require_previewed_version("0.1.4", "0.1.4").is_ok());
+        assert!(require_previewed_version("0.1.4", "0.1.5").is_err());
+        assert!(require_previewed_version("0.1.4", "0.1.4-beta.1").is_err());
+        assert!(require_previewed_version("", "0.1.4").is_err());
+    }
+
+    #[test]
+    fn localized_notes_copy_only_authored_bounded_text() {
+        let manifest = serde_json::json!({"version": "0.1.3", "notes": "legacy",
+            "notes_i18n": {"en-US": "  Notes  ", "zh-CN": "中文", "ja-JP": "あ".repeat(5500),
+                "unexpected-locale": "must not pass"}});
+        let result = localized_notes(&manifest).unwrap();
+        assert_eq!(result.len(), 2);
+        assert_eq!(result["en-US"], "Notes");
+        assert_eq!(result["zh-CN"], "中文");
+        assert_eq!(manifest["notes"], "legacy");
+    }
+
+    #[test]
+    fn malformed_or_legacy_manifest_does_not_fabricate_translations() {
+        for manifest in [
+            serde_json::json!({"notes": "legacy"}),
+            serde_json::json!({"notes_i18n": ["not a map"]}),
+            serde_json::json!({"notes_i18n": {"zh-CN": 123, "ja-JP": " \n"}}),
+        ] {
+            assert!(localized_notes(&manifest).is_none());
+        }
+    }
 
     #[test]
     fn resolves_stable_and_nightly_https_endpoints() {
