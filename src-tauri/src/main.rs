@@ -14,10 +14,11 @@ mod skill_exports;
 mod skills;
 mod tray;
 mod voice;
+mod window_frame;
 mod workbench_bridge;
 
 use std::sync::Arc;
-use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, Size, WindowEvent};
+use tauri::{Emitter, Manager, RunEvent, WindowEvent};
 
 fn start_gateway_in_background<R: tauri::Runtime>(
     manager: Arc<sidecar::SidecarManager<R>>,
@@ -81,6 +82,8 @@ fn run() {
     if start_portable_launcher().unwrap_or(false) {
         return;
     }
+    #[cfg(windows)]
+    let _ = window_frame::ensure_windows_headless_console();
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
         desktop_lifecycle::SingleInstanceBootstrap::Primary(state) => state,
         desktop_lifecycle::SingleInstanceBootstrap::DelegatedToRunningPeer => return,
@@ -142,7 +145,8 @@ fn run() {
             app.manage(Arc::new(voice::VoiceManager::default()));
             tray::install(app.handle())?;
             if let Some(window) = app.get_webview_window("main") {
-                fit_main_window_to_monitor(&window);
+                window_frame::install_windows_maximize_fix(&window);
+                window_frame::fit_main_window_to_monitor(&window);
                 let _ = window.unminimize();
                 let _ = window.show();
             }
@@ -226,30 +230,6 @@ fn run() {
             desktop_lifecycle::shutdown_all_subsystems(app, sidecarkit::ShutdownReason::AdminStop);
         }
     });
-}
-
-fn fit_main_window_to_monitor<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) {
-    let Ok(Some(monitor)) = window.current_monitor() else {
-        return;
-    };
-    let work_area = monitor.work_area();
-    let Ok(current_size) = window.outer_size() else {
-        return;
-    };
-    if current_size.width <= work_area.size.width && current_size.height <= work_area.size.height {
-        return;
-    }
-
-    let width = current_size
-        .width
-        .min(work_area.size.width.saturating_sub(32).max(1));
-    let height = current_size
-        .height
-        .min(work_area.size.height.saturating_sub(32).max(1));
-    let _ = window.set_size(Size::Physical(PhysicalSize::new(width, height)));
-    let x = work_area.position.x + ((work_area.size.width.saturating_sub(width) / 2) as i32);
-    let y = work_area.position.y + ((work_area.size.height.saturating_sub(height) / 2) as i32);
-    let _ = window.set_position(tauri::Position::Physical(PhysicalPosition::new(x, y)));
 }
 
 fn main() {

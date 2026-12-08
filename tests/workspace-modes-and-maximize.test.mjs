@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+import React, { act } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import renderer from 'react-test-renderer';
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+const require = createRequire(import.meta.url);
+
+async function bundleTsModule(entryRel) {
+  const result = await esbuild.build({
+    entryPoints: [path.join(repoRoot, entryRel)],
+    bundle: true,
+    jsx: 'automatic',
+    format: 'esm',
+    platform: 'node',
+    write: false,
+    plugins: [
+      {
+        name: 'resolve-bare-node-modules',
+        setup(build) {
+          build.onResolve({ filter: /\.\.\/i18n$/ }, () => ({
+            path: 'virtual-i18n',
+            namespace: 'stub-i18n',
+          }));
+          build.onLoad({ filter: /.*/, namespace: 'stub-i18n' }, () => ({
+            contents:
+              'export default { language: "zh-CN", t: (k) => k }; export const getLocaleMeta = () => ({ code: "zh-CN", nativeName: "简体中文" }); export const normalizeLocaleCode = (c) => c || "zh-CN"; export const setAppLocale = () => {};',
+            loader: 'js',
+          }));
+          build.onResolve({ filter: /^[^./]/ }, (args) => {
+            if (
+              args.kind === 'entry-point' ||
+              path.isAbsolute(args.path) ||
+              args.path.startsWith('@auroraview/agent-ui')
+            ) {
+              return null;
+            }
+            return {
+              path: pathToFileURL(require.resolve(args.path)).href,
+              external: true,
+            };
+          });
+        },
+      },
+    ],
+  });
+  const code = result.outputFiles[0].text;
+  return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+}
+
+test('workspaceModes defaults to muse and defines distinct faithful presets for muse, grok-bots, and codex-dots', async () => {
+  const mod = await bundleTsModule('src/config/workspaceModes.ts');
+
+  assert.equal(mod.DEFAULT_WORKSPACE_MODE, 'muse');
+  assert.deepEqual(
+    mod.WORKSPACE_MODE_LIST.map((m) => m.id),
+    ['muse', 'grok-bots', 'codex-dots'],
+  );
+
+  // Muse default: calm single personal agent, Spaces + Side Chats, no icon rail
+  const muse = mod.resolveEffectiveLayoutConfig('muse');
+  assert.equal(muse.minimalPersonalHeader, true);
+  assert.equal(muse.showSpacesShelf, true);
+  assert.equal(muse.showSideChats, true);
+  assert.equal(muse.showIconRail, false);
+  assert.equal(muse.defaultRightPaneOpen, false);
+  assert.equal(muse.recommendedChatSkin, 'muse-calm');
+
+  // Grok Bots: geometric avatars, persistent bot roster, no icon rail
+  const grok = mod.resolveEffectiveLayoutConfig('grok-bots');
+  assert.equal(grok.showBotGeometricAvatars, true);
+  assert.equal(grok.showIconRail, false);
+  assert.equal(grok.minimalPersonalHeader, false);
+
+  // Codex + Dots: slim icon rail, docked ongoing goal bar, context gauge, open right split
+  const codex = mod.resolveEffectiveLayoutConfig('codex-dots');
+  assert.equal(codex.showIconRail, true);
+  assert.equal(codex.defaultRightPaneOpen, true);
+  assert.equal(codex.showOngoingGoalBar, true);
+  assert.equal(codex.showComposerContextGauge, true);
+  assert.equal(codex.recommendedChatSkin, 'codex-minimal');
+
+  // User overrides layer cleanly over mode defaults and ignore undefined fields
+  const custom = mod.resolveEffectiveLayoutConfig('muse', {
+    showIconRail: true,
+    showOngoingGoalBar: true,
+    sidebarWidthPx: undefined,
+  });
+  assert.equal(custom.showIconRail, true);
+  assert.equal(custom.showOngoingGoalBar, true);
+  assert.equal(custom.sidebarWidthPx, muse.sidebarWidthPx);
+});
+
+test('bucketThreadsByRecency groups priority (running/pinned) and date buckets while excluding personal thread', async () => {
+  const mod = await bundleTsModule('src/config/workspaceModes.ts');
+  const now = new Date('2026-12-09T14:00:00Z');
+
+  const threads = [
+    { id: 'personal_voxy-lead', title: 'Personal', updatedAt: '2026-12-09T13:59:00Z' },
+    { id: 't-run', title: 'Running Job', running: true, updatedAt: '2026-12-01T10:00:00Z' },
+    { id: 't-pin', title: 'Pinned Note', pinned: true, updatedAt: '2026-12-01T09:00:00Z' },
+    { id: 't-today', title: 'Today Thread', updatedAt: '2026-12-09T12:00:00Z' },
+    { id: 't-yest', title: 'Yesterday Thread', updatedAt: '2026-12-08T12:00:00Z' },
+    { id: 't-week', title: 'Week Thread', updatedAt: '2026-12-05T12:00:00Z' },
+    { id: 't-old', title: 'Older Thread', updatedAt: '2026-11-10T12:00:00Z' },
+  ];
+
+  const groups = mod.bucketThreadsByRecency(threads, now, 'personal_voxy-lead');
+  assert.deepEqual(
+    groups.map((g) => g.key),
+    ['priority', 'today', 'yesterday', 'week', 'earlier'],
+  );
+  assert.deepEqual(
+    groups[0].threads.map((t) => t.id),
+    ['t-run', 't-pin'],
+  );
+  assert.equal(
+    groups.flatMap((g) => g.threads).some((t) => t.id === 'personal_voxy-lead'),
+    false,
+  );
+});
+
+test('BotGeometricAvatar renders deterministic matte SVG emblems and running indicator', async () => {
+  const { BotGeometricAvatar, BotActivityDots } = await bundleTsModule(
+    'src/components/BotGeometricAvatar.tsx',
+  );
+
+  for (const shape of ['circle', 'hexagon', 'diamond', 'triangle', 'rounded-square']) {
+    const html = renderToStaticMarkup(
+      React.createElement(BotGeometricAvatar, {
+        agentId: `bot-${shape}`,
+        name: 'Lighting TD',
+        shape,
+        running: shape === 'hexagon',
+      }),
+    );
+    assert.match(html, /<svg/);
+    assert.match(html, />L<\/text>/);
+  }
+
+  const dotsHtml = renderToStaticMarkup(React.createElement(BotActivityDots));
+  assert.match(dotsHtml, /dcc-bot-dot-1/);
+  assert.match(dotsHtml, /dcc-bot-dot-3/);
+});
+
+test('WorkspaceModeSettingsCard renders all 3 modes and granular sidebar/layout switches', async () => {
+  const { WorkspaceModeSettingsCard } = await bundleTsModule(
+    'src/windows/main/settings/WorkspaceModeSettingsCard.tsx',
+  );
+  const html = renderToStaticMarkup(React.createElement(WorkspaceModeSettingsCard));
+  assert.match(html, /data-mode-card="muse"/);
+  assert.match(html, /data-mode-card="grok-bots"/);
+  assert.match(html, /data-mode-card="codex-dots"/);
+  assert.match(html, /Muse 极简个人助理/);
+  assert.match(html, /Grok Bots 多智能体名册/);
+  assert.match(html, /Codex \+ Dots 研发工作台/);
+  assert.match(html, /role="switch"/);
+  assert.match(html, /Codex 输入框上方「进行中的目标」条/);
+});
+
+test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts cleanly', async () => {
+  // Bundle store + sidebar together so both share the same Zustand store instance
+  const entryCode = `
+    export { useWorkbenchStore } from './src/stores/useWorkbenchStore.ts';
+    export { WorkspaceModeSidebar } from './src/windows/main/WorkspaceModeSidebar.tsx';
+    export { MuseGoalsDrawer } from './src/windows/main/MuseGoalsDrawer.tsx';
+  `;
+  const result = await esbuild.build({
+    stdin: { contents: entryCode, resolveDir: repoRoot, loader: 'ts' },
+    bundle: true,
+    jsx: 'automatic',
+    format: 'esm',
+    platform: 'node',
+    write: false,
+    plugins: [
+      {
+        name: 'resolve-bare',
+        setup(build) {
+          build.onResolve({ filter: /\.\.\/i18n$/ }, () => ({
+            path: 'virtual-i18n',
+            namespace: 'stub-i18n',
+          }));
+          build.onLoad({ filter: /.*/, namespace: 'stub-i18n' }, () => ({
+            contents:
+              'export default { language: "zh-CN", t: (k) => k }; export const getLocaleMeta = () => ({ code: "zh-CN", nativeName: "简体中文" }); export const normalizeLocaleCode = (c) => c || "zh-CN"; export const setAppLocale = () => {};',
+            loader: 'js',
+          }));
+          build.onResolve({ filter: /^[^./]/ }, (args) => {
+            if (args.kind === 'entry-point' || path.isAbsolute(args.path) || args.path.startsWith('@auroraview/agent-ui')) {
+              return null;
+            }
+            return {
+              path: pathToFileURL(require.resolve(args.path)).href,
+              external: true,
+            };
+          });
+        },
+      },
+    ],
+  });
+  const mod = await import(
+    `data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`
+  );
+
+  const renderTreeJson = (element) => {
+    let tr;
+    act(() => {
+      tr = renderer.create(element);
+    });
+    const out = JSON.stringify(tr.toJSON());
+    act(() => {
+      tr.unmount();
+    });
+    return out;
+  };
+
+  // 1. Default Muse sidebar
+  act(() => {
+    mod.useWorkbenchStore.setState({
+      workspaceMode: 'muse',
+      sidebarCollapsed: false,
+      railView: 'home',
+    });
+  });
+  const museTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
+  assert.match(museTree, /Muse Personal Agent Sidebar/);
+  assert.match(museTree, /主对话/);
+  assert.match(museTree, /Spaces 空间/);
+  assert.match(museTree, /支线对话/);
+
+  // 2. Grok Bots sidebar
+  act(() => {
+    mod.useWorkbenchStore.getState().setWorkspaceMode('grok-bots');
+    mod.useWorkbenchStore.setState({ sidebarCollapsed: false, railView: 'home' });
+  });
+  const grokTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
+  assert.match(grokTree, /Grok Bots Roster Sidebar/);
+  assert.match(grokTree, /全部 Bots/);
+  assert.match(grokTree, /Connect Apps/);
+
+  // 3. Codex + Dots sidebar with priority thread
+  act(() => {
+    mod.useWorkbenchStore.getState().setWorkspaceMode('codex-dots');
+    mod.useWorkbenchStore.setState({
+      sidebarCollapsed: false,
+      railView: 'home',
+      threads: [
+        {
+          id: 'personal_voxy-lead',
+          agentId: 'voxy-lead',
+          title: 'Personal',
+          turns: [],
+          running: false,
+          updatedAt: new Date().toISOString(),
+        },
+        {
+          id: 'th-1',
+          agentId: 'voxy-lead',
+          title: '修复 Windows 最大化边界溢出',
+          turns: [],
+          running: true,
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+    });
+  });
+  const codexTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
+  assert.match(codexTree, /Codex \+ Dots Threads Sidebar/);
+  assert.match(codexTree, /新聊天/);
+  assert.match(codexTree, /Dots/);
+  assert.match(codexTree, /优先事项/);
+  assert.match(codexTree, /修复 Windows 最大化边界溢出/);
+
+  // 4. MuseGoalsDrawer opens with active goal
+  act(() => {
+    mod.useWorkbenchStore.setState({
+      goalsPanelOpen: true,
+      personalMemory: {
+        autonomy_tasks: [
+          {
+            id: 'goal-1',
+            title: '每日巡检在线 DCC 资产材质',
+            goal: '检查所有在线场景并输出报告',
+            status: 'active',
+            trigger_kind: 'idle',
+          },
+        ],
+      },
+    });
+  });
+  const goalsTree = renderTreeJson(React.createElement(mod.MuseGoalsDrawer));
+  assert.match(goalsTree, /目标与自主推进/);
+  assert.match(goalsTree, /每日巡检在线 DCC 资产材质/);
+});
+
+test('Windows frameless maximize fix and Tauri window capabilities contract are wired end-to-end', () => {
+  const windowFrameRs = fs.readFileSync(
+    path.join(repoRoot, 'src-tauri/src/window_frame.rs'),
+    'utf8',
+  );
+  assert.match(windowFrameRs, /WM_NCCALCSIZE/);
+  assert.match(windowFrameRs, /WM_GETMINMAXINFO/);
+  assert.match(windowFrameRs, /SetWindowSubclass/);
+  assert.match(windowFrameRs, /clamp_maximized_client_rect/);
+  assert.match(windowFrameRs, /compute_fitted_window_geometry/);
+
+  const mainRs = fs.readFileSync(path.join(repoRoot, 'src-tauri/src/main.rs'), 'utf8');
+  assert.match(mainRs, /mod window_frame;/);
+  assert.match(mainRs, /window_frame::install_windows_maximize_fix\(&window\)/);
+  assert.match(mainRs, /window_frame::fit_main_window_to_monitor\(&window\)/);
+
+  const caps = JSON.parse(
+    fs.readFileSync(path.join(repoRoot, 'src-tauri/capabilities/default.json'), 'utf8'),
+  );
+  for (const perm of [
+    'core:window:allow-is-maximized',
+    'core:window:allow-maximize',
+    'core:window:allow-unmaximize',
+    'core:window:allow-toggle-maximize',
+    'core:window:allow-set-size',
+  ]) {
+    assert.ok(caps.permissions.includes(perm), `Missing capability permission: ${perm}`);
+  }
+
+  const mainWorkbenchTsx = fs.readFileSync(
+    path.join(repoRoot, 'src/windows/main/MainWorkbench.tsx'),
+    'utf8',
+  );
+  assert.match(mainWorkbenchTsx, /flex h-full w-full flex-col overflow-hidden/);
+  assert.doesNotMatch(mainWorkbenchTsx, /flex h-screen w-screen flex-col overflow-hidden/);
+
+  const titlebarTsx = fs.readFileSync(
+    path.join(repoRoot, 'src/windows/main/TitlebarAndRail.tsx'),
+    'utf8',
+  );
+  assert.match(titlebarTsx, /subscribeWindowMaximized/);
+  assert.match(titlebarTsx, /onDoubleClick/);
+  assert.doesNotMatch(titlebarTsx, /switchWorkbenchMode/);
+  assert.doesNotMatch(titlebarTsx, />网关中心</);
+
+  // Headless Windows console guard prevents black cmd.exe / conhost popups for codex app-server
+  assert.match(windowFrameRs, /ensure_windows_headless_console/);
+  assert.match(windowFrameRs, /AllocConsoleWithOptions/);
+  assert.match(windowFrameRs, /ALLOC_CONSOLE_MODE_NO_WINDOW/);
+  assert.match(mainRs, /window_frame::ensure_windows_headless_console\(\)/);
+
+  // Main chat composer and settings copy must not surface internal `并行车道` / `车道` jargon
+  const composerTsx = fs.readFileSync(
+    path.join(repoRoot, 'src/windows/main/HybridComposer.tsx'),
+    'utf8',
+  );
+  assert.doesNotMatch(composerTsx, /并行车道/);
+  const mobileCardTsx = fs.readFileSync(
+    path.join(repoRoot, 'src/windows/main/settings/MobileHttpAccessCard.tsx'),
+    'utf8',
+  );
+  assert.doesNotMatch(mobileCardTsx, /车道/);
+});

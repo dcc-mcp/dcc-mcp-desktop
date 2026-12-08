@@ -2,10 +2,12 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
+  ArrowLeft,
   BookOpen,
   Check,
   ChevronDown,
   ChevronUp,
+  CircleDot,
   Compass,
   Copy,
   CornerUpLeft,
@@ -13,8 +15,15 @@ import {
   PanelLeft,
   PanelRight,
   PanelRightOpen,
+  Pin,
+  PinOff,
+  Plus,
+  SlidersHorizontal,
+  Sparkles,
+  Terminal,
 } from 'lucide-react';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
+import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
 import {
   DCC_ECOSYSTEM_CATALOG,
@@ -33,6 +42,10 @@ import {
   resolveMusePresencePhase,
   VoxyAvatar,
 } from '../../components/VoxyMascot';
+import {
+  resolveBotEmblemStyle,
+  resolveEffectiveLayoutConfig,
+} from '../../config/workspaceModes';
 import {
   resolveAgentDisplayName,
   resolveCurrentSurfaceSource,
@@ -75,6 +88,8 @@ function formatSourceBadge(
 
 function resolveAssistantSurfaceClass(chatSkin: ChatSkinId): string {
   switch (chatSkin) {
+    case 'muse-calm':
+      return 'border-0 bg-transparent px-1 py-1.5';
     case 'codex-minimal':
       return 'border-0 bg-transparent px-1 py-1';
     case 'graphite-dcc':
@@ -91,6 +106,8 @@ function resolveAssistantSurfaceClass(chatSkin: ChatSkinId): string {
 
 function resolveUserBubbleClass(chatSkin: ChatSkinId): string {
   switch (chatSkin) {
+    case 'muse-calm':
+      return 'border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5';
     case 'codex-minimal':
       return 'border border-transparent bg-[var(--dcc-user)] px-4 py-2.5';
     case 'graphite-dcc':
@@ -423,6 +440,8 @@ const TurnItem = memo(function TurnItem({
 
 export function CenterChatPane() {
   const {
+    workspaceMode,
+    layoutOverrides,
     skin,
     chatSkin,
     oraPhase,
@@ -435,6 +454,7 @@ export function CenterChatPane() {
     personalMemory,
     cuemeshAgents,
     leadAgentId,
+    activeAgentId,
     agentProfileOpen,
     personalHasMore,
     personalEpisodes,
@@ -445,17 +465,32 @@ export function CenterChatPane() {
     setRailView,
     setBotDrawerAgentId,
     setAgentProfileOpen,
+    setGoalsPanelOpen,
+    selectThread,
+    createNewThread,
+    togglePinThread,
+    openArtifactTab,
     sendPrompt,
     syncPersonalTimeline,
     loadOlderPersonalTurns,
   } = useWorkbenchStore();
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const effectiveLayout = useMemo(
+    () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
+    [workspaceMode, layoutOverrides],
+  );
 
   const activeThread =
     threads.find((th) => th.id === activeThreadId) ??
     threads.find((th) => th.id === 'personal_voxy-lead') ??
     null;
+  const isSideChat = Boolean(activeThread && activeThread.id !== 'personal_voxy-lead');
+  const activeAgentObj = useMemo(
+    () => cuemeshAgents.find((a) => a.id === activeAgentId) ?? null,
+    [cuemeshAgents, activeAgentId],
+  );
+  const isSpecialistActive = Boolean(activeAgentObj && activeAgentObj.id !== leadAgentId);
   const turns = activeThread?.turns ?? [];
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
   const isAgentActive = Boolean(
@@ -477,6 +512,13 @@ export function CenterChatPane() {
     cuemeshAgents,
     leadAgentId,
   });
+  const activeBotEmblem = useMemo(
+    () => resolveBotEmblemStyle(activeAgentObj?.id || activeAgentId || leadAgentId),
+    [activeAgentObj?.id, activeAgentId, leadAgentId],
+  );
+  const activeGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
+    (t) => t.status !== 'completed',
+  ).length;
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -495,146 +537,459 @@ export function CenterChatPane() {
   }, [turns.length, lastTurnReplyLen]);
 
   const starters = useMemo(
-    () => [
-      {
-        title: '快速巡检当前在线 DCC 场景',
-        desc: '单次并发采集网关内所有在线 DCC 场景状态，以表格呈现并附带 dcc:// 模型定位链接。',
-        prompt: '帮我看看当前场景',
-      },
-      {
-        title: '写入跨桌面端与 DCC 互通记忆',
-        desc: '记录项目单位、命名或导出规范，在 Maya / Houdini 面板与桌面端自动同步。',
-        prompt:
-          '记住：当前项目资产统一使用厘米单位，Maya 烘焙动画默认导出至 P:/tmp/dcc_buddy_e2e 并保留 1-48 帧关键帧。',
-      },
-      {
-        title: '在右侧内置容器对照阅读仓库或文档',
-        desc: '输出带链接的技术摘要，左键点击即可在右侧内置容器中直接阅读，右键可在外部浏览器打开。',
-        prompt:
-          '请简要列出 dcc-mcp-core (https://github.com/loonghao/dcc-mcp-core) 与 qtpy-mcp (https://pypi.org/project/qtpy-mcp/) 的核心定位对比表格，方便我点击链接在右侧对比查看。',
-      },
-    ],
-    [],
+    () =>
+      workspaceMode === 'muse'
+        ? [
+            {
+              title: '快速巡检当前在线 DCC 场景',
+              desc: '并发采集网关内所有在线 DCC 场景状态，整理表格并附带 dcc:// 定位链接。',
+              prompt: '帮我看看当前场景',
+            },
+            {
+              title: '沉淀跨端互通记忆',
+              desc: '记录项目规范、单位或导出路径，在桌面端与各 DCC 面板中持续生效。',
+              prompt:
+                '记住：当前项目资产统一使用厘米单位，提交前自动核对材质贴图路径与命名规范。',
+            },
+            {
+              title: '创建交互 Space 看板',
+              desc: '用 CueMesh Artifacts 生成可交互可视化微应用或资产核查表，固定在左侧 Spaces。',
+              prompt:
+                '请帮我创建一个交互式 DCC 资产自检清单 Space，支持勾选模型拓扑、UV、贴图路径与灯光检查项。',
+            },
+          ]
+        : [
+            {
+              title: '快速巡检当前在线 DCC 场景',
+              desc: '单次并发采集网关内所有在线 DCC 场景状态，以表格呈现并附带 dcc:// 模型定位链接。',
+              prompt: '帮我看看当前场景',
+            },
+            {
+              title: '写入跨桌面端与 DCC 互通记忆',
+              desc: '记录项目单位、命名或导出规范，在各 DCC 面板与桌面端自动同步。',
+              prompt:
+                '记住：当前项目资产统一使用厘米单位，导出动画默认保留 1-48 帧关键帧并检查路径。',
+            },
+            {
+              title: '在右侧内置容器对照阅读仓库或文档',
+              desc: '输出带链接的技术摘要，左键点击即可在右侧内置容器中直接阅读，右键可在外部浏览器打开。',
+              prompt:
+                '请简要列出 dcc-mcp-core (https://github.com/loonghao/dcc-mcp-core) 与 qtpy-mcp (https://pypi.org/project/qtpy-mcp/) 的核心定位对比表格，方便我点击链接在右侧对比查看。',
+            },
+          ],
+    [workspaceMode],
   );
 
   return (
     <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
-      {/* OpenMausBot / Codex Companion Stage Top Bar — Prominent Proportions (`50×50` stage) & Expressive Live Motion */}
-      <header className="grid h-[64px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:h-[70px] sm:px-4">
-        {/* Left: DCC Gateway Context Drawer Toggle + Live Gateway Pill */}
-        <div className="flex min-w-0 items-center gap-2">
+      {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Codex + Dots Thread Bar */}
+      {effectiveLayout.minimalPersonalHeader ? (
+        <header className="grid h-[58px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
+          {/* Left: Clean Sidebar Toggle + Back to Main Chat when inside a Side Chat */}
+          <div className="flex min-w-0 items-center gap-1.5">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                title="展开侧边栏 (Ctrl+B)"
+                aria-label="展开侧边栏"
+                className="grid h-[30px] w-[30px] place-items-center rounded-[8px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <PanelLeft size={15} />
+              </button>
+            )}
+            {isSideChat && (
+              <button
+                type="button"
+                onClick={() => void selectThread('personal_voxy-lead')}
+                className="inline-flex h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+              >
+                <ArrowLeft size={12} />
+                <span>返回主对话</span>
+              </button>
+            )}
+          </div>
+
+          {/* Center: Muse-Faithful Calm Personal Agent Identity + Whisper Micro-Status */}
           <button
             type="button"
-            onClick={toggleSidebar}
-            title={sidebarCollapsed ? '展开 DCC-MCP 网关与场景大纲侧栏' : '收起网关侧栏'}
-            className={`inline-flex h-[30px] items-center gap-1.5 rounded-[9px] border px-2.5 text-[12px] font-medium transition-colors ${
-              !sidebarCollapsed
-                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-            }`}
+            onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+            title={`${agentDisplayName} · 点击展开个人档案、主动日程与记忆设置 (Ctrl+Shift+I)`}
+            className="group flex items-center justify-center gap-2.5 rounded-full px-3 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
           >
-            <PanelLeft size={13.5} />
-            <span>对话</span>
-            {instances.length > 0 && (
-              <span className="ml-0.5 inline-flex items-center gap-1 border-l border-[var(--dcc-divider)] pl-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
-                <span>{instances.length}</span>
+            <span className="relative">
+              <span
+                className={`grid h-[36px] w-[36px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-colors duration-200 ${
+                  agentProfileOpen
+                    ? 'border-[var(--dcc-focus-border)] ring-2 ring-[var(--dcc-active)]'
+                    : isAgentActive
+                      ? 'border-[var(--dcc-border-strong)]'
+                      : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
+                }`}
+              >
+                <VoxyAvatar skin={skin} size={26} animated active={isAgentActive} />
               </span>
-            )}
-          </button>
-        </div>
-
-        {/* Center: Calm Muse-Style Personal Agent Stage + Whisper Micro-Status */}
-        <button
-          type="button"
-          onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-          title={`${agentDisplayName} · 点击在右侧展开/收起个人智能体面板（主动日程 / Claude & Codex 后端 / SOUL & MEMORY / 追溯日志）`}
-          className="group flex items-center justify-center gap-2.5 rounded-full px-3 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
-        >
-          <span className="relative">
-            <span
-              className={`grid h-[42px] w-[42px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-colors duration-200 ${
-                agentProfileOpen
-                  ? 'border-[var(--dcc-focus-border)] ring-2 ring-[var(--dcc-active)]'
-                  : isAgentActive
-                    ? 'border-[var(--dcc-border-strong)]'
-                    : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
-              }`}
-            >
-              <VoxyAvatar
-                skin={skin}
-                size={31}
-                animated
-                active={isAgentActive}
+              <span
+                className={`absolute bottom-0 right-0 h-2 w-2 rounded-full border-[1.5px] border-[var(--dcc-canvas)] ${
+                  museStatus ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
+                }`}
               />
             </span>
-            <span
-              className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--dcc-canvas)] ${
-                museStatus ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
+
+            <span className="flex flex-col items-start text-left">
+              <span className="inline-flex items-center gap-1 text-[13px] font-semibold leading-tight tracking-[-0.015em] text-[var(--dcc-text)]">
+                <span className="max-w-[180px] truncate">
+                  {isSideChat ? activeThread?.title || '支线对话' : agentDisplayName}
+                </span>
+                <ChevronDown size={11} className="shrink-0 text-[var(--dcc-muted)]" />
+              </span>
+              {museStatus ? (
+                <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
+                  <AgentPresenceStatus
+                    phase={resolveMusePresencePhase(museStatus)}
+                    detail={museStatus.label}
+                    className="!px-2 !py-[1px] !text-[10px]"
+                  />
+                </span>
+              ) : (
+                <span className="mt-0.5 text-[10.5px] leading-tight text-[var(--dcc-muted)]">
+                  {isSideChat ? `与 ${agentDisplayName} 的支线讨论` : '在线待命'}
+                </span>
+              )}
+            </span>
+          </button>
+
+          {/* Right: Quiet Side-Chat Fork + Spaces/Container Toggle (Zero noisy telemetry pills) */}
+          <div className="flex items-center justify-end gap-1">
+            <button
+              type="button"
+              onClick={() => void createNewThread(leadAgentId)}
+              title="新建独立支线对话 (Side Chat)"
+              className="hidden h-[28px] items-center gap-1 rounded-full px-2.5 text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] sm:inline-flex"
+            >
+              <Plus size={12.5} />
+              <span>支线</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (rightPaneCollapsed) {
+                  openArtifactTab();
+                } else {
+                  toggleRightPane();
+                }
+              }}
+              title={rightPaneCollapsed ? '展开右侧 Spaces 与预览容器 (Ctrl+\\)' : '收起右侧容器 (Ctrl+\\)'}
+              className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] transition-colors ${
+                !rightPaneCollapsed
+                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                  : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
               }`}
-            />
-          </span>
-
-          <span className="flex flex-col items-start text-left">
-            <span className="inline-flex items-center gap-0.5 text-[12.5px] font-semibold leading-tight tracking-[-0.01em] text-[var(--dcc-text)]">
-              <span>{agentDisplayName}</span>
-              <ChevronDown size={11} className="text-[var(--dcc-muted)]" />
-            </span>
-            {museStatus ? (
-              <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
-                <AgentPresenceStatus
-                  phase={resolveMusePresencePhase(museStatus)}
-                  detail={museStatus.label}
-                  className="!px-2 !py-[1px] !text-[10.5px]"
-                />
-              </span>
-            ) : (
-              <span className="mt-0.5 text-[10.5px] leading-tight text-[var(--dcc-muted)]">
-                在线待命
-              </span>
+            >
+              {rightPaneCollapsed ? <Sparkles size={12.5} /> : <PanelRight size={12.5} />}
+              <span className="hidden sm:inline">{rightPaneCollapsed ? 'Spaces' : '收起'}</span>
+            </button>
+          </div>
+        </header>
+      ) : workspaceMode === 'grok-bots' ? (
+        <header className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                title="展开 Bots 名册侧栏 (Ctrl+B)"
+                className="grid h-[30px] w-[30px] shrink-0 place-items-center rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+              >
+                <PanelLeft size={14} />
+              </button>
             )}
-          </span>
-        </button>
 
-        {/* Right: Memory Gauge + IM Channel + Right Built-in Container Toggle */}
-        <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+              title="点击展开/收起 Bot 详情与系统指令 (Ctrl+Shift+I)"
+              className="group flex min-w-0 items-center gap-2.5 rounded-[10px] px-2 py-1 text-left transition-colors hover:bg-[var(--dcc-hover)]"
+            >
+              {!isSpecialistActive && !effectiveLayout.showBotGeometricAvatars ? (
+                <span className="grid h-[32px] w-[32px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
+                  <VoxyAvatar skin={skin} size={23} animated active={isAgentActive} />
+                </span>
+              ) : (
+                <BotGeometricAvatar
+                  agentId={activeAgentObj?.id || leadAgentId}
+                  name={isSpecialistActive ? activeAgentObj?.name : agentDisplayName}
+                  shape={activeBotEmblem.shape}
+                  accent={activeBotEmblem.accent}
+                  size={30}
+                  active={agentProfileOpen}
+                  running={isAgentActive}
+                />
+              )}
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                    {isSpecialistActive ? activeAgentObj?.name : agentDisplayName}
+                  </span>
+                  <ChevronDown size={12} className="shrink-0 text-[var(--dcc-muted)]" />
+                </div>
+                <div className="truncate text-[11px] text-[var(--dcc-muted)]">
+                  {museStatus
+                    ? museStatus.label
+                    : isSpecialistActive
+                      ? activeAgentObj?.description || 'CueMesh 专项 Bot'
+                      : 'Personal Lead Bot · 共享互通记忆'}
+                </div>
+              </div>
+            </button>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setBotDrawerAgentId(activeAgentObj?.id || leadAgentId)}
+              title="绑定飞书 / 钉钉 / 企微频道"
+              className="hidden h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-flex"
+            >
+              <Link2 size={12} />
+              <span>频道</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+              title="Bot 详情抽屉 (Ctrl+Shift+I)"
+              className={`inline-flex h-[28px] items-center gap-1 rounded-full border px-2.5 text-[11.5px] transition-colors ${
+                agentProfileOpen
+                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <SlidersHorizontal size={12} />
+              <span className="hidden sm:inline">详情</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleRightPane}
+              title={rightPaneCollapsed ? '展开右侧内置容器 (Ctrl+\\)' : '收起右侧内置容器 (Ctrl+\\)'}
+              className={`inline-flex h-[28px] items-center gap-1 rounded-full border px-2.5 text-[11.5px] transition-colors ${
+                !rightPaneCollapsed
+                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <PanelRight size={12.5} />
+              <span className="hidden sm:inline">容器</span>
+            </button>
+          </div>
+        </header>
+      ) : workspaceMode === 'codex-dots' ? (
+        <header className="flex h-[50px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            {sidebarCollapsed && (
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                title="展开会话侧栏 (Ctrl+B)"
+                className="grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[8px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <PanelLeft size={14.5} />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+              className="flex min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-1 text-left transition-colors hover:bg-[var(--dcc-hover)]"
+            >
+              {isSideChat ? (
+                <Terminal size={14} className="shrink-0 text-[var(--dcc-muted)]" />
+              ) : (
+                <span className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
+                  <VoxyAvatar skin={skin} size={16} animated active={isAgentActive} />
+                </span>
+              )}
+              <span className="truncate text-[13px] font-semibold text-[var(--dcc-text)]">
+                {isSideChat ? activeThread?.title || '会话线程' : `${agentDisplayName} · Dots`}
+              </span>
+              {museStatus && (
+                <span
+                  data-testid="voxy-muse-micro-status"
+                  className="hidden shrink-0 rounded-full bg-[var(--dcc-card)] px-2 py-0.5 text-[10.5px] text-[var(--dcc-secondary)] sm:inline"
+                >
+                  {museStatus.label}
+                </span>
+              )}
+            </button>
+
+            {isSideChat && activeThread && (
+              <button
+                type="button"
+                onClick={() => togglePinThread(activeThread.id)}
+                title={activeThread.pinned ? '移出优先事项' : '置顶为优先事项'}
+                className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                {activeThread.pinned ? <PinOff size={12.5} /> : <Pin size={12.5} />}
+              </button>
+            )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setGoalsPanelOpen(true)}
+              title="查看进行中的目标与自主推进任务"
+              className="hidden h-[27px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] sm:inline-flex"
+            >
+              <CircleDot size={11.5} />
+              <span>目标</span>
+              {activeGoalsCount > 0 && (
+                <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                  {activeGoalsCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+              title="打开 Dots 伴随体面板 (Ctrl+Shift+I)"
+              className={`hidden h-[27px] items-center gap-1 rounded-full border px-2.5 text-[11px] transition-colors md:inline-flex ${
+                agentProfileOpen
+                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <span>Dots</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleRightPane}
+              title={rightPaneCollapsed ? '展开右侧 Diff/预览容器 (Ctrl+\\)' : '收起右侧容器 (Ctrl+\\)'}
+              className={`inline-flex h-[27px] items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
+                !rightPaneCollapsed
+                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <PanelRight size={12.5} />
+              <span className="hidden sm:inline">Diff / 容器</span>
+            </button>
+          </div>
+        </header>
+      ) : (
+        <header className="grid h-[64px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:h-[70px] sm:px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              title={sidebarCollapsed ? '展开侧栏 (Ctrl+B)' : '收起侧栏 (Ctrl+B)'}
+              className={`inline-flex h-[30px] items-center gap-1.5 rounded-[9px] border px-2.5 text-[12px] font-medium transition-colors ${
+                !sidebarCollapsed
+                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <PanelLeft size={13.5} />
+              <span>对话</span>
+              {instances.length > 0 && (
+                <span className="ml-0.5 inline-flex items-center gap-1 border-l border-[var(--dcc-divider)] pl-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+                  <span>{instances.length}</span>
+                </span>
+              )}
+            </button>
+          </div>
+
           <button
             type="button"
-            onClick={() => setRailView('memory')}
-            title="跨端互通记忆 (MEMORY.md)"
-            className="hidden h-[28px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] sm:inline-flex"
+            onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+            title={`${agentDisplayName} · 点击展开个人智能体面板`}
+            className="group flex items-center justify-center gap-2.5 rounded-full px-3 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
           >
-            <BookOpen size={11.5} />
-            <span>
-              {personalMemoryGauge ? `${personalMemoryGauge.lines}/200` : '记忆'}
+            <span className="relative">
+              <span
+                className={`grid h-[42px] w-[42px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-colors duration-200 ${
+                  agentProfileOpen
+                    ? 'border-[var(--dcc-focus-border)] ring-2 ring-[var(--dcc-active)]'
+                    : isAgentActive
+                      ? 'border-[var(--dcc-border-strong)]'
+                      : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
+                }`}
+              >
+                <VoxyAvatar skin={skin} size={31} animated active={isAgentActive} />
+              </span>
+              <span
+                className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--dcc-canvas)] ${
+                  museStatus ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
+                }`}
+              />
+            </span>
+
+            <span className="flex flex-col items-start text-left">
+              <span className="inline-flex items-center gap-0.5 text-[12.5px] font-semibold leading-tight tracking-[-0.01em] text-[var(--dcc-text)]">
+                <span>{agentDisplayName}</span>
+                <ChevronDown size={11} className="text-[var(--dcc-muted)]" />
+              </span>
+              {museStatus ? (
+                <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
+                  <AgentPresenceStatus
+                    phase={resolveMusePresencePhase(museStatus)}
+                    detail={museStatus.label}
+                    className="!px-2 !py-[1px] !text-[10.5px]"
+                  />
+                </span>
+              ) : (
+                <span className="mt-0.5 text-[10.5px] leading-tight text-[var(--dcc-muted)]">
+                  在线待命
+                </span>
+              )}
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setBotDrawerAgentId('voxy-lead')}
-            title="飞书 / 钉钉机器人通道"
-            className="hidden h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-flex"
-          >
-            <Link2 size={12} />
-            <span>频道</span>
-          </button>
+          <div className="flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              onClick={() => setRailView('memory')}
+              title="跨端互通记忆 (MEMORY.md)"
+              className="hidden h-[28px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] sm:inline-flex"
+            >
+              <BookOpen size={11.5} />
+              <span>
+                {personalMemoryGauge ? `${personalMemoryGauge.lines}/200` : '记忆'}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={toggleRightPane}
-            title={rightPaneCollapsed ? '展开右侧内置容器' : '收起右侧内置容器'}
-            className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
-              !rightPaneCollapsed
-                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-            }`}
-          >
-            <PanelRight size={13} />
-            <span className="hidden sm:inline">容器</span>
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              onClick={() => setBotDrawerAgentId('voxy-lead')}
+              title="飞书 / 钉钉机器人通道"
+              className="hidden h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-flex"
+            >
+              <Link2 size={12} />
+              <span>频道</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleRightPane}
+              title={rightPaneCollapsed ? '展开右侧内置容器' : '收起右侧内置容器'}
+              className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
+                !rightPaneCollapsed
+                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <PanelRight size={13} />
+              <span className="hidden sm:inline">容器</span>
+            </button>
+          </div>
+        </header>
+      )}
 
       {/* Single Infinite Personal Conversation Stream (Fluid Responsive Widths + ZERO Horizontal Scrollbar!) */}
       <div

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
@@ -22,11 +23,14 @@ import {
   normalizeDccKey,
   type DccCatalogProduct,
 } from '../../components/DccBrandLogo';
+import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
-export function InstanceSidebar() {
+export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDrawer?: boolean } = {}) {
   const {
     railView,
+    workspaceMode,
+    layoutOverrides,
     sidebarCollapsed,
     instances,
     activeBoundDccId,
@@ -115,14 +119,28 @@ export function InstanceSidebar() {
     );
   }, [sceneOutlinerObjects, outlinerQuery]);
 
+  const effectiveLayout = resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides);
+
   // 1. Codex-style `自定义` contextual sub-sidebar (`插件` / `技能` / `MCP 与网关` + `已安装` list)
-  if (railView === 'plugins') {
+  if (!forceGatewayDrawer && railView === 'plugins') {
     return (
       <aside className="hidden w-[180px] shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none sm:flex md:w-[220px]">
         <div className="flex h-[48px] shrink-0 items-center justify-between px-4">
-          <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)]">
-            自定义
-          </span>
+          <div className="flex items-center gap-2">
+            {!effectiveLayout.showIconRail && (
+              <button
+                type="button"
+                onClick={() => setRailView('home')}
+                title="返回主对话"
+                className="grid h-6 w-6 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <ArrowLeft size={14} />
+              </button>
+            )}
+            <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)]">
+              自定义
+            </span>
+          </div>
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto px-2.5 pb-4">
@@ -207,8 +225,9 @@ export function InstanceSidebar() {
     );
   }
 
-  // 2. Clean, scalable 43-DCC Gateway Context Drawer for Chat (`home` / `files`) when expanded
-  if ((railView !== 'home' && railView !== 'files') || sidebarCollapsed) {
+  // 2. Clean, scalable 43-DCC Gateway Context Drawer for `files` view (or mobile workstation tab).
+  // Primary chat sidebar for `home` is rendered by WorkspaceModeSidebar (`muse` / `grok-bots` / `codex-dots`).
+  if (!forceGatewayDrawer && (railView !== 'files' || sidebarCollapsed)) {
     return null;
   }
 
@@ -226,12 +245,24 @@ export function InstanceSidebar() {
     <aside className="flex h-full w-[min(264px,calc(100vw-58px))] shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none">
       {/* Header */}
       <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] px-3.5">
-        <div className="min-w-0">
-          <div className="truncate text-[12.5px] font-semibold text-[var(--dcc-text)]">
-            DCC-MCP 网关环境
-          </div>
-          <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-            {(runtimeConfig?.dccMcpGatewayUrl || 'http://127.0.0.1:9765').replace(/^https?:\/\//, '')}
+        <div className="flex min-w-0 items-center gap-2">
+          {!forceGatewayDrawer && !effectiveLayout.showIconRail && (
+            <button
+              type="button"
+              onClick={() => setRailView('home')}
+              title="返回主对话"
+              className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <ArrowLeft size={14} />
+            </button>
+          )}
+          <div className="min-w-0">
+            <div className="truncate text-[12.5px] font-semibold text-[var(--dcc-text)]">
+              DCC-MCP 网关环境
+            </div>
+            <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+              {(runtimeConfig?.dccMcpGatewayUrl || 'http://127.0.0.1:9765').replace(/^https?:\/\//, '')}
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-0.5">

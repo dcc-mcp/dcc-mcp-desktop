@@ -202,6 +202,7 @@ mod tests {
     }
 
     fn spawn_sleeper() -> (TestChild, SystemTime, SystemTime) {
+        use std::os::windows::process::CommandExt;
         let spawned_after = SystemTime::now();
         let child = TestChild(
             Command::new(powershell_executable())
@@ -212,6 +213,7 @@ mod tests {
                     "-Command",
                     "Start-Sleep -Seconds 60",
                 ])
+                .creation_flags(0x0800_0000)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -293,6 +295,7 @@ $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childScr
 $child = Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded) -WindowStyle Hidden -PassThru
 $child.WaitForExit()
 "#;
+        use std::os::windows::process::CommandExt;
         let spawned_after = SystemTime::now();
         let _launcher = TestChild(
             Command::new(powershell_executable())
@@ -303,6 +306,7 @@ $child.WaitForExit()
                     "-Command",
                     launcher_script,
                 ])
+                .creation_flags(0x0800_0000)
                 .env("DCC_SIDECAR_TEST_CHILD_PID", &pid_path)
                 .env("DCC_SIDECAR_TEST_CHILD_DONE", &done_path)
                 .stdin(Stdio::null())

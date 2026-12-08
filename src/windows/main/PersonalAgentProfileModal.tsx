@@ -38,6 +38,8 @@ import {
   setCueMeshLanAccess,
 } from '../../api/workbenchCommands';
 import { resolveMuseMicroStatus, VoxyAvatar } from '../../components/VoxyMascot';
+import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
+import { resolveBotEmblemStyle } from '../../config/workspaceModes';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { PersonalAgentBackend, StudioAutomationJob } from '../../types/workbench';
 
@@ -106,6 +108,9 @@ export function PersonalAgentProfileModal() {
     skin,
     oraPhase,
     cuemeshOnline,
+    cuemeshAgents,
+    leadAgentId,
+    activeAgentId,
     runtimeConfig,
     modelCatalog,
     personalMemory,
@@ -121,6 +126,8 @@ export function PersonalAgentProfileModal() {
     setSkin,
     setAgentProfileOpen,
     setAgentProfileTab,
+    setBotDrawerAgentId,
+    updateAgentProfileDetails,
     switchAgentBackend,
     selectModelOption,
     selectEffortOption,
@@ -141,6 +148,7 @@ export function PersonalAgentProfileModal() {
     syncWithCloudNow,
     refreshTraceLogs,
     clearAllTraceLogs,
+    cancelLaneRun,
     showToast,
   } = useWorkbenchStore();
 
@@ -169,7 +177,26 @@ export function PersonalAgentProfileModal() {
   const [copiedToken, setCopiedToken] = useState(false);
   const [hostStatus, setHostStatus] = useState<CueMeshHostStatus | null>(null);
   const [togglingLan, setTogglingLan] = useState(false);
+  const [specName, setSpecName] = useState('');
+  const [specDesc, setSpecDesc] = useState('');
+  const [specInstructions, setSpecInstructions] = useState('');
+  const [savingSpec, setSavingSpec] = useState(false);
   const fedPanelRef = useRef<HTMLDivElement | null>(null);
+
+  const activeSpecialist = useMemo(
+    () =>
+      activeAgentId && activeAgentId !== leadAgentId
+        ? cuemeshAgents.find((a) => a.id === activeAgentId) ?? null
+        : null,
+    [cuemeshAgents, activeAgentId, leadAgentId],
+  );
+
+  useEffect(() => {
+    if (!activeSpecialist) return;
+    setSpecName(activeSpecialist.name || '');
+    setSpecDesc(activeSpecialist.description || '');
+    setSpecInstructions(activeSpecialist.instructions || '');
+  }, [activeSpecialist?.id, activeSpecialist?.name, activeSpecialist?.description, activeSpecialist?.instructions]);
 
   useEffect(() => {
     if (!agentProfileOpen || agentProfileTab !== 'identity') return;
@@ -300,6 +327,116 @@ export function PersonalAgentProfileModal() {
   );
 
   if (!agentProfileOpen) return null;
+
+  // Grok Bots `Ctrl+Shift+I` Specialist Bot Details Drawer when a non-lead Bot is active
+  if (activeSpecialist) {
+    const emblem = resolveBotEmblemStyle(activeSpecialist.id);
+    const handleSaveSpecialist = async (ev: React.FormEvent) => {
+      ev.preventDefault();
+      if (!specName.trim() || savingSpec) return;
+      setSavingSpec(true);
+      try {
+        await updateAgentProfileDetails(activeSpecialist.id, {
+          name: specName.trim(),
+          avatar: activeSpecialist.avatar || 'classic',
+          description: specDesc.trim(),
+          instructions: specInstructions.trim(),
+        });
+      } finally {
+        setSavingSpec(false);
+      }
+    };
+
+    return (
+      <aside
+        aria-label="Bot Details Drawer"
+        className="relative flex h-full w-[min(344px,calc(100vw-54px))] shrink-0 flex-col overflow-hidden border-l border-[var(--dcc-divider)] bg-[var(--dcc-pane)] text-[var(--dcc-text)] select-none"
+      >
+        <button
+          type="button"
+          onClick={() => setAgentProfileOpen(false)}
+          title="收起 Bot 详情 (Esc)"
+          className="absolute right-3.5 top-3.5 z-10 grid h-7 w-7 place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+        >
+          <X size={15} />
+        </button>
+
+        <div className="flex shrink-0 flex-col items-center border-b border-[var(--dcc-divider)] px-5 pb-4 pt-6">
+          <BotGeometricAvatar
+            agentId={activeSpecialist.id}
+            name={activeSpecialist.name}
+            shape={emblem.shape}
+            accent={emblem.accent}
+            size={56}
+            active
+          />
+          <div className="mt-2.5 text-[15px] font-semibold text-[var(--dcc-text)]">
+            {activeSpecialist.name}
+          </div>
+          <div className="mt-0.5 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+            {activeSpecialist.id} · {activeSpecialist.provider || activeBackend}
+          </div>
+        </div>
+
+        <form
+          onSubmit={(e) => void handleSaveSpecialist(e)}
+          className="flex-1 space-y-4 overflow-y-auto px-4 py-4 text-[12px]"
+        >
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-[var(--dcc-secondary)]">Bot 名称</span>
+            <input
+              value={specName}
+              onChange={(e) => setSpecName(e.target.value)}
+              className="h-[34px] w-full rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[var(--dcc-text)]"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-[var(--dcc-secondary)]">职责简介</span>
+            <input
+              value={specDesc}
+              onChange={(e) => setSpecDesc(e.target.value)}
+              placeholder="例如：负责场景巡检、材质核对或资产审片"
+              className="h-[34px] w-full rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[var(--dcc-text)]"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[11px] font-medium text-[var(--dcc-secondary)]">
+              系统提示词 (Instructions)
+            </span>
+            <textarea
+              rows={7}
+              value={specInstructions}
+              onChange={(e) => setSpecInstructions(e.target.value)}
+              placeholder="定义该 Bot 的角色边界、输出风格与工具使用偏好…"
+              className="w-full rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-2.5 leading-[1.55] text-[var(--dcc-text)]"
+            />
+          </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setBotDrawerAgentId(activeSpecialist.id)}
+              className="inline-flex h-[32px] items-center gap-1.5 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[11.5px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+            >
+              <Link2 size={12.5} />
+              <span>IM 频道绑定</span>
+            </button>
+
+            <button
+              type="submit"
+              disabled={savingSpec || !specName.trim()}
+              className="inline-flex h-[32px] items-center gap-1.5 rounded-[9px] bg-[var(--dcc-ink-btn)] px-4 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-50"
+            >
+              <Check size={13} />
+              <span>{savingSpec ? '保存中…' : '保存 Bot 配置'}</span>
+            </button>
+          </div>
+        </form>
+      </aside>
+    );
+  }
 
   const handleOpenMemoryDoc = async (docPath: string, docTitle: string) => {
     await openMarkdownEditorTab({
@@ -1732,6 +1869,37 @@ export function PersonalAgentProfileModal() {
                 className="h-[28px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-2.5 text-[11.5px] text-[var(--dcc-text)]"
               />
             </form>
+
+            {/* Background Active Runs (Diagnostic-only inside Logs tab — never clutters main chat) */}
+            {activeLanes.length > 0 && (
+              <div className="space-y-1.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-2.5 text-[11px]">
+                <div className="flex items-center justify-between text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                  <span>后台活跃执行 ({activeLanes.length})</span>
+                </div>
+                {activeLanes.map((run) => (
+                  <div
+                    key={run.run_id}
+                    className="flex items-center justify-between gap-2 rounded-[7px] bg-[var(--dcc-canvas)] px-2 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate font-mono-tabular text-[10.5px] text-[var(--dcc-text)]">
+                        {run.source} · {run.lane_id}
+                      </div>
+                      <div className="truncate text-[10.5px] text-[var(--dcc-muted)]">
+                        {run.prompt_preview || run.run_id}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void cancelLaneRun(run.run_id)}
+                      className="shrink-0 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--dcc-muted)] hover:bg-[#ef4444]/10 hover:text-[#ef4444]"
+                    >
+                      停止
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="max-h-[290px] space-y-1.5 overflow-y-auto pr-0.5">
               {traceLogs.length === 0 ? (
