@@ -157,7 +157,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.plan.outputs.checkout_ref }}
-      - uses: loonghao/vx@v0.9.38
+      - uses: loonghao/vx@v0.9.39
         with:
           version: "0.9.34"
           cache-key-prefix: "vx-tools-v0.9.34"
