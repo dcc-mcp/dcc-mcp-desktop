@@ -22,6 +22,9 @@ build-frontend: install
 test-frontend: install
     vx node --test tests/*.test.mjs
 
+test-assistant-web:
+    vx python -B scripts/tests/test_stage_assistant_web.py
+
 fetch-sidecars target:
     vx node scripts/ci/fetch-sidecars.mjs {{target}}
 
@@ -203,7 +206,7 @@ lint target="x86_64-unknown-linux-gnu": fmt-check (clippy target)
 
 build: build-frontend check-rust
 
-validate target="x86_64-unknown-linux-gnu": build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-versions check-rust
+validate target="x86_64-unknown-linux-gnu": test-assistant-web build-frontend fmt-check (clippy target) test-frontend (test-rust target) check-versions check-rust
 
 desktop-smoke target: install
     just fetch-sidecars {{target}}
@@ -215,6 +218,10 @@ desktop-bundle target bundles: install
 
 desktop-preview-windows cuemesh output: install (fetch-sidecars "x86_64-pc-windows-msvc")
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/windows/build-preview.ps1 -CueMeshExecutable "{{cuemesh}}" -OutputDirectory "{{output}}"
+
+# Keeps the shared release on CueMesh's HTTP origin, not inside the Tauri webview.
+desktop-preview-windows-assistant cuemesh output archive sha256: install (fetch-sidecars "x86_64-pc-windows-msvc")
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/windows/build-preview.ps1 -CueMeshExecutable "{{cuemesh}}" -OutputDirectory "{{output}}" -AssistantWebArchive "{{archive}}" -AssistantWebSha256 "{{sha256}}"
 
 verify-bundle platform target="":
     vx node scripts/ci/verify-bundle.mjs {{platform}} {{target}}

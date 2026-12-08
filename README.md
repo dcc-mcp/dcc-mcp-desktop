@@ -59,6 +59,10 @@ Linux Desktop targets Ubuntu 22.04 x86-64 (glibc 2.35) and compatible newer syst
 
 ## Windows portable preview
 
+For an opt-in preview of a reviewed DCC Assistant web release, see
+[Stage the shared Assistant bundle](docs/testing/assistant-web-preview.md). It is
+served by CueMesh; the native workbench remains the default.
+
 Build a local preview with `vx just desktop-preview-windows <path-to-cuemesh.exe> <output-directory>`.
 Extract the ZIP and open `dcc-mcp-desktop.exe`. This build starts a private
 CueMesh gateway on loopback and offers local Claude Code, CodeBuddy and Codex
