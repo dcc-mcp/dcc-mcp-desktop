@@ -989,9 +989,9 @@ struct EndpointRecord {
 
 #[derive(Serialize)]
 pub struct DiscoveredEndpoint {
-    base_url: String,
-    token_required: bool,
-    managed_preview: bool,
+    pub(crate) base_url: String,
+    pub(crate) token_required: bool,
+    pub(crate) managed_preview: bool,
 }
 
 fn read_endpoint() -> Option<EndpointRecord> {

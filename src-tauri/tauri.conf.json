@@ -13,13 +13,14 @@
     "windows": [
       {
         "label": "main",
-        "title": "DCC Buddy · Gateway Center",
+        "title": "DCC Buddy",
         "theme": "Dark",
-        "backgroundColor": "#1b1b1e",
-        "width": 1180,
-        "height": 680,
-        "minWidth": 960,
-        "minHeight": 560,
+        "backgroundColor": "#18181b",
+        "width": 1380,
+        "height": 860,
+        "minWidth": 1020,
+        "minHeight": 660,
+        "decorations": false,
         "resizable": true,
         "minimizable": true,
         "maximizable": true,
@@ -29,7 +30,7 @@
       },
       {
         "label": "tray",
-        "title": "DCC Buddy Routing",
+        "title": "DCC Buddy Quick Panel",
         "width": 380,
         "height": 540,
         "resizable": false,
@@ -38,10 +39,24 @@
         "visible": false,
         "skipTaskbar": true,
         "url": "tray.html"
+      },
+      {
+        "label": "pet",
+        "title": "DCC Buddy Companion",
+        "width": 272,
+        "height": 216,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "visible": false,
+        "url": "index.html?window=pet"
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: ws://localhost:1420; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; media-src 'self' blob:; frame-src https: http://localhost:* http://127.0.0.1:*"
+      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: ws://localhost:1420; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; frame-src 'self' https: http://localhost:* http://127.0.0.1:*"
     }
   },
   "bundle": {
