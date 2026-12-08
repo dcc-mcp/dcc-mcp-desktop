@@ -45,8 +45,16 @@ pub fn compute_fitted_window_geometry(
     let frame_w = outer_size.0.saturating_sub(inner_size.0);
     let frame_h = outer_size.1.saturating_sub(inner_size.1);
 
-    let max_outer_w = work_size.0.saturating_sub(margin_px).max(320).min(work_size.0);
-    let max_outer_h = work_size.1.saturating_sub(margin_px).max(240).min(work_size.1);
+    let max_outer_w = work_size
+        .0
+        .saturating_sub(margin_px)
+        .max(320)
+        .min(work_size.0);
+    let max_outer_h = work_size
+        .1
+        .saturating_sub(margin_px)
+        .max(240)
+        .min(work_size.1);
 
     let target_outer_w = outer_size.0.min(max_outer_w);
     let target_outer_h = outer_size.1.min(max_outer_h);
@@ -167,12 +175,7 @@ pub fn install_windows_maximize_fix<R: Runtime>(window: &WebviewWindow<R>) {
     // and `frameless_maximize_subclass_proc` follows the Win32 SUBCLASSPROC ABI
     // and unsubclasses itself on `WM_NCDESTROY`.
     unsafe {
-        let _ = SetWindowSubclass(
-            hwnd,
-            Some(frameless_maximize_subclass_proc),
-            SUBCLASS_ID,
-            0,
-        );
+        let _ = SetWindowSubclass(hwnd, Some(frameless_maximize_subclass_proc), SUBCLASS_ID, 0);
     }
 }
 
@@ -272,8 +275,8 @@ const SUBCLASS_ID: usize = 0xDCCC_0001;
 #[cfg(windows)]
 unsafe fn detect_auto_hide_taskbar_edge() -> AutoHideTaskbarEdge {
     use windows_sys::Win32::UI::Shell::{
-        SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE,
-        ABM_GETTASKBARPOS, ABS_AUTOHIDE, APPBARDATA,
+        SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_GETTASKBARPOS,
+        ABS_AUTOHIDE, APPBARDATA,
     };
 
     let mut state_data: APPBARDATA = std::mem::zeroed();
@@ -421,7 +424,8 @@ mod tests {
             bottom: 1640,
         };
 
-        let clamped = clamp_maximized_client_rect(proposed, work, monitor, AutoHideTaskbarEdge::None);
+        let clamped =
+            clamp_maximized_client_rect(proposed, work, monitor, AutoHideTaskbarEdge::None);
         assert_eq!(clamped, work);
     }
 
@@ -456,14 +460,9 @@ mod tests {
     #[test]
     fn fits_oversized_startup_window_accounting_for_non_client_frame_delta() {
         // 200% DPI laptop: 1380x860 logical = 2760x1720 inner + 22x11 invisible thick frame.
-        let fitted = compute_fitted_window_geometry(
-            (2782, 1731),
-            (2760, 1720),
-            (0, 0),
-            (2360, 1544),
-            48,
-        )
-        .expect("oversized window should be fitted");
+        let fitted =
+            compute_fitted_window_geometry((2782, 1731), (2760, 1720), (0, 0), (2360, 1544), 48)
+                .expect("oversized window should be fitted");
 
         assert_eq!(fitted.inner_width + 22, 2312);
         assert_eq!(fitted.inner_height + 11, 1496);
