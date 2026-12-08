@@ -6,13 +6,14 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
-use tauri::webview::WebviewBuilder;
+use tauri::webview::{Color, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, Wry};
 
 const EMBEDDED_BROWSER_LABEL: &str = "embedded_standard_browser";
 
 #[derive(Default)]
 pub struct EmbeddedBrowserState {
+    sync_gate: tokio::sync::Mutex<()>,
     last_url: Mutex<String>,
 }
 
@@ -241,7 +242,7 @@ pub fn launch_shared_cdp_browser(
 }
 
 #[tauri::command]
-pub fn sync_embedded_browser(
+pub async fn sync_embedded_browser(
     app: AppHandle<Wry>,
     url: String,
     x: f64,
@@ -251,17 +252,25 @@ pub fn sync_embedded_browser(
     visible: bool,
 ) -> Result<(), String> {
     let state = app.state::<EmbeddedBrowserState>();
+    // Serialize concurrent ResizeObserver / mount calls so we never race child creation.
+    let _serial = state.sync_gate.lock().await;
+
     let trimmed = url.trim();
     let is_builtin = trimmed.is_empty() || trimmed.starts_with("aurora://");
 
     if !visible || is_builtin || width < 20.0 || height < 20.0 {
         if let Some(existing) = app.get_webview(EMBEDDED_BROWSER_LABEL) {
             let _ = existing.hide();
+            let _ = existing.set_position(LogicalPosition::new(-10_000.0, -10_000.0));
+            let _ = existing.set_size(LogicalSize::new(1.0, 1.0));
         }
         return Ok(());
     }
 
-    let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    let normalized = if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("about:")
+    {
         trimmed.to_string()
     } else {
         format!("https://{trimmed}")
@@ -276,32 +285,49 @@ pub fn sync_embedded_browser(
         let _ = existing.set_size(LogicalSize::new(width, height));
         let _ = existing.show();
 
-        let mut guard = state
-            .last_url
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if *guard != normalized {
-            *guard = normalized;
+        let should_navigate = {
+            let mut guard = state
+                .last_url
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if *guard != normalized {
+                *guard = normalized.clone();
+                true
+            } else {
+                false
+            }
+        };
+        if should_navigate {
             let _ = existing.navigate(parsed_url);
         }
         return Ok(());
     }
 
-    let Some(main_win) = app.get_window("main") else {
+    let Some(main_win) = app.get_window("main").or_else(|| {
+        app.get_webview_window("main")
+            .map(|ww| ww.as_ref().window().clone())
+    }) else {
         return Ok(());
     };
 
+    // CRITICAL (Windows WebView2 / wry#583):
+    // `Window::add_child` dispatches `run_on_main_thread` and pumps COM callbacks for
+    // `CreateCoreWebView2EnvironmentWithOptions`. Running it from an `async` command inside
+    // `spawn_blocking` ensures `WebMessageReceived` returns cleanly first and never deadlocks.
     let profile_dir = persistent_browser_profile_dir();
-    let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
-        .data_directory(profile_dir);
-
-    let child = main_win
-        .add_child(
+    let child = tauri::async_runtime::spawn_blocking(move || {
+        let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
+            .data_directory(profile_dir)
+            .background_color(Color(255, 255, 255, 255));
+        main_win.add_child(
             builder,
             LogicalPosition::new(x, y),
             LogicalSize::new(width, height),
         )
-        .map_err(|error| format!("failed to mount standard native browser webview: {error}"))?;
+    })
+    .await
+    .map_err(|error| format!("embedded browser task failed to join: {error}"))?
+    .map_err(|error| format!("failed to mount standard native browser webview: {error}"))?;
 
     let _ = child.show();
     *state
@@ -312,10 +338,16 @@ pub fn sync_embedded_browser(
 }
 
 #[tauri::command]
-pub fn embedded_browser_action(app: AppHandle<Wry>, action: String) -> Result<(), String> {
+pub async fn embedded_browser_action(app: AppHandle<Wry>, action: String) -> Result<(), String> {
     let Some(webview) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
         return Ok(());
     };
+    if action == "hide" {
+        let _ = webview.hide();
+        let _ = webview.set_position(LogicalPosition::new(-10_000.0, -10_000.0));
+        let _ = webview.set_size(LogicalSize::new(1.0, 1.0));
+        return Ok(());
+    }
     let script = match action.as_str() {
         "back" => "window.history.back();",
         "forward" => "window.history.forward();",

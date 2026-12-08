@@ -20,7 +20,6 @@ import {
   windowMinimize,
   windowToggleMaximize,
 } from '../../api/workbenchCommands';
-import { switchWorkbenchMode } from '../../platform/platformAdapter';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 
@@ -52,16 +51,6 @@ export function CustomTitlebar() {
       </div>
 
       <div className="flex items-center gap-0.5">
-        <button
-          type="button"
-          onClick={() => switchWorkbenchMode('gateway')}
-          className="mr-1 flex h-[22px] items-center gap-1 rounded border border-[var(--dcc-divider)] bg-[var(--dcc-surface)] px-2 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          title="切换到 Gateway Center 网关中心"
-        >
-          <LayoutGrid size={11.5} />
-          <span>网关中心</span>
-        </button>
-
         <button
           type="button"
           onClick={() => setFilePickerOpen(true)}
@@ -186,12 +175,12 @@ export function ActivityRail() {
           <CalendarCheck2 size={17} strokeWidth={1.75} />
         </button>
 
-        {/* #5 自定义：插件 / 技能 / MCP 与网关 (Customize) */}
+        {/* #5 插件：网关中心 / 插件目录 / 技能与 MCP (Plugins & Gateway Center) */}
         <button
           type="button"
           onClick={() => selectView('plugins')}
-          title="自定义：插件、技能与 MCP 网关 (Customize)"
-          aria-label="自定义"
+          title="插件：DCC-MCP 网关中心、插件目录与技能 (Plugins & Gateway)"
+          aria-label="插件"
           className={navBtnClass(railView === 'plugins')}
         >
           <LayoutGrid size={17} strokeWidth={1.75} />

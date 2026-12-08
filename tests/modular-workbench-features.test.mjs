@@ -22,6 +22,14 @@ async function bundleTsxModule(entryRel) {
       {
         name: 'resolve-bare-node-modules',
         setup(build) {
+          build.onResolve({ filter: /\.\.\/i18n$/ }, () => ({
+            path: 'virtual-i18n',
+            namespace: 'stub-i18n',
+          }));
+          build.onLoad({ filter: /.*/, namespace: 'stub-i18n' }, () => ({
+            contents: 'export default { language: "zh-CN", t: (k) => k };',
+            loader: 'js',
+          }));
           build.onResolve({ filter: /^[^./]/ }, (args) => {
             if (args.kind === 'entry-point' || path.isAbsolute(args.path)) {
               return null;
@@ -105,4 +113,63 @@ test('SvgQrCode encodes Enterprise WeChat auth URL onto a crisp white quiet-zone
   assert.match(html, /wecom-qr-plate/);
   assert.match(html, /fill="#ffffff"/);
   assert.match(html, /<path d="M/);
+});
+
+test('VoxyMascot uses calm grounded SVG motion without paw-loop viewBox explosion and resolves Muse micro-status', async () => {
+  const { VoxyAvatar, resolveMuseMicroStatus } = await bundleTsxModule(
+    'src/components/VoxyMascot.tsx',
+  );
+  const activeHtml = renderToStaticMarkup(
+    React.createElement(VoxyAvatar, { skin: 'classic', size: 34, animated: true, active: true }),
+  );
+  assert.doesNotMatch(activeHtml, /dcc-paw-loop/);
+
+  assert.equal(resolveMuseMicroStatus({ running: false, oraPhase: 'idle' }), null);
+  assert.deepEqual(resolveMuseMicroStatus({ running: true, oraPhase: 'reason' }), {
+    label: '思考中…',
+    tone: 'thinking',
+  });
+  assert.deepEqual(
+    resolveMuseMicroStatus({
+      running: true,
+      latestTurn: {
+        id: 't1',
+        userText: 'check scene',
+        thoughtText: '',
+        replyMarkdown: '',
+        streaming: true,
+        steps: [{ id: 's1', text: 'blender_inspect_scene', status: 'running' }],
+        imageRefs: [],
+        dccRefs: [],
+        fileRefs: [],
+        skillChips: [],
+      },
+    }),
+    { label: '巡检场景中…', tone: 'acting' },
+  );
+});
+
+test('CustomTitlebar omits legacy Gateway mode switch and browser_webview uses async spawn_blocking child creation', async () => {
+  const fs = await import('node:fs/promises');
+  const titlebarSrc = await fs.readFile(
+    path.join(repoRoot, 'src/windows/main/TitlebarAndRail.tsx'),
+    'utf8',
+  );
+  assert.doesNotMatch(titlebarSrc, /switchWorkbenchMode/);
+  assert.doesNotMatch(titlebarSrc, />网关中心</);
+
+  const pluginsSrc = await fs.readFile(
+    path.join(repoRoot, 'src/windows/main/PluginsMarketplaceView.tsx'),
+    'utf8',
+  );
+  assert.match(pluginsSrc, /GatewayCenterPluginPanel/);
+  assert.match(pluginsSrc, /网关中心 \(DCC-MCP\)/);
+
+  const webviewRust = await fs.readFile(
+    path.join(repoRoot, 'src-tauri/src/browser_webview.rs'),
+    'utf8',
+  );
+  assert.match(webviewRust, /pub async fn sync_embedded_browser/);
+  assert.match(webviewRust, /spawn_blocking/);
+  assert.match(webviewRust, /sync_gate/);
 });

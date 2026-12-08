@@ -23,6 +23,56 @@ import type {
   PluginCategory,
   StudioPluginEntry,
 } from '../../types/workbench';
+import { GatewayCenterPluginPanel } from './plugins/GatewayCenterPluginPanel';
+
+type CustomizeSectionId = 'plugins' | 'skills' | 'mcp';
+
+function PluginsTopSectionSwitch({
+  active,
+  onSelect,
+  onlineDccCount,
+}: {
+  active: CustomizeSectionId;
+  onSelect: (next: CustomizeSectionId) => void;
+  onlineDccCount: number;
+}) {
+  const items: Array<{ id: CustomizeSectionId; label: string; badge?: string }> = [
+    { id: 'plugins', label: '插件目录' },
+    {
+      id: 'mcp',
+      label: '网关中心 (DCC-MCP)',
+      badge: onlineDccCount > 0 ? `${onlineDccCount} 在线` : undefined,
+    },
+    { id: 'skills', label: '技能库 ($skills)' },
+  ];
+  return (
+    <div className="inline-flex flex-wrap items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-1 select-none">
+      {items.map((item) => {
+        const selected = active === item.id;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => onSelect(item.id)}
+            className={`inline-flex h-[28px] items-center gap-1.5 rounded-full px-3.5 text-[12px] transition-colors ${
+              selected
+                ? 'bg-[var(--dcc-canvas)] font-semibold text-[var(--dcc-text)] shadow-sm'
+                : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <span>{item.label}</span>
+            {item.badge && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#22c55e]/15 px-1.5 py-[1px] font-mono-tabular text-[10px] font-medium text-[#16a34a] dark:text-[#4ade80]">
+                <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+                <span>{item.badge}</span>
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 function localizedSummary(plugin: StudioPluginEntry, lang: string): string {
   if (lang.startsWith('en')) return plugin.summaryEn || plugin.summaryZh;
@@ -189,7 +239,8 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
             <button
               type="button"
               onClick={() => {
-                if (plugin.id === 'dcc-mcp') {
+                if (plugin.id === 'dcc-mcp' || plugin.id === 'dcc-mcp-gateway') {
+                  setActivePluginDetailId(null);
                   setCustomizeSection('mcp');
                 } else {
                   setConfigOpen((v) => !v);
@@ -198,7 +249,11 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
               className="inline-flex h-[32px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 text-[12.5px] font-medium text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
             >
               <Settings size={13} />
-              <span>设置</span>
+              <span>
+                {plugin.id === 'dcc-mcp' || plugin.id === 'dcc-mcp-gateway'
+                  ? '打开网关中心'
+                  : '设置'}
+              </span>
             </button>
 
             <button
@@ -274,6 +329,11 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
               </button>
             </div>
           </form>
+        )}
+
+        {/* Embedded Live Gateway Center when inspecting the DCC-MCP Gateway plugin */}
+        {(plugin.id === 'dcc-mcp' || plugin.id === 'dcc-mcp-gateway') && (
+          <GatewayCenterPluginPanel compact />
         )}
 
         {/* Matte Hero Showcase Card with 3 Clickable Try-It Prompts (`→`) — Strict Matte Tokens, Zero Neon/Purple Gradient */}
@@ -424,6 +484,8 @@ function McpAndGatewayConfigView() {
   const {
     runtimeConfig,
     instances,
+    customizeSection,
+    setCustomizeSection,
     refreshRuntimeConfig,
     saveRuntimeConfig,
     refreshLiveDccsAndFiles,
@@ -527,15 +589,25 @@ function McpAndGatewayConfigView() {
 
   return (
     <div className="flex-1 overflow-y-auto bg-[var(--dcc-canvas)] px-8 py-7">
-      <div className="mx-auto max-w-[820px] space-y-7 pb-10">
-        <div>
-          <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
-            MCP 服务与 DCC-MCP 网关配置
-          </h1>
-          <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
-            所有 DCC 软件的 IP、端口与实例版本均通过 DCC-MCP Gateway 动态识别，每个外部 MCP Server 均可独立添加、开关与热重载，零硬编码配置。
-          </p>
+      <div className="mx-auto max-w-[920px] space-y-7 pb-10">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-[24px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
+              DCC-MCP 网关中心与 MCP 服务
+            </h1>
+            <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
+              统一在插件中心管理 DCC-MCP 网关进程、创作软件桥接插件、外部 AI 客户端接入与独立 MCP Servers。
+            </p>
+          </div>
+          <PluginsTopSectionSwitch
+            active={customizeSection}
+            onSelect={setCustomizeSection}
+            onlineDccCount={instances.length}
+          />
         </div>
+
+        {/* Unified Live DCC-MCP Gateway Center Control Plane */}
+        <GatewayCenterPluginPanel />
 
         {/* 1. Dynamic DCC-MCP Gateway & Agent Identity */}
         <form
@@ -806,6 +878,8 @@ export function PluginsMarketplaceView() {
     remoteRegistryPlugins,
     activePluginDetailId,
     customizeSection,
+    instances,
+    setCustomizeSection,
     setActivePluginDetailId,
     installPlugin,
     installRemoteMcpPlugin,
@@ -869,7 +943,15 @@ export function PluginsMarketplaceView() {
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <PluginsTopSectionSwitch
+                active={customizeSection}
+                onSelect={(sec) => {
+                  setActivePluginDetailId(null);
+                  setCustomizeSection(sec);
+                }}
+                onlineDccCount={instances.length}
+              />
               <div className="flex h-[32px] w-[220px] items-center gap-2 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3">
                 <Search size={13} className="shrink-0 text-[var(--dcc-muted)]" />
                 <input
@@ -980,7 +1062,15 @@ export function PluginsMarketplaceView() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <PluginsTopSectionSwitch
+              active={customizeSection}
+              onSelect={(sec) => {
+                setActivePluginDetailId(null);
+                setCustomizeSection(sec);
+              }}
+              onlineDccCount={instances.length}
+            />
             <form
               onSubmit={(e) => {
                 e.preventDefault();

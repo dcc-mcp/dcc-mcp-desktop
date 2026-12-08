@@ -907,9 +907,9 @@ export function HybridComposer() {
             }}
           />
 
-          <div className="mt-2 flex items-center justify-between gap-2 select-none">
-            <div className="flex min-w-0 items-center gap-1">
-              <div className="relative">
+          <div className="mt-2 flex min-w-0 items-center justify-between gap-1.5 select-none">
+            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+              <div className="relative shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -1117,7 +1117,7 @@ export function HybridComposer() {
               </div>
 
               {/* 1. Decoupled Model & Backend Pill (Prioritizes primary Claude/Codex models at top!) */}
-              <div className="relative min-w-0">
+              <div className="relative min-w-0 shrink">
                 <button
                   type="button"
                   onClick={() => {
@@ -1127,13 +1127,13 @@ export function HybridComposer() {
                     setSkinPopoverOpen(false);
                   }}
                   title="切换智能体后端 (Claude Code / Codex) 与模型"
-                  className={`inline-flex h-[28px] max-w-[176px] items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-colors sm:max-w-[220px] ${
+                  className={`inline-flex h-[28px] max-w-full min-w-0 items-center gap-1 rounded-full border px-2 text-[12px] transition-colors ${
                     modelPopoverOpen
                       ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                       : 'border-transparent text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                   }`}
                 >
-                  <span className="truncate font-medium">
+                  <span className="max-w-[148px] truncate font-medium">
                     {(currentModelObj?.label || modelCatalog.currentModel).replace(
                       /\s*\(Default Alias\)/i,
                       '',
@@ -1301,7 +1301,7 @@ export function HybridComposer() {
                   }`}
                 >
                   <EffortSignalBars level={activeEffortMeta.level} />
-                  <span className="hidden font-medium sm:inline">{shortEffort}</span>
+                  <span className="hidden font-medium xl:inline">{shortEffort}</span>
                   <ChevronDown size={11} className="shrink-0 opacity-70" />
                 </button>
 
@@ -1365,7 +1365,7 @@ export function HybridComposer() {
                   }`}
                 >
                   <Palette size={13} />
-                  <span className="hidden md:inline">{activeSkinPreset.shortLabel}</span>
+                  <span className="hidden 2xl:inline">{activeSkinPreset.shortLabel}</span>
                 </button>
 
                 {skinPopoverOpen && (
