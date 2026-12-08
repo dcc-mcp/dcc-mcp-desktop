@@ -8,6 +8,7 @@ import {
   Minus,
   Moon,
   PanelRight,
+  Power,
   Search,
   Settings,
   Square,
@@ -16,10 +17,13 @@ import {
 } from 'lucide-react';
 import {
   isTauriRuntime,
-  windowClose,
   windowMinimize,
   windowToggleMaximize,
 } from '../../api/workbenchCommands';
+import {
+  openDesktopQuitConfirm,
+  requestDesktopWindowClose,
+} from '../../components/shell/DesktopExitPrompt';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 
@@ -93,7 +97,7 @@ export function CustomTitlebar() {
         </button>
         <button
           type="button"
-          onClick={windowClose}
+          onClick={requestDesktopWindowClose}
           aria-label={t('titlebar.close')}
           className="grid h-[26px] w-[34px] place-items-center rounded text-[var(--dcc-muted)] hover:bg-[#ef4444] hover:text-white"
         >
@@ -212,6 +216,18 @@ export function ActivityRail() {
         >
           <Settings size={16.5} strokeWidth={1.75} />
         </button>
+
+        {isTauriRuntime() && (
+          <button
+            type="button"
+            onClick={openDesktopQuitConfirm}
+            title="彻底退出 DCC Buddy 并关闭托管服务"
+            aria-label="退出客户端"
+            className={navBtnClass(false)}
+          >
+            <Power size={15.5} strokeWidth={1.75} />
+          </button>
+        )}
       </div>
     </aside>
   );

@@ -27,7 +27,12 @@ import {
   resolvePreviewableMediaUrl,
   RichMarkdown,
 } from '../../components/RichMarkdown';
-import { resolveMuseMicroStatus, VoxyAvatar } from '../../components/VoxyMascot';
+import { AgentPresenceStatus } from '@auroraview/agent-ui';
+import {
+  resolveMuseMicroStatus,
+  resolveMusePresencePhase,
+  VoxyAvatar,
+} from '../../components/VoxyMascot';
 import {
   resolveAgentDisplayName,
   resolveCurrentSurfaceSource,
@@ -576,12 +581,12 @@ export function CenterChatPane() {
               <ChevronDown size={11} className="text-[var(--dcc-muted)]" />
             </span>
             {museStatus ? (
-              <span
-                data-testid="voxy-muse-micro-status"
-                className="mt-0.5 inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-[1px] text-[10.5px] font-medium leading-tight text-[var(--dcc-secondary)]"
-              >
-                <span className="dcc-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-[#3b82f6]" />
-                <span>{museStatus.label}</span>
+              <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
+                <AgentPresenceStatus
+                  phase={resolveMusePresencePhase(museStatus)}
+                  detail={museStatus.label}
+                  className="!px-2 !py-[1px] !text-[10.5px]"
+                />
               </span>
             ) : (
               <span className="mt-0.5 text-[10.5px] leading-tight text-[var(--dcc-muted)]">

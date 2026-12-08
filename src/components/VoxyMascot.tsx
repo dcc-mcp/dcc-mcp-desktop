@@ -1,3 +1,7 @@
+import {
+  resolveAgentPresencePhase,
+  type AgentPresencePhase,
+} from '@auroraview/agent-ui';
 import i18n from '../i18n';
 import type {
   ActivePersonalLane,
@@ -67,6 +71,24 @@ export function resolveMuseMicroStatus(params: {
     };
   }
   return null;
+}
+
+/**
+ * Bridge `MuseMicroStatus` onto `@auroraview/agent-ui`'s shared `AgentPresencePhase`
+ * so Desktop, docked DCC panels, and Web surfaces render identical calm presence pills.
+ */
+export function resolveMusePresencePhase(status: MuseMicroStatus | null): AgentPresencePhase {
+  if (!status) {
+    return resolveAgentPresencePhase({});
+  }
+  if (status.tone === 'replying') {
+    return resolveAgentPresencePhase({ streaming: true });
+  }
+  if (status.tone === 'acting') {
+    const activePhase: AgentPresencePhase = /记忆/.test(status.label) ? 'memory' : 'executing';
+    return resolveAgentPresencePhase({ running: true, activePhase });
+  }
+  return resolveAgentPresencePhase({ running: true });
 }
 
 export function getPersonaName(skin: VoxySkin, lng?: UiLocale): string {

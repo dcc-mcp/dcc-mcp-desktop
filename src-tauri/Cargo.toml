@@ -10,10 +10,10 @@ tauri-build = { version = "2.5.1", features = [] }
 
 [dependencies]
 base64 = "0.22"
-cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "02634acb005dc67006a2e798b9aa341e782e4785" }
-cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "02634acb005dc67006a2e798b9aa341e782e4785" }
-cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "02634acb005dc67006a2e798b9aa341e782e4785" }
-cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "02634acb005dc67006a2e798b9aa341e782e4785" }
+cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }
+cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }
+cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }
+cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }
 dcc-buddy-client = "0.2.2"
 dcc-buddy-protocol = "0.2.2"
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["admin-persist-sqlite"] }
@@ -21,15 +21,13 @@ dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a4
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sidecarkit = "0.2.2"
 tauri = { version = "2.9.0", features = ["tray-icon", "unstable"] }
 tauri-plugin-process = "2.4.0"
 tauri-plugin-shell = "2"
 tauri-plugin-updater = "2.14.1"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
-
-[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
-tauri-plugin-single-instance = "2.5"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

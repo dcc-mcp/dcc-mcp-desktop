@@ -15,6 +15,7 @@ async function bundleTsxModule(entryRel) {
   const result = await esbuild.build({
     entryPoints: [path.join(repoRoot, entryRel)],
     bundle: true,
+    jsx: 'automatic',
     format: 'esm',
     platform: 'node',
     write: false,
@@ -31,7 +32,11 @@ async function bundleTsxModule(entryRel) {
             loader: 'js',
           }));
           build.onResolve({ filter: /^[^./]/ }, (args) => {
-            if (args.kind === 'entry-point' || path.isAbsolute(args.path)) {
+            if (
+              args.kind === 'entry-point' ||
+              path.isAbsolute(args.path) ||
+              args.path.startsWith('@auroraview/agent-ui')
+            ) {
               return null;
             }
             return {
@@ -172,4 +177,63 @@ test('CustomTitlebar omits legacy Gateway mode switch and browser_webview uses a
   assert.match(webviewRust, /pub async fn sync_embedded_browser/);
   assert.match(webviewRust, /spawn_blocking/);
   assert.match(webviewRust, /sync_gate/);
+  assert.match(webviewRust, /pub fn destroy_embedded_browser/);
+});
+
+test('AgUiWidgets and VoxyMascot reuse shared @auroraview/agent-ui 0.2.0 components', async () => {
+  const { resolveMuseMicroStatus, resolveMusePresencePhase } = await bundleTsxModule(
+    'src/components/VoxyMascot.tsx',
+  );
+  assert.equal(resolveMusePresencePhase(null), 'idle');
+  assert.equal(
+    resolveMusePresencePhase(resolveMuseMicroStatus({ running: true, oraPhase: 'reason' })),
+    'thinking',
+  );
+  assert.equal(
+    resolveMusePresencePhase({ label: '整理记忆中…', tone: 'acting' }),
+    'memory',
+  );
+
+  const { AgUiInteractiveCard } = await bundleTsxModule('src/components/AgUiWidgets.tsx');
+  const choiceHtml = renderToStaticMarkup(
+    React.createElement(AgUiInteractiveCard, {
+      spec: {
+        type: 'choices',
+        title: '选择导出格式',
+        prompt: '请选择需要烘焙的目标格式：',
+        options: [{ label: 'USDZ 资产包', value: 'usdz', description: '含 PBR 贴图' }],
+      },
+      onSelectChoice: () => {},
+    }),
+  );
+  assert.match(choiceHtml, /av-agent-choice-card/);
+  assert.match(choiceHtml, /USDZ 资产包/);
+
+  const changedHtml = renderToStaticMarkup(
+    React.createElement(AgUiInteractiveCard, {
+      spec: {
+        type: 'changed-files',
+        title: '已修改 1 个文件',
+        files: [{ path: 'src/scene_rig.py', added: 12, removed: 3 }],
+      },
+      onOpenFile: () => {},
+    }),
+  );
+  assert.match(changedHtml, /av-agent-changed-card/);
+  assert.match(changedHtml, /src\/scene_rig\.py/);
+  assert.match(changedHtml, /\+12/);
+
+  const linkHtml = renderToStaticMarkup(
+    React.createElement(AgUiInteractiveCard, {
+      spec: {
+        type: 'link-card',
+        title: 'sidecarkit PR #9',
+        subtitle: 'ProcessTreeGuard & Wakeup IPC',
+        url: 'https://github.com/loonghao/sidecarkit/pull/9',
+      },
+      onOpenWebLink: () => {},
+    }),
+  );
+  assert.match(linkHtml, /av-agent-resource-card/);
+  assert.match(linkHtml, /sidecarkit PR #9/);
 });

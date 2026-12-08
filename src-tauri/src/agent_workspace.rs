@@ -362,6 +362,10 @@ impl AgentSession {
 }
 
 fn terminate_child(child: &mut Child) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    let _ = sidecarkit::terminate_process_tree(child.id());
     let _ = child.kill();
     let _ = child.wait();
 }

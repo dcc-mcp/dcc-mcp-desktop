@@ -736,6 +736,17 @@ export async function subscribeMainRouteEvents(
   return () => {};
 }
 
+export async function subscribeCloseRequestedEvents(
+  handler: () => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen('desktop://close-requested', () => {
+      handler();
+    });
+  }
+  return () => {};
+}
+
 export function windowMinimize(): void {
   if (isTauriRuntime()) {
     void getCurrentWindow().minimize();

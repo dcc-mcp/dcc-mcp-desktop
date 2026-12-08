@@ -358,3 +358,17 @@ pub async fn embedded_browser_action(app: AppHandle<Wry>, action: String) -> Res
         .eval(script)
         .map_err(|error| format!("browser action '{action}' failed: {error}"))
 }
+
+/// Tear down the embedded child WebView2 / WKWebView cleanly before application exit
+/// so sub-processes release `~/.dcc-buddy/browser-profile` locks cleanly.
+pub fn destroy_embedded_browser<R: tauri::Runtime>(app: &AppHandle<R>) {
+    if let Some(state) = app.try_state::<EmbeddedBrowserState>() {
+        if let Ok(mut guard) = state.last_url.lock() {
+            guard.clear();
+        }
+    }
+    if let Some(webview) = app.get_webview(EMBEDDED_BROWSER_LABEL) {
+        let _ = webview.hide();
+        let _ = webview.close();
+    }
+}

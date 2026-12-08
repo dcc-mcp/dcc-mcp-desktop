@@ -9,9 +9,8 @@
 //!   so open child binary handles never block installer file replacement.
 
 use serde::Serialize;
-use std::sync::Arc;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, Url, Wry};
+use tauri::{AppHandle, Emitter, Url, Wry};
 use tauri_plugin_updater::UpdaterExt;
 
 pub const STABLE_UPDATER_ENDPOINT: &str =
@@ -86,24 +85,11 @@ pub fn is_unreleased_endpoint_error(message: &str) -> bool {
         || lower.contains("release not found")
 }
 
-/// Shut down all managed sidecar daemons and child processes so Windows NSIS/MSI
-/// and Unix bundle replacement never encounter locked binaries.
+/// Shut down all managed sidecar daemons, embedded child WebView2, CueMesh host,
+/// and release the `sidecarkit` single-instance lock so Windows NSIS/MSI and Unix
+/// bundle replacement never encounter locked binaries or active peer locks.
 pub fn shutdown_managed_subsystems(app: &AppHandle<Wry>) {
-    if let Some(cuemesh) = app.try_state::<Arc<crate::cuemesh_host::CueMeshHostManager<Wry>>>() {
-        cuemesh.shutdown();
-    }
-    if let Some(buddy) = app.try_state::<Arc<crate::sidecar::BuddySidecarManager<Wry>>>() {
-        buddy.shutdown();
-    }
-    if let Some(gateway) = app.try_state::<Arc<crate::sidecar::SidecarManager<Wry>>>() {
-        gateway.shutdown();
-    }
-    if let Some(sessions) = app.try_state::<Arc<crate::agent_workspace::AgentSessionManager>>() {
-        sessions.stop_all();
-    }
-    if let Some(voice) = app.try_state::<Arc<crate::voice::VoiceManager>>() {
-        voice.stop_all();
-    }
+    crate::desktop_lifecycle::shutdown_all_subsystems(app, sidecarkit::ShutdownReason::AdminStop);
 }
 
 fn build_channel_updater(

@@ -412,7 +412,7 @@ pub fn open_main_cuemesh_location<R: Runtime>(
 
 #[tauri::command]
 pub fn quit_app<R: Runtime>(app: AppHandle<R>) {
-    app.exit(0);
+    crate::desktop_lifecycle::perform_graceful_app_exit(&app, 0);
 }
 
 #[tauri::command]

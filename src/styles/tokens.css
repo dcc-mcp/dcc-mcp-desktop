@@ -1,4 +1,5 @@
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+@import '@auroraview/agent-ui/styles.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -28,6 +29,21 @@
   --dcc-brand-blue: #0a74da;
   --dcc-brand-cyan: #16b9e6;
   --dcc-brand-teal: #149c9c;
+  --av-agent-canvas: var(--dcc-canvas);
+  --av-agent-card-bg: var(--dcc-card);
+  --av-agent-composer-bg: var(--dcc-card);
+  --av-agent-user-bg: var(--dcc-elevated);
+  --av-agent-border: var(--dcc-divider);
+  --av-agent-card-border: var(--dcc-card-border, var(--dcc-divider));
+  --av-agent-border-strong: var(--dcc-border-strong, var(--dcc-divider));
+  --av-agent-text: var(--dcc-text);
+  --av-agent-muted: var(--dcc-muted);
+  --av-agent-subtle: var(--dcc-subtle);
+  --av-agent-accent: var(--dcc-text);
+  --av-agent-accent-text: var(--dcc-canvas);
+  --av-agent-link: var(--dcc-link, #60a5fa);
+  --av-agent-running: var(--dcc-running);
+  --av-agent-error: var(--dcc-failed);
 }
 
 * {

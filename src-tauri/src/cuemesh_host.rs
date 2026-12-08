@@ -30,7 +30,7 @@ use crate::sidecar;
 pub const CUEMESH_DEFAULT_PORT: u16 = 7474;
 pub const CUEMESH_PORT_ENV: &str = "DCC_BUDDY_CUEMESH_PORT";
 pub const CUEMESH_LAN_ENV: &str = "DCC_BUDDY_CUEMESH_LAN";
-pub const CUEMESH_EMBEDDED_VERSION: &str = "0.4.0";
+pub const CUEMESH_EMBEDDED_VERSION: &str = "0.5.0";
 
 const TEMPLATE_MAIN: &str = include_str!("../../scripts/windows/preview.cuemesh.yaml");
 const TEMPLATE_CODEBUDDY: &str =
@@ -158,10 +158,16 @@ impl OwnedCueMeshServer {
         }
     }
 
-    fn abort_now(self) {
+    fn drain_or_abort(self, max_wait: Duration) {
         let _ = self.stop_tx.send(true);
         withdraw_endpoint_file(&self.endpoint_file);
-        self.join_handle.abort();
+        let deadline = std::time::Instant::now() + max_wait;
+        while !self.join_handle.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        if !self.join_handle.is_finished() {
+            self.join_handle.abort();
+        }
     }
 }
 
@@ -254,7 +260,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
             .unwrap_or_else(|err| err.into_inner())
             .take();
         if let Some(srv) = previous {
-            srv.abort_now();
+            srv.drain_or_abort(Duration::from_millis(1500));
         }
         let mut status = self
             .status_cache

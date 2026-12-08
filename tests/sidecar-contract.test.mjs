@@ -105,3 +105,25 @@ test('desktop hosts the gateway, control plane, and marketplace in-process via d
   assert.match(marketplace, /dcc_mcp_sdk::marketplace/);
   assert.doesNotMatch(marketplace, /run_cli/);
 });
+
+test('desktop integrates sidecarkit 0.2.2 for single-instance takeover, ProcessTreeGuard, and unified 4-step exit', async () => {
+  const cargoToml = await read('src-tauri/Cargo.toml');
+  const mainRs = await read('src-tauri/src/main.rs');
+  const desktopLifecycle = await read('src-tauri/src/desktop_lifecycle.rs');
+  const sidecarLifecycle = await read('src-tauri/src/sidecar/lifecycle.rs');
+  const commandsRs = await read('src-tauri/src/commands.rs');
+  const trayRs = await read('src-tauri/src/tray.rs');
+  const exitPromptTsx = await read('src/components/shell/DesktopExitPrompt.tsx');
+
+  assert.match(cargoToml, /sidecarkit\s*=\s*"0\.2\.2"/);
+  assert.doesNotMatch(cargoToml, /tauri-plugin-single-instance/);
+  assert.match(mainRs, /desktop_lifecycle::bootstrap_single_instance/);
+  assert.match(desktopLifecycle, /SidecarRuntime::start_with_wakeup/);
+  assert.match(desktopLifecycle, /ManagedSidecarGroup/);
+  assert.match(desktopLifecycle, /destroy_embedded_browser/);
+  assert.match(desktopLifecycle, /release_instance_lock/);
+  assert.match(sidecarLifecycle, /ProcessTreeGuard/);
+  assert.match(commandsRs, /perform_graceful_app_exit/);
+  assert.match(trayRs, /perform_graceful_app_exit/);
+  assert.match(exitPromptTsx, /彻底退出并关闭托管服务/);
+});
