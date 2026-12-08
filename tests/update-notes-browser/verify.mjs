@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { generateManifests } from './generated-manifests.mjs';
+import { verifyGeneratedEdition } from './gfm-checks.mjs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { bundleFixture, installRoutes, origin, root } from './sandbox.mjs';
@@ -10,9 +11,10 @@ const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE_DIR || 'playwright')
 const evidence = process.env.UPDATE_NOTES_EVIDENCE_DIR;
 if (evidence) await mkdir(evidence, { recursive: true });
 process.chdir(root); // Tailwind resolves its content paths relative to the Desktop repository.
+const {payloads,receipts}=await generateManifests(evidence);
 const files = await bundleFixture();
 const browser = await chromium.launch({ headless: true, chromiumSandbox: true, channel: process.env.PLAYWRIGHT_CHANNEL || undefined });
-const report = { scope: 'Real DesktopUpdateCard, DesktopUpdateBanner, i18n and Zustand store. Read-only synthetic invoke transport. Not a native updater, release, download, install or restart test.', engine: browser.version(), scenarios: [] };
+const report = { scope: 'Real DesktopUpdateCard, DesktopUpdateBanner, i18n and Zustand store. Read-only synthetic invoke transport. Not a native updater, release, download, install or restart test.', engine: browser.version(), publicationFixtures:receipts, scenarios: [] };
 const fixtureText = {
   'en-US': 'Review queued changes before updating.', 'zh-CN': '更新前可先查看已排队的更改。', 'ja-JP': '更新前にキュー内の変更を確認できます。',
 };
@@ -55,9 +57,10 @@ async function checkResult(ui, version='0.1.4') {
     assert.ok((await surface.innerText()).includes(version)); assert.equal(await surface.getByTestId('install-update').count(), 1);
   }
 }
-async function scenario(edition, fn) {
-  const cx = await browser.newContext({ locale: 'en-US', viewport: { width: 1100, height: 1000 }, deviceScaleFactor: 1,
+async function scenario(edition, fn, viewport={width:1100,height:1000}) {
+  const cx = await browser.newContext({ locale: 'en-US', viewport, deviceScaleFactor: 1,
     reducedMotion: 'reduce', serviceWorkers: 'block', acceptDownloads: false });
+  if(payloads[edition]) await cx.addInitScript(payload=>{Object.defineProperty(window,'__generatedUpdaterManifest',{value:payload});},payloads[edition]);
   const blocked = await installRoutes(cx, files); const p = await cx.newPage(); p.setDefaultTimeout(5000);
   const errors = [], attempts = [], checks = []; p.on('pageerror', e => errors.push(e.message));
   p.on('request', req => { if (req.url().includes('notes-example.invalid')) attempts.push(req.url()); });
@@ -65,7 +68,7 @@ async function scenario(edition, fn) {
   await cx.addInitScript(() => { window.__notePolicyViolations = []; addEventListener('securitypolicyviolation', e => {
     if (e.blockedURI.includes('notes-example.invalid')) window.__notePolicyViolations.push(e.blockedURI);
   }); });
-  const ui = shape(p); const item = { edition, checks, pageErrors: errors, deniedRequests: blocked, noteRequests: attempts };
+  const ui = shape(p); const item = { edition, viewport, checks, pageErrors: errors, deniedRequests: blocked, noteRequests: attempts };
   report.scenarios.push(item);
   try {
     await p.goto(`${origin}/?edition=${edition}`); await ui.open.waitFor();
@@ -78,7 +81,7 @@ async function scenario(edition, fn) {
     item.result = 'pass';
   } catch (e) {
     item.result = 'fail'; item.error = e.message; item.commands = await ui.commands().catch(() => []);
-    if (evidence) await p.screenshot({ path: resolve(evidence, `failed-${edition}.png`) });
+    if (evidence) await p.screenshot({ path: resolve(evidence, `failed-${edition}-${viewport.width}.png`) });
     throw e;
   } finally { await cx.close(); }
 }
@@ -140,21 +143,9 @@ try {
     }
     assert.equal((await ui.commands()).length,1); item.checks.push(`Japanese UI: ${edition} manifest behavior checked in both surfaces, no automatic install.`);
   });
-  await scenario('maintained',async(p,ui,item)=>{
-    await buttonClick(ui.open);await checkResult(ui,'0.1.3');await toggle(ui.banner,true);item.sources=[];
-    for(const code of ['en-US','zh-CN','ja-JP']) {
-      const path=`release-notes/0.1.3/${code}.md`; const raw=await readFile(resolve(root,path),'utf8');
-      const list=raw.trim().split(/\r?\n/).filter(Boolean).map(line=>line.replace(/^\s*-\s*/,'').replace(/`/g,''));
-      await language(p,ui,code);
-      for(const box of [ui.card,ui.banner]) {
-        const body=await notesMatch(box,list[0],code);assert.deepEqual(await body.locator('li').allInnerTexts(),list);
-        assert.equal(await box.getByTestId('release-notes-fallback').count(),0);
-      }
-      item.sources.push({path,sha256:createHash('sha256').update(raw).digest('hex'),displayed:list});
-      if(evidence)await p.screenshot({path:resolve(evidence,`candidate-0.1.3-${code}.png`),animations:'disabled',fullPage:true});
-    }
-    assert.equal((await ui.commands()).length,1);item.checks.push('Candidate-maintained release 0.1.3 notes shown in full for en-US/zh-CN/ja-JP on both surfaces with synthetic installed 0.1.2; not live release metadata.');
-  });
+  for(const edition of ['maintained','gfm']) for(const viewport of [{width:1100,height:1000},{width:390,height:844}]) {
+    await scenario(edition, (page,ui,item)=>verifyGeneratedEdition({edition,page,ui,item,payload:payloads[edition],receipt:receipts[edition],evidence,language,toggle,checkResult,notesMatch}), viewport);
+  }
   console.log(JSON.stringify(report.scenarios.map(({edition,checks,result})=>({edition,checks,result})),null,2));
 } finally {
   if(evidence) await writeFile(resolve(evidence,'verification.json'),JSON.stringify(report,null,2)+'\n');

@@ -330,6 +330,92 @@ pub fn prepare_for_desktop_update(app: AppHandle<Wry>) {
 mod tests {
     use super::*;
 
+    // No windows, production profile or installer. Use the actual updater plugin's public
+    // builder on Tauri's mock runtime, with its ordinary HTTPS and SemVer policies intact.
+    fn metadata_app(version: &str) -> tauri::App<tauri::test::MockRuntime> {
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        context.package_info_mut().version = version.parse().unwrap();
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), config["plugins"]["updater"].clone());
+        tauri::test::mock_builder()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context)
+            .unwrap()
+    }
+
+    // Restored metadata is not proof that any package is authentic or installable. Stop at
+    // selection/preview (the plugin still enforces signed version binding on restoration).
+    fn assert_localized_restore(metadata: serde_json::Value) {
+        let app = metadata_app("0.0.0");
+        let updater = app
+            .updater_builder()
+            .target("windows-x86_64")
+            .configure_client(|_| panic!("restoring a manifest must not make a network request"))
+            .build()
+            .unwrap();
+        let update = updater.restore_update(metadata.clone()).unwrap().unwrap();
+        assert_eq!(Some(update.version.as_str()), metadata["version"].as_str());
+        assert_eq!(update.body.as_deref(), metadata["notes"].as_str());
+        assert!(update.body.as_ref().is_some_and(|n| !n.trim().is_empty()));
+        assert_eq!(update.raw_json, metadata);
+        let authored = metadata["notes_i18n"].as_object().unwrap();
+        let presented = localized_notes(&update.raw_json).unwrap();
+        assert_eq!(presented.len(), authored.len());
+        for (locale, note) in authored {
+            assert_eq!(presented[locale], note.as_str().unwrap().trim());
+        }
+        assert_eq!(update.target, "windows-x86_64");
+    }
+
+    #[test]
+    fn restores_offline_multilingual_metadata_through_tauri_updater() {
+        assert_localized_restore(serde_json::json!({
+            "version": "1.0.0", "notes": "## Updates\n- Native preview",
+            "notes_i18n": {"en-US":"## Updates\n- Native preview", "zh-CN":"## 更新\n- 本地预览", "ja-JP":"## 更新\n- プレビュー"},
+            "platforms": {"windows-x86_64": {"url": "https://example.invalid/not-a-package", "signature": "fixture-only"}}
+        }));
+    }
+
+    /// Point DCC_MCP_QA_UPDATER_MANIFEST at a producer-generated static JSON containing
+    /// authored notes, a future version (>0.0.0) and a Windows x64 entry. No network I/O.
+    #[test]
+    #[ignore = "requires an explicitly supplied producer-generated local manifest"]
+    fn restores_author_supplied_manifest_without_downloading_package() {
+        let path = std::env::var_os("DCC_MCP_QA_UPDATER_MANIFEST").expect("supply manifest path");
+        let bytes = std::fs::read(path).unwrap();
+        assert_localized_restore(serde_json::from_slice(&bytes).unwrap());
+    }
+
+    /// Opt-in read-only HTTPS regression; never run as a required offline CI check. Select
+    /// only the published v0.1.3 metadata from GitHub, not the installer it references.
+    #[test]
+    #[ignore = "requires network access to the official immutable v0.1.3 release manifest"]
+    fn checks_published_legacy_manifest_without_downloading_package() {
+        const MANIFEST: &str =
+            "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/download/v0.1.3/latest.json";
+        let app = metadata_app("0.1.2");
+        let updater = app
+            .updater_builder()
+            .target("windows-x86_64")
+            .endpoints(vec![MANIFEST.parse().unwrap()])
+            .unwrap()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let update = tauri::async_runtime::block_on(updater.check())
+            .unwrap()
+            .unwrap();
+        assert_eq!(update.version, "0.1.3");
+        assert!(update.body.as_ref().is_some_and(|n| !n.trim().is_empty()));
+        assert_eq!(update.body.as_deref(), update.raw_json["notes"].as_str());
+        assert!(localized_notes(&update.raw_json).is_none());
+    }
+
     #[test]
     fn do_not_install_an_unseen_replacement_version() {
         assert!(require_previewed_version("0.1.4", "0.1.4").is_ok());

@@ -24,6 +24,8 @@ jobs:
           version: "0.9.34"
           cache-key-prefix: "vx-tools-v0.9.34"
           setup: "true"
+      - name: Validate all versioned release notes (offline)
+        run: vx node scripts/ci/prepared-release-notes.mjs validate
       - run: vx just contract-check
       - name: Upload the Desktop brand kit
         uses: actions/upload-artifact@v4

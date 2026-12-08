@@ -324,6 +324,12 @@
     "whatsNew": "v{{version}} の変更点",
     "emptyNotes": "このバージョンのリリースノートはありません。",
     "shortenedNotes": "長いリリースノートは一部のみ表示しています。",
+    "markdown": {
+      "table": "リリースノートの表",
+      "complete": "完了",
+      "incomplete": "未完了",
+      "simplified": "この部分はプレーンテキストで表示しています。"
+    },
     "fallbackLanguage": "{{language}}のノートを表示しています",
     "originalNotes": "元のリリースノートを表示しています",
     "languages": {

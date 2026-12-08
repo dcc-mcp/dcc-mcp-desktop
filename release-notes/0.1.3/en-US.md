@@ -1,2 +1,9 @@
-- The packaged app now opens directly in the DCC Buddy workbench.
-- CueMesh starts with the desktop app, so you don’t have to start the runtime separately. The desktop installer also includes `dcc-cua`.
+Open DCC Buddy and go straight to your workbench. You no longer need to start the **CueMesh** runtime separately.
+
+### What changed at startup
+
+| Component | In 0.1.3 |
+| --- | --- |
+| Desktop | The packaged app opens the workbench on launch. |
+| CueMesh | The runtime starts with Desktop. |
+| `dcc-cua` | Included in the desktop installer. |

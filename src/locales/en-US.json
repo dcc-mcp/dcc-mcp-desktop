@@ -324,6 +324,12 @@
     "whatsNew": "What’s new in v{{version}}",
     "emptyNotes": "No release notes were provided for this version.",
     "shortenedNotes": "Long release notes are shortened here.",
+    "markdown": {
+      "table": "Release notes table",
+      "complete": "Completed",
+      "incomplete": "Not completed",
+      "simplified": "This section is shown as plain text."
+    },
     "fallbackLanguage": "Showing {{language}} notes",
     "originalNotes": "Showing original release notes",
     "languages": {

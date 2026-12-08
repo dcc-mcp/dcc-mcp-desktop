@@ -324,6 +324,12 @@
     "whatsNew": "v{{version}} 更新内容",
     "emptyNotes": "此版本未提供更新说明。",
     "shortenedNotes": "此处仅显示较长更新说明的前半部分。",
+    "markdown": {
+      "table": "更新说明表格",
+      "complete": "已完成",
+      "incomplete": "未完成",
+      "simplified": "此处以纯文本显示此部分内容。"
+    },
     "fallbackLanguage": "当前显示{{language}}版说明",
     "originalNotes": "当前显示原始发布说明",
     "languages": {

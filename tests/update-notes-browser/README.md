@@ -1,16 +1,30 @@
-# Desktop updater: isolated browser check
+# Desktop updater: isolated browser integration test
 
-From the Desktop repo root, with its normal dependencies already installed:
+From the Desktop repository root, with its normal dependencies already installed:
 
 ```powershell
-$env:PLAYWRIGHT_PACKAGE_DIR = (Resolve-Path ../dcc-assistant/node_modules/playwright).Path  # or your own local Playwright package
-$env:PLAYWRIGHT_CHANNEL = 'msedge'  # an already installed Chromium channel
+$env:PLAYWRIGHT_PACKAGE_DIR = (Resolve-Path ../dcc-assistant/node_modules/playwright).Path  # or another local Playwright package
+$env:PLAYWRIGHT_CHANNEL = 'msedge'  # already installed Chromium channel
 $env:UPDATE_NOTES_EVIDENCE_DIR = 'C:\path\to\update-evidence'  # optional
 node tests/update-notes-browser/verify.mjs
 ```
 
-Omit the first two variables if the repo has Playwright and its bundled Chromium installed. The script does not download or install anything. It compiles the **real** Desktop update banner and settings card, production theme, locale catalogs, Zustand store and updater service in memory. The tiny test wrapper only mounts/unmounts the card and calls the app's production locale setter. The manifest responses are synthetic: four target `0.1.4` and one packages the repository’s three maintained `release-notes/0.1.3` files as target `0.1.3` from simulated installed `0.1.2`. No scenario is evidence of release publication or retroactive metadata changes.
+Omit the first two variables if Playwright and its bundled Chromium are installed for this repo. The runner does not install anything. It needs Node, Git, and a writable local scratch location (the evidence directory, or the OS temp directory when evidence is not requested).
 
-A new sandboxed headless Chromium browser uses disposable contexts at `https://update-notes.invalid`. The reserved origin exists only in the test route: no HTTP listener or dev proxy. Only the built fixture document and chunks can be served. Connections, frames and external note media are denied. Production CSS may request an optional external font; CSP blocks it and the browser renders with local fonts. No normal desktop/browser profile is used. The updater’s documented `__setUpdaterInvokeForTests` hook can return fixture check metadata; it records and rejects **any** other command, including install. No Tauri flags or identity are fabricated.
+## What goes through the release pipeline
 
-The test checks automatic/manual selection and persistence, two interval choices, no hidden check when opening settings, explicit Check now in manual mode, concurrent banner/card display, language switching without another check, regular keyboard disclosure and focus, safe Markdown formatting, and English/legacy/empty fallback. The optional evidence directory receives six screenshots (English, Chinese and Japanese for synthetic and maintained notes) and a per-scenario machine-readable JSON report, including hashes and displayed content for the maintained sources. This is **not** a live GitHub metadata/installer, signature, scheduled native timer, OS credential, or Tauri window test.
+The runner copies two sets of Markdown into separate **disposable fixture repositories**: the three actual `release-notes/0.1.3` sources and the handwritten EN/ZH/JA GFM stress notes from `author-fixture/release-notes/0.1.4`. It creates a local fixture commit in each; it never commits to, stages, tags or uploads the project checkout. For each version it executes the real publication CLIs:
+
+1. `prepared-release-notes.mjs prepare stable …` — captures the committed copy’s identity and text.
+2. `create-updater-manifest.mjs … --prepared … --allow-partial` — emits a normal JSON manifest; the one required platform entry is a non-executable text placeholder with an explicitly non-cryptographic test signature.
+3. `prepared-release-notes.mjs verify stable …` — checks the generated artifact. The test also independently compares all three `notes_i18n` strings and the legacy `notes` field against the original author files.
+
+At the **test-only native invoke boundary**, the browser hashes the exact emitted UTF-8 manifest text again, parses it and maps `notes_i18n` to the native DTO’s `notesI18n`. It supplies this read-only result to the real Zustand service. Thus the bytes through to the two React surfaces are tested, not a duplicate translation map or a hand-coded mock renderer. This is **not** a native HTTP transport, signed install, public release or retroactive publication test. The fixture repository SHA identifies its isolated inputs, not a release tag in the production repository.
+
+## What the browser verifies
+
+- The real settings card, banner, theme, locale catalogs and updater service, including automatic/manual checks, persistence, forced-manual `Check now`, keyboard disclosure, English-only fallback, legacy text and localized empty state.
+- Real maintained notes plus richer handwritten GFM at **390×844 and 1100×1000**. On both banner and settings, in English, Chinese, and Japanese: complete table header/data values, localized headings and text, scoped scroll containers, and no horizontal page overflow. The richer case also verifies ordered/nested unordered lists, blockquote text, fenced code, strikethrough, read-only task markers and inert image/link labels. No extra check on language changes.
+- `verification.json` records manifest and source SHA-256, measured browser table geometry, assertions and invocation count. When evidence is requested, the two raw generated manifests and prepared envelopes are kept, along with localized screenshots. Temporary fixture repositories/assets are cleaned up.
+
+The browser has a disposable profile. No HTTP server or dev proxy runs: only the in-memory fixture document, built chunks and styles can be served at `https://update-notes.invalid`. Effective CSP blocks outgoing requests, frames, and external note media; optional external fonts fall back locally. No Tauri identity is fabricated. The documented `__setUpdaterInvokeForTests` hook accepts only `check_desktop_app_update`; install/restart commands are recorded and rejected, never forwarded. Native timers, real credentials, public download URLs, signatures and installer behavior must be validated separately.

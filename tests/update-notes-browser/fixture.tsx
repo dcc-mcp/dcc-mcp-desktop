@@ -5,10 +5,12 @@ import { getAvailableLocales, setAppLocale } from '../../src/i18n';
 import { DesktopUpdateCard } from '../../src/windows/main/DesktopUpdateCard';
 import { DesktopUpdateBanner } from '../../src/components/updater/DesktopUpdateBanner';
 import { __setUpdaterInvokeForTests } from '../../src/services/desktopUpdater';
-import maintainedEnglish from '../../release-notes/0.1.3/en-US.md?raw';
-import maintainedChinese from '../../release-notes/0.1.3/zh-CN.md?raw';
-import maintainedJapanese from '../../release-notes/0.1.3/ja-JP.md?raw';
-const maintained = { 'en-US': maintainedEnglish, 'zh-CN': maintainedChinese, 'ja-JP': maintainedJapanese };
+declare global {
+  interface Window {
+    __generatedUpdaterManifest?: {manifestText: string; sha256: string};
+    __consumedManifestHash?: string;
+  }
+}
 
 // This is the documented updater test transport, not Tauri identity emulation.
 // Only a read can succeed. The fixture has no transport that installs or restarts.
@@ -24,11 +26,23 @@ const notes = {
 __setUpdaterInvokeForTests(async <T,>(command: string, args?: Record<string, unknown>) => {
   audit.push({ command, channel: args?.channel });
   if (command !== 'check_desktop_app_update') throw Error(`Unsupported fixture command: ${command}`);
+  if (edition === 'maintained' || edition === 'gfm') {
+    // A pure wire-format adapter, not an implementation of native version resolution or signature checking.
+    const generated = window.__generatedUpdaterManifest;
+    if (!generated) throw new Error('Missing prepared manifest bytes');
+    const hash = [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(generated.manifestText)))].map(b=>b.toString(16).padStart(2,'0')).join('');
+    if (hash !== generated.sha256) throw new Error('Emitted manifest bytes changed');
+    window.__consumedManifestHash = hash;
+    const parsed = JSON.parse(generated.manifestText);
+    return {channel:'stable',available:true,currentVersion:edition==='maintained'?'0.1.2':'0.1.3',availableVersion:parsed.version,
+      endpoint:'https://update-notes.invalid/fixture-manifest',noReleasePublished:false,pubDate:parsed.pub_date,
+      notes:parsed.notes,notesI18n:parsed.notes_i18n} as T;
+  }
   const response = {
-    channel: 'stable', available: true, currentVersion: edition==='maintained' ? '0.1.2' : '0.1.3', availableVersion: edition==='maintained' ? '0.1.3' : '0.1.4',
+    channel: 'stable', available: true, currentVersion: '0.1.3', availableVersion: '0.1.4',
     endpoint: 'https://update-notes.invalid/fixture-manifest', noReleasePublished: false,
     pubDate: '2026-11-18T10:00:00Z', notes: edition === 'empty' ? null : 'Legacy release summary.',
-    notesI18n: edition === 'maintained' ? maintained : edition === 'translated' ? notes : edition === 'english' ? { 'en-US': notes['en-US'] } : {},
+    notesI18n: edition === 'translated' ? notes : edition === 'english' ? { 'en-US': notes['en-US'] } : {},
   };
   return response as T;
 });

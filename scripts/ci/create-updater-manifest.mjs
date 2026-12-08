@@ -1,17 +1,22 @@
 import { readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { releaseVersion, resolveReleaseNotes } from './release-notes.mjs';
+import { readPreparedNotes } from './prepared-release-notes.mjs';
 
 const args = process.argv.slice(2);
 const positional = [];
 let outputName = 'latest.json';
-let changelogPath = path.resolve('CHANGELOG.md');
+let changelogPath;
+let preparedPath;
 let allowOptionalTargets = false;
 
 for (let i = 0; i < args.length; i += 1) {
   if (args[i] === '--output' && args[i + 1]) {
     outputName = args[i + 1];
     i += 1;
+  } else if (args[i] === '--prepared') {
+    preparedPath = args[++i];
+    if (!preparedPath || preparedPath.startsWith('--')) throw new Error('--prepared requires a prepared notes file');
   } else if (args[i] === '--changelog' && args[i + 1]) {
     changelogPath = path.resolve(args[i + 1]);
     i += 1;
@@ -30,7 +35,7 @@ const [
 
 if (!artifactRoot || !tag) {
   throw new Error(
-    'usage: node scripts/ci/create-updater-manifest.mjs <artifact-root> <release-tag> [owner/repo] [--output latest.json]',
+    'usage: node scripts/ci/create-updater-manifest.mjs <artifact-root> <release-tag> [owner/repo] [--output latest.json] [--prepared notes.json | --changelog path]',
   );
 }
 
@@ -86,9 +91,13 @@ const fallbackDarwinApp = (f) => f.endsWith('.app.tar.gz');
 const version = releaseVersion(tag === 'nightly'
   ? JSON.parse(await readFile('package.json', 'utf8')).version
   : tag);
+if (preparedPath && changelogPath) throw new Error('Cannot override prepared release notes with --changelog');
+const fields = preparedPath
+  ? await readPreparedNotes(preparedPath, tag === 'nightly' ? 'nightly' : 'stable', tag)
+  : await resolveReleaseNotes(version, { changelog: changelogPath }); // Legacy/offline callers.
 const manifest = {
   version,
-  ...await resolveReleaseNotes(version, { changelog: changelogPath }),
+  ...fields,
   pub_date: new Date().toISOString(),
   platforms: {},
 };
