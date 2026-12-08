@@ -3,9 +3,12 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, PhysicalPosition, Position, Rect, Runtime, Size};
 
 pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let open_main = MenuItemBuilder::with_id("open-main", "打开主窗口").build(app)?;
+    let open_main = MenuItemBuilder::with_id("open-main", "打开 DCC Buddy 主窗口").build(app)?;
+    let toggle_pet = MenuItemBuilder::with_id("toggle-pet", "显示 / 隐藏独立桌宠").build(app)?;
     let quit = MenuItemBuilder::with_id("quit", "退出 DCC Buddy").build(app)?;
-    let menu = MenuBuilder::new(app).items(&[&open_main, &quit]).build()?;
+    let menu = MenuBuilder::new(app)
+        .items(&[&open_main, &toggle_pet, &quit])
+        .build()?;
 
     #[cfg(target_os = "macos")]
     let icon = tauri::include_image!("icons/tray-template.png");
@@ -18,6 +21,9 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open-main" => show_main_window(app),
+            "toggle-pet" => {
+                let _ = toggle_pet_window(app, None);
+            }
             "quit" => app.exit(0),
             _ => {}
         })
@@ -98,4 +104,28 @@ pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+}
+
+pub fn toggle_pet_window<R: Runtime>(app: &AppHandle<R>, force: Option<bool>) -> bool {
+    let Some(window) = app.get_webview_window("pet") else {
+        return false;
+    };
+    let current_visible = window.is_visible().unwrap_or(false);
+    let next_visible = force.unwrap_or(!current_visible);
+    if next_visible {
+        if !current_visible {
+            if let Ok(Some(monitor)) = window.current_monitor() {
+                let work_area = monitor.work_area();
+                let x = work_area.position.x + (work_area.size.width as i32) - 296;
+                let y = work_area.position.y + (work_area.size.height as i32) - 248;
+                let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+            }
+        }
+        let _ = window.unminimize();
+        let _ = window.set_always_on_top(true);
+        let _ = window.show();
+    } else {
+        let _ = window.hide();
+    }
+    next_visible
 }

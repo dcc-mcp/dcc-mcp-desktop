@@ -209,7 +209,7 @@ pub fn register_gateway_profile(
         .map_err(|error| error.to_string())
 }
 
-fn control_plane_for<R: Runtime>(
+pub(crate) fn control_plane_for<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<dcc_mcp_sdk::control_plane::DccControlPlane, String> {
     let args = sidecar::GatewayArguments::for_app(app)?;

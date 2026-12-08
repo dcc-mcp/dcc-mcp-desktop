@@ -186,7 +186,7 @@ export function detectPlatformCapabilities(viewportWidth?: number): PlatformCapa
 export type WorkbenchEntrySurface = 'pet' | 'personal' | 'gateway';
 export type SavedWorkbenchMode = 'personal' | 'gateway';
 
-const WORKBENCH_MODE_STORAGE_KEY = 'dcc_workbench_mode';
+const WORKBENCH_MODE_STORAGE_KEY = 'dcc_buddy_workbench_mode_v2';
 
 export function readSavedWorkbenchMode(): SavedWorkbenchMode | null {
   if (typeof window === 'undefined') return null;
@@ -227,20 +227,25 @@ export function resolveWorkbenchEntrySurface(options?: {
 
   const surface = (qs.get('surface') || '').trim().toLowerCase();
   const hasDccHost = Boolean((qs.get('dccHost') || '').trim());
-  if (
+  const isDedicatedPersonalSurface =
     hasDccHost ||
     surface === 'auroraview' ||
     surface === 'dcc-dock' ||
     surface === 'mobile' ||
     qs.get('mobile') === '1' ||
     extractCloudRelayNodePrefix(pathname) !== null ||
-    !isTauri ||
-    savedMode === 'personal'
-  ) {
+    !isTauri;
+
+  if (isDedicatedPersonalSurface) {
     return 'personal';
   }
 
-  return 'gateway';
+  if (savedMode === 'gateway') {
+    return 'gateway';
+  }
+
+  // Default packaged Tauri Desktop shell directly to DCC Buddy MainWorkbench (the 4173 design).
+  return 'personal';
 }
 
 export function switchWorkbenchMode(mode: SavedWorkbenchMode): void {

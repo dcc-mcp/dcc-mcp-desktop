@@ -13,6 +13,7 @@ import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
+import { cuemeshClient } from './cuemeshClient';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
   BuddyIpcEvent,
@@ -40,9 +41,37 @@ function broadcastBrowserEvent(payload: BuddyIpcEvent): void {
   }
 }
 
+interface NativeGatewayRuntimeStatus {
+  sidecar?: {
+    mode?: string;
+    host?: string;
+    port?: number;
+  };
+  health?: {
+    reachable?: boolean;
+    status?: string;
+    version?: string | null;
+  };
+  status?: string;
+  version?: string;
+  listen_mode?: string;
+  address?: string;
+  uptime_seconds?: number;
+}
+
 export async function getGatewayStatus(): Promise<WorkbenchGatewayHealth> {
   if (isTauriRuntime()) {
-    return invoke<WorkbenchGatewayHealth>('get_gateway_status');
+    const raw = await invoke<NativeGatewayRuntimeStatus>('get_gateway_status');
+    const host = raw.sidecar?.host || '127.0.0.1';
+    const port = raw.sidecar?.port ?? 9765;
+    const online = Boolean(raw.health?.reachable) || raw.status === 'ok';
+    return {
+      status: raw.health?.status || raw.status || (online ? 'ok' : 'offline'),
+      version: raw.health?.version || raw.version || (online ? 'core-v1' : 'offline'),
+      listen_mode: raw.sidecar?.mode || raw.listen_mode || 'loopback',
+      address: raw.address || `${host}:${port}`,
+      uptime_seconds: typeof raw.uptime_seconds === 'number' ? raw.uptime_seconds : 0,
+    };
   }
   try {
     const resp = await fetch('http://127.0.0.1:9765/health', {
@@ -72,7 +101,11 @@ export async function getGatewayStatus(): Promise<WorkbenchGatewayHealth> {
 
 export async function getEcosystemStatus(): Promise<EcosystemStatus> {
   if (isTauriRuntime()) {
-    return invoke<EcosystemStatus>('get_ecosystem_status');
+    const status = await invoke<EcosystemStatus>('get_ecosystem_status');
+    if (status.cuemesh?.online && status.cuemesh.endpoint) {
+      cuemeshClient.setEndpoint(status.cuemesh.endpoint);
+    }
+    return status;
   }
   const cuemeshOrigin = resolveCueMeshOrigin();
   const localBridge = resolveLocalStudioBridgeOrigin();

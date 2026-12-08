@@ -1,17 +1,25 @@
 import { StrictMode, useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConfigProvider } from '@lobehub/ui';
+import { MessageCircle, Minus, Square, X } from 'lucide-react';
 import * as motion from 'motion/react-m';
 import '@lobehub/ui/global.css';
 import '@lobehub/ui/theme.css';
 import '@lobehub/ui/css/Button.css';
 import '@lobehub/ui/css/Segmented.css';
 import '../../styles/tokens.css';
+import {
+  windowClose,
+  windowMinimize,
+  windowToggleMaximize,
+} from '../../api/workbenchCommands';
 import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanner';
+import { isTauriShell, switchWorkbenchMode } from '../../platform/platformAdapter';
 import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
 import GatewayCenter from './GatewayCenterPrototype';
 
 function DesktopApp() {
+  const nativeTauri = isTauriShell();
   useEffect(() => startDesktopAutoUpdateDaemon(), []);
 
   useEffect(() => {
@@ -25,8 +33,57 @@ function DesktopApp() {
   }, []);
 
   return <ConfigProvider motion={motion} locale="zh-CN" enableCustomFonts={false}>
-    <DesktopUpdateBanner />
-    <GatewayCenter />
+    <div className="flex h-full w-full flex-col overflow-hidden">
+      {nativeTauri && (
+        <header
+          className="flex h-[32px] shrink-0 items-center justify-between border-b border-[#222225] bg-[#111113] pl-3 pr-1 select-none"
+          data-tauri-drag-region
+        >
+          <span className="text-[12px] font-medium text-[#b4b4bc]" data-tauri-drag-region>
+            DCC Buddy · Gateway Center
+          </span>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => switchWorkbenchMode('personal')}
+              className="mr-1 flex h-[22px] items-center gap-1 rounded border border-[#2d2d34] bg-[#1b1b1f] px-2 text-[11px] text-[#b4b4bc] hover:bg-[#26262c] hover:text-[#f0f0f2]"
+              title="返回光仔 DCC Buddy 主工作台"
+            >
+              <MessageCircle size={11.5} />
+              <span>返回 DCC Buddy 工作台</span>
+            </button>
+            <button
+              type="button"
+              onClick={windowMinimize}
+              aria-label="Minimize"
+              className="grid h-[26px] w-[34px] place-items-center rounded text-[#8e8e93] hover:bg-[#222225] hover:text-[#f0f0f2]"
+            >
+              <Minus size={12.5} />
+            </button>
+            <button
+              type="button"
+              onClick={windowToggleMaximize}
+              aria-label="Maximize"
+              className="grid h-[26px] w-[34px] place-items-center rounded text-[#8e8e93] hover:bg-[#222225] hover:text-[#f0f0f2]"
+            >
+              <Square size={10.5} />
+            </button>
+            <button
+              type="button"
+              onClick={windowClose}
+              aria-label="Close"
+              className="grid h-[26px] w-[34px] place-items-center rounded text-[#8e8e93] hover:bg-[#ef4444] hover:text-white"
+            >
+              <X size={13.5} />
+            </button>
+          </div>
+        </header>
+      )}
+      <DesktopUpdateBanner />
+      <div className="min-h-0 flex-1">
+        <GatewayCenter />
+      </div>
+    </div>
   </ConfigProvider>;
 }
 

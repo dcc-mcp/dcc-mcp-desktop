@@ -9,8 +9,10 @@ mod provisioner;
 mod runtime_update;
 mod sidecar;
 mod skill_exports;
+mod skills;
 mod tray;
 mod voice;
+mod workbench_bridge;
 
 use std::sync::Arc;
 use tauri::{Manager, PhysicalPosition, PhysicalSize, RunEvent, Size, WindowEvent};
@@ -153,6 +155,17 @@ fn run() {
             app_updater::prepare_for_desktop_update,
             browser_webview::sync_embedded_browser,
             browser_webview::embedded_browser_action,
+            browser_webview::get_browser_auth_status,
+            browser_webview::launch_shared_cdp_browser,
+            workbench_bridge::get_ecosystem_status,
+            workbench_bridge::start_ecosystem_service,
+            workbench_bridge::list_progressive_skills,
+            workbench_bridge::hydrate_skill,
+            workbench_bridge::emit_buddy_event,
+            workbench_bridge::trigger_p0_capture_gate,
+            workbench_bridge::toggle_pet_window,
+            workbench_bridge::discover_live_dccs,
+            workbench_bridge::open_external_url,
             voice::start_native_voice,
             voice::finish_native_voice,
             voice::cancel_native_voice,
