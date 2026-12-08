@@ -35,7 +35,7 @@ try {
     New-Item -ItemType Directory -Path $portable | Out-Null
     Copy-Item -LiteralPath (Join-Path $cargoTarget "$target/release/dcc-mcp-desktop.exe") -Destination $portable
     $binaries = Join-Path $repoRoot 'src-tauri/binaries'
-    foreach ($sidecar in @('dcc-mcp-server', 'dccmcp')) {
+    foreach ($sidecar in @('dcc-mcp-server', 'dccmcp', 'dcc-buddy-daemon', 'dcc-cua')) {
         Copy-Item -LiteralPath (Join-Path $binaries "$sidecar-$target.exe") -Destination (Join-Path $portable "$sidecar.exe")
     }
     Copy-Item -LiteralPath $cueMesh -Destination (Join-Path $portable 'cuemesh.exe')
@@ -48,6 +48,7 @@ try {
         'preview.cuemesh.yaml',
         'preview-codebuddy.cuemesh.yaml',
         'preview-codex.cuemesh.yaml',
+        'preview-voxy-lead.cuemesh.yaml',
         'preview-workbuddy-enterprise.cuemesh.yaml',
         'preview-workbuddy-local.cuemesh.yaml',
         'preview-workbuddy-cloud.cuemesh.yaml',

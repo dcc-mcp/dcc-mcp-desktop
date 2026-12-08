@@ -12,6 +12,7 @@ test('external sidecars are declared in the Tauri bundle', async () => {
     'binaries/dcc-mcp-server',
     'binaries/dccmcp',
     'binaries/dcc-buddy-daemon',
+    'binaries/dcc-cua',
   ]);
   assert.match(config.app.security.csp, /ws:\/\/127\.0\.0\.1:\*/);
   assert.match(config.app.security.csp, /ws:\/\/localhost:\*/);
@@ -23,6 +24,7 @@ test('configured target triples map to independently pinned releases', async () 
     ['dcc-mcp-server', 'dcc-mcp/dcc-mcp-core'],
     ['dccmcp', 'dcc-mcp/dcc-mcp-cli'],
     ['dcc-buddy-daemon', 'dcc-mcp/dcc-buddy'],
+    ['dcc-cua', 'dcc-mcp/dcc-cua'],
   ]);
   const expected = [
     'x86_64-pc-windows-msvc',

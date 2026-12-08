@@ -190,6 +190,12 @@ test-preview-launcher-security:
 test-ui-control:
     vx node scripts/tests/dcc-ui-control-smoke.mjs
 
+test-sidecars-1to1 target="x86_64-pc-windows-msvc": (fetch-sidecars target)
+    vx node scripts/ci/smoke-sidecars.mjs {{target}}
+
+test-packaged-1to1 screenshot="": (fetch-sidecars "x86_64-pc-windows-msvc")
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/tests/packaged-1to1-e2e.ps1 -ScreenshotOutputPath "{{screenshot}}"
+
 lint target="x86_64-unknown-linux-gnu": fmt-check (clippy target)
 
 build: build-frontend check-rust

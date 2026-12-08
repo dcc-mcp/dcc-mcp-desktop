@@ -144,6 +144,20 @@ pub fn build_stream_urls(http_addr: &str) -> (String, String, String) {
     )
 }
 
+fn build_bundled_daemon_args(endpoint: &str, http_addr_override: Option<&str>) -> Vec<String> {
+    let http_addr = http_addr_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("127.0.0.1:0");
+    vec![
+        "daemon".to_string(),
+        "--endpoint".to_string(),
+        endpoint.to_string(),
+        "--http-addr".to_string(),
+        http_addr.to_string(),
+    ]
+}
+
 fn resolve_http_addr(
     pong_http_addr: Option<String>,
     discovery: Option<&BuddyDiscoveryFile>,
@@ -395,7 +409,8 @@ impl<R: Runtime> BuddySidecarManager<R> {
             .shell()
             .sidecar(BUDDY_SIDECAR)
             .map_err(|error| format!("dcc-buddy-daemon sidecar is not configured: {error}"))?;
-        let args = vec!["--http-addr".to_string(), "127.0.0.1:0".to_string()];
+        let configured_http = env::var(BUDDY_HTTP_ADDR_ENV).ok();
+        let args = build_bundled_daemon_args(endpoint, configured_http.as_deref());
         command = command
             .args(&args)
             .set_process_group(true)
@@ -732,5 +747,29 @@ mod tests {
         assert_eq!(snapshot.seq, 7);
         assert_eq!(snapshot.sessions.len(), 1);
         assert_eq!(snapshot.sessions[0].session, "lead-1");
+    }
+
+    #[test]
+    fn bundled_daemon_args_forward_endpoint_and_optional_http_addr() {
+        assert_eq!(
+            build_bundled_daemon_args(r"\\.\pipe\dcc-buddy-qa", Some("127.0.0.1:53220")),
+            vec![
+                "daemon",
+                "--endpoint",
+                r"\\.\pipe\dcc-buddy-qa",
+                "--http-addr",
+                "127.0.0.1:53220"
+            ]
+        );
+        assert_eq!(
+            build_bundled_daemon_args("/tmp/buddy.sock", None),
+            vec![
+                "daemon",
+                "--endpoint",
+                "/tmp/buddy.sock",
+                "--http-addr",
+                "127.0.0.1:0"
+            ]
+        );
     }
 }

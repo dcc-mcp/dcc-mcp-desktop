@@ -40,17 +40,19 @@ async function resolveLocalCueMeshEndpoint(): Promise<CueMeshEndpointStatus> {
   const hasTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
   if (hasTauri) {
     try {
-      const local = await invoke<{ base_url: string; token_required: boolean }>(
-        'cuemesh_local_endpoint',
+      const local = await invoke<{ base_url: string; token_required: boolean } | null>(
+        'cuemesh_discover',
       );
-      return {
-        status: 'offline',
-        address: local.base_url,
-        pid: null,
-        mode: 'offline (preview)',
-        token_required: local.token_required,
-        source: 'tauri-endpoint',
-      };
+      if (local?.base_url) {
+        return {
+          status: 'offline',
+          address: local.base_url,
+          pid: null,
+          mode: 'offline (preview)',
+          token_required: local.token_required,
+          source: 'tauri-endpoint',
+        };
+      }
     } catch {
       // Fall back to default loopback probe below
     }

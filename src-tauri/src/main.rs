@@ -166,6 +166,7 @@ fn run() {
             workbench_bridge::toggle_pet_window,
             workbench_bridge::discover_live_dccs,
             workbench_bridge::open_external_url,
+            workbench_bridge::cuemesh_workbench_fetch,
             voice::start_native_voice,
             voice::finish_native_voice,
             voice::cancel_native_voice,

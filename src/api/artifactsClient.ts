@@ -1,4 +1,6 @@
 import { resolveCueMeshOrigin } from '../platform/platformAdapter';
+import { cuemeshClient } from './cuemeshClient';
+import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import type {
   ArtifactViewerComment,
   GatewayReviewManifest,
@@ -12,7 +14,7 @@ import type {
 } from '../types/artifacts';
 
 async function fetchCueMeshJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const origin = resolveCueMeshOrigin();
+  const origin = cuemeshClient.getBaseUrl() || resolveCueMeshOrigin();
   const resp = await fetch(`${origin}${path}`, {
     ...init,
     credentials: 'include',

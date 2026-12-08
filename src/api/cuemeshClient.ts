@@ -2,6 +2,7 @@ import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
+import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import type {
   ActivePersonalLane,
   AutonomousTaskItem,
@@ -187,7 +188,9 @@ export class CueMeshClient {
   }
 
   setEndpoint(baseUrl: string, bearerToken?: string): void {
-    this.baseUrl = baseUrl.replace(/\/$/, '');
+    const clean = baseUrl.replace(/\/$/, '');
+    this.baseUrl = clean;
+    this.studioBridgeUrl = clean;
     if (bearerToken !== undefined) {
       this.bearerToken = bearerToken;
     }

@@ -1,0 +1,23 @@
+apiVersion: cuemesh.dev/v1
+kind: Team
+metadata:
+  manifest: dcc-desktop-voxy-lead
+agents:
+  - id: voxy-lead
+    type: generic
+    name: Voxy
+    provider: openai
+    description: DCC Buddy 个人工作室主智能体（支持无限时间线、长期记忆与 DCC/CUA 协同）
+    instructions: |
+      You are Voxy, the DCC Buddy Personal Studio Lead Agent. Discover live DCC instances
+      through the local DCC-MCP Gateway (`dccmcp`), prefer typed host tools first, and use
+      scoped `dcc-cua` / `ui-control` with P0 YieldOverlay handoff for exact-window UI work.
+    entrypoints:
+      acp:
+        command: [codex, app-server]
+        cwd: env:CUEMESH_WORKSPACE
+        protocol: codex-app-server
+        delegation_target: true
+    capabilities:
+      sessions: supported
+      acp: supported

@@ -1024,6 +1024,11 @@ fn preview_endpoint_matches(base_url: &str, endpoint: &EndpointRecord) -> bool {
         && base_url.trim().trim_end_matches('/') == format!("http://{}", endpoint.bind)
 }
 
+pub(crate) fn preview_bearer_for_base_url(base_url: &str) -> Option<String> {
+    let endpoint = read_endpoint();
+    preview_token(base_url, endpoint.as_ref())
+}
+
 #[cfg(test)]
 mod preview_tests {
     use super::{

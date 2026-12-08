@@ -3,6 +3,8 @@ import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
+import { cuemeshClient } from './cuemeshClient';
+import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import type {
   BeginWecomScanResponse,
   DccMcpBindingPolicy,
@@ -16,9 +18,14 @@ import type {
 import { isTauriRuntime } from './workbenchCommands';
 
 function resolveCandidateBases(): string[] {
+  const active = cuemeshClient.getBaseUrl();
   const primary = resolveCueMeshOrigin();
   const bridge = resolveLocalStudioBridgeOrigin();
-  return bridge && bridge !== primary ? [primary, bridge] : [primary];
+  const out: string[] = [];
+  for (const cand of [active, primary, bridge]) {
+    if (cand && !out.includes(cand)) out.push(cand);
+  }
+  return out;
 }
 
 async function fetchJsonWithBridgeFallback<T>(
