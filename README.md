@@ -53,6 +53,7 @@ The first release is a Tauri v2 desktop shell around the real `dcc-mcp` gateway:
 - External Console built as `external.html`, using the local Server as its only data source for health, DCC instances, calls, and OpenAPI routes.
 - DCC inventory scanning and editable CueMesh prompts for host installation, bridge provisioning, and instance startup, with explicit dcc-cua component update checks.
 - Windows NSIS/MSI, macOS DMG, and Linux AppImage/DEB release pipelines.
+- The personal chat header switches between **Simple** (answers and live progress) and **Coding** (public run activity), without replacing your conversation or draft. See [Personal conversation views](docs/personal-conversation-modes.md).
 - The Personal Agent workspace chats through a CueMesh service that runs separately. The installers do not bundle it and the gateway features work without it. The Windows portable preview below includes `cuemesh.exe`.
 
 Linux Desktop targets Ubuntu 22.04 x86-64 (glibc 2.35) and compatible newer systems. The bundle pins the Ubuntu 22.04 server and CLI assets from their respective official releases. Native packaging CI starts each executable on Ubuntu 22.04 and checks its version.

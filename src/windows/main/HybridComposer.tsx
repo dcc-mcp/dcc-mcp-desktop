@@ -1513,16 +1513,19 @@ export function HybridComposer() {
                 </button>
               )}
 
-              {isRunning && !canSend ? (
+              {isRunning && (
                 <button
                   type="button"
+                  disabled={!activeThread?.activeRunId}
+                  aria-label={t('composer.stopTooltip')}
                   onClick={() => void cancelActiveRun()}
                   className="grid h-[30px] w-[30px] place-items-center rounded-full bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-85"
                   title={t('composer.stopTooltip')}
                 >
                   <Square size={10.5} fill="currentColor" />
                 </button>
-              ) : (
+              )}
+              {(!isRunning || canSend) && (
                 <button
                   type="button"
                   disabled={!canSend}

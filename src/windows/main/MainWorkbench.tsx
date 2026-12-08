@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   BookOpen,
   CalendarClock,
@@ -22,20 +23,17 @@ import {
   requestDesktopWindowClose,
   useDesktopExitModalOpen,
 } from '../../components/shell/DesktopExitPrompt';
-import {
-  MobileBottomNav,
-  type MobilePrimaryTab,
-} from '../../components/mobile/MobileBottomNav';
+import { MobileBottomNav } from '../../components/mobile/MobileBottomNav';
 import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanner';
 import { VoxyAvatar } from '../../components/VoxyMascot';
 import { detectPlatformCapabilities } from '../../platform/platformAdapter';
 import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { resolveAgentDisplayName, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 import PetApp from '../pet/PetApp';
 import { CenterChatPane } from './CenterChatPane';
 import { FeedView } from './FeedView';
-import { InstanceSidebar } from './InstanceSidebar';
+import { InstalledPluginShortcuts, InstanceSidebar } from './InstanceSidebar';
 import { PersonalAgentProfileModal } from './PersonalAgentProfileModal';
 import { PersonalMemoryView } from './PersonalMemoryView';
 import { RailSecondaryView } from './RailSecondaryViews';
@@ -45,11 +43,13 @@ import { ActivityRail, CustomTitlebar } from './TitlebarAndRail';
 import { WorkspaceFilePickerModal } from './WorkspaceFilePickerModal';
 
 export default function MainWorkbench() {
+  const { t } = useTranslation();
+  const workbench = useWorkbenchStore();
+  const agentName = resolveAgentDisplayName(workbench);
   const {
     railView,
     skin,
     oraPhase,
-    runtimeConfig,
     agentProfileOpen,
     sidebarCollapsed,
     rightPaneCollapsed,
@@ -68,12 +68,11 @@ export default function MainWorkbench() {
     openArtifactTab,
     captureBrowserImageToChat,
     instances,
-  } = useWorkbenchStore();
+  } = workbench;
 
   // Responsive percentage split (0.28..0.62) + live viewport breakpoint observer across 360px..4K
   const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.46);
   const [draggingSplit, setDraggingSplit] = useState(false);
-  const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
   const exitModalOpen = useDesktopExitModalOpen();
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440,
@@ -106,14 +105,6 @@ export default function MainWorkbench() {
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'p') {
         ev.preventDefault();
         setFilePickerOpen(true);
-      }
-      if (ev.key === 'Escape') {
-        closeDesktopExitModal();
-        if (useWorkbenchStore.getState().lightboxImageUrl) {
-          useWorkbenchStore.getState().setLightboxImageUrl(null);
-        } else if (useWorkbenchStore.getState().agentProfileOpen) {
-          useWorkbenchStore.getState().setAgentProfileOpen(false);
-        }
       }
     };
     window.addEventListener('keydown', onGlobalKeyDown);
@@ -151,7 +142,7 @@ export default function MainWorkbench() {
           artifactId: evt.artifact_id,
           title: evt.title || 'Artifacts',
         });
-        setMobileTab('artifacts');
+        if (detectPlatformCapabilities().isMobileWeb) setRailView('artifacts');
       }
     });
 
@@ -180,25 +171,20 @@ export default function MainWorkbench() {
     };
   }, [draggingSplit]);
 
-  const showRightSplit =
-    !rightPaneCollapsed &&
-    !auroraDockMeta.isAuroraDock &&
-    (railView === 'home' || railView === 'feed' || railView === 'memory' || railView === 'files');
+  const supportsRightPane = ['home', 'feed', 'memory', 'files', 'artifacts'].includes(railView);
+  const showRightSplit = !rightPaneCollapsed && !auroraDockMeta.isAuroraDock && supportsRightPane;
 
   const showDockedAgentProfile =
     agentProfileOpen &&
     (railView === 'home' || railView === 'feed' || auroraDockMeta.isAuroraDock);
 
-  // Adaptive Multi-Resolution Breakpoints:
-  // - < 980px (`isCompactViewport`): Sidebars & Right Container slide over as crisp overlay drawers (zero crushed center pane!)
-  // - 980px..1379px (`isMediumViewport`): 2-column split docks cleanly; if Agent Profile is also opened simultaneously, it overlays the right edge so `Today` never clips!
-  // - >= 1380px (`isWideViewport`): Full 3-column studio workspace with pixel-clamped bounds.
+  // Overlay narrow panels rather than compressing the conversation.
   const isCompactViewport = viewportWidth < 960 || auroraDockMeta.isAuroraDock;
   const isSidebarOverlay =
     !auroraDockMeta.isAuroraDock &&
     viewportWidth < 1080 &&
     !sidebarCollapsed &&
-    (railView === 'home' || railView === 'files');
+    railView === 'home';
   const isProfileOverlay =
     showDockedAgentProfile &&
     (isCompactViewport ||
@@ -207,7 +193,7 @@ export default function MainWorkbench() {
 
   const dockedLeftWidth =
     (auroraDockMeta.isAuroraDock ? 0 : 50) +
-    (!auroraDockMeta.isAuroraDock && !isSidebarOverlay && !sidebarCollapsed && (railView === 'home' || railView === 'files')
+    (!auroraDockMeta.isAuroraDock && !isSidebarOverlay && !sidebarCollapsed && railView === 'home'
       ? 264
       : 0);
   const dockedProfileWidth = showDockedAgentProfile && !isProfileOverlay ? 344 : 0;
@@ -227,6 +213,71 @@ export default function MainWorkbench() {
   );
   const isMobileHttpLayout = platformCaps.isMobileWeb;
 
+  const overlayPanel = isMobileHttpLayout ? null : isRightContainerOverlay
+    ? 'workbench-right-pane'
+    : isSidebarOverlay ? 'workbench-workstation' : null;
+
+  useEffect(() => {
+    if (!overlayPanel) return;
+    const panel = document.getElementById(overlayPanel);
+    panel?.querySelector<HTMLButtonElement>('[data-panel-close]')?.focus();
+    return () => {
+      window.requestAnimationFrame(() => {
+        if (document.activeElement === document.body) {
+          document.querySelector<HTMLButtonElement>(`button[aria-controls="${overlayPanel}"]`)?.focus();
+        }
+      });
+    };
+  }, [overlayPanel]);
+
+  useEffect(() => {
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== 'Escape') return;
+      const state = useWorkbenchStore.getState();
+      if (exitModalOpen) closeDesktopExitModal();
+      else if (state.lightboxImageUrl) state.setLightboxImageUrl(null);
+      else if (state.filePickerOpen) state.setFilePickerOpen(false);
+      else if (state.botDrawerAgentId) state.setBotDrawerAgentId(null);
+      else if (state.agentProfileOpen) state.setAgentProfileOpen(false);
+      else if (overlayPanel === 'workbench-right-pane') state.toggleRightPane();
+      else if (overlayPanel === 'workbench-workstation') state.toggleSidebar();
+      else return;
+      event.preventDefault();
+    };
+    window.addEventListener('keydown', onEscape);
+    return () => window.removeEventListener('keydown', onEscape);
+  }, [exitModalOpen, overlayPanel]);
+
+  // The desktop workspace displays artifacts alongside chat; mobile gives them a page.
+  useEffect(() => {
+    if (!isMobileHttpLayout && railView === 'artifacts') {
+      setRailView('home');
+    }
+  }, [isMobileHttpLayout, railView, setRailView]);
+
+  // Follow panel-opening actions from chat links, file pickers, and DCC setup on mobile.
+  useEffect(() => {
+    if (!isMobileHttpLayout) return;
+    return useWorkbenchStore.subscribe((next, previous) => {
+      const tabOpened = !next.rightPaneCollapsed &&
+        (previous.rightPaneCollapsed || next.activeRightTabId !== previous.activeRightTabId);
+      if (tabOpened && next.railView !== 'artifacts') {
+        next.setRailView('artifacts');
+      } else if (previous.railView === 'artifacts' && next.railView !== 'artifacts' && !next.rightPaneCollapsed) {
+        // Reopening the same tab after returning to chat is also a navigation.
+        next.toggleRightPane();
+      }
+
+      const setupOpened = next.dccSetupTargetId && !next.sidebarCollapsed &&
+        (next.dccSetupTargetId !== previous.dccSetupTargetId || previous.sidebarCollapsed);
+      if (setupOpened && next.railView !== 'files') {
+        next.setRailView('files');
+      } else if (previous.railView === 'files' && next.railView !== 'files' && !next.sidebarCollapsed) {
+        next.toggleSidebar();
+      }
+    });
+  }, [isMobileHttpLayout]);
+
   if (isMobileHttpLayout) {
     return (
       <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
@@ -234,11 +285,13 @@ export default function MainWorkbench() {
           <button
             type="button"
             onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+            aria-label={t('conversation.profile', { name: agentName })}
+            aria-expanded={agentProfileOpen}
             className="flex items-center gap-2 text-left"
           >
-            <VoxyAvatar skin={skin} size={24} animated active={oraPhase !== 'idle'} />
+            <VoxyAvatar skin={skin} size={24} animated={oraPhase !== 'idle'} active={oraPhase !== 'idle'} />
             <span className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
-              {runtimeConfig?.agentName || '光仔'}
+              {agentName}
             </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
               <Smartphone size={10} />
@@ -250,11 +303,12 @@ export default function MainWorkbench() {
             <button
               type="button"
               onClick={() => {
-                setMobileTab('chat');
+                setAgentProfileOpen(false);
                 setRailView('memory');
               }}
+              aria-current={railView === 'memory' ? 'page' : undefined}
               className={`rounded-lg px-2 py-1 text-[11px] ${
-                mobileTab === 'chat' && railView === 'memory'
+                railView === 'memory'
                   ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                   : 'text-[var(--dcc-muted)]'
               }`}
@@ -264,11 +318,12 @@ export default function MainWorkbench() {
             <button
               type="button"
               onClick={() => {
-                setMobileTab('chat');
+                setAgentProfileOpen(false);
                 setRailView('automations');
               }}
+              aria-current={railView === 'automations' ? 'page' : undefined}
               className={`rounded-lg px-2 py-1 text-[11px] ${
-                mobileTab === 'chat' && railView === 'automations'
+                railView === 'automations'
                   ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                   : 'text-[var(--dcc-muted)]'
               }`}
@@ -279,22 +334,18 @@ export default function MainWorkbench() {
         </header>
 
         <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          {mobileTab === 'artifacts' ? (
-            <RightMultiTabPane fillOverlay />
-          ) : mobileTab === 'workstation' ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [&>aside]:!w-full [&>aside]:!max-w-none">
-              <InstanceSidebar />
-            </div>
-          ) : mobileTab === 'feed' ? (
+          {railView === 'artifacts' ? (
+            <RightMultiTabPane layout="page" />
+          ) : railView === 'files' ? (
+            <InstanceSidebar dedicated />
+          ) : railView === 'feed' ? (
             <FeedView />
-          ) : mobileTab === 'settings' ? (
-            <RailSecondaryView />
           ) : railView === 'memory' ? (
             <PersonalMemoryView />
-          ) : railView === 'automations' ? (
-            <RailSecondaryView />
+          ) : railView === 'home' ? (
+            <CenterChatPane navigation="mobile" />
           ) : (
-            <CenterChatPane />
+            <RailSecondaryView />
           )}
 
           {agentProfileOpen && (
@@ -311,16 +362,12 @@ export default function MainWorkbench() {
         </main>
 
         <MobileBottomNav
-          activeTab={mobileTab}
+          railView={railView}
           onlineDccCount={instances.filter((inst) => inst.online).length}
-          onSelect={(tab, mappedRail) => {
+          onSelect={(view) => {
             setAgentProfileOpen(false);
-            setMobileTab(tab);
-            if (tab === 'artifacts') {
-              openArtifactTab();
-            } else if (mappedRail) {
-              setRailView(mappedRail);
-            }
+            if (view === 'artifacts') openArtifactTab();
+            setRailView(view);
           }}
         />
 
@@ -345,9 +392,9 @@ export default function MainWorkbench() {
       {auroraDockMeta.isAuroraDock ? (
         <header className="flex h-[42px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3 select-none">
           <div className="flex items-center gap-2">
-            <VoxyAvatar skin={skin} size={24} animated active={oraPhase !== 'idle'} />
+            <VoxyAvatar skin={skin} size={24} animated={oraPhase !== 'idle'} active={oraPhase !== 'idle'} />
             <span className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
-              {runtimeConfig?.agentName || 'Voxy'}
+              {agentName}
             </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
               <DccBrandLogo dccApp={auroraDockMeta.dcc} size={11} />
@@ -372,6 +419,7 @@ export default function MainWorkbench() {
                     setAgentProfileOpen(false);
                     setRailView(nav.id);
                   }}
+                  aria-current={active ? 'page' : undefined}
                   className={`inline-flex h-[26px] items-center gap-1 rounded-md px-2 text-[11px] transition-colors ${
                     active
                       ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
@@ -394,7 +442,7 @@ export default function MainWorkbench() {
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!auroraDockMeta.isAuroraDock && (
           <>
-            <ActivityRail />
+            <ActivityRail showPaneOpener={railView !== 'home' && supportsRightPane && rightPaneCollapsed} />
             {isSidebarOverlay ? (
               <>
                 <div
@@ -408,14 +456,16 @@ export default function MainWorkbench() {
                   <InstanceSidebar />
                 </div>
               </>
-            ) : (
+            ) : railView === 'home' && !sidebarCollapsed ? (
               <InstanceSidebar />
-            )}
+            ) : railView === 'plugins' ? (
+              <InstalledPluginShortcuts />
+            ) : null}
           </>
         )}
 
-        {railView === 'home' ? (
-          <CenterChatPane />
+        {railView === 'home' || railView === 'artifacts' ? (
+          <CenterChatPane navigation={auroraDockMeta.isAuroraDock ? 'dock' : 'desktop'} />
         ) : railView === 'feed' ? (
           <FeedView />
         ) : railView === 'memory' ? (
@@ -455,7 +505,7 @@ export default function MainWorkbench() {
                 style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
               >
                 <RightMultiTabPane
-                  fillOverlay
+                  layout="drawer"
                   overlayOccluding={Boolean(isProfileOverlay || exitModalOpen)}
                 />
               </div>

@@ -1,30 +1,27 @@
 import { Compass, Layers, MessageSquare, Server, Settings } from 'lucide-react';
 import type { RailViewId } from '../../types/workbench';
 
-export type MobilePrimaryTab = 'chat' | 'feed' | 'artifacts' | 'workstation' | 'settings';
-
 interface MobileBottomNavProps {
-  activeTab: MobilePrimaryTab;
+  railView: RailViewId;
   artifactBadgeCount?: number;
   onlineDccCount?: number;
-  onSelect: (tab: MobilePrimaryTab, mappedRailView?: RailViewId) => void;
+  onSelect: (view: RailViewId) => void;
 }
 
 export function MobileBottomNav({
-  activeTab,
+  railView,
   artifactBadgeCount = 0,
   onlineDccCount = 0,
   onSelect,
 }: MobileBottomNavProps) {
   const items: Array<{
-    id: MobilePrimaryTab;
+    id: RailViewId;
     label: string;
     icon: typeof MessageSquare;
-    railView?: RailViewId;
     badge?: number;
   }> = [
-    { id: 'chat', label: '对话', icon: MessageSquare, railView: 'home' },
-    { id: 'feed', label: '时刻', icon: Compass, railView: 'feed' },
+    { id: 'home', label: '对话', icon: MessageSquare },
+    { id: 'feed', label: '时刻', icon: Compass },
     {
       id: 'artifacts',
       label: '产物·视口',
@@ -32,12 +29,12 @@ export function MobileBottomNav({
       badge: artifactBadgeCount,
     },
     {
-      id: 'workstation',
+      id: 'files',
       label: '工作站',
       icon: Server,
       badge: onlineDccCount,
     },
-    { id: 'settings', label: '设置', icon: Settings, railView: 'settings' },
+    { id: 'settings', label: '设置', icon: Settings },
   ];
 
   return (
@@ -47,12 +44,13 @@ export function MobileBottomNav({
     >
       {items.map((item) => {
         const Icon = item.icon;
-        const active = activeTab === item.id;
+        const active = railView === item.id;
         return (
           <button
             key={item.id}
             type="button"
-            onClick={() => onSelect(item.id, item.railView)}
+            onClick={() => onSelect(item.id)}
+            aria-current={active ? 'page' : undefined}
             className={`relative flex h-[46px] min-w-[58px] flex-col items-center justify-center gap-0.5 rounded-xl px-2 transition-colors ${
               active
                 ? 'bg-[var(--dcc-active)] font-semibold text-[var(--dcc-text)]'

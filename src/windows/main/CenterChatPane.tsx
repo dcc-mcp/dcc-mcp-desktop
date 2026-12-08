@@ -9,13 +9,13 @@ import {
   Compass,
   Copy,
   CornerUpLeft,
-  Link2,
   PanelLeft,
   PanelRight,
   PanelRightOpen,
 } from 'lucide-react';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
-import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
+import { ConversationModeSelect, ConversationProgress } from '../../components/chat/ConversationPresentation';
+import { projectReply, publicFailure, publicRows } from '../../components/chat/conversationMode';
 import {
   DCC_ECOSYSTEM_CATALOG,
   DCC_OFFICIAL_LOGO_MAP,
@@ -27,12 +27,7 @@ import {
   resolvePreviewableMediaUrl,
   RichMarkdown,
 } from '../../components/RichMarkdown';
-import { AgentPresenceStatus } from '@auroraview/agent-ui';
-import {
-  resolveMuseMicroStatus,
-  resolveMusePresencePhase,
-  VoxyAvatar,
-} from '../../components/VoxyMascot';
+import { VoxyAvatar } from '../../components/VoxyMascot';
 import {
   resolveAgentDisplayName,
   resolveCurrentSurfaceSource,
@@ -114,7 +109,7 @@ const TurnItem = memo(function TurnItem({
   const { t } = useTranslation();
   const {
     chatSkin,
-    reasoningDisplayMode,
+    conversationMode,
     instances,
     setComposerText,
     setQuotedSelection,
@@ -130,16 +125,23 @@ const TurnItem = memo(function TurnItem({
     showToast,
   } = useWorkbenchStore();
 
-  const [copiedKind, setCopiedKind] = useState<'reply' | 'thought' | 'user' | null>(null);
+  const [copiedKind, setCopiedKind] = useState<'reply' | 'user' | null>(null);
 
   const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);
+  const {text: reply, activity: cards} = useMemo(() => projectReply(turn.replyMarkdown), [turn.replyMarkdown]);
+  const rows = useMemo(() => {
+    const records = new Map(publicRows(turn.publicActivity).map(row => [row.key, row]));
+    for (const card of cards) records.set(card.key, card);
+    return [...records.values()].slice(-32).map(row => !turn.streaming && (row.status === 'pending' || row.status === 'running')
+      ? {...row, status: 'unconfirmed' as const} : row);
+  }, [turn.publicActivity, turn.streaming, cards]);
   const sourceBadge = formatSourceBadge(turn.source, currentSurface);
   const cleanUserText = useMemo(
     () => stripLeadingMetadataBlocks(turn.userText || ''),
     [turn.userText],
   );
 
-  const copyText = async (text: string, kind: 'reply' | 'thought' | 'user') => {
+  const copyText = async (text: string, kind: 'reply' | 'user') => {
     await navigator.clipboard.writeText(text).catch(() => undefined);
     setCopiedKind(kind);
     showToast(t('toast.copied'));
@@ -288,23 +290,15 @@ const TurnItem = memo(function TurnItem({
         </div>
       )}
 
-      {/* 2. Assistant Turn — Minimalist Default-Collapsed Activity Trace + Skin-Aware Surface */}
+      {/* Both modes render the same answer and action bar; only public progress changes. */}
       <div className="space-y-1.5">
-        <ActivityTraceDisclosure
-          thoughtText={turn.thoughtText}
-          thoughtDurationSec={turn.thoughtDurationSec}
-          steps={turn.steps}
-          streaming={turn.streaming}
-          hasReplyText={Boolean(turn.replyMarkdown)}
-          displayMode={reasoningDisplayMode}
-          onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
-        />
+        <ConversationProgress mode={conversationMode} active={turn.streaming} hasAnswer={Boolean(reply.trim())} rows={rows} />
 
-        {(Boolean(turn.replyMarkdown) || Boolean(turn.errorText)) && (
+        {(Boolean(reply) || Boolean(turn.errorText)) && (
           <div className={`min-w-0 ${resolveAssistantSurfaceClass(chatSkin)}`}>
-            {turn.replyMarkdown && (
+            {reply && (
               <RichMarkdown
-                content={turn.replyMarkdown}
+                content={reply}
                 onOpenFile={async (filePath) => {
                   const media = resolvePreviewableMediaUrl(filePath);
                   if (media) {
@@ -324,7 +318,7 @@ const TurnItem = memo(function TurnItem({
                     /HTTP 404/i.test(afterToast) &&
                     !/[/\\:]/.test(filePath)
                   ) {
-                    const combined = `${turn.userText}\n${turn.replyMarkdown}`;
+                    const combined = `${turn.userText}\n${reply}`;
                     const ghMatch =
                       combined.match(/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i) ||
                       combined.match(/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\b/);
@@ -366,20 +360,20 @@ const TurnItem = memo(function TurnItem({
             )}
 
             {turn.errorText && (
-              <div className="mt-2 flex items-start gap-2 rounded-[10px] border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-[12.5px] text-[#ef4444]">
+              <div role="alert" className="mt-2 flex items-start gap-2 rounded-[10px] border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-[12.5px] text-[#ef4444]">
                 <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                <span className="font-mono-tabular">{turn.errorText}</span>
+                <span>{t(`conversation.${publicFailure(turn.errorText)}`)}</span>
               </div>
             )}
           </div>
         )}
 
         {/* Quiet Action Bar */}
-        {!turn.streaming && (turn.replyMarkdown || turn.errorText) && (
-          <div className="flex items-center gap-1 px-1 text-[11.5px] text-[var(--dcc-muted)] opacity-0 transition-opacity group-hover:opacity-100">
+        {!turn.streaming && reply && (
+          <div className="flex items-center gap-1 px-1 text-[11.5px] text-[var(--dcc-muted)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
             <button
               type="button"
-              onClick={() => void copyText(turn.replyMarkdown, 'reply')}
+              onClick={() => void copyText(reply, 'reply')}
               className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
             >
               {copiedKind === 'reply' ? <Check size={11.5} /> : <Copy size={11.5} />}
@@ -389,7 +383,7 @@ const TurnItem = memo(function TurnItem({
             <button
               type="button"
               onClick={() =>
-                setQuotedSelection((turn.replyMarkdown || turn.userText).slice(0, 140))
+                setQuotedSelection((reply || turn.userText).slice(0, 140))
               }
               className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
             >
@@ -397,16 +391,16 @@ const TurnItem = memo(function TurnItem({
               <span>{t('chat.quoteReply')}</span>
             </button>
 
-            {turn.replyMarkdown.length > 120 && (
+            {reply.length > 120 && (
               <button
                 type="button"
                 onClick={() => {
-                  const headingMatch = turn.replyMarkdown.match(/^#+\s+(.+)$/m);
+                  const headingMatch = reply.match(/^#+\s+(.+)$/m);
                   const reportTitle =
                     headingMatch?.[1]?.trim() ||
                     turn.userText.slice(0, 26) ||
                     '分析报告';
-                  openReportTab(reportTitle, turn.replyMarkdown);
+                  openReportTab(reportTitle, reply);
                 }}
                 className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
@@ -421,11 +415,13 @@ const TurnItem = memo(function TurnItem({
   );
 });
 
-export function CenterChatPane() {
+export function CenterChatPane({navigation = 'desktop'}: {navigation?: 'desktop' | 'mobile' | 'dock'} = {}) {
+  const {t} = useTranslation();
   const {
     skin,
     chatSkin,
-    oraPhase,
+    conversationMode,
+    setConversationMode,
     threads,
     activeThreadId,
     instances,
@@ -439,11 +435,8 @@ export function CenterChatPane() {
     personalHasMore,
     personalEpisodes,
     personalMemoryGauge,
-    activeLanes,
     toggleSidebar,
     toggleRightPane,
-    setRailView,
-    setBotDrawerAgentId,
     setAgentProfileOpen,
     sendPrompt,
     syncPersonalTimeline,
@@ -457,20 +450,7 @@ export function CenterChatPane() {
     threads.find((th) => th.id === 'personal_voxy-lead') ??
     null;
   const turns = activeThread?.turns ?? [];
-  const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
-  const isAgentActive = Boolean(
-    activeThread?.running || latestTurn?.streaming || oraPhase !== 'idle' || activeLanes.length > 0,
-  );
-  const museStatus = useMemo(
-    () =>
-      resolveMuseMicroStatus({
-        running: Boolean(activeThread?.running),
-        oraPhase,
-        latestTurn,
-        activeLanes,
-      }),
-    [activeThread?.running, oraPhase, latestTurn, activeLanes],
-  );
+  const isAgentActive = Boolean(activeThread?.running || turns.some(turn => turn.streaming));
   const agentDisplayName = resolveAgentDisplayName({
     runtimeConfig,
     personalMemory,
@@ -519,120 +499,30 @@ export function CenterChatPane() {
 
   return (
     <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
-      {/* OpenMausBot / Codex Companion Stage Top Bar — Prominent Proportions (`50×50` stage) & Expressive Live Motion */}
-      <header className="grid h-[64px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:h-[70px] sm:px-4">
-        {/* Left: DCC Gateway Context Drawer Toggle + Live Gateway Pill */}
-        <div className="flex min-w-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            title={sidebarCollapsed ? '展开 DCC-MCP 网关与场景大纲侧栏' : '收起网关侧栏'}
-            className={`inline-flex h-[30px] items-center gap-1.5 rounded-[9px] border px-2.5 text-[12px] font-medium transition-colors ${
-              !sidebarCollapsed
-                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-            }`}
-          >
-            <PanelLeft size={13.5} />
-            <span>对话</span>
-            {instances.length > 0 && (
-              <span className="ml-0.5 inline-flex items-center gap-1 border-l border-[var(--dcc-divider)] pl-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
-                <span>{instances.length}</span>
-              </span>
-            )}
+      <header className="flex min-h-[52px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--dcc-divider)] px-3 py-1.5 sm:min-h-[64px] sm:px-4">
+        {navigation === 'desktop' && sidebarCollapsed && (
+          <button type="button" onClick={toggleSidebar} aria-controls="workbench-workstation" aria-label={t('conversation.openStation')} aria-expanded={false}
+            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] px-2 text-[12px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]">
+            <PanelLeft size={14} aria-hidden="true"/><span className="hidden sm:inline">{t('conversation.station')}</span>
+            {instances.length > 0 && <span className="font-mono-tabular">{instances.length}</span>}
           </button>
-        </div>
-
-        {/* Center: Calm Muse-Style Personal Agent Stage + Whisper Micro-Status */}
-        <button
-          type="button"
-          onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-          title={`${agentDisplayName} · 点击在右侧展开/收起个人智能体面板（主动日程 / Claude & Codex 后端 / SOUL & MEMORY / 追溯日志）`}
-          className="group flex items-center justify-center gap-2.5 rounded-full px-3 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
-        >
-          <span className="relative">
-            <span
-              className={`grid h-[42px] w-[42px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-colors duration-200 ${
-                agentProfileOpen
-                  ? 'border-[var(--dcc-focus-border)] ring-2 ring-[var(--dcc-active)]'
-                  : isAgentActive
-                    ? 'border-[var(--dcc-border-strong)]'
-                    : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
-              }`}
-            >
-              <VoxyAvatar
-                skin={skin}
-                size={31}
-                animated
-                active={isAgentActive}
-              />
-            </span>
-            <span
-              className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--dcc-canvas)] ${
-                museStatus ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
-              }`}
-            />
-          </span>
-
-          <span className="flex flex-col items-start text-left">
-            <span className="inline-flex items-center gap-0.5 text-[12.5px] font-semibold leading-tight tracking-[-0.01em] text-[var(--dcc-text)]">
-              <span>{agentDisplayName}</span>
-              <ChevronDown size={11} className="text-[var(--dcc-muted)]" />
-            </span>
-            {museStatus ? (
-              <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
-                <AgentPresenceStatus
-                  phase={resolveMusePresencePhase(museStatus)}
-                  detail={museStatus.label}
-                  className="!px-2 !py-[1px] !text-[10.5px]"
-                />
-              </span>
-            ) : (
-              <span className="mt-0.5 text-[10.5px] leading-tight text-[var(--dcc-muted)]">
-                在线待命
-              </span>
-            )}
-          </span>
-        </button>
-
-        {/* Right: Memory Gauge + IM Channel + Right Built-in Container Toggle */}
-        <div className="flex items-center justify-end gap-1.5">
-          <button
-            type="button"
-            onClick={() => setRailView('memory')}
-            title="跨端互通记忆 (MEMORY.md)"
-            className="hidden h-[28px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] sm:inline-flex"
-          >
-            <BookOpen size={11.5} />
-            <span>
-              {personalMemoryGauge ? `${personalMemoryGauge.lines}/200` : '记忆'}
-            </span>
+        )}
+        {navigation !== 'mobile' && (
+          <button type="button" onClick={() => setAgentProfileOpen(!agentProfileOpen)} aria-expanded={agentProfileOpen}
+            aria-label={t('conversation.profile',{name:agentDisplayName})}
+            className="inline-flex min-w-0 items-center gap-2 rounded-full px-2 py-1 text-[12.5px] font-semibold hover:bg-[var(--dcc-hover)]">
+            <VoxyAvatar skin={skin} size={30} animated={isAgentActive} active={isAgentActive} />
+            <span className="truncate">{agentDisplayName}</span><ChevronDown size={11} aria-hidden="true"/>
           </button>
-
-          <button
-            type="button"
-            onClick={() => setBotDrawerAgentId('voxy-lead')}
-            title="飞书 / 钉钉机器人通道"
-            className="hidden h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-flex"
-          >
-            <Link2 size={12} />
-            <span>频道</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleRightPane}
-            title={rightPaneCollapsed ? '展开右侧内置容器' : '收起右侧内置容器'}
-            className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-medium transition-colors ${
-              !rightPaneCollapsed
-                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-            }`}
-          >
-            <PanelRight size={13} />
-            <span className="hidden sm:inline">容器</span>
-          </button>
+        )}
+        <div className="ml-auto flex items-center gap-1.5">
+          {personalMemoryGauge && <span className="hidden items-center gap-1 font-mono-tabular text-[11px] text-[var(--dcc-muted)] sm:inline-flex"
+            title={t('conversation.memoryUsage')}><BookOpen size={12} aria-hidden="true"/>{personalMemoryGauge.lines}/200</span>}
+          <ConversationModeSelect mode={conversationMode} onChange={setConversationMode}/>
+          {navigation === 'desktop' && rightPaneCollapsed && <button type="button" onClick={toggleRightPane} aria-controls="workbench-right-pane" aria-expanded={false}
+            aria-label={t('conversation.openContainer')} className="grid h-8 w-8 place-items-center rounded-[8px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]">
+            <PanelRight size={14} aria-hidden="true"/>
+          </button>}
         </div>
       </header>
 

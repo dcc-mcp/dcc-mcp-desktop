@@ -1,3 +1,5 @@
+import type { PublicActivity } from '../components/chat/conversationMode';
+
 export type VoxySkin = 'classic' | 'fold';
 
 export type ChatSkinId =
@@ -12,6 +14,7 @@ export type ChatFontPreset = 'codex-sans' | 'antigravity-sans' | 'crisp-medium';
 export type UiLocale = string;
 
 export type RailViewId =
+  | 'artifacts'
   | 'home'
   | 'feed'
   | 'memory'
@@ -248,6 +251,8 @@ export interface ChatTurn {
   thoughtText: string;
   thoughtDurationSec: string;
   steps: ExecutionStep[];
+  /** Public, enum/numeric-only presentation projection, distinct from the private run trace. */
+  publicActivity?: PublicActivity[];
   steeredNotes: string[];
   replyMarkdown: string;
   streaming: boolean;

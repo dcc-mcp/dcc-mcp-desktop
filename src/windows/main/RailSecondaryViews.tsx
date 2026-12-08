@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Bot,
   CalendarClock,
   Clock,
   Crosshair,
@@ -21,7 +20,6 @@ import { getAvailableLocales } from '../../i18n';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { CHAT_FONT_PRESETS, CHAT_SKIN_PRESETS } from './HybridComposer';
 import { PluginsMarketplaceView } from './PluginsMarketplaceView';
-import { ConversationDisplayCard } from './settings/ConversationDisplayCard';
 import { DccMcpBindingCard } from './settings/DccMcpBindingCard';
 import { DesktopUpdateCard } from './DesktopUpdateCard';
 import { EcosystemVersionsCard } from './settings/EcosystemVersionsCard';
@@ -52,8 +50,6 @@ export function RailSecondaryView() {
     setChatSkin,
     chatFont,
     setChatFont,
-    reasoningDisplayMode,
-    setReasoningDisplayMode,
     locale,
     setLocale,
     setReplyLanguage,
@@ -464,7 +460,7 @@ export function RailSecondaryView() {
                 onClick={() => setBotDrawerAgentId('voxy-lead')}
                 className="text-[12px] text-[var(--dcc-link)] hover:underline"
               >
-                + 新增飞书 / 钉钉通道
+                {t('agents.manageBotBtn')}
               </button>
             </div>
             <div className="space-y-2">
@@ -487,14 +483,6 @@ export function RailSecondaryView() {
                   </div>
 
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setBotDrawerAgentId('voxy-lead')}
-                      className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1.5 text-[12px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
-                    >
-                      <Bot size={13} className="mr-1 inline" />
-                      {t('agents.manageBotBtn')}
-                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -571,12 +559,6 @@ export function RailSecondaryView() {
 
         {/* 4. Flexible DCC-MCP Default Binding & User Config Coexistence */}
         <DccMcpBindingCard />
-
-        {/* 5. Minimalist Default-Collapsed Reasoning & Tool Activity Display Mode */}
-        <ConversationDisplayCard
-          mode={reasoningDisplayMode}
-          onChange={setReasoningDisplayMode}
-        />
 
         {/* Official Companion Personas */}
         <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">

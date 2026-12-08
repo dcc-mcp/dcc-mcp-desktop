@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Check,
   ChevronDown,
@@ -7,12 +8,9 @@ import {
   Download,
   ExternalLink,
   FolderCog,
-  LayoutGrid,
   RefreshCw,
   Search,
-  Server,
   Settings2,
-  Sparkles,
   Terminal,
   X,
 } from 'lucide-react';
@@ -24,10 +22,39 @@ import {
 } from '../../components/DccBrandLogo';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
-export function InstanceSidebar() {
+export function InstalledPluginShortcuts() {
+  const { t } = useTranslation();
+  const { plugins, activePluginDetailId, setCustomizeSection, setActivePluginDetailId } = useWorkbenchStore();
+  const installed = plugins.filter((plugin) => plugin.installed);
+  if (!installed.length) return null;
+
+  return (
+    <nav aria-label={t('pluginsMarket.ecosystemInstalledSection')} className="hidden w-[180px] shrink-0 flex-col overflow-y-auto border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-2.5 py-4 sm:flex md:w-[200px]">
+      <h2 className="mb-2 px-2.5 text-[11px] font-medium text-[var(--dcc-muted)]">{t('pluginsMarket.tabInstalled', { count: installed.length })}</h2>
+      {installed.map((plugin) => (
+        <button
+          key={plugin.id}
+          type="button"
+          aria-current={activePluginDetailId === plugin.id ? 'page' : undefined}
+          onClick={() => {
+            setCustomizeSection('plugins');
+            setActivePluginDetailId(plugin.id);
+          }}
+          className={`flex items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] ${activePluginDetailId === plugin.id ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]' : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]'}`}
+        >
+          <span aria-hidden="true" style={{ backgroundColor: plugin.iconBg, color: plugin.iconFg }} className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-[5px] font-mono-tabular text-[9px] font-semibold">
+            {plugin.monogram}
+          </span>
+          <span className="truncate">{plugin.name}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}
+
+export function InstanceSidebar({ dedicated = false }: { dedicated?: boolean }) {
+  const { t } = useTranslation();
   const {
-    railView,
-    sidebarCollapsed,
     instances,
     activeBoundDccId,
     sceneOutlinerDcc,
@@ -40,9 +67,6 @@ export function InstanceSidebar() {
     dccSetupLoading,
     dccSetupInstalling,
     dccSetupLastResult,
-    plugins,
-    customizeSection,
-    activePluginDetailId,
     runtimeConfig,
     composerText,
     setComposerText,
@@ -56,7 +80,6 @@ export function InstanceSidebar() {
     openBrowserTab,
     setRailView,
     setCustomizeSection,
-    setActivePluginDetailId,
     toggleSidebar,
     refreshLiveDccsAndFiles,
   } = useWorkbenchStore();
@@ -79,11 +102,6 @@ export function InstanceSidebar() {
     );
     setCustomEndpointDraft(existingCustom?.endpoint_url || '');
   }, [activeSetupStatus?.dccId, activeSetupStatus?.configuredExecutablePath, runtimeConfig]);
-
-  const installedPlugins = useMemo(
-    () => plugins.filter((p) => p.installed),
-    [plugins],
-  );
 
   const liveAppKeySet = useMemo(
     () => new Set(instances.map((i) => normalizeDccKey(i.dccApp))),
@@ -115,103 +133,6 @@ export function InstanceSidebar() {
     );
   }, [sceneOutlinerObjects, outlinerQuery]);
 
-  // 1. Codex-style `自定义` contextual sub-sidebar (`插件` / `技能` / `MCP 与网关` + `已安装` list)
-  if (railView === 'plugins') {
-    return (
-      <aside className="hidden w-[180px] shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none sm:flex md:w-[220px]">
-        <div className="flex h-[48px] shrink-0 items-center justify-between px-4">
-          <span className="text-[13.5px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)]">
-            自定义
-          </span>
-        </div>
-
-        <div className="flex-1 space-y-5 overflow-y-auto px-2.5 pb-4">
-          <nav className="space-y-0.5">
-            <button
-              type="button"
-              onClick={() => setCustomizeSection('plugins')}
-              className={`flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors ${
-                customizeSection === 'plugins' && !activePluginDetailId
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              <LayoutGrid size={14.5} />
-              <span>插件</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCustomizeSection('skills')}
-              className={`flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors ${
-                customizeSection === 'skills'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              <Sparkles size={14.5} />
-              <span>技能</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCustomizeSection('mcp')}
-              className={`flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors ${
-                customizeSection === 'mcp'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              <Server size={14.5} />
-              <span>MCP 与网关</span>
-            </button>
-          </nav>
-
-          {/* Codex-style `已安装` direct jump list */}
-          <div className="space-y-1">
-            <div className="px-2.5 text-[11px] font-medium text-[var(--dcc-muted)]">
-              已安装
-            </div>
-            <div className="space-y-0.5">
-              {installedPlugins.map((plugin) => {
-                const isSelected =
-                  customizeSection === 'plugins' && activePluginDetailId === plugin.id;
-                return (
-                  <button
-                    key={plugin.id}
-                    type="button"
-                    onClick={() => {
-                      setCustomizeSection('plugins');
-                      setActivePluginDetailId(plugin.id);
-                    }}
-                    className={`flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors ${
-                      isSelected
-                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                    }`}
-                  >
-                    <span
-                      style={{ backgroundColor: plugin.iconBg, color: plugin.iconFg }}
-                      className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-[5px] font-mono-tabular text-[9px] font-semibold"
-                    >
-                      {plugin.monogram}
-                    </span>
-                    <span className="truncate">{plugin.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      </aside>
-    );
-  }
-
-  // 2. Clean, scalable 43-DCC Gateway Context Drawer for Chat (`home` / `files`) when expanded
-  if ((railView !== 'home' && railView !== 'files') || sidebarCollapsed) {
-    return null;
-  }
-
   const onlineFiltered = instances.filter((inst) => {
     const q = dccFilter.trim().toLowerCase();
     if (!q) return true;
@@ -223,7 +144,7 @@ export function InstanceSidebar() {
   });
 
   return (
-    <aside className="flex h-full w-[min(264px,calc(100vw-58px))] shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none">
+    <aside id="workbench-workstation" aria-label={t('conversation.station')} className={`flex h-full shrink-0 flex-col bg-[var(--dcc-sidebar)] select-none ${dedicated ? 'w-full' : 'w-[min(264px,calc(100vw-58px))] border-r border-[var(--dcc-divider)]'}`}>
       {/* Header */}
       <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] px-3.5">
         <div className="min-w-0">
@@ -246,14 +167,18 @@ export function InstanceSidebar() {
           >
             <RefreshCw size={12.5} className={sceneOutlinerLoading ? 'animate-spin' : ''} />
           </button>
-          <button
-            type="button"
-            onClick={toggleSidebar}
-            title="收起网关侧边栏"
-            className="rounded-md p-1.5 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] lg:hidden"
-          >
-            <X size={13} />
-          </button>
+          {!dedicated && (
+            <button
+              type="button"
+              data-panel-close
+              onClick={toggleSidebar}
+              aria-label="收起网关侧边栏"
+              title="收起网关侧边栏"
+              className="rounded-md p-1.5 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <X size={13} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -265,7 +190,7 @@ export function InstanceSidebar() {
             type="text"
             value={dccFilter}
             onChange={(e) => setDccFilter(e.target.value)}
-            placeholder="筛选在线实例或 43 款 DCC…"
+            placeholder="筛选在线实例或 DCC 软件…"
             className="w-full bg-transparent text-[11.5px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)]"
           />
         </div>
@@ -528,35 +453,6 @@ export function InstanceSidebar() {
               <span className="text-[11px] font-medium text-[var(--dcc-muted)]">
                 {sceneOutlinerDcc.toUpperCase()} 场景物体 ({sceneOutlinerObjects.length})
               </span>
-              <div className="flex items-center gap-1">
-                {instances.slice(0, 5).map((inst) => (
-                  <button
-                    key={inst.id}
-                    type="button"
-                    onClick={() => void refreshSceneOutliner(inst.dccApp, true)}
-                    className={`rounded p-0.5 ${
-                      sceneOutlinerDcc === inst.dccApp
-                        ? 'bg-[var(--dcc-active)]'
-                        : 'opacity-55 hover:opacity-100'
-                    }`}
-                    title={`切换查看 ${inst.name} 实时场景大纲`}
-                  >
-                    <DccBrandLogo dccApp={inst.dccApp} size={11.5} />
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => void refreshSceneOutliner(sceneOutlinerDcc, true)}
-                  title="立即刷新当前 DCC 场景最新节点列表 (POST /api/dcc/refresh-scene)"
-                  className="ml-0.5 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                >
-                  <RefreshCw
-                    size={11}
-                    className={sceneOutlinerLoading ? 'animate-spin' : ''}
-                  />
-                  <span>刷新</span>
-                </button>
-              </div>
             </div>
 
             {sceneOutlinerObjects.length > 6 && (
@@ -623,8 +519,9 @@ export function InstanceSidebar() {
                           );
                           setRailView('home');
                         }}
+                        aria-label={`将 ${obj.name} 引用至对话框`}
                         title="将该场景物体引用至对话框"
-                        className="hidden rounded px-1 py-0.2 font-mono-tabular text-[10px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-canvas)] hover:text-[var(--dcc-text)] group-hover/row:inline-block"
+                        className="rounded px-1 py-0.2 font-mono-tabular text-[10px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-canvas)] hover:text-[var(--dcc-text)]"
                       >
                         @
                       </button>
@@ -641,6 +538,8 @@ export function InstanceSidebar() {
           <button
             type="button"
             onClick={() => setCatalogExpanded((v) => !v)}
+            disabled={Boolean(dccFilter.trim())}
+            aria-expanded={catalogExpanded || Boolean(dccFilter.trim())}
             className="flex w-full items-center justify-between px-1 text-left text-[11px] font-medium text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
           >
             <span>支持 DCC 软件目录 ({DCC_ECOSYSTEM_CATALOG.length})</span>
@@ -677,8 +576,9 @@ export function InstanceSidebar() {
                               togglePendingDccRef(`dcc-target:${item.id}`);
                               if (!isLive) {
                                 void openDccSetupDrawer(item.id);
+                              } else {
+                                setRailView('home');
                               }
-                              setRailView('home');
                             }}
                             title={
                               isLive

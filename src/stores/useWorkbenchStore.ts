@@ -1,3 +1,4 @@
+import { applyPublicEvents, loadConversationMode, projectReply, publicRows, saveConversationMode, type ConversationMode, type PublicActivity } from '../components/chat/conversationMode';
 import { create } from 'zustand';
 import { resolveAgentHostSurface } from '@auroraview/agent-ui';
 import {
@@ -62,7 +63,6 @@ import type {
   DccSceneObjectItem,
   DccSetupStatus,
   EcosystemStatus,
-  ExecutionStep,
   ExternalAgentMemoryItem,
   FeedCuratedItem,
   FeedLayoutMode,
@@ -98,30 +98,32 @@ import type {
 } from '../types/workbench';
 
 const PREFS_KEY = 'dcc_buddy_workbench_prefs_v2';
-const RUN_TRACE_CACHE_KEY = 'dcc_buddy_run_traces_v1';
+const PUBLIC_RUN_CACHE_KEY = 'dcc-assistant:personal-public-activity:v1';
 
-interface CachedRunTrace {
-  thoughtText: string;
-  thoughtDurationSec: string;
-  steps: ExecutionStep[];
-  modelUsed?: string;
-  effortUsed?: string;
+interface CachedPublicRun {
+  publicActivity?: PublicActivity[];
 }
 
-function loadRunTraceMap(): Record<string, CachedRunTrace> {
+function loadPublicRunMap(): Record<string, CachedPublicRun> {
   try {
-    const raw = localStorage.getItem(RUN_TRACE_CACHE_KEY);
+    const raw = localStorage.getItem(PUBLIC_RUN_CACHE_KEY);
     if (!raw) return {};
-    return JSON.parse(raw) as Record<string, CachedRunTrace>;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const cache: Record<string, CachedPublicRun> = Object.create(null);
+    for (const [run, value] of Object.entries(parsed).slice(-60)) {
+      if (value && typeof value === 'object') cache[run] = {publicActivity: publicRows(value.publicActivity)};
+    }
+    return cache;
   } catch {
     return {};
   }
 }
 
-function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void {
+function persistPublicRun(runId: string | undefined, trace: CachedPublicRun): void {
   if (!runId) return;
   try {
-    const current = loadRunTraceMap();
+    const current = loadPublicRunMap();
     const keys = Object.keys(current);
     if (keys.length >= 60) {
       for (const oldKey of keys.slice(0, keys.length - 59)) {
@@ -129,13 +131,9 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
       }
     }
     current[runId] = {
-      thoughtText: trace.thoughtText.slice(0, 16_000),
-      thoughtDurationSec: trace.thoughtDurationSec,
-      steps: trace.steps.slice(0, 32),
-      modelUsed: trace.modelUsed,
-      effortUsed: trace.effortUsed,
+      publicActivity: publicRows(trace.publicActivity),
     };
-    localStorage.setItem(RUN_TRACE_CACHE_KEY, JSON.stringify(current));
+    localStorage.setItem(PUBLIC_RUN_CACHE_KEY, JSON.stringify(current));
   } catch {
     // Ignore storage quota errors
   }
@@ -300,7 +298,7 @@ function parsePersistedMessagesToTurns(
   const turns: ChatTurn[] = [];
   const turnIdxByRunId = new Map<string, number>();
   let fallbackUnpairedIdx: number | null = null;
-  const traceMap = loadRunTraceMap();
+  const publicRunMap = loadPublicRunMap();
 
   for (const msg of messages) {
     const resolvedRunId = extractRunIdFromMsg(msg);
@@ -338,7 +336,7 @@ function parsePersistedMessagesToTurns(
       const attrSkillChips = Array.isArray(msg.context?.attrs?.skill_chips)
         ? (msg.context!.attrs!.skill_chips as unknown[]).map((x) => String(x)).filter(Boolean)
         : [];
-      const cached = resolvedRunId ? traceMap[resolvedRunId] : undefined;
+      const cached = resolvedRunId ? publicRunMap[resolvedRunId] : undefined;
       const newTurn: ChatTurn = {
         id: msg.id,
         runId: resolvedRunId,
@@ -351,11 +349,10 @@ function parsePersistedMessagesToTurns(
         feedRefs: attrFeedRefs.length > 0 ? attrFeedRefs : parsed.feedRefs,
         dccRefs: attrDccRefs.length > 0 ? attrDccRefs : parsed.dccRefs,
         skillChips: attrSkillChips,
-        modelUsed: cached?.modelUsed,
-        effortUsed: cached?.effortUsed,
-        thoughtText: cached?.thoughtText || '',
-        thoughtDurationSec: cached?.thoughtDurationSec || '0.0',
-        steps: cached?.steps || [],
+        thoughtText: '',
+        thoughtDurationSec: '0.0',
+        steps: [],
+        publicActivity: publicRows(cached?.publicActivity),
         steeredNotes: [],
         replyMarkdown: '',
         streaming: false,
@@ -368,7 +365,7 @@ function parsePersistedMessagesToTurns(
       }
       fallbackUnpairedIdx = idx;
     } else if (msg.role === 'assistant') {
-      const cached = resolvedRunId ? traceMap[resolvedRunId] : undefined;
+      const cached = resolvedRunId ? publicRunMap[resolvedRunId] : undefined;
       const targetIdx =
         resolvedRunId && turnIdxByRunId.has(resolvedRunId)
           ? turnIdxByRunId.get(resolvedRunId)!
@@ -385,11 +382,10 @@ function parsePersistedMessagesToTurns(
           imageRefs: [],
           dccRefs: [],
           skillChips: [],
-          modelUsed: cached?.modelUsed,
-          effortUsed: cached?.effortUsed,
-          thoughtText: cached?.thoughtText || '',
-          thoughtDurationSec: cached?.thoughtDurationSec || '0.0',
-          steps: cached?.steps || [],
+          thoughtText: '',
+          thoughtDurationSec: '0.0',
+          steps: [],
+          publicActivity: publicRows(cached?.publicActivity),
           steeredNotes: [],
           replyMarkdown: msg.content,
           streaming: false,
@@ -405,17 +401,7 @@ function parsePersistedMessagesToTurns(
           matchedTurn.runId = resolvedRunId;
         }
         if (cached) {
-          if (!matchedTurn.thoughtText && cached.thoughtText) {
-            matchedTurn.thoughtText = cached.thoughtText;
-          }
-          if (matchedTurn.thoughtDurationSec === '0.0' && cached.thoughtDurationSec) {
-            matchedTurn.thoughtDurationSec = cached.thoughtDurationSec;
-          }
-          if (matchedTurn.steps.length === 0 && cached.steps.length > 0) {
-            matchedTurn.steps = cached.steps;
-          }
-          matchedTurn.modelUsed = matchedTurn.modelUsed || cached.modelUsed;
-          matchedTurn.effortUsed = matchedTurn.effortUsed || cached.effortUsed;
+          matchedTurn.publicActivity = publicRows(cached.publicActivity);
         }
       }
     }
@@ -468,7 +454,7 @@ export interface WorkbenchState {
   brightness: number;
   chatSkin: ChatSkinId;
   chatFont: ChatFontPreset;
-  reasoningDisplayMode: ReasoningDisplayMode;
+  conversationMode: ConversationMode;
   locale: UiLocale;
   oraPhase: OraPhase;
   petWindowOpen: boolean;
@@ -594,7 +580,7 @@ export interface WorkbenchState {
   setBrightness: (value: number) => void;
   setChatSkin: (chatSkin: ChatSkinId) => void;
   setChatFont: (chatFont: ChatFontPreset) => void;
-  setReasoningDisplayMode: (mode: ReasoningDisplayMode) => void;
+  setConversationMode: (mode: ConversationMode) => void;
   setLocale: (locale: UiLocale) => void;
   setVoiceEngine: (engine: VoiceEngineId) => void;
   setOpenAiApiKey: (key: string) => void;
@@ -802,92 +788,18 @@ function applyLiveCueMeshEventsToTurn(
   let md = tr.replyMarkdown;
   let modelUsed = tr.modelUsed;
   let effortUsed = tr.effortUsed;
-  let thought = tr.thoughtText;
-  let steps: ExecutionStep[] = [...tr.steps];
-
-  for (const ev of events) {
-    if (ev.event_type === 'prompt.delta' && ev.data.delta) {
-      md += ev.data.delta;
-    } else if (ev.event_type === 'prompt.thought.delta' && ev.data.delta) {
-      thought += ev.data.delta;
-    } else if (ev.event_type === 'prompt.reply.promote_to_thought') {
-      const promoted = (ev.data.delta || md).trim();
-      if (promoted && !thought.includes(promoted)) {
-        thought = thought ? `${thought.trimEnd()}\n\n${promoted}\n\n` : `${promoted}\n\n`;
-      }
+  for (const {data, event_type} of events) {
+    if (!data || (data.run_id && data.run_id !== tr.runId)) continue;
+    if (event_type === 'prompt.delta' && data.delta) {
+      md += data.delta;
+    } else if (event_type === 'prompt.reply.promote_to_thought') {
+      // Retract intermediate narration; do not persist it as private reasoning.
       md = '';
-    } else if (
-      ev.event_type === 'prompt.tool.started' ||
-      ev.event_type === 'prompt.tool.updated'
-    ) {
-      const stepId = `tool_${ev.data.tool_id || ev.seq}`;
-      const label = ev.data.title || ev.data.tool_name || 'MCP Tool Call';
-      const idx = steps.findIndex((st) => st.id === stepId);
-      if (idx >= 0) {
-        steps[idx] = {
-          ...steps[idx],
-          text: label,
-          status: 'running',
-        };
-      } else {
-        steps.push({
-          id: stepId,
-          status: 'running',
-          text: label,
-        });
-      }
-    } else if (ev.event_type === 'prompt.tool.completed') {
-      const stepId = `tool_${ev.data.tool_id || ''}`;
-      const nextStatus: 'done' | 'failed' = ev.data.status === 'failed' ? 'failed' : 'done';
-      let matched = false;
-      steps = steps.map((st) => {
-        if (st.id === stepId) {
-          matched = true;
-          return {
-            ...st,
-            status: nextStatus,
-            durationMs: elapsedSec ? `${elapsedSec}s` : st.durationMs,
-          };
-        }
-        return st;
-      });
-      if (!matched) {
-        for (let i = steps.length - 1; i >= 0; i -= 1) {
-          if (steps[i].id.startsWith('tool_') && steps[i].status === 'running') {
-            steps[i] = {
-              ...steps[i],
-              status: nextStatus,
-              durationMs: elapsedSec ? `${elapsedSec}s` : steps[i].durationMs,
-            };
-            break;
-          }
-        }
-      }
-    } else if (ev.event_type === 'prompt.options.accepted') {
-      modelUsed = ev.data.model || modelUsed;
-      effortUsed = ev.data.effort || effortUsed;
-      const receiptLine = `Runtime confirmed: provider=${ev.data.provider || 'acp'}, model=${modelUsed}, reasoning_effort=${effortUsed}`;
-      if (!thought.includes(receiptLine)) {
-        thought = thought ? `${thought.trimEnd()}\n\n${receiptLine}\n\n` : `${receiptLine}\n\n`;
-      }
-    } else if (ev.event_type === 'personal.context.assembled') {
-      const memLine =
-        ev.data.summary ||
-        '5-Layer Personal Context Assembled (IDENTITY + SOUL + MEMORY + Recall + Episodes + Rolling Tail)';
-      if (!thought.includes(memLine)) {
-        thought = thought ? `${memLine}\n\n${thought}` : `${memLine}\n\n`;
-      }
-      if (!steps.some((st) => st.id === 'step_mem_layers')) {
-        steps = [
-          {
-            id: 'step_mem_layers',
-            status: 'done',
-            text: memLine,
-          },
-          ...steps,
-        ];
-      }
+    } else if (event_type === 'prompt.options.accepted') {
+      modelUsed = data.model || modelUsed;
+      effortUsed = data.effort || effortUsed;
     }
+    // No provider thought/reasoning/title/detail/context payload is copied into the personal presentation.
   }
 
   return {
@@ -895,8 +807,7 @@ function applyLiveCueMeshEventsToTurn(
     replyMarkdown: md,
     modelUsed,
     effortUsed,
-    thoughtText: thought,
-    steps,
+    publicActivity: applyPublicEvents(tr.publicActivity, events, tr.runId),
     thoughtDurationSec: elapsedSec ?? tr.thoughtDurationSec,
   };
 }
@@ -904,11 +815,7 @@ const initialTheme = initialPrefs.theme ?? 'dark';
 const initialBrightness = initialPrefs.brightness ?? 1;
 const initialChatSkin: ChatSkinId = initialPrefs.chatSkin ?? 'antigravity-studio';
 const initialChatFont: ChatFontPreset = initialPrefs.chatFont ?? 'codex-sans';
-const initialReasoningDisplayMode: ReasoningDisplayMode =
-  initialPrefs.reasoningDisplayMode === 'steps_only' ||
-  initialPrefs.reasoningDisplayMode === 'expanded'
-    ? initialPrefs.reasoningDisplayMode
-    : 'minimal';
+const initialConversationMode = loadConversationMode(initialPrefs.reasoningDisplayMode);
 const initialLocale = normalizeLocaleCode(initialPrefs.locale ?? i18n.language ?? 'zh-CN');
 applyDocumentAppearance(initialTheme, initialBrightness, initialChatSkin, initialChatFont);
 if (i18n.language !== initialLocale) {
@@ -925,7 +832,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   brightness: initialBrightness,
   chatSkin: initialChatSkin,
   chatFont: initialChatFont,
-  reasoningDisplayMode: initialReasoningDisplayMode,
+  conversationMode: initialConversationMode,
   locale: initialLocale,
   oraPhase: 'idle',
   petWindowOpen: false,
@@ -1122,9 +1029,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set({ chatFont });
   },
 
-  setReasoningDisplayMode: (reasoningDisplayMode) => {
-    savePrefs({ reasoningDisplayMode });
-    set({ reasoningDisplayMode });
+  setConversationMode: (conversationMode) => {
+    saveConversationMode(conversationMode);
+    set({ conversationMode });
   },
 
   setLocale: (rawLocale) => {
@@ -2212,7 +2119,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       activeRunControllers.delete(run.id);
       const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
-      let completedReplyText = finalRun.output || '';
+      let completedReplyText = '';
 
       set((s) => ({
         oraPhase: activeRunControllers.size > 0 ? s.oraPhase : 'idle',
@@ -2222,24 +2129,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             if (tr.id !== turnId) return tr;
             // Prefer authoritative finalRun.output so intermediate pre-tool narration never pollutes final reply bubble
             const cleanFinalOutput = (finalRun.output || '').trim();
-            let nextThought = tr.thoughtText;
-            let resolvedReply = tr.replyMarkdown;
-            if (cleanFinalOutput) {
-              if (
-                tr.replyMarkdown &&
-                tr.replyMarkdown.trim() !== cleanFinalOutput &&
-                tr.replyMarkdown.includes(cleanFinalOutput)
-              ) {
-                const leakedPrefix = tr.replyMarkdown
-                  .slice(0, tr.replyMarkdown.lastIndexOf(cleanFinalOutput))
-                  .trim();
-                if (leakedPrefix && !nextThought.includes(leakedPrefix)) {
-                  nextThought = nextThought ? `${nextThought}\n\n${leakedPrefix}` : leakedPrefix;
-                }
-              }
-              resolvedReply = cleanFinalOutput;
-            }
-            completedReplyText = resolvedReply;
+            const resolvedReply = cleanFinalOutput || tr.replyMarkdown;
+            completedReplyText = projectReply(resolvedReply).text; // No private envelope in auto-media or speech.
             const finishedSteps = tr.steps.map((st) => ({
               ...st,
               status:
@@ -2250,17 +2141,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     : ('done' as const),
               durationMs: st.durationMs || `${totalSec}s`,
             }));
-            persistRunTrace(run.id, {
-              thoughtText: nextThought,
-              thoughtDurationSec: totalSec,
-              steps: finishedSteps,
-              modelUsed: tr.modelUsed,
-              effortUsed: tr.effortUsed,
+            persistPublicRun(run.id, {
+              publicActivity: tr.publicActivity,
             });
             return {
               ...tr,
               streaming: false,
-              thoughtText: nextThought,
               thoughtDurationSec: totalSec,
               replyMarkdown: resolvedReply,
               errorText:
@@ -3613,6 +3499,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   ? lt.thoughtDurationSec
                   : existing.thoughtDurationSec,
               steps: lt.steps.length > 0 ? lt.steps : existing.steps,
+              publicActivity: lt.publicActivity?.length ? lt.publicActivity : existing.publicActivity,
               modelUsed: lt.modelUsed || existing.modelUsed,
               effortUsed: lt.effortUsed || existing.effortUsed,
             };
@@ -3678,12 +3565,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   if (tr.runId !== remoteRunId) return tr;
                   const cleanOut = (finalRun.output || '').trim();
                   const resolvedReply = cleanOut || tr.replyMarkdown;
-                  persistRunTrace(remoteRunId, {
-                    thoughtText: tr.thoughtText,
-                    thoughtDurationSec: totalSec,
-                    steps: tr.steps,
-                    modelUsed: tr.modelUsed,
-                    effortUsed: tr.effortUsed,
+                  persistPublicRun(remoteRunId, {
+                    publicActivity: tr.publicActivity,
                   });
                   return {
                     ...tr,

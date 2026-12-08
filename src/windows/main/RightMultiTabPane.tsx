@@ -51,13 +51,13 @@ export function RightMultiTabPane({
   widthRatio,
   widthPx,
   maxWidthPx,
-  fillOverlay = false,
+  layout = 'split',
   overlayOccluding = false,
 }: {
   widthRatio?: number;
   widthPx?: number;
   maxWidthPx?: number;
-  fillOverlay?: boolean;
+  layout?: 'split' | 'drawer' | 'page';
   overlayOccluding?: boolean;
 }) {
   const { t } = useTranslation();
@@ -147,7 +147,7 @@ export function RightMultiTabPane({
       overlayOccluding,
   );
 
-  if (rightPaneCollapsed || !activeTab) {
+  if ((layout !== 'page' && rightPaneCollapsed) || !activeTab) {
     return null;
   }
 
@@ -187,7 +187,7 @@ export function RightMultiTabPane({
     }
   };
 
-  const baseWidthStyle: React.CSSProperties = fillOverlay
+  const baseWidthStyle: React.CSSProperties = layout !== 'split'
     ? { width: '100%', height: '100%', minWidth: 0 }
     : expandedWide
       ? { width: '58%', minWidth: 360 }
@@ -198,7 +198,7 @@ export function RightMultiTabPane({
           : { width: '46%', minWidth: 340 };
 
   const widthStyle: React.CSSProperties =
-    !fillOverlay && typeof maxWidthPx === 'number'
+    layout === 'split' && typeof maxWidthPx === 'number'
       ? { ...baseWidthStyle, maxWidth: `${maxWidthPx}px` }
       : baseWidthStyle;
 
@@ -255,6 +255,7 @@ export function RightMultiTabPane({
 
   return (
     <aside
+      id="workbench-right-pane"
       style={widthStyle}
       className="flex h-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--dcc-pane)] text-[var(--dcc-text)]"
     >
@@ -322,22 +323,27 @@ export function RightMultiTabPane({
         </div>
 
         <div className="flex shrink-0 items-center gap-0.5 text-[var(--dcc-muted)]">
-          <button
-            type="button"
-            onClick={() => setExpandedWide((v) => !v)}
-            className="grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            title={expandedWide ? '恢复标准宽度' : '拓宽右侧内置容器'}
-          >
-            {expandedWide ? <Minimize2 size={12.5} /> : <Maximize2 size={12.5} />}
-          </button>
-          <button
-            type="button"
-            onClick={toggleRightPane}
-            className="grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            title={t('rightPane.collapseTitle')}
-          >
-            <PanelRightClose size={13.5} />
-          </button>
+          {layout === 'split' && (
+            <button
+              type="button"
+              onClick={() => setExpandedWide((v) => !v)}
+              className="grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              title={expandedWide ? '恢复标准宽度' : '拓宽右侧内置容器'}
+            >
+              {expandedWide ? <Minimize2 size={12.5} /> : <Maximize2 size={12.5} />}
+            </button>
+          )}
+          {layout !== 'page' && (
+            <button
+              type="button"
+              data-panel-close
+              onClick={toggleRightPane}
+              className="grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              title={t('rightPane.collapseTitle')}
+            >
+              <PanelRightClose size={13.5} />
+            </button>
+          )}
         </div>
       </div>
 
