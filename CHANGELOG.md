@@ -2,6 +2,18 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.3](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.2...v0.1.3) (2026-12-08)
+
+
+### Features
+
+* **desktop:** auto-start embedded CueMesh runtime, bundle dcc-cua, and verify 1-to-1 packaged E2E ([#31](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/31)) ([8f88b81](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8f88b81ab34b034eaf5844b36145cd074b4ae91f))
+
+
+### Bug Fixes
+
+* **desktop:** boot packaged Tauri release into DCC Buddy workbench and wire native bridge commands ([#29](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/29)) ([a3c805a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a3c805ac4a601290f7b4b139649f580af0e069ef))
+
 ## [0.1.2](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.1...v0.1.2) (2026-12-07)
 
 
