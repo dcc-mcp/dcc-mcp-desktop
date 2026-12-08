@@ -5,6 +5,7 @@ mod app_updater;
 mod browser_webview;
 mod commands;
 mod cuemesh;
+mod cuemesh_host;
 mod provisioner;
 mod runtime_update;
 mod sidecar;
@@ -27,6 +28,12 @@ fn start_buddy_in_background<R: tauri::Runtime>(
     manager: Arc<sidecar::BuddySidecarManager<R>>,
 ) -> tauri::async_runtime::JoinHandle<Result<sidecar::BuddySidecarStatus, String>> {
     tauri::async_runtime::spawn_blocking(move || manager.start_or_adopt())
+}
+
+fn start_cuemesh_in_background<R: tauri::Runtime>(
+    manager: Arc<cuemesh_host::CueMeshHostManager<R>>,
+) -> tauri::async_runtime::JoinHandle<Result<cuemesh_host::CueMeshHostStatus, String>> {
+    tauri::async_runtime::spawn(async move { manager.start_or_adopt().await })
 }
 
 #[cfg(windows)]
@@ -93,6 +100,10 @@ fn run() {
             let buddy_manager = Arc::new(sidecar::BuddySidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&buddy_manager));
             let _initial_buddy = start_buddy_in_background(buddy_manager);
+            let cuemesh_manager =
+                Arc::new(cuemesh_host::CueMeshHostManager::new(app.handle().clone()));
+            app.manage(Arc::clone(&cuemesh_manager));
+            let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
             app.manage(browser_webview::EmbeddedBrowserState::default());
             app.manage(Arc::new(voice::VoiceManager::default()));
@@ -143,6 +154,8 @@ fn run() {
             commands::reset_agent_session,
             cuemesh::cuemesh_request,
             cuemesh::cuemesh_discover,
+            cuemesh_host::get_cuemesh_host_status,
+            cuemesh_host::set_cuemesh_lan_access,
             cuemesh::open_workbuddy_consent,
             cuemesh::workbuddy_http_auth_action_status,
             cuemesh::open_workbuddy_http_auth_action,

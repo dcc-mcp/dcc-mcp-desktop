@@ -11,6 +11,7 @@ use tauri::{AppHandle, Emitter, Manager, Runtime, State, Url, Wry};
 
 use crate::commands;
 use crate::cuemesh;
+use crate::cuemesh_host::CueMeshHostManager;
 use crate::sidecar::{BuddySidecarManager, SidecarManager, SidecarState};
 use crate::skills::{self, HydratedSkill, SkillStub};
 use crate::tray;
@@ -106,9 +107,11 @@ fn find_executable_on_path(binary_stem: &str) -> Option<PathBuf> {
 pub async fn get_ecosystem_status(
     gateway: State<'_, Arc<SidecarManager<Wry>>>,
     buddy: State<'_, Arc<BuddySidecarManager<Wry>>>,
+    cuemesh_host: State<'_, Arc<CueMeshHostManager<Wry>>>,
 ) -> Result<EcosystemStatus, String> {
     let gateway_manager = Arc::clone(gateway.inner());
     let buddy_manager = Arc::clone(buddy.inner());
+    let host_snapshot = cuemesh_host.snapshot();
 
     let (sidecar_pair, discovered_cuemesh) = tokio::join!(
         tauri::async_runtime::spawn_blocking(move || {
@@ -121,7 +124,23 @@ pub async fn get_ecosystem_status(
         sidecar_pair.map_err(|error| format!("Ecosystem status probe failed to join: {error}"))?;
 
     let (cuemesh_online, cuemesh_endpoint, cuemesh_version, cuemesh_mode, cuemesh_detail) =
-        if let Some(found) = discovered_cuemesh {
+        if host_snapshot.online {
+            let bind_note = if host_snapshot.lan_enabled {
+                format!("LAN + Loopback ({})", host_snapshot.bind)
+            } else {
+                format!("Loopback ({})", host_snapshot.bind)
+            };
+            (
+                true,
+                host_snapshot.loopback_url.clone(),
+                host_snapshot.version,
+                host_snapshot.mode.clone(),
+                format!(
+                    "CueMesh ({}) active on {} · {}",
+                    host_snapshot.mode, host_snapshot.loopback_url, bind_note
+                ),
+            )
+        } else if let Some(found) = discovered_cuemesh {
             let mode = if found.managed_preview {
                 "managed"
             } else {
@@ -254,6 +273,7 @@ pub async fn start_ecosystem_service(
     service_id: String,
     gateway: State<'_, Arc<SidecarManager<Wry>>>,
     buddy: State<'_, Arc<BuddySidecarManager<Wry>>>,
+    cuemesh_host: State<'_, Arc<CueMeshHostManager<Wry>>>,
 ) -> Result<String, String> {
     match service_id.trim() {
         "dcc-mcp-gateway" | "gateway" => {
@@ -277,23 +297,11 @@ pub async fn start_ecosystem_service(
             ))
         }
         "cuemesh" => {
-            if let Some(found) = cuemesh::cuemesh_discover().await {
-                return Ok(format!("CueMesh already active on {}", found.base_url));
-            }
-            let Some(binary) = find_executable_on_path("cuemesh") else {
-                return Err("CueMesh executable not found on PATH".to_string());
-            };
-            let mut command = Command::new(&binary);
-            command.args(["serve", "--mode", "local", "--bind", "127.0.0.1:7474"]);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                command.creation_flags(0x08000000);
-            }
-            command
-                .spawn()
-                .map_err(|error| format!("Failed to start CueMesh: {error}"))?;
-            Ok("Started local CueMesh service on http://127.0.0.1:7474".to_string())
+            let status = cuemesh_host.start_or_adopt().await?;
+            Ok(format!(
+                "CueMesh ({}) running on {} (bind {})",
+                status.mode, status.loopback_url, status.bind
+            ))
         }
         other => Ok(format!("Service {other} is managed automatically")),
     }

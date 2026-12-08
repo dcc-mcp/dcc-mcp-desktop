@@ -191,6 +191,37 @@ export async function getEcosystemStatus(): Promise<EcosystemStatus> {
   };
 }
 
+export interface CueMeshHostStatus {
+  online: boolean;
+  mode: string;
+  bind: string;
+  loopback_url: string;
+  port: number;
+  lan_enabled: boolean;
+  token_required: boolean;
+  web_bundle_hosted: boolean;
+  version: string;
+  home_dir: string;
+  sse_token?: string | null;
+  last_error?: string | null;
+}
+
+export async function getCueMeshHostStatus(): Promise<CueMeshHostStatus | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<CueMeshHostStatus>('get_cuemesh_host_status');
+  } catch {
+    return null;
+  }
+}
+
+export async function setCueMeshLanAccess(enabled: boolean): Promise<CueMeshHostStatus> {
+  if (!isTauriRuntime()) {
+    throw new Error('LAN listener management is only supported inside the DCC Buddy desktop host');
+  }
+  return invoke<CueMeshHostStatus>('set_cuemesh_lan_access', { enabled });
+}
+
 export async function startEcosystemService(serviceId: string): Promise<string> {
   if (isTauriRuntime()) {
     return invoke<string>('start_ecosystem_service', { serviceId });

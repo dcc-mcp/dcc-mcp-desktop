@@ -1,6 +1,7 @@
-import { resolveCueMeshOrigin } from '../platform/platformAdapter';
+import { isTauriShell, resolveCueMeshOrigin } from '../platform/platformAdapter';
 import { cuemeshClient } from './cuemeshClient';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { getCueMeshHostStatus } from './workbenchCommands';
 import type {
   ArtifactViewerComment,
   GatewayReviewManifest,
@@ -220,23 +221,40 @@ export function subscribeArtifactWorkspaceEvents(
   if (typeof window === 'undefined' || typeof EventSource === 'undefined') {
     return () => {};
   }
-  const es = new EventSource(`${resolveCueMeshOrigin()}/api/v1/artifacts/events`, {
-    withCredentials: true,
-  });
-  es.onmessage = (ev) => {
-    try {
-      const parsed = JSON.parse(ev.data) as {
-        kind: string;
-        artifact_id?: string;
-        review_id?: string;
-        version?: number;
-        title?: string;
-        url?: string;
-      };
-      onEvent(parsed);
-    } catch {
-      // Ignore heartbeat
-    }
+  let closed = false;
+  let es: EventSource | null = null;
+  const connect = (sseToken?: string | null) => {
+    if (closed) return;
+    const base = cuemeshClient.getBaseUrl() || resolveCueMeshOrigin();
+    const qs = sseToken ? `?access_token=${encodeURIComponent(sseToken)}` : '';
+    es = new EventSource(`${base}/api/v1/artifacts/events${qs}`, {
+      withCredentials: true,
+    });
+    es.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {
+          kind: string;
+          artifact_id?: string;
+          review_id?: string;
+          version?: number;
+          title?: string;
+          url?: string;
+        };
+        onEvent(parsed);
+      } catch {
+        // Ignore heartbeat
+      }
+    };
   };
-  return () => es.close();
+
+  if (isTauriShell()) {
+    void getCueMeshHostStatus().then((host) => connect(host?.sse_token));
+  } else {
+    connect();
+  }
+
+  return () => {
+    closed = true;
+    es?.close();
+  };
 }

@@ -89,6 +89,9 @@ pub fn is_unreleased_endpoint_error(message: &str) -> bool {
 /// Shut down all managed sidecar daemons and child processes so Windows NSIS/MSI
 /// and Unix bundle replacement never encounter locked binaries.
 pub fn shutdown_managed_subsystems(app: &AppHandle<Wry>) {
+    if let Some(cuemesh) = app.try_state::<Arc<crate::cuemesh_host::CueMeshHostManager<Wry>>>() {
+        cuemesh.shutdown();
+    }
     if let Some(buddy) = app.try_state::<Arc<crate::sidecar::BuddySidecarManager<Wry>>>() {
         buddy.shutdown();
     }

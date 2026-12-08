@@ -1,7 +1,6 @@
 param(
     [string]$BlenderExecutable = '',
     [string]$MayaPython = '',
-    [string]$CueMeshExecutable = '',
     [string]$ScreenshotOutputPath = '',
     [switch]$SkipBuild
 )
@@ -87,19 +86,6 @@ if (!$MayaPython) {
         'C:\Program Files\Autodesk\Maya2025\bin\mayapy.exe'
     )
 }
-if (!$CueMeshExecutable) {
-    $cmdCue = Get-Command cuemesh -ErrorAction SilentlyContinue
-    $CueMeshExecutable = Resolve-OptionalTool ($cmdCue.Source) @(
-        "$env:LOCALAPPDATA\dcc-mcp\bin\cuemesh.exe",
-        "$env:USERPROFILE\.cargo\bin\cuemesh.exe"
-    )
-    if (!$CueMeshExecutable) {
-        $newestCue = Get-Item 'P:\monica\.cargo-target\*\cuemesh.exe' -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
-        if ($newestCue) { $CueMeshExecutable = $newestCue.FullName }
-    }
-}
 
 $runId = [Guid]::NewGuid().ToString('N')
 $qaIdentifier = "dev.dcc-mcp.desktop.qa$runId"
@@ -110,7 +96,6 @@ $webviewDir = Join-Path $root 'webview2'
 New-Item -ItemType Directory -Path $bundleDir,$registryDir,$webviewDir -Force | Out-Null
 
 $desktopProc = $null
-$cueMeshProc = $null
 $blenderProc = $null
 $mayaProc = $null
 $overlayConfig = Join-Path $root 'qa-overlay.tauri.json'
@@ -163,64 +148,14 @@ try {
 
     do { $gatewayPort = Get-FreeLoopbackPort } while ($gatewayPort -eq 9765)
     do { $buddyPort = Get-FreeLoopbackPort } while ($buddyPort -eq 9770 -or $buddyPort -eq $gatewayPort)
+    do { $cuePort = Get-FreeLoopbackPort } while ($cuePort -eq 7474 -or $cuePort -eq $gatewayPort -or $cuePort -eq $buddyPort)
     $gatewayBase = "http://127.0.0.1:$gatewayPort"
     $buddyAddr = "127.0.0.1:$buddyPort"
     $buddyPipe = "\\.\pipe\dcc-buddy-1to1-$runId"
+    $cueBase = "http://127.0.0.1:$cuePort"
+    $cueHome = Join-Path $root 'cuemesh-home'
 
-    # Optional isolated CueMesh startup pointed at the packaged Desktop's Gateway
-    $cueBase = ''
-    if ($CueMeshExecutable) {
-        Write-Host "[Stage 3/7] Starting isolated CueMesh ($CueMeshExecutable) linked to packaged Gateway $gatewayBase..."
-        $cueHome = Join-Path $root 'cuemesh-home'
-        $cueManifests = Join-Path $cueHome 'manifests'
-        $cueWorkspace = Join-Path $cueHome 'workspace'
-        New-Item -ItemType Directory -Path $cueManifests,$cueWorkspace -Force | Out-Null
-        foreach ($mf in @('preview.cuemesh.yaml', 'preview-codex.cuemesh.yaml', 'preview-voxy-lead.cuemesh.yaml')) {
-            $mfPath = Join-Path $repoRoot "scripts/windows/$mf"
-            if (Test-Path -LiteralPath $mfPath) {
-                Copy-Item -LiteralPath $mfPath -Destination $cueManifests
-            }
-        }
-        $cuePort = Get-FreeLoopbackPort
-        $psiCue = [Diagnostics.ProcessStartInfo]::new($CueMeshExecutable)
-        $psiCue.Arguments = "serve --mode local --bind 127.0.0.1:$cuePort"
-        $psiCue.UseShellExecute = $false
-        $psiCue.CreateNoWindow = $true
-        $psiCue.EnvironmentVariables['CUEMESH_HOME'] = $cueHome
-        $psiCue.EnvironmentVariables['CUEMESH_DIR'] = $cueManifests
-        $psiCue.EnvironmentVariables['CUEMESH_WORKSPACE'] = $cueWorkspace
-        $psiCue.EnvironmentVariables['CUEMESH_DATABASE_URL'] = (Join-Path $cueHome 'cue.db')
-        $psiCue.EnvironmentVariables['CUEMESH_DCC_MCP_URL'] = $gatewayBase
-        $psiCue.EnvironmentVariables['CUEMESH_AUTO_UPGRADE'] = 'off'
-        $psiCue.EnvironmentVariables['CUEMESH_WEB_DIR'] = (Join-Path $repoRoot 'dist')
-        $cueMeshProc = [Diagnostics.Process]::Start($psiCue)
-
-        $cueBase = "http://127.0.0.1:$cuePort"
-        $deadline = [DateTime]::UtcNow.AddSeconds(25)
-        $cueReady = $false
-        while ([DateTime]::UtcNow -lt $deadline -and -not $cueMeshProc.HasExited) {
-            try {
-                $rt = Invoke-RestMethod "$cueBase/api/v1/runtime" -TimeoutSec 2
-                if ($rt.product -eq 'CueMesh' -and $rt.api_version -eq 'v1') {
-                    $cueReady = $true
-                    break
-                }
-            } catch {}
-            Start-Sleep -Milliseconds 250
-        }
-        if (-not $cueReady) { throw 'Isolated CueMesh failed to become ready' }
-
-        # Verify Tauri WebView CORS origins (`http://tauri.localhost` and `tauri://localhost`)
-        foreach ($tauriOrigin in @('http://tauri.localhost', 'tauri://localhost')) {
-            $corsResp = Invoke-WebRequest -Uri "$cueBase/api/v1/runtime" -Headers @{ Origin = $tauriOrigin } -UseBasicParsing -TimeoutSec 5
-            if ($corsResp.StatusCode -ne 200) {
-                throw "CueMesh rejected Tauri WebView Origin $tauriOrigin ($($corsResp.StatusCode))"
-            }
-        }
-        Write-Host "[1to1:cuemesh] active on $cueBase (Tauri WebView CORS origins verified)"
-    }
-
-    Write-Host "[Stage 4/7] Launching packaged DCC Buddy ($pkgDesktop)..."
+    Write-Host "[Stage 3/7] Launching ONLY packaged DCC Buddy ($pkgDesktop) with zero pre-started external CueMesh..."
     $psiDesktop = [Diagnostics.ProcessStartInfo]::new($pkgDesktop)
     $psiDesktop.WorkingDirectory = $bundleDir
     $psiDesktop.UseShellExecute = $false
@@ -230,10 +165,10 @@ try {
     $psiDesktop.EnvironmentVariables['DCC_MCP_GATEWAY_ADMIN_DB'] = (Join-Path $root 'gateway-admin.sqlite')
     $psiDesktop.EnvironmentVariables['DCC_BUDDY_ENDPOINT'] = $buddyPipe
     $psiDesktop.EnvironmentVariables['DCC_BUDDY_HTTP_ADDR'] = $buddyAddr
+    $psiDesktop.EnvironmentVariables['DCC_BUDDY_CUEMESH_PORT'] = "$cuePort"
+    $psiDesktop.EnvironmentVariables['CUEMESH_HOME'] = $cueHome
+    $psiDesktop.EnvironmentVariables['CUEMESH_AUTO_UPGRADE'] = 'off'
     $psiDesktop.EnvironmentVariables['WEBVIEW2_USER_DATA_FOLDER'] = $webviewDir
-    if ($cueMeshProc) {
-        $psiDesktop.EnvironmentVariables['CUEMESH_HOME'] = (Join-Path $root 'cuemesh-home')
-    }
     $desktopProc = [Diagnostics.Process]::Start($psiDesktop)
 
     # Wait for native DCC Buddy window handle
@@ -285,41 +220,111 @@ try {
     $ownedBuddyPid = [int]$buddyStatusObj.pid
     Write-Host "[1to1:managed-buddy-daemon] PID=$ownedBuddyPid protocol_v=$($buddyStatusObj.protocol_version) active on $buddyAddr"
 
-    # Give WebView2 time to mount MainWorkbench, invoke native `get_ecosystem_status`,
-    # discover the isolated CueMesh port, and hydrate `personal_voxy-lead` over `http://tauri.localhost`
-    if ($cueBase) {
-        $wbDeadline = [DateTime]::UtcNow.AddSeconds(35)
-        $personalHydrated = $false
-        while ([DateTime]::UtcNow -lt $wbDeadline -and -not $desktopProc.HasExited) {
-            try {
-                $sessResp = Invoke-RestMethod "$cueBase/api/v1/sessions" -TimeoutSec 2
-                if (@($sessResp.sessions | Where-Object { $_.id -eq 'personal_voxy-lead' }).Count -gt 0) {
-                    $personalHydrated = $true
-                    break
-                }
-            } catch {}
-            Start-Sleep -Milliseconds 350
-        }
-        if (-not $personalHydrated) {
-            throw 'Packaged DCC Buddy WebView2 did not boot MainWorkbench and hydrate personal_voxy-lead on isolated CueMesh'
-        }
-        Write-Host '[1to1:webview2-mainworkbench] Packaged DCC Buddy booted MainWorkbench, invoked native Tauri bridge, and hydrated personal_voxy-lead on CueMesh!'
-
-        # Verify Magpie-style HTML Review Artifact publish & retrieval on CueMesh
-        $artPayload = @{
-            title       = 'Packaged 1-to-1 Verification Artifact'
-            description = 'Automated packaged E2E review artifact'
-            html        = '<!doctype html><html><head><title>1-to-1 Review</title></head><body><h1>Packaged DCC Buddy OK</h1></body></html>'
-        } | ConvertTo-Json -Compress
-        $artCreated = Invoke-RestMethod -Method Post -Uri "$cueBase/api/v1/artifacts" -ContentType 'application/json' -Body $artPayload -TimeoutSec 5
-        $artId = if ($artCreated.artifact) { $artCreated.artifact.id } else { $artCreated.id }
-        if (-not $artId) { throw 'CueMesh Magpie artifact publish did not return an artifact id' }
-        $artHtml = Invoke-WebRequest -Uri "$cueBase/a/$artId" -UseBasicParsing -TimeoutSec 5
-        if ($artHtml.StatusCode -ne 200 -or $artHtml.Content -notmatch 'Packaged DCC Buddy OK') {
-            throw 'CueMesh Magpie artifact HTML render check failed'
-        }
-        Write-Host "[1to1:magpie-artifact] Published and verified live review page $cueBase/a/$artId"
+    Write-Host "[Stage 4/7] Verifying in-process CueMesh auto-started by DCC Buddy + QR Pairing + WeCom + Cloud Relay + Artifacts..."
+    $cueDeadline = [DateTime]::UtcNow.AddSeconds(30)
+    $cueDaemon = $null
+    while ([DateTime]::UtcNow -lt $cueDeadline -and -not $desktopProc.HasExited) {
+        try {
+            $cueDaemon = Invoke-RestMethod "$cueBase/api/v1/daemon/status" -TimeoutSec 2
+            if ($cueDaemon.product -eq 'CueMesh') { break }
+        } catch {}
+        Start-Sleep -Milliseconds 250
     }
+    if (-not $cueDaemon -or [int]$cueDaemon.pid -ne $desktopProc.Id) {
+        throw "In-process CueMesh on $cueBase did not auto-start under packaged Desktop PID $($desktopProc.Id) (got: $($cueDaemon | ConvertTo-Json -Compress))"
+    }
+    Write-Host "[1to1:inproc-cuemesh] Auto-started in-process under Desktop PID=$($cueDaemon.pid) version=$($cueDaemon.version) on $cueBase"
+
+    # Verify Tauri WebView CORS reflection headers (`Access-Control-Allow-Origin` & `Access-Control-Allow-Credentials`)
+    foreach ($tauriOrigin in @('http://tauri.localhost', 'tauri://localhost')) {
+        $corsResp = Invoke-WebRequest -Uri "$cueBase/api/v1/runtime" -Headers @{ Origin = $tauriOrigin } -UseBasicParsing -TimeoutSec 5
+        if ($corsResp.StatusCode -ne 200 -or $corsResp.Headers['Access-Control-Allow-Origin'] -ne $tauriOrigin) {
+            throw "Embedded CueMesh missing CORS Access-Control-Allow-Origin for $tauriOrigin"
+        }
+    }
+    Write-Host '[1to1:cuemesh-cors] Verified Tauri WebView CORS header reflection'
+
+    # 1. Mobile QR Pairing + Bundled Web UI Serving (`/api/v1/web-auth/*` + `/?mobile=1`)
+    $netStatus = Invoke-RestMethod "$cueBase/api/v1/web-auth/network" -TimeoutSec 5
+    if (-not $netStatus.web_bundle_hosted) {
+        throw "Embedded CueMesh did not extract and host Tauri bundled Web UI (web_bundle_hosted=false)"
+    }
+    $pairTicket = Invoke-RestMethod -Method Post -Uri "$cueBase/api/v1/web-auth/pair" -ContentType 'application/json' -Body '{"label":"Packaged E2E Phone"}' -TimeoutSec 5
+    if (-not $pairTicket.ticket -or -not $pairTicket.primary_redeem_url) {
+        throw 'Mobile QR pairing ticket generation failed on embedded CueMesh'
+    }
+    $redeemReq = [Net.HttpWebRequest]::Create("$cueBase/api/v1/web-auth/pair/redeem?ticket=$($pairTicket.ticket)")
+    $redeemReq.AllowAutoRedirect = $false
+    $redeemResp = [Net.HttpWebResponse]$redeemReq.GetResponse()
+    try {
+        $setCookieHdr = "$($redeemResp.Headers['Set-Cookie'])"
+        if ([int]$redeemResp.StatusCode -ne 303 -or $setCookieHdr -notmatch 'cuemesh-mobile=') {
+            throw "Mobile QR pairing ticket redemption failed (status=$([int]$redeemResp.StatusCode), cookie=$setCookieHdr)"
+        }
+    } finally {
+        $redeemResp.Close()
+    }
+    $mobileSpa = Invoke-WebRequest -Uri "$cueBase/?mobile=1" -UseBasicParsing -TimeoutSec 5
+    if ($mobileSpa.StatusCode -ne 200 -or $mobileSpa.Content -notmatch '<div id="root">') {
+        throw 'Embedded CueMesh failed to serve bundled DCC Buddy Mobile Web SPA on /?mobile=1'
+    }
+    Write-Host "[1to1:mobile-qr-and-web-ui] Verified QR pairing ticket mint + cookie redeem + bundled Mobile Web SPA on $cueBase/?mobile=1"
+
+    # 2. Enterprise WeChat (WeCom) QR Scan Session (`/api/v1/personal/voxy-lead/wecom/install/begin`)
+    $wecomBegin = Invoke-RestMethod -Method Post -Uri "$cueBase/api/v1/personal/voxy-lead/wecom/install/begin" -ContentType 'application/json' -Body '{"bot_name":"Voxy E2E Bot"}' -TimeoutSec 5
+    if (-not $wecomBegin.session_id -or -not $wecomBegin.qr_code_url) {
+        throw "WeCom QR scan session creation failed on embedded CueMesh: $($wecomBegin | ConvertTo-Json -Compress)"
+    }
+    Write-Host "[1to1:wecom-qr-scan] Verified WeCom QR scan session $($wecomBegin.session_id)"
+
+    # 3. 4G/5G Cloud Relay Reverse Tunnel Status & Config (`/api/v1/relay/status`)
+    $relayStatus = Invoke-RestMethod "$cueBase/api/v1/relay/status" -TimeoutSec 5
+    if (-not $relayStatus.node_id) {
+        throw "Cloud Relay status missing sovereign node_id: $($relayStatus | ConvertTo-Json -Compress)"
+    }
+    Write-Host "[1to1:cloud-relay-proxy] Verified 4G/5G Cloud Relay subsystem online (node_id=$($relayStatus.node_id))"
+
+    # 4. Ecosystem Components Discovery (`/api/v1/ecosystem/components` discovers sibling sidecars)
+    $ecoComp = Invoke-RestMethod "$cueBase/api/v1/ecosystem/components" -TimeoutSec 10
+    foreach ($reqComp in @('dcc-mcp', 'dcc-cua', 'dcc-buddy', 'cuemesh', 'dcc-mcp-desktop')) {
+        $hit = @($ecoComp.components | Where-Object { $_.id -eq $reqComp }) | Select-Object -First 1
+        if (-not $hit -or -not $hit.installed_version) {
+            throw "Embedded CueMesh /api/v1/ecosystem/components missing installed_version for ${reqComp}: $($hit | ConvertTo-Json -Compress)"
+        }
+    }
+    Write-Host '[1to1:ecosystem-components] Verified all 5 ecosystem component versions resolved from packaged bundle'
+
+    # 5. WebView2 MainWorkbench Hydration (`personal_voxy-lead`) + Magpie Artifact
+    $wbDeadline = [DateTime]::UtcNow.AddSeconds(35)
+    $personalHydrated = $false
+    while ([DateTime]::UtcNow -lt $wbDeadline -and -not $desktopProc.HasExited) {
+        try {
+            $sessResp = Invoke-RestMethod "$cueBase/api/v1/sessions" -TimeoutSec 2
+            if (@($sessResp.sessions | Where-Object { $_.id -eq 'personal_voxy-lead' }).Count -gt 0) {
+                $personalHydrated = $true
+                break
+            }
+        } catch {}
+        Start-Sleep -Milliseconds 350
+    }
+    if (-not $personalHydrated) {
+        throw 'Packaged DCC Buddy WebView2 did not boot MainWorkbench and hydrate personal_voxy-lead on embedded CueMesh'
+    }
+    Write-Host '[1to1:webview2-mainworkbench] Packaged DCC Buddy booted MainWorkbench and hydrated personal_voxy-lead on embedded CueMesh!'
+
+    $artPayload = @{
+        title       = 'Packaged 1-to-1 Verification Artifact'
+        description = 'Automated packaged E2E review artifact'
+        html        = '<!doctype html><html><head><title>1-to-1 Review</title></head><body><h1>Packaged DCC Buddy OK</h1></body></html>'
+    } | ConvertTo-Json -Compress
+    $artCreated = Invoke-RestMethod -Method Post -Uri "$cueBase/api/v1/artifacts" -ContentType 'application/json' -Body $artPayload -TimeoutSec 5
+    $artId = if ($artCreated.artifact) { $artCreated.artifact.id } else { $artCreated.id }
+    if (-not $artId) { throw 'CueMesh Magpie artifact publish did not return an artifact id' }
+    $artHtml = Invoke-WebRequest -Uri "$cueBase/a/$artId" -UseBasicParsing -TimeoutSec 5
+    if ($artHtml.StatusCode -ne 200 -or $artHtml.Content -notmatch 'Packaged DCC Buddy OK') {
+        throw 'CueMesh Magpie artifact HTML render check failed'
+    }
+    Write-Host "[1to1:magpie-artifact] Published and verified live review page $cueBase/a/$artId"
 
     Write-Host '[Stage 5/7] Verifying packaged dcc-cua.exe 1-to-1 manifest, profile match, MCP stdio server, capture-proof & desktop fence...'
     $cuaManifest = (& $pkgCua manifest | Out-String) | ConvertFrom-Json
@@ -500,13 +505,23 @@ try {
         Stop-Process -Id $ownedBuddyPid -Force -ErrorAction SilentlyContinue
         throw "Managed dcc-buddy-daemon PID $ownedBuddyPid survived Desktop shutdown!"
     }
-    Write-Host '[1to1:shutdown] Packaged DCC Buddy, in-proc Gateway, and managed dcc-buddy-daemon exited with zero orphans.'
+    foreach ($closedPort in @($gatewayPort, $cuePort)) {
+        $probeSock = [Net.Sockets.TcpClient]::new()
+        try {
+            $iar = $probeSock.BeginConnect('127.0.0.1', $closedPort, $null, $null)
+            if ($iar.AsyncWaitHandle.WaitOne(200) -and $probeSock.Connected) {
+                throw "In-process listener port $closedPort remained open after Desktop shutdown!"
+            }
+        } finally {
+            $probeSock.Close()
+        }
+    }
+    Write-Host '[1to1:shutdown] Packaged DCC Buddy, in-proc CueMesh, in-proc Gateway, and managed dcc-buddy-daemon exited with zero orphans.'
     Write-Host 'ALL PACKAGED 1-TO-1 E2E CHECKS PASSED.'
 } finally {
     Stop-ProcessTreeSafe $mayaProc
     Stop-ProcessTreeSafe $blenderProc
     Stop-ProcessTreeSafe $desktopProc
-    Stop-ProcessTreeSafe $cueMeshProc
     if (Test-Path -LiteralPath $overlayConfig) { Remove-Item -LiteralPath $overlayConfig -Force -ErrorAction SilentlyContinue }
     if (-not $ScreenshotOutputPath) {
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue

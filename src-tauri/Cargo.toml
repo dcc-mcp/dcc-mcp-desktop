@@ -10,6 +10,10 @@ tauri-build = { version = "2.5.1", features = [] }
 
 [dependencies]
 base64 = "0.22"
+cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "02634acb005dc67006a2e798b9aa341e782e4785" }
+cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "02634acb005dc67006a2e798b9aa341e782e4785" }
+cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "02634acb005dc67006a2e798b9aa341e782e4785" }
+cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "02634acb005dc67006a2e798b9aa341e782e4785" }
 dcc-buddy-client = "0.2.2"
 dcc-buddy-protocol = "0.2.2"
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["admin-persist-sqlite"] }
@@ -21,7 +25,8 @@ tauri = { version = "2.9.0", features = ["tray-icon", "unstable"] }
 tauri-plugin-process = "2.4.0"
 tauri-plugin-shell = "2"
 tauri-plugin-updater = "2.14.1"
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-single-instance = "2.5"

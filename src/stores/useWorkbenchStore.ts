@@ -1165,13 +1165,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   bootstrapEcosystem: async () => {
-    const eco = await getEcosystemStatus().catch(() => null);
+    let eco = await getEcosystemStatus().catch(() => null);
     if (eco) set({ ecosystem: eco });
 
     // Scan local CLI agents asynchronously so subprocess `--version` probes never block CueMesh startup
     void scanLocalAgents()
       .then((localAgents) => set({ detectedAgents: localAgents }))
       .catch(() => {});
+
+    // Wait briefly on Tauri cold start if embedded in-process CueMesh is finishing SQLite migration
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && !eco?.cuemesh?.online) {
+      for (let attempt = 0; attempt < 16 && !eco?.cuemesh?.online; attempt += 1) {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 250));
+        eco = await getEcosystemStatus().catch(() => null);
+        if (eco) set({ ecosystem: eco });
+      }
+    }
 
     // 1. Connect to REAL CueMesh server (http://127.0.0.1:7474)
     try {

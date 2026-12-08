@@ -97,7 +97,7 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
             version: cuemesh.0,
             path: cuemesh.1,
             status: cuemesh.2,
-            managed_by: "CueMesh runtime updater".to_string(),
+            managed_by: cuemesh.3,
             update_supported: true,
         },
         ComponentVersionStatus {
@@ -157,7 +157,7 @@ fn first_line(bytes: &[u8]) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn probe_cuemesh_version() -> (Option<String>, Option<String>, String) {
+fn probe_cuemesh_version() -> (Option<String>, Option<String>, String, String) {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -210,17 +210,32 @@ fn probe_cuemesh_version() -> (Option<String>, Option<String>, String) {
         if !cand.is_file() {
             continue;
         }
-        if let Ok(out) = std::process::Command::new(&cand).arg("--version").output() {
+        let mut cmd = std::process::Command::new(&cand);
+        cmd.arg("--version");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        if let Ok(out) = cmd.output() {
             if out.status.success() {
                 return (
                     first_line(&out.stdout),
                     Some(cand.to_string_lossy().into_owned()),
                     "installed".to_string(),
+                    "CueMesh runtime updater".to_string(),
                 );
             }
         }
     }
-    (None, None, "external-or-not-found".to_string())
+    (
+        Some(crate::cuemesh_host::CUEMESH_EMBEDDED_VERSION.to_string()),
+        std::env::current_exe()
+            .ok()
+            .map(|path| path.to_string_lossy().into_owned()),
+        "ready".to_string(),
+        "Embedded Rust Runtime (in-process)".to_string(),
+    )
 }
 
 pub async fn check_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> RuntimeUpdateStatus {

@@ -4,6 +4,11 @@ import {
   createMobilePairingTicket,
   getMobileNetworkStatus,
 } from '../../../api/artifactsClient';
+import {
+  getCueMeshHostStatus,
+  isTauriRuntime,
+  setCueMeshLanAccess,
+} from '../../../api/workbenchCommands';
 import { SvgQrCode } from '../../../components/qr/SvgQrCode';
 import type { MobileNetworkStatus, MobilePairTicketPayload } from '../../../types/artifacts';
 import { CloudRelayTunnelSection } from './CloudRelayTunnelSection';
@@ -15,18 +20,40 @@ export function MobileHttpAccessCard() {
   const [loading, setLoading] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [remainingSecs, setRemainingSecs] = useState(0);
+  const [togglingLan, setTogglingLan] = useState(false);
+  const [lanManagedByDesktop, setLanManagedByDesktop] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const loadNetwork = useCallback(async () => {
     try {
-      const status = await getMobileNetworkStatus();
+      const [status, host] = await Promise.all([
+        getMobileNetworkStatus(),
+        getCueMeshHostStatus(),
+      ]);
       setNetwork(status);
+      setLanManagedByDesktop(host?.mode === 'inproc');
+      setActionError(null);
+      return true;
     } catch {
-      // CueMesh temporarily offline
+      // Embedded CueMesh may still be finishing startup on first render
+      return false;
     }
   }, []);
 
   useEffect(() => {
-    void loadNetwork();
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    void loadNetwork().then((ok) => {
+      if (!ok && !cancelled) {
+        retryTimer = window.setTimeout(() => {
+          if (!cancelled) void loadNetwork();
+        }, 1200);
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (retryTimer) window.clearTimeout(retryTimer);
+    };
   }, [loadNetwork]);
 
   useEffect(() => {
@@ -45,6 +72,7 @@ export function MobileHttpAccessCard() {
 
   const handleGenerateQr = async () => {
     setLoading(true);
+    setActionError(null);
     try {
       const created = await createMobilePairingTicket('手机端 HTTP 工作台');
       setTicket(created);
@@ -53,8 +81,24 @@ export function MobileHttpAccessCard() {
         : -1;
       setSelectedUrlIdx(relayIdx >= 0 ? relayIdx : 0);
       await loadNetwork();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : '生成手机扫码配对码失败');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleToggleLanAccess = async (nextEnabled: boolean) => {
+    setTogglingLan(true);
+    setActionError(null);
+    try {
+      await setCueMeshLanAccess(nextEnabled);
+      setTicket(null);
+      await loadNetwork();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : '切换局域网监听模式失败');
+    } finally {
+      setTogglingLan(false);
     }
   };
 
@@ -121,16 +165,50 @@ export function MobileHttpAccessCard() {
       )}
 
       {network?.loopback_only && !network?.relay_connected && (
-        <div className="flex items-start gap-2 rounded-[11px] border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11.5px] text-[var(--dcc-secondary)]">
-          <ShieldAlert size={14} className="mt-0.5 shrink-0 text-amber-400" />
-          <div>
-            当前 CueMesh 默认仅监听本机回环（<code>{network.bind}</code>）。同机浏览器可直接验证移动端布局；若需实体手机通过
-            Wi-Fi / Tailscale 直连，请以{' '}
-            <code className="font-mono-tabular">
-              cuemesh serve --mode remote --bind 0.0.0.0:{network.port} --token &lt;TOKEN&gt;
-            </code>{' '}
-            启动服务。
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-[11.5px] text-[var(--dcc-secondary)]">
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <ShieldAlert size={14} className="mt-0.5 shrink-0 text-amber-400" />
+            <div>
+              当前内嵌 CueMesh 默认仅监听本机回环（<code>{network.bind}</code>，免防火墙弹窗）。若需实体手机通过同局域网
+              Wi-Fi / Tailscale 扫码直连，可一键开启受随机密钥保护的局域网监听，或启用下方 4G/5G 云端中继。
+            </div>
           </div>
+          {isTauriRuntime() && lanManagedByDesktop && (
+            <button
+              type="button"
+              disabled={togglingLan}
+              onClick={() => void handleToggleLanAccess(true)}
+              className="inline-flex h-[28px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-3 text-[11px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-50"
+            >
+              <Wifi size={11.5} />
+              <span>{togglingLan ? '正在切换…' : `开启局域网 Wi-Fi 直连 (0.0.0.0:${network.port})`}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {network && !network.loopback_only && isTauriRuntime() && lanManagedByDesktop && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11.5px] text-[var(--dcc-secondary)]">
+          <div className="flex items-center gap-2">
+            <Wifi size={13.5} className="shrink-0 text-emerald-400" />
+            <span>
+              已开启局域网 Wi-Fi 手机扫码直连（<code>{network.bind}</code> · 256-bit Bearer 鉴权 + 一次性二维码 Cookie 配对）。
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={togglingLan}
+            onClick={() => void handleToggleLanAccess(false)}
+            className="inline-flex h-[26px] shrink-0 items-center rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
+          >
+            {togglingLan ? '切换中…' : '切回仅本机回环'}
+          </button>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-1.5 font-mono-tabular text-[11px] text-amber-300">
+          {actionError}
         </div>
       )}
 
