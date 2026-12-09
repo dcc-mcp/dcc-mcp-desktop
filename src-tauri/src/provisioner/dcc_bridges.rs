@@ -200,7 +200,16 @@ fn run_package_manager(installer: &str, dcc_id: &str, install: bool) -> Result<(
                 "--accept-package-agreements",
             ],
         ),
-        ("winget", false) => ("winget", vec!["uninstall", "--id", package_id, "--exact"]),
+        ("winget", false) => (
+            "winget",
+            vec![
+                "uninstall",
+                "--id",
+                package_id,
+                "--exact",
+                "--accept-source-agreements",
+            ],
+        ),
         ("brew-cask", true) => ("brew", vec!["install", "--cask", package_id]),
         ("brew-cask", false) => ("brew", vec!["uninstall", "--cask", package_id]),
         ("flatpak", true) => ("flatpak", vec!["install", "-y", package_id]),
@@ -216,8 +225,14 @@ fn run_package_manager(installer: &str, dcc_id: &str, install: bool) -> Result<(
     } else {
         "uninstallation"
     };
-    let status = Command::new(program)
-        .args(&args)
+    let mut process = Command::new(program);
+    process.args(&args);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        process.creation_flags(0x0800_0000);
+    }
+    let status = process
         .status()
         .map_err(|error| format!("failed to launch {program}: {error}"))?;
     if status.success() {

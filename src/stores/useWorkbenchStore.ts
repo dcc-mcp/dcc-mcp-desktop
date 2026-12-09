@@ -6,6 +6,17 @@ import {
   type CueMeshRawMessage,
   type CueMeshRawSession,
 } from '../api/cuemeshClient';
+import { listMagpieArtifacts } from '../api/artifactsClient';
+import {
+  DEFAULT_WORKSPACE_MODE,
+  isWorkspaceModeId,
+  resolveEffectiveLayoutConfig,
+  resolveWorkspaceModePreset,
+  type BotSectionGroup,
+  type WorkspaceLayoutOverrides,
+  type WorkspaceModeId,
+} from '../config/workspaceModes';
+import type { MagpieArtifactSummary } from '../types/artifacts';
 import { normalizeDccKey, resolveDccReferenceMeta } from '../components/DccBrandLogo';
 import {
   resolveCueMeshOrigin,
@@ -142,6 +153,11 @@ function persistRunTrace(runId: string | undefined, trace: CachedRunTrace): void
 }
 
 interface PersistedPrefs {
+  workspaceMode?: WorkspaceModeId;
+  layoutOverrides?: WorkspaceLayoutOverrides;
+  pinnedBotIds?: string[];
+  hiddenBotIds?: string[];
+  botSections?: BotSectionGroup[];
   skin?: VoxySkin;
   theme?: 'dark' | 'light';
   brightness?: number;
@@ -186,13 +202,15 @@ function savePrefs(prefs: PersistedPrefs): void {
 export function applyDocumentAppearance(
   theme: 'dark' | 'light',
   brightness: number,
-  chatSkin: ChatSkinId = 'antigravity-studio',
+  chatSkin: ChatSkinId = 'muse-calm',
   chatFont: ChatFontPreset = 'codex-sans',
+  workspaceMode: WorkspaceModeId = DEFAULT_WORKSPACE_MODE,
 ): void {
   if (typeof document === 'undefined') return;
   document.documentElement.setAttribute('data-theme', theme);
   document.documentElement.setAttribute('data-chat-skin', chatSkin);
   document.documentElement.setAttribute('data-chat-font', chatFont);
+  document.documentElement.setAttribute('data-workspace-mode', workspaceMode);
   document.documentElement.style.setProperty('--dcc-bright', brightness.toFixed(2));
 }
 
@@ -467,6 +485,17 @@ export interface WorkbenchState {
   theme: 'dark' | 'light';
   brightness: number;
   chatSkin: ChatSkinId;
+  // Workspace Interaction Mode (`muse` default | `grok-bots` | `codex-dots`) & Mode-Specific Sidebar State
+  workspaceMode: WorkspaceModeId;
+  layoutOverrides: WorkspaceLayoutOverrides;
+  pinnedBotIds: string[];
+  hiddenBotIds: string[];
+  botSections: BotSectionGroup[];
+  spacesArtifacts: MagpieArtifactSummary[];
+  spacesLoading: boolean;
+  goalsPanelOpen: boolean;
+
+  // Appearance & Personalization
   chatFont: ChatFontPreset;
   reasoningDisplayMode: ReasoningDisplayMode;
   locale: UiLocale;
@@ -587,6 +616,21 @@ export interface WorkbenchState {
 
   // Actions
   setRailView: (view: RailViewId) => void;
+  setWorkspaceMode: (mode: WorkspaceModeId, options?: { applyDefaults?: boolean }) => void;
+  updateLayoutOverride: (patch: WorkspaceLayoutOverrides) => void;
+  resetLayoutOverrides: () => void;
+  refreshSpacesArtifacts: () => Promise<void>;
+  setGoalsPanelOpen: (open: boolean) => void;
+  togglePinBot: (agentId: string) => void;
+  toggleHideBot: (agentId: string) => void;
+  createBotSection: (name: string, initialBotId?: string) => void;
+  moveBotToSection: (agentId: string, sectionId: string | null) => void;
+  toggleBotSectionCollapsed: (sectionId: string) => void;
+  deleteBotSection: (sectionId: string) => void;
+  updateAgentProfileDetails: (
+    agentId: string,
+    profile: { name: string; avatar: string; description: string; instructions: string },
+  ) => Promise<void>;
   toggleSidebar: () => void;
   toggleRightPane: () => void;
   setSkin: (skin: VoxySkin) => void;
@@ -900,25 +944,54 @@ function applyLiveCueMeshEventsToTurn(
     thoughtDurationSec: elapsedSec ?? tr.thoughtDurationSec,
   };
 }
+const initialWorkspaceMode: WorkspaceModeId = isWorkspaceModeId(initialPrefs.workspaceMode)
+  ? initialPrefs.workspaceMode
+  : DEFAULT_WORKSPACE_MODE;
+const initialLayoutOverrides: WorkspaceLayoutOverrides = initialPrefs.layoutOverrides ?? {};
+const initialEffectiveLayout = resolveEffectiveLayoutConfig(
+  initialWorkspaceMode,
+  initialLayoutOverrides,
+);
 const initialTheme = initialPrefs.theme ?? 'dark';
 const initialBrightness = initialPrefs.brightness ?? 1;
-const initialChatSkin: ChatSkinId = initialPrefs.chatSkin ?? 'antigravity-studio';
+const initialChatSkin: ChatSkinId =
+  initialPrefs.chatSkin ?? initialEffectiveLayout.recommendedChatSkin;
 const initialChatFont: ChatFontPreset = initialPrefs.chatFont ?? 'codex-sans';
 const initialReasoningDisplayMode: ReasoningDisplayMode =
   initialPrefs.reasoningDisplayMode === 'steps_only' ||
   initialPrefs.reasoningDisplayMode === 'expanded'
     ? initialPrefs.reasoningDisplayMode
-    : 'minimal';
+    : initialEffectiveLayout.recommendedReasoningMode;
 const initialLocale = normalizeLocaleCode(initialPrefs.locale ?? i18n.language ?? 'zh-CN');
-applyDocumentAppearance(initialTheme, initialBrightness, initialChatSkin, initialChatFont);
+applyDocumentAppearance(
+  initialTheme,
+  initialBrightness,
+  initialChatSkin,
+  initialChatFont,
+  initialWorkspaceMode,
+);
 if (i18n.language !== initialLocale) {
   void setAppLocale(initialLocale);
 }
 
+const initialDesktopWide =
+  typeof window === 'undefined' ? true : window.innerWidth >= 1080;
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
-  sidebarCollapsed: true,
-  rightPaneCollapsed: true,
+  sidebarCollapsed: initialDesktopWide ? !initialEffectiveLayout.defaultSidebarOpen : true,
+  rightPaneCollapsed: !initialEffectiveLayout.defaultRightPaneOpen,
+
+  workspaceMode: initialWorkspaceMode,
+  layoutOverrides: initialLayoutOverrides,
+  pinnedBotIds: Array.isArray(initialPrefs.pinnedBotIds)
+    ? initialPrefs.pinnedBotIds
+    : ['voxy-lead'],
+  hiddenBotIds: Array.isArray(initialPrefs.hiddenBotIds) ? initialPrefs.hiddenBotIds : [],
+  botSections: Array.isArray(initialPrefs.botSections) ? initialPrefs.botSections : [],
+  spacesArtifacts: [],
+  spacesLoading: false,
+  goalsPanelOpen: false,
 
   skin: initialPrefs.skin ?? 'classic',
   theme: initialTheme,
@@ -1088,6 +1161,172 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   snapshotGates: [],
 
   setRailView: (railView) => set({ railView }),
+
+  setWorkspaceMode: (workspaceMode, options) => {
+    const applyDefaults = options?.applyDefaults !== false;
+    const preset = resolveWorkspaceModePreset(workspaceMode);
+    const nextOverrides: WorkspaceLayoutOverrides = applyDefaults ? {} : get().layoutOverrides;
+    const effective = resolveEffectiveLayoutConfig(workspaceMode, nextOverrides);
+    const nextChatSkin = applyDefaults ? effective.recommendedChatSkin : get().chatSkin;
+    const nextReasoning = applyDefaults
+      ? effective.recommendedReasoningMode
+      : get().reasoningDisplayMode;
+
+    savePrefs({
+      workspaceMode,
+      layoutOverrides: nextOverrides,
+      chatSkin: nextChatSkin,
+      reasoningDisplayMode: nextReasoning,
+    });
+    applyDocumentAppearance(
+      get().theme,
+      get().brightness,
+      nextChatSkin,
+      get().chatFont,
+      workspaceMode,
+    );
+
+    const isWide = typeof window === 'undefined' ? true : window.innerWidth >= 1080;
+    set({
+      workspaceMode,
+      layoutOverrides: nextOverrides,
+      chatSkin: nextChatSkin,
+      reasoningDisplayMode: nextReasoning,
+      sidebarCollapsed: isWide ? !effective.defaultSidebarOpen : true,
+      rightPaneCollapsed: !effective.defaultRightPaneOpen,
+    });
+    get().showToast(`已切换至「${preset.name}」交互模式`);
+  },
+
+  updateLayoutOverride: (patch) => {
+    const nextOverrides: WorkspaceLayoutOverrides = {
+      ...get().layoutOverrides,
+      ...patch,
+    };
+    savePrefs({ layoutOverrides: nextOverrides });
+    const effective = resolveEffectiveLayoutConfig(get().workspaceMode, nextOverrides);
+    const nextState: Partial<WorkbenchState> = { layoutOverrides: nextOverrides };
+    if (typeof patch.defaultSidebarOpen === 'boolean') {
+      nextState.sidebarCollapsed = !patch.defaultSidebarOpen;
+    }
+    if (typeof patch.defaultRightPaneOpen === 'boolean') {
+      nextState.rightPaneCollapsed = !patch.defaultRightPaneOpen;
+    }
+    if (patch.recommendedChatSkin) {
+      nextState.chatSkin = patch.recommendedChatSkin;
+      savePrefs({ chatSkin: patch.recommendedChatSkin });
+      applyDocumentAppearance(
+        get().theme,
+        get().brightness,
+        patch.recommendedChatSkin,
+        get().chatFont,
+        get().workspaceMode,
+      );
+    }
+    void effective;
+    set(nextState);
+  },
+
+  resetLayoutOverrides: () => {
+    const mode = get().workspaceMode;
+    get().setWorkspaceMode(mode, { applyDefaults: true });
+  },
+
+  refreshSpacesArtifacts: async () => {
+    set({ spacesLoading: true });
+    try {
+      const list = await listMagpieArtifacts({ limit: 24 });
+      set({ spacesArtifacts: list, spacesLoading: false });
+    } catch {
+      set({ spacesLoading: false });
+    }
+  },
+
+  setGoalsPanelOpen: (goalsPanelOpen) => set({ goalsPanelOpen }),
+
+  togglePinBot: (agentId) => {
+    const current = get().pinnedBotIds;
+    const exists = current.includes(agentId);
+    const pinnedBotIds = exists
+      ? current.filter((id) => id !== agentId)
+      : [...current, agentId];
+    savePrefs({ pinnedBotIds });
+    set({ pinnedBotIds });
+  },
+
+  toggleHideBot: (agentId) => {
+    if (agentId === get().leadAgentId) {
+      get().showToast('主个人智能体不可隐藏');
+      return;
+    }
+    const current = get().hiddenBotIds;
+    const exists = current.includes(agentId);
+    const hiddenBotIds = exists
+      ? current.filter((id) => id !== agentId)
+      : [...current, agentId];
+    savePrefs({ hiddenBotIds });
+    set({ hiddenBotIds });
+    get().showToast(exists ? '已在侧边栏恢复显示该 Bot' : '已从侧边栏隐藏（历史与定时任务保留）');
+  },
+
+  createBotSection: (rawName, initialBotId) => {
+    const name = rawName.trim();
+    if (!name) return;
+    const id = `sec_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const existing = get().botSections.map((sec) =>
+      initialBotId
+        ? { ...sec, botIds: sec.botIds.filter((bid) => bid !== initialBotId) }
+        : sec,
+    );
+    const botSections: BotSectionGroup[] = [
+      ...existing,
+      { id, name, botIds: initialBotId ? [initialBotId] : [], collapsed: false },
+    ];
+    savePrefs({ botSections });
+    set({ botSections });
+    get().showToast(`已创建分组「${name}」`);
+  },
+
+  moveBotToSection: (agentId, sectionId) => {
+    const botSections = get().botSections.map((sec) => {
+      const cleaned = sec.botIds.filter((id) => id !== agentId);
+      if (sectionId && sec.id === sectionId) {
+        return { ...sec, botIds: [...cleaned, agentId] };
+      }
+      return { ...sec, botIds: cleaned };
+    });
+    savePrefs({ botSections });
+    set({ botSections });
+  },
+
+  toggleBotSectionCollapsed: (sectionId) => {
+    const botSections = get().botSections.map((sec) =>
+      sec.id === sectionId ? { ...sec, collapsed: !sec.collapsed } : sec,
+    );
+    savePrefs({ botSections });
+    set({ botSections });
+  },
+
+  deleteBotSection: (sectionId) => {
+    const botSections = get().botSections.filter((sec) => sec.id !== sectionId);
+    savePrefs({ botSections });
+    set({ botSections });
+  },
+
+  updateAgentProfileDetails: async (agentId, profile) => {
+    try {
+      await cuemeshClient.updateAgentProfile(agentId, profile);
+      const agents = await cuemeshClient.listAgents().catch(() => get().cuemeshAgents);
+      set({ cuemeshAgents: agents });
+      if (agentId === get().leadAgentId && profile.name.trim()) {
+        await get().saveRuntimeConfig({ agentName: profile.name.trim() });
+      }
+      get().showToast(`已保存 ${profile.name || agentId} 角色配置`);
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   toggleRightPane: () => set((s) => ({ rightPaneCollapsed: !s.rightPaneCollapsed })),
 
@@ -1099,26 +1338,50 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setTheme: (theme) => {
     savePrefs({ theme });
-    applyDocumentAppearance(theme, get().brightness, get().chatSkin, get().chatFont);
+    applyDocumentAppearance(
+      theme,
+      get().brightness,
+      get().chatSkin,
+      get().chatFont,
+      get().workspaceMode,
+    );
     set({ theme });
   },
 
   setBrightness: (brightness) => {
     const clamped = Math.max(0.85, Math.min(1.15, brightness));
     savePrefs({ brightness: clamped });
-    applyDocumentAppearance(get().theme, clamped, get().chatSkin, get().chatFont);
+    applyDocumentAppearance(
+      get().theme,
+      clamped,
+      get().chatSkin,
+      get().chatFont,
+      get().workspaceMode,
+    );
     set({ brightness: clamped });
   },
 
   setChatSkin: (chatSkin) => {
     savePrefs({ chatSkin });
-    applyDocumentAppearance(get().theme, get().brightness, chatSkin, get().chatFont);
+    applyDocumentAppearance(
+      get().theme,
+      get().brightness,
+      chatSkin,
+      get().chatFont,
+      get().workspaceMode,
+    );
     set({ chatSkin });
   },
 
   setChatFont: (chatFont) => {
     savePrefs({ chatFont });
-    applyDocumentAppearance(get().theme, get().brightness, get().chatSkin, chatFont);
+    applyDocumentAppearance(
+      get().theme,
+      get().brightness,
+      get().chatSkin,
+      chatFont,
+      get().workspaceMode,
+    );
     set({ chatFont });
   },
 
@@ -1157,11 +1420,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   showToast: (msg) => {
     set({ toastMessage: msg });
-    window.setTimeout(() => {
-      if (get().toastMessage === msg) {
-        set({ toastMessage: null });
-      }
-    }, 3200);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        if (get().toastMessage === msg) {
+          set({ toastMessage: null });
+        }
+      }, 3200);
+    }
   },
 
   bootstrapEcosystem: async () => {
@@ -1270,6 +1535,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().refreshRuntimeConfig(),
       get().refreshLiveDccsAndFiles(),
       get().refreshPersonalMemory(),
+      get().refreshSpacesArtifacts(),
       get().loadFeed(false),
       get().refreshTraceLogs('all'),
     ]);

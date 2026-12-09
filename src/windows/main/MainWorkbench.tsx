@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Camera,
   MessageSquare,
+  PanelLeft,
   PanelRightOpen,
   Smartphone,
   X,
@@ -28,6 +29,7 @@ import {
 } from '../../components/mobile/MobileBottomNav';
 import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanner';
 import { VoxyAvatar } from '../../components/VoxyMascot';
+import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
 import { detectPlatformCapabilities } from '../../platform/platformAdapter';
 import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -36,6 +38,7 @@ import PetApp from '../pet/PetApp';
 import { CenterChatPane } from './CenterChatPane';
 import { FeedView } from './FeedView';
 import { InstanceSidebar } from './InstanceSidebar';
+import { MuseGoalsDrawer } from './MuseGoalsDrawer';
 import { PersonalAgentProfileModal } from './PersonalAgentProfileModal';
 import { PersonalMemoryView } from './PersonalMemoryView';
 import { RailSecondaryView } from './RailSecondaryViews';
@@ -43,16 +46,20 @@ import { RightMultiTabPane } from './RightMultiTabPane';
 import { AgentBotBindingDrawer, CreateSpecialistAgentModal } from './SpecialistAgentModals';
 import { ActivityRail, CustomTitlebar } from './TitlebarAndRail';
 import { WorkspaceFilePickerModal } from './WorkspaceFilePickerModal';
+import { WorkspaceModeSidebar } from './WorkspaceModeSidebar';
 
 export default function MainWorkbench() {
   const {
     railView,
+    workspaceMode,
+    layoutOverrides,
     skin,
     oraPhase,
     runtimeConfig,
     agentProfileOpen,
     sidebarCollapsed,
     rightPaneCollapsed,
+    dccSetupTargetId,
     petWindowOpen,
     toastMessage,
     lightboxImageUrl,
@@ -69,6 +76,11 @@ export default function MainWorkbench() {
     captureBrowserImageToChat,
     instances,
   } = useWorkbenchStore();
+
+  const effectiveLayout = useMemo(
+    () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
+    [workspaceMode, layoutOverrides],
+  );
 
   // Responsive percentage split (0.28..0.62) + live viewport breakpoint observer across 360px..4K
   const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.46);
@@ -103,16 +115,46 @@ export default function MainWorkbench() {
     void bootstrapEcosystem();
 
     const onGlobalKeyDown = (ev: KeyboardEvent) => {
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'p') {
+      const mod = ev.ctrlKey || ev.metaKey;
+      const keyLow = ev.key.toLowerCase();
+      if (mod && keyLow === 'p') {
         ev.preventDefault();
         setFilePickerOpen(true);
+        return;
+      }
+      if (mod && ev.key === ',') {
+        ev.preventDefault();
+        setRailView('settings');
+        return;
+      }
+      if (mod && ev.shiftKey && keyLow === 'i') {
+        ev.preventDefault();
+        const cur = useWorkbenchStore.getState().agentProfileOpen;
+        useWorkbenchStore.getState().setAgentProfileOpen(!cur);
+        return;
+      }
+      if (mod && !ev.shiftKey && keyLow === 'b') {
+        const tag = (ev.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          ev.preventDefault();
+          useWorkbenchStore.getState().toggleSidebar();
+          return;
+        }
+      }
+      if (mod && ev.key === '\\') {
+        ev.preventDefault();
+        useWorkbenchStore.getState().toggleRightPane();
+        return;
       }
       if (ev.key === 'Escape') {
         closeDesktopExitModal();
-        if (useWorkbenchStore.getState().lightboxImageUrl) {
-          useWorkbenchStore.getState().setLightboxImageUrl(null);
-        } else if (useWorkbenchStore.getState().agentProfileOpen) {
-          useWorkbenchStore.getState().setAgentProfileOpen(false);
+        const st = useWorkbenchStore.getState();
+        if (st.lightboxImageUrl) {
+          st.setLightboxImageUrl(null);
+        } else if (st.goalsPanelOpen) {
+          st.setGoalsPanelOpen(false);
+        } else if (st.agentProfileOpen) {
+          st.setAgentProfileOpen(false);
         }
       }
     };
@@ -190,25 +232,30 @@ export default function MainWorkbench() {
     (railView === 'home' || railView === 'feed' || auroraDockMeta.isAuroraDock);
 
   // Adaptive Multi-Resolution Breakpoints:
-  // - < 980px (`isCompactViewport`): Sidebars & Right Container slide over as crisp overlay drawers (zero crushed center pane!)
-  // - 980px..1379px (`isMediumViewport`): 2-column split docks cleanly; if Agent Profile is also opened simultaneously, it overlays the right edge so `Today` never clips!
-  // - >= 1380px (`isWideViewport`): Full 3-column studio workspace with pixel-clamped bounds.
+  // - < 960px (`isCompactViewport`): Sidebars & Right Container slide over as crisp overlay drawers (zero crushed center pane!)
+  // - 960px..1379px: 2-column split docks cleanly; if Agent Profile is also opened simultaneously, it overlays the right edge.
+  // - >= 1380px: Full 3-column studio workspace with pixel-clamped bounds.
+  const showIconRail = !auroraDockMeta.isAuroraDock && effectiveLayout.showIconRail;
+  const railWidthPx = showIconRail ? 48 : 0;
+  const primarySidebarEligible =
+    !auroraDockMeta.isAuroraDock &&
+    !sidebarCollapsed &&
+    railView !== 'plugins' &&
+    (railView === 'home' || railView === 'files' || !effectiveLayout.showIconRail);
+
   const isCompactViewport = viewportWidth < 960 || auroraDockMeta.isAuroraDock;
   const isSidebarOverlay =
-    !auroraDockMeta.isAuroraDock &&
-    viewportWidth < 1080 &&
-    !sidebarCollapsed &&
-    (railView === 'home' || railView === 'files');
+    primarySidebarEligible && viewportWidth < 1080;
   const isProfileOverlay =
     showDockedAgentProfile &&
     (isCompactViewport ||
-      (viewportWidth < 1140 && (showRightSplit || (!sidebarCollapsed && railView === 'home'))));
+      (viewportWidth < 1140 && (showRightSplit || primarySidebarEligible)));
   const isRightContainerOverlay = showRightSplit && isCompactViewport;
 
   const dockedLeftWidth =
-    (auroraDockMeta.isAuroraDock ? 0 : 50) +
-    (!auroraDockMeta.isAuroraDock && !isSidebarOverlay && !sidebarCollapsed && (railView === 'home' || railView === 'files')
-      ? 264
+    railWidthPx +
+    (primarySidebarEligible && !isSidebarOverlay
+      ? effectiveLayout.sidebarWidthPx
       : 0);
   const dockedProfileWidth = showDockedAgentProfile && !isProfileOverlay ? 344 : 0;
   const minCenterBreathPx = viewportWidth >= 1200 ? 400 : 350;
@@ -283,7 +330,7 @@ export default function MainWorkbench() {
             <RightMultiTabPane fillOverlay />
           ) : mobileTab === 'workstation' ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [&>aside]:!w-full [&>aside]:!max-w-none">
-              <InstanceSidebar />
+              <InstanceSidebar forceGatewayDrawer />
             </div>
           ) : mobileTab === 'feed' ? (
             <FeedView />
@@ -326,6 +373,7 @@ export default function MainWorkbench() {
 
         <CreateSpecialistAgentModal />
         <AgentBotBindingDrawer />
+        <MuseGoalsDrawer />
         <WorkspaceFilePickerModal />
 
         {toastMessage && (
@@ -341,7 +389,7 @@ export default function MainWorkbench() {
   }
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
       {auroraDockMeta.isAuroraDock ? (
         <header className="flex h-[42px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3 select-none">
           <div className="flex items-center gap-2">
@@ -394,22 +442,43 @@ export default function MainWorkbench() {
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!auroraDockMeta.isAuroraDock && (
           <>
-            <ActivityRail />
+            {showIconRail && <ActivityRail />}
             {isSidebarOverlay ? (
               <>
                 <div
                   onClick={toggleSidebar}
-                  className="absolute inset-0 left-[50px] z-20 bg-black/25 backdrop-blur-[1px]"
+                  style={{ left: railWidthPx }}
+                  className="absolute inset-0 z-20 bg-black/25 backdrop-blur-[1px]"
                 />
                 <div
-                  className="absolute bottom-0 left-[50px] top-0 z-30 flex"
-                  style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+                  style={{ left: railWidthPx, boxShadow: 'var(--dcc-shadow-pop)' }}
+                  className="absolute bottom-0 top-0 z-30 flex"
                 >
-                  <InstanceSidebar />
+                  {railView === 'files' || Boolean(dccSetupTargetId) ? (
+                    <InstanceSidebar />
+                  ) : (
+                    <WorkspaceModeSidebar />
+                  )}
                 </div>
               </>
             ) : (
-              <InstanceSidebar />
+              <>
+                <WorkspaceModeSidebar />
+                <InstanceSidebar />
+              </>
+            )}
+
+            {/* When icon rail is hidden and sidebar is collapsed on a non-chat view, provide a crisp reopen button */}
+            {!showIconRail && sidebarCollapsed && railView !== 'home' && railView !== 'plugins' && (
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                title="展开侧边栏 (Ctrl+B)"
+                className="absolute left-3 top-3 z-20 inline-flex h-8 items-center gap-1.5 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+              >
+                <PanelLeft size={13.5} />
+                <span>导航</span>
+              </button>
             )}
           </>
         )}
@@ -448,11 +517,15 @@ export default function MainWorkbench() {
             <>
               <div
                 onClick={toggleRightPane}
-                className="absolute inset-0 left-[50px] z-20 bg-black/25 backdrop-blur-[1px]"
+                style={{ left: railWidthPx }}
+                className="absolute inset-0 z-20 bg-black/25 backdrop-blur-[1px]"
               />
               <div
-                className="absolute bottom-0 right-0 top-0 z-30 flex w-[min(680px,calc(100vw-54px))] border-l border-[var(--dcc-divider)]"
-                style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+                className="absolute bottom-0 right-0 top-0 z-30 flex border-l border-[var(--dcc-divider)]"
+                style={{
+                  width: `min(680px, calc(100vw - ${railWidthPx + 4}px))`,
+                  boxShadow: 'var(--dcc-shadow-pop)',
+                }}
               >
                 <RightMultiTabPane
                   fillOverlay
@@ -494,6 +567,7 @@ export default function MainWorkbench() {
       {/* Global Modals & Drawers */}
       <CreateSpecialistAgentModal />
       <AgentBotBindingDrawer />
+      <MuseGoalsDrawer />
       <WorkspaceFilePickerModal />
       <DesktopExitPromptModal />
 

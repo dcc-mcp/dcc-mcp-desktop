@@ -128,10 +128,12 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
-      <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[12px] select-none">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-h-[42px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 py-1.5 text-[12px] select-none">
+        <div className="flex min-w-0 items-center gap-1.5">
           <FileText size={13.5} className="shrink-0 text-[var(--dcc-secondary)]" />
-          <span className="truncate font-semibold text-[var(--dcc-text)]">{tab.title}</span>
+          <span className="max-w-[140px] truncate font-semibold text-[var(--dcc-text)]">
+            {tab.title}
+          </span>
           <span
             className={`shrink-0 font-mono-tabular text-[10.5px] ${
               isDirty ? 'text-[#f59e0b]' : 'text-[var(--dcc-muted)]'
@@ -141,7 +143,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
           </span>
         </div>
 
-        <div className="flex items-center gap-0.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1 py-0.5 text-[var(--dcc-secondary)]">
+        <div className="hidden items-center gap-0.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1 py-0.5 text-[var(--dcc-secondary)] 2xl:flex">
           <button
             type="button"
             title="加粗 (Bold)"

@@ -37,8 +37,200 @@ export function PlatformPill({ platform }: { platform: ImBotPlatform }) {
 }
 
 export function CreateSpecialistAgentModal() {
-  // Single Personal Agent architecture (`Voxy`): legacy specialist creator is kept as a safe no-op export
-  return null;
+  const {
+    specialistModalOpen,
+    setSpecialistModalOpen,
+    createSpecialistAgent,
+  } = useWorkbenchStore();
+
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [instructions, setInstructions] = useState('');
+  const [templateId, setTemplateId] = useState('dcc-main');
+  const [avatar, setAvatar] = useState<'classic' | 'fold'>('classic');
+  const [bindPlatform, setBindPlatform] = useState<ImBotPlatform | 'none'>('none');
+  const [botName, setBotName] = useState('');
+  const [webhookUrl, setWebhookUrl] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  if (!specialistModalOpen) return null;
+
+  const handleSubmit = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (!name.trim() || submitting) return;
+    setSubmitting(true);
+    try {
+      await createSpecialistAgent({
+        templateId,
+        name: name.trim(),
+        avatar,
+        description: description.trim() || 'CueMesh 专项智能体',
+        instructions:
+          instructions.trim() ||
+          `You are ${name.trim()}, a focused CueMesh specialist agent collaborating through DCC-MCP and workspace tools.`,
+        bindPlatform,
+        botName: botName.trim() || undefined,
+        webhookUrl: webhookUrl.trim() || undefined,
+      });
+      setName('');
+      setDescription('');
+      setInstructions('');
+      setBindPlatform('none');
+      setBotName('');
+      setWebhookUrl('');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+      onClick={() => setSpecialistModalOpen(false)}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-[500px] overflow-hidden rounded-[15px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-text)]"
+        style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+      >
+        <header className="flex items-center justify-between border-b border-[var(--dcc-divider)] px-5 py-3.5">
+          <div>
+            <h2 className="text-[14.5px] font-semibold text-[var(--dcc-text)]">
+              新建智能体 Bot (CueMesh Agent)
+            </h2>
+            <p className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
+              创建持久化专项 AI 同事，拥有独立会话历史、专属系统提示与可选 IM 频道绑定。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSpecialistModalOpen(false)}
+            className="grid h-7 w-7 place-items-center rounded-lg text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <X size={15} />
+          </button>
+        </header>
+
+        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5 px-5 py-4 text-[12px]">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block space-y-1">
+              <span className="text-[11.5px] font-medium text-[var(--dcc-secondary)]">Bot 名称 *</span>
+              <input
+                autoFocus
+                required
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="例如：Rig Reviewer / Asset QA"
+                className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[var(--dcc-text)]"
+              />
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11.5px] font-medium text-[var(--dcc-secondary)]">运行时模板</span>
+              <select
+                value={templateId}
+                onChange={(e) => setTemplateId(e.target.value)}
+                className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[var(--dcc-text)]"
+              >
+                <option value="dcc-main">DCC Studio Lead (通用默认)</option>
+                <option value="codex">Codex App-Server</option>
+                <option value="claude-lead">Claude Code Runtime</option>
+              </select>
+            </label>
+          </div>
+
+          <label className="block space-y-1">
+            <span className="text-[11.5px] font-medium text-[var(--dcc-secondary)]">职责简介</span>
+            <input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="一句话说明该 Bot 负责的工作流或管线环节"
+              className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[var(--dcc-text)]"
+            />
+          </label>
+
+          <label className="block space-y-1">
+            <span className="text-[11.5px] font-medium text-[var(--dcc-secondary)]">
+              系统指令 (Instructions)
+            </span>
+            <textarea
+              rows={3}
+              value={instructions}
+              onChange={(e) => setInstructions(e.target.value)}
+              placeholder="定义角色行为、检查清单或输出格式…"
+              className="w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-2.5 text-[var(--dcc-text)]"
+            />
+          </label>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block space-y-1">
+              <span className="text-[11.5px] font-medium text-[var(--dcc-secondary)]">默认形象</span>
+              <select
+                value={avatar}
+                onChange={(e) => setAvatar(e.target.value as 'classic' | 'fold')}
+                className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[var(--dcc-text)]"
+              >
+                <option value="classic">Classic Voxy</option>
+                <option value="fold">Fold Companion</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="text-[11.5px] font-medium text-[var(--dcc-secondary)]">
+                绑定外部 IM 频道（可选）
+              </span>
+              <select
+                value={bindPlatform}
+                onChange={(e) => setBindPlatform(e.target.value as ImBotPlatform | 'none')}
+                className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[var(--dcc-text)]"
+              >
+                <option value="none">暂不绑定（仅桌面与网页对话）</option>
+                <option value="feishu">飞书机器人</option>
+                <option value="dingtalk">钉钉机器人</option>
+                <option value="wecom">企业微信</option>
+                <option value="webhook">自定义 Webhook</option>
+              </select>
+            </label>
+          </div>
+
+          {bindPlatform !== 'none' && (
+            <div className="grid gap-2.5 rounded-[10px] border border-[var(--dcc-divider)] bg-[var(--dcc-card)] p-3 sm:grid-cols-2">
+              <input
+                value={botName}
+                onChange={(e) => setBotName(e.target.value)}
+                placeholder="频道机器人名称"
+                className="h-[32px] rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[var(--dcc-text)]"
+              />
+              <input
+                value={webhookUrl}
+                onChange={(e) => setWebhookUrl(e.target.value)}
+                placeholder="Webhook URL (可选)"
+                className="h-[32px] rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 font-mono-tabular text-[11px] text-[var(--dcc-text)]"
+              />
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 border-t border-[var(--dcc-divider)] pt-3">
+            <button
+              type="button"
+              onClick={() => setSpecialistModalOpen(false)}
+              className="rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3.5 py-1.5 text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || !name.trim()}
+              className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--dcc-ink-btn)] px-4 py-1.5 font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-50"
+            >
+              <Plus size={13.5} />
+              <span>{submitting ? '创建中…' : '创建 Bot'}</span>
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
 }
 
 export function AgentBotBindingDrawer() {

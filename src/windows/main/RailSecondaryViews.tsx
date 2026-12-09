@@ -27,6 +27,7 @@ import { DesktopUpdateCard } from './DesktopUpdateCard';
 import { EcosystemVersionsCard } from './settings/EcosystemVersionsCard';
 import { MagpieMcpCard } from './settings/MagpieMcpCard';
 import { MobileHttpAccessCard } from './settings/MobileHttpAccessCard';
+import { WorkspaceModeSettingsCard } from './settings/WorkspaceModeSettingsCard';
 import { PlatformPill } from './SpecialistAgentModals';
 import { detectPlatformCapabilities } from '../../platform/platformAdapter';
 
@@ -84,6 +85,9 @@ export function RailSecondaryView() {
     setCustomizeSection,
   } = useWorkbenchStore();
 
+  const [settingsCategory, setSettingsCategory] = useState<
+    'all' | 'modes' | 'runtime' | 'channels' | 'system'
+  >('all');
   const [autoFormOpen, setAutoFormOpen] = useState(false);
   const [autoName, setAutoName] = useState('跨 DCC 场景资产健康度定时巡检');
   const [autoTargetDcc, setAutoTargetDcc] = useState('');
@@ -521,9 +525,14 @@ export function RailSecondaryView() {
   }
 
   // 4. Global Preferences View (`settings`)
+  const showModesGroup = settingsCategory === 'all' || settingsCategory === 'modes';
+  const showChannelsGroup = settingsCategory === 'all' || settingsCategory === 'channels';
+  const showRuntimeGroup = settingsCategory === 'all' || settingsCategory === 'runtime';
+  const showSystemGroup = settingsCategory === 'all' || settingsCategory === 'system';
+
   return (
-    <div className="flex-1 overflow-y-auto bg-[var(--dcc-canvas)] px-8 py-7">
-      <div className="mx-auto max-w-[780px] space-y-6 pb-10">
+    <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] px-4 py-5 sm:px-8 sm:py-7">
+      <div className="mx-auto max-w-[880px] space-y-6 pb-10">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
@@ -554,31 +563,63 @@ export function RailSecondaryView() {
           </div>
         </div>
 
+        {/* Clean Settings Category Filter Bar */}
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--dcc-divider)] pb-3">
+          {(
+            [
+              { id: 'all' as const, label: '全部设置' },
+              { id: 'modes' as const, label: '模式与外观' },
+              { id: 'channels' as const, label: '移动与通道' },
+              { id: 'runtime' as const, label: '网关与 MCP' },
+              { id: 'system' as const, label: '更新与系统' },
+            ] as const
+          ).map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setSettingsCategory(cat.id)}
+              className={`rounded-full border px-3 py-1 text-[12px] transition-colors ${
+                settingsCategory === cat.id
+                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                  : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
+
+        {/* 0. Workspace Interaction Modes (`Muse` default | `Grok Bots` | `Codex + Dots`) & Sidebar Configuration */}
+        {showModesGroup && <WorkspaceModeSettingsCard />}
+
         {/* 1. Mobile HTTP Single-Port Access & QR Pairing */}
-        <MobileHttpAccessCard />
+        {showChannelsGroup && <MobileHttpAccessCard />}
 
         {/* 2. CueMesh Artifact MCP (Magpie Mode for Local Agents & Gateway #3069 Coexistence) */}
-        <MagpieMcpCard />
+        {showRuntimeGroup && <MagpieMcpCard />}
 
         {/* 3. Signed Tauri v2 Desktop Client Auto-Updater (Stable / Nightly + Background Upgrade) */}
-        <DesktopUpdateCard />
+        {showSystemGroup && <DesktopUpdateCard />}
 
         {/* 3b. Window Close Behavior & sidecarkit 0.3.0 Graceful Shutdown Policy */}
-        <DesktopCloseBehaviorCard />
+        {showSystemGroup && <DesktopCloseBehaviorCard />}
 
         {/* 4. Ecosystem Stack Versions & Background Auto-Updater (`dcc-mcp` / `dcc-cua` / `agent-buddy` / `cuemesh` / `desktop`) */}
-        <EcosystemVersionsCard />
+        {showSystemGroup && <EcosystemVersionsCard />}
 
-        {/* 4. Flexible DCC-MCP Default Binding & User Config Coexistence */}
-        <DccMcpBindingCard />
+        {/* 4b. Flexible DCC-MCP Default Binding & User Config Coexistence */}
+        {showRuntimeGroup && <DccMcpBindingCard />}
 
         {/* 5. Minimalist Default-Collapsed Reasoning & Tool Activity Display Mode */}
-        <ConversationDisplayCard
-          mode={reasoningDisplayMode}
-          onChange={setReasoningDisplayMode}
-        />
+        {showModesGroup && (
+          <ConversationDisplayCard
+            mode={reasoningDisplayMode}
+            onChange={setReasoningDisplayMode}
+          />
+        )}
 
         {/* Official Companion Personas */}
+        {showModesGroup && (
         <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
           <div className="flex items-center justify-between">
             <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
@@ -621,8 +662,10 @@ export function RailSecondaryView() {
             ))}
           </div>
         </section>
+        )}
 
         {/* Chat Bubble Skins & Unified Typography (Codex + Antigravity + DCC Matte Presets) */}
+        {showModesGroup && (
         <section className="space-y-4 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
           <div>
             <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
@@ -702,8 +745,10 @@ export function RailSecondaryView() {
             </div>
           </div>
         </section>
+        )}
 
         {/* Theme, Brightness & Language */}
+        {showModesGroup && (
         <section className="space-y-4 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
@@ -808,8 +853,10 @@ export function RailSecondaryView() {
             </div>
           </div>
         </section>
+        )}
 
         {/* Voice Engine */}
+        {showSystemGroup && (
         <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
           <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
             {t('views.voiceSectionHeader')}
@@ -847,6 +894,7 @@ export function RailSecondaryView() {
             />
           </label>
         </section>
+        )}
       </div>
     </div>
   );

@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  CircleDot,
   Compass,
   Cpu,
   FileCode2,
@@ -16,9 +17,9 @@ import {
   ImagePlus,
   ListPlus,
   Mic,
-  MonitorPlay,
   Palette,
   Pencil,
+  Play,
   Plus,
   Search,
   Shield,
@@ -37,6 +38,7 @@ import {
   normalizeDccKey,
   resolveDccReferenceMeta,
 } from '../../components/DccBrandLogo';
+import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
 import {
   resolveAgentDisplayName,
   useWorkbenchStore,
@@ -51,6 +53,14 @@ export const CHAT_SKIN_PRESETS: ReadonlyArray<{
   swatchBg: string;
   swatchAccent: string;
 }> = [
+  {
+    id: 'muse-calm',
+    label: 'Muse 极简沉静',
+    shortLabel: 'Muse',
+    desc: '默认 Personal Agent 风格：无框纯净正文、柔和圆角气泡与沉静输入条',
+    swatchBg: '#1c1c1e',
+    swatchAccent: '#e4e4e7',
+  },
   {
     id: 'antigravity-studio',
     label: 'Antigravity 工坊',
@@ -71,7 +81,7 @@ export const CHAT_SKIN_PRESETS: ReadonlyArray<{
     id: 'graphite-dcc',
     label: 'DCC 石墨视口',
     shortLabel: '石墨视口',
-    desc: '10px 工程硬朗倒角与左缘导轨线，契合 Maya/Houdini',
+    desc: '10px 工程硬朗倒角与左缘导轨线，契合工业级 DCC 视口审美',
     swatchBg: '#141517',
     swatchAccent: '#94a3b8',
   },
@@ -155,6 +165,8 @@ function EffortSignalBars({ level }: { level: number }) {
 export function HybridComposer() {
   const { t } = useTranslation();
   const {
+    workspaceMode,
+    layoutOverrides,
     locale,
     chatSkin,
     chatFont,
@@ -163,6 +175,7 @@ export function HybridComposer() {
     voiceListening,
     runtimeConfig,
     personalMemory,
+    personalMemoryGauge,
     cuemeshAgents,
     leadAgentId,
     modelCatalog,
@@ -180,8 +193,10 @@ export function HybridComposer() {
     pendingDccRefs,
     pendingSkillIds,
     queuedPrompts,
-    activeLanes,
     setRailView,
+    setGoalsPanelOpen,
+    runAutonomyTask,
+    deleteAutonomyTask,
     setChatSkin,
     setChatFont,
     setComposerText,
@@ -204,7 +219,6 @@ export function HybridComposer() {
     setVoiceListening,
     sendPrompt,
     cancelActiveRun,
-    cancelLaneRun,
     steerActiveTurn,
     enqueueComposerPrompt,
     editQueuedPrompt,
@@ -226,6 +240,19 @@ export function HybridComposer() {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const diskFileInputRef = useRef<HTMLInputElement | null>(null);
   const dictationRef = useRef<DictationSession | null>(null);
+
+  const effectiveLayout = useMemo(
+    () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
+    [workspaceMode, layoutOverrides],
+  );
+  const ongoingAutonomyTasks = useMemo(
+    () => (personalMemory?.autonomy_tasks ?? []).filter((task) => task.status !== 'completed'),
+    [personalMemory?.autonomy_tasks],
+  );
+  const primaryOngoingGoal = ongoingAutonomyTasks[0] ?? null;
+  const showDockedOngoingGoal = Boolean(
+    effectiveLayout.showOngoingGoalBar && primaryOngoingGoal,
+  );
 
   const agentDisplayName = resolveAgentDisplayName({
     runtimeConfig,
@@ -666,59 +693,68 @@ export function HybridComposer() {
           </div>
         )}
 
-        {/* Active Parallel Shared-Brain Lanes Bar (Maya AuroraView + Desktop + Background Workers) */}
-        {activeLanes.length > 0 && (
-          <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-2.5 py-1.5 text-[11px]">
-            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--dcc-secondary)]">
-              <span className="dcc-pulse h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
-              <span>并行车道 ({activeLanes.length})</span>
-            </span>
-            {activeLanes.map((lane) => {
-              const isDccSource = /^(maya|blender|houdini|unreal|3dsmax|krita|photoshop|nuke)$/i.test(
-                lane.source,
-              );
-              return (
-                <span
-                  key={lane.run_id}
-                  className="inline-flex max-w-[260px] items-center gap-1.5 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] pl-2 pr-1 py-0.5 text-[11px] text-[var(--dcc-text)]"
-                  title={`${lane.source.toUpperCase()} · ${lane.lane_id}\n${lane.prompt_preview}`}
-                >
-                  {isDccSource ? (
-                    <DccBrandLogo dccApp={lane.source} size={11.5} />
-                  ) : (
-                    <Zap size={10.5} className="shrink-0 text-[#38bdf8]" />
-                  )}
-                  <span className="shrink-0 font-mono-tabular text-[10px] uppercase text-[var(--dcc-muted)]">
-                    {lane.source}
-                  </span>
-                  <span className="truncate">{lane.prompt_preview || lane.run_id.slice(0, 10)}</span>
-                  {isDccSource && (
-                    <button
-                      type="button"
-                      onClick={() => openDccLiveViewportTab(lane.source)}
-                      title="在右侧边栏打开实时视口"
-                      className="rounded p-0.5 text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                    >
-                      <MonitorPlay size={10.5} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void cancelLaneRun(lane.run_id)}
-                    title="单独停止该并行任务"
-                    className="rounded-full p-0.5 text-[var(--dcc-muted)] hover:bg-[#ef4444]/15 hover:text-[#ef4444]"
-                  >
-                    <X size={10.5} />
-                  </button>
+        {/* Codex + Dots Signature Docked `◎ 进行中的目标` Bar attached seamlessly above Composer */}
+        {showDockedOngoingGoal && primaryOngoingGoal && (
+          <div
+            data-testid="codex-ongoing-goal-bar"
+            className="flex items-center justify-between gap-2 rounded-t-[15px] border border-b-0 border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-3.5 py-2 text-[12px]"
+          >
+            <button
+              type="button"
+              onClick={() => setGoalsPanelOpen(true)}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              title="点击展开全部进行中的目标 (CueMesh Autonomy)"
+            >
+              <CircleDot
+                size={13.5}
+                className="shrink-0 text-[var(--dcc-secondary)]"
+              />
+              <span className="shrink-0 font-medium text-[var(--dcc-secondary)]">
+                进行中的目标
+              </span>
+              <span className="truncate text-[var(--dcc-text)]">
+                {primaryOngoingGoal.title}
+              </span>
+              {ongoingAutonomyTasks.length > 1 && (
+                <span className="shrink-0 rounded-full bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                  +{ongoingAutonomyTasks.length - 1}
                 </span>
-              );
-            })}
+              )}
+            </button>
+
+            <div className="flex shrink-0 items-center gap-1 text-[var(--dcc-muted)]">
+              <button
+                type="button"
+                onClick={() => void runAutonomyTask(primaryOngoingGoal.id)}
+                title="立即推进该目标"
+                className="grid h-6 w-6 place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <Play size={11.5} />
+              </button>
+              <button
+                type="button"
+                onClick={() => void deleteAutonomyTask(primaryOngoingGoal.id)}
+                title="移除该目标"
+                className="grid h-6 w-6 place-items-center rounded-md hover:bg-[#ef4444]/10 hover:text-[#ef4444]"
+              >
+                <Trash2 size={11.5} />
+              </button>
+            </div>
           </div>
         )}
 
         {/* Unified Single-Surface Composer Box (Skin-aware radius, ZERO inner focus rectangle, ZERO empty scrollbar thumb!) */}
         <div
-          style={{ borderRadius: 'var(--dcc-composer-radius, 20px)' }}
+          style={
+            showDockedOngoingGoal
+              ? {
+                  borderTopLeftRadius: '0px',
+                  borderTopRightRadius: '0px',
+                  borderBottomLeftRadius: 'var(--dcc-composer-radius, 20px)',
+                  borderBottomRightRadius: 'var(--dcc-composer-radius, 20px)',
+                }
+              : { borderRadius: 'var(--dcc-composer-radius, 20px)' }
+          }
           className="relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
         >
           {quotedSelection && (
@@ -1379,7 +1415,7 @@ export function HybridComposer() {
                         <span>对话气泡与输入框皮肤</span>
                       </span>
                       <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                        5 款预设
+                        {CHAT_SKIN_PRESETS.length} 款预设
                       </span>
                     </div>
 
@@ -1460,6 +1496,48 @@ export function HybridComposer() {
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
+              {/* Codex + Dots Circular Context / Shared-Memory Gauge Ring */}
+              {effectiveLayout.showComposerContextGauge && (
+                <button
+                  type="button"
+                  onClick={() => setRailView('memory')}
+                  title={`共享记忆上下文占用：${personalMemoryGauge?.lines ?? 0}/200 行 (${Math.round(personalMemoryGauge?.pct ?? 0)}%) · 点击查看 MEMORY.md`}
+                  className="grid h-[28px] w-[28px] place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                >
+                  {(() => {
+                    const pct = Math.max(0, Math.min(100, personalMemoryGauge?.pct ?? 8));
+                    const r = 6.5;
+                    const c = 2 * Math.PI * r;
+                    const offset = c * (1 - pct / 100);
+                    return (
+                      <svg width="17" height="17" viewBox="0 0 18 18" aria-hidden="true">
+                        <circle
+                          cx="9"
+                          cy="9"
+                          r={r}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeOpacity="0.22"
+                          strokeWidth="1.8"
+                        />
+                        <circle
+                          cx="9"
+                          cy="9"
+                          r={r}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                          strokeLinecap="round"
+                          strokeDasharray={c}
+                          strokeDashoffset={offset}
+                          transform="rotate(-90 9 9)"
+                        />
+                      </svg>
+                    );
+                  })()}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() =>

@@ -124,7 +124,7 @@ export function MobileHttpAccessCard() {
           </div>
           <p className="text-[11.5px] text-[var(--dcc-muted)]">
             对标本地 Monica 无头守护进程模式：由 <code>CueMesh</code> 单端口统一托管响应式 Web
-            工作台、多车道对话、3D/EXR 流式预览与 A2UI 远程审批，手机无需暴露多端口。
+            工作台、多端同步对话、3D/EXR 流式预览与 A2UI 远程审批，手机无需暴露多端口。
           </p>
         </div>
 

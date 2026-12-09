@@ -1,6 +1,7 @@
 export type VoxySkin = 'classic' | 'fold';
 
 export type ChatSkinId =
+  | 'muse-calm'
   | 'codex-minimal'
   | 'antigravity-studio'
   | 'graphite-dcc'

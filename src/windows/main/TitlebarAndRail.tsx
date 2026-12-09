@@ -1,8 +1,11 @@
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   BookOpen,
   CalendarCheck2,
   Compass,
+  Copy,
+  Layers,
   LayoutGrid,
   MessageCircle,
   Minus,
@@ -17,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   isTauriRuntime,
+  subscribeWindowMaximized,
   windowMinimize,
   windowToggleMaximize,
 } from '../../api/workbenchCommands';
@@ -24,6 +28,7 @@ import {
   openDesktopQuitConfirm,
   requestDesktopWindowClose,
 } from '../../components/shell/DesktopExitPrompt';
+import { resolveWorkspaceModePreset } from '../../config/workspaceModes';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 
@@ -31,30 +36,57 @@ export function CustomTitlebar() {
   const { t } = useTranslation();
   const {
     railView,
+    workspaceMode,
     rightPaneCollapsed,
     runtimeConfig,
+    setRailView,
     toggleRightPane,
     setFilePickerOpen,
   } = useWorkbenchStore();
   const nativeTauri = isTauriRuntime();
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!nativeTauri) return;
+    const unlistenPromise = subscribeWindowMaximized(setMaximized);
+    return () => {
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [nativeTauri]);
 
   if (!nativeTauri) {
     return null;
   }
 
+  const modePreset = resolveWorkspaceModePreset(workspaceMode);
+
   return (
     <header
       className="flex h-[32px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-titlebar)] pl-3 pr-1 select-none"
       data-tauri-drag-region
+      onDoubleClick={(ev) => {
+        if ((ev.target as HTMLElement | null)?.closest('button')) return;
+        void windowToggleMaximize();
+      }}
     >
       <div
-        className="flex items-center gap-2 text-[12px] font-medium text-[var(--dcc-secondary)]"
+        className="flex min-w-0 items-center gap-2 text-[12px] font-medium text-[var(--dcc-secondary)]"
         data-tauri-drag-region
       >
-        <span>{runtimeConfig?.agentName || 'Voxy'} · Personal Agent</span>
+        <span className="truncate" data-tauri-drag-region>
+          {runtimeConfig?.agentName || 'Voxy'} · Personal Agent
+        </span>
+        <button
+          type="button"
+          onClick={() => setRailView('settings')}
+          title={`当前工作台模式：${modePreset.name}（点击前往设置切换）`}
+          className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-[1px] font-mono-tabular text-[10px] text-[var(--dcc-muted)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+        >
+          {modePreset.shortName}
+        </button>
       </div>
 
-      <div className="flex items-center gap-0.5">
+      <div className="flex shrink-0 items-center gap-0.5">
         <button
           type="button"
           onClick={() => setFilePickerOpen(true)}
@@ -73,7 +105,7 @@ export function CustomTitlebar() {
                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                 : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
             }`}
-            title="切换右侧内置容器"
+            title="切换右侧内置容器 (Ctrl+\)"
           >
             <PanelRight size={12.5} />
           </button>
@@ -83,6 +115,7 @@ export function CustomTitlebar() {
           type="button"
           onClick={windowMinimize}
           aria-label={t('titlebar.minimize')}
+          title={t('titlebar.minimize')}
           className="grid h-[26px] w-[34px] place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
         >
           <Minus size={12.5} />
@@ -90,15 +123,17 @@ export function CustomTitlebar() {
         <button
           type="button"
           onClick={windowToggleMaximize}
-          aria-label={t('titlebar.maximize')}
+          aria-label={maximized ? '还原窗口' : t('titlebar.maximize')}
+          title={maximized ? '还原窗口' : t('titlebar.maximize')}
           className="grid h-[26px] w-[34px] place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
         >
-          <Square size={10.5} />
+          {maximized ? <Copy size={10.5} /> : <Square size={10.5} />}
         </button>
         <button
           type="button"
           onClick={requestDesktopWindowClose}
           aria-label={t('titlebar.close')}
+          title={t('titlebar.close')}
           className="grid h-[26px] w-[34px] place-items-center rounded text-[var(--dcc-muted)] hover:bg-[#ef4444] hover:text-white"
         >
           <X size={13.5} />
@@ -111,10 +146,12 @@ export function CustomTitlebar() {
 export function ActivityRail() {
   const {
     railView,
+    workspaceMode,
     setRailView,
     theme,
     setTheme,
     feedItems,
+    instances,
   } = useWorkbenchStore();
 
   const selectView = (view: RailViewId) => {
@@ -130,7 +167,7 @@ export function ActivityRail() {
 
   return (
     <aside className="relative z-20 flex w-[48px] shrink-0 flex-col items-center justify-between border-r border-[var(--dcc-divider)] bg-[var(--dcc-rail)] py-3 select-none">
-      {/* Clean 5-Icon Monochrome Primary Rail (Zero DCC logo clutter — scales cleanly to 40+ DCCs) */}
+      {/* Clean Monochrome Primary Rail (Zero DCC logo clutter — scales cleanly to 40+ DCCs) */}
       <div className="flex flex-col items-center gap-1.5">
         {/* #1 对话 (Chat) */}
         <button
@@ -189,6 +226,22 @@ export function ActivityRail() {
         >
           <LayoutGrid size={17} strokeWidth={1.75} />
         </button>
+
+        {/* #6 Codex+Dots Live DCC Scene Outliner & Files */}
+        {workspaceMode === 'codex-dots' && (
+          <button
+            type="button"
+            onClick={() => selectView('files')}
+            title="DCC 实时场景大纲与工作区文件"
+            aria-label="DCC 场景与文件"
+            className={navBtnClass(railView === 'files')}
+          >
+            <Layers size={16.5} strokeWidth={1.75} />
+            {instances.length > 0 && railView !== 'files' && (
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+            )}
+          </button>
+        )}
       </div>
 
       {/* Bottom: Theme Toggle + Settings */}
@@ -210,7 +263,7 @@ export function ActivityRail() {
         <button
           type="button"
           onClick={() => selectView('settings')}
-          title="设置 (Settings)"
+          title="设置 (Settings · Ctrl+,)"
           aria-label="设置"
           className={navBtnClass(railView === 'settings')}
         >

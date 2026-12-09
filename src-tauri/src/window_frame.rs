@@ -1,0 +1,505 @@
+//! Native window frame & maximized work-area clamping for frameless Tauri windows.
+//!
+//! On Windows, `decorations: false` + `resizable: true` windows carry `WS_THICKFRAME`
+//! so DWM preserves resize edges, shadows, and Snap Layouts. When maximized via
+//! `ShowWindow(SW_MAXIMIZE)`, Windows expands the window bounds outward by the
+//! invisible thick-frame border (`SM_CXSIZEFRAME + SM_CXPADDEDBORDER`, ~8-16px
+//! depending on DPI). Without adjusting `WM_NCCALCSIZE` and `WM_GETMINMAXINFO`,
+//! the WebView2 client rect overhangs the monitor on all four edges (clipping the
+//! custom titlebar, window controls, left rail, and bottom composer) or covers
+//! the taskbar.
+//!
+//! This module installs a lightweight Win32 `SetWindowSubclass` hook on the main
+//! window that clamps maximized geometry strictly to `MONITORINFO::rcWork`
+//! (with a 2px escape inset when the Windows taskbar is set to auto-hide) and
+//! provides pure geometry helpers for startup monitor fitting.
+
+use tauri::{PhysicalPosition, PhysicalSize, Runtime, Size, WebviewWindow};
+
+/// Pure geometry result for fitting a window cleanly inside a monitor work area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FittedWindowGeometry {
+    pub inner_width: u32,
+    pub inner_height: u32,
+    pub outer_x: i32,
+    pub outer_y: i32,
+}
+
+/// Compute clamped inner size + centered outer position so a window whose outer
+/// dimensions exceed `work_area` never clips past the right/bottom edge on
+/// high-DPI displays (e.g. 2360x1640 at 200% DPI).
+pub fn compute_fitted_window_geometry(
+    outer_size: (u32, u32),
+    inner_size: (u32, u32),
+    work_origin: (i32, i32),
+    work_size: (u32, u32),
+    margin_px: u32,
+) -> Option<FittedWindowGeometry> {
+    if work_size.0 == 0 || work_size.1 == 0 {
+        return None;
+    }
+    if outer_size.0 <= work_size.0 && outer_size.1 <= work_size.1 {
+        return None;
+    }
+
+    let frame_w = outer_size.0.saturating_sub(inner_size.0);
+    let frame_h = outer_size.1.saturating_sub(inner_size.1);
+
+    let max_outer_w = work_size
+        .0
+        .saturating_sub(margin_px)
+        .max(320)
+        .min(work_size.0);
+    let max_outer_h = work_size
+        .1
+        .saturating_sub(margin_px)
+        .max(240)
+        .min(work_size.1);
+
+    let target_outer_w = outer_size.0.min(max_outer_w);
+    let target_outer_h = outer_size.1.min(max_outer_h);
+
+    let inner_width = target_outer_w.saturating_sub(frame_w).max(1);
+    let inner_height = target_outer_h.saturating_sub(frame_h).max(1);
+
+    let outer_x = work_origin.0 + ((work_size.0.saturating_sub(target_outer_w) / 2) as i32);
+    let outer_y = work_origin.1 + ((work_size.1.saturating_sub(target_outer_h) / 2) as i32);
+
+    Some(FittedWindowGeometry {
+        inner_width,
+        inner_height,
+        outer_x,
+        outer_y,
+    })
+}
+
+/// Pure rectangle helper matching Win32 `RECT` (`left`, `top`, `right`, `bottom`).
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PixelRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutoHideTaskbarEdge {
+    None,
+    Left,
+    Top,
+    Right,
+    Bottom,
+}
+
+/// Clamp a maximized `WM_NCCALCSIZE` client rectangle strictly to the monitor's
+/// work area (`rcWork`), reserving a 2px hover strip if an auto-hide taskbar
+/// lives on an edge where `rcWork == rcMonitor`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn clamp_maximized_client_rect(
+    proposed: PixelRect,
+    work_area: PixelRect,
+    monitor_area: PixelRect,
+    auto_hide_edge: AutoHideTaskbarEdge,
+) -> PixelRect {
+    let mut clamped = PixelRect {
+        left: proposed.left.max(work_area.left),
+        top: proposed.top.max(work_area.top),
+        right: proposed.right.min(work_area.right),
+        bottom: proposed.bottom.min(work_area.bottom),
+    };
+
+    // Guard against degenerate rectangles if a driver sends unexpected bounds.
+    if clamped.right <= clamped.left || clamped.bottom <= clamped.top {
+        clamped = work_area;
+    }
+
+    // Reserve a 2px strip on the auto-hide taskbar edge so pointer hover still reveals it.
+    if work_area == monitor_area {
+        match auto_hide_edge {
+            AutoHideTaskbarEdge::Left => clamped.left = clamped.left.saturating_add(2),
+            AutoHideTaskbarEdge::Top => clamped.top = clamped.top.saturating_add(2),
+            AutoHideTaskbarEdge::Right => clamped.right = clamped.right.saturating_sub(2),
+            AutoHideTaskbarEdge::Bottom => clamped.bottom = clamped.bottom.saturating_sub(2),
+            AutoHideTaskbarEdge::None => {}
+        }
+    }
+
+    clamped
+}
+
+/// Fit the main window cleanly inside its current monitor work area at startup,
+/// accounting for non-client frame delta so high-DPI displays never clip the right edge.
+pub fn fit_main_window_to_monitor<R: Runtime>(window: &WebviewWindow<R>) {
+    let Ok(Some(monitor)) = window.current_monitor() else {
+        return;
+    };
+    let work_area = monitor.work_area();
+    let Ok(outer_size) = window.outer_size() else {
+        return;
+    };
+    let inner_size = window.inner_size().unwrap_or(outer_size);
+
+    let Some(fitted) = compute_fitted_window_geometry(
+        (outer_size.width, outer_size.height),
+        (inner_size.width, inner_size.height),
+        (work_area.position.x, work_area.position.y),
+        (work_area.size.width, work_area.size.height),
+        48,
+    ) else {
+        return;
+    };
+
+    let _ = window.set_size(Size::Physical(PhysicalSize::new(
+        fitted.inner_width,
+        fitted.inner_height,
+    )));
+    let _ = window.set_position(tauri::Position::Physical(PhysicalPosition::new(
+        fitted.outer_x,
+        fitted.outer_y,
+    )));
+}
+
+#[cfg(windows)]
+pub fn install_windows_maximize_fix<R: Runtime>(window: &WebviewWindow<R>) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+
+    let Ok(hwnd_raw) = window.hwnd() else {
+        return;
+    };
+    let hwnd = hwnd_raw.0 as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+
+    // SAFETY: `hwnd` is a valid top-level window owned by this Tauri thread,
+    // and `frameless_maximize_subclass_proc` follows the Win32 SUBCLASSPROC ABI
+    // and unsubclasses itself on `WM_NCDESTROY`.
+    unsafe {
+        let _ = SetWindowSubclass(hwnd, Some(frameless_maximize_subclass_proc), SUBCLASS_ID, 0);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn install_windows_maximize_fix<R: Runtime>(_window: &WebviewWindow<R>) {}
+
+/// Result of installing a headless/hidden Windows console host on a GUI process.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeadlessConsoleStatus {
+    NotApplicable,
+    AlreadyAttached,
+    AllocatedNoWindow,
+    AllocatedHiddenFallback,
+    Failed,
+}
+
+/// Win32 `ALLOC_CONSOLE_OPTIONS` ABI (`consoleapi.h`, Windows 11 24H2+).
+/// `mode = 2` corresponds to `ALLOC_CONSOLE_MODE_NO_WINDOW`.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AllocConsoleOptions {
+    pub mode: u32,
+    pub use_show_window: i32,
+    pub show_window: u16,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub const ALLOC_CONSOLE_MODE_NO_WINDOW: u32 = 2;
+
+/// Prevent black `cmd.exe` / `conhost.exe` windows from flashing when a GUI
+/// (`windows_subsystem = "windows"`) Desktop build spawns console child
+/// processes (such as embedded `cuemesh-server` launching `codex app-server`,
+/// `codex login status`, `node.exe`, or `.cmd` shims where an upstream crate
+/// passes `CREATE_SUSPENDED` without `CREATE_NO_WINDOW`).
+///
+/// By attaching a windowless parent console once at startup when no console is
+/// already attached, Windows `CreateProcessW` lets console-subsystem children
+/// inherit the windowless console instead of allocating visible black windows.
+#[cfg(windows)]
+pub fn ensure_windows_headless_console() -> HeadlessConsoleStatus {
+    use windows_sys::Win32::System::Console::{AllocConsole, GetConsoleCP, GetConsoleWindow};
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+
+    // Never interfere with a console already attached by a developer terminal (`tauri dev` / tests).
+    let already_has_console = unsafe { !GetConsoleWindow().is_null() || GetConsoleCP() != 0 };
+    if already_has_console {
+        return HeadlessConsoleStatus::AlreadyAttached;
+    }
+
+    // Prefer Windows 11 24H2+ `AllocConsoleWithOptions(ALLOC_CONSOLE_MODE_NO_WINDOW)`
+    // which never creates a visible window HWND at all (zero flash, zero taskbar item).
+    type AllocConsoleWithOptionsFn =
+        unsafe extern "system" fn(*mut AllocConsoleOptions, *mut i32) -> i32;
+
+    unsafe {
+        let kernel32 = GetModuleHandleA(b"kernel32.dll\0".as_ptr());
+        if !kernel32.is_null() {
+            if let Some(proc_ptr) = GetProcAddress(kernel32, b"AllocConsoleWithOptions\0".as_ptr())
+            {
+                let func: AllocConsoleWithOptionsFn = std::mem::transmute(proc_ptr);
+                let mut opts = AllocConsoleOptions {
+                    mode: ALLOC_CONSOLE_MODE_NO_WINDOW,
+                    use_show_window: 0,
+                    show_window: 0,
+                };
+                let mut result: i32 = 0;
+                let hr = func(&mut opts, &mut result);
+                if hr >= 0 {
+                    return HeadlessConsoleStatus::AllocatedNoWindow;
+                }
+            }
+        }
+
+        // Fallback for Windows 10 / Windows 11 < 24H2: allocate once and hide immediately
+        // so subsequent `codex app-server` / CLI child spawns never pop up a black box.
+        if AllocConsole() != 0 {
+            let hwnd = GetConsoleWindow();
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            return HeadlessConsoleStatus::AllocatedHiddenFallback;
+        }
+    }
+
+    HeadlessConsoleStatus::Failed
+}
+
+#[cfg(not(windows))]
+pub fn ensure_windows_headless_console() -> HeadlessConsoleStatus {
+    HeadlessConsoleStatus::NotApplicable
+}
+
+#[cfg(windows)]
+const SUBCLASS_ID: usize = 0xDCCC_0001;
+
+#[cfg(windows)]
+unsafe fn detect_auto_hide_taskbar_edge() -> AutoHideTaskbarEdge {
+    use windows_sys::Win32::UI::Shell::{
+        SHAppBarMessage, ABE_BOTTOM, ABE_LEFT, ABE_RIGHT, ABE_TOP, ABM_GETSTATE, ABM_GETTASKBARPOS,
+        ABS_AUTOHIDE, APPBARDATA,
+    };
+
+    let mut state_data: APPBARDATA = std::mem::zeroed();
+    state_data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+    let state = SHAppBarMessage(ABM_GETSTATE, &mut state_data);
+    if (state & (ABS_AUTOHIDE as usize)) == 0 {
+        return AutoHideTaskbarEdge::None;
+    }
+
+    let mut pos_data: APPBARDATA = std::mem::zeroed();
+    pos_data.cbSize = std::mem::size_of::<APPBARDATA>() as u32;
+    if SHAppBarMessage(ABM_GETTASKBARPOS, &mut pos_data) == 0 {
+        return AutoHideTaskbarEdge::Bottom;
+    }
+    match pos_data.uEdge {
+        x if x == ABE_LEFT => AutoHideTaskbarEdge::Left,
+        x if x == ABE_TOP => AutoHideTaskbarEdge::Top,
+        x if x == ABE_RIGHT => AutoHideTaskbarEdge::Right,
+        x if x == ABE_BOTTOM => AutoHideTaskbarEdge::Bottom,
+        _ => AutoHideTaskbarEdge::Bottom,
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn frameless_maximize_subclass_proc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+    subclass_id: usize,
+    _ref_data: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsZoomed, MINMAXINFO, NCCALCSIZE_PARAMS, WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCDESTROY,
+    };
+
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(frameless_maximize_subclass_proc), subclass_id);
+        return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
+
+    if msg == WM_GETMINMAXINFO && lparam != 0 {
+        let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if !monitor.is_null() {
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(monitor, &mut info) != 0 {
+                let mmi = &mut *(lparam as *mut MINMAXINFO);
+                let work = info.rcWork;
+                let mon = info.rcMonitor;
+                let work_rect = PixelRect {
+                    left: work.left,
+                    top: work.top,
+                    right: work.right,
+                    bottom: work.bottom,
+                };
+                let mon_rect = PixelRect {
+                    left: mon.left,
+                    top: mon.top,
+                    right: mon.right,
+                    bottom: mon.bottom,
+                };
+                let edge = detect_auto_hide_taskbar_edge();
+                let clamped = clamp_maximized_client_rect(work_rect, work_rect, mon_rect, edge);
+                mmi.ptMaxPosition.x = clamped.left - mon.left;
+                mmi.ptMaxPosition.y = clamped.top - mon.top;
+                mmi.ptMaxSize.x = clamped.right - clamped.left;
+                mmi.ptMaxSize.y = clamped.bottom - clamped.top;
+            }
+        }
+        return res;
+    }
+
+    if msg == WM_NCCALCSIZE && wparam != 0 && lparam != 0 {
+        let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if IsZoomed(hwnd) != 0 {
+            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if !monitor.is_null() {
+                let mut info: MONITORINFO = std::mem::zeroed();
+                info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(monitor, &mut info) != 0 {
+                    let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
+                    let r = params.rgrc[0];
+                    let proposed = PixelRect {
+                        left: r.left,
+                        top: r.top,
+                        right: r.right,
+                        bottom: r.bottom,
+                    };
+                    let work = PixelRect {
+                        left: info.rcWork.left,
+                        top: info.rcWork.top,
+                        right: info.rcWork.right,
+                        bottom: info.rcWork.bottom,
+                    };
+                    let mon = PixelRect {
+                        left: info.rcMonitor.left,
+                        top: info.rcMonitor.top,
+                        right: info.rcMonitor.right,
+                        bottom: info.rcMonitor.bottom,
+                    };
+                    let edge = detect_auto_hide_taskbar_edge();
+                    let clamped = clamp_maximized_client_rect(proposed, work, mon, edge);
+                    params.rgrc[0].left = clamped.left;
+                    params.rgrc[0].top = clamped.top;
+                    params.rgrc[0].right = clamped.right;
+                    params.rgrc[0].bottom = clamped.bottom;
+                }
+            }
+        }
+        return res;
+    }
+
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamps_200pct_dpi_overhanging_maximized_client_rect_to_work_area() {
+        // Real 2360x1640 200% DPI monitor with 96px bottom taskbar and 13px thick-frame overhang.
+        let proposed = PixelRect {
+            left: -13,
+            top: -13,
+            right: 2373,
+            bottom: 1557,
+        };
+        let work = PixelRect {
+            left: 0,
+            top: 0,
+            right: 2360,
+            bottom: 1544,
+        };
+        let monitor = PixelRect {
+            left: 0,
+            top: 0,
+            right: 2360,
+            bottom: 1640,
+        };
+
+        let clamped =
+            clamp_maximized_client_rect(proposed, work, monitor, AutoHideTaskbarEdge::None);
+        assert_eq!(clamped, work);
+    }
+
+    #[test]
+    fn reserves_two_pixels_for_autohide_bottom_taskbar() {
+        let full = PixelRect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let proposed = PixelRect {
+            left: -8,
+            top: -8,
+            right: 2568,
+            bottom: 1448,
+        };
+
+        let clamped =
+            clamp_maximized_client_rect(proposed, full, full, AutoHideTaskbarEdge::Bottom);
+        assert_eq!(
+            clamped,
+            PixelRect {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1438
+            }
+        );
+    }
+
+    #[test]
+    fn fits_oversized_startup_window_accounting_for_non_client_frame_delta() {
+        // 200% DPI laptop: 1380x860 logical = 2760x1720 inner + 22x11 invisible thick frame.
+        let fitted =
+            compute_fitted_window_geometry((2782, 1731), (2760, 1720), (0, 0), (2360, 1544), 48)
+                .expect("oversized window should be fitted");
+
+        assert_eq!(fitted.inner_width + 22, 2312);
+        assert_eq!(fitted.inner_height + 11, 1496);
+        assert_eq!(fitted.outer_x, 24);
+        assert_eq!(fitted.outer_y, 24);
+        assert!(fitted.outer_x + (fitted.inner_width as i32 + 22) <= 2360);
+        assert!(fitted.outer_y + (fitted.inner_height as i32 + 11) <= 1544);
+    }
+
+    #[test]
+    fn preserves_window_that_already_fits_monitor() {
+        assert_eq!(
+            compute_fitted_window_geometry((1920, 1080), (1900, 1070), (0, 0), (2560, 1400), 48),
+            None
+        );
+    }
+
+    #[test]
+    fn alloc_console_options_matches_win32_abi_layout() {
+        assert_eq!(std::mem::size_of::<AllocConsoleOptions>(), 12);
+        assert_eq!(std::mem::align_of::<AllocConsoleOptions>(), 4);
+        let opts = AllocConsoleOptions {
+            mode: ALLOC_CONSOLE_MODE_NO_WINDOW,
+            use_show_window: 0,
+            show_window: 0,
+        };
+        assert_eq!(opts.mode, 2);
+    }
+
+    #[test]
+    fn headless_console_guard_is_safe_to_call_when_console_attached() {
+        let status = ensure_windows_headless_console();
+        assert_ne!(status, HeadlessConsoleStatus::Failed);
+    }
+}

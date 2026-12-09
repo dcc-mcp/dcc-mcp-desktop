@@ -759,6 +759,58 @@ export function windowToggleMaximize(): void {
   }
 }
 
+export async function windowIsMaximized(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    return await getCurrentWindow().isMaximized();
+  } catch {
+    return false;
+  }
+}
+
+export async function subscribeWindowMaximized(
+  handler: (maximized: boolean) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    handler(false);
+    return () => {};
+  }
+  const win = getCurrentWindow();
+  let disposed = false;
+  let latestRequestId = 0;
+  const sync = async () => {
+    const requestId = ++latestRequestId;
+    try {
+      const next = await win.isMaximized();
+      if (!disposed && requestId === latestRequestId) {
+        if (typeof document !== 'undefined') {
+          document.documentElement.dataset.maximized = next ? 'true' : 'false';
+        }
+        handler(next);
+      }
+    } catch {
+      // Ignore transient query errors during window teardown
+    }
+  };
+  void sync();
+  const unlistenResized = await win.onResized(() => {
+    void sync();
+  });
+  const onDomResize = () => {
+    void sync();
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('resize', onDomResize);
+  }
+  return () => {
+    disposed = true;
+    unlistenResized();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', onDomResize);
+    }
+  };
+}
+
 export function windowClose(): void {
   if (isTauriRuntime()) {
     void getCurrentWindow().close();

@@ -1,7 +1,7 @@
-import { StrictMode, useEffect } from 'react';
+import { StrictMode, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConfigProvider } from '@lobehub/ui';
-import { MessageCircle, Minus, Square, X } from 'lucide-react';
+import { Copy, MessageCircle, Minus, Square, X } from 'lucide-react';
 import * as motion from 'motion/react-m';
 import '@lobehub/ui/global.css';
 import '@lobehub/ui/theme.css';
@@ -9,6 +9,7 @@ import '@lobehub/ui/css/Button.css';
 import '@lobehub/ui/css/Segmented.css';
 import '../../styles/tokens.css';
 import {
+  subscribeWindowMaximized,
   windowClose,
   windowMinimize,
   windowToggleMaximize,
@@ -20,7 +21,16 @@ import GatewayCenter from './GatewayCenterPrototype';
 
 function DesktopApp() {
   const nativeTauri = isTauriShell();
+  const [maximized, setMaximized] = useState(false);
   useEffect(() => startDesktopAutoUpdateDaemon(), []);
+
+  useEffect(() => {
+    if (!nativeTauri) return;
+    const unlistenPromise = subscribeWindowMaximized(setMaximized);
+    return () => {
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [nativeTauri]);
 
   useEffect(() => {
     const fonts = document.createElement('link');
@@ -38,6 +48,10 @@ function DesktopApp() {
         <header
           className="flex h-[32px] shrink-0 items-center justify-between border-b border-[#222225] bg-[#111113] pl-3 pr-1 select-none"
           data-tauri-drag-region
+          onDoubleClick={(ev) => {
+            if ((ev.target as HTMLElement)?.closest('button')) return;
+            windowToggleMaximize();
+          }}
         >
           <span className="text-[12px] font-medium text-[#b4b4bc]" data-tauri-drag-region>
             DCC Buddy · Gateway Center
@@ -63,10 +77,11 @@ function DesktopApp() {
             <button
               type="button"
               onClick={windowToggleMaximize}
-              aria-label="Maximize"
+              aria-label={maximized ? 'Restore' : 'Maximize'}
+              title={maximized ? '还原窗口' : '最大化窗口'}
               className="grid h-[26px] w-[34px] place-items-center rounded text-[#8e8e93] hover:bg-[#222225] hover:text-[#f0f0f2]"
             >
-              <Square size={10.5} />
+              {maximized ? <Copy size={10.5} /> : <Square size={10.5} />}
             </button>
             <button
               type="button"
