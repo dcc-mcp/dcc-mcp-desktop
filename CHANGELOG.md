@@ -2,6 +2,13 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.4](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.3...v0.1.4) (2026-12-09)
+
+
+### Features
+
+* preview handwritten localized release notes and separate update checks from installation ([#36](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/36)) ([6296e2e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6296e2e27387556d1d320c922ab10b62b61a66d5))
+
 ## [0.1.3](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.2...v0.1.3) (2026-12-08)
 
 
