@@ -93,6 +93,7 @@
     "platformFeishu": "飞书机器人",
     "platformDingtalk": "钉钉机器人",
     "platformWecom": "企微机器人",
+    "platformWechat": "微信通道",
     "platformWebhook": "Webhook 桥接",
     "boundChannelsHeader": "已绑定通道 ({{count}})",
     "noBoundChannels": "当前专员尚未绑定外部 IM 机器人",

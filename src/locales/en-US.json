@@ -93,6 +93,7 @@
     "platformFeishu": "Feishu Bot",
     "platformDingtalk": "DingTalk Bot",
     "platformWecom": "WeCom Bot",
+    "platformWechat": "WeChat Channel",
     "platformWebhook": "Webhook Bridge",
     "boundChannelsHeader": "Bound Channels ({{count}})",
     "noBoundChannels": "No external IM bots bound to this agent yet",

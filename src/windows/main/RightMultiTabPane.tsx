@@ -66,6 +66,7 @@ export function RightMultiTabPane({
     toggleRightPane,
     rightTabs,
     activeRightTabId,
+    sidebarBrowserRuntime,
     runtimeConfig,
     gitDiff,
     loadedFiles,
@@ -263,6 +264,21 @@ export function RightMultiTabPane({
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
           {rightTabs.map((tab) => {
             const active = tab.id === activeTab?.id;
+            const browserRuntime =
+              tab.kind === 'browser'
+                ? sidebarBrowserRuntime?.tabs.find((rt) => rt.tab_id === tab.id)
+                : undefined;
+            const awaitingAttention = Boolean(
+              browserRuntime?.handoff ||
+                (sidebarBrowserRuntime?.pending_approval &&
+                  sidebarBrowserRuntime.pending_approval.tab_id === tab.id),
+            );
+            const agentActive = Boolean(
+              browserRuntime &&
+                !awaitingAttention &&
+                (browserRuntime.controlled_by ||
+                  (browserRuntime.control_phase && browserRuntime.control_phase !== 'idle')),
+            );
             return (
               <div
                 key={tab.id}
@@ -285,6 +301,17 @@ export function RightMultiTabPane({
                     : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-secondary)]'
                 }`}
               >
+                {awaitingAttention ? (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-warning)]"
+                    title="需要确认或人工接管"
+                  />
+                ) : agentActive ? (
+                  <span
+                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)]"
+                    title="Agent 正在操作此标签页"
+                  />
+                ) : null}
                 {tab.kind === 'diff' ? (
                   <span className="font-mono-tabular text-[11px]">
                     <span className="text-[#16a34a] dark:text-[#22c55e]">+{gitDiff.totalAdded}</span>{' '}

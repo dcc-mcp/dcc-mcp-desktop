@@ -18,9 +18,18 @@ import {
 import { cuemeshClient } from './cuemeshClient';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
+  SidebarBrowserHandoffState,
+  SidebarBrowserOriginApproval,
+  SidebarBrowserRuntimeSnapshot,
+} from '../utils/sidebarBrowserContext';
+import type {
+  BotChannelBinding,
   BuddyIpcEvent,
   CaptureGateAck,
   EcosystemStatus,
+  FeedDispatchReport,
+  FeedPreferences,
+  FeedResponse,
   HydratedSkill,
   LiveDccEndpoint,
   SkillStub,
@@ -521,6 +530,19 @@ export async function togglePetWindow(visible?: boolean): Promise<boolean> {
   return browserPetVisible;
 }
 
+export interface SidebarBrowserUiEvent {
+  kind: string;
+  tab_id?: string;
+  url?: string;
+  title?: string;
+  origin?: string;
+  phase?: string;
+  controlled_by?: string;
+  handoff?: SidebarBrowserHandoffState;
+  approval?: SidebarBrowserOriginApproval;
+  background?: boolean;
+}
+
 export async function syncEmbeddedBrowser(params: {
   url: string;
   x: number;
@@ -528,18 +550,198 @@ export async function syncEmbeddedBrowser(params: {
   width: number;
   height: number;
   visible: boolean;
+  tabId?: string;
+  title?: string;
+  theme?: 'dark' | 'light';
 }): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke<void>('sync_embedded_browser', params);
+    await invoke<void>('sync_embedded_browser', {
+      url: params.url,
+      x: params.x,
+      y: params.y,
+      width: params.width,
+      height: params.height,
+      visible: params.visible,
+      tabId: params.tabId ?? null,
+      title: params.title ?? null,
+      theme: params.theme ?? null,
+    });
+  }
+}
+
+export async function setEmbeddedBrowserTheme(theme: 'dark' | 'light'): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke<string>('set_embedded_browser_theme', { theme });
+    } catch {
+      // Best-effort native theme sync
+    }
   }
 }
 
 export async function embeddedBrowserAction(
-  action: 'back' | 'forward' | 'reload',
+  action: 'back' | 'forward' | 'reload' | 'hide',
+  tabId?: string,
 ): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke<void>('embedded_browser_action', { action });
+    await invoke<void>('embedded_browser_action', {
+      action,
+      tabId: tabId ?? null,
+    });
   }
+}
+
+export async function closeEmbeddedBrowserTab(tabId: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>('close_embedded_browser_tab', { tabId });
+  }
+  return false;
+}
+
+export async function getSidebarBrowserState(): Promise<SidebarBrowserRuntimeSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<SidebarBrowserRuntimeSnapshot>('get_sidebar_browser_state');
+  } catch {
+    return null;
+  }
+}
+
+export async function authorizeSidebarBrowserOrigin(
+  origin: string,
+  allowed: boolean,
+): Promise<SidebarBrowserRuntimeSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<SidebarBrowserRuntimeSnapshot>('authorize_sidebar_browser_origin', {
+      origin,
+      allowed,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function sidebarBrowserTakeover(
+  tabId: string | undefined,
+  action: 'takeover' | 'resume',
+): Promise<SidebarBrowserRuntimeSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<SidebarBrowserRuntimeSnapshot>('sidebar_browser_takeover', {
+      tabId: tabId ?? null,
+      action,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function releaseSidebarBrowserTurn(ownerId?: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke<void>('release_sidebar_browser_turn', { ownerId: ownerId ?? null });
+  } catch {
+    // Best-effort turn release
+  }
+}
+
+export async function subscribeSidebarBrowserEvents(
+  handler: (event: SidebarBrowserUiEvent) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<SidebarBrowserUiEvent>('sidebar-browser://event', (ev) => {
+      if (ev.payload && typeof ev.payload === 'object') {
+        handler(ev.payload);
+      }
+    });
+  }
+  return () => {};
+}
+
+// ============================================================================
+// Native Rust Feed Engine & Shared IM Channel Bindings IPC
+// ============================================================================
+
+export async function invokeNativeGetFeed(force = false): Promise<FeedResponse | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<FeedResponse>('get_feed', { force });
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeRefreshFeed(
+  patch?: Partial<FeedPreferences>,
+): Promise<FeedResponse | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<FeedResponse>('refresh_feed', { patch: patch ?? null });
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeUpdateFeedPreferences(
+  patch: Partial<FeedPreferences> & { refresh?: boolean },
+): Promise<FeedResponse | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<FeedResponse>('update_feed_preferences', { patch });
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeToggleFeedLike(
+  id: string,
+): Promise<{ ok: boolean; id: string; liked: boolean; likedIds: string[] } | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<{ ok: boolean; id: string; liked: boolean; likedIds: string[] }>(
+      'toggle_feed_like',
+      { id },
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeListBotBindings(): Promise<BotChannelBinding[] | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<BotChannelBinding[]>('list_bot_bindings');
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeSaveBotBinding(
+  binding: Partial<BotChannelBinding>,
+): Promise<BotChannelBinding[] | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<BotChannelBinding[]>('save_bot_binding', { binding });
+}
+
+export async function invokeNativeDeleteBotBinding(
+  bindingId: string,
+): Promise<BotChannelBinding[] | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<BotChannelBinding[]>('delete_bot_binding', { bindingId });
+}
+
+export async function invokeNativeDispatchFeedToChannels(params?: {
+  channelIds?: string[];
+  topicFilter?: string;
+  limit?: number;
+}): Promise<FeedDispatchReport | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<FeedDispatchReport>('dispatch_feed_to_channels', {
+    channelIds: params?.channelIds ?? null,
+    topicFilter: params?.topicFilter ?? null,
+    limit: params?.limit ?? null,
+  });
 }
 
 export interface BrowserAuthLiveStatus {

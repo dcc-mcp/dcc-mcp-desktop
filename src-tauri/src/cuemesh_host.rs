@@ -415,8 +415,9 @@ impl<R: Runtime> CueMeshHostManager<R> {
         let gateway_url = format!("http://127.0.0.1:{gateway_port}");
 
         seed_default_desktop_manifests(&manifests_dir, &gateway_url)?;
-        let (manifest_set, active_manifest_dir) =
+        let (mut manifest_set, active_manifest_dir) =
             load_or_fallback_manifests(home, &manifests_dir, &gateway_url)?;
+        inject_sidebar_browser_mcp(&mut manifest_set);
 
         let db_path = data_dir.join("cuemesh.db");
         let store: Arc<dyn Store> = Arc::new(
@@ -644,6 +645,12 @@ fn build_voxy_lead_manifest(gateway_url: &str) -> String {
         "      You are Voxy, the DCC Buddy Personal Studio Lead Agent. Discover live DCC instances".to_string(),
         "      through the local DCC-MCP Gateway (`dccmcp`), prefer typed host tools first, and use".to_string(),
         "      scoped `dcc-cua` / `ui-control` with P0 YieldOverlay handoff for exact-window UI work.".to_string(),
+        "      When running inside the DCC-MCP Desktop sidebar (`DCC_MCP_SIDEBAR_BROWSER=1`) and the".to_string(),
+        "      user's webpage or web auth session is in the built-in sidebar browser, prefer the".to_string(),
+        "      `sidebar_browser_*` MCP tools directly (use `sidebar_browser_get_tab_context` for fast".to_string(),
+        "      reads, `sidebar_browser_snapshot` for semantic refs, and `sidebar_browser_request_handoff`".to_string(),
+        "      at login/SSO/MFA/CAPTCHA/payment boundaries). Reserve `dcc-cua` for external Chrome/Edge".to_string(),
+        "      windows or native DCC/desktop application UI.".to_string(),
         "    entrypoints:".to_string(),
         "      acp:".to_string(),
     ];
@@ -758,6 +765,60 @@ fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Re
         }
     }
     Ok(())
+}
+
+fn inject_sidebar_browser_mcp(manifest_set: &mut ManifestSet) {
+    let Some(info) = crate::sidebar_browser_mcp::active_mcp_info() else {
+        return;
+    };
+    const SERVER_ID: &str = "sidebar-browser";
+    let mut extra = std::collections::BTreeMap::new();
+    extra.insert(
+        "endpoint".to_string(),
+        Value::String(info.capability_mcp_url),
+    );
+
+    if let Some(existing) = manifest_set
+        .team
+        .catalogs
+        .mcp_servers
+        .iter_mut()
+        .find(|entry| entry.id == SERVER_ID)
+    {
+        existing.transport = Some("streamable-http".to_string());
+        existing.extra = extra;
+    } else {
+        manifest_set
+            .team
+            .catalogs
+            .mcp_servers
+            .push(cuemesh_manifest::McpCatalogEntry {
+                id: SERVER_ID.to_string(),
+                name: Some("DCC-MCP Sidebar Browser".to_string()),
+                description: Some(
+                    "Built-in DCC-MCP Desktop sidebar browser automation over in-process CDP"
+                        .to_string(),
+                ),
+                transport: Some("streamable-http".to_string()),
+                source: Some("dcc-mcp-desktop".to_string()),
+                workspace: None,
+                extra,
+            });
+    }
+
+    for agent in &mut manifest_set.team.agents {
+        let already_bound = agent
+            .mcp_servers
+            .items
+            .iter()
+            .any(|item| item.reference == SERVER_ID);
+        if !already_bound {
+            agent.mcp_servers.items.push(cuemesh_manifest::McpBinding {
+                reference: SERVER_ID.to_string(),
+                enabled: Some(true),
+            });
+        }
+    }
 }
 
 fn load_or_fallback_manifests(
