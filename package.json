@@ -1,6 +1,6 @@
 {
   "name": "dcc-mcp-desktop",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "private": true,
   "description": "Cross-platform desktop control plane for the dcc-mcp gateway.",
   "type": "module",
