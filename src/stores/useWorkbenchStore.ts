@@ -39,17 +39,29 @@ export function resolveCurrentSurfaceSource(): string {
   return 'desktop';
 }
 import {
+  authorizeSidebarBrowserOrigin,
+  closeEmbeddedBrowserTab,
   discoverLiveDccs,
   emitBuddyEvent,
   getEcosystemStatus,
+  getSidebarBrowserState,
   hydrateSkill,
   listProgressiveSkills,
   provisionAgent,
+  releaseSidebarBrowserTurn,
   scanLocalAgents,
+  setEmbeddedBrowserTheme,
+  sidebarBrowserTakeover,
   startEcosystemService,
   togglePetWindow,
   triggerP0CaptureGate,
+  type SidebarBrowserUiEvent,
 } from '../api/workbenchCommands';
+import {
+  buildAmbientSidebarBrowserContext,
+  parseSidebarTabMentions,
+  type SidebarBrowserRuntimeSnapshot,
+} from '../utils/sidebarBrowserContext';
 import { speakCompanionReply } from '../api/voiceClient';
 import i18n, { getLocaleMeta, normalizeLocaleCode, setAppLocale } from '../i18n';
 import type { DetectedAgent, IngressMode } from '../types/agent';
@@ -212,6 +224,7 @@ export function applyDocumentAppearance(
   document.documentElement.setAttribute('data-chat-font', chatFont);
   document.documentElement.setAttribute('data-workspace-mode', workspaceMode);
   document.documentElement.style.setProperty('--dcc-bright', brightness.toFixed(2));
+  void setEmbeddedBrowserTheme(theme);
 }
 
 function formatClock(iso?: string): string {
@@ -236,6 +249,12 @@ function extractPersistedTurnAttachments(raw: string): {
   const feedRefs: AttachedFeedRef[] = [];
 
   for (let guard = 0; guard < 16; guard += 1) {
+    if (s.startsWith('<sidebar-browser-context')) {
+      const endTag = s.indexOf('</sidebar-browser-context>');
+      if (endTag < 0) break;
+      s = s.slice(endTag + '</sidebar-browser-context>'.length).trim();
+      continue;
+    }
     if (s.startsWith('> Quoted context:')) {
       const nextDouble = s.indexOf('\n\n');
       if (nextDouble < 0) break;
@@ -559,6 +578,7 @@ export interface WorkbenchState {
   activeRightTabId: string;
   browserAddressInput: string;
   lightboxImageUrl: string | null;
+  sidebarBrowserRuntime: SidebarBrowserRuntimeSnapshot | null;
 
   // Agent DCC + Version Affinity (Auto Software-Agnostic vs Pinned App+Version)
   agentAffinities: Record<string, AgentDccAffinity>;
@@ -732,6 +752,13 @@ export interface WorkbenchState {
   setLightboxImageUrl: (url: string | null) => void;
   navigateActiveBrowserTab: (url: string) => void;
   setBrowserAddressInput: (val: string) => void;
+  refreshSidebarBrowserState: () => Promise<void>;
+  authorizeSidebarOrigin: (origin: string, allowed: boolean) => Promise<void>;
+  takeoverSidebarBrowser: (
+    tabId: string | undefined,
+    action: 'takeover' | 'resume',
+  ) => Promise<void>;
+  applySidebarBrowserEvent: (event: SidebarBrowserUiEvent) => void;
   openStandalonePet: () => Promise<void>;
   runP0CaptureVerification: () => Promise<void>;
   toggleAgentProvision: (agentId: string, mode: IngressMode, enabled: boolean) => Promise<void>;
@@ -1101,6 +1128,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   activeRightTabId: 'tab-diff',
   browserAddressInput: `${resolveCueMeshOrigin()}/api/v1/runtime`,
   lightboxImageUrl: null,
+  sidebarBrowserRuntime: null,
 
   agentAffinities: initialPrefs.agentAffinities ?? {
     'voxy-lead': { mode: 'auto' },
@@ -1531,11 +1559,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
     }
 
+    void setEmbeddedBrowserTheme(get().theme);
     await Promise.all([
       get().refreshRuntimeConfig(),
       get().refreshLiveDccsAndFiles(),
       get().refreshPersonalMemory(),
       get().refreshSpacesArtifacts(),
+      get().refreshSidebarBrowserState(),
       get().loadFeed(false),
       get().refreshTraceLogs('all'),
     ]);
@@ -2242,6 +2272,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           `[Pinned DCC Target: ${affinity.dccApp}${affinity.version ? ` ${affinity.version}` : ''}]`,
         );
       }
+      const sidebarBrowserAmbient = buildAmbientSidebarBrowserContext({
+        tabs: state.rightTabs,
+        activeTabId: state.activeRightTabId,
+        rightPaneCollapsed: state.rightPaneCollapsed,
+        runtimeSnapshot: state.sidebarBrowserRuntime,
+      });
+      if (sidebarBrowserAmbient.promptBlock) {
+        contextBlocks.push(sidebarBrowserAmbient.promptBlock);
+      }
+      const sidebarTabMentions = parseSidebarTabMentions(`${quoted || ''}\n${rawText}`);
       if (quoted) {
         contextBlocks.push(`> Quoted context:\n> ${quoted.replace(/\n/g, '\n> ')}`);
       }
@@ -2371,6 +2411,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ...(optimisticTurn.dccRefs.length > 0 ? { dcc_refs: optimisticTurn.dccRefs } : {}),
         ...(feedRefs.length > 0 ? { feed_refs: feedRefs } : {}),
         ...(skillIds.length > 0 ? { skill_chips: skillIds } : {}),
+        sidebar_browser: sidebarBrowserAmbient.structured,
+        ...(sidebarTabMentions.length > 0
+          ? { sidebar_browser_mentions: sidebarTabMentions }
+          : {}),
       };
 
       const runContextPayload = primaryMentionedDcc
@@ -2404,6 +2448,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
       const resolvedDccLock =
         primaryMentionedDcc?.dccApp || (surfaceSource !== 'desktop' ? surfaceSource : undefined);
+      let launchedRunId: string | undefined;
       const run = isCanonicalPersonal
         ? await cuemeshClient.startPersonalRun({
             agentId,
@@ -2420,6 +2465,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             context: runContextPayload,
             options: runOptions,
           });
+      launchedRunId = run.id;
       void get().refreshActiveLanes();
 
       set((s) => ({
@@ -2477,6 +2523,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
 
       activeRunControllers.delete(run.id);
+      void releaseSidebarBrowserTurn(launchedRunId);
       const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
       let completedReplyText = finalRun.output || '';
 
@@ -2623,6 +2670,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ),
       }));
       void emitBuddyEvent({ type: 'orav', phase: 'idle' });
+      void releaseSidebarBrowserTurn();
     }
   },
 
@@ -2635,6 +2683,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   cancelLaneRun: async (runId) => {
     activeRunControllers.get(runId)?.abort();
     activeRunControllers.delete(runId);
+    void releaseSidebarBrowserTurn(runId);
     await cuemeshClient.cancelRun(runId).catch(() => undefined);
     set((s) => ({
       oraPhase: activeRunControllers.size > 0 ? s.oraPhase : 'idle',
@@ -2906,14 +2955,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
-  closeRightTab: (tabId) =>
+  closeRightTab: (tabId) => {
+    const closingTab = get().rightTabs.find((t) => t.id === tabId);
+    if (get().rightTabs.length <= 1) return;
+    if (closingTab?.kind === 'browser') {
+      void closeEmbeddedBrowserTab(tabId);
+    }
     set((s) => {
       if (s.rightTabs.length <= 1) return s;
       const next = s.rightTabs.filter((t) => t.id !== tabId);
       const nextActive =
         s.activeRightTabId === tabId ? next[next.length - 1].id : s.activeRightTabId;
       return { rightTabs: next, activeRightTabId: nextActive };
-    }),
+    });
+  },
 
   openFileInRightPane: async (filePath, title) => {
     try {
@@ -3294,6 +3349,128 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setBrowserAddressInput: (browserAddressInput) => set({ browserAddressInput }),
+
+  refreshSidebarBrowserState: async () => {
+    const snapshot = await getSidebarBrowserState();
+    if (snapshot) {
+      set({ sidebarBrowserRuntime: snapshot });
+    }
+  },
+
+  authorizeSidebarOrigin: async (origin, allowed) => {
+    const snapshot = await authorizeSidebarBrowserOrigin(origin, allowed);
+    if (snapshot) {
+      set({ sidebarBrowserRuntime: snapshot });
+    }
+    get().showToast(
+      allowed
+        ? `已授权 Agent 操作侧边栏站点：${origin}`
+        : `已撤销侧边栏站点授权：${origin}`,
+    );
+  },
+
+  takeoverSidebarBrowser: async (tabId, action) => {
+    const snapshot = await sidebarBrowserTakeover(tabId, action);
+    if (snapshot) {
+      set({ sidebarBrowserRuntime: snapshot });
+    }
+    get().showToast(
+      action === 'resume'
+        ? '已通知 Agent 继续侧边栏网页任务'
+        : '已接管侧边栏浏览器控制权',
+    );
+  },
+
+  applySidebarBrowserEvent: (event) => {
+    const kind = event.kind;
+    if (kind === 'tab_opened' && event.tab_id && event.url) {
+      const tabId = event.tab_id;
+      const url = event.url;
+      let fallbackTitle = 'Browser';
+      try {
+        fallbackTitle = new URL(url).host || 'Browser';
+      } catch {
+        // Keep default title
+      }
+      const title = (event.title || fallbackTitle).slice(0, 36);
+      set((s) => {
+        const exists = s.rightTabs.some((t) => t.id === tabId);
+        const tab: RightTab = {
+          id: tabId,
+          fav: '🌐',
+          favBg: '#1e293b',
+          title,
+          kind: 'browser',
+          url,
+        };
+        const nextTabs = exists
+          ? s.rightTabs.map((t) => (t.id === tabId ? { ...t, url, title } : t))
+          : [...s.rightTabs, tab];
+        if (event.background) {
+          return { rightTabs: nextTabs };
+        }
+        return {
+          rightTabs: nextTabs,
+          activeRightTabId: tabId,
+          browserAddressInput: url,
+          rightPaneCollapsed: false,
+          railView: s.railView === 'home' || s.railView === 'feed' ? s.railView : 'home',
+        };
+      });
+    } else if (kind === 'tab_navigated' && event.tab_id && event.url) {
+      const tabId = event.tab_id;
+      const url = event.url;
+      set((s) => ({
+        rightTabs: s.rightTabs.map((t) =>
+          t.id === tabId
+            ? { ...t, url, title: event.title ? event.title.slice(0, 36) : t.title }
+            : t,
+        ),
+        browserAddressInput: s.activeRightTabId === tabId ? url : s.browserAddressInput,
+      }));
+    } else if (kind === 'tab_closed' && event.tab_id) {
+      const tabId = event.tab_id;
+      set((s) => {
+        if (s.rightTabs.length <= 1) return s;
+        const next = s.rightTabs.filter((t) => t.id !== tabId);
+        if (next.length === 0) return s;
+        const nextActive =
+          s.activeRightTabId === tabId ? next[next.length - 1]!.id : s.activeRightTabId;
+        return { rightTabs: next, activeRightTabId: nextActive };
+      });
+    } else if (kind === 'handoff_requested') {
+      if (event.tab_id) {
+        const tabId = event.tab_id;
+        set((s) => {
+          const hasTab = s.rightTabs.some((t) => t.id === tabId);
+          return {
+            rightPaneCollapsed: false,
+            activeRightTabId: hasTab ? tabId : s.activeRightTabId,
+            railView: s.railView === 'home' || s.railView === 'feed' ? s.railView : 'home',
+          };
+        });
+      }
+      get().showToast(
+        event.handoff?.message || '需要你在侧边栏浏览器中手动完成登录、验证或确认操作',
+      );
+    } else if (kind === 'approval_requested') {
+      if (event.tab_id) {
+        const tabId = event.tab_id;
+        set((s) => {
+          const hasTab = s.rightTabs.some((t) => t.id === tabId);
+          return {
+            rightPaneCollapsed: false,
+            activeRightTabId: hasTab ? tabId : s.activeRightTabId,
+            railView: s.railView === 'home' || s.railView === 'feed' ? s.railView : 'home',
+          };
+        });
+      }
+      get().showToast(
+        `Agent 请求授权操作侧边栏站点：${event.origin || event.approval?.origin || ''}`,
+      );
+    }
+    void get().refreshSidebarBrowserState();
+  },
 
   openStandalonePet: async () => {
     const nextOpen = await togglePetWindow();

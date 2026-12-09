@@ -18,6 +18,11 @@ import {
 import { cuemeshClient } from './cuemeshClient';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
+  SidebarBrowserHandoffState,
+  SidebarBrowserOriginApproval,
+  SidebarBrowserRuntimeSnapshot,
+} from '../utils/sidebarBrowserContext';
+import type {
   BuddyIpcEvent,
   CaptureGateAck,
   EcosystemStatus,
@@ -521,6 +526,19 @@ export async function togglePetWindow(visible?: boolean): Promise<boolean> {
   return browserPetVisible;
 }
 
+export interface SidebarBrowserUiEvent {
+  kind: string;
+  tab_id?: string;
+  url?: string;
+  title?: string;
+  origin?: string;
+  phase?: string;
+  controlled_by?: string;
+  handoff?: SidebarBrowserHandoffState;
+  approval?: SidebarBrowserOriginApproval;
+  background?: boolean;
+}
+
 export async function syncEmbeddedBrowser(params: {
   url: string;
   x: number;
@@ -528,18 +546,113 @@ export async function syncEmbeddedBrowser(params: {
   width: number;
   height: number;
   visible: boolean;
+  tabId?: string;
+  title?: string;
+  theme?: 'dark' | 'light';
 }): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke<void>('sync_embedded_browser', params);
+    await invoke<void>('sync_embedded_browser', {
+      url: params.url,
+      x: params.x,
+      y: params.y,
+      width: params.width,
+      height: params.height,
+      visible: params.visible,
+      tabId: params.tabId ?? null,
+      title: params.title ?? null,
+      theme: params.theme ?? null,
+    });
+  }
+}
+
+export async function setEmbeddedBrowserTheme(theme: 'dark' | 'light'): Promise<void> {
+  if (isTauriRuntime()) {
+    try {
+      await invoke<string>('set_embedded_browser_theme', { theme });
+    } catch {
+      // Best-effort native theme sync
+    }
   }
 }
 
 export async function embeddedBrowserAction(
-  action: 'back' | 'forward' | 'reload',
+  action: 'back' | 'forward' | 'reload' | 'hide',
+  tabId?: string,
 ): Promise<void> {
   if (isTauriRuntime()) {
-    await invoke<void>('embedded_browser_action', { action });
+    await invoke<void>('embedded_browser_action', {
+      action,
+      tabId: tabId ?? null,
+    });
   }
+}
+
+export async function closeEmbeddedBrowserTab(tabId: string): Promise<boolean> {
+  if (isTauriRuntime()) {
+    return invoke<boolean>('close_embedded_browser_tab', { tabId });
+  }
+  return false;
+}
+
+export async function getSidebarBrowserState(): Promise<SidebarBrowserRuntimeSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<SidebarBrowserRuntimeSnapshot>('get_sidebar_browser_state');
+  } catch {
+    return null;
+  }
+}
+
+export async function authorizeSidebarBrowserOrigin(
+  origin: string,
+  allowed: boolean,
+): Promise<SidebarBrowserRuntimeSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<SidebarBrowserRuntimeSnapshot>('authorize_sidebar_browser_origin', {
+      origin,
+      allowed,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function sidebarBrowserTakeover(
+  tabId: string | undefined,
+  action: 'takeover' | 'resume',
+): Promise<SidebarBrowserRuntimeSnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<SidebarBrowserRuntimeSnapshot>('sidebar_browser_takeover', {
+      tabId: tabId ?? null,
+      action,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function releaseSidebarBrowserTurn(ownerId?: string): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke<void>('release_sidebar_browser_turn', { ownerId: ownerId ?? null });
+  } catch {
+    // Best-effort turn release
+  }
+}
+
+export async function subscribeSidebarBrowserEvents(
+  handler: (event: SidebarBrowserUiEvent) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<SidebarBrowserUiEvent>('sidebar-browser://event', (ev) => {
+      if (ev.payload) {
+        handler(ev.payload);
+      }
+    });
+  }
+  return () => {};
 }
 
 export interface BrowserAuthLiveStatus {

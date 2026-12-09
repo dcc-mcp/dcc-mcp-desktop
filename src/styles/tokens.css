@@ -256,6 +256,8 @@ html[data-theme="dark"] {
   --dcc-link: #7cb4ff;
   --dcc-file-link: #8cbcff;
   --dcc-desk-table: #1d1d21;
+  --dcc-connected: #22c55e;
+  --dcc-warning: #f59e0b;
 }
 
 html[data-theme="light"] {
@@ -305,6 +307,8 @@ html[data-theme="light"] {
   --dcc-link: #1a5fd6;
   --dcc-file-link: #1a5fd6;
   --dcc-desk-table: #ebebe7;
+  --dcc-connected: #15803d;
+  --dcc-warning: #b45309;
 }
 
 :root {

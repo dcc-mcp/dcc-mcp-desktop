@@ -15,6 +15,7 @@ import {
   subscribeBuddyEvents,
   subscribeCloseRequestedEvents,
   subscribeMainRouteEvents,
+  subscribeSidebarBrowserEvents,
 } from '../../api/workbenchCommands';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import {
@@ -197,12 +198,17 @@ export default function MainWorkbench() {
       }
     });
 
+    const unlistenSidebarBrowserPromise = subscribeSidebarBrowserEvents((evt) => {
+      useWorkbenchStore.getState().applySidebarBrowserEvent(evt);
+    });
+
     return () => {
       window.removeEventListener('keydown', onGlobalKeyDown);
       unlistenArtifacts();
       void unlistenBuddyPromise.then((fn) => fn());
       void unlistenRoutePromise.then((fn) => fn());
       void unlistenCloseRequestedPromise.then((fn) => fn());
+      void unlistenSidebarBrowserPromise.then((fn) => fn());
     };
   }, [bootstrapEcosystem, setSkin, setRailView, setFilePickerOpen, openArtifactTab]);
 

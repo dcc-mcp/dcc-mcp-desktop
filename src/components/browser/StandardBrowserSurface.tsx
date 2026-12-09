@@ -2,13 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Bot,
   Download,
   ExternalLink,
   Globe,
+  Hand,
   KeyRound,
   Lock,
   MousePointerClick,
   RotateCw,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import {
   type BrowserAuthLiveStatus,
@@ -22,6 +26,11 @@ import {
 } from '../../api/workbenchCommands';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RightTab } from '../../types/workbench';
+import {
+  formatSidebarTabMention,
+  isLoopbackSidebarOrigin,
+  sanitizeSidebarBrowserUrl,
+} from '../../utils/sidebarBrowserContext';
 
 function normalizeNavigationInput(raw: string): string {
   const trimmed = raw.trim();
@@ -58,9 +67,14 @@ export function StandardBrowserSurface({
   onOpenLightbox: (url: string) => void;
 }) {
   const {
+    theme,
     rightPaneCollapsed,
     runtimeConfig,
-    openBrowserTab,
+    sidebarBrowserRuntime,
+    navigateActiveBrowserTab,
+    authorizeSidebarOrigin,
+    takeoverSidebarBrowser,
+    refreshSidebarBrowserState,
     setQuotedSelection,
     showToast,
   } = useWorkbenchStore();
@@ -90,7 +104,71 @@ export function StandardBrowserSurface({
   useEffect(() => {
     if (!authPopoverOpen) return;
     void fetchBrowserAuthLiveStatus().then(setAuthStatus);
-  }, [authPopoverOpen]);
+    void refreshSidebarBrowserState();
+  }, [authPopoverOpen, refreshSidebarBrowserState]);
+
+  const tabRuntime = useMemo(
+    () => sidebarBrowserRuntime?.tabs.find((t) => t.tab_id === tab.id) ?? null,
+    [sidebarBrowserRuntime, tab.id],
+  );
+
+  const sanitizedCurrent = useMemo(() => sanitizeSidebarBrowserUrl(activeUrl), [activeUrl]);
+  const currentOrigin = sanitizedCurrent?.origin ?? null;
+  const currentIsLoopbackOrigin = Boolean(currentOrigin && isLoopbackSidebarOrigin(currentOrigin));
+  const isOriginAuthorized = Boolean(
+    currentOrigin &&
+      (currentIsLoopbackOrigin ||
+        sidebarBrowserRuntime?.authorized_origins.includes(currentOrigin) ||
+        tabRuntime?.authorized),
+  );
+
+  const pendingApprovalForTab =
+    sidebarBrowserRuntime?.pending_approval &&
+    sidebarBrowserRuntime.pending_approval.tab_id === tab.id
+      ? sidebarBrowserRuntime.pending_approval
+      : null;
+  const activeHandoff = tabRuntime?.handoff ?? null;
+  const isAgentControlling = Boolean(
+    tabRuntime &&
+      !activeHandoff &&
+      (tabRuntime.controlled_by ||
+        (tabRuntime.control_phase && tabRuntime.control_phase !== 'idle')),
+  );
+
+  const controlPhaseLabel = useMemo(() => {
+    switch (tabRuntime?.control_phase) {
+      case 'browsing':
+      case 'reading':
+        return 'Agent 正在浏览并读取当前页面';
+      case 'clicking':
+        return 'Agent 正在点击页面元素';
+      case 'typing':
+        return 'Agent 正在向页面输入文本';
+      case 'scrolling':
+        return 'Agent 正在滚动浏览页面';
+      case 'acting':
+        return 'Agent 正在操作当前页面';
+      case 'waiting':
+        return 'Agent 正在等待页面响应';
+      default:
+        return 'Agent 正在协作控制当前页面';
+    }
+  }, [tabRuntime?.control_phase]);
+
+  const handoffReasonLabel = useMemo(() => {
+    switch (activeHandoff?.reason) {
+      case 'authentication':
+        return '登录 / 身份验证';
+      case 'captcha':
+        return '人机验证';
+      case 'payment':
+        return '支付确认';
+      case 'confirmation':
+        return '敏感操作确认';
+      default:
+        return '需要人工接管';
+    }
+  }, [activeHandoff?.reason]);
 
   const isVideoUrl = useMemo(
     () =>
@@ -142,6 +220,9 @@ export function StandardBrowserSurface({
           width: 0,
           height: 0,
           visible: false,
+          tabId: tab.id,
+          title: tab.title,
+          theme,
         });
         return;
       }
@@ -153,6 +234,9 @@ export function StandardBrowserSurface({
         width: Math.max(0, Math.round(rect.width)),
         height: Math.max(0, Math.round(rect.height)),
         visible: rect.width > 40 && rect.height > 40,
+        tabId: tab.id,
+        title: tab.title,
+        theme,
       });
     };
 
@@ -170,44 +254,53 @@ export function StandardBrowserSurface({
         width: 0,
         height: 0,
         visible: false,
+        tabId: tab.id,
+        title: tab.title,
+        theme,
       });
     };
-  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed]);
+  }, [
+    shouldMountNativeKernel,
+    activeUrl,
+    rightPaneCollapsed,
+    tab.id,
+    tab.title,
+    theme,
+    Boolean(pendingApprovalForTab),
+    Boolean(activeHandoff),
+    isAgentControlling,
+  ]);
 
   const navigateTo = (rawTarget: string) => {
     const normalized = normalizeNavigationInput(rawTarget);
-    const shortTitle = normalized
-      .replace(/^https?:\/\//i, '')
-      .replace(/\/$/, '')
-      .slice(0, 28);
-    openBrowserTab(normalized, shortTitle || '网页');
+    navigateActiveBrowserTab(normalized);
   };
 
   const handleBack = () => {
     if (isTauriRuntime()) {
-      void embeddedBrowserAction('back');
+      void embeddedBrowserAction('back', tab.id);
     }
     if (historyIdx > 0) {
       const prevUrl = historyStack[historyIdx - 1]!;
       setHistoryIdx(historyIdx - 1);
-      openBrowserTab(prevUrl, prevUrl.replace(/^https?:\/\//i, '').slice(0, 28));
+      navigateActiveBrowserTab(prevUrl);
     }
   };
 
   const handleForward = () => {
     if (isTauriRuntime()) {
-      void embeddedBrowserAction('forward');
+      void embeddedBrowserAction('forward', tab.id);
     }
     if (historyIdx + 1 < historyStack.length) {
       const nextUrl = historyStack[historyIdx + 1]!;
       setHistoryIdx(historyIdx + 1);
-      openBrowserTab(nextUrl, nextUrl.replace(/^https?:\/\//i, '').slice(0, 28));
+      navigateActiveBrowserTab(nextUrl);
     }
   };
 
   const handleReload = () => {
     if (isTauriRuntime()) {
-      void embeddedBrowserAction('reload');
+      void embeddedBrowserAction('reload', tab.id);
     }
     setReloadNonce((n) => n + 1);
   };
@@ -265,7 +358,7 @@ export function StandardBrowserSurface({
           className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1 transition-colors focus-within:border-[var(--dcc-focus-border)]"
         >
           {isHttps ? (
-            <Lock size={11.5} className="shrink-0 text-[#22c55e]" />
+            <Lock size={11.5} className="shrink-0 text-[var(--dcc-connected)]" />
           ) : (
             <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
           )}
@@ -306,13 +399,47 @@ export function StandardBrowserSurface({
               <div className="rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[11px]">
                 <div className="flex items-center justify-between font-medium text-[var(--dcc-text)]">
                   <span>持久化用户数据目录</span>
-                  <span className="font-mono-tabular text-[10px] text-[#22c55e]">
-                    {isTauriRuntime() ? '● WebView2 原生内核' : '● 标准 Chromium 渲染'}
+                  <span className="font-mono-tabular text-[10px] text-[var(--dcc-connected)]">
+                    {isTauriRuntime() ? '● WebView2 原生内核' : '● 标准 Chromium 渲染'} ·{' '}
+                    {theme === 'light' ? '浅色同步' : '深色同步'}
                   </span>
                 </div>
                 <div className="mt-0.5 truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
                   {authStatus?.webviewProfileDir || '~/.dcc-buddy/browser-profile'}
                 </div>
+              </div>
+
+              <div className="rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[11px]">
+                <div className="flex items-center justify-between font-medium text-[var(--dcc-text)]">
+                  <span>侧边栏 Agent 自动化桥接</span>
+                  <span
+                    className={`font-mono-tabular text-[10px] ${
+                      sidebarBrowserRuntime?.mcp_online
+                        ? 'text-[var(--dcc-connected)]'
+                        : 'text-[var(--dcc-muted)]'
+                    }`}
+                  >
+                    {sidebarBrowserRuntime?.mcp_online ? '● MCP 就绪' : '○ 待机'}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[10.5px] text-[var(--dcc-muted)]">
+                  {currentOrigin
+                    ? currentIsLoopbackOrigin
+                      ? `本机地址 (${currentOrigin}) 默认允许 Agent 自动化`
+                      : isOriginAuthorized
+                        ? `当前站点 (${currentOrigin}) 已授权 Agent 操作`
+                        : `当前站点 (${currentOrigin}) 默认只读，需授权后允许交互`
+                    : '打开 http(s) 网页后可按站点控制 Agent 权限'}
+                </div>
+                {currentOrigin && !currentIsLoopbackOrigin && isTauriRuntime() && (
+                  <button
+                    type="button"
+                    onClick={() => void authorizeSidebarOrigin(currentOrigin, !isOriginAuthorized)}
+                    className="mt-1.5 rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                  >
+                    {isOriginAuthorized ? '撤销当前站点授权' : '授权 Agent 操作当前站点'}
+                  </button>
+                )}
               </div>
 
               <div className="rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[11px]">
@@ -374,8 +501,14 @@ export function StandardBrowserSurface({
         <button
           type="button"
           onClick={() => {
-            setQuotedSelection(`[网页上下文: ${activeUrl}]`);
-            showToast('已引用当前浏览器网址到对话框');
+            setQuotedSelection(
+              formatSidebarTabMention({
+                id: tab.id,
+                title: tab.title,
+                url: activeUrl,
+              }),
+            );
+            showToast('已引用当前侧边栏标签页到对话框（已自动脱敏查询参数）');
           }}
           title="引用当前网页到对话"
           className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
@@ -393,13 +526,93 @@ export function StandardBrowserSurface({
         </button>
       </div>
 
+      {/* Contextual Agent Control / Human Handoff / Origin Approval Strips (Theme-Synced Matte Tokens) */}
+      {pendingApprovalForTab && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-border-strong)] bg-[var(--dcc-pane)] px-3 py-2 text-[11.5px] text-[var(--dcc-text)]">
+          <div className="flex min-w-0 items-center gap-2">
+            <ShieldAlert size={14} className="shrink-0 text-[var(--dcc-warning)]" />
+            <span className="truncate">
+              Agent 请求授权在{' '}
+              <span className="font-mono-tabular font-medium">
+                {pendingApprovalForTab.origin}
+              </span>{' '}
+              执行交互操作（{pendingApprovalForTab.action}）
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                void authorizeSidebarOrigin(pendingApprovalForTab.origin, true)
+              }
+              className="inline-flex items-center gap-1 rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+            >
+              <ShieldCheck size={12} />
+              <span>允许此站点</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void authorizeSidebarOrigin(pendingApprovalForTab.origin, false)
+              }
+              className="rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-1 text-[11px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              拒绝
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeHandoff && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-border-strong)] bg-[var(--dcc-pane)] px-3 py-2 text-[11.5px] text-[var(--dcc-text)]">
+          <div className="flex min-w-0 items-center gap-2">
+            <Hand size={14} className="shrink-0 text-[var(--dcc-warning)]" />
+            <div className="min-w-0">
+              <span className="mr-1.5 rounded border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--dcc-warning)]">
+                {handoffReasonLabel}
+              </span>
+              <span className="text-[var(--dcc-secondary)]">{activeHandoff.message}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void takeoverSidebarBrowser(tab.id, 'resume')}
+            className="shrink-0 rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] px-2.5 py-1 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+          >
+            我已完成，继续
+          </button>
+        </div>
+      )}
+
+      {isAgentControlling && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 py-1.5 text-[11.5px] text-[var(--dcc-secondary)]">
+          <div className="flex min-w-0 items-center gap-2">
+            <Bot size={13.5} className="shrink-0 text-[var(--dcc-connected)]" />
+            <span className="truncate">{controlPhaseLabel}</span>
+            {tabRuntime?.controlled_by && (
+              <span className="hidden rounded border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)] sm:inline">
+                {tabRuntime.controlled_by}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => void takeoverSidebarBrowser(tab.id, 'takeover')}
+            className="shrink-0 rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+          >
+            接管
+          </button>
+        </div>
+      )}
+
       {/* Genuine Standard Browser Viewport (Native Tauri WebView2 Child Surface OR Full-Engine Frame) */}
       <div
         ref={containerRef}
-        className="relative min-h-0 flex-1 overflow-hidden bg-white dark:bg-[#141417]"
+        style={{ colorScheme: theme }}
+        className="relative min-h-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]"
       >
         {isVideoUrl ? (
-          <div className="flex h-full w-full items-center justify-center overflow-auto bg-black p-4">
+          <div className="flex h-full w-full items-center justify-center overflow-auto bg-[var(--dcc-canvas)] p-4">
             <video
               key={`${activeUrl}-${reloadNonce}`}
               src={activeUrl}
@@ -407,17 +620,17 @@ export function StandardBrowserSurface({
               autoPlay
               playsInline
               preload="metadata"
-              className="max-h-full max-w-full rounded-[10px] bg-black object-contain"
+              className="max-h-full max-w-full rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] object-contain"
             />
           </div>
         ) : isImageUrl ? (
-          <div className="flex h-full w-full items-center justify-center overflow-auto bg-[#141417] p-4">
+          <div className="flex h-full w-full items-center justify-center overflow-auto bg-[var(--dcc-canvas)] p-4">
             <img
               key={`${activeUrl}-${reloadNonce}`}
               src={activeUrl}
               alt={tab.title}
               onClick={() => onOpenLightbox(activeUrl)}
-              className="max-h-full max-w-full cursor-zoom-in rounded-[10px] object-contain"
+              className="max-h-full max-w-full cursor-zoom-in rounded-[10px] border border-[var(--dcc-card-border)] object-contain"
             />
           </div>
         ) : (
@@ -427,8 +640,9 @@ export function StandardBrowserSurface({
               key={`${activeUrl}-${reloadNonce}`}
               src={standardFrameSrc}
               title={tab.title}
+              style={{ colorScheme: theme }}
               allow="autoplay; clipboard-read; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-              className="h-full w-full border-0 bg-white"
+              className="h-full w-full border-0 bg-[var(--dcc-canvas)]"
             />
           )
         )}

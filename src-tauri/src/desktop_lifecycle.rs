@@ -207,7 +207,12 @@ pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownR
         }
     }
 
-    // Step 1: Close embedded native child WebView2 before parent window / profile teardown.
+    // Step 1: Stop loopback Sidebar Browser MCP bridge & close embedded native child WebView2 instances.
+    if let Some(sidebar_mcp) =
+        app.try_state::<Arc<crate::sidebar_browser_mcp::SidebarBrowserMcpManager>>()
+    {
+        sidebar_mcp.shutdown();
+    }
     crate::browser_webview::destroy_embedded_browser(app);
 
     // Step 2: Gracefully stop embedded in-process CueMesh server & withdraw endpoint discovery.

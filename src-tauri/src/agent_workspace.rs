@@ -386,6 +386,22 @@ fn build_agent_command(command: &str, args: &[String]) -> Command {
         Command::new(command)
     };
     process.args(args);
+    if let Some(info) = crate::sidebar_browser_mcp::active_mcp_info() {
+        process
+            .env(
+                crate::sidebar_browser_mcp::ENV_RUNTIME_SURFACE,
+                "desktop_sidebar",
+            )
+            .env(crate::sidebar_browser_mcp::ENV_SIDEBAR_BROWSER_ENABLED, "1")
+            .env(
+                crate::sidebar_browser_mcp::ENV_SIDEBAR_BROWSER_MCP,
+                &info.mcp_url,
+            )
+            .env(
+                crate::sidebar_browser_mcp::ENV_SIDEBAR_BROWSER_TOKEN,
+                &info.token,
+            );
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -440,12 +456,31 @@ fn initialize_acp_session(
             "content": [{"type": "text", "text": system_prompt}]
         });
     }
-    if profile.dcc_mcp_enabled && supports_http_mcp {
-        session_params["mcpServers"] = json!([{
-            "type": "http",
-            "name": "dcc-mcp",
-            "url": format!("{}/mcp", gateway_url.trim_end_matches('/'))
-        }]);
+    if supports_http_mcp {
+        let mut servers: Vec<Value> = Vec::new();
+        if profile.dcc_mcp_enabled {
+            servers.push(json!({
+                "type": "http",
+                "name": "dcc-mcp",
+                "url": format!("{}/mcp", gateway_url.trim_end_matches('/'))
+            }));
+        }
+        if let Some(info) = crate::sidebar_browser_mcp::active_mcp_info() {
+            servers.push(json!({
+                "type": "http",
+                "name": "sidebar-browser",
+                "url": info.mcp_url,
+                "headers": [
+                    {
+                        "name": "Authorization",
+                        "value": format!("Bearer {}", info.token)
+                    }
+                ]
+            }));
+        }
+        if !servers.is_empty() {
+            session_params["mcpServers"] = Value::Array(servers);
+        }
     }
     write_json(
         stdin,
@@ -517,6 +552,12 @@ fn build_system_prompt(profile: &AgentProfile) -> String {
     let mut sections = Vec::new();
     if !profile.system_prompt.trim().is_empty() {
         sections.push(profile.system_prompt.trim().to_string());
+    }
+    if crate::sidebar_browser_mcp::active_mcp_info().is_some() {
+        sections.push(
+            "Desktop Sidebar Browser Routing (`DCC_MCP_RUNTIME_SURFACE=desktop_sidebar`, `DCC_MCP_SIDEBAR_BROWSER=1`): Prefer typed `dccmcp` tools for live DCC operations; prefer built-in `sidebar_browser_*` MCP tools (`sidebar_browser_get_tab_context`, `sidebar_browser_snapshot`, `sidebar_browser_open`, `sidebar_browser_request_handoff`) by default for webpage reading and interactions instead of external Chrome/Edge; reserve `dcc-cua` for external browsers, native desktop/DCC UI, or explicit `dcc-cua` requests."
+                .to_string(),
+        );
     }
     for skill_id in profile.skills.iter().take(12) {
         if let Some(content) = load_skill_content(skill_id) {

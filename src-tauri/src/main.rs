@@ -2,6 +2,7 @@
 
 mod agent_workspace;
 mod app_updater;
+mod browser_automation;
 mod browser_webview;
 mod commands;
 mod cuemesh;
@@ -9,6 +10,7 @@ mod cuemesh_host;
 mod desktop_lifecycle;
 mod provisioner;
 mod runtime_update;
+mod sidebar_browser_mcp;
 mod sidecar;
 mod skill_exports;
 mod skills;
@@ -38,12 +40,6 @@ fn start_buddy_in_background<R: tauri::Runtime>(
         }
         res
     })
-}
-
-fn start_cuemesh_in_background<R: tauri::Runtime>(
-    manager: Arc<cuemesh_host::CueMeshHostManager<R>>,
-) -> tauri::async_runtime::JoinHandle<Result<cuemesh_host::CueMeshHostStatus, String>> {
-    tauri::async_runtime::spawn(async move { manager.start_or_adopt().await })
 }
 
 #[cfg(windows)]
@@ -135,12 +131,22 @@ fn run() {
             let _initial_buddy =
                 start_buddy_in_background(buddy_manager, Arc::clone(&lifecycle_state));
 
+            let browser_state = Arc::new(browser_webview::EmbeddedBrowserState::default());
+            app.manage(Arc::clone(&browser_state));
+            let sidebar_mcp_manager = Arc::new(sidebar_browser_mcp::SidebarBrowserMcpManager::new(
+                Arc::clone(&browser_state),
+            ));
+            app.manage(Arc::clone(&sidebar_mcp_manager));
+
             let cuemesh_manager =
                 Arc::new(cuemesh_host::CueMeshHostManager::new(app.handle().clone()));
             app.manage(Arc::clone(&cuemesh_manager));
-            let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
+            let app_for_sidebar_mcp = app.handle().clone();
+            let _initial_cuemesh = tauri::async_runtime::spawn(async move {
+                let _ = sidebar_mcp_manager.start(Some(app_for_sidebar_mcp)).await;
+                let _ = cuemesh_manager.start_or_adopt().await;
+            });
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
-            app.manage(browser_webview::EmbeddedBrowserState::default());
             app.manage(Arc::new(voice::VoiceManager::default()));
             tray::install(app.handle())?;
             if let Some(window) = app.get_webview_window("main") {
@@ -203,9 +209,15 @@ fn run() {
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,
             browser_webview::sync_embedded_browser,
+            browser_webview::set_embedded_browser_theme,
             browser_webview::embedded_browser_action,
+            browser_webview::close_embedded_browser_tab,
             browser_webview::get_browser_auth_status,
             browser_webview::launch_shared_cdp_browser,
+            browser_webview::get_sidebar_browser_state,
+            browser_webview::authorize_sidebar_browser_origin,
+            browser_webview::sidebar_browser_takeover,
+            browser_webview::release_sidebar_browser_turn,
             workbench_bridge::get_ecosystem_status,
             workbench_bridge::start_ecosystem_service,
             workbench_bridge::list_progressive_skills,
