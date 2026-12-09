@@ -7,6 +7,7 @@ mod commands;
 mod cuemesh;
 mod cuemesh_host;
 mod desktop_lifecycle;
+mod feed_engine;
 mod provisioner;
 mod runtime_update;
 mod sidecar;
@@ -220,6 +221,14 @@ fn run() {
             voice::finish_native_voice,
             voice::cancel_native_voice,
             voice::stop_native_voice,
+            feed_engine::get_feed,
+            feed_engine::refresh_feed,
+            feed_engine::update_feed_preferences,
+            feed_engine::toggle_feed_like,
+            feed_engine::list_bot_bindings,
+            feed_engine::save_bot_binding,
+            feed_engine::delete_bot_binding,
+            feed_engine::dispatch_feed_to_channels,
         ])
         .build(tauri::generate_context!())
         .expect("error while building dcc-mcp-desktop");

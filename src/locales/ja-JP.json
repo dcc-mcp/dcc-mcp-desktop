@@ -93,6 +93,7 @@
     "platformFeishu": "Feishu Bot",
     "platformDingtalk": "DingTalk Bot",
     "platformWecom": "WeCom Bot",
+    "platformWechat": "WeChat チャネル",
     "platformWebhook": "Webhook ブリッジ",
     "boundChannelsHeader": "連携済みチャネル ({{count}})",
     "noBoundChannels": "外部 IM Bot はまだ紐付けられていません",

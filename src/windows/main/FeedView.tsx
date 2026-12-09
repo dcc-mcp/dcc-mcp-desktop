@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   BarChart2,
+  Bell,
   Bookmark,
+  Check,
+  Database,
   ExternalLink,
   Heart,
   LayoutGrid,
@@ -9,10 +12,15 @@ import {
   MessageCircle,
   MoreHorizontal,
   Package,
+  Pencil,
+  Plus,
   RefreshCw,
   Repeat2,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Tag,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -21,15 +29,16 @@ import {
 } from '../../components/RichMarkdown';
 import { VoxyAvatar } from '../../components/VoxyMascot';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
-import type { FeedCuratedItem } from '../../types/workbench';
-
-const TOPIC_TABS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: '全部', label: '为你推荐' },
-  { id: 'DCC & 3D AI', label: 'DCC & 3D AI' },
-  { id: 'MCP 生态', label: 'MCP 生态' },
-  { id: 'Agent & LLM', label: 'Agent & LLM' },
-  { id: 'Rust & Graphics', label: 'Rust & 图形' },
-];
+import type { FeedCuratedItem, FeedTopicTag } from '../../types/workbench';
+import {
+  addDynamicFeedTag,
+  filterFeedItemsByTopic,
+  normalizeFeedSubscriptions,
+  normalizeFeedTopicTags,
+  removeDynamicFeedTag,
+  resolveFeedThemePalette,
+  updateDynamicFeedTag,
+} from '../../utils/feedManager';
 
 function formatXRelativeTime(iso: string): string {
   const ts = Date.parse(iso);
@@ -49,12 +58,13 @@ function formatCompactMetric(n?: number): string {
   return String(n);
 }
 
-function VerifiedCheckBadge() {
+function VerifiedCheckBadge({ accentHex }: { accentHex: string }) {
   return (
     <svg
       viewBox="0 0 22 22"
       aria-label="Verified Source"
-      className="h-[15px] w-[15px] shrink-0 fill-[#1d9bf0]"
+      style={{ fill: accentHex }}
+      className="h-[15px] w-[15px] shrink-0"
     >
       <path d="M20.396 11c-.018-.646-.215-1.275-.57-1.816-.354-.54-.852-.972-1.438-1.246.223-.607.27-1.264.14-1.897-.131-.634-.437-1.218-.882-1.687-.47-.445-1.053-.75-1.687-.882-.633-.13-1.29-.083-1.897.14-.273-.587-.704-1.086-1.245-1.44S11.647 1.62 11 1.604c-.646.017-1.273.213-1.813.568s-.969.854-1.24 1.44c-.608-.223-1.267-.272-1.902-.14-.635.13-1.22.436-1.69.882-.445.47-.749 1.055-.878 1.688-.13.633-.08 1.29.144 1.896-.587.274-1.087.705-1.443 1.245-.356.54-.555 1.17-.574 1.817.02.647.218 1.276.574 1.817.356.54.856.972 1.443 1.245-.224.606-.274 1.263-.144 1.896.13.634.433 1.218.877 1.688.47.443 1.054.747 1.687.878.633.132 1.29.084 1.897-.136.274.586.705 1.084 1.246 1.439.54.354 1.17.551 1.816.569.647-.016 1.276-.213 1.817-.567s.972-.854 1.245-1.44c.604.239 1.266.296 1.903.164.636-.132 1.22-.447 1.68-.907.46-.46.776-1.044.908-1.681s.075-1.299-.165-1.903c.586-.274 1.084-.705 1.439-1.246.354-.54.551-1.17.569-1.816zM9.662 14.85l-3.429-3.428 1.293-1.302 2.072 2.072 4.4-4.794 1.347 1.246z" />
     </svg>
@@ -80,8 +90,7 @@ function deriveXAuthorMeta(item: FeedCuratedItem, agentName: string): {
 
   if (item.sourceKind === 'proposal') {
     const ghOwner = item.linkText.includes('/') ? item.linkText.split('/')[0] : 'cuemesh';
-    const agentHandle =
-      agentName.toLowerCase().replace(/[^a-z0-9_]/g, '') || 'agent';
+    const agentHandle = agentName.toLowerCase().replace(/[^a-z0-9_]/g, '') || 'agent';
     return {
       displayName: `${agentName} · 管线落地提案`,
       handle: `@${agentHandle}_${ghOwner.toLowerCase().replace(/[^a-z0-9_]/g, '')}`,
@@ -133,6 +142,7 @@ function deriveXAuthorMeta(item: FeedCuratedItem, agentName: string): {
 function XTimelinePost({
   item,
   agentName,
+  theme,
   onLike,
   onDiscuss,
   onDoIt,
@@ -141,6 +151,7 @@ function XTimelinePost({
 }: {
   item: FeedCuratedItem;
   agentName: string;
+  theme: 'dark' | 'light';
   onLike: (it: FeedCuratedItem) => void;
   onDiscuss: (it: FeedCuratedItem) => void;
   onDoIt: (it: FeedCuratedItem) => void;
@@ -153,6 +164,7 @@ function XTimelinePost({
   const [coverLoaded, setCoverLoaded] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
+  const palette = useMemo(() => resolveFeedThemePalette(theme), [theme]);
   const author = useMemo(() => deriveXAuthorMeta(item, agentName), [item, agentName]);
 
   const fullBody = `${item.summaryBeforeLink}${item.linkText}${item.summaryAfterLink}`.trim();
@@ -171,8 +183,11 @@ function XTimelinePost({
   );
 
   return (
-    <article className="flex items-start gap-3 border-b border-[var(--dcc-divider)] px-4 py-3.5 transition-colors hover:bg-[var(--dcc-hover)]/45">
-      {/* Left 40x40 Circular Avatar (X Signature Column) */}
+    <article
+      data-feed-post-theme={theme}
+      className="flex items-start gap-3 border-b border-[var(--dcc-divider)] px-4 py-3.5 transition-colors hover:bg-[var(--dcc-hover)]"
+    >
+      {/* Left 40x40 Circular Avatar */}
       <button
         type="button"
         onClick={() => onOpenContainer(item.linkUrl, item.linkText || item.title)}
@@ -197,7 +212,7 @@ function XTimelinePost({
 
       {/* Right Main Post Column */}
       <div className="min-w-0 flex-1">
-        {/* 1. X Header Row: Display Name + Verified Check + @handle · Time + More Menu */}
+        {/* 1. Header Row */}
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[14px] leading-tight">
             <button
@@ -207,7 +222,7 @@ function XTimelinePost({
             >
               {author.displayName}
             </button>
-            <VerifiedCheckBadge />
+            <VerifiedCheckBadge accentHex={palette.accentHex} />
             <span className="truncate text-[13px] text-[var(--dcc-muted)]">
               {author.handle}
             </span>
@@ -216,7 +231,10 @@ function XTimelinePost({
               {formatXRelativeTime(item.publishedAt)}
             </time>
             {item.sourceKind === 'proposal' && (
-              <span className="inline-flex items-center gap-0.5 rounded-full bg-[#1d9bf0]/12 px-2 py-0.5 text-[10.5px] font-medium text-[#1d9bf0]">
+              <span
+                style={{ color: palette.accentHex }}
+                className="inline-flex items-center gap-0.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[10.5px] font-medium"
+              >
                 <Sparkles size={10} />
                 <span>{agentName} 提案</span>
               </span>
@@ -227,13 +245,13 @@ function XTimelinePost({
             type="button"
             onClick={(e) => onContextLink(e, item.linkUrl, item.linkText || item.title)}
             title="更多操作（在右侧容器打开 / 外部浏览器打开 / 复制链接）"
-            className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[#1d9bf0]/12 hover:text-[#1d9bf0]"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-feed-accent)]"
           >
             <MoreHorizontal size={15.5} />
           </button>
         </div>
 
-        {/* 2. X Multi-Line Post Text (`14.75px`, crisp stroke weight + `显示更多`) */}
+        {/* 2. Post Text */}
         <div
           style={{ fontWeight: 'var(--dcc-chat-weight, 440)' }}
           className="mt-1 space-y-1.5 text-[14.75px] leading-[1.58] text-[var(--dcc-text)]"
@@ -259,12 +277,13 @@ function XTimelinePost({
                 }
               }}
               onContextMenu={(e) => onContextLink(e, item.linkUrl, item.linkText)}
-              className="font-medium text-[#1d9bf0] hover:underline"
+              style={{ color: palette.accentHex }}
+              className="font-medium hover:underline"
             >
               {item.linkText}
             </a>
             <span>{item.summaryAfterLink}</span>{' '}
-            <span className="text-[13px] text-[#1d9bf0]">
+            <span style={{ color: palette.accentHex }} className="text-[13px]">
               #{item.topicTag.replace(/\s+&\s+|\s+/g, '')}
             </span>
           </p>
@@ -273,14 +292,15 @@ function XTimelinePost({
             <button
               type="button"
               onClick={() => setExpanded((v) => !v)}
-              className="text-[13.5px] font-medium text-[#1d9bf0] hover:underline"
+              style={{ color: palette.accentHex }}
+              className="text-[13.5px] font-medium hover:underline"
             >
               {expanded ? '收起' : '显示更多'}
             </button>
           )}
         </div>
 
-        {/* 3. X Rounded-16px Media / Link Card Preview (Instant crisp summary card + smooth OpenGraph upgrade on load) */}
+        {/* 3. Rounded Link / Media Card */}
         <a
           href={item.linkUrl}
           target="_blank"
@@ -307,7 +327,13 @@ function XTimelinePost({
           )}
 
           {item.coverImageUrl && !coverFailed && coverLoaded ? (
-            <div className="pointer-events-none absolute bottom-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-[6px] bg-black/75 px-2 py-0.5 font-mono-tabular text-[11px] font-medium text-white backdrop-blur-sm">
+            <div
+              style={{
+                backgroundColor: 'var(--dcc-feed-overlay-bg)',
+                color: 'var(--dcc-feed-overlay-fg)',
+              }}
+              className="pointer-events-none absolute bottom-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-[6px] border border-[var(--dcc-card-border)] px-2 py-0.5 font-mono-tabular text-[11px] font-medium backdrop-blur-sm"
+            >
               <span>{author.domainLabel}</span>
               {item.metrics.stars ? (
                 <span>· ★ {formatCompactMetric(item.metrics.stars)}</span>
@@ -316,7 +342,7 @@ function XTimelinePost({
               ) : null}
             </div>
           ) : (
-            <div className="flex items-stretch transition-colors hover:bg-[var(--dcc-hover)]/40">
+            <div className="flex items-stretch transition-colors hover:bg-[var(--dcc-hover)]">
               <div className="flex w-[88px] shrink-0 flex-col items-center justify-center border-r border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2 py-3.5 text-[var(--dcc-secondary)] sm:w-[104px]">
                 <Package size={22} strokeWidth={1.6} />
                 <span className="mt-1 truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
@@ -345,41 +371,36 @@ function XTimelinePost({
           )}
         </a>
 
-        {/* 4. X Signature 5-Column Interactive Action Row */}
+        {/* 4. Interactive Action Row */}
         <div className="-ml-2 mt-2 flex max-w-[500px] items-center justify-between text-[12.5px] text-[var(--dcc-muted)] select-none">
-          {/* Slot 1: Reply / Quote to Chat Composer */}
           <button
             type="button"
             onClick={() => onDiscuss(item)}
             title="作为引用卡片填入主对话框（可补充编辑后发送）"
-            className="group/btn inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
+            className="group/btn inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-feed-accent)]"
           >
             <MessageCircle size={15.5} strokeWidth={1.75} />
             <span className="font-mono-tabular text-[12px]">{commentCount}</span>
             <span className="hidden text-[11.5px] sm:inline">聊聊</span>
           </button>
 
-          {/* Slot 2: Repost / Delegate Implementation */}
           <button
             type="button"
             onClick={() => onDoIt(item)}
             title={`让 ${agentName} 拆解核心实现并结合本地 DCC 管线给出落地步骤`}
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[#00ba7c]/10 hover:text-[#00ba7c] ${
-              item.actionKind === 'do_it' ? 'text-[#00ba7c]' : ''
-            }`}
+            style={item.actionKind === 'do_it' ? { color: palette.repostHex } : undefined}
+            className="inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-feed-repost)]"
           >
             <Repeat2 size={16} strokeWidth={1.75} />
             <span className="text-[11.5px]">落地</span>
           </button>
 
-          {/* Slot 3: Like / Sync to Shared Memory */}
           <button
             type="button"
             onClick={() => onLike(item)}
             title={`点赞并同步至 ${agentName} 长期兴趣记忆 (MEMORY.md)`}
-            className={`inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[#f91880]/10 hover:text-[#f91880] ${
-              item.liked ? 'text-[#f91880]' : ''
-            }`}
+            style={item.liked ? { color: palette.likeHex } : undefined}
+            className="inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-feed-like)]"
           >
             <Heart
               size={15.5}
@@ -389,12 +410,11 @@ function XTimelinePost({
             <span className="font-mono-tabular text-[12px]">{formatCompactMetric(likeCount)}</span>
           </button>
 
-          {/* Slot 4: Reach / Stars / Points Metric */}
           <button
             type="button"
             onClick={() => onOpenContainer(item.linkUrl, item.linkText)}
             title="社区热度与星标指标（点击在右侧容器打开）"
-            className="inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
+            className="inline-flex items-center gap-1 rounded-full px-2 py-1 transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-feed-accent)]"
           >
             <BarChart2 size={15.5} strokeWidth={1.75} />
             <span className="font-mono-tabular text-[12px]">
@@ -402,15 +422,13 @@ function XTimelinePost({
             </span>
           </button>
 
-          {/* Slot 5: Bookmark + Open in Right Container */}
           <div className="flex items-center gap-0.5">
             <button
               type="button"
               onClick={() => onLike(item)}
               title="加入收藏书签"
-              className={`grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0] ${
-                item.liked ? 'text-[#1d9bf0]' : ''
-              }`}
+              style={item.liked ? { color: palette.accentHex } : undefined}
+              className="grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-feed-accent)]"
             >
               <Bookmark
                 size={14.5}
@@ -423,7 +441,7 @@ function XTimelinePost({
               onClick={() => onOpenContainer(item.linkUrl, item.linkText)}
               title="在右侧内置容器中打开原文（右键可在外部浏览器打开）"
               onContextMenu={(e) => onContextLink(e, item.linkUrl, item.linkText)}
-              className="grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-[#1d9bf0]/10 hover:text-[#1d9bf0]"
+              className="grid h-7 w-7 place-items-center rounded-full transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-feed-accent)]"
             >
               <ExternalLink size={14} strokeWidth={1.75} />
             </button>
@@ -437,6 +455,7 @@ function XTimelinePost({
 function RedNoteGridCard({
   item,
   agentName,
+  theme,
   onLike,
   onDiscuss,
   onOpenExternal,
@@ -444,6 +463,7 @@ function RedNoteGridCard({
 }: {
   item: FeedCuratedItem;
   agentName: string;
+  theme: 'dark' | 'light';
   onLike: (it: FeedCuratedItem) => void;
   onDiscuss: (it: FeedCuratedItem) => void;
   onOpenExternal: (url: string, title: string) => void;
@@ -451,9 +471,13 @@ function RedNoteGridCard({
 }) {
   const { skin } = useWorkbenchStore();
   const [imgFailed, setImgFailed] = useState(false);
+  const palette = useMemo(() => resolveFeedThemePalette(theme), [theme]);
 
   return (
-    <article className="mb-4 break-inside-avoid overflow-hidden rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-colors hover:border-[var(--dcc-border-strong)]">
+    <article
+      data-feed-card-theme={theme}
+      className="mb-4 break-inside-avoid overflow-hidden rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-colors hover:border-[var(--dcc-border-strong)]"
+    >
       {item.coverImageUrl && !imgFailed ? (
         <a
           href={item.linkUrl}
@@ -483,7 +507,9 @@ function RedNoteGridCard({
             </span>
             <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
               {item.metrics.version ||
-                (item.metrics.stars ? `★ ${item.metrics.stars.toLocaleString()}` : item.metrics.source)}
+                (item.metrics.stars
+                  ? `★ ${item.metrics.stars.toLocaleString()}`
+                  : item.metrics.source)}
             </span>
           </div>
           <div className="mt-3 font-mono-tabular text-[13px] font-semibold leading-snug text-[var(--dcc-text)]">
@@ -515,9 +541,8 @@ function RedNoteGridCard({
             <button
               type="button"
               onClick={() => onLike(item)}
-              className={`inline-flex items-center gap-1 ${
-                item.liked ? 'text-[#f91880]' : 'hover:text-[var(--dcc-text)]'
-              }`}
+              style={item.liked ? { color: palette.likeHex } : undefined}
+              className="inline-flex items-center gap-1 hover:text-[var(--dcc-text)]"
             >
               <Heart size={13.5} fill={item.liked ? 'currentColor' : 'none'} />
             </button>
@@ -539,21 +564,43 @@ function RedNoteGridCard({
 
 export function FeedView() {
   const {
+    theme,
     runtimeConfig,
     feedItems,
     feedPreferences,
     feedFetchedAt,
     feedLoading,
+    feedFromCache,
+    feedInheritedFromLegacy,
+    feedFreshCount,
     loadFeed,
     refreshFeedWithPrompt,
     setFeedLayout,
+    saveFeedTopicTags,
+    resetFeedTopicTags,
     toggleLikeFeedItem,
     discussFeedItemInChat,
     openBrowserTab,
+    setRailView,
   } = useWorkbenchStore();
 
+  const palette = useMemo(() => resolveFeedThemePalette(theme), [theme]);
+  const dynamicTags = useMemo(
+    () => normalizeFeedTopicTags(feedPreferences.topicTags, feedPreferences.topics),
+    [feedPreferences.topicTags, feedPreferences.topics],
+  );
+  const subscriptions = useMemo(
+    () => normalizeFeedSubscriptions(feedPreferences.subscriptions),
+    [feedPreferences.subscriptions],
+  );
+
   const [curatorOpen, setCuratorOpen] = useState(false);
+  const [tagManagerOpen, setTagManagerOpen] = useState(false);
   const [promptDraft, setPromptDraft] = useState(feedPreferences.prompt);
+  const [tagDrafts, setTagDrafts] = useState<FeedTopicTag[]>(dynamicTags);
+  const [editingTagId, setEditingTagId] = useState<string | null>(null);
+  const [newTagLabel, setNewTagLabel] = useState('');
+  const [newTagKeywords, setNewTagKeywords] = useState('');
   const [activeTopic, setActiveTopic] = useState('全部');
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
 
@@ -571,18 +618,67 @@ export function FeedView() {
   }, [feedPreferences.prompt]);
 
   useEffect(() => {
+    setTagDrafts(dynamicTags);
+  }, [dynamicTags]);
+
+  useEffect(() => {
+    if (
+      activeTopic !== '全部' &&
+      !dynamicTags.some((t) => t.enabled && t.id === activeTopic)
+    ) {
+      setActiveTopic('全部');
+    }
+  }, [activeTopic, dynamicTags]);
+
+  useEffect(() => {
     if (feedItems.length === 0 && !feedLoading) {
       void loadFeed(false);
     }
   }, [feedItems.length, feedLoading, loadFeed]);
 
-  const filteredItems = useMemo(() => {
-    if (activeTopic === '全部') return feedItems;
-    return feedItems.filter((it) => it.topicTag === activeTopic);
-  }, [feedItems, activeTopic]);
+  const visibleTopicTabs = useMemo(
+    () => [
+      { id: '全部', label: '为你推荐' },
+      ...dynamicTags
+        .filter((t) => t.enabled)
+        .map((t) => ({ id: t.id, label: t.label })),
+    ],
+    [dynamicTags],
+  );
+
+  const filteredItems = useMemo(
+    () => filterFeedItemsByTopic(feedItems, activeTopic, dynamicTags),
+    [feedItems, activeTopic, dynamicTags],
+  );
+
+  const handleAddDraftTag = () => {
+    const label = newTagLabel.trim();
+    if (!label) return;
+    setTagDrafts((prev) =>
+      addDynamicFeedTag(prev, {
+        label,
+        keywords: newTagKeywords.trim() || label,
+      }),
+    );
+    setNewTagLabel('');
+    setNewTagKeywords('');
+  };
+
+  const handleSaveTags = async (refresh: boolean) => {
+    await saveFeedTopicTags(tagDrafts, { refresh });
+    setEditingTagId(null);
+    if (refresh) {
+      setTagManagerOpen(false);
+    }
+  };
 
   return (
-    <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)]">
+    <main
+      data-feed-theme={theme}
+      data-feed-accent={palette.accentHex}
+      style={{ colorScheme: theme }}
+      className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]"
+    >
       <div
         className={`mx-auto min-h-full w-full ${
           isXLayout
@@ -590,28 +686,36 @@ export function FeedView() {
             : 'max-w-[980px] px-4 py-5 sm:px-6'
         }`}
       >
-        {/* Sticky Translucent X Header + Underline Topic Tabs */}
+        {/* Sticky Theme-Synced Header + Dynamic Topic Tabs */}
         <header
+          style={{ backgroundColor: 'var(--dcc-feed-header-bg)' }}
           className={`sticky top-0 z-20 backdrop-blur-md ${
             isXLayout
-              ? 'border-b border-[var(--dcc-divider)] bg-[var(--dcc-canvas)]/88'
-              : 'mb-4 rounded-[14px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)]/92'
+              ? 'border-b border-[var(--dcc-divider)]'
+              : 'mb-4 rounded-[14px] border border-[var(--dcc-divider)]'
           }`}
         >
           <div className="flex items-center justify-between gap-3 px-4 pb-2 pt-3">
-            <div className="flex min-w-0 items-baseline gap-2.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               <h1 className="truncate text-[18px] font-bold tracking-[-0.02em] text-[var(--dcc-text)] sm:text-[20px]">
                 动态 · Feed
               </h1>
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
+                <Database size={10.5} className="text-[var(--dcc-muted)]" />
+                <span>
+                  {feedItems.length} 条{feedInheritedFromLegacy ? ' · 已继承历史' : feedFromCache ? ' · 已缓存' : ''}
+                  {feedFreshCount > 0 ? ` · +${feedFreshCount} 新` : ''}
+                </span>
+              </span>
               {feedFetchedAt && (
-                <span className="shrink-0 font-mono-tabular text-[11.5px] text-[var(--dcc-muted)]">
+                <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
                   {formatXRelativeTime(feedFetchedAt)}前更新
                 </span>
               )}
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
-              {/* X Timeline vs RedNote Cards Switcher */}
+              {/* Layout Switcher */}
               <div className="inline-flex items-center rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)] p-0.5 text-[11.5px]">
                 <button
                   type="button"
@@ -641,9 +745,30 @@ export function FeedView() {
 
               <button
                 type="button"
+                onClick={() => setRailView('settings')}
+                title="在设置中配置动态流订阅（企微 / 微信 / 飞书 / 钉钉推送）"
+                className="inline-flex h-[30px] items-center gap-1 rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+              >
+                <Bell
+                  size={12.5}
+                  style={
+                    subscriptions.enabled && subscriptions.channelIds.length > 0
+                      ? { color: palette.accentHex }
+                      : undefined
+                  }
+                />
+                <span className="hidden sm:inline">
+                  {subscriptions.enabled && subscriptions.channelIds.length > 0
+                    ? `订阅 (${subscriptions.channelIds.length})`
+                    : '订阅'}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => void loadFeed(true)}
                 disabled={feedLoading}
-                title="实时刷新 GitHub · PyPI · Hacker News 热点"
+                title="实时刷新 GitHub · PyPI · Hacker News（增量合并，保留历史缓存）"
                 className="grid h-[30px] w-[30px] place-items-center rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] disabled:opacity-50"
               >
                 <RefreshCw size={13.5} className={feedLoading ? 'animate-spin' : ''} />
@@ -664,30 +789,230 @@ export function FeedView() {
             </div>
           </div>
 
-          {/* X-Style Horizontal Underline Topic Navigation Tabs */}
-          <nav className="flex items-center overflow-x-auto select-none">
-            {TOPIC_TABS.map((tab) => {
-              const active = activeTopic === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTopic(tab.id)}
-                  className={`relative flex-1 whitespace-nowrap px-3 py-2.5 text-center text-[13px] transition-colors hover:bg-[var(--dcc-hover)] ${
-                    active
-                      ? 'font-bold text-[var(--dcc-text)]'
-                      : 'font-medium text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]'
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  {active && (
-                    <span className="absolute bottom-0 left-1/2 h-[3.5px] w-[44px] -translate-x-1/2 rounded-full bg-[#1d9bf0]" />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+          {/* Dynamic Customizable Topic Tabs + Tag Editor Trigger */}
+          <div className="flex items-center gap-1 pr-2">
+            <nav className="flex min-w-0 flex-1 items-center overflow-x-auto select-none">
+              {visibleTopicTabs.map((tab) => {
+                const active = activeTopic === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTopic(tab.id)}
+                    className={`relative flex-1 whitespace-nowrap px-3 py-2.5 text-center text-[13px] transition-colors hover:bg-[var(--dcc-hover)] ${
+                      active
+                        ? 'font-bold text-[var(--dcc-text)]'
+                        : 'font-medium text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {active && (
+                      <span
+                        style={{ backgroundColor: palette.accentHex }}
+                        className="absolute bottom-0 left-1/2 h-[3.5px] w-[44px] -translate-x-1/2 rounded-full"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <button
+              type="button"
+              onClick={() => setTagManagerOpen((v) => !v)}
+              title="动态添加、编辑或删除主题标签"
+              className={`inline-flex h-[26px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] transition-colors ${
+                tagManagerOpen
+                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-ink-btn)] font-medium text-[var(--dcc-ink-btn-fg)]'
+                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <Tag size={11} />
+              <span>管理标签</span>
+            </button>
+          </div>
         </header>
+
+        {/* Dynamic Topic Tags Editor Panel */}
+        {tagManagerOpen && (
+          <div
+            data-feed-tag-manager="true"
+            className="space-y-3 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] p-4 text-[12px]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-semibold text-[var(--dcc-text)]">
+                自定义动态主题标签（支持随时新增、重命名、修改关键词并实时拉取）
+              </div>
+              <button
+                type="button"
+                onClick={() => setTagManagerOpen(false)}
+                className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <X size={13.5} />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {tagDrafts.map((tag) => {
+                const isEditing = editingTagId === tag.id;
+                return (
+                  <div
+                    key={tag.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2"
+                  >
+                    {isEditing ? (
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                        <input
+                          value={tag.label}
+                          onChange={(e) =>
+                            setTagDrafts((prev) =>
+                              updateDynamicFeedTag(prev, tag.id, { label: e.target.value }),
+                            )
+                          }
+                          placeholder="标签显示名称"
+                          className="h-[28px] w-[140px] rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 text-[12px] text-[var(--dcc-text)]"
+                        />
+                        <input
+                          value={tag.keywords.join(', ')}
+                          onChange={(e) =>
+                            setTagDrafts((prev) =>
+                              updateDynamicFeedTag(prev, tag.id, { keywords: e.target.value }),
+                            )
+                          }
+                          placeholder="匹配与检索关键词（逗号分隔）"
+                          className="h-[28px] min-w-[180px] flex-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 font-mono-tabular text-[11px] text-[var(--dcc-text)]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setEditingTagId(null)}
+                          className="inline-flex h-[26px] items-center gap-1 rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] px-2 text-[11px] text-[var(--dcc-text)]"
+                        >
+                          <Check size={11.5} />
+                          <span>完成</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={tag.enabled}
+                          onChange={(e) =>
+                            setTagDrafts((prev) =>
+                              updateDynamicFeedTag(prev, tag.id, { enabled: e.target.checked }),
+                            )
+                          }
+                          className="h-3.5 w-3.5 accent-[var(--dcc-feed-accent)]"
+                        />
+                        <span
+                          className={`truncate font-medium ${
+                            tag.enabled
+                              ? 'text-[var(--dcc-text)]'
+                              : 'text-[var(--dcc-muted)] line-through'
+                          }`}
+                        >
+                          {tag.label}
+                        </span>
+                        <span className="truncate font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+                          [{tag.keywords.slice(0, 5).join(', ')}]
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => setEditingTagId(isEditing ? null : tag.id)}
+                        title="编辑标签名称与关键词"
+                        className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                      >
+                        <Pencil size={12.5} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={tagDrafts.length <= 1}
+                        onClick={() =>
+                          setTagDrafts((prev) => removeDynamicFeedTag(prev, tag.id))
+                        }
+                        title="删除标签"
+                        className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[#ef4444] disabled:opacity-35"
+                      >
+                        <Trash2 size={12.5} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Add New Dynamic Tag */}
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={newTagLabel}
+                onChange={(e) => setNewTagLabel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddDraftTag();
+                  }
+                }}
+                placeholder="新增标签名（如：3DGS 渲染 / UE5 PCG）"
+                className="h-[32px] w-[200px] rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[12px] text-[var(--dcc-text)]"
+              />
+              <input
+                value={newTagKeywords}
+                onChange={(e) => setNewTagKeywords(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddDraftTag();
+                  }
+                }}
+                placeholder="检索关键词（逗号分隔，如：gaussian, splatting, 3dgs）"
+                className="h-[32px] min-w-[200px] flex-1 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 font-mono-tabular text-[11px] text-[var(--dcc-text)]"
+              />
+              <button
+                type="button"
+                onClick={handleAddDraftTag}
+                disabled={!newTagLabel.trim()}
+                className="inline-flex h-[32px] items-center gap-1 rounded-[8px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3 text-[11.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-45"
+              >
+                <Plus size={12.5} />
+                <span>添加标签</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void resetFeedTopicTags()}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <RotateCcw size={11.5} />
+                <span>恢复默认标签</span>
+              </button>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveTags(false)}
+                  className="h-[30px] rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-3 text-[11.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                >
+                  仅保存标签
+                </button>
+                <button
+                  type="button"
+                  disabled={feedLoading}
+                  onClick={() => void handleSaveTags(true)}
+                  style={{ backgroundColor: palette.accentHex }}
+                  className="inline-flex h-[30px] items-center gap-1.5 rounded-full px-3.5 text-[11.5px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  <RefreshCw size={11.5} className={feedLoading ? 'animate-spin' : ''} />
+                  <span>保存并立即拉取</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Expandable Prompt-Driven Feed Curator Panel */}
         {curatorOpen && (
@@ -738,7 +1063,8 @@ export function FeedView() {
                   void refreshFeedWithPrompt(promptDraft.trim());
                   setCuratorOpen(false);
                 }}
-                className="inline-flex h-[30px] items-center gap-1.5 rounded-full bg-[#1d9bf0] px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                style={{ backgroundColor: palette.accentHex }}
+                className="inline-flex h-[30px] items-center gap-1.5 rounded-full px-3.5 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-50"
               >
                 <RefreshCw size={12} className={feedLoading ? 'animate-spin' : ''} />
                 <span>重排信息流</span>
@@ -750,11 +1076,19 @@ export function FeedView() {
         {/* Feed Stream Body */}
         {feedLoading && filteredItems.length === 0 ? (
           <div className="py-16 text-center text-[13.5px] text-[var(--dcc-muted)]">
-            正在根据提示词实时聚合最新技术与 DCC 热点…
+            正在根据动态标签与提示词实时聚合最新技术与 DCC 热点…
           </div>
         ) : filteredItems.length === 0 ? (
-          <div className="py-16 text-center text-[13.5px] text-[var(--dcc-muted)]">
-            当前分类暂无匹配动态，可切换顶部标签或调整提示词重新抓取。
+          <div className="space-y-3 py-16 text-center text-[13.5px] text-[var(--dcc-muted)]">
+            <div>当前标签暂无匹配动态，可点击刷新实时拉取或调整动态标签关键词。</div>
+            <button
+              type="button"
+              onClick={() => void loadFeed(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+            >
+              <RefreshCw size={12.5} />
+              <span>立即实时拉取</span>
+            </button>
           </div>
         ) : isXLayout ? (
           <div className="pb-12">
@@ -763,6 +1097,7 @@ export function FeedView() {
                 key={item.id}
                 item={item}
                 agentName={agentName}
+                theme={theme}
                 onLike={(it) => void toggleLikeFeedItem(it)}
                 onDiscuss={(it) =>
                   void discussFeedItemInChat({ ...it, actionKind: 'discuss' })
@@ -782,6 +1117,7 @@ export function FeedView() {
                 key={item.id}
                 item={item}
                 agentName={agentName}
+                theme={theme}
                 onLike={(it) => void toggleLikeFeedItem(it)}
                 onDiscuss={(it) => void discussFeedItemInChat(it)}
                 onOpenExternal={(url, title) => openBrowserTab(url, title)}

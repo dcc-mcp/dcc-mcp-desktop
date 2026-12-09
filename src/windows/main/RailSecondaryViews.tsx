@@ -25,6 +25,7 @@ import { ConversationDisplayCard } from './settings/ConversationDisplayCard';
 import { DccMcpBindingCard } from './settings/DccMcpBindingCard';
 import { DesktopUpdateCard } from './DesktopUpdateCard';
 import { EcosystemVersionsCard } from './settings/EcosystemVersionsCard';
+import { FeedSubscriptionSettingsCard } from './settings/FeedSubscriptionSettingsCard';
 import { MagpieMcpCard } from './settings/MagpieMcpCard';
 import { MobileHttpAccessCard } from './settings/MobileHttpAccessCard';
 import { WorkspaceModeSettingsCard } from './settings/WorkspaceModeSettingsCard';
@@ -548,7 +549,7 @@ export function RailSecondaryView() {
               onClick={() => setBotDrawerAgentId('voxy-lead')}
               className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
             >
-              飞书 / 钉钉 / 企微扫码通道 →
+              企微 / 微信 / 飞书 / 钉钉通道 →
             </button>
             <button
               type="button"
@@ -594,6 +595,9 @@ export function RailSecondaryView() {
 
         {/* 1. Mobile HTTP Single-Port Access & QR Pairing */}
         {showChannelsGroup && <MobileHttpAccessCard />}
+
+        {/* 1b. Live Feed Multi-Channel Subscription (Reuses WeCom / WeChat / Feishu / DingTalk / Webhook) */}
+        {showChannelsGroup && <FeedSubscriptionSettingsCard />}
 
         {/* 2. CueMesh Artifact MCP (Magpie Mode for Local Agents & Gateway #3069 Coexistence) */}
         {showRuntimeGroup && <MagpieMcpCard />}

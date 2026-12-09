@@ -43,6 +43,14 @@ import {
   emitBuddyEvent,
   getEcosystemStatus,
   hydrateSkill,
+  invokeNativeDeleteBotBinding,
+  invokeNativeDispatchFeedToChannels,
+  invokeNativeGetFeed,
+  invokeNativeListBotBindings,
+  invokeNativeRefreshFeed,
+  invokeNativeSaveBotBinding,
+  invokeNativeToggleFeedLike,
+  invokeNativeUpdateFeedPreferences,
   listProgressiveSkills,
   provisionAgent,
   scanLocalAgents,
@@ -50,6 +58,11 @@ import {
   togglePetWindow,
   triggerP0CaptureGate,
 } from '../api/workbenchCommands';
+import {
+  DEFAULT_FEED_TOPIC_TAGS,
+  mergeFeedItemsWithCache,
+  normalizeFeedPreferences,
+} from '../utils/feedManager';
 import { speakCompanionReply } from '../api/voiceClient';
 import i18n, { getLocaleMeta, normalizeLocaleCode, setAppLocale } from '../i18n';
 import type { DetectedAgent, IngressMode } from '../types/agent';
@@ -76,8 +89,11 @@ import type {
   ExecutionStep,
   ExternalAgentMemoryItem,
   FeedCuratedItem,
+  FeedDispatchReport,
   FeedLayoutMode,
   FeedPreferences,
+  FeedSubscriptionConfig,
+  FeedTopicTag,
   HydratedSkill,
   ImBotPlatform,
   LoadedWorkspaceFile,
@@ -600,6 +616,11 @@ export interface WorkbenchState {
   feedPreferences: FeedPreferences;
   feedFetchedAt: string | null;
   feedLoading: boolean;
+  feedFromCache: boolean;
+  feedInheritedFromLegacy: boolean;
+  feedFreshCount: number;
+  feedDispatching: boolean;
+  feedLastDispatchReport: FeedDispatchReport | null;
 
   // Personal Agent Floating Profile Card & Unified Audit Trace Logs
   agentProfileOpen: boolean;
@@ -800,6 +821,18 @@ export interface WorkbenchState {
   loadFeed: (force?: boolean) => Promise<void>;
   refreshFeedWithPrompt: (prompt: string, topics?: string[]) => Promise<void>;
   setFeedLayout: (layout: FeedLayoutMode) => Promise<void>;
+  saveFeedTopicTags: (
+    topicTags: FeedTopicTag[],
+    options?: { refresh?: boolean },
+  ) => Promise<void>;
+  resetFeedTopicTags: () => Promise<void>;
+  updateFeedSubscriptions: (patch: Partial<FeedSubscriptionConfig>) => Promise<void>;
+  dispatchFeedToChannels: (options?: {
+    channelIds?: string[];
+    topicFilter?: string;
+    limit?: number;
+  }) => Promise<FeedDispatchReport | null>;
+  refreshBotBindings: () => Promise<void>;
   toggleLikeFeedItem: (item: FeedCuratedItem) => Promise<void>;
   discussFeedItemInChat: (item: FeedCuratedItem) => Promise<void>;
   setAgentProfileOpen: (
@@ -976,6 +1009,9 @@ if (i18n.language !== initialLocale) {
 
 const initialDesktopWide =
   typeof window === 'undefined' ? true : window.innerWidth >= 1080;
+const initialCachedFeed = cuemeshClient.readLocalFeedCache();
+const initialFeedPrefs = cuemeshClient.readLocalFeedPrefs();
+const initialLocalBindings = cuemeshClient.readLocalBotBindings();
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
@@ -1031,7 +1067,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   specialistModalOpen: false,
   botDrawerAgentId: null,
-  botBindings: [],
+  botBindings: initialLocalBindings,
   cuemeshBots: [],
 
   ecosystem: null,
@@ -1138,16 +1174,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   personalMemoryGauge: null,
   personalMemory: null,
   externalMemories: [],
-  feedItems: [],
-  feedPreferences: {
-    prompt:
-      '关注 DCC-MCP、Blender / Houdini / Maya / UE5 智能体工作流、Rust 工具链与最新 AI Agent 开源动态；遇到值得借鉴的仓库请直接给出你能帮我做的落地建议。',
-    topics: ['DCC & 3D AI', 'MCP 生态', 'Agent & LLM', 'Rust & Graphics'],
-    layout: 'x',
-    likedIds: [],
-  },
-  feedFetchedAt: null,
+  feedItems: initialCachedFeed.items,
+  feedPreferences: initialFeedPrefs,
+  feedFetchedAt: initialCachedFeed.fetchedAt,
   feedLoading: false,
+  feedFromCache: initialCachedFeed.items.length > 0,
+  feedInheritedFromLegacy: false,
+  feedFreshCount: 0,
+  feedDispatching: false,
+  feedLastDispatchReport: null,
 
   agentProfileOpen: false,
   agentProfileTab: 'activity',
@@ -1450,11 +1485,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // 1. Connect to REAL CueMesh server (http://127.0.0.1:7474)
     try {
       await cuemeshClient.getRuntime();
+      const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
       const [agents, runtimeData, rawSessions, botBindings, bots] = await Promise.all([
         cuemeshClient.listAgents(),
         cuemeshClient.listRuntimes().catch(() => ({ runtimes: [], installedCommands: [] })),
         cuemeshClient.listSessions().catch(() => []),
-        cuemeshClient.listBotBindings().catch(() => []),
+        cuemeshClient.listBotBindings(nativeBindings).catch(() => []),
         cuemeshClient.listBots().catch(() => []),
       ]);
 
@@ -1791,7 +1827,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   saveBotBinding: async (binding) => {
     try {
-      const bindings = await cuemeshClient.saveBotBinding(binding);
+      const nativeBindings = await invokeNativeSaveBotBinding(binding).catch(() => null);
+      const bindings = nativeBindings
+        ? await cuemeshClient.listBotBindings(nativeBindings)
+        : await cuemeshClient.saveBotBinding(binding);
       set({ botBindings: bindings });
       get().showToast(i18n.t('bots.toastSaved', { name: binding.botName }));
     } catch (err) {
@@ -1801,10 +1840,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   deleteBotBinding: async (bindingId) => {
     try {
-      const bindings = await cuemeshClient.deleteBotBinding(bindingId);
-      set({ botBindings: bindings });
+      const nativeBindings = await invokeNativeDeleteBotBinding(bindingId).catch(() => null);
+      const bindings = nativeBindings
+        ? await cuemeshClient.listBotBindings(nativeBindings)
+        : await cuemeshClient.deleteBotBinding(bindingId);
+      set((s) => {
+        const nextSubs = s.feedPreferences.subscriptions
+          ? {
+              ...s.feedPreferences.subscriptions,
+              channelIds: s.feedPreferences.subscriptions.channelIds.filter(
+                (id) => id !== bindingId,
+              ),
+            }
+          : undefined;
+        return {
+          botBindings: bindings,
+          feedPreferences: nextSubs
+            ? { ...s.feedPreferences, subscriptions: nextSubs }
+            : s.feedPreferences,
+        };
+      });
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  refreshBotBindings: async () => {
+    try {
+      const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
+      const bindings = await cuemeshClient.listBotBindings(nativeBindings);
+      set({ botBindings: bindings });
+    } catch {
+      // Keep current bindings
     }
   },
 
@@ -4054,32 +4121,74 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   loadFeed: async (force = false) => {
     set({ feedLoading: true });
     try {
-      const resp = await cuemeshClient.getFeed(force);
+      const prevItems = get().feedItems;
+      const nativeResp = await invokeNativeGetFeed(force);
+      const resp = nativeResp ?? (await cuemeshClient.getFeed(force));
+      const normalizedPrefs = normalizeFeedPreferences(get().feedPreferences, resp.preferences);
+      const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
+      const fetchedAt = resp.fetchedAt || get().feedFetchedAt || new Date().toISOString();
+      cuemeshClient.writeLocalFeedCache({
+        fetchedAt,
+        preferences: normalizedPrefs,
+        items: merged.items,
+      });
       set({
-        feedItems: resp.items,
-        feedPreferences: resp.preferences,
-        feedFetchedAt: resp.fetchedAt,
+        feedItems: merged.items,
+        feedPreferences: normalizedPrefs,
+        feedFetchedAt: fetchedAt,
+        feedFromCache: Boolean(resp.fromCache),
+        feedInheritedFromLegacy: Boolean(resp.inheritedFromLegacy),
+        feedFreshCount: resp.freshCount ?? merged.freshCount,
         feedLoading: false,
       });
-    } catch {
+      if (force) {
+        const added = resp.freshCount ?? merged.freshCount;
+        get().showToast(
+          added > 0
+            ? `已实时拉取 ${added} 条新动态（共缓存 ${merged.items.length} 条）`
+            : `已完成实时检查，保留已缓存的 ${merged.items.length} 条历史动态`,
+        );
+      }
+    } catch (err) {
       set({ feedLoading: false });
+      if (force) {
+        get().showToast(err instanceof Error ? err.message : '动态刷新失败，已保留本地缓存');
+      }
     }
   },
 
   refreshFeedWithPrompt: async (prompt, topics) => {
     set({ feedLoading: true });
     try {
-      const resp = await cuemeshClient.refreshFeed({
+      const patch: Partial<FeedPreferences> = {
         prompt,
         ...(topics ? { topics } : {}),
+      };
+      const prevItems = get().feedItems;
+      const nativeResp = await invokeNativeRefreshFeed(patch);
+      const resp = nativeResp ?? (await cuemeshClient.refreshFeed(patch));
+      const normalizedPrefs = normalizeFeedPreferences(
+        { ...get().feedPreferences, ...patch },
+        resp.preferences,
+      );
+      const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
+      const fetchedAt = resp.fetchedAt || new Date().toISOString();
+      cuemeshClient.writeLocalFeedCache({
+        fetchedAt,
+        preferences: normalizedPrefs,
+        items: merged.items,
       });
       set({
-        feedItems: resp.items,
-        feedPreferences: resp.preferences,
-        feedFetchedAt: resp.fetchedAt,
+        feedItems: merged.items,
+        feedPreferences: normalizedPrefs,
+        feedFetchedAt: fetchedAt,
+        feedFromCache: Boolean(resp.fromCache),
+        feedFreshCount: resp.freshCount ?? merged.freshCount,
         feedLoading: false,
       });
-      get().showToast('已按提示词实时重排热点动态');
+      get().showToast(
+        `已按最新提示词实时刷新（新增 ${resp.freshCount ?? merged.freshCount} 条 · 共 ${merged.items.length} 条）`,
+      );
     } catch (err) {
       set({ feedLoading: false });
       get().showToast(err instanceof Error ? err.message : String(err));
@@ -4087,12 +4196,174 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   setFeedLayout: async (layout) => {
-    set((s) => ({ feedPreferences: { ...s.feedPreferences, layout } }));
+    const optimistic = normalizeFeedPreferences(get().feedPreferences, { layout });
+    set({ feedPreferences: optimistic });
     try {
-      const resp = await cuemeshClient.updateFeedPreferences({ layout, refresh: false });
-      set({ feedPreferences: resp.preferences });
+      const nativeResp = await invokeNativeUpdateFeedPreferences({ layout, refresh: false });
+      const resp =
+        nativeResp ?? (await cuemeshClient.updateFeedPreferences({ layout, refresh: false }));
+      const nextPrefs = normalizeFeedPreferences(optimistic, resp.preferences);
+      cuemeshClient.writeLocalFeedCache({
+        fetchedAt: get().feedFetchedAt || resp.fetchedAt,
+        preferences: nextPrefs,
+        items: get().feedItems,
+      });
+      set({ feedPreferences: nextPrefs });
     } catch {
       // Keep optimistic layout
+    }
+  },
+
+  saveFeedTopicTags: async (topicTags, options) => {
+    const shouldRefresh = Boolean(options?.refresh);
+    const optimisticPrefs = normalizeFeedPreferences(get().feedPreferences, {
+      topicTags,
+      topics: topicTags.filter((t) => t.enabled).map((t) => t.id),
+    });
+    const retagged = mergeFeedItemsWithCache(get().feedItems, [], optimisticPrefs);
+    set({
+      feedPreferences: optimisticPrefs,
+      feedItems: retagged.items,
+      feedLoading: shouldRefresh,
+    });
+    try {
+      const patch = {
+        topicTags: optimisticPrefs.topicTags,
+        topics: optimisticPrefs.topics,
+        refresh: shouldRefresh,
+      };
+      const nativeResp = await invokeNativeUpdateFeedPreferences(patch);
+      const resp = nativeResp ?? (await cuemeshClient.updateFeedPreferences(patch));
+      const nextPrefs = normalizeFeedPreferences(optimisticPrefs, resp.preferences);
+      const merged = mergeFeedItemsWithCache(get().feedItems, resp.items ?? [], nextPrefs);
+      const fetchedAt = resp.fetchedAt || get().feedFetchedAt || new Date().toISOString();
+      cuemeshClient.writeLocalFeedCache({
+        fetchedAt,
+        preferences: nextPrefs,
+        items: merged.items,
+      });
+      set({
+        feedPreferences: nextPrefs,
+        feedItems: merged.items,
+        feedFetchedAt: fetchedAt,
+        feedFreshCount: resp.freshCount ?? merged.freshCount,
+        feedLoading: false,
+      });
+      get().showToast(
+        shouldRefresh
+          ? `已更新动态标签并实时拉取（新增 ${resp.freshCount ?? merged.freshCount} 条）`
+          : '已保存自定义动态标签',
+      );
+    } catch (err) {
+      set({ feedLoading: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  resetFeedTopicTags: async () => {
+    const defaults = DEFAULT_FEED_TOPIC_TAGS.map((t) => ({
+      ...t,
+      keywords: [...t.keywords],
+    }));
+    await get().saveFeedTopicTags(defaults, { refresh: false });
+  },
+
+  updateFeedSubscriptions: async (patch) => {
+    const currentSubs = get().feedPreferences.subscriptions;
+    const optimisticPrefs = normalizeFeedPreferences(get().feedPreferences, {
+      subscriptions: {
+        enabled: currentSubs?.enabled ?? false,
+        channelIds: currentSubs?.channelIds ?? [],
+        topicIds: currentSubs?.topicIds ?? [],
+        autoPushOnRefresh: currentSubs?.autoPushOnRefresh ?? false,
+        maxItemsPerPush: currentSubs?.maxItemsPerPush ?? 5,
+        scheduleExpr: currentSubs?.scheduleExpr ?? '0 9 * * 1-5',
+        lastDispatchedAt: currentSubs?.lastDispatchedAt ?? null,
+        ...patch,
+      },
+    });
+    set({ feedPreferences: optimisticPrefs });
+    try {
+      const nativeResp = await invokeNativeUpdateFeedPreferences({
+        subscriptions: optimisticPrefs.subscriptions,
+        refresh: false,
+      });
+      const resp =
+        nativeResp ??
+        (await cuemeshClient.updateFeedPreferences({
+          subscriptions: optimisticPrefs.subscriptions,
+          refresh: false,
+        }));
+      const nextPrefs = normalizeFeedPreferences(optimisticPrefs, resp.preferences);
+      cuemeshClient.writeLocalFeedCache({
+        fetchedAt: get().feedFetchedAt || resp.fetchedAt,
+        preferences: nextPrefs,
+        items: get().feedItems,
+      });
+      set({ feedPreferences: nextPrefs });
+    } catch {
+      // Keep optimistic local preference
+    }
+  },
+
+  dispatchFeedToChannels: async (options) => {
+    set({ feedDispatching: true });
+    try {
+      const nativeReport = await invokeNativeDispatchFeedToChannels(options);
+      if (nativeReport) {
+        set((s) => ({
+          feedDispatching: false,
+          feedLastDispatchReport: nativeReport,
+          feedPreferences: normalizeFeedPreferences(s.feedPreferences, {
+            subscriptions: {
+              ...(s.feedPreferences.subscriptions ?? {
+                enabled: true,
+                channelIds: [],
+                topicIds: [],
+                autoPushOnRefresh: false,
+                maxItemsPerPush: 5,
+                scheduleExpr: '0 9 * * 1-5',
+              }),
+              lastDispatchedAt: nativeReport.dispatchedAt,
+            },
+          }),
+        }));
+        const okCount = nativeReport.results.filter((r) => r.delivered).length;
+        get().showToast(
+          okCount > 0
+            ? `已通过共享渠道推送 ${nativeReport.itemCount} 条动态至 ${okCount}/${nativeReport.results.length} 个通道`
+            : `动态推送未送达（${nativeReport.results[0]?.error || '请检查通道 Webhook / 连接状态'}）`,
+        );
+        void get().refreshBotBindings();
+        return nativeReport;
+      }
+
+      // Non-Tauri browser fallback reusing CueMesh `/api/v1/channels/{id}/messages`
+      const targetIds =
+        options?.channelIds && options.channelIds.length > 0
+          ? options.channelIds
+          : get().feedPreferences.subscriptions?.channelIds ?? [];
+      const selectedBindings = get().botBindings.filter((b) => targetIds.includes(b.id));
+      if (selectedBindings.length === 0) {
+        throw new Error('请先勾选至少一个已绑定的通道（企微 / 微信 / 飞书 / 钉钉）');
+      }
+      const report = await cuemeshClient.dispatchFeedDigestViaCueMeshChannels(
+        get().feedItems,
+        selectedBindings,
+        options?.limit ?? get().feedPreferences.subscriptions?.maxItemsPerPush ?? 5,
+      );
+      set({ feedDispatching: false, feedLastDispatchReport: report });
+      const okCount = report.results.filter((r) => r.delivered).length;
+      get().showToast(
+        okCount > 0
+          ? `已推送 ${report.itemCount} 条动态至 ${okCount}/${report.results.length} 个通道`
+          : `动态推送未送达（${report.results[0]?.error || '请检查通道配置'}）`,
+      );
+      return report;
+    } catch (err) {
+      set({ feedDispatching: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
     }
   },
 
@@ -4102,7 +4373,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       feedItems: s.feedItems.map((it) => (it.id === item.id ? { ...it, liked: nextLiked } : it)),
     }));
     try {
-      await cuemeshClient.toggleFeedLike(item.id, item);
+      const nativeRes = await invokeNativeToggleFeedLike(item.id);
+      const res = nativeRes ?? (await cuemeshClient.toggleFeedLike(item.id, item));
+      set((s) => ({
+        feedPreferences: normalizeFeedPreferences(s.feedPreferences, { likedIds: res.likedIds }),
+      }));
       if (nextLiked) {
         void get().refreshPersonalMemory();
       }

@@ -3,10 +3,19 @@ import {
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import {
+  FEED_CACHE_STORAGE_KEY,
+  FEED_PREFS_STORAGE_KEY,
+  LEGACY_FEED_PREFS_STORAGE_KEY,
+  formatFeedDigestMarkdown,
+  mergeFeedItemsWithCache,
+  normalizeFeedPreferences,
+} from '../utils/feedManager';
 import type {
   ActivePersonalLane,
   AutonomousTaskItem,
   BotChannelBinding,
+  ChannelDispatchResult,
   CueMeshAgentProfile,
   CueMeshBotJob,
   CueMeshRuntimeEntry,
@@ -18,6 +27,7 @@ import type {
   ExternalAgentMemoryItem,
   FederationSyncStatus,
   FeedCuratedItem,
+  FeedDispatchReport,
   FeedPreferences,
   FeedResponse,
   ImBotPlatform,
@@ -694,19 +704,59 @@ export class CueMeshClient {
   }
 
   // ============================================================================
-  // Studio Bridge: Real IM Bot Channel Bindings (Feishu / DingTalk / WeCom)
+  // Shared IM Bot Channel Bindings (WeCom / WeChat / Feishu / DingTalk / Webhook)
   // ============================================================================
 
-  async listBotBindings(): Promise<BotChannelBinding[]> {
+  readLocalBotBindings(): BotChannelBinding[] {
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = window.localStorage.getItem('dcc_buddy_bot_bindings_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as unknown;
+          if (Array.isArray(parsed)) return parsed as BotChannelBinding[];
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return [];
+  }
+
+  writeLocalBotBindings(bindings: BotChannelBinding[]): void {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('dcc_buddy_bot_bindings_v1', JSON.stringify(bindings));
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  async listBotBindings(nativeBindings?: BotChannelBinding[] | null): Promise<BotChannelBinding[]> {
+    const byId = new Map<string, BotChannelBinding>();
+    const addAll = (items: BotChannelBinding[]) => {
+      for (const item of items) {
+        if (item?.id) byId.set(item.id, item);
+      }
+    };
+
+    addAll(this.readLocalBotBindings());
+    if (Array.isArray(nativeBindings)) {
+      addAll(nativeBindings);
+    }
+
     try {
       const resp = await fetch(`${this.studioBridgeUrl}/api/bot-bindings`);
       if (resp.ok) {
         const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
-        return Array.isArray(body.bindings) ? body.bindings : [];
+        if (Array.isArray(body.bindings)) {
+          addAll(body.bindings);
+        }
       }
     } catch {
-      // Fall back to direct CueMesh /api/v1/channels
+      // Studio bridge optional in pure Tauri + embedded CueMesh mode
     }
+
     try {
       const { data } = await this.requestJson<{
         channels?: Array<{
@@ -716,51 +766,155 @@ export class CueMeshClient {
           status?: { configured?: boolean };
         }>;
       }>('/api/v1/channels');
-      return (data?.channels ?? []).map((ch) => ({
-        id: ch.id,
-        agentId: ch.route?.default_agent || 'voxy-lead',
-        platform: ch.route?.platform || (ch.type === 'wecom' ? 'wecom' : 'feishu'),
-        botName: ch.route?.bot_name || ch.id,
-        cuemeshChannelId: ch.type === 'bridge' ? ch.id : null,
-        appId: '',
-        webhookUrl: '',
-        secretSign: '',
-        verificationToken: '',
-        enabled: Boolean(ch.status?.configured),
-        autoReply: true,
-        callbackUrl: `${this.baseUrl}/api/v1/channels/${ch.id}/ingress`,
-        lastStatus: ch.status?.configured ? 'ready' : 'unconfigured',
-      }));
+      for (const ch of data?.channels ?? []) {
+        if (byId.has(ch.id)) continue;
+        const resolvedPlatform: ImBotPlatform =
+          ch.route?.platform ||
+          (ch.type === 'wecom'
+            ? 'wecom'
+            : ch.type === 'wechat'
+              ? 'wechat'
+              : ch.type === 'dingtalk'
+                ? 'dingtalk'
+                : 'feishu');
+        byId.set(ch.id, {
+          id: ch.id,
+          agentId: ch.route?.default_agent || 'voxy-lead',
+          platform: resolvedPlatform,
+          botName: ch.route?.bot_name || ch.id,
+          cuemeshChannelId: ch.id,
+          appId: '',
+          webhookUrl: '',
+          secretSign: '',
+          verificationToken: '',
+          enabled: Boolean(ch.status?.configured ?? true),
+          autoReply: true,
+          callbackUrl: `${this.baseUrl}/api/v1/channels/${ch.id}/ingress`,
+          lastStatus: ch.status?.configured ? 'ready' : 'unconfigured',
+        });
+      }
     } catch {
-      return [];
+      // CueMesh channels endpoint optional
     }
+
+    const merged = Array.from(byId.values());
+    if (merged.length > 0) {
+      this.writeLocalBotBindings(merged);
+    }
+    return merged;
   }
 
   async saveBotBinding(
     binding: Partial<BotChannelBinding> & { agentId: string; platform: ImBotPlatform; botName: string },
   ): Promise<BotChannelBinding[]> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/bot-bindings`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(binding),
-    });
-    if (!resp.ok) {
-      throw new Error(`Save bot binding HTTP ${resp.status}`);
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/bot-bindings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(binding),
+      });
+      if (resp.ok) {
+        const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
+        const list = Array.isArray(body.bindings) ? body.bindings : [];
+        this.writeLocalBotBindings(list);
+        return list;
+      }
+    } catch {
+      // Fall back to local storage persistence when standalone bridge is absent
     }
-    const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
-    return Array.isArray(body.bindings) ? body.bindings : [];
+    const existing = this.readLocalBotBindings();
+    const id = binding.id || `bot_${binding.platform}_${Date.now().toString(36)}`;
+    const record: BotChannelBinding = {
+      id,
+      agentId: binding.agentId || 'voxy-lead',
+      platform: binding.platform,
+      botName: binding.botName,
+      cuemeshChannelId: binding.cuemeshChannelId ?? null,
+      appId: binding.appId || '',
+      webhookUrl: binding.webhookUrl || '',
+      secretSign: binding.secretSign || '',
+      verificationToken: binding.verificationToken || '',
+      enabled: binding.enabled ?? true,
+      autoReply: binding.autoReply ?? true,
+      callbackUrl: binding.callbackUrl || `${this.baseUrl}/api/v1/channels/${id}/ingress`,
+      lastStatus: binding.webhookUrl ? 'ready' : 'local_only',
+    };
+    const next = existing.some((b) => b.id === id)
+      ? existing.map((b) => (b.id === id ? record : b))
+      : [...existing, record];
+    this.writeLocalBotBindings(next);
+    return next;
   }
 
   async deleteBotBinding(bindingId: string): Promise<BotChannelBinding[]> {
-    const resp = await fetch(
-      `${this.studioBridgeUrl}/api/bot-bindings/${encodeURIComponent(bindingId)}`,
-      { method: 'DELETE' },
-    );
-    if (!resp.ok) {
-      throw new Error(`Delete bot binding HTTP ${resp.status}`);
+    try {
+      const resp = await fetch(
+        `${this.studioBridgeUrl}/api/bot-bindings/${encodeURIComponent(bindingId)}`,
+        { method: 'DELETE' },
+      );
+      if (resp.ok) {
+        const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
+        const list = Array.isArray(body.bindings) ? body.bindings : [];
+        this.writeLocalBotBindings(list);
+        return list;
+      }
+    } catch {
+      // Fall back to local persistence
     }
-    const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
-    return Array.isArray(body.bindings) ? body.bindings : [];
+    const next = this.readLocalBotBindings().filter((b) => b.id !== bindingId);
+    this.writeLocalBotBindings(next);
+    return next;
+  }
+
+  async dispatchFeedDigestViaCueMeshChannels(
+    items: FeedCuratedItem[],
+    bindings: BotChannelBinding[],
+    maxItems = 5,
+  ): Promise<FeedDispatchReport> {
+    const { title, markdown } = formatFeedDigestMarkdown(items, maxItems);
+    const results: ChannelDispatchResult[] = [];
+    for (const binding of bindings) {
+      const channelId = binding.cuemeshChannelId || binding.id;
+      try {
+        const resp = await fetch(
+          `${this.baseUrl}/api/v1/channels/${encodeURIComponent(channelId)}/messages`,
+          {
+            method: 'POST',
+            headers: this.headers(true),
+            credentials: 'include',
+            body: JSON.stringify({
+              text: `${title}\n\n${markdown}`,
+              session_id: binding.sessionId ?? null,
+            }),
+          },
+        );
+        results.push({
+          bindingId: binding.id,
+          botName: binding.botName,
+          platform: binding.platform,
+          delivered: resp.ok,
+          httpStatus: resp.status,
+          transport: 'cuemesh-channel',
+          error: resp.ok ? null : `HTTP ${resp.status}`,
+        });
+      } catch (err) {
+        results.push({
+          bindingId: binding.id,
+          botName: binding.botName,
+          platform: binding.platform,
+          delivered: false,
+          httpStatus: null,
+          transport: 'cuemesh-channel',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+    return {
+      ok: results.some((r) => r.delivered),
+      dispatchedAt: new Date().toISOString(),
+      itemCount: Math.min(items.length, maxItems),
+      results,
+    };
   }
 
   async testBotBindingDispatch(params: {
@@ -1475,28 +1629,25 @@ export class CueMeshClient {
   }
 
   // ==========================================================================
-  // Real Prompt-Curated Live Feed (`/api/feed`)
+  // Real Prompt-Curated Live Feed (`/api/feed` + Persistent Local Cache)
   // ==========================================================================
 
-  private readLocalFeedPrefs(patch?: Partial<FeedPreferences>): FeedPreferences {
+  readLocalFeedPrefs(patch?: Partial<FeedPreferences>): FeedPreferences {
     let saved: Partial<FeedPreferences> = {};
     try {
       if (typeof window !== 'undefined') {
-        const raw = window.localStorage.getItem('dcc_buddy_feed_prefs_v1');
+        const raw =
+          window.localStorage.getItem(FEED_PREFS_STORAGE_KEY) ||
+          window.localStorage.getItem(LEGACY_FEED_PREFS_STORAGE_KEY);
         if (raw) saved = JSON.parse(raw) as Partial<FeedPreferences>;
       }
     } catch {
       // Ignore restricted storage
     }
-    const next: FeedPreferences = {
-      prompt: patch?.prompt ?? saved.prompt ?? 'DCC Pipeline, USD/OpenUSD, Blender, Maya, Houdini, AI Agents',
-      topics: patch?.topics ?? saved.topics ?? ['DCC-MCP', 'OpenUSD', 'Blender', 'Maya', 'Houdini'],
-      layout: patch?.layout ?? saved.layout ?? 'x',
-      likedIds: patch?.likedIds ?? saved.likedIds ?? [],
-    };
+    const next = normalizeFeedPreferences(saved, patch);
     try {
       if (typeof window !== 'undefined') {
-        window.localStorage.setItem('dcc_buddy_feed_prefs_v1', JSON.stringify(next));
+        window.localStorage.setItem(FEED_PREFS_STORAGE_KEY, JSON.stringify(next));
       }
     } catch {
       // Ignore
@@ -1504,61 +1655,174 @@ export class CueMeshClient {
     return next;
   }
 
+  readLocalFeedCache(): { fetchedAt: string | null; items: FeedCuratedItem[] } {
+    try {
+      if (typeof window !== 'undefined') {
+        const raw = window.localStorage.getItem(FEED_CACHE_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as {
+            fetchedAt?: string;
+            items?: FeedCuratedItem[];
+          };
+          return {
+            fetchedAt: parsed.fetchedAt ?? null,
+            items: Array.isArray(parsed.items) ? parsed.items : [],
+          };
+        }
+      }
+    } catch {
+      // Ignore restricted storage
+    }
+    return { fetchedAt: null, items: [] };
+  }
+
+  writeLocalFeedCache(payload: {
+    fetchedAt: string;
+    preferences: FeedPreferences;
+    items: FeedCuratedItem[];
+  }): void {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(
+          FEED_PREFS_STORAGE_KEY,
+          JSON.stringify(normalizeFeedPreferences(payload.preferences)),
+        );
+        window.localStorage.setItem(
+          FEED_CACHE_STORAGE_KEY,
+          JSON.stringify({
+            fetchedAt: payload.fetchedAt,
+            items: payload.items,
+          }),
+        );
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
   async getFeed(refresh = false): Promise<FeedResponse> {
+    const cached = this.readLocalFeedCache();
+    const localPrefs = this.readLocalFeedPrefs();
     try {
       const resp = await fetch(
         `${this.studioBridgeUrl}/api/feed${refresh ? '?refresh=1' : ''}`,
       );
-      if (resp.ok) return (await resp.json()) as FeedResponse;
+      if (resp.ok) {
+        const body = (await resp.json()) as FeedResponse;
+        const prefs = normalizeFeedPreferences(localPrefs, body.preferences);
+        const merged = mergeFeedItemsWithCache(cached.items, body.items ?? [], prefs);
+        const result: FeedResponse = {
+          ...body,
+          ok: true,
+          fetchedAt: body.fetchedAt || new Date().toISOString(),
+          fromCache: Boolean(body.fromCache),
+          freshCount: merged.freshCount,
+          totalCachedCount: merged.items.length,
+          preferences: prefs,
+          items: merged.items,
+        };
+        this.writeLocalFeedCache(result);
+        return result;
+      }
     } catch {
-      // Fall back to local curated feed state when standalone bridge is absent
+      // Fall back to persistent local cache when standalone bridge is absent
     }
+    const merged = mergeFeedItemsWithCache(cached.items, [], localPrefs);
     return {
       ok: true,
-      fetchedAt: new Date().toISOString(),
-      preferences: this.readLocalFeedPrefs(),
-      items: [],
+      fetchedAt: cached.fetchedAt || new Date().toISOString(),
+      fromCache: merged.items.length > 0,
+      freshCount: 0,
+      totalCachedCount: merged.items.length,
+      preferences: localPrefs,
+      items: merged.items,
     };
   }
 
   async refreshFeed(patch?: Partial<FeedPreferences>): Promise<FeedResponse> {
+    const cached = this.readLocalFeedCache();
+    const prefs = this.readLocalFeedPrefs(patch);
     try {
       const resp = await fetch(`${this.studioBridgeUrl}/api/feed/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch ?? {}),
       });
-      if (resp.ok) return (await resp.json()) as FeedResponse;
+      if (resp.ok) {
+        const body = (await resp.json()) as FeedResponse;
+        const nextPrefs = normalizeFeedPreferences(prefs, body.preferences);
+        const merged = mergeFeedItemsWithCache(cached.items, body.items ?? [], nextPrefs);
+        const result: FeedResponse = {
+          ...body,
+          ok: true,
+          fetchedAt: body.fetchedAt || new Date().toISOString(),
+          fromCache: false,
+          freshCount: merged.freshCount,
+          totalCachedCount: merged.items.length,
+          preferences: nextPrefs,
+          items: merged.items,
+        };
+        this.writeLocalFeedCache(result);
+        return result;
+      }
     } catch {
-      // Fall back to local preferences
+      // Preserve cached items if live bridge is unavailable
     }
+    const merged = mergeFeedItemsWithCache(cached.items, [], prefs);
     return {
       ok: true,
-      fetchedAt: new Date().toISOString(),
-      preferences: this.readLocalFeedPrefs(patch),
-      items: [],
+      fetchedAt: cached.fetchedAt || new Date().toISOString(),
+      fromCache: merged.items.length > 0,
+      freshCount: 0,
+      totalCachedCount: merged.items.length,
+      preferences: prefs,
+      items: merged.items,
     };
   }
 
   async updateFeedPreferences(
     patch: Partial<FeedPreferences> & { refresh?: boolean },
   ): Promise<FeedResponse> {
+    const cached = this.readLocalFeedCache();
+    const prefs = this.readLocalFeedPrefs(patch);
     try {
       const resp = await fetch(`${this.studioBridgeUrl}/api/feed/preferences`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(patch),
       });
-      if (resp.ok) return (await resp.json()) as FeedResponse;
+      if (resp.ok) {
+        const body = (await resp.json()) as FeedResponse;
+        const nextPrefs = normalizeFeedPreferences(prefs, body.preferences);
+        const merged = mergeFeedItemsWithCache(cached.items, body.items ?? [], nextPrefs);
+        const result: FeedResponse = {
+          ...body,
+          ok: true,
+          fetchedAt: body.fetchedAt || cached.fetchedAt || new Date().toISOString(),
+          fromCache: !patch.refresh,
+          freshCount: merged.freshCount,
+          totalCachedCount: merged.items.length,
+          preferences: nextPrefs,
+          items: merged.items,
+        };
+        this.writeLocalFeedCache(result);
+        return result;
+      }
     } catch {
-      // Fall back to local preferences
+      // Persist updated preferences & re-classified cached items locally
     }
-    return {
+    const merged = mergeFeedItemsWithCache(cached.items, [], prefs);
+    const result: FeedResponse = {
       ok: true,
-      fetchedAt: new Date().toISOString(),
-      preferences: this.readLocalFeedPrefs(patch),
-      items: [],
+      fetchedAt: cached.fetchedAt || new Date().toISOString(),
+      fromCache: merged.items.length > 0,
+      freshCount: 0,
+      totalCachedCount: merged.items.length,
+      preferences: prefs,
+      items: merged.items,
     };
+    this.writeLocalFeedCache(result);
+    return result;
   }
 
   async toggleFeedLike(
@@ -1580,9 +1844,17 @@ export class CueMeshClient {
     const current = this.readLocalFeedPrefs();
     const exists = current.likedIds.includes(id);
     const likedIds = exists
-      ? current.likedIds.filter((item) => item !== id)
+      ? current.likedIds.filter((x) => x !== id)
       : [...current.likedIds, id];
-    this.readLocalFeedPrefs({ likedIds });
+    const nextPrefs = this.readLocalFeedPrefs({ likedIds });
+    const cached = this.readLocalFeedCache();
+    if (cached.items.length > 0) {
+      this.writeLocalFeedCache({
+        fetchedAt: cached.fetchedAt || new Date().toISOString(),
+        preferences: nextPrefs,
+        items: cached.items.map((it) => (it.id === id ? { ...it, liked: !exists } : it)),
+      });
+    }
     return { ok: true, id, liked: !exists, likedIds };
   }
 
