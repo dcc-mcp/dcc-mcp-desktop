@@ -6,7 +6,7 @@
     "bcp47": "zh-CN"
   },
   "personas": {
-    "classic": "经典 Voxy",
+    "classic": "经典 Buddy",
     "fold": "折角团",
     "classicDesc": "青蓝双层体素皇冠 · 主控巡检款",
     "foldDesc": "暖奶油折角糯团 · 治愈陪伴款",
@@ -32,12 +32,12 @@
     "pet": "显示 / 隐藏独立桌宠",
     "settings": "全局偏好设置",
     "extHeader": "扩展面板",
-    "switchPersona": "切换官方形象 (经典 Voxy / 折角团)",
+    "switchPersona": "切换官方形象 (经典 Buddy / 折角团)",
     "agentProvisioning": "Agent .bak 备份注入管理",
     "voiceAndTheme": "语音与主题亮度"
   },
   "sidebar": {
-    "switchPersonaHint": "点击切换官方双形象：经典 Voxy / 折角团",
+    "switchPersonaHint": "点击切换官方双形象：经典 Buddy / 折角团",
     "searchFilter": "搜索会话或专员",
     "searchPlaceholder": "搜索会话、专员或实例…",
     "newConversation": "新聊天",
@@ -132,7 +132,7 @@
     "bindBotBtn": "绑定飞书/钉钉",
     "langSwitchTitle": "切换界面语言",
     "toggleRightPaneTitle": "展开 / 收起右侧检查器与内置浏览器",
-    "switchHeroTitle": "点击切换官方伴侣形象：经典 Voxy / 折角团",
+    "switchHeroTitle": "点击切换官方伴侣形象：经典 Buddy / 折角团",
     "cuemeshLiveBadge": "CueMesh v1 · 真实会话流",
     "cuemeshOfflineBadge": "CueMesh 未连接 · 请检查 :7474 服务",
     "handoffLine": "已连接 {{agent}} · 支持 @引用文件/DCC 实例、$调用技能与多专员协同",
@@ -213,7 +213,7 @@
     "uninstallRestore": "✓ 已注入桥接 (点击恢复 .bak)",
     "backupInject": "备份并注入",
     "settingsTitle": "全局偏好设置",
-    "settingsDesc": "遵循 Matte Dark 简约工业质感规范；桌宠仅保留官方自研双形象「经典 Voxy」与「折角团」。",
+    "settingsDesc": "遵循 Matte Dark 简约工业质感规范；支持自定义「{{name}}」全局名称、形象外观并同步全部描述配置与记忆。",
     "officialPersonasHeader": "官方伴侣形象 (Official Companion Personas)",
     "standalonePetDesc": "独立无边框置顶桌宠窗口",
     "togglePetBtn": "打开 / 切换独立桌宠窗口",

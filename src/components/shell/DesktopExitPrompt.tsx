@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Minimize2, Power, ShieldCheck, X } from 'lucide-react';
 import { isTauriRuntime, quitApp, windowHide } from '../../api/workbenchCommands';
+import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
 export type DesktopCloseBehavior = 'ask' | 'minimize_to_tray' | 'quit_app';
 
@@ -142,7 +143,9 @@ export function DesktopExitPromptModal() {
               id="dcc-exit-dialog-title"
               className="text-[15.5px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)]"
             >
-              {mode === 'confirm_quit' ? '彻底退出 DCC Buddy？' : '关闭 DCC Buddy 窗口'}
+              {mode === 'confirm_quit'
+                ? `彻底退出 ${useWorkbenchStore.getState().buddyName}？`
+                : `关闭 ${useWorkbenchStore.getState().buddyName} 窗口`}
             </h2>
             <p className="text-[12.5px] leading-[1.55] text-[var(--dcc-muted)]">
               {mode === 'confirm_quit'

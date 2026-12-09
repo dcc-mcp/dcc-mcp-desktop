@@ -30,6 +30,7 @@ import {
 import { VoxyAvatar } from '../../components/VoxyMascot';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { FeedCuratedItem, FeedTopicTag } from '../../types/workbench';
+import { normalizeFeedProposalSource } from '../../utils/buddyIdentity';
 import {
   addDynamicFeedTag,
   filterFeedItemsByTopic,
@@ -533,7 +534,7 @@ function RedNoteGridCard({
           <div className="flex min-w-0 items-center gap-1.5">
             <VoxyAvatar skin={skin} size={15} />
             <span className="truncate">
-              {(item.metrics.source || agentName).replace(/^Voxy\b/i, agentName)}
+              {normalizeFeedProposalSource(item.metrics.source, agentName)}
             </span>
           </div>
 
@@ -565,7 +566,7 @@ function RedNoteGridCard({
 export function FeedView() {
   const {
     theme,
-    runtimeConfig,
+    buddyName,
     feedItems,
     feedPreferences,
     feedFetchedAt,
@@ -604,7 +605,7 @@ export function FeedView() {
   const [activeTopic, setActiveTopic] = useState('全部');
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = buddyName;
   const isXLayout = feedPreferences.layout !== 'xiaohongshu';
 
   const handleContextLink = (e: React.MouseEvent, url: string, label: string) => {

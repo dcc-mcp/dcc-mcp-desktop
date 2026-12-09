@@ -13,6 +13,7 @@ import { subscribeArtifactWorkspaceEvents } from '../../api/artifactsClient';
 import {
   isTauriRuntime,
   subscribeBuddyEvents,
+  subscribeBuddyIdentityChanged,
   subscribeCloseRequestedEvents,
   subscribeMainRouteEvents,
   subscribeSidebarBrowserEvents,
@@ -56,7 +57,7 @@ export default function MainWorkbench() {
     layoutOverrides,
     skin,
     oraPhase,
-    runtimeConfig,
+    buddyName,
     agentProfileOpen,
     sidebarCollapsed,
     rightPaneCollapsed,
@@ -202,6 +203,10 @@ export default function MainWorkbench() {
       useWorkbenchStore.getState().applySidebarBrowserEvent(evt);
     });
 
+    const unlistenBuddyIdentityPromise = subscribeBuddyIdentityChanged((report) => {
+      useWorkbenchStore.getState().applyBuddyIdentitySync(report);
+    });
+
     return () => {
       window.removeEventListener('keydown', onGlobalKeyDown);
       unlistenArtifacts();
@@ -209,6 +214,7 @@ export default function MainWorkbench() {
       void unlistenRoutePromise.then((fn) => fn());
       void unlistenCloseRequestedPromise.then((fn) => fn());
       void unlistenSidebarBrowserPromise.then((fn) => fn());
+      void unlistenBuddyIdentityPromise.then((fn) => fn());
     };
   }, [bootstrapEcosystem, setSkin, setRailView, setFilePickerOpen, openArtifactTab]);
 
@@ -291,7 +297,7 @@ export default function MainWorkbench() {
           >
             <VoxyAvatar skin={skin} size={24} animated active={oraPhase !== 'idle'} />
             <span className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
-              {runtimeConfig?.agentName || '光仔'}
+              {buddyName}
             </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
               <Smartphone size={10} />
@@ -401,7 +407,7 @@ export default function MainWorkbench() {
           <div className="flex items-center gap-2">
             <VoxyAvatar skin={skin} size={24} animated active={oraPhase !== 'idle'} />
             <span className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
-              {runtimeConfig?.agentName || 'Voxy'}
+              {buddyName}
             </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
               <DccBrandLogo dccApp={auroraDockMeta.dcc} size={11} />

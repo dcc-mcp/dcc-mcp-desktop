@@ -21,6 +21,7 @@ import {
   resolveAgentDisplayName,
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
+import { parseIdentityMdName } from '../../utils/buddyIdentity';
 import type { ExternalAgentMemoryItem, PersonalEpisodeSummary } from '../../types/workbench';
 
 type MemoryTabId = 'core' | 'topics' | 'rollouts' | 'federation';
@@ -36,12 +37,17 @@ const ORIGIN_HOSTS = getOriginHostOptions();
 
 export function PersonalMemoryView() {
   const {
+    buddyName,
+    buddyIdentity,
+    buddyIdentityVerification,
     runtimeConfig,
     cuemeshAgents,
     leadAgentId,
     personalMemory,
     externalMemories,
     refreshPersonalMemory,
+    renameBuddy,
+    verifyBuddyIdentityMemory,
     compactNowPersonalTimeline,
     importExternalMemory,
     showToast,
@@ -103,7 +109,17 @@ export function PersonalMemoryView() {
         expectedHash: editorHash || undefined,
       });
       setEditorHash(res.hash);
-      await refreshPersonalMemory();
+      if (selectedFilePath.toUpperCase() === 'IDENTITY.MD') {
+        const parsedName = parseIdentityMdName(editorText);
+        if (parsedName && parsedName !== buddyName) {
+          await renameBuddy(parsedName);
+        } else {
+          await refreshPersonalMemory();
+          await verifyBuddyIdentityMemory();
+        }
+      } else {
+        await refreshPersonalMemory();
+      }
       showToast(`已保存 ${selectedFilePath}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err));
@@ -212,6 +228,7 @@ export function PersonalMemoryView() {
   }, [externalMemories, extFilter]);
 
   const agentDisplayName = resolveAgentDisplayName({
+    buddyIdentity,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,
@@ -235,6 +252,15 @@ export function PersonalMemoryView() {
           </div>
 
           <div className="flex items-center gap-2">
+            {buddyIdentityVerification && (
+              <span
+                data-testid="memory-identity-sync-pill"
+                className="inline-flex h-[32px] items-center gap-1.5 rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-3 font-mono-tabular text-[11px] text-[var(--dcc-secondary)]"
+              >
+                <span>身份：{buddyIdentityVerification.identityMdName}</span>
+                <span>{buddyIdentityVerification.verified ? '✓' : '待校验'}</span>
+              </span>
+            )}
             <button
               type="button"
               onClick={() => void compactNowPersonalTimeline()}

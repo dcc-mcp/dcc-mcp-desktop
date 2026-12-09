@@ -3,6 +3,7 @@ import { Bold, Eye, FileText, Italic, List, ListOrdered, Pencil, Save } from 'lu
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { resolvePreviewableMediaUrl, RichMarkdown } from '../RichMarkdown';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { parseIdentityMdName } from '../../utils/buddyIdentity';
 import type { RightTab } from '../../types/workbench';
 
 function getPersonalDocHeaderNote(fileName: string, agentName: string): string | null {
@@ -24,7 +25,8 @@ function getPersonalDocHeaderNote(fileName: string, agentName: string): string |
 
 export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
   const {
-    runtimeConfig,
+    buddyName,
+    renameBuddy,
     refreshPersonalMemory,
     refreshTraceLogs,
     traceLogCategory,
@@ -53,7 +55,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
   }, [tab.id, tab.editorPath, tab.editorScope, tab.markdown, tab.editorHash]);
 
   const isDirty = draft !== savedBaseline;
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = buddyName;
   const headerNote = getPersonalDocHeaderNote(tab.title, agentName);
 
   const applyWrap = (before: string, after = '') => {
@@ -101,7 +103,16 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
           expectedHash: expectedHash || undefined,
         });
         setExpectedHash(res.hash);
-        await refreshPersonalMemory();
+        if (tab.editorPath.toUpperCase() === 'IDENTITY.MD') {
+          const parsedName = parseIdentityMdName(draft);
+          if (parsedName && parsedName !== buddyName) {
+            await renameBuddy(parsedName);
+          } else {
+            await refreshPersonalMemory();
+          }
+        } else {
+          await refreshPersonalMemory();
+        }
       } else {
         await cuemeshClient.saveWorkspaceFile(tab.editorPath, draft);
       }

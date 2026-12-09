@@ -1099,7 +1099,7 @@ async fn fetch_live_items(prefs: &FeedPreferences) -> Vec<FeedCuratedItem> {
                 metrics: FeedMetrics {
                     stars: Some(stars),
                     language: Some(lang.to_string()),
-                    source: Some("Voxy Proposal".to_string()),
+                    source: Some(format!("{} Proposal", crate::buddy_identity::current_buddy_name())),
                     ..FeedMetrics::default()
                 },
                 action_kind: "do_it".to_string(),
@@ -1747,7 +1747,8 @@ pub async fn deliver_message_to_binding(
 
 pub fn format_feed_digest_markdown(items: &[FeedCuratedItem], limit: usize) -> (String, String) {
     let take_n = limit.clamp(1, 20).min(items.len());
-    let title = format!("DCC Buddy 动态订阅速递（{} 条精选）", take_n);
+    let buddy_name = crate::buddy_identity::current_buddy_name();
+    let title = format!("{buddy_name} 动态订阅速递（{} 条精选）", take_n);
     let mut lines = Vec::new();
     for (idx, item) in items.iter().take(take_n).enumerate() {
         lines.push(format!(

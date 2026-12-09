@@ -6,7 +6,7 @@
     "bcp47": "ja-JP"
   },
   "personas": {
-    "classic": "クラシック Voxy",
+    "classic": "クラシック Buddy",
     "fold": "折れ耳モチ",
     "classicDesc": "シアンボクセル王冠 · リード監視モデル",
     "foldDesc": "ウォームクリーム折れ耳 · コンパニオン",
@@ -32,12 +32,12 @@
     "pet": "独立ペット表示切替",
     "settings": "環境設定",
     "extHeader": "拡張パネル",
-    "switchPersona": "公式ペルソナ切替 (Voxy / 折れ耳モチ)",
+    "switchPersona": "公式ペルソナ切替 (クラシック Buddy / 折れ耳モチ)",
     "agentProvisioning": "バックアップ優先 Agent 連携",
     "voiceAndTheme": "音声・テーマ輝度"
   },
   "sidebar": {
-    "switchPersonaHint": "公式ペルソナを切替：クラシック Voxy / 折れ耳モチ",
+    "switchPersonaHint": "公式ペルソナを切替：クラシック Buddy / 折れ耳モチ",
     "searchFilter": "セッション・専門 Agent 検索",
     "searchPlaceholder": "セッション、Agent、DCC を検索…",
     "newConversation": "新しいチャット",
@@ -132,7 +132,7 @@
     "bindBotBtn": "Feishu / DingTalk",
     "langSwitchTitle": "表示言語を切替",
     "toggleRightPaneTitle": "右インスペクタ・内蔵ブラウザを開閉",
-    "switchHeroTitle": "クラシック Voxy と折れ耳モチを切替",
+    "switchHeroTitle": "クラシック Buddy と折れ耳モチを切替",
     "cuemeshLiveBadge": "CueMesh v1 · リアルタイム接続",
     "cuemeshOfflineBadge": "CueMesh 未接続 · :7474 を確認",
     "handoffLine": "{{agent}} に接続中 · @でファイル/DCC参照、$でスキル呼出、専門 Agent への委譲に対応",
@@ -213,7 +213,7 @@
     "uninstallRestore": "✓ 連携済み (.bak 復元)",
     "backupInject": "バックアップして連携",
     "settingsTitle": "環境設定",
-    "settingsDesc": "マットダーク調のミニマル設計。公式ペルソナは「クラシック Voxy」と「折れ耳モチ」の2種のみです。",
+    "settingsDesc": "マットダーク調のミニマル設計。「{{name}}」のグローバル名称・外観・設定と記憶を同期管理します。",
     "officialPersonasHeader": "公式コンパニオンペルソナ",
     "standalonePetDesc": "フレームレス最前面デスクトップペット",
     "togglePetBtn": "独立ペットウィンドウを開く / 切替",

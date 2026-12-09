@@ -21,6 +21,7 @@ import { getAvailableLocales } from '../../i18n';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { CHAT_FONT_PRESETS, CHAT_SKIN_PRESETS } from './HybridComposer';
 import { PluginsMarketplaceView } from './PluginsMarketplaceView';
+import { BuddyIdentitySettingsCard } from './settings/BuddyIdentitySettingsCard';
 import { ConversationDisplayCard } from './settings/ConversationDisplayCard';
 import { DccMcpBindingCard } from './settings/DccMcpBindingCard';
 import { DesktopUpdateCard } from './DesktopUpdateCard';
@@ -71,6 +72,7 @@ export function RailSecondaryView() {
     sceneOutlinerObjects,
     automations,
     runtimeConfig,
+    buddyName,
     selectThread,
     setBotDrawerAgentId,
     testBotChannelMessage,
@@ -483,7 +485,7 @@ export function RailSecondaryView() {
                       <PlatformPill platform={b.platform} />
                       <strong className="text-[13.5px] text-[var(--dcc-text)]">{b.botName}</strong>
                       <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                        → {runtimeConfig?.agentName || 'Voxy'}
+                        → {buddyName}
                       </span>
                     </div>
                     <div className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
@@ -540,7 +542,7 @@ export function RailSecondaryView() {
               {t('views.settingsTitle')}
             </h1>
             <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
-              {t('views.settingsDesc')}
+              {t('views.settingsDesc', { name: buddyName })}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -589,6 +591,9 @@ export function RailSecondaryView() {
             </button>
           ))}
         </div>
+
+        {/* 0a. Unified Global Buddy Identity & Rename Cascade (Settings + Manifest + Memory) */}
+        {showModesGroup && <BuddyIdentitySettingsCard />}
 
         {/* 0. Workspace Interaction Modes (`Muse` default | `Grok Bots` | `Codex + Dots`) & Sidebar Configuration */}
         {showModesGroup && <WorkspaceModeSettingsCard />}
@@ -826,7 +831,7 @@ export function RailSecondaryView() {
               </span>
             </div>
             <p className="text-[11.5px] text-[var(--dcc-muted)]">
-              统一约束 {runtimeConfig?.agentName || 'Voxy'} 在思考推理回执与正式回复中的输出语言（也支持在对话中直接让 Agent 修改）。
+              统一约束 {buddyName} 在思考推理回执与正式回复中的输出语言（也支持在对话中直接让 Agent 修改）。
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
               {(

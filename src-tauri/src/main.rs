@@ -4,6 +4,7 @@ mod agent_workspace;
 mod app_updater;
 mod browser_automation;
 mod browser_webview;
+mod buddy_identity;
 mod commands;
 mod cuemesh;
 mod cuemesh_host;
@@ -151,6 +152,7 @@ fn run() {
             app.manage(Arc::new(voice::VoiceManager::default()));
             tray::install(app.handle())?;
             if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title(&buddy_identity::current_buddy_name());
                 window_frame::install_windows_maximize_fix(&window);
                 window_frame::fit_main_window_to_monitor(&window);
                 let _ = window.unminimize();
@@ -219,6 +221,9 @@ fn run() {
             browser_webview::authorize_sidebar_browser_origin,
             browser_webview::sidebar_browser_takeover,
             browser_webview::release_sidebar_browser_turn,
+            buddy_identity::get_buddy_identity,
+            buddy_identity::update_buddy_identity,
+            buddy_identity::verify_buddy_identity_memory,
             feed_engine::get_feed,
             feed_engine::refresh_feed,
             feed_engine::update_feed_preferences,

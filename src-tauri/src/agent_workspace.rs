@@ -553,6 +553,11 @@ fn build_system_prompt(profile: &AgentProfile) -> String {
     if !profile.system_prompt.trim().is_empty() {
         sections.push(profile.system_prompt.trim().to_string());
     }
+    if crate::sidebar_browser_mcp::active_mcp_info().is_some() {
+        sections.push(crate::buddy_identity::build_desktop_routing_appendix(
+            &crate::buddy_identity::current_buddy_name(),
+        ));
+    }
     for skill_id in profile.skills.iter().take(12) {
         if let Some(content) = load_skill_content(skill_id) {
             sections.push(format!("Installed skill {skill_id}:\n{content}"));

@@ -4,6 +4,13 @@ import {
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import {
+  DEFAULT_BUDDY_NAME,
+  buildDefaultBuddyDescription,
+  isLegacyBuddyName,
+  loadStoredBuddyIdentity,
+  normalizeBuddyName,
+} from '../utils/buddyIdentity';
+import {
   FEED_CACHE_STORAGE_KEY,
   FEED_PREFS_STORAGE_KEY,
   LEGACY_FEED_PREFS_STORAGE_KEY,
@@ -321,7 +328,7 @@ export class CueMeshClient {
 
   async updateAgentProfile(
     agentId: string,
-    profile: { name: string; avatar: string; description: string; instructions: string },
+    profile: Partial<{ name: string; avatar: string; description: string; instructions: string }>,
   ): Promise<void> {
     const current = await this.requestJson<Record<string, unknown>>(
       `/api/v1/agents/${encodeURIComponent(agentId)}`,
@@ -1877,8 +1884,16 @@ export class CueMeshClient {
       '',
     );
     const cmUrl = (patch?.cuemeshUrl ?? saved.cuemeshUrl ?? this.baseUrl).replace(/\/$/, '');
+    const storedIdentity = loadStoredBuddyIdentity();
+    const rawCandidateName = patch?.agentName ?? saved.agentName ?? storedIdentity.name;
+    const resolvedAgentName =
+      patch?.agentName !== undefined
+        ? normalizeBuddyName(patch.agentName, true)
+        : !storedIdentity.customized && isLegacyBuddyName(rawCandidateName)
+          ? DEFAULT_BUDDY_NAME
+          : normalizeBuddyName(rawCandidateName, storedIdentity.customized);
     const merged: StudioRuntimeConfig = {
-      agentName: patch?.agentName ?? saved.agentName ?? 'Voxy',
+      agentName: resolvedAgentName,
       backend: patch?.backend ?? saved.backend ?? 'claude-code',
       replyLanguage: patch?.replyLanguage ?? saved.replyLanguage ?? 'zh-CN',
       studioWorkspaceDir: patch?.studioWorkspaceDir ?? saved.studioWorkspaceDir ?? '',
@@ -1953,12 +1968,64 @@ export class CueMeshClient {
     }
     const next = this.buildDefaultRuntimeConfig(patch);
     if (patch.agentName) {
-      await this.requestJson('/api/v1/personal/voxy-lead/identity', {
-        method: 'PUT',
-        jsonBody: { name: next.agentName },
-      }).catch(() => undefined);
+      await this.syncPersonalIdentity({ name: next.agentName }).catch(() => undefined);
     }
     return next;
+  }
+
+  async syncPersonalIdentity(
+    params: {
+      name: string;
+      role?: string;
+      character?: string;
+      vibe?: string;
+      description?: string;
+      instructions?: string;
+    },
+    agentId = 'voxy-lead',
+  ): Promise<{
+    ok: boolean;
+    identityName: string;
+    profileSynced: boolean;
+    identitySynced: boolean;
+  }> {
+    const cleanName = normalizeBuddyName(params.name, true);
+    let identitySynced = false;
+    let profileSynced = false;
+
+    try {
+      await this.requestJson(`/api/v1/personal/${encodeURIComponent(agentId)}/identity`, {
+        method: 'PUT',
+        jsonBody: {
+          name: cleanName,
+          ...(params.role ? { role: params.role } : {}),
+          ...(params.character ? { character: params.character } : {}),
+          ...(params.vibe ? { vibe: params.vibe } : {}),
+        },
+      });
+      identitySynced = true;
+    } catch {
+      // CueMesh server may be offline in pure preview mode
+    }
+
+    try {
+      const nextDesc = params.description?.trim() || buildDefaultBuddyDescription(cleanName);
+      await this.updateAgentProfile(agentId, {
+        name: cleanName,
+        description: nextDesc,
+        ...(params.instructions ? { instructions: params.instructions } : {}),
+      });
+      profileSynced = true;
+    } catch {
+      // Fall back gracefully when agent profile endpoint is unreachable
+    }
+
+    return {
+      ok: identitySynced || profileSynced,
+      identityName: cleanName,
+      profileSynced,
+      identitySynced,
+    };
   }
 
   async getManifestYaml(): Promise<{ path: string; yaml: string }> {

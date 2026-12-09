@@ -18,6 +18,12 @@ import {
 import { cuemeshClient } from './cuemeshClient';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
+  BuddyIdentitySnapshot,
+  BuddyIdentitySyncReport,
+  MemoryIdentityVerification,
+  UpdateBuddyIdentityRequest,
+} from '../utils/buddyIdentity';
+import type {
   SidebarBrowserHandoffState,
   SidebarBrowserOriginApproval,
   SidebarBrowserRuntimeSnapshot,
@@ -36,7 +42,76 @@ import type {
 } from '../types/workbench';
 
 const BROWSER_CHANNEL = 'dcc-buddy-browser-bus';
+const IDENTITY_CHANNEL = 'dcc-buddy-identity-bus';
 export const LIVE_BRIDGE_HTTP = 'http://127.0.0.1:17475';
+
+export async function invokeNativeGetBuddyIdentity(): Promise<BuddyIdentitySnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<BuddyIdentitySnapshot>('get_buddy_identity');
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeUpdateBuddyIdentity(
+  request: UpdateBuddyIdentityRequest,
+): Promise<BuddyIdentitySyncReport | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<BuddyIdentitySyncReport>('update_buddy_identity', { request });
+}
+
+export async function invokeNativeVerifyBuddyIdentityMemory(): Promise<MemoryIdentityVerification | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<MemoryIdentityVerification>('verify_buddy_identity_memory');
+  } catch {
+    return null;
+  }
+}
+
+export function broadcastBuddyIdentityToWebWindows(report: BuddyIdentitySyncReport): void {
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const ch = new BroadcastChannel(IDENTITY_CHANNEL);
+      ch.postMessage(report);
+      ch.close();
+    } catch {
+      // Ignore unsupported browser environments
+    }
+  }
+}
+
+export async function subscribeBuddyIdentityChanged(
+  handler: (report: BuddyIdentitySyncReport) => void,
+): Promise<UnlistenFn> {
+  let ch: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    ch = new BroadcastChannel(IDENTITY_CHANNEL);
+    ch.onmessage = (ev) => {
+      if (ev.data && typeof ev.data === 'object') {
+        handler(ev.data as BuddyIdentitySyncReport);
+      }
+    };
+  }
+  if (isTauriRuntime()) {
+    const unlistenTauri = await listen<BuddyIdentitySyncReport>(
+      'buddy-identity://changed',
+      (ev) => {
+        if (ev.payload) {
+          handler(ev.payload);
+        }
+      },
+    );
+    return () => {
+      unlistenTauri();
+      ch?.close();
+    };
+  }
+  return () => {
+    ch?.close();
+  };
+}
 
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;

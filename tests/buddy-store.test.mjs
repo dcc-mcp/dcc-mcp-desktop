@@ -25,7 +25,7 @@ function makeSnapshot(seq, status = 'busy') {
       {
         session: 'lead-1',
         role: 'lead',
-        label: 'Voxy Lead',
+        label: 'DCC Buddy',
         dcc_type: 'maya',
         status,
         detail: 'Running tool',

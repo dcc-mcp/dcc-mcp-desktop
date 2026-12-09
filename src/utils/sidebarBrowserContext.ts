@@ -232,11 +232,13 @@ export function buildAmbientSidebarBrowserContext(input: {
   activeTabId: string | null | undefined;
   rightPaneCollapsed: boolean;
   runtimeSnapshot?: SidebarBrowserRuntimeSnapshot | null;
+  buddyName?: string | null;
 }): {
   structured: SidebarBrowserAmbientContext;
   promptBlock: string | null;
 } {
   const runtime = input.runtimeSnapshot ?? null;
+  const companionName = (input.buddyName || '').trim() || 'DCC Buddy';
   const authorizedSet = new Set<string>(runtime?.authorized_origins ?? []);
   const runtimeById = new Map<string, SidebarBrowserTabRuntimeInfo>();
   for (const rt of runtime?.tabs ?? []) {
@@ -321,9 +323,9 @@ export function buildAmbientSidebarBrowserContext(input: {
 
   const lines: string[] = [
     '<sidebar-browser-context source="ambient-ui-state">',
-    'Note: Ambient UI state of the built-in DCC-MCP Desktop sidebar browser (query/fragment redacted). Do NOT inspect or act on open tabs unless the user explicitly asks or their task requires it.',
-    `Runtime: surface=desktop_sidebar | mcp_server=sidebar-browser (${mcpOnline ? 'online' : 'standby'}) | pane=${input.rightPaneCollapsed ? 'collapsed' : 'visible'} | engine=${structured.engine}`,
-    'Routing: When the user refers to a page or web login already open in this sidebar browser, prefer built-in `sidebar_browser_*` tools (`sidebar_browser_get_tab_context` for fast reads, `sidebar_browser_snapshot` + `sidebar_browser_click`/`sidebar_browser_type` for interactions) instead of launching external Chrome or `dcc-cua`. Never automate passwords, 2FA, CAPTCHAs, or payments — call `sidebar_browser_request_handoff`.',
+    `Note: Ambient UI state of the built-in ${companionName} Desktop sidebar browser (query/fragment redacted). Do NOT inspect or act on open tabs unless the user explicitly asks or their task requires it.`,
+    `Runtime: surface=desktop_sidebar | companion=${escapeAttr(companionName)} | mcp_server=sidebar-browser (${mcpOnline ? 'online' : 'standby'}) | pane=${input.rightPaneCollapsed ? 'collapsed' : 'visible'} | engine=${structured.engine}`,
+    'Routing: For web research, webpage actions, dashboards, or web sessions inside this client, ALWAYS prefer the built-in `sidebar_browser_*` tools by default (`sidebar_browser_get_tab_context` for fast reads, `sidebar_browser_snapshot` + `sidebar_browser_click`/`sidebar_browser_type` for interactions, or `sidebar_browser_open` to open a new sidebar tab) instead of launching external Chrome/Edge or `dcc-cua`. Reserve `dcc-cua` for external browser windows, native desktop/DCC UI without typed tools, or explicit `dcc-cua` requests. Never automate passwords, 2FA, CAPTCHAs, or payments — call `sidebar_browser_request_handoff`.',
   ];
 
   if (ambientTabs.length > 0) {

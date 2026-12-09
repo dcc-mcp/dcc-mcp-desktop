@@ -107,6 +107,7 @@ export function PersonalAgentProfileModal() {
     agentProfileTab,
     skin,
     oraPhase,
+    buddyName,
     cuemeshOnline,
     cuemeshAgents,
     leadAgentId,
@@ -132,7 +133,7 @@ export function PersonalAgentProfileModal() {
     selectModelOption,
     selectEffortOption,
     setReplyLanguage,
-    saveRuntimeConfig,
+    renameBuddy,
     updateProactiveSettings,
     triggerProactiveCheckIn,
     saveAutomationJob,
@@ -203,7 +204,7 @@ export function PersonalAgentProfileModal() {
     void getCueMeshHostStatus().then(setHostStatus);
   }, [agentProfileOpen, agentProfileTab]);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = buddyName;
   const activeBackend: PersonalAgentBackend = runtimeConfig?.backend || 'claude-code';
   const proactive = personalMemory?.proactive ?? {
     enabled: true,
@@ -508,7 +509,7 @@ export function PersonalAgentProfileModal() {
     const trimmed = nameDraft.trim();
     setRenaming(false);
     if (!trimmed || trimmed === agentName) return;
-    await saveRuntimeConfig({ agentName: trimmed });
+    await renameBuddy(trimmed);
   };
 
   return (

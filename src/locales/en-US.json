@@ -6,7 +6,7 @@
     "bcp47": "en-US"
   },
   "personas": {
-    "classic": "Classic Voxy",
+    "classic": "Classic Buddy",
     "fold": "Fold Mochi",
     "classicDesc": "Cyan voxel crown · Lead studio inspector",
     "foldDesc": "Warm cream folded ears · Calm companion",
@@ -32,12 +32,12 @@
     "pet": "Toggle Desktop Pet",
     "settings": "Preferences",
     "extHeader": "Extensions",
-    "switchPersona": "Switch Official Persona (Voxy / Fold)",
+    "switchPersona": "Switch Official Persona (Buddy / Fold)",
     "agentProvisioning": "Backup-First Agent Provisioning",
     "voiceAndTheme": "Voice & Theme Brightness"
   },
   "sidebar": {
-    "switchPersonaHint": "Switch between official personas: Classic Voxy / Fold Mochi",
+    "switchPersonaHint": "Switch between official personas: Classic Buddy / Fold Mochi",
     "searchFilter": "Search sessions or agents",
     "searchPlaceholder": "Filter sessions, agents, or DCCs…",
     "newConversation": "New chat",
@@ -132,7 +132,7 @@
     "bindBotBtn": "Feishu / DingTalk",
     "langSwitchTitle": "Switch UI Language",
     "toggleRightPaneTitle": "Toggle right inspector & built-in browser",
-    "switchHeroTitle": "Switch between Classic Voxy and Fold Mochi",
+    "switchHeroTitle": "Switch between Classic Buddy and Fold Mochi",
     "cuemeshLiveBadge": "CueMesh v1 · Live Stream",
     "cuemeshOfflineBadge": "CueMesh Offline · Check :7474",
     "handoffLine": "Connected to {{agent}} · Type @ for files/DCCs, $ for skills, or delegate to specialists",
@@ -213,7 +213,7 @@
     "uninstallRestore": "✓ Provisioned (Click to Restore .bak)",
     "backupInject": "Backup & Provision",
     "settingsTitle": "Preferences",
-    "settingsDesc": "Matte dark industrial aesthetic; companion strictly offers official Classic Voxy and Fold Mochi.",
+    "settingsDesc": "Matte dark industrial aesthetic; customize {{name}} global identity, appearance, and synced memory.",
     "officialPersonasHeader": "Official Companion Personas",
     "standalonePetDesc": "Frameless always-on-top desktop pet window",
     "togglePetBtn": "Open / Toggle Standalone Pet Window",

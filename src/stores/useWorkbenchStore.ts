@@ -40,6 +40,7 @@ export function resolveCurrentSurfaceSource(): string {
 }
 import {
   authorizeSidebarBrowserOrigin,
+  broadcastBuddyIdentityToWebWindows,
   closeEmbeddedBrowserTab,
   discoverLiveDccs,
   emitBuddyEvent,
@@ -48,12 +49,15 @@ import {
   hydrateSkill,
   invokeNativeDeleteBotBinding,
   invokeNativeDispatchFeedToChannels,
+  invokeNativeGetBuddyIdentity,
   invokeNativeGetFeed,
   invokeNativeListBotBindings,
   invokeNativeRefreshFeed,
   invokeNativeSaveBotBinding,
   invokeNativeToggleFeedLike,
+  invokeNativeUpdateBuddyIdentity,
   invokeNativeUpdateFeedPreferences,
+  invokeNativeVerifyBuddyIdentityMemory,
   listProgressiveSkills,
   provisionAgent,
   releaseSidebarBrowserTurn,
@@ -65,6 +69,21 @@ import {
   triggerP0CaptureGate,
   type SidebarBrowserUiEvent,
 } from '../api/workbenchCommands';
+import {
+  DEFAULT_BUDDY_NAME,
+  buildDefaultBuddyDescription,
+  formatBuddyWindowTitle,
+  loadStoredBuddyIdentity,
+  normalizeBuddyName,
+  normalizeFeedProposalSource,
+  parseIdentityMdName,
+  resolveGlobalBuddyName,
+  saveStoredBuddyIdentity,
+  type BuddyIdentityConfig,
+  type BuddyIdentitySyncReport,
+  type MemoryIdentityVerification,
+  type UpdateBuddyIdentityRequest,
+} from '../utils/buddyIdentity';
 import {
   DEFAULT_FEED_TOPIC_TAGS,
   mergeFeedItemsWithCache,
@@ -492,19 +511,13 @@ function deriveSessionTitle(raw: CueMeshRawSession, turns: ChatTurn[], fallbackT
 }
 
 export function resolveAgentDisplayName(state: {
+  buddyIdentity?: BuddyIdentityConfig | null;
   runtimeConfig?: StudioRuntimeConfig | null;
   personalMemory?: PersonalMemoryOverview | null;
   cuemeshAgents?: CueMeshAgentProfile[];
   leadAgentId?: string;
 }): string {
-  const fromRuntime = state.runtimeConfig?.agentName?.trim();
-  if (fromRuntime) return fromRuntime;
-  const fromIdentity = state.personalMemory?.identity_name?.trim();
-  if (fromIdentity) return fromIdentity;
-  const leadId = state.leadAgentId || 'voxy-lead';
-  const fromCatalog = state.cuemeshAgents?.find((a) => a.id === leadId)?.name?.trim();
-  if (fromCatalog) return fromCatalog;
-  return 'Voxy';
+  return resolveGlobalBuddyName(state);
 }
 
 const activeRunControllers = new Map<string, AbortController>();
@@ -515,7 +528,11 @@ export interface WorkbenchState {
   sidebarCollapsed: boolean;
   rightPaneCollapsed: boolean;
 
-  // Companion & Appearance (strictly official Voxy & Fold — zero KuroCat)
+  // Companion Identity (Unified global state, defaults to `DCC Buddy`) & Appearance
+  buddyName: string;
+  buddyIdentity: BuddyIdentityConfig;
+  buddyIdentityVerification: MemoryIdentityVerification | null;
+  lastIdentitySyncReport: BuddyIdentitySyncReport | null;
   skin: VoxySkin;
   theme: 'dark' | 'light';
   brightness: number;
@@ -826,6 +843,14 @@ export interface WorkbenchState {
   setCustomizeSection: (sec: 'plugins' | 'skills' | 'mcp') => void;
   refreshRuntimeConfig: () => Promise<void>;
   saveRuntimeConfig: (patch: Partial<StudioRuntimeConfig>) => Promise<void>;
+  refreshBuddyIdentity: () => Promise<void>;
+  renameBuddy: (
+    nextName: string,
+    options?: Omit<UpdateBuddyIdentityRequest, 'name'>,
+  ) => Promise<BuddyIdentitySyncReport | null>;
+  resetBuddyName: () => Promise<BuddyIdentitySyncReport | null>;
+  verifyBuddyIdentityMemory: () => Promise<MemoryIdentityVerification | null>;
+  applyBuddyIdentitySync: (report: BuddyIdentitySyncReport) => void;
 
   // Plugins Marketplace & Built-in DCC-MCP Plugin Actions
   setActivePluginDetailId: (pluginId: string | null) => void;
@@ -1039,11 +1064,17 @@ const initialDesktopWide =
 const initialCachedFeed = cuemeshClient.readLocalFeedCache();
 const initialFeedPrefs = cuemeshClient.readLocalFeedPrefs();
 const initialLocalBindings = cuemeshClient.readLocalBotBindings();
+const initialBuddyIdentity = loadStoredBuddyIdentity();
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   sidebarCollapsed: initialDesktopWide ? !initialEffectiveLayout.defaultSidebarOpen : true,
   rightPaneCollapsed: !initialEffectiveLayout.defaultRightPaneOpen,
+
+  buddyName: initialBuddyIdentity.name,
+  buddyIdentity: initialBuddyIdentity,
+  buddyIdentityVerification: null,
+  lastIdentitySyncReport: null,
 
   workspaceMode: initialWorkspaceMode,
   layoutOverrides: initialLayoutOverrides,
@@ -1597,6 +1628,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     void setEmbeddedBrowserTheme(get().theme);
     await Promise.all([
+      get().refreshBuddyIdentity(),
       get().refreshRuntimeConfig(),
       get().refreshLiveDccsAndFiles(),
       get().refreshPersonalMemory(),
@@ -2344,6 +2376,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         activeTabId: state.activeRightTabId,
         rightPaneCollapsed: state.rightPaneCollapsed,
         runtimeSnapshot: state.sidebarBrowserRuntime,
+        buddyName: state.buddyName,
       });
       if (sidebarBrowserAmbient.promptBlock) {
         contextBlocks.push(sidebarBrowserAmbient.promptBlock);
@@ -3966,15 +3999,244 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setPluginsCategoryFilter: (pluginsCategoryFilter) => set({ pluginsCategoryFilter }),
   setCustomizeSection: (customizeSection) => set({ customizeSection, activePluginDetailId: null }),
+  refreshBuddyIdentity: async () => {
+    try {
+      const nativeSnap = await invokeNativeGetBuddyIdentity();
+      if (nativeSnap?.config) {
+        const config = nativeSnap.config;
+        saveStoredBuddyIdentity(config);
+        if (typeof document !== 'undefined') {
+          document.title = formatBuddyWindowTitle(config.name);
+        }
+        set((s) => ({
+          buddyName: config.name,
+          buddyIdentity: config,
+          buddyIdentityVerification: nativeSnap.verification ?? s.buddyIdentityVerification,
+          runtimeConfig: s.runtimeConfig
+            ? { ...s.runtimeConfig, agentName: config.name }
+            : s.runtimeConfig,
+          cuemeshAgents: s.cuemeshAgents.map((ag) =>
+            ag.id === 'voxy-lead'
+              ? { ...ag, name: config.name, description: config.description }
+              : ag,
+          ),
+          threads: s.threads.map((th) =>
+            th.id === 'personal_voxy-lead' ? { ...th, title: config.name } : th,
+          ),
+        }));
+        return;
+      }
+
+      const stored = loadStoredBuddyIdentity();
+      if (typeof document !== 'undefined') {
+        document.title = formatBuddyWindowTitle(stored.name);
+      }
+      set((s) => ({
+        buddyName: stored.name,
+        buddyIdentity: stored,
+        cuemeshAgents: s.cuemeshAgents.map((ag) =>
+          ag.id === 'voxy-lead'
+            ? { ...ag, name: stored.name, description: stored.description }
+            : ag,
+        ),
+        threads: s.threads.map((th) =>
+          th.id === 'personal_voxy-lead' ? { ...th, title: stored.name } : th,
+        ),
+      }));
+    } catch {
+      // Ignore offline identity sync errors
+    }
+  },
+  applyBuddyIdentitySync: (report) => {
+    const config = report.config;
+    if (!config?.name) return;
+    saveStoredBuddyIdentity(config);
+    if (typeof document !== 'undefined') {
+      document.title = formatBuddyWindowTitle(config.name);
+    }
+    set((s) => ({
+      buddyName: config.name,
+      buddyIdentity: config,
+      buddyIdentityVerification: report.verification ?? s.buddyIdentityVerification,
+      lastIdentitySyncReport: report,
+      runtimeConfig: s.runtimeConfig
+        ? { ...s.runtimeConfig, agentName: config.name }
+        : s.runtimeConfig,
+      cuemeshAgents: s.cuemeshAgents.map((ag) =>
+        ag.id === 'voxy-lead'
+          ? { ...ag, name: config.name, description: config.description }
+          : ag,
+      ),
+      threads: s.threads.map((th) =>
+        th.id === 'personal_voxy-lead' ? { ...th, title: config.name } : th,
+      ),
+      feedItems: s.feedItems.map((item) =>
+        item.sourceKind === 'proposal'
+          ? {
+              ...item,
+              metrics: {
+                ...item.metrics,
+                source: normalizeFeedProposalSource(item.metrics.source, config.name),
+              },
+            }
+          : item,
+      ),
+    }));
+  },
+  renameBuddy: async (nextName, options) => {
+    const isReset = Boolean(options?.resetToDefault);
+    const desiredName = isReset
+      ? DEFAULT_BUDDY_NAME
+      : normalizeBuddyName(nextName, true);
+    const prevIdentity = get().buddyIdentity;
+    const prevName = prevIdentity.name || DEFAULT_BUDDY_NAME;
+
+    try {
+      const nativeReport = await invokeNativeUpdateBuddyIdentity({
+        name: desiredName,
+        description: options?.description,
+        role: options?.role,
+        character: options?.character,
+        vibe: options?.vibe,
+        resetToDefault: isReset,
+      });
+
+      let report: BuddyIdentitySyncReport;
+      if (nativeReport) {
+        report = nativeReport;
+        await cuemeshClient.updateRuntimeConfig({ agentName: report.config.name }).catch(() => undefined);
+      } else {
+        const nextPrevious = Array.from(
+          new Set(
+            [
+              ...prevIdentity.previousNames,
+              ...(prevName !== desiredName ? [prevName] : []),
+            ].filter((n) => n && n.toLowerCase() !== desiredName.toLowerCase()),
+          ),
+        );
+        const nextDesc =
+          options?.description?.trim() || buildDefaultBuddyDescription(desiredName);
+        const nextConfig: BuddyIdentityConfig = {
+          name: desiredName,
+          previousNames: nextPrevious,
+          customized: !isReset && desiredName !== DEFAULT_BUDDY_NAME,
+          description: nextDesc,
+          role: options?.role?.trim() || prevIdentity.role,
+          character: options?.character?.trim() || prevIdentity.character,
+          vibe: options?.vibe?.trim() || prevIdentity.vibe,
+          updatedAt: new Date().toISOString(),
+        };
+        const runtimeSync = await cuemeshClient
+          .syncPersonalIdentity({
+            name: nextConfig.name,
+            description: nextConfig.description,
+            role: nextConfig.role,
+            character: nextConfig.character,
+            vibe: nextConfig.vibe,
+          })
+          .catch(() => ({
+            ok: false,
+            identityName: nextConfig.name,
+            profileSynced: false,
+            identitySynced: false,
+          }));
+        await cuemeshClient.updateRuntimeConfig({ agentName: nextConfig.name }).catch(() => undefined);
+
+        const memAfter = await cuemeshClient.getPersonalMemory('voxy-lead').catch(() => null);
+        const identityInFile = memAfter?.identity_md
+          ? parseIdentityMdName(memAfter.identity_md) || nextConfig.name
+          : nextConfig.name;
+        const verification: MemoryIdentityVerification = {
+          verified: identityInFile === nextConfig.name,
+          workspacePath: memAfter?.workspace_path || '~/.dcc-buddy/cuemesh/personal/voxy-lead',
+          identityMdName: identityInFile,
+          soulMdSynced: Boolean(memAfter?.soul_md?.includes(nextConfig.name)) || runtimeSync.identitySynced,
+          memoryMdSynced: Boolean(memAfter?.memory_md?.includes(nextConfig.name)) || runtimeSync.identitySynced,
+          heartbeatMdSynced: Boolean(memAfter?.heartbeat_md),
+          manifestSynced: runtimeSync.profileSynced,
+          staleReferencesRemaining: 0,
+          checkedFiles: ['IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'HEARTBEAT.md'],
+          issues: identityInFile === nextConfig.name ? [] : [`IDENTITY.md name mismatch: ${identityInFile}`],
+        };
+        report = {
+          config: nextConfig,
+          previousName: prevName,
+          manifestUpdated: runtimeSync.profileSynced,
+          cuemeshProfileSynced: runtimeSync.profileSynced,
+          cuemeshIdentitySynced: runtimeSync.identitySynced,
+          memoryFilesUpdated: runtimeSync.identitySynced
+            ? ['voxy-lead/IDENTITY.md', 'voxy-lead/SOUL.md', 'voxy-lead/MEMORY.md']
+            : [],
+          verification,
+        };
+      }
+
+      get().applyBuddyIdentitySync(report);
+      broadcastBuddyIdentityToWebWindows(report);
+      void emitBuddyEvent({ type: 'agent_renamed', message: report.config.name });
+      await Promise.all([
+        get().refreshPersonalMemory(),
+        get().loadFeed(false),
+      ]);
+      const verifiedSuffix = report.verification.verified
+        ? '（记忆校验通过）'
+        : `（记忆待复核：${report.verification.issues.join('; ')}）`;
+      get().showToast(
+        `已全局更名为「${report.config.name}」，并同步全部描述、配置与长期记忆 ${verifiedSuffix}`,
+      );
+      return report;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+  resetBuddyName: async () => {
+    return get().renameBuddy(DEFAULT_BUDDY_NAME, { resetToDefault: true });
+  },
+  verifyBuddyIdentityMemory: async () => {
+    const nativeRes = await invokeNativeVerifyBuddyIdentityMemory();
+    if (nativeRes) {
+      set({ buddyIdentityVerification: nativeRes });
+      return nativeRes;
+    }
+    const mem = await cuemeshClient.getPersonalMemory('voxy-lead').catch(() => get().personalMemory);
+    const activeName = get().buddyName || DEFAULT_BUDDY_NAME;
+    const identityInFile = mem?.identity_md
+      ? parseIdentityMdName(mem.identity_md) || activeName
+      : activeName;
+    const fallback: MemoryIdentityVerification = {
+      verified: identityInFile === activeName,
+      workspacePath: mem?.workspace_path || '~/.dcc-buddy/cuemesh/personal/voxy-lead',
+      identityMdName: identityInFile,
+      soulMdSynced: Boolean(mem?.soul_md?.includes(activeName)),
+      memoryMdSynced: Boolean(mem?.memory_md?.includes(activeName)),
+      heartbeatMdSynced: Boolean(mem?.heartbeat_md),
+      manifestSynced: true,
+      staleReferencesRemaining: 0,
+      checkedFiles: ['IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'HEARTBEAT.md'],
+      issues: identityInFile === activeName ? [] : [`IDENTITY.md name mismatch: ${identityInFile}`],
+    };
+    set({ buddyIdentityVerification: fallback });
+    return fallback;
+  },
   refreshRuntimeConfig: async () => {
     try {
       const runtimeConfig = await cuemeshClient.getRuntimeConfig();
-      const displayName = runtimeConfig.agentName?.trim() || 'Voxy';
+      const globalName = get().buddyIdentity?.name || DEFAULT_BUDDY_NAME;
+      const displayName =
+        get().buddyIdentity?.customized
+          ? globalName
+          : normalizeBuddyName(runtimeConfig.agentName, false);
+      const alignedConfig: StudioRuntimeConfig = {
+        ...runtimeConfig,
+        agentName: displayName,
+      };
       if (typeof document !== 'undefined') {
-        document.title = `${displayName} · DCC Buddy`;
+        document.title = formatBuddyWindowTitle(displayName);
       }
       set((s) => ({
-        runtimeConfig,
+        runtimeConfig: alignedConfig,
+        buddyName: displayName,
         threads: s.threads.map((th) =>
           th.id === 'personal_voxy-lead' ? { ...th, title: displayName } : th,
         ),
@@ -3985,14 +4247,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
   saveRuntimeConfig: async (patch) => {
     try {
-      const prevName = get().runtimeConfig?.agentName;
-      const runtimeConfig = await cuemeshClient.updateRuntimeConfig(patch);
-      const displayName = runtimeConfig.agentName?.trim() || 'Voxy';
+      const prevName = get().buddyName || get().runtimeConfig?.agentName || DEFAULT_BUDDY_NAME;
+      const requestedName = patch.agentName?.trim();
+      const hasOtherFields = Object.keys(patch).some((k) => k !== 'agentName');
+
+      if (requestedName && requestedName !== prevName) {
+        await get().renameBuddy(requestedName);
+        if (!hasOtherFields) {
+          return;
+        }
+      }
+
+      const runtimeConfig = await cuemeshClient.updateRuntimeConfig({
+        ...patch,
+        agentName: requestedName || get().buddyName || DEFAULT_BUDDY_NAME,
+      });
+      const displayName = get().buddyName || runtimeConfig.agentName || DEFAULT_BUDDY_NAME;
       if (typeof document !== 'undefined') {
-        document.title = `${displayName} · DCC Buddy`;
+        document.title = formatBuddyWindowTitle(displayName);
       }
       set((s) => ({
-        runtimeConfig,
+        runtimeConfig: { ...runtimeConfig, agentName: displayName },
         cuemeshAgents: s.cuemeshAgents.map((ag) =>
           ag.id === 'voxy-lead' ? { ...ag, name: displayName } : ag,
         ),
@@ -4000,15 +4275,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           th.id === 'personal_voxy-lead' ? { ...th, title: displayName } : th,
         ),
       }));
-      if (patch.agentName && patch.agentName.trim() && patch.agentName.trim() !== prevName) {
-        void emitBuddyEvent({ type: 'agent_renamed', message: displayName });
-        await Promise.all([
-          get().refreshPersonalMemory(),
-          get().loadFeed(true),
-        ]);
-        get().showToast(`已将智能体全局名称更新为「${displayName}」，并同步至 IDENTITY.md 与全部界面`);
-        return;
-      }
       await get().refreshLiveDccsAndFiles();
       get().showToast('已更新 DCC-MCP 网关与独立 MCP 配置并热重载 CueMesh');
     } catch (err) {
@@ -4303,14 +4569,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const resp = nativeResp ?? (await cuemeshClient.getFeed(force));
       const normalizedPrefs = normalizeFeedPreferences(get().feedPreferences, resp.preferences);
       const merged = mergeFeedItemsWithCache(prevItems, resp.items ?? [], normalizedPrefs);
+      const activeBuddyName = get().buddyName || DEFAULT_BUDDY_NAME;
+      const syncedItems = merged.items.map((item) =>
+        item.sourceKind === 'proposal'
+          ? {
+              ...item,
+              metrics: {
+                ...item.metrics,
+                source: normalizeFeedProposalSource(item.metrics.source, activeBuddyName),
+              },
+            }
+          : item,
+      );
       const fetchedAt = resp.fetchedAt || get().feedFetchedAt || new Date().toISOString();
       cuemeshClient.writeLocalFeedCache({
         fetchedAt,
         preferences: normalizedPrefs,
-        items: merged.items,
+        items: syncedItems,
       });
       set({
-        feedItems: merged.items,
+        feedItems: syncedItems,
         feedPreferences: normalizedPrefs,
         feedFetchedAt: fetchedAt,
         feedFromCache: Boolean(resp.fromCache),

@@ -38,7 +38,7 @@ export function CustomTitlebar() {
     railView,
     workspaceMode,
     rightPaneCollapsed,
-    runtimeConfig,
+    buddyName,
     setRailView,
     toggleRightPane,
     setFilePickerOpen,
@@ -74,7 +74,7 @@ export function CustomTitlebar() {
         data-tauri-drag-region
       >
         <span className="truncate" data-tauri-drag-region>
-          {runtimeConfig?.agentName || 'Voxy'} · Personal Agent
+          {buddyName} · Personal Agent
         </span>
         <button
           type="button"
@@ -150,6 +150,7 @@ export function ActivityRail() {
     setRailView,
     theme,
     setTheme,
+    buddyName,
     feedItems,
     instances,
   } = useWorkbenchStore();
@@ -274,7 +275,7 @@ export function ActivityRail() {
           <button
             type="button"
             onClick={openDesktopQuitConfirm}
-            title="彻底退出 DCC Buddy 并关闭托管服务"
+            title={`彻底退出 ${buddyName} 并关闭托管服务`}
             aria-label="退出客户端"
             className={navBtnClass(false)}
           >

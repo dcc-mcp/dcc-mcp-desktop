@@ -1,11 +1,27 @@
-use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use std::sync::{Mutex, OnceLock};
+use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, PhysicalPosition, Position, Rect, Runtime, Size};
 
-pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let open_main = MenuItemBuilder::with_id("open-main", "打开 DCC Buddy 主窗口").build(app)?;
+struct TrayMenuHandles {
+    open_main: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
+static TRAY_MENU_HANDLES: OnceLock<Mutex<Option<TrayMenuHandles>>> = OnceLock::new();
+
+pub fn install(app: &AppHandle<tauri::Wry>) -> tauri::Result<()> {
+    let buddy_name = crate::buddy_identity::current_buddy_name();
+    let open_main =
+        MenuItemBuilder::with_id("open-main", format!("打开 {buddy_name} 主窗口")).build(app)?;
     let toggle_pet = MenuItemBuilder::with_id("toggle-pet", "显示 / 隐藏独立桌宠").build(app)?;
-    let quit = MenuItemBuilder::with_id("quit", "退出 DCC Buddy").build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", format!("退出 {buddy_name}")).build(app)?;
+    if let Ok(mut guard) = TRAY_MENU_HANDLES.get_or_init(|| Mutex::new(None)).lock() {
+        *guard = Some(TrayMenuHandles {
+            open_main: open_main.clone(),
+            quit: quit.clone(),
+        });
+    }
     let menu = MenuBuilder::new(app)
         .items(&[&open_main, &toggle_pet, &quit])
         .build()?;
@@ -128,4 +144,17 @@ pub fn toggle_pet_window<R: Runtime>(app: &AppHandle<R>, force: Option<bool>) ->
         let _ = window.hide();
     }
     next_visible
+}
+
+pub fn update_menu_labels<R: Runtime>(_app: &AppHandle<R>, buddy_name: &str) {
+    let clean = crate::buddy_identity::sanitize_buddy_name(buddy_name)
+        .unwrap_or_else(|| crate::buddy_identity::DEFAULT_BUDDY_NAME.to_string());
+    if let Some(lock) = TRAY_MENU_HANDLES.get() {
+        if let Ok(guard) = lock.lock() {
+            if let Some(handles) = guard.as_ref() {
+                let _ = handles.open_main.set_text(format!("打开 {clean} 主窗口"));
+                let _ = handles.quit.set_text(format!("退出 {clean}"));
+            }
+        }
+    }
 }

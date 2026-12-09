@@ -151,6 +151,7 @@ function MuseSidebar({
     skin,
     theme,
     oraPhase,
+    buddyIdentity,
     runtimeConfig,
     personalMemory,
     personalMemoryGauge,
@@ -176,6 +177,7 @@ function MuseSidebar({
   } = useWorkbenchStore();
 
   const agentName = resolveAgentDisplayName({
+    buddyIdentity,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,
@@ -625,7 +627,7 @@ function GrokBotsSidebar({
     return [
       {
         id: leadAgentId || 'voxy-lead',
-        name: leadName || 'Voxy',
+        name: leadName || 'DCC Buddy',
         avatar: skin,
         role: 'lead',
         description: '个人主智能体 · 共享记忆与跨端调度',
@@ -1242,6 +1244,7 @@ function CodexDotsSidebar({
     railView,
     skin,
     oraPhase,
+    buddyIdentity,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,
@@ -1264,6 +1267,7 @@ function CodexDotsSidebar({
   const [priorityOnly, setPriorityOnly] = useState(false);
 
   const agentName = resolveAgentDisplayName({
+    buddyIdentity,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,

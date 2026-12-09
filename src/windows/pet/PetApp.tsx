@@ -11,14 +11,17 @@ import {
 import { cuemeshClient } from '../../api/cuemeshClient';
 import {
   emitBuddyEvent,
+  invokeNativeGetBuddyIdentity,
   openMainWindow,
   subscribeBuddyEvents,
+  subscribeBuddyIdentityChanged,
   togglePetWindow,
   windowSetAlwaysOnTop,
   windowStartDragging,
 } from '../../api/workbenchCommands';
 import { VoxyDeskScene } from '../../components/VoxyMascot';
 import { setAppLocale } from '../../i18n';
+import { loadStoredBuddyIdentity } from '../../utils/buddyIdentity';
 import type { OraPhase, VoxySkin } from '../../types/workbench';
 
 export default function PetApp() {
@@ -38,7 +41,7 @@ export default function PetApp() {
     return 'classic';
   });
 
-  const [agentName, setAgentName] = useState<string>('');
+  const [agentName, setAgentName] = useState<string>(() => loadStoredBuddyIdentity().name);
   const [phase, setPhase] = useState<OraPhase>('idle');
   const [keyCount, setKeyCount] = useState(0);
   const [clickCount, setClickCount] = useState(0);
@@ -55,12 +58,26 @@ export default function PetApp() {
   const [approvalCmd, setApprovalCmd] = useState<string | null>(null);
 
   useEffect(() => {
+    void invokeNativeGetBuddyIdentity()
+      .then((snap) => {
+        if (snap?.config?.name) {
+          setAgentName(snap.config.name);
+        }
+      })
+      .catch(() => undefined);
+
     void cuemeshClient
       .getRuntimeConfig()
       .then((cfg) => {
         if (cfg?.agentName) setAgentName(cfg.agentName);
       })
       .catch(() => undefined);
+
+    const unlistenIdentityPromise = subscribeBuddyIdentityChanged((report) => {
+      if (report?.config?.name) {
+        setAgentName(report.config.name);
+      }
+    });
 
     const unlistenPromise = subscribeBuddyEvents((ev) => {
       if (ev.type === 'skin_changed' && (ev.skin === 'classic' || ev.skin === 'fold')) {
@@ -97,6 +114,7 @@ export default function PetApp() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       void unlistenPromise.then((fn) => fn());
+      void unlistenIdentityPromise.then((fn) => fn());
     };
   }, []);
 

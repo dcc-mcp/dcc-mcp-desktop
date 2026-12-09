@@ -3,8 +3,13 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Activity, ExternalLink, RefreshCw, Settings, X } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { openMainWindow, quitApp } from '../../api/tauriCommands';
+import {
+  invokeNativeGetBuddyIdentity,
+  subscribeBuddyIdentityChanged,
+} from '../../api/workbenchCommands';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import { useGatewayStore } from '../../stores/useGatewayStore';
+import { loadStoredBuddyIdentity } from '../../utils/buddyIdentity';
 import type { DccInstance, GatewayCallEvent, GatewayRuntimeStatus } from '../../types/gateway';
 import { HubRoutingGraph } from './HubRoutingGraph';
 import { LiveCallStream } from './LiveCallStream';
@@ -64,6 +69,7 @@ function RuntimeView({ tab, runtime, events, instances, buddyEventsCount, buddyE
 
 export default function TrayApp() {
   const [tab, setTab] = useState<TrayTab>('routing');
+  const [buddyName, setBuddyName] = useState<string>(() => loadStoredBuddyIdentity().name);
   const [snapshot, setSnapshot] = useState<QuickPanelSnapshotV1 | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(true);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
@@ -196,6 +202,18 @@ export default function TrayApp() {
       }
     });
     refreshSnapshot();
+    void invokeNativeGetBuddyIdentity()
+      .then((snap) => {
+        if (!disposed && snap?.config?.name) {
+          setBuddyName(snap.config.name);
+        }
+      })
+      .catch(() => undefined);
+    const unlistenIdentity = subscribeBuddyIdentityChanged((report) => {
+      if (!disposed && report?.config?.name) {
+        setBuddyName(report.config.name);
+      }
+    });
     return () => {
       disposed = true;
       window.clearTimeout(requestTimeout.current);
@@ -204,6 +222,7 @@ export default function TrayApp() {
       void unlistenStatus.then((unlisten) => unlisten());
       void unlistenSnapshot.then((unlisten) => unlisten());
       void unlistenFocus.then((unlisten) => unlisten());
+      void unlistenIdentity.then((unlisten) => unlisten());
     };
   }, [acceptSnapshot, connectBuddy, connectGateway, gatewayUrl, refreshGateway, refreshSnapshot, setRuntime]);
 
@@ -214,7 +233,7 @@ export default function TrayApp() {
         <div className="flex items-center gap-2">
           <DccMcpBrand size={22} showLabel={false} />
           <div>
-            <div className="text-[11.5px] font-semibold tracking-wide">DCC Buddy</div>
+            <div className="text-[11.5px] font-semibold tracking-wide">{buddyName}</div>
             <div className="font-mono text-[8.5px] tracking-[0.08em] text-[#5c5c62]">QUICK PANEL</div>
           </div>
         </div>
@@ -248,13 +267,13 @@ export default function TrayApp() {
 
       <footer className="tray-panel-footer" aria-label="应用操作">
         <button type="button" className="tray-action-row" onClick={openDesktop}>
-          <span>打开 DCC Buddy</span><span />
+          <span>打开 {buddyName}</span><span />
         </button>
         <button type="button" className="tray-action-row" onClick={openSettings}>
           <span className="flex items-center gap-2"><Settings size={13} />设置…</span><small>Ctrl+,</small>
         </button>
         <button type="button" className="tray-action-row" data-tone="danger" onClick={() => void quitApp()}>
-          <span className="flex items-center gap-2"><X size={13} />退出 DCC Buddy</span><span />
+          <span className="flex items-center gap-2"><X size={13} />退出 {buddyName}</span><span />
         </button>
       </footer>
     </div>

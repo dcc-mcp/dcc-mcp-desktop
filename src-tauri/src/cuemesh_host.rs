@@ -414,9 +414,11 @@ impl<R: Runtime> CueMeshHostManager<R> {
         let gateway_port = sidecar::configured_gateway_port().unwrap_or(sidecar::GATEWAY_PORT);
         let gateway_url = format!("http://127.0.0.1:{gateway_port}");
 
+        let _ = crate::buddy_identity::ensure_boot_identity_synced(home);
         seed_default_desktop_manifests(&manifests_dir, &gateway_url)?;
         let (mut manifest_set, active_manifest_dir) =
             load_or_fallback_manifests(home, &manifests_dir, &gateway_url)?;
+        apply_buddy_identity_and_routing(&mut manifest_set);
         inject_sidebar_browser_mcp(&mut manifest_set);
 
         let db_path = data_dir.join("cuemesh.db");
@@ -625,6 +627,9 @@ fn build_voxy_lead_manifest(gateway_url: &str) -> String {
         )
     };
 
+    let identity = crate::buddy_identity::current_buddy_identity();
+    let lead_instructions = crate::buddy_identity::build_lead_instructions(&identity.name);
+
     let mut lines = vec![
         "apiVersion: cuemesh.dev/v1".to_string(),
         "kind: Team".to_string(),
@@ -638,22 +643,15 @@ fn build_voxy_lead_manifest(gateway_url: &str) -> String {
         "agents:".to_string(),
         "  - id: voxy-lead".to_string(),
         format!("    type: {agent_type}"),
-        "    name: Voxy".to_string(),
+        format!("    name: {}", identity.name),
         format!("    provider: {provider}"),
-        "    description: DCC Buddy 个人工作室主智能体（支持无限时间线、长期记忆与 DCC/CUA 协同）".to_string(),
+        format!("    description: {}", identity.description),
         "    instructions: |".to_string(),
-        "      You are Voxy, the DCC Buddy Personal Studio Lead Agent. Discover live DCC instances".to_string(),
-        "      through the local DCC-MCP Gateway (`dccmcp`), prefer typed host tools first, and use".to_string(),
-        "      scoped `dcc-cua` / `ui-control` with P0 YieldOverlay handoff for exact-window UI work.".to_string(),
-        "      When running inside the DCC-MCP Desktop sidebar (`DCC_MCP_SIDEBAR_BROWSER=1`) and the".to_string(),
-        "      user's webpage or web auth session is in the built-in sidebar browser, prefer the".to_string(),
-        "      `sidebar_browser_*` MCP tools directly (use `sidebar_browser_get_tab_context` for fast".to_string(),
-        "      reads, `sidebar_browser_snapshot` for semantic refs, and `sidebar_browser_request_handoff`".to_string(),
-        "      at login/SSO/MFA/CAPTCHA/payment boundaries). Reserve `dcc-cua` for external Chrome/Edge".to_string(),
-        "      windows or native DCC/desktop application UI.".to_string(),
-        "    entrypoints:".to_string(),
-        "      acp:".to_string(),
     ];
+    for inst_line in lead_instructions.lines() {
+        lines.push(format!("      {inst_line}"));
+    }
+    lines.extend(["    entrypoints:".to_string(), "      acp:".to_string()]);
     for ep in entrypoint_lines {
         lines.push((*ep).to_string());
     }
@@ -765,6 +763,26 @@ fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Re
         }
     }
     Ok(())
+}
+
+fn apply_buddy_identity_and_routing(manifest_set: &mut ManifestSet) {
+    let identity = crate::buddy_identity::current_buddy_identity();
+    for agent in &mut manifest_set.team.agents {
+        if agent.id == crate::buddy_identity::DEFAULT_LEAD_AGENT_ID {
+            agent.name = Some(identity.name.clone());
+            agent.description = Some(identity.description.clone());
+            agent.instructions = Some(crate::buddy_identity::build_lead_instructions(
+                &identity.name,
+            ));
+        } else {
+            agent.instructions = Some(
+                crate::buddy_identity::append_routing_instructions_if_missing(
+                    agent.instructions.as_deref(),
+                    &identity.name,
+                ),
+            );
+        }
+    }
 }
 
 fn inject_sidebar_browser_mcp(manifest_set: &mut ManifestSet) {
