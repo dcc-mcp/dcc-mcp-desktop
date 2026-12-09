@@ -13,6 +13,8 @@ mod sidecar;
 mod skill_exports;
 mod skills;
 mod tray;
+mod live_call;
+mod live_call_commands;
 mod voice;
 mod window_frame;
 mod workbench_bridge;
@@ -142,6 +144,7 @@ fn run() {
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
             app.manage(browser_webview::EmbeddedBrowserState::default());
             app.manage(Arc::new(voice::VoiceManager::default()));
+            app.manage(live_call::LiveCallState::default());
             tray::install(app.handle())?;
             if let Some(window) = app.get_webview_window("main") {
                 window_frame::install_windows_maximize_fix(&window);
@@ -220,6 +223,10 @@ fn run() {
             voice::finish_native_voice,
             voice::cancel_native_voice,
             voice::stop_native_voice,
+            live_call_commands::live_call_start,
+            live_call_commands::live_call_speak,
+            live_call_commands::live_call_stop,
+            live_call_commands::live_call_capabilities,
         ])
         .build(tauri::generate_context!())
         .expect("error while building dcc-mcp-desktop");
