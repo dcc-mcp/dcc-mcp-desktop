@@ -10,6 +10,7 @@ tauri-build = { version = "2.5.1", features = [] }
 
 [dependencies]
 base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }
 cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }
 cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }

@@ -170,7 +170,7 @@ export function CreateSpecialistAgentModal() {
                 onChange={(e) => setAvatar(e.target.value as 'classic' | 'fold')}
                 className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[var(--dcc-text)]"
               >
-                <option value="classic">Classic Voxy</option>
+                <option value="classic">Classic</option>
                 <option value="fold">Fold Companion</option>
               </select>
             </label>
@@ -257,7 +257,7 @@ export function AgentBotBindingDrawer() {
 
   if (!botDrawerAgentId) return null;
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || 'DCC Buddy';
   const agentBindings = botBindings.filter((b) => !b.agentId || b.agentId === botDrawerAgentId);
 
   const handleSave = async (ev: React.FormEvent) => {

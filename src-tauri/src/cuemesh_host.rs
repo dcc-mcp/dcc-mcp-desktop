@@ -1,7 +1,7 @@
 //! Embedded in-process CueMesh runtime host for `dcc-mcp-desktop`.
 //!
 //! Automatically starts (or adopts an already-running external) `CueMesh` HTTP
-//! service when `DCC Buddy` boots so Personal Agent (`voxy-lead`), Mobile QR
+//! service when `DCC Buddy` boots so the unified assistant (`buddy`), Mobile QR
 //! pairing (`/api/v1/web-auth/*` + bundled Web UI static serving), WeCom QR scan
 //! (`/api/v1/personal/{id}/wecom/*`), 4G/5G Cloud Relay (`/api/v1/relay/*`),
 //! and Magpie Interactive Review Artifacts (`/api/v1/artifacts`, `/a/{id}`)
@@ -414,6 +414,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
         let gateway_port = sidecar::configured_gateway_port().unwrap_or(sidecar::GATEWAY_PORT);
         let gateway_url = format!("http://127.0.0.1:{gateway_port}");
 
+        let _ = crate::buddy_identity::ensure_boot_identity_synced(home);
         seed_default_desktop_manifests(&manifests_dir, &gateway_url)?;
         let (manifest_set, active_manifest_dir) =
             load_or_fallback_manifests(home, &manifests_dir, &gateway_url)?;
@@ -597,8 +598,12 @@ fn generate_hex_secret() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
-fn build_voxy_lead_manifest(gateway_url: &str) -> String {
+fn build_buddy_manifest(gateway_url: &str) -> String {
     let clean_gw = gateway_url.trim_end_matches('/');
+    let identity = crate::buddy_identity::current_buddy_identity();
+    let buddy_name = identity.name;
+    let buddy_desc = identity.description;
+    let buddy_instructions = crate::buddy_identity::build_lead_instructions(&buddy_name);
     let prefer_claude = command_exists_on_path("claude") && !command_exists_on_path("codex");
     let (agent_type, provider, entrypoint_lines): (&str, &str, &[&str]) = if prefer_claude {
         (
@@ -628,25 +633,24 @@ fn build_voxy_lead_manifest(gateway_url: &str) -> String {
         "apiVersion: cuemesh.dev/v1".to_string(),
         "kind: Team".to_string(),
         "metadata:".to_string(),
-        "  manifest: dcc-desktop-voxy-lead".to_string(),
+        "  manifest: dcc-desktop-buddy".to_string(),
         "catalogs:".to_string(),
         "  mcpServers:".to_string(),
         "    - id: dcc-mcp-gateway".to_string(),
         "      transport: streamable-http".to_string(),
         format!("      endpoint: {clean_gw}/mcp"),
         "agents:".to_string(),
-        "  - id: voxy-lead".to_string(),
+        format!("  - id: {}", crate::buddy_identity::CANONICAL_LEAD_AGENT_ID),
         format!("    type: {agent_type}"),
-        "    name: Voxy".to_string(),
+        format!("    name: {buddy_name}"),
         format!("    provider: {provider}"),
-        "    description: DCC Buddy 个人工作室主智能体（支持无限时间线、长期记忆与 DCC/CUA 协同）".to_string(),
+        format!("    description: {buddy_desc}"),
         "    instructions: |".to_string(),
-        "      You are Voxy, the DCC Buddy Personal Studio Lead Agent. Discover live DCC instances".to_string(),
-        "      through the local DCC-MCP Gateway (`dccmcp`), prefer typed host tools first, and use".to_string(),
-        "      scoped `dcc-cua` / `ui-control` with P0 YieldOverlay handoff for exact-window UI work.".to_string(),
-        "    entrypoints:".to_string(),
-        "      acp:".to_string(),
     ];
+    for inst_line in buddy_instructions.lines() {
+        lines.push(format!("      {inst_line}"));
+    }
+    lines.extend(["    entrypoints:".to_string(), "      acp:".to_string()]);
     for ep in entrypoint_lines {
         lines.push((*ep).to_string());
     }
@@ -709,9 +713,13 @@ fn manifest_dir_defines_agent(manifests_dir: &Path, agent_id: &str) -> bool {
 }
 
 fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Result<(), String> {
-    let voxy_yaml = build_voxy_lead_manifest(gateway_url);
+    let buddy_yaml = build_buddy_manifest(gateway_url);
     let specs: &[(&str, &str, &str)] = &[
-        ("desktop-voxy-lead.cuemesh.yaml", "voxy-lead", &voxy_yaml),
+        (
+            crate::buddy_identity::CANONICAL_LEAD_MANIFEST_FILE,
+            crate::buddy_identity::CANONICAL_LEAD_AGENT_ID,
+            &buddy_yaml,
+        ),
         ("desktop.cuemesh.yaml", "dcc-main", TEMPLATE_MAIN),
         ("desktop-codex.cuemesh.yaml", "codex", TEMPLATE_CODEX),
         (
@@ -1094,7 +1102,7 @@ mod tests {
                 .unwrap();
             let base = format!("http://127.0.0.1:{port}");
 
-            // Personal Agent (`voxy-lead`) seeded
+            // Unified lead assistant (`buddy`) seeded
             let agents: Value = client
                 .get(format!("{base}/api/v1/agents"))
                 .send()
@@ -1107,7 +1115,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a["id"] == "voxy-lead"));
+                .any(|a| a["id"] == crate::buddy_identity::CANONICAL_LEAD_AGENT_ID));
 
             // Mobile Network & QR Pairing
             let net: Value = client
@@ -1124,9 +1132,10 @@ mod tests {
             // WeCom QR Scan Session
             let wecom_begin = client
                 .post(format!(
-                    "{base}/api/v1/personal/voxy-lead/wecom/install/begin"
+                    "{base}/api/v1/personal/{}/wecom/install/begin",
+                    crate::buddy_identity::CANONICAL_LEAD_AGENT_ID
                 ))
-                .json(&json!({"bot_name": "Voxy Test"}))
+                .json(&json!({"bot_name": "DCC Buddy Test"}))
                 .send()
                 .await
                 .unwrap();

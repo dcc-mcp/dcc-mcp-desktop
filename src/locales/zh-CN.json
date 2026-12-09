@@ -5,12 +5,12 @@
     "shortLabel": "中文",
     "bcp47": "zh-CN"
   },
-  "personas": {
-    "classic": "经典 Voxy",
-    "fold": "折角团",
-    "classicDesc": "青蓝双层体素皇冠 · 主控巡检款",
-    "foldDesc": "暖奶油折角糯团 · 治愈陪伴款",
-    "leadSuffix": "主控"
+  "appearances": {
+    "classic": "Classic 经典",
+    "fold": "Fold 折纸",
+    "classicDesc": "青蓝双层几何体素 · 经典助手外观",
+    "foldDesc": "暖奶油柔和折纸 · 轻盈助手外观",
+    "leadSuffix": "主助手"
   },
   "titlebar": {
     "cuemeshLive": "CueMesh :7474 实时在线",
@@ -32,12 +32,12 @@
     "pet": "显示 / 隐藏独立桌宠",
     "settings": "全局偏好设置",
     "extHeader": "扩展面板",
-    "switchPersona": "切换官方形象 (经典 Voxy / 折角团)",
+    "switchPersona": "切换外观形象 (Classic / Fold)",
     "agentProvisioning": "Agent .bak 备份注入管理",
     "voiceAndTheme": "语音与主题亮度"
   },
   "sidebar": {
-    "switchPersonaHint": "点击切换官方双形象：经典 Voxy / 折角团",
+    "switchPersonaHint": "点击切换外观形象：Classic / Fold",
     "searchFilter": "搜索会话或专员",
     "searchPlaceholder": "搜索会话、专员或实例…",
     "newConversation": "新聊天",
@@ -131,7 +131,7 @@
     "bindBotBtn": "绑定飞书/钉钉",
     "langSwitchTitle": "切换界面语言",
     "toggleRightPaneTitle": "展开 / 收起右侧检查器与内置浏览器",
-    "switchHeroTitle": "点击切换官方伴侣形象：经典 Voxy / 折角团",
+    "switchHeroTitle": "点击切换外观形象：Classic / Fold",
     "cuemeshLiveBadge": "CueMesh v1 · 真实会话流",
     "cuemeshOfflineBadge": "CueMesh 未连接 · 请检查 :7474 服务",
     "handoffLine": "已连接 {{agent}} · 支持 @引用文件/DCC 实例、$调用技能与多专员协同",
@@ -212,8 +212,8 @@
     "uninstallRestore": "✓ 已注入桥接 (点击恢复 .bak)",
     "backupInject": "备份并注入",
     "settingsTitle": "全局偏好设置",
-    "settingsDesc": "遵循 Matte Dark 简约工业质感规范；桌宠仅保留官方自研双形象「经典 Voxy」与「折角团」。",
-    "officialPersonasHeader": "官方伴侣形象 (Official Companion Personas)",
+    "settingsDesc": "遵循 Matte 极简工业设计规范；支持自定义全局助手名称、外观形象、多对话线程与跨端记忆同步。",
+    "officialAppearancesHeader": "独立桌宠与外观形象 (Appearance)",
     "standalonePetDesc": "独立无边框置顶桌宠窗口",
     "togglePetBtn": "打开 / 切换独立桌宠窗口",
     "appearanceTheme": "外观主题",
@@ -253,7 +253,7 @@
     "allow": "允许",
     "deny": "拒绝",
     "miniPlaceholder": "向 {{persona}} 发送快捷指令…",
-    "switchPersona": "切换官方形象",
+    "switchPersona": "切换外观形象",
     "openWorkbench": "打开主工作台",
     "hidePet": "收起独立桌宠",
     "miniChatTitle": "打开迷你指令框",
@@ -359,5 +359,27 @@
     "ecosystemScope": "在此管理工具和运行时更新。桌面客户端使用单独的更新设置。",
     "manageDesktop": "查看桌面更新",
     "ecosystemError": "组件更新请求失败。请确认运行时连接，然后重试。"
+  },
+  "buddy": {
+    "profileDoc": "助手信息",
+    "instructionsDoc": "系统指令",
+    "memoryDoc": "长期记忆",
+    "automationsDoc": "定时任务"
+  },
+  "settings": {
+    "buddyIdentityTitle": "助手信息与全局命名 (Profile)",
+    "buddyIdentityDesc": "统一管理全局助手名称、角色简介与外观；重命名后自动级联更新配置文件、系统指令、所有窗口、托盘与共享记忆。",
+    "buddyVerifyBtn": "校验记忆同步",
+    "appearanceLabel": "外观形象 (Appearance)",
+    "buddyNameLabel": "全局名称",
+    "buddyRoleLabel": "角色定位",
+    "buddyDescLabel": "助手简介",
+    "buddyResetBtn": "恢复默认 DCC Buddy",
+    "buddySavingBtn": "正在同步…",
+    "buddySaveCascadeBtn": "保存并全局同步",
+    "buddyMemoryVerified": "配置与共享记忆已全部同步一致",
+    "buddyMemoryNeedsAttention": "检测到部分记忆文档待同步",
+    "buddyStaleRefs": "残留旧名引用：{{count}}",
+    "buddyLastUpdatedFiles": "已同步更新：{{files}}"
   }
 }

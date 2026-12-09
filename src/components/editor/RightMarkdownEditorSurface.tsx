@@ -53,7 +53,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
   }, [tab.id, tab.editorPath, tab.editorScope, tab.markdown, tab.editorHash]);
 
   const isDirty = draft !== savedBaseline;
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || 'DCC Buddy';
   const headerNote = getPersonalDocHeaderNote(tab.title, agentName);
 
   const applyWrap = (before: string, after = '') => {
@@ -95,7 +95,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
     try {
       if (tab.editorScope === 'personal-memory') {
         const res = await cuemeshClient.writePersonalMemoryFile({
-          agentId: 'voxy-lead',
+          agentId: 'buddy',
           path: tab.editorPath,
           content: draft,
           expectedHash: expectedHash || undefined,

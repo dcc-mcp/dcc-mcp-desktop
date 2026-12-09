@@ -358,7 +358,7 @@ export function RightMultiTabPane({
         >
           <LazyUniversalAssetViewport
             file={activeLoadedFile}
-            agentName={runtimeConfig?.agentName || '光仔'}
+            agentName={runtimeConfig?.agentName || 'DCC Buddy'}
             onOpenFile={(fp, tName) => void openFileInRightPane(fp, tName)}
             onAskAgentToGenerate={(promptText) => {
               setComposerText(promptText);
@@ -993,7 +993,7 @@ export function RightMultiTabPane({
         <MagpieArtifactSurface
           initialArtifactId={activeTab.artifactId}
           initialGatewayReviewId={activeTab.gatewayReviewId}
-          agentDisplayName={runtimeConfig?.agentName || '光仔'}
+          agentDisplayName={runtimeConfig?.agentName || 'DCC Buddy'}
           onOpenTopLevelUrl={(url, title) => openBrowserTab(url, title)}
           onSendFeedbackToAgent={(feedback) => {
             setComposerText(feedback);

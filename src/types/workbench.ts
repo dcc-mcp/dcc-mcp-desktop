@@ -1,4 +1,43 @@
-export type VoxySkin = 'classic' | 'fold';
+export type BuddySkin = 'classic' | 'fold';
+
+export interface BuddyIdentityConfig {
+  name: string;
+  previousNames: string[];
+  customized: boolean;
+  description: string;
+  role: string;
+  character: string;
+  vibe: string;
+  updatedAt: string;
+}
+
+export interface MemoryIdentityVerification {
+  verified: boolean;
+  workspacePath: string;
+  identityMdName: string;
+  soulMdSynced: boolean;
+  memoryMdSynced: boolean;
+  heartbeatMdSynced: boolean;
+  manifestSynced: boolean;
+  staleReferencesRemaining: number;
+  checkedFiles: string[];
+  issues: string[];
+}
+
+export interface BuddyIdentitySnapshot {
+  config: BuddyIdentityConfig;
+  verification: MemoryIdentityVerification;
+}
+
+export interface BuddyIdentitySyncReport {
+  config: BuddyIdentityConfig;
+  previousName: string;
+  manifestUpdated: boolean;
+  cuemeshProfileSynced: boolean;
+  cuemeshIdentitySynced: boolean;
+  memoryFilesUpdated: string[];
+  verification: MemoryIdentityVerification;
+}
 
 export type ChatSkinId =
   | 'muse-calm'
@@ -264,11 +303,15 @@ export interface WorkbenchThread {
   boundDccId?: string;
   title: string;
   pinned?: boolean;
+  archived?: boolean;
+  isDefaultInbox?: boolean;
+  parentThreadId?: string;
   sourceChannel?: ImBotPlatform;
   running: boolean;
   activeRunId?: string;
   eventCursor: number;
   forkedFrom?: string;
+  createdAt?: string;
   updatedAt: string;
   turns: ChatTurn[];
 }
@@ -692,7 +735,7 @@ export interface BuddyIpcEvent {
     | 'locale_changed'
     | 'agent_renamed';
   phase?: OraPhase;
-  skin?: VoxySkin;
+  skin?: BuddySkin;
   locale?: string;
   ttl_ms?: number;
   ack_ms?: number;

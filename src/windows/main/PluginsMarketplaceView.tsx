@@ -80,7 +80,7 @@ function localizedSummary(plugin: StudioPluginEntry, lang: string): string {
   return plugin.summaryZh;
 }
 
-function buildTryPromptsForPlugin(plugin: StudioPluginEntry, agentName = 'Voxy'): string[] {
+function buildTryPromptsForPlugin(plugin: StudioPluginEntry, agentName = 'DCC Buddy'): string[] {
   if (plugin.id === 'dcc-mcp') {
     return [
       '帮我看看当前场景：巡检 DCC-MCP 网关中所有在线实例的网格数、顶点数与灯光状态，并用表格展示',
@@ -166,7 +166,7 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
     );
   }, [plugin.endpoint, plugin.id, runtimeConfig?.dccMcpGatewayUrl]);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || 'DCC Buddy';
   const tryPrompts = useMemo(
     () => buildTryPromptsForPlugin(plugin, agentName),
     [plugin, agentName],
@@ -187,7 +187,7 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
       await savePluginConfiguration(plugin.id, {
         endpoint: endpoint.trim(),
         ...(secretValue.trim() ? { secretValue: secretValue.trim() } : {}),
-        boundAgentIds: ['voxy-lead'],
+        boundAgentIds: ['buddy'],
       });
     }
     setSecretValue('');
@@ -279,7 +279,7 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
                   type="checkbox"
                   checked={plugin.enabled}
                   onChange={(e) =>
-                    void togglePluginEnabled(plugin.id, e.target.checked, ['voxy-lead'])
+                    void togglePluginEnabled(plugin.id, e.target.checked, ['buddy'])
                   }
                   className="accent-[var(--dcc-text)]"
                 />
@@ -493,7 +493,7 @@ function McpAndGatewayConfigView() {
     showToast,
   } = useWorkbenchStore();
 
-  const [agentName, setAgentName] = useState(runtimeConfig?.agentName || 'Voxy');
+  const [agentName, setAgentName] = useState(runtimeConfig?.agentName || 'DCC Buddy');
   const [gatewayUrl, setGatewayUrl] = useState(
     runtimeConfig?.dccMcpGatewayUrl || 'http://127.0.0.1:9765',
   );
@@ -535,7 +535,7 @@ function McpAndGatewayConfigView() {
   const handleSaveGateway = async (e: React.FormEvent) => {
     e.preventDefault();
     await saveRuntimeConfig({
-      agentName: agentName.trim() || 'Voxy',
+      agentName: agentName.trim() || 'DCC Buddy',
       dccMcpGatewayUrl: gatewayUrl.trim() || 'http://127.0.0.1:9765',
       autoScanLocalPorts: autoScan,
       independentMcpServers: servers,
@@ -652,7 +652,7 @@ function McpAndGatewayConfigView() {
               <input
                 value={agentName}
                 onChange={(e) => setAgentName(e.target.value)}
-                placeholder="Voxy"
+                placeholder="DCC Buddy"
                 className="h-[36px] w-full rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12.5px] text-[var(--dcc-text)]"
               />
             </label>
@@ -1058,7 +1058,7 @@ export function PluginsMarketplaceView() {
               插件
             </h1>
             <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
-              连接插件，让 {runtimeConfig?.agentName || 'Voxy'} 在你的各类 DCC 与研发工具中协同工作
+              连接插件，让 {runtimeConfig?.agentName || 'DCC Buddy'} 在你的各类 DCC 与研发工具中协同工作
             </p>
           </div>
 

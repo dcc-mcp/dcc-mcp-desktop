@@ -11,23 +11,26 @@ import {
 import { cuemeshClient } from '../../api/cuemeshClient';
 import {
   emitBuddyEvent,
+  getBuddyIdentity,
   openMainWindow,
   subscribeBuddyEvents,
+  subscribeBuddyIdentityChanged,
   togglePetWindow,
   windowSetAlwaysOnTop,
   windowStartDragging,
 } from '../../api/workbenchCommands';
-import { VoxyDeskScene } from '../../components/VoxyMascot';
+import { BuddyDeskScene } from '../../components/BuddyMascot';
 import { setAppLocale } from '../../i18n';
-import type { OraPhase, VoxySkin } from '../../types/workbench';
+import type { BuddySkin, OraPhase } from '../../types/workbench';
+import { DEFAULT_BUDDY_NAME, readBuddyIdentityCache } from '../../utils/buddyIdentity';
 
 export default function PetApp() {
   const { t } = useTranslation();
-  const [skin, setSkin] = useState<VoxySkin>(() => {
+  const [skin, setSkin] = useState<BuddySkin>(() => {
     try {
-      const raw = localStorage.getItem('dcc_buddy_workbench_prefs_v1');
+      const raw = localStorage.getItem('dcc_buddy_workbench_prefs_v2');
       if (raw) {
-        const parsed = JSON.parse(raw) as { skin?: VoxySkin };
+        const parsed = JSON.parse(raw) as { skin?: BuddySkin };
         if (parsed.skin === 'classic' || parsed.skin === 'fold') {
           return parsed.skin;
         }
@@ -38,7 +41,9 @@ export default function PetApp() {
     return 'classic';
   });
 
-  const [agentName, setAgentName] = useState<string>('');
+  const [agentName, setAgentName] = useState<string>(
+    () => readBuddyIdentityCache()?.name || DEFAULT_BUDDY_NAME,
+  );
   const [phase, setPhase] = useState<OraPhase>('idle');
   const [keyCount, setKeyCount] = useState(0);
   const [clickCount, setClickCount] = useState(0);
@@ -55,12 +60,23 @@ export default function PetApp() {
   const [approvalCmd, setApprovalCmd] = useState<string | null>(null);
 
   useEffect(() => {
+    void getBuddyIdentity()
+      .then((snap) => {
+        if (snap?.config?.name) setAgentName(snap.config.name);
+      })
+      .catch(() => undefined);
     void cuemeshClient
       .getRuntimeConfig()
       .then((cfg) => {
         if (cfg?.agentName) setAgentName(cfg.agentName);
       })
       .catch(() => undefined);
+
+    const unlistenIdentityPromise = subscribeBuddyIdentityChanged((report) => {
+      if (report?.config?.name) {
+        setAgentName(report.config.name);
+      }
+    });
 
     const unlistenPromise = subscribeBuddyEvents((ev) => {
       if (ev.type === 'skin_changed' && (ev.skin === 'classic' || ev.skin === 'fold')) {
@@ -97,6 +113,7 @@ export default function PetApp() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       void unlistenPromise.then((fn) => fn());
+      void unlistenIdentityPromise.then((fn) => fn());
     };
   }, []);
 
@@ -114,7 +131,7 @@ export default function PetApp() {
   };
 
   const switchOfficialSkin = () => {
-    const next: VoxySkin = skin === 'classic' ? 'fold' : 'classic';
+    const next: BuddySkin = skin === 'classic' ? 'fold' : 'classic';
     setSkin(next);
     void emitBuddyEvent({ type: 'skin_changed', skin: next });
     setContextMenuOpen(false);
@@ -190,7 +207,7 @@ export default function PetApp() {
             value={promptText}
             onChange={(ev) => setPromptText(ev.target.value)}
             placeholder={t('pet.miniPlaceholder', {
-              persona: agentName || t(`personas.${skin}`),
+              persona: agentName || DEFAULT_BUDDY_NAME,
             })}
             className="min-w-0 flex-1 bg-transparent text-[11px] text-[#eef0f4] outline-none placeholder:text-[#7e8390]"
           />
@@ -212,7 +229,7 @@ export default function PetApp() {
           >
             <span>{t('pet.switchPersona')}</span>
             <span className="text-[#60a5fa]">
-              {skin === 'classic' ? t('personas.fold') : t('personas.classic')}
+              {skin === 'classic' ? t('appearances.fold') : t('appearances.classic')}
             </span>
           </button>
           <button
@@ -256,7 +273,7 @@ export default function PetApp() {
                 phase === 'idle' ? 'bg-[#22c55e]' : 'bg-[#3b82f6]'
               }`}
             />
-            <span>{t(`personas.${skin}`)}</span>
+            <span>{agentName || DEFAULT_BUDDY_NAME}</span>
           </span>
 
           <div className="flex items-center gap-0.5 opacity-80 transition-opacity group-hover:opacity-100">
@@ -309,7 +326,7 @@ export default function PetApp() {
         </div>
 
         <div className="h-[124px] w-[228px] cursor-grab active:cursor-grabbing">
-          <VoxyDeskScene
+          <BuddyDeskScene
             skin={skin}
             phase={phase}
             activeKeyIndex={activeKeyIdx}

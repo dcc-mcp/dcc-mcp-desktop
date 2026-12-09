@@ -40,13 +40,14 @@ import { AgentPresenceStatus } from '@auroraview/agent-ui';
 import {
   resolveMuseMicroStatus,
   resolveMusePresencePhase,
-  VoxyAvatar,
-} from '../../components/VoxyMascot';
+  BuddyAvatar,
+} from '../../components/BuddyMascot';
 import {
   resolveBotEmblemStyle,
+  resolveDefaultInboxThreadId,
   resolveEffectiveLayoutConfig,
-  resolvePersonalSessionId,
 } from '../../config/workspaceModes';
+import { CANONICAL_LEAD_AGENT_ID } from '../../utils/buddyIdentity';
 import {
   resolveAgentDisplayName,
   resolveCurrentSurfaceSource,
@@ -468,7 +469,8 @@ export function CenterChatPane() {
     setAgentProfileOpen,
     setGoalsPanelOpen,
     selectThread,
-    createNewThread,
+    createThread,
+    forkThread,
     togglePinThread,
     openArtifactTab,
     sendPrompt,
@@ -482,15 +484,16 @@ export function CenterChatPane() {
     [workspaceMode, layoutOverrides],
   );
 
-  const personalSessionId = useMemo(
-    () => resolvePersonalSessionId(threads, leadAgentId),
+  const defaultInboxId = useMemo(
+    () => resolveDefaultInboxThreadId(threads, leadAgentId),
     [threads, leadAgentId],
   );
   const activeThread =
     threads.find((th) => th.id === activeThreadId) ??
-    threads.find((th) => th.id === personalSessionId) ??
+    (defaultInboxId ? threads.find((th) => th.id === defaultInboxId) : undefined) ??
+    threads[0] ??
     null;
-  const isSideChat = Boolean(activeThread && activeThread.id !== personalSessionId);
+  const isNonDefaultThread = Boolean(activeThread && defaultInboxId && activeThread.id !== defaultInboxId);
   const activeAgentObj = useMemo(
     () => cuemeshAgents.find((a) => a.id === activeAgentId) ?? null,
     [cuemeshAgents, activeAgentId],
@@ -512,6 +515,7 @@ export function CenterChatPane() {
     [activeThread?.running, oraPhase, latestTurn, activeLanes],
   );
   const agentDisplayName = resolveAgentDisplayName({
+    buddyIdentity: useWorkbenchStore.getState().buddyIdentity,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,
@@ -603,23 +607,23 @@ export function CenterChatPane() {
                 <PanelLeft size={15} />
               </button>
             )}
-            {isSideChat && (
+            {isNonDefaultThread && defaultInboxId && (
               <button
                 type="button"
-                onClick={() => void selectThread(personalSessionId)}
+                onClick={() => void selectThread(defaultInboxId)}
                 className="inline-flex h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
               >
                 <ArrowLeft size={12} />
-                <span>返回主对话</span>
+                <span>默认入口</span>
               </button>
             )}
           </div>
 
-          {/* Center: Muse-Faithful Calm Personal Agent Identity + Whisper Micro-Status */}
+          {/* Center: Calm Assistant Identity + Whisper Micro-Status */}
           <button
             type="button"
             onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-            title={`${agentDisplayName} · 点击展开个人档案、主动日程与记忆设置 (Ctrl+Shift+I)`}
+            title={`${agentDisplayName} · 点击展开助手信息、系统指令与定时任务 (Ctrl+Shift+I)`}
             className="group flex items-center justify-center gap-2.5 rounded-full px-3 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
           >
             <span className="relative">
@@ -632,7 +636,7 @@ export function CenterChatPane() {
                       : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
                 }`}
               >
-                <VoxyAvatar skin={skin} size={26} animated active={isAgentActive} />
+                <BuddyAvatar skin={skin} size={26} animated active={isAgentActive} />
               </span>
               <span
                 className={`absolute bottom-0 right-0 h-2 w-2 rounded-full border-[1.5px] border-[var(--dcc-canvas)] ${
@@ -644,12 +648,12 @@ export function CenterChatPane() {
             <span className="flex flex-col items-start text-left">
               <span className="inline-flex items-center gap-1 text-[13px] font-semibold leading-tight tracking-[-0.015em] text-[var(--dcc-text)]">
                 <span className="max-w-[180px] truncate">
-                  {isSideChat ? activeThread?.title || '支线对话' : agentDisplayName}
+                  {activeThread?.title || agentDisplayName}
                 </span>
                 <ChevronDown size={11} className="shrink-0 text-[var(--dcc-muted)]" />
               </span>
               {museStatus ? (
-                <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
+                <span data-testid="buddy-muse-micro-status" className="mt-0.5 inline-flex">
                   <AgentPresenceStatus
                     phase={resolveMusePresencePhase(museStatus)}
                     detail={museStatus.label}
@@ -658,22 +662,34 @@ export function CenterChatPane() {
                 </span>
               ) : (
                 <span className="mt-0.5 text-[10.5px] leading-tight text-[var(--dcc-muted)]">
-                  {isSideChat ? `与 ${agentDisplayName} 的支线讨论` : '在线待命'}
+                  {activeThread?.isDefaultInbox
+                    ? `${agentDisplayName} · 默认入口`
+                    : `${agentDisplayName} · 对话线程`}
                 </span>
               )}
             </span>
           </button>
 
-          {/* Right: Quiet Side-Chat Fork + Spaces/Container Toggle (Zero noisy telemetry pills) */}
+          {/* Right: New Thread / Fork + Spaces/Container Toggle */}
           <div className="flex items-center justify-end gap-1">
+            {activeThread && turns.length > 0 && (
+              <button
+                type="button"
+                onClick={() => void forkThread(activeThread.id)}
+                title="从当前对话分叉新线程"
+                className="hidden h-[28px] items-center gap-1 rounded-full px-2 text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] sm:inline-flex"
+              >
+                <span>分叉</span>
+              </button>
+            )}
             <button
               type="button"
-              onClick={() => void createNewThread(leadAgentId)}
-              title="新建独立支线对话 (Side Chat)"
+              onClick={() => void createThread(leadAgentId)}
+              title="新建对话线程 (Ctrl+N)"
               className="hidden h-[28px] items-center gap-1 rounded-full px-2.5 text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] sm:inline-flex"
             >
               <Plus size={12.5} />
-              <span>支线</span>
+              <span>新对话</span>
             </button>
 
             <button
@@ -719,7 +735,7 @@ export function CenterChatPane() {
             >
               {!isSpecialistActive && !effectiveLayout.showBotGeometricAvatars ? (
                 <span className="grid h-[32px] w-[32px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                  <VoxyAvatar skin={skin} size={23} animated active={isAgentActive} />
+                  <BuddyAvatar skin={skin} size={23} animated active={isAgentActive} />
                 </span>
               ) : (
                 <BotGeometricAvatar
@@ -745,7 +761,7 @@ export function CenterChatPane() {
                     ? museStatus.label
                     : isSpecialistActive
                       ? activeAgentObj?.description || 'CueMesh 专项 Bot'
-                      : 'Personal Lead Bot · 共享互通记忆'}
+                      : `${agentDisplayName} · 共享记忆与多对话线程`}
                 </div>
               </div>
             </button>
@@ -810,19 +826,19 @@ export function CenterChatPane() {
               onClick={() => setAgentProfileOpen(!agentProfileOpen)}
               className="flex min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-1 text-left transition-colors hover:bg-[var(--dcc-hover)]"
             >
-              {isSideChat ? (
+              {isNonDefaultThread ? (
                 <Terminal size={14} className="shrink-0 text-[var(--dcc-muted)]" />
               ) : (
                 <span className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                  <VoxyAvatar skin={skin} size={16} animated active={isAgentActive} />
+                  <BuddyAvatar skin={skin} size={16} animated active={isAgentActive} />
                 </span>
               )}
               <span className="truncate text-[13px] font-semibold text-[var(--dcc-text)]">
-                {isSideChat ? activeThread?.title || '会话线程' : `${agentDisplayName} · Dots`}
+                {activeThread?.title || agentDisplayName}
               </span>
               {museStatus && (
                 <span
-                  data-testid="voxy-muse-micro-status"
+                  data-testid="buddy-muse-micro-status"
                   className="hidden shrink-0 rounded-full bg-[var(--dcc-card)] px-2 py-0.5 text-[10.5px] text-[var(--dcc-secondary)] sm:inline"
                 >
                   {museStatus.label}
@@ -830,7 +846,7 @@ export function CenterChatPane() {
               )}
             </button>
 
-            {isSideChat && activeThread && (
+            {activeThread && (
               <button
                 type="button"
                 onClick={() => togglePinThread(activeThread.id)}
@@ -926,7 +942,7 @@ export function CenterChatPane() {
                       : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
                 }`}
               >
-                <VoxyAvatar skin={skin} size={31} animated active={isAgentActive} />
+                <BuddyAvatar skin={skin} size={31} animated active={isAgentActive} />
               </span>
               <span
                 className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--dcc-canvas)] ${
@@ -941,7 +957,7 @@ export function CenterChatPane() {
                 <ChevronDown size={11} className="text-[var(--dcc-muted)]" />
               </span>
               {museStatus ? (
-                <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
+                <span data-testid="buddy-muse-micro-status" className="mt-0.5 inline-flex">
                   <AgentPresenceStatus
                     phase={resolveMusePresencePhase(museStatus)}
                     detail={museStatus.label}
@@ -971,7 +987,7 @@ export function CenterChatPane() {
 
             <button
               type="button"
-              onClick={() => setBotDrawerAgentId('voxy-lead')}
+              onClick={() => setBotDrawerAgentId(leadAgentId || CANONICAL_LEAD_AGENT_ID)}
               title="飞书 / 钉钉机器人通道"
               className="hidden h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-flex"
             >
@@ -1033,7 +1049,7 @@ export function CenterChatPane() {
           {turns.length === 0 && (
             <div className="flex flex-col items-center justify-center pt-10 pb-6 text-center">
               <div className="mb-3 grid h-[52px] w-[52px] place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                <VoxyAvatar skin={skin} size={32} />
+                <BuddyAvatar skin={skin} size={32} />
               </div>
               <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
                 你好，我是 {agentDisplayName}

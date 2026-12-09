@@ -111,7 +111,7 @@ test('SvgQrCode encodes Enterprise WeChat auth URL onto a crisp white quiet-zone
   const { SvgQrCode } = await bundleTsxModule('src/components/qr/SvgQrCode.tsx');
   const html = renderToStaticMarkup(
     React.createElement(SvgQrCode, {
-      value: 'https://open.work.weixin.qq.com/wwopen/aibot/bind?agent=voxy-lead&session=wcs_demo',
+      value: 'https://open.work.weixin.qq.com/wwopen/aibot/bind?agent=buddy&session=wcs_demo',
       size: 176,
     }),
   );
@@ -120,12 +120,12 @@ test('SvgQrCode encodes Enterprise WeChat auth URL onto a crisp white quiet-zone
   assert.match(html, /<path d="M/);
 });
 
-test('VoxyMascot uses calm grounded SVG motion without paw-loop viewBox explosion and resolves Muse micro-status', async () => {
-  const { VoxyAvatar, resolveMuseMicroStatus } = await bundleTsxModule(
-    'src/components/VoxyMascot.tsx',
+test('BuddyMascot uses calm grounded SVG motion without paw-loop viewBox explosion and resolves Muse micro-status', async () => {
+  const { BuddyAvatar, resolveMuseMicroStatus } = await bundleTsxModule(
+    'src/components/BuddyMascot.tsx',
   );
   const activeHtml = renderToStaticMarkup(
-    React.createElement(VoxyAvatar, { skin: 'classic', size: 34, animated: true, active: true }),
+    React.createElement(BuddyAvatar, { skin: 'classic', size: 34, animated: true, active: true }),
   );
   assert.doesNotMatch(activeHtml, /dcc-paw-loop/);
 
@@ -180,9 +180,9 @@ test('CustomTitlebar omits legacy Gateway mode switch and browser_webview uses a
   assert.match(webviewRust, /pub fn destroy_embedded_browser/);
 });
 
-test('AgUiWidgets and VoxyMascot reuse shared @auroraview/agent-ui 0.2.0 components', async () => {
+test('AgUiWidgets and BuddyMascot reuse shared @auroraview/agent-ui 0.2.0 components', async () => {
   const { resolveMuseMicroStatus, resolveMusePresencePhase } = await bundleTsxModule(
-    'src/components/VoxyMascot.tsx',
+    'src/components/BuddyMascot.tsx',
   );
   assert.equal(resolveMusePresencePhase(null), 'idle');
   assert.equal(

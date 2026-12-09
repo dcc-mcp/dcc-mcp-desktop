@@ -62,7 +62,7 @@ async function fetchJsonWithBridgeFallback<T>(
 // ============================================================================
 
 export async function listWecomInstallations(
-  agentId = 'voxy-lead',
+  agentId = 'buddy',
 ): Promise<ListWecomInstallationsPayload> {
   return fetchJsonWithBridgeFallback<ListWecomInstallationsPayload>(
     `/api/v1/personal/${encodeURIComponent(agentId)}/wecom/installations`,
@@ -70,7 +70,7 @@ export async function listWecomInstallations(
 }
 
 export async function beginWecomScanInstall(
-  agentId = 'voxy-lead',
+  agentId = 'buddy',
   options?: { source_id?: string; bot_name?: string },
 ): Promise<BeginWecomScanResponse> {
   return fetchJsonWithBridgeFallback<BeginWecomScanResponse>(

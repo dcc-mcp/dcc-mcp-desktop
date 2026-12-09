@@ -5,10 +5,10 @@ import {
 import i18n from '../i18n';
 import type {
   ActivePersonalLane,
+  BuddySkin,
   ChatTurn,
   OraPhase,
   UiLocale,
-  VoxySkin,
 } from '../types/workbench';
 
 export interface MuseMicroStatus {
@@ -17,8 +17,8 @@ export interface MuseMicroStatus {
 }
 
 /**
- * Derive a subtle, calm Muse-inspired micro-status phrase from live turn/tool activity.
- * Returns `null` when Voxy is serenely idle so the header stays quiet and distraction-free.
+ * Derive a subtle, calm micro-status phrase from live turn/tool activity.
+ * Returns `null` when DCC Buddy is idle so the header stays quiet and distraction-free.
  */
 export function resolveMuseMicroStatus(params: {
   running?: boolean;
@@ -35,7 +35,7 @@ export function resolveMuseMicroStatus(params: {
       .find((st) => st.status === 'running');
     if (runningStep?.text) {
       const low = runningStep.text.toLowerCase();
-      if (/memory|remember|recall|soul|identity/.test(low)) {
+      if (/memory|remember|recall|soul|identity|instruction/.test(low)) {
         return { label: '整理记忆中…', tone: 'acting' };
       }
       if (/maya|blender|houdini|unreal|3dsmax|krita|scene|dcc/.test(low)) {
@@ -91,24 +91,24 @@ export function resolveMusePresencePhase(status: MuseMicroStatus | null): AgentP
   return resolveAgentPresencePhase({ running: true });
 }
 
-export function getPersonaName(skin: VoxySkin, lng?: UiLocale): string {
-  return i18n.t(`personas.${skin}`, { lng: lng || i18n.language });
+export function getAppearanceName(skin: BuddySkin, lng?: UiLocale): string {
+  return i18n.t(`appearances.${skin}`, { lng: lng || i18n.language });
 }
 
-export function VoxyAvatar({
+export function BuddyAvatar({
   skin,
   size = 24,
   animated = true,
   active = false,
   className = '',
 }: {
-  skin: VoxySkin;
+  skin: BuddySkin;
   size?: number;
   animated?: boolean;
   active?: boolean;
   className?: string;
 }) {
-  const motionCls = !animated ? '' : active ? 'dcc-voxy-bob-fast' : 'dcc-voxy-bob';
+  const motionCls = !animated ? '' : active ? 'dcc-buddy-bob-fast' : 'dcc-buddy-bob';
   if (skin === 'classic') {
     return (
       <svg
@@ -125,7 +125,7 @@ export function VoxyAvatar({
             rx="0.72"
             ry="0.13"
             fill="currentColor"
-            className="dcc-voxy-shadow opacity-20"
+            className="dcc-buddy-shadow opacity-20"
           />
         )}
         <g className={motionCls}>
@@ -134,12 +134,12 @@ export function VoxyAvatar({
           <path
             d="M-0.4-0.9L-0.17-0.74L0-1.12L0.17-0.74L0.4-0.9L0.31-0.63L-0.31-0.63Z"
             fill="#FACC15"
-            className={animated ? 'dcc-voxy-ears' : ''}
+            className={animated ? 'dcc-buddy-ears' : ''}
           />
-          <g className={animated ? 'dcc-voxy-eyes' : ''}>
+          <g className={animated ? 'dcc-buddy-eyes' : ''}>
             <rect x="-0.45" y="-0.21" width="0.31" height="0.45" rx="0.13" fill="#E9F6FB" />
             <rect x="0.16" y="-0.21" width="0.31" height="0.45" rx="0.13" fill="#E9F6FB" />
-            <g className={animated ? 'dcc-voxy-pupils' : ''}>
+            <g className={animated ? 'dcc-buddy-pupils' : ''}>
               <rect x="-0.34" y="-0.09" width="0.17" height="0.25" rx="0.08" fill="#0B1F45" />
               <rect x="0.22" y="-0.09" width="0.17" height="0.25" rx="0.08" fill="#0B1F45" />
               <circle cx="-0.29" cy="-0.03" r="0.05" fill="#FFF" />
@@ -184,7 +184,7 @@ export function VoxyAvatar({
           rx="0.74"
           ry="0.13"
           fill="currentColor"
-          className="dcc-voxy-shadow opacity-20"
+          className="dcc-buddy-shadow opacity-20"
         />
       )}
       <g className={motionCls}>
@@ -196,8 +196,8 @@ export function VoxyAvatar({
         />
         <ellipse cx="-0.44" cy="0.31" rx="0.14" ry="0.075" fill="#EFAEAA" />
         <ellipse cx="0.44" cy="0.31" rx="0.14" ry="0.075" fill="#EFAEAA" />
-        <g className={animated ? 'dcc-voxy-eyes' : ''}>
-          <g className={animated ? 'dcc-voxy-pupils' : ''}>
+        <g className={animated ? 'dcc-buddy-eyes' : ''}>
+          <g className={animated ? 'dcc-buddy-pupils' : ''}>
             <ellipse cx="-0.29" cy="0.11" rx="0.125" ry="0.18" fill="#392735" />
             <ellipse cx="0.29" cy="0.11" rx="0.125" ry="0.18" fill="#392735" />
             <circle cx="-0.25" cy="0.04" r="0.045" fill="#FFF" />
@@ -211,7 +211,7 @@ export function VoxyAvatar({
           fill="none"
           strokeLinecap="round"
         />
-        <g className={animated ? 'dcc-voxy-ears' : ''}>
+        <g className={animated ? 'dcc-buddy-ears' : ''}>
           <path
             d="M0.34-0.65L0.68-0.92L0.84-0.73L0.51-0.48Z"
             fill="#62C6D2"
@@ -249,11 +249,11 @@ export function VoxyAvatar({
   );
 }
 
-export function VoxyPerchedHero({
+export function BuddyPerchedHero({
   skin,
   active = false,
 }: {
-  skin: VoxySkin;
+  skin: BuddySkin;
   active?: boolean;
 }) {
   return (
@@ -261,7 +261,7 @@ export function VoxyPerchedHero({
       width={68}
       height={62}
       viewBox="-1.45 -1.35 2.9 2.6"
-      className={active ? 'dcc-voxy-bob-fast' : 'dcc-voxy-bob'}
+      className={active ? 'dcc-buddy-bob-fast' : 'dcc-buddy-bob'}
       aria-hidden="true"
     >
       {skin === 'classic' ? (
@@ -325,7 +325,7 @@ export function VoxyPerchedHero({
   );
 }
 
-export function VoxyDeskScene({
+export function BuddyDeskScene({
   skin,
   phase = 'idle',
   activeKeyIndex = null,
@@ -333,7 +333,7 @@ export function VoxyDeskScene({
   rightPawHit = false,
   mousePressed = false,
 }: {
-  skin: VoxySkin;
+  skin: BuddySkin;
   phase?: OraPhase;
   activeKeyIndex?: number | null;
   leftPawHit?: boolean;
@@ -354,9 +354,9 @@ export function VoxyDeskScene({
 
   return (
     <svg viewBox="0 0 236 134" className="h-full w-full overflow-visible select-none">
-      <g className={isRapid ? 'dcc-voxy-bob-fast' : 'dcc-voxy-bob'}>
+      <g className={isRapid ? 'dcc-buddy-bob-fast' : 'dcc-buddy-bob'}>
         <svg x="79" y="13" width="78" height="78" viewBox="0 0 78 78" overflow="visible">
-          <VoxyAvatar skin={skin} size={78} />
+          <BuddyAvatar skin={skin} size={78} />
         </svg>
       </g>
 

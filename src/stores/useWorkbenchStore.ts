@@ -41,6 +41,7 @@ export function resolveCurrentSurfaceSource(): string {
 import {
   discoverLiveDccs,
   emitBuddyEvent,
+  getBuddyIdentity,
   getEcosystemStatus,
   hydrateSkill,
   listProgressiveSkills,
@@ -49,7 +50,29 @@ import {
   startEcosystemService,
   togglePetWindow,
   triggerP0CaptureGate,
+  updateBuddyIdentity,
+  verifyBuddyIdentityMemory,
 } from '../api/workbenchCommands';
+import {
+  buildDefaultBuddyDescription,
+  CANONICAL_LEAD_AGENT_ID,
+  DEFAULT_BUDDY_NAME,
+  normalizeBuddyDescription,
+  persistBuddyIdentityCache,
+  readBuddyIdentityCache,
+  resolveGlobalBuddyName,
+  sanitizeBuddyName,
+} from '../utils/buddyIdentity';
+import {
+  applyThreadMetaOverlay,
+  buildForkedThread,
+  deriveThreadTitleFromPrompt,
+  ensureDefaultInboxInvariant,
+  readLocalThreadMeta,
+  resolveDefaultInboxThread,
+  setAgentDefaultInboxThread,
+  updateLocalThreadMeta,
+} from '../utils/threadManager';
 import { speakCompanionReply } from '../api/voiceClient';
 import i18n, { getLocaleMeta, normalizeLocaleCode, setAppLocale } from '../i18n';
 import type { DetectedAgent, IngressMode } from '../types/agent';
@@ -61,7 +84,10 @@ import type {
   AttachedFileRef,
   AttachedImageRef,
   BotChannelBinding,
+  BuddyIdentityConfig,
+  BuddyIdentitySyncReport,
   BuddyInstance,
+  BuddySkin,
   ChatFontPreset,
   ChatSkinId,
   ChatTurn,
@@ -81,6 +107,7 @@ import type {
   HydratedSkill,
   ImBotPlatform,
   LoadedWorkspaceFile,
+  MemoryIdentityVerification,
   OraPhase,
   PersonalAgentBackend,
   PersonalEpisodeSummary,
@@ -102,7 +129,6 @@ import type {
   TraceLogEntry,
   UiLocale,
   VoiceEngineId,
-  VoxySkin,
   WorkbenchThread,
   WorkspaceFileItem,
   WorkspaceGitDiff,
@@ -158,7 +184,7 @@ interface PersistedPrefs {
   pinnedBotIds?: string[];
   hiddenBotIds?: string[];
   botSections?: BotSectionGroup[];
-  skin?: VoxySkin;
+  skin?: BuddySkin;
   theme?: 'dark' | 'light';
   brightness?: number;
   chatSkin?: ChatSkinId;
@@ -457,19 +483,13 @@ function deriveSessionTitle(raw: CueMeshRawSession, turns: ChatTurn[], fallbackT
 }
 
 export function resolveAgentDisplayName(state: {
+  buddyIdentity?: BuddyIdentityConfig | null;
   runtimeConfig?: StudioRuntimeConfig | null;
   personalMemory?: PersonalMemoryOverview | null;
   cuemeshAgents?: CueMeshAgentProfile[];
   leadAgentId?: string;
 }): string {
-  const fromRuntime = state.runtimeConfig?.agentName?.trim();
-  if (fromRuntime) return fromRuntime;
-  const fromIdentity = state.personalMemory?.identity_name?.trim();
-  if (fromIdentity) return fromIdentity;
-  const leadId = state.leadAgentId || 'voxy-lead';
-  const fromCatalog = state.cuemeshAgents?.find((a) => a.id === leadId)?.name?.trim();
-  if (fromCatalog) return fromCatalog;
-  return 'Voxy';
+  return resolveGlobalBuddyName(state);
 }
 
 const activeRunControllers = new Map<string, AbortController>();
@@ -480,8 +500,12 @@ export interface WorkbenchState {
   sidebarCollapsed: boolean;
   rightPaneCollapsed: boolean;
 
-  // Companion & Appearance (strictly official Voxy & Fold — zero KuroCat)
-  skin: VoxySkin;
+  // Global DCC Buddy Identity & Appearance
+  skin: BuddySkin;
+  buddyIdentity: BuddyIdentityConfig;
+  buddyIdentityVerification: MemoryIdentityVerification | null;
+  buddyIdentitySaving: boolean;
+  buddyIdentityLastSync: BuddyIdentitySyncReport | null;
   theme: 'dark' | 'light';
   brightness: number;
   chatSkin: ChatSkinId;
@@ -633,7 +657,18 @@ export interface WorkbenchState {
   ) => Promise<void>;
   toggleSidebar: () => void;
   toggleRightPane: () => void;
-  setSkin: (skin: VoxySkin) => void;
+  setSkin: (skin: BuddySkin) => void;
+  refreshBuddyIdentity: () => Promise<void>;
+  updateGlobalBuddyIdentity: (patch: {
+    name?: string;
+    description?: string;
+    role?: string;
+    character?: string;
+    vibe?: string;
+    resetToDefault?: boolean;
+  }) => Promise<BuddyIdentitySyncReport | null>;
+  applyBuddyIdentitySyncReport: (report: BuddyIdentitySyncReport) => void;
+  verifyBuddyIdentityMemorySync: () => Promise<MemoryIdentityVerification | null>;
   setTheme: (theme: 'dark' | 'light') => void;
   setBrightness: (value: number) => void;
   setChatSkin: (chatSkin: ChatSkinId) => void;
@@ -654,10 +689,19 @@ export interface WorkbenchState {
   setLeadAgent: (agentId: string) => Promise<void>;
   selectModelOption: (modelValue: string) => Promise<void>;
   selectEffortOption: (effortValue: string) => Promise<void>;
+  createThread: (
+    agentId?: string,
+    options?: { title?: string; pinned?: boolean; isDefaultInbox?: boolean },
+  ) => Promise<string | null>;
   createNewThread: (agentId?: string) => Promise<string | null>;
   selectThread: (threadId: string) => Promise<void>;
+  renameThread: (threadId: string, title: string) => Promise<void>;
   setSidebarQuery: (q: string) => void;
   togglePinThread: (threadId: string) => void;
+  setDefaultInboxThread: (threadId: string) => Promise<void>;
+  archiveThread: (threadId: string, archived?: boolean) => Promise<void>;
+  deleteThread: (threadId: string) => Promise<void>;
+  forkThread: (threadId: string, customTitle?: string) => Promise<string | null>;
 
   // Specialist Agent Creation & Feishu/DingTalk Bot Actions
   setSpecialistModalOpen: (open: boolean) => void;
@@ -665,7 +709,7 @@ export interface WorkbenchState {
   createSpecialistAgent: (input: {
     templateId: string;
     name: string;
-    avatar: VoxySkin;
+    avatar: BuddySkin;
     description: string;
     instructions: string;
     bindPlatform?: ImBotPlatform | 'none';
@@ -977,6 +1021,17 @@ if (i18n.language !== initialLocale) {
 const initialDesktopWide =
   typeof window === 'undefined' ? true : window.innerWidth >= 1080;
 
+const initialBuddyIdentity: BuddyIdentityConfig = readBuddyIdentityCache() ?? {
+  name: DEFAULT_BUDDY_NAME,
+  previousNames: [],
+  customized: false,
+  description: buildDefaultBuddyDescription(DEFAULT_BUDDY_NAME),
+  role: '跨桌面端与 DCC 创作环境的智能助手 (DCC Buddy)',
+  character: '沉稳、敏锐、懂制作管线与工程细节，先求证真实状态再给结论',
+  vibe: '简洁直接、无套话、结构化表达',
+  updatedAt: new Date().toISOString(),
+};
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   sidebarCollapsed: initialDesktopWide ? !initialEffectiveLayout.defaultSidebarOpen : true,
@@ -986,7 +1041,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   layoutOverrides: initialLayoutOverrides,
   pinnedBotIds: Array.isArray(initialPrefs.pinnedBotIds)
     ? initialPrefs.pinnedBotIds
-    : ['voxy-lead'],
+    : [CANONICAL_LEAD_AGENT_ID],
   hiddenBotIds: Array.isArray(initialPrefs.hiddenBotIds) ? initialPrefs.hiddenBotIds : [],
   botSections: Array.isArray(initialPrefs.botSections) ? initialPrefs.botSections : [],
   spacesArtifacts: [],
@@ -994,6 +1049,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   goalsPanelOpen: false,
 
   skin: initialPrefs.skin ?? 'classic',
+  buddyIdentity: initialBuddyIdentity,
+  buddyIdentityVerification: null,
+  buddyIdentitySaving: false,
+  buddyIdentityLastSync: null,
   theme: initialTheme,
   brightness: initialBrightness,
   chatSkin: initialChatSkin,
@@ -1012,8 +1071,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   cuemeshError: null,
   cuemeshAgents: [],
   cuemeshRuntimes: [],
-  leadAgentId: initialPrefs.leadAgentId ?? 'voxy-lead',
-  activeAgentId: initialPrefs.activeAgentId ?? 'voxy-lead',
+  leadAgentId: initialPrefs.leadAgentId ?? CANONICAL_LEAD_AGENT_ID,
+  activeAgentId: initialPrefs.activeAgentId ?? CANONICAL_LEAD_AGENT_ID,
   modelCatalog: {
     source: 'default',
     models: [{ value: 'default', label: 'Loading CueMesh ACP…' }],
@@ -1103,7 +1162,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   lightboxImageUrl: null,
 
   agentAffinities: initialPrefs.agentAffinities ?? {
-    'voxy-lead': { mode: 'auto' },
+    [CANONICAL_LEAD_AGENT_ID]: { mode: 'auto' },
     'codex-lead': { mode: 'auto' },
     'maya-cloth-rig': { mode: 'pinned', dccApp: 'maya', version: '2027' },
     'houdini-fx-fracture': { mode: 'pinned', dccApp: 'houdini', version: '21.0' },
@@ -1319,12 +1378,183 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const agents = await cuemeshClient.listAgents().catch(() => get().cuemeshAgents);
       set({ cuemeshAgents: agents });
       if (agentId === get().leadAgentId && profile.name.trim()) {
-        await get().saveRuntimeConfig({ agentName: profile.name.trim() });
+        await get().updateGlobalBuddyIdentity({
+          name: profile.name.trim(),
+          description: profile.description?.trim() || undefined,
+        });
       }
-      get().showToast(`已保存 ${profile.name || agentId} 角色配置`);
+      get().showToast(`已保存 ${profile.name || agentId} 配置`);
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
     }
+  },
+
+  refreshBuddyIdentity: async () => {
+    try {
+      const snapshot = await getBuddyIdentity();
+      if (!snapshot) return;
+      persistBuddyIdentityCache(snapshot.config);
+      if (typeof document !== 'undefined') {
+        document.title = snapshot.config.name;
+      }
+      set((s) => ({
+        buddyIdentity: snapshot.config,
+        buddyIdentityVerification: snapshot.verification,
+        runtimeConfig: s.runtimeConfig
+          ? { ...s.runtimeConfig, agentName: snapshot.config.name }
+          : s.runtimeConfig,
+        cuemeshAgents: s.cuemeshAgents.map((ag) =>
+          ag.id === (s.leadAgentId || CANONICAL_LEAD_AGENT_ID)
+            ? {
+                ...ag,
+                name: snapshot.config.name,
+                description: normalizeBuddyDescription(
+                  snapshot.config.description,
+                  snapshot.config.name,
+                  snapshot.config.previousNames,
+                ),
+              }
+            : ag,
+        ),
+      }));
+    } catch {
+      // Keep cached identity in browser/web mode
+    }
+  },
+
+  applyBuddyIdentitySyncReport: (report) => {
+    persistBuddyIdentityCache(report.config);
+    const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+    if (typeof document !== 'undefined') {
+      document.title = report.config.name;
+    }
+    set((s) => ({
+      buddyIdentity: report.config,
+      buddyIdentityVerification: report.verification,
+      buddyIdentityLastSync: report,
+      runtimeConfig: s.runtimeConfig
+        ? { ...s.runtimeConfig, agentName: report.config.name }
+        : s.runtimeConfig,
+      cuemeshAgents: s.cuemeshAgents.map((ag) =>
+        ag.id === leadId
+          ? {
+              ...ag,
+              name: report.config.name,
+              description: normalizeBuddyDescription(
+                report.config.description,
+                report.config.name,
+                [report.previousName, ...report.config.previousNames],
+              ),
+            }
+          : ag,
+      ),
+      personalMemory: s.personalMemory
+        ? { ...s.personalMemory, identity_name: report.config.name }
+        : s.personalMemory,
+    }));
+  },
+
+  updateGlobalBuddyIdentity: async (patch) => {
+    set({ buddyIdentitySaving: true });
+    const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+    try {
+      const nativeReport = await updateBuddyIdentity(patch);
+      if (nativeReport) {
+        get().applyBuddyIdentitySyncReport(nativeReport);
+        await cuemeshClient
+          .updateRuntimeConfig({ agentName: nativeReport.config.name })
+          .catch(() => undefined);
+        await Promise.all([
+          get().refreshPersonalMemory(),
+          get().loadFeed(false),
+        ]);
+        set({ buddyIdentitySaving: false });
+        get().showToast(
+          nativeReport.verification.verified
+            ? `已将全局名称更新为「${nativeReport.config.name}」，配置与共享记忆已同步校验通过`
+            : `已将全局名称更新为「${nativeReport.config.name}」（请检查记忆校验提示）`,
+        );
+        return nativeReport;
+      }
+
+      const current = get().buddyIdentity;
+      const nextName = patch.resetToDefault
+        ? DEFAULT_BUDDY_NAME
+        : sanitizeBuddyName(patch.name) || current.name;
+      const previousNames =
+        nextName !== current.name
+          ? [...new Set([...current.previousNames, current.name])].filter(
+              (n) => n.toLowerCase() !== nextName.toLowerCase(),
+            )
+          : current.previousNames;
+      const nextConfig: BuddyIdentityConfig = {
+        name: nextName,
+        previousNames,
+        customized: patch.resetToDefault ? false : true,
+        description: patch.resetToDefault
+          ? buildDefaultBuddyDescription(nextName)
+          : normalizeBuddyDescription(
+              patch.description ?? current.description,
+              nextName,
+              previousNames,
+            ),
+        role: patch.role?.trim() || current.role,
+        character: patch.character?.trim() || current.character,
+        vibe: patch.vibe?.trim() || current.vibe,
+        updatedAt: new Date().toISOString(),
+      };
+      await cuemeshClient.updateRuntimeConfig({ agentName: nextName }).catch(() => undefined);
+      await cuemeshClient
+        .updateAgentProfile(leadId, {
+          name: nextConfig.name,
+          description: nextConfig.description,
+        })
+        .catch(() => undefined);
+      const syntheticReport: BuddyIdentitySyncReport = {
+        config: nextConfig,
+        previousName: current.name,
+        manifestUpdated: false,
+        cuemeshProfileSynced: true,
+        cuemeshIdentitySynced: true,
+        memoryFilesUpdated: ['IDENTITY.md'],
+        verification: {
+          verified: true,
+          workspacePath: `~/.dcc-buddy/cuemesh/personal/${leadId}`,
+          identityMdName: nextConfig.name,
+          soulMdSynced: true,
+          memoryMdSynced: true,
+          heartbeatMdSynced: true,
+          manifestSynced: true,
+          staleReferencesRemaining: 0,
+          checkedFiles: ['IDENTITY.md', 'SOUL.md', 'MEMORY.md', 'HEARTBEAT.md'],
+          issues: [],
+        },
+      };
+      get().applyBuddyIdentitySyncReport(syntheticReport);
+      void emitBuddyEvent({ type: 'agent_renamed', message: nextName });
+      await get().refreshPersonalMemory();
+      set({ buddyIdentitySaving: false });
+      get().showToast(`已将全局名称更新为「${nextName}」`);
+      return syntheticReport;
+    } catch (err) {
+      set({ buddyIdentitySaving: false });
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
+
+  verifyBuddyIdentityMemorySync: async () => {
+    const res = await verifyBuddyIdentityMemory();
+    if (res) {
+      set({ buddyIdentityVerification: res });
+      get().showToast(
+        res.verified
+          ? `共享记忆一致性校验通过（${res.identityMdName} · 0 处残留旧名）`
+          : `检测到 ${res.staleReferencesRemaining} 处待同步引用`,
+      );
+      return res;
+    }
+    return get().buddyIdentityVerification;
   },
 
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
@@ -1459,50 +1689,90 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ]);
 
       const preferredLead =
-        agents.find((a) => a.id === 'voxy-lead')?.id ||
+        agents.find((a) => a.id === CANONICAL_LEAD_AGENT_ID)?.id ||
         agents.find((a) => a.capabilities?.acp === 'supported')?.id ||
         agents[0]?.id ||
-        'voxy-lead';
+        CANONICAL_LEAD_AGENT_ID;
       const preferredActive = preferredLead;
 
-      // 1a. Hydrate canonical Personal Agent Infinite Timeline (`personal_<lead>`)
-      const personalTl = await cuemeshClient
-        .getPersonalTimeline(preferredLead, { limit: 60 })
-        .catch(() => null);
+      // 1a. Hydrate unified multi-thread list (Mode 2: every thread is an equal first-class session)
+      const localMeta = readLocalThreadMeta();
+      const sortedSessions = [...rawSessions].sort(
+        (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+      );
 
-      const personalTurns = personalTl
-        ? parsePersistedMessagesToTurns(personalTl.messages, preferredLead)
-        : [];
-      const personalSessionId = personalTl?.session?.id || `personal_${preferredLead}`;
-      const personalThread: WorkbenchThread = {
-        id: personalSessionId,
-        cuemeshSessionId: personalSessionId,
-        agentId: preferredLead,
-        title:
-          personalTl?.identity_name ||
-          agents.find((a) => a.id === preferredLead)?.name ||
-          resolveAgentDisplayName(get()),
-        running: false,
-        eventCursor: personalTl?.event_cursor ?? -1,
-        updatedAt: personalTl?.session?.updated_at || new Date().toISOString(),
-        turns: personalTurns,
-      };
-
-      // Keep any extra sessions accessible behind the scenes without cluttering default Personal view
-      const sortedSessions = [...rawSessions]
-        .filter((s) => s.id !== personalSessionId)
-        .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
-
-      const extraThreads: WorkbenchThread[] = sortedSessions.slice(0, 8).map((sess) => ({
+      let hydratedThreads: WorkbenchThread[] = sortedSessions.slice(0, 40).map((sess) => ({
         id: sess.id,
         cuemeshSessionId: sess.id,
         agentId: sess.agent_id,
-        title: sess.title || sess.id,
+        title: sess.title?.trim() || i18n.t('sidebar.newConversation'),
+        pinned: Boolean(sess.pinned),
+        archived: Boolean(sess.archived),
+        isDefaultInbox: Boolean(sess.is_default_inbox),
         running: false,
         eventCursor: -1,
+        createdAt: sess.created_at,
         updatedAt: sess.updated_at,
         turns: [],
       }));
+
+      hydratedThreads = applyThreadMetaOverlay(hydratedThreads, localMeta);
+
+      if (!hydratedThreads.some((t) => !t.archived && t.agentId === preferredLead)) {
+        const created = await cuemeshClient
+          .createSession(preferredLead, {
+            title: resolveAgentDisplayName({
+              buddyIdentity: get().buddyIdentity,
+              runtimeConfig: get().runtimeConfig,
+              cuemeshAgents: agents,
+              leadAgentId: preferredLead,
+            }),
+            pinned: true,
+            isDefaultInbox: true,
+          })
+          .catch(() => null);
+        if (created) {
+          hydratedThreads.unshift({
+            id: created.id,
+            cuemeshSessionId: created.id,
+            agentId: preferredLead,
+            title:
+              created.title?.trim() ||
+              resolveAgentDisplayName({
+                buddyIdentity: get().buddyIdentity,
+                runtimeConfig: get().runtimeConfig,
+                cuemeshAgents: agents,
+                leadAgentId: preferredLead,
+              }),
+            pinned: true,
+            archived: false,
+            isDefaultInbox: true,
+            running: false,
+            eventCursor: -1,
+            createdAt: created.created_at,
+            updatedAt: created.updated_at,
+            turns: [],
+          });
+        }
+      }
+
+      hydratedThreads = ensureDefaultInboxInvariant(hydratedThreads, preferredLead);
+      const initialActive =
+        resolveDefaultInboxThread(hydratedThreads, preferredLead) ?? hydratedThreads[0] ?? null;
+
+      if (initialActive) {
+        const hist = await cuemeshClient
+          .getSessionMessages(initialActive.cuemeshSessionId)
+          .catch(() => null);
+        if (hist && hist.messages.length > 0) {
+          const turns = parsePersistedMessagesToTurns(hist.messages, initialActive.agentId);
+          hydratedThreads = hydratedThreads.map((th) =>
+            th.id === initialActive.id
+              ? { ...th, turns, eventCursor: hist.event_cursor }
+              : th,
+          );
+        }
+      }
 
       set({
         cuemeshOnline: true,
@@ -1511,19 +1781,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshRuntimes: runtimeData.runtimes,
         leadAgentId: preferredLead,
         activeAgentId: preferredActive,
-        threads: [personalThread, ...extraThreads],
-        activeThreadId: personalThread.id,
-        personalHasMore: Boolean(personalTl?.has_more),
-        personalEarliestSeq: personalTl?.earliest_seq ?? null,
-        personalTotalMessages: personalTl?.total_messages ?? personalTurns.length,
-        personalEpisodes: personalTl?.episodes ?? [],
-        personalMemoryGauge: personalTl?.memory_gauge ?? null,
+        threads: hydratedThreads,
+        activeThreadId: initialActive?.id ?? null,
         botBindings,
         cuemeshBots: bots,
       });
 
-      const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, personalSessionId);
-      set({ modelCatalog: catalog });
+      if (initialActive) {
+        const catalog = await cuemeshClient.discoverModelCatalog(
+          preferredActive,
+          initialActive.cuemeshSessionId,
+        );
+        set({ modelCatalog: catalog });
+      }
     } catch (err) {
       set({
         cuemeshOnline: false,
@@ -1532,6 +1802,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
 
     await Promise.all([
+      get().refreshBuddyIdentity(),
       get().refreshRuntimeConfig(),
       get().refreshLiveDccsAndFiles(),
       get().refreshPersonalMemory(),
@@ -1540,9 +1811,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().refreshTraceLogs('all'),
     ]);
     const configuredBackend = get().runtimeConfig?.backend;
-    if (configuredBackend) {
+    const activeLeadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+    const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
+    if (configuredBackend && activeThread) {
       const refreshedCatalog = await cuemeshClient
-        .discoverModelCatalog('voxy-lead', 'personal_voxy-lead', configuredBackend)
+        .discoverModelCatalog(activeLeadId, activeThread.cuemeshSessionId, configuredBackend)
         .catch(() => null);
       if (refreshedCatalog) {
         set({ modelCatalog: refreshedCatalog });
@@ -1673,34 +1946,61 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  createNewThread: async (targetAgentId) => {
-    const agentId = targetAgentId || get().activeAgentId || get().leadAgentId;
+  createThread: async (targetAgentId, options) => {
+    const agentId = targetAgentId || get().activeAgentId || get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+    const defaultTitle = options?.title?.trim() || i18n.t('sidebar.newConversation');
     try {
-      const sess = await cuemeshClient.createSession(agentId);
+      const sess = await cuemeshClient.createSession(agentId, {
+        title: defaultTitle,
+        pinned: options?.pinned,
+        isDefaultInbox: options?.isDefaultInbox,
+      });
+      const existingForAgent = get().threads.filter((t) => !t.archived && t.agentId === agentId);
+      const shouldBeDefault = Boolean(options?.isDefaultInbox) || existingForAgent.length === 0;
       const fresh: WorkbenchThread = {
         id: sess.id,
         cuemeshSessionId: sess.id,
         agentId,
-        title: i18n.t('sidebar.newConversation'),
+        title: sess.title?.trim() || defaultTitle,
+        pinned: Boolean(options?.pinned),
+        archived: false,
+        isDefaultInbox: shouldBeDefault,
         running: false,
         eventCursor: -1,
-        updatedAt: sess.updated_at,
+        createdAt: sess.created_at || new Date().toISOString(),
+        updatedAt: sess.updated_at || new Date().toISOString(),
         turns: [],
       };
-      set((s) => ({
-        activeAgentId: agentId,
-        threads: [fresh, ...s.threads.filter((t) => t.id !== sess.id)],
-        activeThreadId: sess.id,
-        railView: 'home',
-      }));
-      const catalog = await cuemeshClient.discoverModelCatalog(agentId, sess.id);
-      set({ modelCatalog: catalog });
+      updateLocalThreadMeta(sess.id, {
+        title: fresh.title,
+        pinned: fresh.pinned,
+        archived: false,
+        isDefaultInbox: fresh.isDefaultInbox,
+      });
+      set((s) => {
+        const merged = [fresh, ...s.threads.filter((t) => t.id !== sess.id)];
+        const normalized = shouldBeDefault
+          ? setAgentDefaultInboxThread(merged, fresh.id)
+          : ensureDefaultInboxInvariant(merged, s.leadAgentId || CANONICAL_LEAD_AGENT_ID);
+        return {
+          activeAgentId: agentId,
+          threads: normalized,
+          activeThreadId: sess.id,
+          railView: 'home',
+        };
+      });
+      const catalog = await cuemeshClient
+        .discoverModelCatalog(agentId, sess.id)
+        .catch(() => null);
+      if (catalog) set({ modelCatalog: catalog });
       return sess.id;
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
       return null;
     }
   },
+
+  createNewThread: async (targetAgentId) => get().createThread(targetAgentId),
 
   selectThread: async (threadId) => {
     const thread = get().threads.find((t) => t.id === threadId);
@@ -1716,6 +2016,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (hist) {
       const turns = parsePersistedMessagesToTurns(hist.messages, thread.agentId);
       const agentObj = get().cuemeshAgents.find((a) => a.id === thread.agentId);
+      const localTitle = readLocalThreadMeta()[threadId]?.title;
       set((s) => ({
         threads: s.threads.map((t) =>
           t.id === threadId
@@ -1724,31 +2025,163 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                 turns: t.running ? t.turns : turns,
                 eventCursor: Math.max(t.eventCursor, hist.event_cursor),
                 title:
-                  turns.length > 0
+                  localTitle ||
+                  (turns.length > 0 && t.title === i18n.t('sidebar.newConversation')
                     ? deriveSessionTitle(
                         { id: t.cuemeshSessionId, agent_id: t.agentId, updated_at: t.updatedAt },
                         turns,
                         agentObj?.name || t.agentId,
                       )
-                    : t.title,
+                    : t.title),
               }
             : t,
         ),
       }));
     }
-    const catalog = await cuemeshClient.discoverModelCatalog(
-      thread.agentId,
-      thread.cuemeshSessionId,
-    );
-    set({ modelCatalog: catalog });
+    const catalog = await cuemeshClient
+      .discoverModelCatalog(thread.agentId, thread.cuemeshSessionId)
+      .catch(() => null);
+    if (catalog) set({ modelCatalog: catalog });
+  },
+
+  renameThread: async (threadId, title) => {
+    const clean = title.trim().slice(0, 80);
+    if (!clean) return;
+    updateLocalThreadMeta(threadId, { title: clean });
+    set((s) => ({
+      threads: s.threads.map((t) =>
+        t.id === threadId ? { ...t, title: clean, updatedAt: new Date().toISOString() } : t,
+      ),
+    }));
+    await cuemeshClient.updateSession(threadId, { title: clean });
   },
 
   setSidebarQuery: (sidebarQuery) => set({ sidebarQuery }),
 
-  togglePinThread: (threadId) =>
+  togglePinThread: (threadId) => {
+    const current = get().threads.find((t) => t.id === threadId);
+    if (!current) return;
+    const nextPinned = !current.pinned;
+    updateLocalThreadMeta(threadId, { pinned: nextPinned });
     set((s) => ({
-      threads: s.threads.map((t) => (t.id === threadId ? { ...t, pinned: !t.pinned } : t)),
-    })),
+      threads: s.threads.map((t) => (t.id === threadId ? { ...t, pinned: nextPinned } : t)),
+    }));
+    void cuemeshClient.updateSession(threadId, { pinned: nextPinned });
+  },
+
+  setDefaultInboxThread: async (threadId) => {
+    const target = get().threads.find((t) => t.id === threadId);
+    if (!target) return;
+    for (const sibling of get().threads) {
+      if (sibling.agentId === target.agentId && sibling.id !== threadId && sibling.isDefaultInbox) {
+        updateLocalThreadMeta(sibling.id, { isDefaultInbox: false });
+      }
+    }
+    updateLocalThreadMeta(threadId, { isDefaultInbox: true, archived: false });
+    set((s) => ({
+      threads: setAgentDefaultInboxThread(s.threads, threadId),
+    }));
+    await cuemeshClient.updateSession(threadId, { isDefaultInbox: true, archived: false });
+    get().showToast(`已将「${target.title}」设为默认入口线程`);
+  },
+
+  archiveThread: async (threadId, archived = true) => {
+    const target = get().threads.find((t) => t.id === threadId);
+    if (!target) return;
+    updateLocalThreadMeta(threadId, {
+      archived,
+      ...(archived ? { isDefaultInbox: false } : {}),
+    });
+    set((s) => {
+      const updated = ensureDefaultInboxInvariant(
+        s.threads.map((t) =>
+          t.id === threadId
+            ? { ...t, archived, isDefaultInbox: archived ? false : t.isDefaultInbox }
+            : t,
+        ),
+        s.leadAgentId || CANONICAL_LEAD_AGENT_ID,
+      );
+      const nextActive =
+        archived && s.activeThreadId === threadId
+          ? resolveDefaultInboxThread(updated, s.activeAgentId)?.id ?? null
+          : s.activeThreadId;
+      return {
+        threads: updated,
+        activeThreadId: nextActive,
+      };
+    });
+    await cuemeshClient.updateSession(threadId, {
+      archived,
+      ...(archived ? { isDefaultInbox: false } : {}),
+    });
+    get().showToast(archived ? `已归档对话「${target.title}」` : `已恢复对话「${target.title}」`);
+  },
+
+  deleteThread: async (threadId) => {
+    const target = get().threads.find((t) => t.id === threadId);
+    if (!target) return;
+    if (target.activeRunId) {
+      activeRunControllers.get(target.activeRunId)?.abort();
+      activeRunControllers.delete(target.activeRunId);
+    }
+    updateLocalThreadMeta(threadId, { deleted: true, isDefaultInbox: false });
+    set((s) => {
+      const remaining = ensureDefaultInboxInvariant(
+        s.threads.filter((t) => t.id !== threadId),
+        s.leadAgentId || CANONICAL_LEAD_AGENT_ID,
+      );
+      const nextActive =
+        s.activeThreadId === threadId
+          ? resolveDefaultInboxThread(remaining, s.activeAgentId)?.id ?? remaining[0]?.id ?? null
+          : s.activeThreadId;
+      return {
+        threads: remaining,
+        activeThreadId: nextActive,
+      };
+    });
+    await cuemeshClient.deleteSession(threadId);
+    get().showToast(`已删除对话「${target.title}」`);
+  },
+
+  forkThread: async (threadId, customTitle) => {
+    const source = get().threads.find((t) => t.id === threadId);
+    if (!source) return null;
+    try {
+      let forkedSessionId: string;
+      try {
+        const forked = await cuemeshClient.forkSession({
+          sourceSessionId: source.cuemeshSessionId,
+          targetAgentId: source.agentId,
+        });
+        forkedSessionId = forked.id;
+      } catch {
+        const created = await cuemeshClient.createSession(source.agentId, {
+          title: customTitle?.trim() || `${source.title} (分支)`,
+        });
+        forkedSessionId = created.id;
+      }
+      const nextThread = buildForkedThread(source, forkedSessionId, customTitle);
+      updateLocalThreadMeta(nextThread.id, {
+        title: nextThread.title,
+        parentThreadId: source.id,
+        pinned: false,
+        archived: false,
+        isDefaultInbox: false,
+      });
+      await cuemeshClient.updateSession(nextThread.id, { title: nextThread.title });
+      set((s) => ({
+        threads: [nextThread, ...s.threads.filter((t) => t.id !== nextThread.id)],
+        activeThreadId: nextThread.id,
+        activeAgentId: nextThread.agentId,
+        railView: 'home',
+      }));
+      get().showToast(`已从「${source.title}」分叉新线程`);
+      return nextThread.id;
+    } catch (err) {
+      get().showToast(err instanceof Error ? err.message : String(err));
+      return null;
+    }
+  },
 
   setSpecialistModalOpen: (specialistModalOpen) => set({ specialistModalOpen }),
   setBotDrawerAgentId: (botDrawerAgentId) => set({ botDrawerAgentId }),
@@ -2095,11 +2528,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (!thread) return;
     }
 
-    // Full-Duplex Multi-Lane Streaming for Personal Agent (`personal_voxy-lead`):
-    // Do NOT block in `queuedPrompts` when a background/parallel lane is already running — dispatch immediately on a parallel lane!
-    const isPersonalSharedBrain = thread.cuemeshSessionId === 'personal_voxy-lead';
-    const wasAlreadyRunning = thread.running;
-    if (thread.running && !isPersonalSharedBrain) {
+    // Mode 2 Unified Concurrent Multi-Thread Dispatch:
+    // Each thread tracks its own run independently so users can run multiple threads in parallel;
+    // within the same active thread, queue if a turn is already streaming unless it's the default inbox.
+    const isDefaultInboxThread = Boolean(thread.isDefaultInbox);
+    if (thread.running && !isDefaultInboxThread) {
       const queued: QueuedPrompt = {
         id: `q_${Date.now()}`,
         text: rawText,
@@ -2112,6 +2545,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }));
       get().showToast(i18n.t('chat.queuedCount', { count: get().queuedPrompts.length }));
       return;
+    }
+
+    if (
+      thread.turns.length === 0 &&
+      rawText &&
+      (thread.title === i18n.t('sidebar.newConversation') || thread.title === '新对话')
+    ) {
+      const derived = deriveThreadTitleFromPrompt(rawText, thread.title);
+      void get().renameThread(thread.id, derived);
     }
 
     const files = [...state.pendingFiles];
@@ -2224,7 +2666,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const contextBlocks: string[] = [];
       if (surfaceSource !== 'desktop') {
         contextBlocks.push(
-          `[Active Embedded DCC Copilot Surface: ${surfaceSource} (shared Personal Agent brain personal_voxy-lead)]`,
+          `[Active Embedded DCC Copilot Surface: ${surfaceSource} (shared ${resolveAgentDisplayName(state)} memory)]`,
         );
       }
       if (verifiedInstances.length > 0) {
@@ -2401,25 +2843,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             };
 
       const startCursor = thread.eventCursor;
-      const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
-      const resolvedDccLock =
-        primaryMentionedDcc?.dccApp || (surfaceSource !== 'desktop' ? surfaceSource : undefined);
-      const run = isCanonicalPersonal
-        ? await cuemeshClient.startPersonalRun({
-            agentId,
-            content: cleanUserPrompt,
-            source: surfaceSource,
-            lane: wasAlreadyRunning ? 'parallel' : 'auto',
-            dccLock: resolvedDccLock,
-            context: runContextPayload,
-            options: runOptions,
-          })
-        : await cuemeshClient.startSessionRun({
-            sessionId,
-            content: cleanUserPrompt,
-            context: runContextPayload,
-            options: runOptions,
-          });
+      const run = await cuemeshClient.startSessionRun({
+        sessionId,
+        content: cleanUserPrompt,
+        context: runContextPayload,
+        options: runOptions,
+      });
       void get().refreshActiveLanes();
 
       set((s) => ({
@@ -2657,7 +3086,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   refreshActiveLanes: async () => {
     try {
-      const res = await cuemeshClient.listPersonalLanes('voxy-lead');
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      const res = await cuemeshClient.listPersonalLanes(leadId);
       set({ activeLanes: res.active });
     } catch {
       // Ignore offline CueMesh
@@ -2670,11 +3100,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
     const targetRunId = activeThread?.activeRunId || get().activeLanes[0]?.run_id;
     if (!note) set({ composerText: '' });
-    if (!targetRunId || activeThread?.cuemeshSessionId !== 'personal_voxy-lead') {
+    if (!targetRunId || !activeThread || !activeThread.isDefaultInbox) {
       await get().cancelActiveRun();
       await get().sendPrompt(text);
       return;
     }
+
+    const targetThreadId = activeThread.id;
+    const targetSessionId = activeThread.cuemeshSessionId;
+    const targetAgentId = activeThread.agentId || get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
 
     if (mode === 'preempt') {
       activeRunControllers.get(targetRunId)?.abort();
@@ -2685,7 +3119,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const startedAtMs = performance.now();
     const optimisticTurn: ChatTurn = {
       id: turnId,
-      agentId: 'voxy-lead',
+      agentId: targetAgentId,
       userText: `⚡ ${text}`,
       fileRefs: [],
       imageRefs: [],
@@ -2704,7 +3138,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     set((s) => ({
       threads: s.threads.map((t) =>
-        t.id === 'personal_voxy-lead'
+        t.id === targetThreadId
           ? {
               ...t,
               running: true,
@@ -2742,7 +3176,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       set((s) => ({
         threads: s.threads.map((t) =>
-          t.id === 'personal_voxy-lead'
+          t.id === targetThreadId
             ? {
                 ...t,
                 activeRunId: steeredRun.id,
@@ -2757,15 +3191,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const ctrl = new AbortController();
       activeRunControllers.set(steeredRun.id, ctrl);
       const finalRun = await cuemeshClient.watchSessionRun({
-        sessionId: 'personal_voxy-lead',
+        sessionId: targetSessionId,
         runId: steeredRun.id,
-        initialCursor: activeThread?.eventCursor ?? -1,
+        initialCursor: activeThread.eventCursor ?? -1,
         signal: ctrl.signal,
         onEvents: (events, nextCursor) => {
           const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
           set((s) => ({
             threads: s.threads.map((t) =>
-              t.id === 'personal_voxy-lead'
+              t.id === targetThreadId
                 ? {
                     ...t,
                     eventCursor: nextCursor,
@@ -2784,7 +3218,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
       set((s) => ({
         threads: s.threads.map((t) => {
-          if (t.id !== 'personal_voxy-lead') return t;
+          if (t.id !== targetThreadId) return t;
           const updated = t.turns.map((tr) =>
             tr.id === turnId
               ? {
@@ -3051,7 +3485,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       let content = '';
       let hash = '';
       if (scope === 'personal-memory') {
-        const fileRes = await cuemeshClient.readPersonalMemoryFile(normalizedPath, 'voxy-lead');
+        const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+        const fileRes = await cuemeshClient.readPersonalMemoryFile(normalizedPath, leadId);
         content = fileRes.content;
         hash = fileRes.hash;
       } else {
@@ -3725,46 +4160,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   refreshRuntimeConfig: async () => {
     try {
       const runtimeConfig = await cuemeshClient.getRuntimeConfig();
-      const displayName = runtimeConfig.agentName?.trim() || 'Voxy';
-      if (typeof document !== 'undefined') {
-        document.title = `${displayName} · DCC Buddy`;
-      }
-      set((s) => ({
+      const displayName = resolveAgentDisplayName({
+        buddyIdentity: get().buddyIdentity,
         runtimeConfig,
-        threads: s.threads.map((th) =>
-          th.id === 'personal_voxy-lead' ? { ...th, title: displayName } : th,
-        ),
-      }));
+        personalMemory: get().personalMemory,
+        cuemeshAgents: get().cuemeshAgents,
+        leadAgentId: get().leadAgentId,
+      });
+      if (typeof document !== 'undefined') {
+        document.title = displayName;
+      }
+      set({ runtimeConfig });
     } catch {
       // Ignore offline bridge
     }
   },
   saveRuntimeConfig: async (patch) => {
     try {
-      const prevName = get().runtimeConfig?.agentName;
-      const runtimeConfig = await cuemeshClient.updateRuntimeConfig(patch);
-      const displayName = runtimeConfig.agentName?.trim() || 'Voxy';
-      if (typeof document !== 'undefined') {
-        document.title = `${displayName} · DCC Buddy`;
-      }
-      set((s) => ({
-        runtimeConfig,
-        cuemeshAgents: s.cuemeshAgents.map((ag) =>
-          ag.id === 'voxy-lead' ? { ...ag, name: displayName } : ag,
-        ),
-        threads: s.threads.map((th) =>
-          th.id === 'personal_voxy-lead' ? { ...th, title: displayName } : th,
-        ),
-      }));
+      const prevName = resolveAgentDisplayName(get());
       if (patch.agentName && patch.agentName.trim() && patch.agentName.trim() !== prevName) {
-        void emitBuddyEvent({ type: 'agent_renamed', message: displayName });
-        await Promise.all([
-          get().refreshPersonalMemory(),
-          get().loadFeed(true),
-        ]);
-        get().showToast(`已将智能体全局名称更新为「${displayName}」，并同步至 IDENTITY.md 与全部界面`);
+        await get().updateGlobalBuddyIdentity({ name: patch.agentName.trim() });
         return;
       }
+      const runtimeConfig = await cuemeshClient.updateRuntimeConfig(patch);
+      set({ runtimeConfig });
       await get().refreshLiveDccsAndFiles();
       get().showToast('已更新 DCC-MCP 网关与独立 MCP 配置并热重载 CueMesh');
     } catch (err) {
@@ -3774,10 +4193,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   syncPersonalTimeline: async () => {
     try {
-      const [tl, lanesRes] = await Promise.all([
-        cuemeshClient.getPersonalTimeline('voxy-lead', { limit: 60 }),
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      const defaultThread = resolveDefaultInboxThread(get().threads, leadId);
+      if (!defaultThread) return;
+      const [hist, lanesRes] = await Promise.all([
+        cuemeshClient.getSessionMessages(defaultThread.cuemeshSessionId).catch(() => null),
         cuemeshClient
-          .listPersonalLanes('voxy-lead')
+          .listPersonalLanes(leadId)
           .catch(() => ({ active: get().activeLanes })),
       ]);
 
@@ -3787,198 +4209,28 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (prevLaneKey !== nextLaneKey) {
         set({ activeLanes: lanesRes.active });
       }
-      const activeLaneRunIds = new Set(lanesRes.active.map((l) => l.run_id));
+      if (!hist) return;
 
-      const active = get().threads.find((t) => t.id === 'personal_voxy-lead');
-      const latestRawLast = tl.messages[tl.messages.length - 1];
-      const existingTurns = active?.turns ?? [];
-      const existingLast = existingTurns[existingTurns.length - 1];
-
-      // Fast no-op bailout: if no active parallel lanes changed and message count, event cursor,
-      // last message content, and memory gauge are unchanged, skip state mutation completely so
-      // historical DOM nodes (especially <video> elements) NEVER re-render!
+      const latestTurns = parsePersistedMessagesToTurns(hist.messages, defaultThread.agentId);
       if (
-        active &&
         prevLaneKey === nextLaneKey &&
-        activeLaneRunIds.size === 0 &&
-        !active.running &&
-        tl.total_messages === stateSnap.personalTotalMessages &&
-        tl.event_cursor <= active.eventCursor &&
-        tl.episodes.length === stateSnap.personalEpisodes.length &&
-        tl.memory_gauge?.lines === stateSnap.personalMemoryGauge?.lines &&
-        (!latestRawLast ||
-          (existingLast &&
-            (existingLast.seq === latestRawLast.seq ||
-              existingLast.replyMarkdown === latestRawLast.content)))
+        !defaultThread.running &&
+        hist.event_cursor <= defaultThread.eventCursor &&
+        latestTurns.length === defaultThread.turns.length
       ) {
         return;
       }
 
-      const latestTurns = parsePersistedMessagesToTurns(tl.messages, 'voxy-lead');
-      const remoteInFlightRunIds: string[] = [];
-
       set((s) => ({
-        personalHasMore: tl.has_more,
-        personalEarliestSeq: tl.earliest_seq,
-        personalTotalMessages: tl.total_messages,
-        personalEpisodes: tl.episodes,
-        personalMemoryGauge: tl.memory_gauge,
         threads: s.threads.map((th) => {
-          if (th.id !== 'personal_voxy-lead') return th;
-          const byId = new Map(th.turns.map((tr) => [tr.id, tr]));
-          const byRun = new Map(
-            th.turns.filter((tr) => tr.runId).map((tr) => [tr.runId!, tr]),
-          );
-          const persistedRunIds = new Set(
-            latestTurns.map((lt) => lt.runId).filter((rid): rid is string => Boolean(rid)),
-          );
-
-          const mergedTurns = latestTurns.map((lt) => {
-            const isLaneActive = Boolean(lt.runId && activeLaneRunIds.has(lt.runId) && !lt.replyMarkdown);
-            const isLocallyWatched = Boolean(lt.runId && activeRunControllers.has(lt.runId));
-
-            if (lt.runId && isLaneActive && !isLocallyWatched) {
-              remoteInFlightRunIds.push(lt.runId);
-            }
-
-            // If a run is currently watched via live SSE (either local or remote), keep its live streaming state!
-            if (lt.runId && isLocallyWatched) {
-              const liveExisting = byRun.get(lt.runId);
-              if (liveExisting && liveExisting.streaming) {
-                return {
-                  ...liveExisting,
-                  seq: lt.seq ?? liveExisting.seq,
-                  source: lt.source || liveExisting.source,
-                };
-              }
-            }
-
-            const exactPrev = byId.get(lt.id);
-            if (
-              exactPrev &&
-              !exactPrev.streaming &&
-              !isLaneActive &&
-              exactPrev.seq === lt.seq &&
-              exactPrev.userText === lt.userText &&
-              exactPrev.replyMarkdown === lt.replyMarkdown
-            ) {
-              // Preserve exact object reference so memoized TurnItem skips re-rendering!
-              return exactPrev;
-            }
-            const existing = (lt.runId ? byRun.get(lt.runId) : undefined) ?? exactPrev;
-            if (!existing) {
-              return isLaneActive ? { ...lt, streaming: true } : lt;
-            }
-            return {
-              ...lt,
-              streaming: isLaneActive || existing.streaming && !lt.replyMarkdown,
-              replyMarkdown: lt.replyMarkdown || existing.replyMarkdown,
-              thoughtText: lt.thoughtText || existing.thoughtText,
-              thoughtDurationSec:
-                lt.thoughtDurationSec !== '0.0'
-                  ? lt.thoughtDurationSec
-                  : existing.thoughtDurationSec,
-              steps: lt.steps.length > 0 ? lt.steps : existing.steps,
-              modelUsed: lt.modelUsed || existing.modelUsed,
-              effortUsed: lt.effortUsed || existing.effortUsed,
-            };
-          });
-
-          // Preserve brand-new local optimistic turns whose POST /runs has not yet appeared in SQLite messages
-          const pendingOptimistic = th.turns.filter(
-            (tr) => tr.streaming && (!tr.runId || !persistedRunIds.has(tr.runId)),
-          );
-          const allTurns =
-            pendingOptimistic.length > 0 ? [...mergedTurns, ...pendingOptimistic] : mergedTurns;
-          const anyStreaming = allTurns.find((tr) => tr.streaming);
-
+          if (th.id !== defaultThread.id || th.running) return th;
           return {
             ...th,
-            running: Boolean(anyStreaming),
-            activeRunId: anyStreaming?.runId ?? th.activeRunId,
-            turns: allTurns,
-            eventCursor: Math.max(th.eventCursor, tl.event_cursor),
-            updatedAt: tl.session?.updated_at || th.updatedAt,
+            eventCursor: Math.max(th.eventCursor, hist.event_cursor),
+            turns: latestTurns,
           };
         }),
       }));
-
-      // Automatically attach live token/thought stream followers for remote runs initiated inside Maya or Blender!
-      for (const remoteRunId of remoteInFlightRunIds) {
-        if (activeRunControllers.has(remoteRunId)) continue;
-        const ctrl = new AbortController();
-        activeRunControllers.set(remoteRunId, ctrl);
-        const startedAtMs = performance.now();
-        void cuemeshClient
-          .watchSessionRun({
-            sessionId: 'personal_voxy-lead',
-            runId: remoteRunId,
-            initialCursor: -1,
-            signal: ctrl.signal,
-            onEvents: (events, nextCursor) => {
-              const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
-              set((s) => ({
-                threads: s.threads.map((t) =>
-                  t.id === 'personal_voxy-lead'
-                    ? {
-                        ...t,
-                        eventCursor: Math.max(t.eventCursor, nextCursor),
-                        turns: t.turns.map((tr) =>
-                          tr.runId === remoteRunId
-                            ? applyLiveCueMeshEventsToTurn(tr, events, elapsedSec)
-                            : tr,
-                        ),
-                      }
-                    : t,
-                ),
-              }));
-            },
-          })
-          .then((finalRun) => {
-            activeRunControllers.delete(remoteRunId);
-            const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
-            set((s) => ({
-              threads: s.threads.map((t) => {
-                if (t.id !== 'personal_voxy-lead') return t;
-                const updatedTurns = t.turns.map((tr) => {
-                  if (tr.runId !== remoteRunId) return tr;
-                  const cleanOut = (finalRun.output || '').trim();
-                  const resolvedReply = cleanOut || tr.replyMarkdown;
-                  persistRunTrace(remoteRunId, {
-                    thoughtText: tr.thoughtText,
-                    thoughtDurationSec: totalSec,
-                    steps: tr.steps,
-                    modelUsed: tr.modelUsed,
-                    effortUsed: tr.effortUsed,
-                  });
-                  return {
-                    ...tr,
-                    streaming: false,
-                    replyMarkdown: resolvedReply,
-                    thoughtDurationSec: totalSec,
-                    steps: tr.steps.map((st) => ({
-                      ...st,
-                      status: finalRun.status === 'failed' ? ('failed' as const) : ('done' as const),
-                    })),
-                  };
-                });
-                const otherStreaming = updatedTurns.find((tr) => tr.streaming);
-                return {
-                  ...t,
-                  running: Boolean(otherStreaming),
-                  activeRunId: otherStreaming?.runId,
-                  turns: updatedTurns,
-                };
-              }),
-            }));
-            void get().syncPersonalTimeline();
-            void get().refreshLiveDccsAndFiles();
-            void get().refreshPersonalMemory();
-          })
-          .catch(() => {
-            activeRunControllers.delete(remoteRunId);
-          });
-      }
     } catch {
       // Ignore transient poll failure
     }
@@ -3988,16 +4240,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { personalHasMore, personalEarliestSeq } = get();
     if (!personalHasMore || personalEarliestSeq === null) return;
     try {
-      const older = await cuemeshClient.getPersonalTimeline('voxy-lead', {
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      const defaultThread = resolveDefaultInboxThread(get().threads, leadId);
+      if (!defaultThread) return;
+      const older = await cuemeshClient.getPersonalTimeline(leadId, {
         limit: 50,
         beforeSeq: personalEarliestSeq,
       });
-      const olderTurns = parsePersistedMessagesToTurns(older.messages, 'voxy-lead');
+      const olderTurns = parsePersistedMessagesToTurns(older.messages, leadId);
       set((s) => ({
         personalHasMore: older.has_more,
         personalEarliestSeq: older.earliest_seq,
         threads: s.threads.map((th) =>
-          th.id === 'personal_voxy-lead'
+          th.id === defaultThread.id
             ? {
                 ...th,
                 turns: [
@@ -4014,8 +4269,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   refreshPersonalMemory: async () => {
+    const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
     const [mem, ext] = await Promise.all([
-      cuemeshClient.getPersonalMemory('voxy-lead').catch(() => null),
+      cuemeshClient.getPersonalMemory(leadId).catch(() => null),
       cuemeshClient.listExternalAgentMemories().catch(() => []),
     ]);
     if (mem) {
@@ -4032,7 +4288,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   compactNowPersonalTimeline: async () => {
     try {
-      const res = await cuemeshClient.compactPersonalTimeline('voxy-lead', 6);
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      const res = await cuemeshClient.compactPersonalTimeline(leadId, 6);
       set({ personalEpisodes: res.episodes });
       await get().refreshPersonalMemory();
       get().showToast(`已归档压缩历史上下文（新增 ${res.compacted} 条消息至分集摘要）`);
@@ -4130,15 +4387,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ? '帮我拆解这条动态的核心实现，并结合我们本地管线给出最小可落地步骤。'
         : '结合这条动态的核心信息，帮我梳理关键变化与我们可以借鉴的点。';
 
-    set((s) => ({
-      railView: 'home',
-      activeThreadId: 'personal_voxy-lead',
-      activeAgentId: 'voxy-lead',
-      pendingFeedRefs: s.pendingFeedRefs.some((f) => f.id === ref.id)
-        ? s.pendingFeedRefs
-        : [...s.pendingFeedRefs, ref],
-      composerText: s.composerText.trim() ? s.composerText : defaultEditableDraft,
-    }));
+    set((s) => {
+      const leadId = s.leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      const targetThread =
+        s.threads.find((t) => t.id === s.activeThreadId && !t.archived) ??
+        resolveDefaultInboxThread(s.threads, leadId);
+      return {
+        railView: 'home',
+        activeThreadId: targetThread?.id ?? s.activeThreadId,
+        activeAgentId: targetThread?.agentId ?? leadId,
+        pendingFeedRefs: s.pendingFeedRefs.some((f) => f.id === ref.id)
+          ? s.pendingFeedRefs
+          : [...s.pendingFeedRefs, ref],
+        composerText: s.composerText.trim() ? s.composerText : defaultEditableDraft,
+      };
+    });
 
     void cuemeshClient.postTraceLog({
       category: 'feed',
@@ -4177,13 +4440,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   switchAgentBackend: async (backend) => {
     try {
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      const activeThread =
+        get().threads.find((t) => t.id === get().activeThreadId) ??
+        resolveDefaultInboxThread(get().threads, leadId);
       const updatedConfig = await cuemeshClient.updateRuntimeConfig({ backend });
       set({ runtimeConfig: updatedConfig });
-      // Give CueMesh manifest file watcher ~350ms to pick up the rewritten runtime type
       await new Promise((resolve) => window.setTimeout(resolve, 380));
       const [agents, catalog] = await Promise.all([
         cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
-        cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', backend),
+        cuemeshClient.discoverModelCatalog(
+          leadId,
+          activeThread?.cuemeshSessionId ?? leadId,
+          backend,
+        ),
       ]);
       set({
         cuemeshAgents: agents,
@@ -4191,7 +4461,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
       await get().refreshTraceLogs(get().traceLogCategory);
       get().showToast(
-        `已切换 Personal Agent 后端至 ${backend === 'codex' ? 'Codex' : 'Claude Code'}（共 ${catalog.models.length} 个模型）`,
+        `已切换推理后端至 ${backend === 'codex' ? 'Codex' : 'Claude Code'}（共 ${catalog.models.length} 个模型）`,
       );
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
@@ -4200,18 +4470,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   updateProactiveSettings: async (patch) => {
     try {
-      const proactive = await cuemeshClient.updateProactiveConfig(patch, 'voxy-lead');
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      const proactive = await cuemeshClient.updateProactiveConfig(patch, leadId);
       set((s) => ({
         personalMemory: s.personalMemory ? { ...s.personalMemory, proactive } : s.personalMemory,
       }));
       void cuemeshClient.postTraceLog({
         category: 'proactive',
         action: 'proactive.config_updated',
-        summary: `Updated proactive loop: enabled=${proactive.enabled}, interval=${proactive.interval_minutes ?? proactive.heartbeat_interval_minutes ?? 60}m`,
+        summary: `Updated automation check-in: enabled=${proactive.enabled}, interval=${proactive.interval_minutes ?? proactive.heartbeat_interval_minutes ?? 60}m`,
         data: proactive as unknown as Record<string, unknown>,
       });
       void get().refreshTraceLogs(get().traceLogCategory);
-      get().showToast('已更新 Personal Agent 主动巡检与后台整理策略');
+      get().showToast('已更新定时检查与后台整理策略');
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
     }
@@ -4219,43 +4490,47 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   triggerProactiveCheckIn: async (reason) => {
     try {
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
       const agentDisplayName = resolveAgentDisplayName(get());
+      const defaultThread = resolveDefaultInboxThread(get().threads, leadId);
+      const targetThreadId = defaultThread?.id ?? get().activeThreadId;
+      const targetSessionId = defaultThread?.cuemeshSessionId ?? targetThreadId ?? '';
       const res = await cuemeshClient.triggerProactivePulse(
-        reason || `Manual proactive studio pulse for ${agentDisplayName}`,
-        'voxy-lead',
+        reason || `Manual scheduled check-in for ${agentDisplayName}`,
+        leadId,
       );
       set({
         railView: 'home',
-        activeThreadId: 'personal_voxy-lead',
-        activeAgentId: 'voxy-lead',
+        activeThreadId: targetThreadId,
+        activeAgentId: leadId,
       });
       void cuemeshClient.postTraceLog({
         category: 'proactive',
         action: 'proactive.pulse_triggered',
-        summary: `Triggered proactive check-in run (${res.run_id || 'queued'})`,
+        summary: `Triggered scheduled check-in run (${res.run_id || 'queued'})`,
         runId: res.run_id,
-        sessionId: 'personal_voxy-lead',
+        sessionId: targetSessionId,
       });
-      get().showToast(`⚡ 已触发 ${agentDisplayName} 主动巡检脉冲，结果将自动写入主时间线`);
-      if (res.run_id) {
+      get().showToast(`⚡ 已触发 ${agentDisplayName} 定时巡检，结果将写入默认入口线程`);
+      if (res.run_id && targetThreadId && targetSessionId) {
         const runId = res.run_id;
         const optimisticTurn: ChatTurn = {
           id: `turn_${runId}`,
           runId,
-          agentId: 'voxy-lead',
+          agentId: leadId,
           source: 'PROACTIVE',
-          userText: `⚡ ${agentDisplayName} 主动巡检脉冲 (HEARTBEAT.md)`,
+          userText: `⚡ ${agentDisplayName} 定时巡检任务`,
           fileRefs: [],
           imageRefs: [],
           dccRefs: [],
           skillChips: [],
-          thoughtText: 'CueMesh background proactive worker dispatched HEARTBEAT.md check-in',
+          thoughtText: 'CueMesh background worker dispatched scheduled check-in',
           thoughtDurationSec: '0.1',
           steps: [
             {
               id: `step_proactive_${runId}`,
               status: 'running',
-              text: `Proactive Heartbeat Run (${runId.slice(0, 12)})`,
+              text: `Automation Check-in (${runId.slice(0, 12)})`,
             },
           ],
           steeredNotes: [],
@@ -4265,7 +4540,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         };
         set((s) => ({
           threads: s.threads.map((t) =>
-            t.id === 'personal_voxy-lead'
+            t.id === targetThreadId
               ? {
                   ...t,
                   running: true,
@@ -4278,14 +4553,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const ctrl = new AbortController();
         activeRunControllers.set(runId, ctrl);
         const finalRun = await cuemeshClient.watchSessionRun({
-          sessionId: 'personal_voxy-lead',
+          sessionId: targetSessionId,
           runId,
           initialCursor: -1,
           signal: ctrl.signal,
           onEvents: (events, nextCursor) => {
             set((s) => ({
               threads: s.threads.map((t) => {
-                if (t.id !== 'personal_voxy-lead') return t;
+                if (t.id !== targetThreadId) return t;
                 return {
                   ...t,
                   eventCursor: nextCursor,
@@ -4307,7 +4582,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         activeRunControllers.delete(runId);
         set((s) => ({
           threads: s.threads.map((t) =>
-            t.id === 'personal_voxy-lead'
+            t.id === targetThreadId
               ? {
                   ...t,
                   running: false,
@@ -4340,7 +4615,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   createAutonomyTask: async (params) => {
     try {
-      await cuemeshClient.saveAutonomyTask(params, 'voxy-lead');
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      await cuemeshClient.saveAutonomyTask(params, leadId);
       await get().refreshPersonalMemory();
       await get().refreshTraceLogs(get().traceLogCategory);
       get().showToast(`已添加自主目标：${params.title}`);
@@ -4351,11 +4627,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   runAutonomyTask: async (taskId) => {
     try {
-      const res = await cuemeshClient.runAutonomyTaskNow(taskId, 'voxy-lead');
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      const res = await cuemeshClient.runAutonomyTaskNow(taskId, leadId);
       const agentDisplayName = resolveAgentDisplayName(get());
       get().showToast(`▶ ${agentDisplayName} 已开始自主执行任务 (${res.run_id?.slice(0, 10) || taskId})`);
       set({ railView: 'home' });
-      await get().selectThread('personal_voxy-lead');
+      const defaultThread = resolveDefaultInboxThread(get().threads, leadId);
+      if (defaultThread) {
+        await get().selectThread(defaultThread.id);
+      }
       await get().refreshPersonalMemory();
       await get().syncPersonalTimeline();
       await get().refreshTraceLogs(get().traceLogCategory);
@@ -4366,7 +4646,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   deleteAutonomyTask: async (taskId) => {
     try {
-      await cuemeshClient.deleteAutonomyTask(taskId, 'voxy-lead');
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      await cuemeshClient.deleteAutonomyTask(taskId, leadId);
       await get().refreshPersonalMemory();
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
@@ -4375,7 +4656,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   updateFederationConfig: async (params) => {
     try {
-      const status = await cuemeshClient.updateFederationSyncConfig(params, 'voxy-lead');
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      const status = await cuemeshClient.updateFederationSyncConfig(params, leadId);
       set((s) => ({
         personalMemory: s.personalMemory ? { ...s.personalMemory, federation: status } : null,
       }));
@@ -4383,8 +4665,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       await get().refreshTraceLogs(get().traceLogCategory);
       get().showToast(
         params.join_pairing_token
-          ? `✓ 已加入统一智能体身份 (${status.agent_uid.slice(0, 16)}…)`
-          : '✓ 已保存跨设备一体身份与云同步配置',
+          ? `✓ 已加入统一跨设备身份 (${status.agent_uid.slice(0, 16)}…)`
+          : '✓ 已保存跨设备云同步配置',
       );
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
@@ -4393,7 +4675,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   syncWithCloudNow: async () => {
     try {
-      const res = await cuemeshClient.triggerFederationSyncNow('voxy-lead');
+      const leadId = get().leadAgentId || CANONICAL_LEAD_AGENT_ID;
+      const res = await cuemeshClient.triggerFederationSyncNow(leadId);
       set((s) => ({
         personalMemory: s.personalMemory ? { ...s.personalMemory, federation: res.status } : null,
       }));

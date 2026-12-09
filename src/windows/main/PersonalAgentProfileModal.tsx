@@ -37,11 +37,16 @@ import {
   isTauriRuntime,
   setCueMeshLanAccess,
 } from '../../api/workbenchCommands';
-import { resolveMuseMicroStatus, VoxyAvatar } from '../../components/VoxyMascot';
+import { resolveMuseMicroStatus, BuddyAvatar } from '../../components/BuddyMascot';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { resolveBotEmblemStyle } from '../../config/workspaceModes';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import {
+  resolveAgentDisplayName,
+  useWorkbenchStore,
+} from '../../stores/useWorkbenchStore';
 import type { PersonalAgentBackend, StudioAutomationJob } from '../../types/workbench';
+import { CANONICAL_LEAD_AGENT_ID } from '../../utils/buddyIdentity';
+import { resolveDefaultInboxThread } from '../../utils/threadManager';
 
 async function writeClipboardReliable(text: string): Promise<boolean> {
   if (!text) return false;
@@ -111,6 +116,7 @@ export function PersonalAgentProfileModal() {
     cuemeshAgents,
     leadAgentId,
     activeAgentId,
+    buddyIdentity,
     runtimeConfig,
     modelCatalog,
     personalMemory,
@@ -203,7 +209,13 @@ export function PersonalAgentProfileModal() {
     void getCueMeshHostStatus().then(setHostStatus);
   }, [agentProfileOpen, agentProfileTab]);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = resolveAgentDisplayName({
+    buddyIdentity,
+    runtimeConfig,
+    personalMemory,
+    cuemeshAgents,
+    leadAgentId,
+  });
   const activeBackend: PersonalAgentBackend = runtimeConfig?.backend || 'claude-code';
   const proactive = personalMemory?.proactive ?? {
     enabled: true,
@@ -215,8 +227,11 @@ export function PersonalAgentProfileModal() {
   const idleConsolidationMins = proactive.idle_consolidation_minutes ?? 30;
 
   const personalThread = useMemo(
-    () => threads.find((t) => t.id === 'personal_voxy-lead') ?? threads[0] ?? null,
-    [threads],
+    () =>
+      resolveDefaultInboxThread(threads, leadAgentId || CANONICAL_LEAD_AGENT_ID) ??
+      threads[0] ??
+      null,
+    [threads, leadAgentId],
   );
 
   const scheduledItems = useMemo(() => {
@@ -454,7 +469,9 @@ export function PersonalAgentProfileModal() {
     let token = personalMemory?.federation?.pairing_token || '';
     if (!token) {
       try {
-        const fresh = await cuemeshClient.getFederationSyncStatus('voxy-lead');
+        const fresh = await cuemeshClient.getFederationSyncStatus(
+          leadAgentId || CANONICAL_LEAD_AGENT_ID,
+        );
         token = fresh.pairing_token || '';
       } catch (err) {
         showToast(err instanceof Error ? err.message : '无法读取配对令牌');
@@ -530,16 +547,16 @@ export function PersonalAgentProfileModal() {
       <div className="flex shrink-0 flex-col items-center px-5 pb-3.5 pt-6">
         <div className="relative">
           <div className="grid h-[84px] w-[84px] place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
-            <VoxyAvatar skin={skin} size={58} animated active={isAgentBusy} />
+            <BuddyAvatar skin={skin} size={58} animated active={isAgentBusy} />
           </div>
           <button
             type="button"
             onClick={() => {
               const nextSkin = skin === 'classic' ? 'fold' : 'classic';
               setSkin(nextSkin);
-              showToast(`✓ 已切换 ${agentName} 形象皮肤`);
+              showToast(`✓ 已切换 ${agentName} 外观形象`);
             }}
-            title={`切换 ${agentName} 形象皮肤`}
+            title={`切换 ${agentName} 外观形象`}
             className="absolute bottom-0 right-0 grid h-[26px] w-[26px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
             <Pencil size={12} />
@@ -600,9 +617,9 @@ export function PersonalAgentProfileModal() {
         {/* 4-Tab Segmented Pill Bar */}
         <div className="mt-3.5 grid w-full grid-cols-4 gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1">
           {[
-            { id: 'activity' as const, icon: ListChecks, title: '主动日程与活动时间线' },
+            { id: 'activity' as const, icon: ListChecks, title: '定时任务与活动记录' },
             { id: 'backend' as const, icon: Cpu, title: '后端引擎与模型配置' },
-            { id: 'identity' as const, icon: Brain, title: 'IDENTITY · SOUL · MEMORY' },
+            { id: 'identity' as const, icon: Brain, title: '助手信息 · 系统指令 · 记忆' },
             { id: 'logs' as const, icon: Terminal, title: '调试与行为追溯日志' },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -778,7 +795,7 @@ export function PersonalAgentProfileModal() {
                     if (!quickAutoName.trim() || !quickAutoPrompt.trim()) return;
                     await saveAutomationJob({
                       name: quickAutoName.trim(),
-                      agentId: 'voxy-lead',
+                      agentId: leadAgentId || CANONICAL_LEAD_AGENT_ID,
                       targetDcc: instances[0]?.name || null,
                       scheduleExpr: quickAutoCron.trim() || '0 9 * * 1-5',
                       scheduleLabel: quickAutoCron.trim() || '0 9 * * 1-5',
@@ -835,7 +852,7 @@ export function PersonalAgentProfileModal() {
                     <CalendarClock size={15} className="mt-0.5 shrink-0 text-[#f59e0b]" />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[12.5px] font-medium text-[var(--dcc-text)]">
-                        CueMesh Proactive Heartbeat Worker
+                        后台定时任务引擎 (Automations)
                       </div>
                       <div className="text-[11px] text-[var(--dcc-muted)]">
                         {proactive.enabled
@@ -1195,7 +1212,7 @@ export function PersonalAgentProfileModal() {
                     智能体回复语言 (Reply Language)
                   </div>
                   <div className="text-[11px] text-[var(--dcc-muted)]">
-                    同步至全局配置、SOUL.md 与对话思考回执
+                    同步至全局助手配置、系统指令与回复输出
                   </div>
                 </div>
                 <span className="rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
@@ -1241,10 +1258,10 @@ export function PersonalAgentProfileModal() {
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
-                    主动巡检与睡眠记忆归档 Worker
+                    定时巡检与记忆自动整理
                   </div>
                   <div className="text-[11px] text-[var(--dcc-muted)]">
-                    CueMesh Tokio 后台定时触发 HEARTBEAT.md 与分集整理
+                    后台定时执行巡检清单并归档长期记忆摘要
                   </div>
                 </div>
                 <button
@@ -1306,7 +1323,7 @@ export function PersonalAgentProfileModal() {
               </div>
 
               <div className="flex items-center justify-between pt-0.5 text-[11.5px]">
-                <span className="text-[var(--dcc-secondary)]">无变化时 [HEARTBEAT_OK] 静默免打扰</span>
+                <span className="text-[var(--dcc-secondary)]">无异常时静默免打扰</span>
                 <button
                   type="button"
                   onClick={() =>
@@ -1327,42 +1344,42 @@ export function PersonalAgentProfileModal() {
           </div>
         )}
 
-        {/* TAB 3: IDENTITY.md + SOUL + MEMORY Cards (OpenMausBot / Muse Reference Design) */}
+        {/* TAB 3: Profile, Instructions, Memory & Automations Checklist */}
         {agentProfileTab === 'identity' && (
           <div className="space-y-3.5">
-            {/* Identity Edit Box */}
+            {/* Profile Box */}
             <div className="rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3">
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-[13px] font-semibold text-[var(--dcc-text)]">
                   {agentName}
                 </span>
                 <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                  IDENTITY.md · L1
+                  助手信息 · Profile
                 </span>
               </div>
               <button
                 type="button"
-                onClick={() => void handleOpenMemoryDoc('IDENTITY.md', 'IDENTITY.md')}
+                onClick={() => void handleOpenMemoryDoc('IDENTITY.md', '助手信息 (IDENTITY.md)')}
                 className="flex h-[34px] w-full items-center justify-center gap-1.5 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[12.5px] font-medium text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
               >
                 <Pencil size={12.5} />
-                <span>Edit</span>
+                <span>编辑助手信息</span>
               </button>
             </div>
 
-            {/* Side-by-Side Matte SOUL & MEMORY Cards (Zero Neon / Zero Purple-Blue Gradient) */}
+            {/* Side-by-Side Matte Instructions & Memory Cards */}
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => void handleOpenMemoryDoc('SOUL.md', 'SOUL.md')}
+                onClick={() => void handleOpenMemoryDoc('SOUL.md', '系统指令 (SOUL.md)')}
                 className="group flex h-[118px] flex-col justify-between rounded-[14px] border border-[#9e3344]/60 bg-[#7a2230] p-3.5 text-left text-white transition-transform hover:scale-[1.01]"
               >
                 <div>
-                  <div className="font-mono-tabular text-[13px] font-bold tracking-wide">
-                    SOUL
+                  <div className="text-[13.5px] font-bold tracking-wide">
+                    系统指令
                   </div>
-                  <div className="mt-0.5 font-mono-tabular text-[9.5px] tracking-[0.08em] text-white/75">
-                    ACCESS WITH CARE
+                  <div className="mt-0.5 font-mono-tabular text-[10px] tracking-[0.04em] text-white/75">
+                    Instructions
                   </div>
                 </div>
                 <div className="flex items-center justify-between font-mono-tabular text-[11px] text-white/85">
@@ -1373,15 +1390,15 @@ export function PersonalAgentProfileModal() {
 
               <button
                 type="button"
-                onClick={() => void handleOpenMemoryDoc('MEMORY.md', 'MEMORY.md')}
+                onClick={() => void handleOpenMemoryDoc('MEMORY.md', '长期记忆 (MEMORY.md)')}
                 className="group flex h-[118px] flex-col justify-between rounded-[14px] border border-[#355991]/60 bg-[#1f3a63] p-3.5 text-left text-white transition-transform hover:scale-[1.01]"
               >
                 <div>
-                  <div className="font-mono-tabular text-[13px] font-bold tracking-wide">
-                    MEMORY
+                  <div className="text-[13.5px] font-bold tracking-wide">
+                    长期记忆
                   </div>
-                  <div className="mt-0.5 font-mono-tabular text-[9.5px] tracking-[0.08em] text-white/75">
-                    ACCESS WITH CARE
+                  <div className="mt-0.5 font-mono-tabular text-[10px] tracking-[0.04em] text-white/75">
+                    Shared Memory
                   </div>
                 </div>
                 <div className="flex items-center justify-between font-mono-tabular text-[11px] text-white/85">
@@ -1391,12 +1408,12 @@ export function PersonalAgentProfileModal() {
               </button>
             </div>
 
-            {/* Layer 3-5 Active Continuity Summary + Topic Files */}
+            {/* Shared Memory Summary + Topic Files */}
             <div className="space-y-2 rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3">
               <div className="flex items-center justify-between">
                 <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--dcc-text)]">
                   <Sparkles size={13} className="text-[var(--dcc-secondary)]" />
-                  <span>5 层记忆架构实时状态</span>
+                  <span>共享长期记忆状态</span>
                 </span>
                 <button
                   type="button"
@@ -1465,21 +1482,21 @@ export function PersonalAgentProfileModal() {
                   <div className="font-semibold text-[var(--dcc-text)]">
                     {personalEpisodes.length}
                   </div>
-                  <div className="text-[10px] text-[var(--dcc-muted)]">L4 分集摘要</div>
+                  <div className="text-[10px] text-[var(--dcc-muted)]">历史摘要</div>
                 </button>
               </div>
 
               <div className="space-y-1 pt-1">
                 <button
                   type="button"
-                  onClick={() => void handleOpenMemoryDoc('HEARTBEAT.md', 'HEARTBEAT.md')}
+                  onClick={() => void handleOpenMemoryDoc('HEARTBEAT.md', '定时巡检清单 (HEARTBEAT.md)')}
                   className="flex w-full items-center justify-between rounded-[8px] px-2 py-1.5 text-left text-[12px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
-                  <span className="flex items-center gap-2 font-mono-tabular">
+                  <span className="flex items-center gap-2">
                     <Activity size={12.5} />
-                    <span>HEARTBEAT.md</span>
+                    <span>定时任务检查清单</span>
                   </span>
-                  <span className="text-[10.5px] text-[var(--dcc-muted)]">主动巡检清单</span>
+                  <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">Automations</span>
                 </button>
 
                 {(personalMemory?.topics ?? []).slice(0, 5).map((topic) => (

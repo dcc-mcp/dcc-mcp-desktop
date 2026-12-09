@@ -204,13 +204,13 @@ test('end-to-end local personal memory lifecycle: read, optimistic write, rememb
     const client = new CueMeshClient(server.baseUrl);
 
     // 1. Overview & initial read
-    const overview = await client.getPersonalMemory('voxy-lead');
+    const overview = await client.getPersonalMemory('buddy');
     assert.equal(overview.workspace_path, tmpDir);
     assert.match(overview.memory_md, /初始测试记忆/);
 
     // 2. Remember a cross-DCC fact and verify persistence on disk
     await client.updatePersonalMemory({
-      agentId: 'voxy-lead',
+      agentId: 'buddy',
       action: 'remember',
       content: '项目默认单位为厘米，导出 FBX 使用 Y-Up',
       source: 'houdini',
@@ -221,13 +221,13 @@ test('end-to-end local personal memory lifecycle: read, optimistic write, rememb
     // 3. Create a typed topic file and verify optimistic-hash protection
     const topicPath = 'memory/fbx-pipeline.md';
     const writeRes = await client.writePersonalMemoryFile({
-      agentId: 'voxy-lead',
+      agentId: 'buddy',
       path: topicPath,
       content: '---\nname: fbx-pipeline\n---\nFBX export requires smoothed normals.\n',
     });
     assert.equal(writeRes.ok, true);
 
-    const readBack = await client.readPersonalMemoryFile(topicPath, 'voxy-lead');
+    const readBack = await client.readPersonalMemoryFile(topicPath, 'buddy');
     assert.match(readBack.content, /smoothed normals/);
     assert.equal(readBack.hash, writeRes.hash);
 
@@ -235,7 +235,7 @@ test('end-to-end local personal memory lifecycle: read, optimistic write, rememb
     await assert.rejects(
       () =>
         client.writePersonalMemoryFile({
-          agentId: 'voxy-lead',
+          agentId: 'buddy',
           path: topicPath,
           content: 'stale write',
           expectedHash: 'deadbeef00000000',
@@ -244,14 +244,14 @@ test('end-to-end local personal memory lifecycle: read, optimistic write, rememb
     );
 
     // 4. Full-text CJK & English recall across MEMORY.md + topic files
-    const cjkRecall = await client.recallPersonalMemory('厘米', 'voxy-lead');
+    const cjkRecall = await client.recallPersonalMemory('厘米', 'buddy');
     assert.ok(cjkRecall.results.some((line) => line.includes('厘米')));
 
-    const enRecall = await client.recallPersonalMemory('smoothed normals', 'voxy-lead');
+    const enRecall = await client.recallPersonalMemory('smoothed normals', 'buddy');
     assert.ok(enRecall.results.some((line) => line.includes('smoothed normals')));
 
     // 5. Delete topic file and confirm removal on disk
-    await client.deletePersonalMemoryFile(topicPath, 'voxy-lead');
+    await client.deletePersonalMemoryFile(topicPath, 'buddy');
     await assert.rejects(() => fs.stat(path.join(tmpDir, topicPath)));
   } finally {
     await server.close();

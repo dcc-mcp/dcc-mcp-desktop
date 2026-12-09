@@ -5,12 +5,12 @@
     "shortLabel": "日本語",
     "bcp47": "ja-JP"
   },
-  "personas": {
-    "classic": "クラシック Voxy",
-    "fold": "折れ耳モチ",
-    "classicDesc": "シアンボクセル王冠 · リード監視モデル",
-    "foldDesc": "ウォームクリーム折れ耳 · コンパニオン",
-    "leadSuffix": "リード"
+  "appearances": {
+    "classic": "Classic",
+    "fold": "Fold",
+    "classicDesc": "シアン積層ボクセル · クラシック外観",
+    "foldDesc": "ウォームクリーム折り紙シルエット · ソフト外観",
+    "leadSuffix": "メイン"
   },
   "titlebar": {
     "cuemeshLive": "CueMesh :7474 接続中",
@@ -32,12 +32,12 @@
     "pet": "独立ペット表示切替",
     "settings": "環境設定",
     "extHeader": "拡張パネル",
-    "switchPersona": "公式ペルソナ切替 (Voxy / 折れ耳モチ)",
+    "switchPersona": "外観を切替 (Classic / Fold)",
     "agentProvisioning": "バックアップ優先 Agent 連携",
     "voiceAndTheme": "音声・テーマ輝度"
   },
   "sidebar": {
-    "switchPersonaHint": "公式ペルソナを切替：クラシック Voxy / 折れ耳モチ",
+    "switchPersonaHint": "外観を切替：Classic / Fold",
     "searchFilter": "セッション・専門 Agent 検索",
     "searchPlaceholder": "セッション、Agent、DCC を検索…",
     "newConversation": "新しいチャット",
@@ -131,7 +131,7 @@
     "bindBotBtn": "Feishu / DingTalk",
     "langSwitchTitle": "表示言語を切替",
     "toggleRightPaneTitle": "右インスペクタ・内蔵ブラウザを開閉",
-    "switchHeroTitle": "クラシック Voxy と折れ耳モチを切替",
+    "switchHeroTitle": "外観を切替：Classic / Fold",
     "cuemeshLiveBadge": "CueMesh v1 · リアルタイム接続",
     "cuemeshOfflineBadge": "CueMesh 未接続 · :7474 を確認",
     "handoffLine": "{{agent}} に接続中 · @でファイル/DCC参照、$でスキル呼出、専門 Agent への委譲に対応",
@@ -212,8 +212,8 @@
     "uninstallRestore": "✓ 連携済み (.bak 復元)",
     "backupInject": "バックアップして連携",
     "settingsTitle": "環境設定",
-    "settingsDesc": "マットダーク調のミニマル設計。公式ペルソナは「クラシック Voxy」と「折れ耳モチ」の2種のみです。",
-    "officialPersonasHeader": "公式コンパニオンペルソナ",
+    "settingsDesc": "マット調のミニマル設計。グローバルなアシスタント名・外観・マルチスレッド会話・共有メモリを一元管理します。",
+    "officialAppearancesHeader": "デスクトップペット & 外観 (Appearance)",
     "standalonePetDesc": "フレームレス最前面デスクトップペット",
     "togglePetBtn": "独立ペットウィンドウを開く / 切替",
     "appearanceTheme": "外観テーマ",
@@ -253,7 +253,7 @@
     "allow": "許可",
     "deny": "拒否",
     "miniPlaceholder": "{{persona}} にクイック指示…",
-    "switchPersona": "公式ペルソナ切替",
+    "switchPersona": "外観を切替",
     "openWorkbench": "ワークベンチを開く",
     "hidePet": "ペットを隠す",
     "miniChatTitle": "ミニ入力欄",
@@ -359,5 +359,27 @@
     "ecosystemScope": "ツールとランタイムの更新を管理します。デスクトップアプリの更新は専用の設定で管理します。",
     "manageDesktop": "デスクトップの更新を確認",
     "ecosystemError": "コンポーネントの更新リクエストに失敗しました。ランタイムへの接続を確認してから、もう一度お試しください。"
+  },
+  "buddy": {
+    "profileDoc": "プロフィール",
+    "instructionsDoc": "システム指示",
+    "memoryDoc": "長期メモリ",
+    "automationsDoc": "定期タスク"
+  },
+  "settings": {
+    "buddyIdentityTitle": "アシスタント情報 & グローバル名称 (Profile)",
+    "buddyIdentityDesc": "グローバル名称・説明・外観を一元管理します。名称変更はマニフェスト、指示、全ウィンドウ、トレイ、共有メモリへ自動同期されます。",
+    "buddyVerifyBtn": "メモリ同期を検証",
+    "appearanceLabel": "外観 (Appearance)",
+    "buddyNameLabel": "グローバル名称",
+    "buddyRoleLabel": "役割",
+    "buddyDescLabel": "説明",
+    "buddyResetBtn": "DCC Buddy にリセット",
+    "buddySavingBtn": "同期中…",
+    "buddySaveCascadeBtn": "保存して全体同期",
+    "buddyMemoryVerified": "設定と共有メモリは完全に一致しています",
+    "buddyMemoryNeedsAttention": "一部メモリファイルの同期が必要です",
+    "buddyStaleRefs": "古い名称の残存数：{{count}}",
+    "buddyLastUpdatedFiles": "更新ファイル：{{files}}"
   }
 }

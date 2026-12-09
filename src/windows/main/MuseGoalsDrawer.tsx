@@ -41,7 +41,7 @@ export function MuseGoalsDrawer() {
   const tasks = personalMemory?.autonomy_tasks ?? [];
   const activeTasks = tasks.filter((t) => t.status !== 'completed');
   const completedTasks = tasks.filter((t) => t.status === 'completed');
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || 'DCC Buddy';
 
   const handleCreate = async (ev: React.FormEvent) => {
     ev.preventDefault();

@@ -100,40 +100,32 @@ test('workspaceModes defaults to muse and defines distinct faithful presets for 
   assert.equal(custom.sidebarWidthPx, muse.sidebarWidthPx);
 });
 
-test('bucketThreadsByRecency groups priority (running/pinned) and date buckets while excluding personal thread', async () => {
+test('bucketThreadsByRecency groups default/pinned/running and date buckets uniformly', async () => {
   const mod = await bundleTsModule('src/config/workspaceModes.ts');
   const now = new Date(2026, 11, 9, 14, 0, 0);
   const localIso = (year, monthIndex, day, hour = 12, minute = 0) =>
     new Date(year, monthIndex, day, hour, minute, 0).toISOString();
 
   const threads = [
-    { id: 'personal_voxy-lead', title: 'Personal', updatedAt: localIso(2026, 11, 9, 13, 59) },
-    { id: 't-run', title: 'Running Job', running: true, updatedAt: localIso(2026, 11, 1, 10, 0) },
-    { id: 't-pin', title: 'Pinned Note', pinned: true, updatedAt: localIso(2026, 11, 1, 9, 0) },
-    { id: 't-today', title: 'Today Thread', updatedAt: localIso(2026, 11, 9, 12, 0) },
-    { id: 't-yest', title: 'Yesterday Thread', updatedAt: localIso(2026, 11, 8, 12, 0) },
-    { id: 't-week', title: 'Week Thread', updatedAt: localIso(2026, 11, 5, 12, 0) },
-    { id: 't-old', title: 'Older Thread', updatedAt: localIso(2026, 10, 10, 12, 0) },
+    { id: 'th-default', agentId: 'buddy', isDefaultInbox: true, title: 'General', updatedAt: localIso(2026, 11, 9, 13, 59) },
+    { id: 't-run', agentId: 'buddy', title: 'Running Job', running: true, updatedAt: localIso(2026, 11, 1, 10, 0) },
+    { id: 't-pin', agentId: 'buddy', title: 'Pinned Note', pinned: true, updatedAt: localIso(2026, 11, 1, 9, 0) },
+    { id: 't-today', agentId: 'buddy', title: 'Today Thread', updatedAt: localIso(2026, 11, 9, 12, 0) },
+    { id: 't-yest', agentId: 'buddy', title: 'Yesterday Thread', updatedAt: localIso(2026, 11, 8, 12, 0) },
+    { id: 't-week', agentId: 'buddy', title: 'Week Thread', updatedAt: localIso(2026, 11, 5, 12, 0) },
+    { id: 't-old', agentId: 'buddy', title: 'Older Thread', updatedAt: localIso(2026, 10, 10, 12, 0) },
   ];
 
-  assert.equal(mod.resolvePersonalSessionId(threads, 'voxy-lead'), 'personal_voxy-lead');
-  assert.equal(
-    mod.resolvePersonalSessionId([{ id: 'personal_studio-lead' }], 'studio-lead'),
-    'personal_studio-lead',
-  );
+  assert.equal(mod.resolveDefaultInboxThreadId(threads, 'buddy'), 'th-default');
 
-  const groups = mod.bucketThreadsByRecency(threads, now, 'personal_voxy-lead');
+  const groups = mod.bucketThreadsByRecency(threads, now);
   assert.deepEqual(
     groups.map((g) => g.key),
     ['priority', 'today', 'yesterday', 'week', 'earlier'],
   );
   assert.deepEqual(
     groups[0].threads.map((t) => t.id),
-    ['t-run', 't-pin'],
-  );
-  assert.equal(
-    groups.flatMap((g) => g.threads).some((t) => t.id === 'personal_voxy-lead'),
-    false,
+    ['th-default', 't-run', 't-pin'],
   );
 });
 
@@ -168,7 +160,7 @@ test('WorkspaceModeSettingsCard renders all 3 modes and granular sidebar/layout 
   assert.match(html, /data-mode-card="muse"/);
   assert.match(html, /data-mode-card="grok-bots"/);
   assert.match(html, /data-mode-card="codex-dots"/);
-  assert.match(html, /Muse 极简个人助理/);
+  assert.match(html, /Muse 极简模式/);
   assert.match(html, /Grok Bots 多智能体名册/);
   assert.match(html, /Codex \+ Dots 研发工作台/);
   assert.match(html, /role="switch"/);
@@ -240,10 +232,10 @@ test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts clean
     });
   });
   const museTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
-  assert.match(museTree, /Muse Personal Agent Sidebar/);
-  assert.match(museTree, /主对话/);
+  assert.match(museTree, /DCC Buddy Workspace Sidebar/);
+  assert.match(museTree, /新建对话/);
   assert.match(museTree, /Spaces 空间/);
-  assert.match(museTree, /支线对话/);
+  assert.match(museTree, /对话线程/);
 
   // 2. Grok Bots sidebar
   act(() => {
@@ -263,19 +255,24 @@ test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts clean
       railView: 'home',
       threads: [
         {
-          id: 'personal_voxy-lead',
-          agentId: 'voxy-lead',
-          title: 'Personal',
+          id: 'th-default',
+          cuemeshSessionId: 'th-default',
+          agentId: 'buddy',
+          title: 'General',
+          isDefaultInbox: true,
           turns: [],
           running: false,
+          eventCursor: -1,
           updatedAt: new Date().toISOString(),
         },
         {
           id: 'th-1',
-          agentId: 'voxy-lead',
+          cuemeshSessionId: 'th-1',
+          agentId: 'buddy',
           title: '修复 Windows 最大化边界溢出',
           turns: [],
           running: true,
+          eventCursor: -1,
           updatedAt: new Date().toISOString(),
         },
       ],
@@ -283,9 +280,9 @@ test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts clean
   });
   const codexTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
   assert.match(codexTree, /Codex \+ Dots Threads Sidebar/);
-  assert.match(codexTree, /新聊天/);
-  assert.match(codexTree, /Dots/);
-  assert.match(codexTree, /优先事项/);
+  assert.match(codexTree, /新建对话/);
+  assert.match(codexTree, /默认入口/);
+  assert.match(codexTree, /置顶与默认/);
   assert.match(codexTree, /修复 Windows 最大化边界溢出/);
 
   // 4. MuseGoalsDrawer opens with active goal

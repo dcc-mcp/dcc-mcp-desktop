@@ -262,7 +262,8 @@ export function HybridComposer() {
   });
   const activeThread =
     threads.find((th) => th.id === activeThreadId) ??
-    threads.find((th) => th.id === 'personal_voxy-lead') ??
+    threads.find((th) => th.isDefaultInbox && !th.archived) ??
+    threads[0] ??
     null;
   const isRunning = Boolean(activeThread?.running);
 

@@ -16,11 +16,16 @@ import {
 } from 'lucide-react';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import { DesktopCloseBehaviorCard } from '../../components/shell/DesktopExitPrompt';
-import { VoxyAvatar } from '../../components/VoxyMascot';
+import { BuddyAvatar } from '../../components/BuddyMascot';
 import { getAvailableLocales } from '../../i18n';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import {
+  resolveAgentDisplayName,
+  useWorkbenchStore,
+} from '../../stores/useWorkbenchStore';
+import { CANONICAL_LEAD_AGENT_ID } from '../../utils/buddyIdentity';
 import { CHAT_FONT_PRESETS, CHAT_SKIN_PRESETS } from './HybridComposer';
 import { PluginsMarketplaceView } from './PluginsMarketplaceView';
+import { BuddyIdentitySettingsCard } from './settings/BuddyIdentitySettingsCard';
 import { ConversationDisplayCard } from './settings/ConversationDisplayCard';
 import { DccMcpBindingCard } from './settings/DccMcpBindingCard';
 import { DesktopUpdateCard } from './DesktopUpdateCard';
@@ -63,6 +68,9 @@ export function RailSecondaryView() {
     openAiApiKey,
     setOpenAiApiKey,
     cuemeshAgents,
+    leadAgentId,
+    buddyIdentity,
+    personalMemory,
     instances,
     botBindings,
     workspaceFiles,
@@ -233,7 +241,7 @@ export function RailSecondaryView() {
       if (!autoName.trim() || !autoPrompt.trim()) return;
       await saveAutomationJob({
         name: autoName.trim(),
-        agentId: 'voxy-lead',
+        agentId: leadAgentId || CANONICAL_LEAD_AGENT_ID,
         targetDcc: autoTargetDcc || null,
         scheduleExpr: autoScheduleExpr.trim(),
         scheduleLabel: autoScheduleExpr.trim(),
@@ -253,7 +261,7 @@ export function RailSecondaryView() {
                 <span>定时触发与自动化编排</span>
               </h1>
               <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
-                按标准 5 段 Cron 周期自动触发 {runtimeConfig?.agentName || 'Voxy'} 执行跨 DCC 场景巡检、夜间资产烘焙或飞书/钉钉群同步。
+                按标准 5 段 Cron 周期自动触发 {resolveAgentDisplayName({ buddyIdentity, runtimeConfig, personalMemory, cuemeshAgents, leadAgentId })} 执行跨 DCC 场景巡检、夜间资产烘焙或飞书/钉钉群同步。
               </p>
             </div>
 
@@ -388,7 +396,7 @@ export function RailSecondaryView() {
                             <span>{job.scheduleExpr}</span>
                           </span>
                           <span className="text-[11.5px] text-[var(--dcc-muted)]">
-                            → {ag?.name || runtimeConfig?.agentName || 'Voxy'}
+                            → {ag?.name || resolveAgentDisplayName({ buddyIdentity, runtimeConfig, personalMemory, cuemeshAgents, leadAgentId })}
                           </span>
                           {job.targetDcc && (
                             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)]">
@@ -465,7 +473,7 @@ export function RailSecondaryView() {
               </h2>
               <button
                 type="button"
-                onClick={() => setBotDrawerAgentId('voxy-lead')}
+                onClick={() => setBotDrawerAgentId(leadAgentId || CANONICAL_LEAD_AGENT_ID)}
                 className="text-[12px] text-[var(--dcc-link)] hover:underline"
               >
                 + 新增飞书 / 钉钉通道
@@ -482,7 +490,7 @@ export function RailSecondaryView() {
                       <PlatformPill platform={b.platform} />
                       <strong className="text-[13.5px] text-[var(--dcc-text)]">{b.botName}</strong>
                       <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                        → {runtimeConfig?.agentName || 'Voxy'}
+                        → {resolveAgentDisplayName({ buddyIdentity, runtimeConfig, personalMemory, cuemeshAgents, leadAgentId })}
                       </span>
                     </div>
                     <div className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
@@ -493,7 +501,7 @@ export function RailSecondaryView() {
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setBotDrawerAgentId('voxy-lead')}
+                      onClick={() => setBotDrawerAgentId(leadAgentId || CANONICAL_LEAD_AGENT_ID)}
                       className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1.5 text-[12px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                     >
                       <Bot size={13} className="mr-1 inline" />
@@ -545,7 +553,7 @@ export function RailSecondaryView() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setBotDrawerAgentId('voxy-lead')}
+              onClick={() => setBotDrawerAgentId(leadAgentId || CANONICAL_LEAD_AGENT_ID)}
               className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
             >
               飞书 / 钉钉 / 企微扫码通道 →
@@ -610,6 +618,9 @@ export function RailSecondaryView() {
         {/* 4b. Flexible DCC-MCP Default Binding & User Config Coexistence */}
         {showRuntimeGroup && <DccMcpBindingCard />}
 
+        {/* Global Assistant Profile, Appearance & Memory Sync Verification */}
+        {showModesGroup && <BuddyIdentitySettingsCard />}
+
         {/* 5. Minimalist Default-Collapsed Reasoning & Tool Activity Display Mode */}
         {showModesGroup && (
           <ConversationDisplayCard
@@ -618,12 +629,12 @@ export function RailSecondaryView() {
           />
         )}
 
-        {/* Official Companion Personas */}
+        {/* Standalone Desktop Pet Launcher & Appearance Preview */}
         {showModesGroup && (
         <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
           <div className="flex items-center justify-between">
             <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
-              {t('views.officialPersonasHeader')}
+              {t('views.officialAppearancesHeader')}
             </h2>
             {detectPlatformCapabilities().canManageNativeTrayAndPet && (
               <button
@@ -649,13 +660,13 @@ export function RailSecondaryView() {
                     : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] hover:bg-[var(--dcc-hover)]'
                 }`}
               >
-                <VoxyAvatar skin={sk} size={32} />
+                <BuddyAvatar skin={sk} size={32} />
                 <div>
                   <div className="text-[13px] font-semibold text-[var(--dcc-text)]">
-                    {t(`personas.${sk}`)}
+                    {t(`appearances.${sk}`)}
                   </div>
                   <div className="text-[11.5px] text-[var(--dcc-muted)]">
-                    {t(`personas.${sk}Desc`)}
+                    {t(`appearances.${sk}Desc`)}
                   </div>
                 </div>
               </button>
@@ -822,7 +833,7 @@ export function RailSecondaryView() {
               </span>
             </div>
             <p className="text-[11.5px] text-[var(--dcc-muted)]">
-              统一约束 {runtimeConfig?.agentName || 'Voxy'} 在思考推理回执与正式回复中的输出语言（也支持在对话中直接让 Agent 修改）。
+              统一约束 {resolveAgentDisplayName({ buddyIdentity, runtimeConfig, personalMemory, cuemeshAgents, leadAgentId })} 在思考推理回执与正式回复中的输出语言（也支持在对话中直接让助手修改）。
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
               {(

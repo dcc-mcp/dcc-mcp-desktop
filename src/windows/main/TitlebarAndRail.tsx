@@ -29,7 +29,10 @@ import {
   requestDesktopWindowClose,
 } from '../../components/shell/DesktopExitPrompt';
 import { resolveWorkspaceModePreset } from '../../config/workspaceModes';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import {
+  resolveAgentDisplayName,
+  useWorkbenchStore,
+} from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 
 export function CustomTitlebar() {
@@ -38,7 +41,11 @@ export function CustomTitlebar() {
     railView,
     workspaceMode,
     rightPaneCollapsed,
+    buddyIdentity,
     runtimeConfig,
+    personalMemory,
+    cuemeshAgents,
+    leadAgentId,
     setRailView,
     toggleRightPane,
     setFilePickerOpen,
@@ -74,7 +81,7 @@ export function CustomTitlebar() {
         data-tauri-drag-region
       >
         <span className="truncate" data-tauri-drag-region>
-          {runtimeConfig?.agentName || 'Voxy'} · Personal Agent
+          {resolveAgentDisplayName({ buddyIdentity, runtimeConfig, personalMemory, cuemeshAgents, leadAgentId })}
         </span>
         <button
           type="button"

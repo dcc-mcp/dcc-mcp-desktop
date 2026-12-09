@@ -1,8 +1,11 @@
 import { useMemo, useState } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   Bell,
   BookOpen,
   CalendarClock,
+  Check,
   ChevronDown,
   ChevronRight,
   CircleDot,
@@ -10,14 +13,15 @@ import {
   Eye,
   EyeOff,
   FolderPlus,
+  GitBranch,
   Layers,
   LayoutGrid,
   Link2,
   Loader2,
-  MessageCircle,
   Moon,
   MoreHorizontal,
   PanelLeftClose,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -27,18 +31,18 @@ import {
   SlidersHorizontal,
   Sparkles,
   SquarePen,
+  Star,
   Sun,
   Trash2,
   X,
 } from 'lucide-react';
 import { BotActivityDots, BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
-import { VoxyAvatar } from '../../components/VoxyMascot';
+import { BuddyAvatar } from '../../components/BuddyMascot';
 import {
-  bucketThreadsByRecency,
   resolveBotEmblemStyle,
+  resolveDefaultInboxThreadId,
   resolveEffectiveLayoutConfig,
-  resolvePersonalSessionId,
   WORKSPACE_MODE_LIST,
   type WorkspaceModeId,
 } from '../../config/workspaceModes';
@@ -46,7 +50,9 @@ import {
   resolveAgentDisplayName,
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
-import type { CueMeshAgentProfile } from '../../types/workbench';
+import type { CueMeshAgentProfile, WorkbenchThread } from '../../types/workbench';
+import { CANONICAL_LEAD_AGENT_ID, DEFAULT_BUDDY_NAME } from '../../utils/buddyIdentity';
+import { bucketUnifiedThreads } from '../../utils/threadManager';
 
 function formatShortThreadTime(iso?: string): string {
   if (!iso) return '';
@@ -61,6 +67,208 @@ function formatShortThreadTime(iso?: string): string {
     return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
   return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function UnifiedThreadRow({
+  thread,
+  active,
+  menuOpen,
+  onToggleMenu,
+  onSelect,
+  onRename,
+  onTogglePin,
+  onSetDefaultInbox,
+  onFork,
+  onArchive,
+  onDelete,
+}: {
+  thread: WorkbenchThread;
+  active: boolean;
+  menuOpen: boolean;
+  onToggleMenu: () => void;
+  onSelect: () => void;
+  onRename: (nextTitle: string) => void;
+  onTogglePin: () => void;
+  onSetDefaultInbox: () => void;
+  onFork: () => void;
+  onArchive: () => void;
+  onDelete: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(thread.title);
+  const timeLabel = formatShortThreadTime(thread.updatedAt);
+
+  const commitRename = () => {
+    const clean = draft.trim();
+    if (clean && clean !== thread.title) {
+      onRename(clean);
+    }
+    setEditing(false);
+  };
+
+  if (editing) {
+    return (
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          commitRename();
+        }}
+        className="flex items-center gap-1 rounded-[8px] bg-[var(--dcc-active)] px-2 py-1"
+      >
+        <input
+          autoFocus
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commitRename}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setDraft(thread.title);
+              setEditing(false);
+            }
+          }}
+          className="h-[24px] min-w-0 flex-1 rounded bg-[var(--dcc-canvas)] px-1.5 text-[12px] text-[var(--dcc-text)]"
+        />
+        <button
+          type="submit"
+          title="保存线程标题"
+          className="grid h-5 w-5 shrink-0 place-items-center rounded text-[var(--dcc-text)] hover:bg-[var(--dcc-card)]"
+        >
+          <Check size={11.5} />
+        </button>
+      </form>
+    );
+  }
+
+  return (
+    <div className="relative">
+      <div
+        className={`group flex items-center gap-1 rounded-[8px] px-2.5 py-[6px] text-[12.5px] transition-colors ${
+          active
+            ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+            : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={onSelect}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+        >
+          {thread.running ? (
+            <Loader2 size={12} className="shrink-0 animate-spin text-[#3b82f6]" />
+          ) : thread.isDefaultInbox ? (
+            <Star size={11} className="shrink-0 text-[var(--dcc-secondary)]" />
+          ) : thread.pinned ? (
+            <Pin size={11} className="shrink-0 text-[var(--dcc-muted)]" />
+          ) : null}
+          <span className="truncate">{thread.title}</span>
+          {thread.isDefaultInbox && (
+            <span className="shrink-0 rounded bg-[var(--dcc-card)] px-1 py-[0.5px] text-[9.5px] text-[var(--dcc-muted)]">
+              默认
+            </span>
+          )}
+        </button>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          {timeLabel && !menuOpen && (
+            <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)] group-hover:hidden">
+              {timeLabel}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMenu();
+            }}
+            title="线程操作"
+            aria-label="线程操作"
+            className={`grid h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] ${
+              menuOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+            }`}
+          >
+            <MoreHorizontal size={12} />
+          </button>
+        </div>
+      </div>
+
+      {menuOpen && (
+        <div
+          className="absolute right-1 top-[32px] z-40 w-[164px] rounded-[10px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1 text-[11.5px]"
+          style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              setDraft(thread.title);
+              setEditing(true);
+              onToggleMenu();
+            }}
+            className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <Pencil size={11.5} />
+            <span>重命名</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onTogglePin();
+              onToggleMenu();
+            }}
+            className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            {thread.pinned ? <PinOff size={11.5} /> : <Pin size={11.5} />}
+            <span>{thread.pinned ? '取消置顶' : '置顶对话'}</span>
+          </button>
+          {!thread.isDefaultInbox && (
+            <button
+              type="button"
+              onClick={() => {
+                onSetDefaultInbox();
+                onToggleMenu();
+              }}
+              className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <Star size={11.5} />
+              <span>设为默认入口</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onFork();
+              onToggleMenu();
+            }}
+            className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <GitBranch size={11.5} />
+            <span>分叉新线程</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onArchive();
+              onToggleMenu();
+            }}
+            className="flex w-full items-center gap-2 rounded-[6px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <Archive size={11.5} />
+            <span>归档对话</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onDelete();
+              onToggleMenu();
+            }}
+            className="mt-0.5 flex w-full items-center gap-2 border-t border-[var(--dcc-divider)] px-2 pb-1 pt-1.5 text-left text-[#ef4444] hover:bg-[var(--dcc-hover)]"
+          >
+            <Trash2 size={11.5} />
+            <span>删除对话</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -151,6 +359,7 @@ function MuseSidebar({
     skin,
     theme,
     oraPhase,
+    buddyIdentity,
     runtimeConfig,
     personalMemory,
     personalMemoryGauge,
@@ -166,8 +375,13 @@ function MuseSidebar({
     setTheme,
     setRailView,
     selectThread,
-    createNewThread,
+    createThread,
+    renameThread,
     togglePinThread,
+    setDefaultInboxThread,
+    archiveThread,
+    deleteThread,
+    forkThread,
     setGoalsPanelOpen,
     openArtifactTab,
     openDccLiveViewportTab,
@@ -175,32 +389,22 @@ function MuseSidebar({
     setAgentProfileOpen,
   } = useWorkbenchStore();
 
+  const [menuThreadId, setMenuThreadId] = useState<string | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
+
   const agentName = resolveAgentDisplayName({
+    buddyIdentity,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,
     leadAgentId,
   });
 
-  const personalSessionId = useMemo(
-    () => resolvePersonalSessionId(threads, leadAgentId),
-    [threads, leadAgentId],
+  const { activeBuckets, archivedThreads } = useMemo(
+    () => bucketUnifiedThreads(threads),
+    [threads],
   );
-  const personalThread = threads.find((t) => t.id === personalSessionId) ?? null;
-  const isPersonalSelected =
-    railView === 'home' && (!activeThreadId || activeThreadId === personalSessionId);
-
-  const sideChats = useMemo(
-    () =>
-      threads
-        .filter((t) => t.id !== personalSessionId)
-        .sort(
-          (a, b) =>
-            Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
-            new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime(),
-        ),
-    [threads, personalSessionId],
-  );
+  const anyRunning = threads.some((t) => t.running);
 
   const activeGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
     (t) => t.status !== 'completed',
@@ -216,23 +420,23 @@ function MuseSidebar({
   return (
     <aside
       style={widthStyle}
-      aria-label="Muse Personal Agent Sidebar"
+      aria-label="DCC Buddy Workspace Sidebar"
       className="flex h-full shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none"
     >
-      {/* Calm Personal Brand Header */}
+      {/* Calm Brand Header */}
       <div className="flex h-[52px] shrink-0 items-center justify-between px-3">
         <button
           type="button"
           onClick={() => setAgentProfileOpen(true)}
-          title={`打开 ${agentName} 个人档案与主动巡检配置`}
+          title={`打开 ${agentName} 助手信息、系统指令与定时任务`}
           className="flex min-w-0 items-center gap-2 rounded-[9px] px-1.5 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
         >
           <span className="relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-            <VoxyAvatar
+            <BuddyAvatar
               skin={skin}
               size={19}
               animated
-              active={Boolean(personalThread?.running || oraPhase !== 'idle')}
+              active={Boolean(anyRunning || oraPhase !== 'idle')}
             />
           </span>
           <span className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
@@ -251,27 +455,28 @@ function MuseSidebar({
         </button>
       </div>
 
-      {/* Scrollable Navigation + Spaces + Side Chats */}
-      <div className="flex-1 space-y-5 overflow-y-auto px-2.5 pb-3 pt-1">
-        {/* Core Muse Destinations */}
-        <nav className="space-y-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              setRailView('home');
-              void selectThread(personalSessionId);
-            }}
-            className={navBtn(isPersonalSelected)}
-          >
-            <span className="flex items-center gap-2.5">
-              <MessageCircle size={15} strokeWidth={1.75} />
-              <span>主对话</span>
-            </span>
-            {personalThread?.running && (
-              <span className="dcc-pulse h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />
-            )}
-          </button>
+      {/* Primary Action: New Thread (Mode 2 Claude-Bot style) */}
+      <div className="shrink-0 px-2.5 pb-2">
+        <button
+          type="button"
+          onClick={() => {
+            setRailView('home');
+            void createThread(leadAgentId);
+          }}
+          title="新建对话线程 (Ctrl+N)"
+          className="flex w-full items-center justify-between rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-[7px] text-[12.5px] font-medium text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+        >
+          <span className="flex items-center gap-2">
+            <SquarePen size={14} strokeWidth={1.8} />
+            <span>新建对话</span>
+          </span>
+          <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">Ctrl+N</span>
+        </button>
+      </div>
 
+      {/* Scrollable Navigation + Unified Threads + Spaces */}
+      <div className="flex-1 space-y-4 overflow-y-auto px-2.5 pb-3 pt-0.5">
+        <nav className="space-y-0.5">
           <button
             type="button"
             onClick={() => setGoalsPanelOpen(!goalsPanelOpen)}
@@ -295,7 +500,7 @@ function MuseSidebar({
           >
             <span className="flex items-center gap-2.5">
               <Compass size={15} strokeWidth={1.75} />
-              <span>灵感动态</span>
+              <span>动态</span>
             </span>
             {feedItems.length > 0 && (
               <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
@@ -311,7 +516,7 @@ function MuseSidebar({
           >
             <span className="flex items-center gap-2.5">
               <BookOpen size={15} strokeWidth={1.75} />
-              <span>互通记忆</span>
+              <span>记忆</span>
             </span>
             {personalMemoryGauge && (
               <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
@@ -327,7 +532,7 @@ function MuseSidebar({
           >
             <span className="flex items-center gap-2.5">
               <CalendarClock size={15} strokeWidth={1.75} />
-              <span>日程与触发</span>
+              <span>定时任务</span>
             </span>
           </button>
 
@@ -338,7 +543,7 @@ function MuseSidebar({
           >
             <span className="flex items-center gap-2.5">
               <LayoutGrid size={15} strokeWidth={1.75} />
-              <span>工具与插件</span>
+              <span>插件与工具</span>
             </span>
           </button>
         </nav>
@@ -426,80 +631,114 @@ function MuseSidebar({
           </section>
         )}
 
-        {/* Muse Side Chats (Independent Breakout Threads) */}
+        {/* Unified Multi-Thread List (Mode 2 Claude-Bot Style) */}
         {showSideChats && (
-          <section className="space-y-1.5">
+          <section className="space-y-2.5" data-testid="unified-threads-section">
             <div className="flex items-center justify-between px-2">
               <span className="text-[11px] font-medium tracking-[0.02em] text-[var(--dcc-muted)]">
-                支线对话
+                对话线程
               </span>
               <button
                 type="button"
                 onClick={() => {
                   setRailView('home');
-                  void createNewThread(leadAgentId);
+                  void createThread(leadAgentId);
                 }}
-                title="新建独立支线对话 (Side Chat)"
+                title="新建对话线程 (Ctrl+N)"
                 className="grid h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 <Plus size={12.5} />
               </button>
             </div>
 
-            {sideChats.length === 0 ? (
+            {activeBuckets.length === 0 ? (
               <button
                 type="button"
                 onClick={() => {
                   setRailView('home');
-                  void createNewThread(leadAgentId);
+                  void createThread(leadAgentId);
                 }}
                 className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 <SquarePen size={12.5} className="shrink-0" />
-                <span className="truncate">开启新支线讨论…</span>
+                <span className="truncate">开始新对话…</span>
               </button>
             ) : (
-              <div className="space-y-0.5">
-                {sideChats.slice(0, 12).map((th) => {
-                  const active = railView === 'home' && activeThreadId === th.id;
-                  return (
-                    <div
-                      key={th.id}
-                      className={`group flex items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
-                        active
-                          ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                          : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
+              <div className="space-y-2.5">
+                {activeBuckets.map((bucket) => (
+                  <div key={bucket.key} className="space-y-0.5">
+                    <div className="px-2 text-[10px] font-medium text-[var(--dcc-subtle)]">
+                      {bucket.label}
+                    </div>
+                    {bucket.threads.map((th) => (
+                      <UnifiedThreadRow
+                        key={th.id}
+                        thread={th}
+                        active={railView === 'home' && activeThreadId === th.id}
+                        menuOpen={menuThreadId === th.id}
+                        onToggleMenu={() =>
+                          setMenuThreadId((cur) => (cur === th.id ? null : th.id))
+                        }
+                        onSelect={() => {
+                          setMenuThreadId(null);
                           setRailView('home');
                           void selectThread(th.id);
                         }}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        onRename={(nextTitle) => void renameThread(th.id, nextTitle)}
+                        onTogglePin={() => togglePinThread(th.id)}
+                        onSetDefaultInbox={() => void setDefaultInboxThread(th.id)}
+                        onFork={() => void forkThread(th.id)}
+                        onArchive={() => void archiveThread(th.id, true)}
+                        onDelete={() => void deleteThread(th.id)}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {archivedThreads.length > 0 && (
+              <div className="border-t border-[var(--dcc-divider)] pt-2">
+                <button
+                  type="button"
+                  onClick={() => setArchivedOpen((v) => !v)}
+                  className="flex w-full items-center justify-between px-2 py-1 text-[10.5px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                >
+                  <span className="flex items-center gap-1">
+                    {archivedOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                    <span>已归档 ({archivedThreads.length})</span>
+                  </span>
+                </button>
+                {archivedOpen && (
+                  <div className="mt-1 space-y-0.5">
+                    {archivedThreads.map((th) => (
+                      <div
+                        key={th.id}
+                        className="flex items-center justify-between gap-1 rounded-[7px] px-2 py-1 text-[11.5px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)]"
                       >
-                        {th.running ? (
-                          <Loader2 size={12} className="shrink-0 animate-spin text-[#3b82f6]" />
-                        ) : th.pinned ? (
-                          <Pin size={11} className="shrink-0 text-[var(--dcc-muted)]" />
-                        ) : null}
                         <span className="truncate">{th.title}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          togglePinThread(th.id);
-                        }}
-                        title={th.pinned ? '取消置顶' : '置顶支线'}
-                        className="grid h-5 w-5 shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-0 transition-opacity hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:opacity-100"
-                      >
-                        {th.pinned ? <PinOff size={11} /> : <Pin size={11} />}
-                      </button>
-                    </div>
-                  );
-                })}
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => void archiveThread(th.id, false)}
+                            title="恢复对话"
+                            className="grid h-5 w-5 place-items-center rounded hover:text-[var(--dcc-text)]"
+                          >
+                            <ArchiveRestore size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteThread(th.id)}
+                            title="永久删除"
+                            className="grid h-5 w-5 place-items-center rounded hover:text-[#ef4444]"
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </section>
@@ -624,11 +863,11 @@ function GrokBotsSidebar({
     }
     return [
       {
-        id: leadAgentId || 'voxy-lead',
-        name: leadName || 'Voxy',
+        id: leadAgentId || CANONICAL_LEAD_AGENT_ID,
+        name: leadName || DEFAULT_BUDDY_NAME,
         avatar: skin,
         role: 'lead',
-        description: '个人主智能体 · 共享记忆与跨端调度',
+        description: `${leadName || DEFAULT_BUDDY_NAME} · 共享记忆与跨端调度`,
         instructions: '',
         online: cuemeshOnline,
         provider: runtimeConfig?.backend || 'claude-code',
@@ -710,7 +949,7 @@ function GrokBotsSidebar({
           >
             {isLead && !showGeometricAvatars ? (
               <span className="grid h-[24px] w-[24px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                <VoxyAvatar skin={skin} size={18} animated active={isRunning} />
+                <BuddyAvatar skin={skin} size={18} animated active={isRunning} />
               </span>
             ) : (
               <BotGeometricAvatar
@@ -1242,6 +1481,7 @@ function CodexDotsSidebar({
     railView,
     skin,
     oraPhase,
+    buddyIdentity,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,
@@ -1254,47 +1494,49 @@ function CodexDotsSidebar({
     setRailView,
     setSidebarQuery,
     selectThread,
-    createNewThread,
+    createThread,
+    renameThread,
     togglePinThread,
+    setDefaultInboxThread,
+    archiveThread,
+    deleteThread,
+    forkThread,
     setGoalsPanelOpen,
   } = useWorkbenchStore();
 
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [priorityOnly, setPriorityOnly] = useState(false);
+  const [menuThreadId, setMenuThreadId] = useState<string | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
 
   const agentName = resolveAgentDisplayName({
+    buddyIdentity,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,
     leadAgentId,
   });
 
-  const personalSessionId = useMemo(
-    () => resolvePersonalSessionId(threads, leadAgentId),
+  const defaultInboxId = useMemo(
+    () => resolveDefaultInboxThreadId(threads, leadAgentId),
     [threads, leadAgentId],
   );
-  const personalThread = threads.find((t) => t.id === personalSessionId) ?? null;
-  const isDotsSelected =
-    railView === 'home' && (!activeThreadId || activeThreadId === personalSessionId);
+  const defaultInboxThread = threads.find((t) => t.id === defaultInboxId) ?? null;
+  const isDefaultInboxSelected =
+    railView === 'home' && Boolean(defaultInboxId) && activeThreadId === defaultInboxId;
 
   const ongoingGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
     (t) => t.status !== 'completed',
   ).length;
 
-  const filteredThreads = useMemo(() => {
-    const q = sidebarQuery.trim().toLowerCase();
-    return threads.filter((t) => {
-      if (t.id === personalSessionId) return false;
-      if (priorityOnly && !t.pinned && !t.running) return false;
-      if (!q) return true;
-      return t.title.toLowerCase().includes(q);
-    });
-  }, [threads, sidebarQuery, priorityOnly, personalSessionId]);
-
-  const groupedThreads = useMemo(
-    () => bucketThreadsByRecency(filteredThreads, new Date(), personalSessionId),
-    [filteredThreads, personalSessionId],
+  const { activeBuckets: groupedThreads, archivedThreads } = useMemo(
+    () =>
+      bucketUnifiedThreads(threads, {
+        query: sidebarQuery,
+        priorityOnly,
+      }),
+    [threads, sidebarQuery, priorityOnly],
   );
 
   return (
@@ -1422,72 +1664,74 @@ function CodexDotsSidebar({
         </div>
       )}
 
-      {/* Quick Actions: `✎ 新聊天` + `Voxy · Dots` Personal Companion Entry */}
+      {/* Quick Actions: `✎ 新建对话` + Default Inbox Quick Entry */}
       <div className="shrink-0 space-y-0.5 px-2 pb-2">
         <button
           type="button"
           onClick={() => {
             setRailView('home');
-            void createNewThread(leadAgentId);
+            void createThread(leadAgentId);
           }}
           className="flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-[7px] text-left text-[13px] text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
         >
           <SquarePen size={14.5} strokeWidth={1.8} />
-          <span>新聊天</span>
+          <span>新建对话</span>
         </button>
 
-        <div
-          className={`group flex items-center justify-between gap-1 rounded-[9px] px-2 py-[6px] transition-colors ${
-            isDotsSelected
-              ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-              : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-          }`}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              setRailView('home');
-              void selectThread(personalSessionId);
-            }}
-            className="flex min-w-0 flex-1 items-center gap-2 text-left text-[13px]"
+        {defaultInboxThread && (
+          <div
+            className={`group flex items-center justify-between gap-1 rounded-[9px] px-2 py-[6px] transition-colors ${
+              isDefaultInboxSelected
+                ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+            }`}
           >
-            <span className="relative grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-              <VoxyAvatar
-                skin={skin}
-                size={16}
-                animated
-                active={Boolean(personalThread?.running || oraPhase !== 'idle')}
-              />
-              <span
-                className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border border-[var(--dcc-sidebar)] ${
-                  personalThread?.running || activeLanes.length > 0
-                    ? 'dcc-pulse bg-[#3b82f6]'
-                    : 'bg-[#22c55e]'
-                }`}
-              />
-            </span>
-            <span className="truncate">{agentName} · Dots</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRailView('home');
+                void selectThread(defaultInboxThread.id);
+              }}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left text-[13px]"
+            >
+              <span className="relative grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
+                <BuddyAvatar
+                  skin={skin}
+                  size={16}
+                  animated
+                  active={Boolean(defaultInboxThread.running || oraPhase !== 'idle')}
+                />
+                <span
+                  className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border border-[var(--dcc-sidebar)] ${
+                    defaultInboxThread.running || activeLanes.length > 0
+                      ? 'dcc-pulse bg-[#3b82f6]'
+                      : 'bg-[#22c55e]'
+                  }`}
+                />
+              </span>
+              <span className="truncate">{agentName} · 默认入口</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setGoalsPanelOpen(true)}
-            title="查看进行中的目标 (Dots Goals)"
-            className="inline-flex h-[20px] shrink-0 items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-          >
-            <CircleDot size={10} />
-            <span>{ongoingGoalsCount}</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setGoalsPanelOpen(true)}
+              title="查看进行中的目标"
+              className="inline-flex h-[20px] shrink-0 items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+            >
+              <CircleDot size={10} />
+              <span>{ongoingGoalsCount}</span>
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Priority & Recency-Bucketed Thread History */}
+      {/* Priority & Recency-Bucketed Unified Thread History */}
       <div className="flex-1 space-y-4 overflow-y-auto px-2 pb-3 pt-1">
         {groupedThreads.length === 0 ? (
           <div className="px-2.5 py-4 text-center text-[11.5px] leading-[1.6] text-[var(--dcc-muted)]">
             {priorityOnly
-              ? '暂无优先事项或运行中的线程'
-              : '点击上方「新聊天」创建独立任务线程，或在 Dots 中保持持续对话。'}
+              ? '暂无置顶或运行中的对话线程'
+              : '点击上方「新建对话」开启多任务并行线程，所有线程共享同一份记忆与系统指令。'}
           </div>
         ) : (
           groupedThreads.map((group) => (
@@ -1496,58 +1740,73 @@ function CodexDotsSidebar({
                 {group.label}
               </div>
 
-              {group.threads.map((th) => {
-                const active = railView === 'home' && activeThreadId === th.id;
-                const timeLabel = formatShortThreadTime(th.updatedAt);
-                return (
+              {group.threads.map((th) => (
+                <UnifiedThreadRow
+                  key={th.id}
+                  thread={th}
+                  active={railView === 'home' && activeThreadId === th.id}
+                  menuOpen={menuThreadId === th.id}
+                  onToggleMenu={() => setMenuThreadId((cur) => (cur === th.id ? null : th.id))}
+                  onSelect={() => {
+                    setMenuThreadId(null);
+                    setRailView('home');
+                    void selectThread(th.id);
+                  }}
+                  onRename={(nextTitle) => void renameThread(th.id, nextTitle)}
+                  onTogglePin={() => togglePinThread(th.id)}
+                  onSetDefaultInbox={() => void setDefaultInboxThread(th.id)}
+                  onFork={() => void forkThread(th.id)}
+                  onArchive={() => void archiveThread(th.id, true)}
+                  onDelete={() => void deleteThread(th.id)}
+                />
+              ))}
+            </section>
+          ))
+        )}
+
+        {archivedThreads.length > 0 && (
+          <section className="border-t border-[var(--dcc-divider)] pt-2">
+            <button
+              type="button"
+              onClick={() => setArchivedOpen((v) => !v)}
+              className="flex w-full items-center justify-between px-2 py-1 text-[10.5px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+            >
+              <span className="flex items-center gap-1">
+                {archivedOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                <span>已归档 ({archivedThreads.length})</span>
+              </span>
+            </button>
+            {archivedOpen && (
+              <div className="mt-1 space-y-0.5">
+                {archivedThreads.map((th) => (
                   <div
                     key={th.id}
-                    className={`group flex items-center gap-1.5 rounded-[8px] px-2.5 py-[6.5px] text-[12.5px] transition-colors ${
-                      active
-                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                    }`}
+                    className="flex items-center justify-between gap-1 rounded-[7px] px-2 py-1 text-[11.5px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)]"
                   >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRailView('home');
-                        void selectThread(th.id);
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                    >
-                      {th.running && (
-                        <Loader2
-                          size={12.5}
-                          className="shrink-0 animate-spin text-[#3b82f6]"
-                        />
-                      )}
-                      <span className="truncate">{th.title}</span>
-                    </button>
-
+                    <span className="truncate">{th.title}</span>
                     <div className="flex shrink-0 items-center gap-0.5">
-                      {timeLabel && (
-                        <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)] group-hover:hidden">
-                          {timeLabel}
-                        </span>
-                      )}
                       <button
                         type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          togglePinThread(th.id);
-                        }}
-                        title={th.pinned ? '移出优先事项' : '置顶为优先事项'}
-                        className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid"
+                        onClick={() => void archiveThread(th.id, false)}
+                        title="恢复对话"
+                        className="grid h-5 w-5 place-items-center rounded hover:text-[var(--dcc-text)]"
                       >
-                        {th.pinned ? <PinOff size={11} /> : <Pin size={11} />}
+                        <ArchiveRestore size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteThread(th.id)}
+                        title="永久删除"
+                        className="grid h-5 w-5 place-items-center rounded hover:text-[#ef4444]"
+                      >
+                        <Trash2 size={11} />
                       </button>
                     </div>
                   </div>
-                );
-              })}
-            </section>
-          ))
+                ))}
+              </div>
+            )}
+          </section>
         )}
       </div>
 

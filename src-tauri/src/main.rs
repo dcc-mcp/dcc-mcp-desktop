@@ -3,6 +3,7 @@
 mod agent_workspace;
 mod app_updater;
 mod browser_webview;
+mod buddy_identity;
 mod commands;
 mod cuemesh;
 mod cuemesh_host;
@@ -143,7 +144,9 @@ fn run() {
             app.manage(browser_webview::EmbeddedBrowserState::default());
             app.manage(Arc::new(voice::VoiceManager::default()));
             tray::install(app.handle())?;
+            let active_buddy_name = buddy_identity::current_buddy_name();
             if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_title(&active_buddy_name);
                 window_frame::install_windows_maximize_fix(&window);
                 window_frame::fit_main_window_to_monitor(&window);
                 let _ = window.unminimize();
@@ -220,6 +223,9 @@ fn run() {
             voice::finish_native_voice,
             voice::cancel_native_voice,
             voice::stop_native_voice,
+            buddy_identity::get_buddy_identity,
+            buddy_identity::update_buddy_identity,
+            buddy_identity::verify_buddy_identity_memory,
         ])
         .build(tauri::generate_context!())
         .expect("error while building dcc-mcp-desktop");

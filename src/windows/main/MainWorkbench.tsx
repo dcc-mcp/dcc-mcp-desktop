@@ -13,6 +13,7 @@ import { subscribeArtifactWorkspaceEvents } from '../../api/artifactsClient';
 import {
   isTauriRuntime,
   subscribeBuddyEvents,
+  subscribeBuddyIdentityChanged,
   subscribeCloseRequestedEvents,
   subscribeMainRouteEvents,
 } from '../../api/workbenchCommands';
@@ -28,11 +29,14 @@ import {
   type MobilePrimaryTab,
 } from '../../components/mobile/MobileBottomNav';
 import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanner';
-import { VoxyAvatar } from '../../components/VoxyMascot';
+import { BuddyAvatar } from '../../components/BuddyMascot';
 import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
 import { detectPlatformCapabilities } from '../../platform/platformAdapter';
 import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import {
+  resolveAgentDisplayName,
+  useWorkbenchStore,
+} from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 import PetApp from '../pet/PetApp';
 import { CenterChatPane } from './CenterChatPane';
@@ -55,7 +59,11 @@ export default function MainWorkbench() {
     layoutOverrides,
     skin,
     oraPhase,
+    buddyIdentity,
     runtimeConfig,
+    personalMemory,
+    cuemeshAgents,
+    leadAgentId,
     agentProfileOpen,
     sidebarCollapsed,
     rightPaneCollapsed,
@@ -133,6 +141,16 @@ export default function MainWorkbench() {
         useWorkbenchStore.getState().setAgentProfileOpen(!cur);
         return;
       }
+      if (mod && !ev.shiftKey && keyLow === 'n') {
+        const tag = (ev.target as HTMLElement | null)?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          ev.preventDefault();
+          const st = useWorkbenchStore.getState();
+          st.setRailView('home');
+          void st.createThread(st.leadAgentId);
+          return;
+        }
+      }
       if (mod && !ev.shiftKey && keyLow === 'b') {
         const tag = (ev.target as HTMLElement | null)?.tagName;
         if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
@@ -168,6 +186,10 @@ export default function MainWorkbench() {
       }
     });
 
+    const unlistenBuddyIdentityPromise = subscribeBuddyIdentityChanged((report) => {
+      useWorkbenchStore.getState().applyBuddyIdentitySyncReport(report);
+    });
+
     const unlistenRoutePromise = subscribeMainRouteEvents((route) => {
       const mapping: Record<string, RailViewId> = {
         settings: 'settings',
@@ -201,6 +223,7 @@ export default function MainWorkbench() {
       window.removeEventListener('keydown', onGlobalKeyDown);
       unlistenArtifacts();
       void unlistenBuddyPromise.then((fn) => fn());
+      void unlistenBuddyIdentityPromise.then((fn) => fn());
       void unlistenRoutePromise.then((fn) => fn());
       void unlistenCloseRequestedPromise.then((fn) => fn());
     };
@@ -274,6 +297,14 @@ export default function MainWorkbench() {
   );
   const isMobileHttpLayout = platformCaps.isMobileWeb;
 
+  const globalBuddyName = resolveAgentDisplayName({
+    buddyIdentity,
+    runtimeConfig,
+    personalMemory,
+    cuemeshAgents,
+    leadAgentId,
+  });
+
   if (isMobileHttpLayout) {
     return (
       <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
@@ -283,9 +314,9 @@ export default function MainWorkbench() {
             onClick={() => setAgentProfileOpen(!agentProfileOpen)}
             className="flex items-center gap-2 text-left"
           >
-            <VoxyAvatar skin={skin} size={24} animated active={oraPhase !== 'idle'} />
+            <BuddyAvatar skin={skin} size={24} animated active={oraPhase !== 'idle'} />
             <span className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
-              {runtimeConfig?.agentName || '光仔'}
+              {globalBuddyName}
             </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
               <Smartphone size={10} />
@@ -393,9 +424,9 @@ export default function MainWorkbench() {
       {auroraDockMeta.isAuroraDock ? (
         <header className="flex h-[42px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3 select-none">
           <div className="flex items-center gap-2">
-            <VoxyAvatar skin={skin} size={24} animated active={oraPhase !== 'idle'} />
+            <BuddyAvatar skin={skin} size={24} animated active={oraPhase !== 'idle'} />
             <span className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
-              {runtimeConfig?.agentName || 'Voxy'}
+              {globalBuddyName}
             </span>
             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
               <DccBrandLogo dccApp={auroraDockMeta.dcc} size={11} />

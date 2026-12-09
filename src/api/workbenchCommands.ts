@@ -18,11 +18,14 @@ import {
 import { cuemeshClient } from './cuemeshClient';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
+  BuddyIdentitySnapshot,
+  BuddyIdentitySyncReport,
   BuddyIpcEvent,
   CaptureGateAck,
   EcosystemStatus,
   HydratedSkill,
   LiveDccEndpoint,
+  MemoryIdentityVerification,
   SkillStub,
 } from '../types/workbench';
 
@@ -833,4 +836,51 @@ export function windowSetAlwaysOnTop(alwaysOnTop: boolean): void {
   if (isTauriRuntime()) {
     void getCurrentWindow().setAlwaysOnTop(alwaysOnTop);
   }
+}
+
+// ============================================================================
+// Global DCC Buddy Identity IPC & Cross-Window Sync
+// ============================================================================
+
+export async function getBuddyIdentity(): Promise<BuddyIdentitySnapshot | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<BuddyIdentitySnapshot>('get_buddy_identity');
+  } catch {
+    return null;
+  }
+}
+
+export async function updateBuddyIdentity(request: {
+  name?: string;
+  description?: string;
+  role?: string;
+  character?: string;
+  vibe?: string;
+  resetToDefault?: boolean;
+}): Promise<BuddyIdentitySyncReport | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<BuddyIdentitySyncReport>('update_buddy_identity', { request });
+}
+
+export async function verifyBuddyIdentityMemory(): Promise<MemoryIdentityVerification | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<MemoryIdentityVerification>('verify_buddy_identity_memory');
+  } catch {
+    return null;
+  }
+}
+
+export async function subscribeBuddyIdentityChanged(
+  handler: (report: BuddyIdentitySyncReport) => void,
+): Promise<UnlistenFn> {
+  if (isTauriRuntime()) {
+    return listen<BuddyIdentitySyncReport>('buddy-identity://changed', (ev) => {
+      if (ev.payload && typeof ev.payload === 'object') {
+        handler(ev.payload);
+      }
+    });
+  }
+  return () => {};
 }

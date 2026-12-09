@@ -2,6 +2,7 @@ import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
+import { CANONICAL_LEAD_AGENT_ID, DEFAULT_BUDDY_NAME } from '../utils/buddyIdentity';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import type {
   ActivePersonalLane,
@@ -55,6 +56,9 @@ export interface CueMeshRawSession {
   agent_id: string;
   status?: string;
   title?: string | null;
+  pinned?: boolean;
+  archived?: boolean;
+  is_default_inbox?: boolean;
   created_at?: string;
   updated_at: string;
 }
@@ -257,7 +261,7 @@ export class CueMeshClient {
         description: typeof raw.description === 'string' ? raw.description : '',
         instructions: typeof raw.instructions === 'string' ? raw.instructions : '',
         model: typeof raw.model === 'string' ? raw.model : null,
-        isLead: id === 'voxy-lead' || id === 'claude-lead',
+        isLead: id === CANONICAL_LEAD_AGENT_ID || id === 'claude-lead',
         capabilities: (raw.capabilities as CueMeshAgentProfile['capabilities']) ?? undefined,
       };
     });
@@ -311,7 +315,7 @@ export class CueMeshClient {
 
   async updateAgentProfile(
     agentId: string,
-    profile: { name: string; avatar: string; description: string; instructions: string },
+    profile: Partial<{ name: string; avatar: string; description: string; instructions: string }>,
   ): Promise<void> {
     const current = await this.requestJson<Record<string, unknown>>(
       `/api/v1/agents/${encodeURIComponent(agentId)}`,
@@ -344,12 +348,61 @@ export class CueMeshClient {
     return Array.isArray(data?.runs) ? data.runs : [];
   }
 
-  async createSession(agentId: string): Promise<CueMeshRawSession> {
+  async createSession(
+    agentId: string,
+    options?: { title?: string; pinned?: boolean; isDefaultInbox?: boolean },
+  ): Promise<CueMeshRawSession> {
+    const body: Record<string, unknown> = { agent_id: agentId };
+    if (options?.title?.trim()) body.title = options.title.trim();
+    if (options?.pinned !== undefined) body.pinned = options.pinned;
+    if (options?.isDefaultInbox !== undefined) body.is_default_inbox = options.isDefaultInbox;
     const { data } = await this.requestJson<CueMeshRawSession>('/api/v1/sessions', {
       method: 'POST',
-      jsonBody: { agent_id: agentId },
+      jsonBody: body,
     });
     return data;
+  }
+
+  async updateSession(
+    sessionId: string,
+    patch: {
+      title?: string;
+      pinned?: boolean;
+      archived?: boolean;
+      isDefaultInbox?: boolean;
+    },
+  ): Promise<CueMeshRawSession | null> {
+    const body: Record<string, unknown> = {};
+    if (patch.title !== undefined) body.title = patch.title;
+    if (patch.pinned !== undefined) body.pinned = patch.pinned;
+    if (patch.archived !== undefined) body.archived = patch.archived;
+    if (patch.isDefaultInbox !== undefined) body.is_default_inbox = patch.isDefaultInbox;
+    try {
+      const { data } = await this.requestJson<CueMeshRawSession>(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+        {
+          method: 'PATCH',
+          jsonBody: body,
+        },
+      );
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  async deleteSession(sessionId: string): Promise<boolean> {
+    try {
+      await this.requestJson<{ ok?: boolean }>(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+        {
+          method: 'DELETE',
+        },
+      );
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async forkSession(params: {
@@ -718,7 +771,7 @@ export class CueMeshClient {
       }>('/api/v1/channels');
       return (data?.channels ?? []).map((ch) => ({
         id: ch.id,
-        agentId: ch.route?.default_agent || 'voxy-lead',
+        agentId: ch.route?.default_agent || CANONICAL_LEAD_AGENT_ID,
         platform: ch.route?.platform || (ch.type === 'wecom' ? 'wecom' : 'feishu'),
         botName: ch.route?.bot_name || ch.id,
         cuemeshChannelId: ch.type === 'bridge' ? ch.id : null,
@@ -881,7 +934,7 @@ export class CueMeshClient {
         bundledSkills: ['dcc-mcp', 'dcc-cua'],
         configKeyLabel: 'Gateway Endpoint',
         configuredSecretMasked: '',
-        boundAgentIds: ['voxy-lead', 'dcc-main'],
+        boundAgentIds: [CANONICAL_LEAD_AGENT_ID, 'dcc-main'],
         runtimeStatus: 'live',
         runtimeDetail: 'http://127.0.0.1:9765/mcp',
       },
@@ -908,7 +961,7 @@ export class CueMeshClient {
         bundledSkills: ['generative_ui'],
         configKeyLabel: 'MCP Endpoint',
         configuredSecretMasked: '',
-        boundAgentIds: ['voxy-lead'],
+        boundAgentIds: [CANONICAL_LEAD_AGENT_ID],
         runtimeStatus: 'live',
         runtimeDetail: `${this.baseUrl}/mcp`,
       },
@@ -942,7 +995,7 @@ export class CueMeshClient {
           bundledSkills: [],
           configKeyLabel: 'Endpoint',
           configuredSecretMasked: '',
-          boundAgentIds: ['voxy-lead'],
+          boundAgentIds: [CANONICAL_LEAD_AGENT_ID],
           runtimeStatus: 'ready',
           runtimeDetail: reg.endpoint,
         });
@@ -1086,16 +1139,16 @@ export class CueMeshClient {
         if (Array.isArray(body.automations)) return body.automations;
       }
     } catch {
-      // Fall back to native CueMesh /api/v1/personal/voxy-lead/schedules
+      // Fall back to native CueMesh /api/v1/personal/buddy/schedules
     }
     try {
       const { data } = await this.requestJson<{
         schedules?: Array<Record<string, unknown>>;
-      }>('/api/v1/personal/voxy-lead/schedules');
+      }>(`/api/v1/personal/${CANONICAL_LEAD_AGENT_ID}/schedules`);
       return (data?.schedules ?? []).map((item) => ({
         id: String(item.id ?? ''),
         name: String(item.name ?? item.title ?? 'Scheduled Job'),
-        agentId: String(item.agent_id ?? 'voxy-lead'),
+        agentId: String(item.agent_id ?? CANONICAL_LEAD_AGENT_ID),
         targetDcc: typeof item.target_dcc === 'string' ? item.target_dcc : null,
         scheduleExpr: String(item.cron ?? item.schedule_expr ?? '0 9 * * *'),
         scheduleLabel: String(item.schedule_label ?? item.cron ?? '0 9 * * *'),
@@ -1194,7 +1247,7 @@ export class CueMeshClient {
   // ==========================================================================
 
   async getPersonalTimeline(
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
     params?: { limit?: number; beforeSeq?: number },
   ): Promise<{
     identity_name?: string;
@@ -1235,7 +1288,7 @@ export class CueMeshClient {
     context?: Record<string, unknown>;
     options?: Record<string, unknown>;
   }): Promise<CueMeshRunRecord & { personal_session_id?: string; lane_id?: string; dcc_lock?: string | null }> {
-    const agentId = params.agentId || 'voxy-lead';
+    const agentId = params.agentId || CANONICAL_LEAD_AGENT_ID;
     const { data } = await this.requestJson<
       CueMeshRunRecord & { personal_session_id?: string; lane_id?: string; dcc_lock?: string | null }
     >(
@@ -1258,7 +1311,7 @@ export class CueMeshClient {
   }
 
   async listPersonalLanes(
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
   ): Promise<{ active: ActivePersonalLane[]; recent: ActivePersonalLane[] }> {
     const { data } = await this.requestJson<{
       active?: ActivePersonalLane[];
@@ -1278,7 +1331,7 @@ export class CueMeshClient {
       source?: string;
       options?: Record<string, unknown>;
     },
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
   ): Promise<
     CueMeshRunRecord & {
       personal_session_id?: string;
@@ -1337,7 +1390,7 @@ export class CueMeshClient {
     };
   }
 
-  async getPersonalMemory(agentId = 'voxy-lead'): Promise<PersonalMemoryOverview> {
+  async getPersonalMemory(agentId = CANONICAL_LEAD_AGENT_ID): Promise<PersonalMemoryOverview> {
     const { data } = await this.requestJson<PersonalMemoryOverview>(
       `/api/v1/personal/${encodeURIComponent(agentId)}/memory`,
     );
@@ -1346,7 +1399,7 @@ export class CueMeshClient {
 
   async readPersonalMemoryFile(
     path: string,
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
   ): Promise<{ path: string; content: string; hash: string; bytes: number }> {
     const { data } = await this.requestJson<{
       path: string;
@@ -1371,7 +1424,7 @@ export class CueMeshClient {
     content: string;
     expectedHash?: string;
   }): Promise<{ ok: boolean; path: string; hash: string; gauge: PersonalMemoryGauge }> {
-    const agentId = params.agentId || 'voxy-lead';
+    const agentId = params.agentId || CANONICAL_LEAD_AGENT_ID;
     const { data } = await this.requestJson<{
       ok: boolean;
       path: string;
@@ -1396,7 +1449,7 @@ export class CueMeshClient {
     source?: string;
     until?: string;
   }): Promise<Record<string, unknown>> {
-    const agentId = params.agentId || 'voxy-lead';
+    const agentId = params.agentId || CANONICAL_LEAD_AGENT_ID;
     const { data } = await this.requestJson<Record<string, unknown>>(
       `/api/v1/personal/${encodeURIComponent(agentId)}/memory/update`,
       {
@@ -1415,7 +1468,7 @@ export class CueMeshClient {
 
   async recallPersonalMemory(
     query: string,
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
   ): Promise<{ query: string; results: string[] }> {
     const { data } = await this.requestJson<{
       query: string;
@@ -1432,7 +1485,7 @@ export class CueMeshClient {
     return { query: data?.query || query, results: list };
   }
 
-  async deletePersonalMemoryFile(path: string, agentId = 'voxy-lead'): Promise<void> {
+  async deletePersonalMemoryFile(path: string, agentId = CANONICAL_LEAD_AGENT_ID): Promise<void> {
     await this.requestJson(
       `/api/v1/personal/${encodeURIComponent(agentId)}/memory/file?path=${encodeURIComponent(path)}`,
       { method: 'DELETE' },
@@ -1460,7 +1513,7 @@ export class CueMeshClient {
   }
 
   async compactPersonalTimeline(
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
     keepTail = 6,
   ): Promise<{ ok: boolean; compacted: number; episodes: PersonalEpisodeSummary[] }> {
     const { data } = await this.requestJson<{
@@ -1606,7 +1659,7 @@ export class CueMeshClient {
     );
     const cmUrl = (patch?.cuemeshUrl ?? saved.cuemeshUrl ?? this.baseUrl).replace(/\/$/, '');
     const merged: StudioRuntimeConfig = {
-      agentName: patch?.agentName ?? saved.agentName ?? 'Voxy',
+      agentName: patch?.agentName ?? saved.agentName ?? DEFAULT_BUDDY_NAME,
       backend: patch?.backend ?? saved.backend ?? 'claude-code',
       replyLanguage: patch?.replyLanguage ?? saved.replyLanguage ?? 'zh-CN',
       studioWorkspaceDir: patch?.studioWorkspaceDir ?? saved.studioWorkspaceDir ?? '',
@@ -1681,7 +1734,7 @@ export class CueMeshClient {
     }
     const next = this.buildDefaultRuntimeConfig(patch);
     if (patch.agentName) {
-      await this.requestJson('/api/v1/personal/voxy-lead/identity', {
+      await this.requestJson(`/api/v1/personal/${CANONICAL_LEAD_AGENT_ID}/identity`, {
         method: 'PUT',
         jsonBody: { name: next.agentName },
       }).catch(() => undefined);
@@ -1740,12 +1793,12 @@ export class CueMeshClient {
         };
       }
     } catch {
-      // Fall back to native CueMesh /api/v1/personal/voxy-lead/traces
+      // Fall back to native CueMesh /api/v1/personal/buddy/traces
     }
     try {
       const { data } = await this.requestJson<{
         traces?: Array<Record<string, unknown>>;
-      }>(`/api/v1/personal/voxy-lead/traces${suffix}`);
+      }>(`/api/v1/personal/${CANONICAL_LEAD_AGENT_ID}/traces${suffix}`);
       const items: TraceLogEntry[] = (data?.traces ?? []).map((t, idx) => ({
         id: String(t.id ?? `trace_${idx}`),
         ts: String(t.ts ?? t.created_at ?? new Date().toISOString()),
@@ -1755,9 +1808,9 @@ export class CueMeshClient {
         summary: String(t.summary ?? t.detail ?? ''),
         sessionId: typeof t.session_id === 'string' ? t.session_id : null,
         runId: typeof t.run_id === 'string' ? t.run_id : null,
-        agentId: typeof t.agent_id === 'string' ? t.agent_id : 'voxy-lead',
+        agentId: typeof t.agent_id === 'string' ? t.agent_id : CANONICAL_LEAD_AGENT_ID,
       }));
-      return { file: 'cuemesh://personal/voxy-lead/traces', items };
+      return { file: `cuemesh://personal/${CANONICAL_LEAD_AGENT_ID}/traces`, items };
     } catch {
       return { file: '', items: [] };
     }
@@ -1784,7 +1837,7 @@ export class CueMeshClient {
     await fetch(`${this.studioBridgeUrl}/api/logs`, { method: 'DELETE' }).catch(() => undefined);
   }
 
-  async getProactiveConfig(agentId = 'voxy-lead'): Promise<ProactiveRuntimeConfig> {
+  async getProactiveConfig(agentId = CANONICAL_LEAD_AGENT_ID): Promise<ProactiveRuntimeConfig> {
     const { data } = await this.requestJson<{ proactive: ProactiveRuntimeConfig }>(
       `/api/v1/personal/${encodeURIComponent(agentId)}/proactive`,
     );
@@ -1793,7 +1846,7 @@ export class CueMeshClient {
 
   async updateProactiveConfig(
     patch: Partial<ProactiveRuntimeConfig>,
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
   ): Promise<ProactiveRuntimeConfig> {
     const { data } = await this.requestJson<{ proactive: ProactiveRuntimeConfig }>(
       `/api/v1/personal/${encodeURIComponent(agentId)}/proactive`,
@@ -1807,7 +1860,7 @@ export class CueMeshClient {
 
   async triggerProactivePulse(
     reason?: string,
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
   ): Promise<{ ok: boolean; run_id?: string; session_id?: string }> {
     const { data } = await this.requestJson<{ ok: boolean; run_id?: string; session_id?: string }>(
       `/api/v1/personal/${encodeURIComponent(agentId)}/proactive/pulse`,
@@ -1824,7 +1877,7 @@ export class CueMeshClient {
   // ==========================================================================
 
   async listAutonomyTasks(
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
   ): Promise<{ tasks: AutonomousTaskItem[]; sensor_state: WorldSensorSnapshot }> {
     const { data } = await this.requestJson<{
       tasks: AutonomousTaskItem[];
@@ -1843,7 +1896,7 @@ export class CueMeshClient {
       priority?: string;
       due_at?: string;
     },
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
   ): Promise<AutonomousTaskItem[]> {
     const { data } = await this.requestJson<{ ok: boolean; tasks: AutonomousTaskItem[] }>(
       `/api/v1/personal/${encodeURIComponent(agentId)}/autonomy/tasks`,
@@ -1857,7 +1910,7 @@ export class CueMeshClient {
 
   async runAutonomyTaskNow(
     taskId: string,
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
   ): Promise<{ ok: boolean; run_id?: string; session_id?: string; tasks: AutonomousTaskItem[] }> {
     const { data } = await this.requestJson<{
       ok: boolean;
@@ -1874,7 +1927,7 @@ export class CueMeshClient {
     return data;
   }
 
-  async deleteAutonomyTask(taskId: string, agentId = 'voxy-lead'): Promise<AutonomousTaskItem[]> {
+  async deleteAutonomyTask(taskId: string, agentId = CANONICAL_LEAD_AGENT_ID): Promise<AutonomousTaskItem[]> {
     const { data } = await this.requestJson<{ ok: boolean; tasks: AutonomousTaskItem[] }>(
       `/api/v1/personal/${encodeURIComponent(agentId)}/autonomy/tasks/${encodeURIComponent(taskId)}`,
       {
@@ -1884,7 +1937,7 @@ export class CueMeshClient {
     return Array.isArray(data.tasks) ? data.tasks : [];
   }
 
-  async getFederationSyncStatus(agentId = 'voxy-lead'): Promise<FederationSyncStatus> {
+  async getFederationSyncStatus(agentId = CANONICAL_LEAD_AGENT_ID): Promise<FederationSyncStatus> {
     const { data } = await this.requestJson<FederationSyncStatus>(
       `/api/v1/personal/${encodeURIComponent(agentId)}/sync/status`,
     );
@@ -1901,7 +1954,7 @@ export class CueMeshClient {
       join_pairing_token?: string;
       rotate_secret?: boolean;
     },
-    agentId = 'voxy-lead',
+    agentId = CANONICAL_LEAD_AGENT_ID,
   ): Promise<FederationSyncStatus> {
     const { data } = await this.requestJson<{ ok: boolean; status: FederationSyncStatus }>(
       `/api/v1/personal/${encodeURIComponent(agentId)}/sync/config`,
@@ -1913,7 +1966,7 @@ export class CueMeshClient {
     return data.status;
   }
 
-  async triggerFederationSyncNow(agentId = 'voxy-lead'): Promise<{
+  async triggerFederationSyncNow(agentId = CANONICAL_LEAD_AGENT_ID): Promise<{
     ok: boolean;
     pushed_accepted: number;
     pulled_applied: number;

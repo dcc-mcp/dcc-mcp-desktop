@@ -66,24 +66,24 @@ export const DEFAULT_WORKSPACE_MODE: WorkspaceModeId = 'muse';
 export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset> = {
   muse: {
     id: 'muse',
-    name: 'Muse 极简个人助理',
+    name: 'Muse 极简模式',
     shortName: 'Muse',
-    badge: '默认 · Personal Agent',
-    referenceLabel: 'muse.ai 交互范式',
-    tagline: '单主线对话、支线讨论、Spaces 空间与目标追踪',
+    badge: '默认 · 极简工作台',
+    referenceLabel: '极简多对话布局',
+    tagline: '自由多对话线程、置顶默认入口、Spaces 空间与目标追踪',
     description:
-      '默认采用极简无干扰的 Personal Agent 交互：单一沉静主对话流居中呈现，左侧收拢主对话、目标、灵感动态、互通记忆、Spaces（交互微应用与在线 DCC 空间）与支线对话，右侧容器按需呼出。',
+      '极简无干扰的 AI 助手工作台：所有对话线程平等呈现（默认入口可随时切换或重命名），支持自由新建/分叉/归档线程，共享全局助手信息、系统指令与长期记忆。',
     highlights: [
       '居中沉静头像与微状态，无冗余顶栏胶囊噪音',
       'Spaces 空间货架直连 CueMesh Artifacts 与在线 DCC 实例',
-      '主对话（长期共享记忆）+ 一键分叉支线对话（Side Chats）',
-      '目标（Goals）与灵感（Ideas/Feed）直连 CueMesh 自主任务引擎',
+      '统一多对话线程（全局共享记忆 + 独立会话上下文 + 一键分叉）',
+      '目标（Goals）与动态（Feed）直连自主任务引擎',
     ],
     cuemeshCapabilities: [
-      '/api/v1/personal/timeline',
+      '/api/v1/sessions (Unified Threads)',
       '/api/v1/artifacts (Spaces)',
       '/api/v1/personal/autonomy/tasks (Goals)',
-      '/api/v1/sessions (Side Chats)',
+      '/api/v1/personal/memory (Shared Memory)',
     ],
     layout: {
       showIconRail: false,
@@ -238,16 +238,16 @@ export function resolveBotEmblemStyle(
   return { shape, accent };
 }
 
-export function resolvePersonalSessionId(
-  threads: ReadonlyArray<Pick<WorkbenchThread, 'id'>>,
-  leadAgentId = 'voxy-lead',
-): string {
-  const preferred = `personal_${leadAgentId || 'voxy-lead'}`;
-  const exact = threads.find((t) => t.id === preferred);
-  if (exact) return exact.id;
-  const anyPersonal = threads.find((t) => t.id.startsWith('personal_'));
-  if (anyPersonal) return anyPersonal.id;
-  return preferred;
+export function resolveDefaultInboxThreadId(
+  threads: ReadonlyArray<Pick<WorkbenchThread, 'id' | 'agentId' | 'isDefaultInbox' | 'archived'>>,
+  leadAgentId = 'buddy',
+): string | null {
+  const active = threads.filter((t) => !t.archived && t.agentId === leadAgentId);
+  const explicit = active.find((t) => t.isDefaultInbox);
+  if (explicit) return explicit.id;
+  if (active[0]) return active[0].id;
+  const anyActive = threads.find((t) => !t.archived);
+  return anyActive?.id ?? threads[0]?.id ?? null;
 }
 
 export interface ThreadRecencyGroup {
@@ -259,9 +259,9 @@ export interface ThreadRecencyGroup {
 export function bucketThreadsByRecency(
   threads: WorkbenchThread[],
   now = new Date(),
-  personalSessionId = 'personal_voxy-lead',
+  excludeThreadId?: string | null,
 ): ThreadRecencyGroup[] {
-  const nonPersonal = threads.filter((t) => t.id !== personalSessionId);
+  const visible = threads.filter((t) => !t.archived && (!excludeThreadId || t.id !== excludeThreadId));
   const priority: WorkbenchThread[] = [];
   const today: WorkbenchThread[] = [];
   const yesterday: WorkbenchThread[] = [];
@@ -272,12 +272,16 @@ export function bucketThreadsByRecency(
   const startOfYesterday = startOfToday - 24 * 60 * 60 * 1000;
   const startOfWeek = startOfToday - 6 * 24 * 60 * 60 * 1000;
 
-  const sorted = [...nonPersonal].sort(
-    (a, b) => new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime(),
+  const sorted = [...visible].sort(
+    (a, b) =>
+      Number(Boolean(b.isDefaultInbox)) - Number(Boolean(a.isDefaultInbox)) ||
+      Number(Boolean(b.running)) - Number(Boolean(a.running)) ||
+      Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+      new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime(),
   );
 
   for (const th of sorted) {
-    if (th.pinned || th.running) {
+    if (th.isDefaultInbox || th.pinned || th.running) {
       priority.push(th);
       continue;
     }
@@ -294,7 +298,7 @@ export function bucketThreadsByRecency(
   }
 
   const groups: ThreadRecencyGroup[] = [];
-  if (priority.length > 0) groups.push({ key: 'priority', label: '优先事项', threads: priority });
+  if (priority.length > 0) groups.push({ key: 'priority', label: '置顶与默认', threads: priority });
   if (today.length > 0) groups.push({ key: 'today', label: '今天', threads: today });
   if (yesterday.length > 0) groups.push({ key: 'yesterday', label: '昨天', threads: yesterday });
   if (week.length > 0) groups.push({ key: 'week', label: '本周', threads: week });

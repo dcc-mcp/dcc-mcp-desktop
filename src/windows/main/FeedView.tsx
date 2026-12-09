@@ -19,8 +19,11 @@ import {
   FloatingLinkContextMenu,
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
-import { VoxyAvatar } from '../../components/VoxyMascot';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { BuddyAvatar } from '../../components/BuddyMascot';
+import {
+  resolveAgentDisplayName,
+  useWorkbenchStore,
+} from '../../stores/useWorkbenchStore';
 import type { FeedCuratedItem } from '../../types/workbench';
 
 const TOPIC_TABS: ReadonlyArray<{ id: string; label: string }> = [
@@ -66,7 +69,7 @@ function deriveXAuthorMeta(item: FeedCuratedItem, agentName: string): {
   handle: string;
   avatarUrl: string | null;
   monogram: string;
-  isVoxy: boolean;
+  isBuddy: boolean;
   domainLabel: string;
 } {
   let domainLabel = item.metrics.source || 'github.com';
@@ -87,7 +90,7 @@ function deriveXAuthorMeta(item: FeedCuratedItem, agentName: string): {
       handle: `@${agentHandle}_${ghOwner.toLowerCase().replace(/[^a-z0-9_]/g, '')}`,
       avatarUrl: null,
       monogram: agentName.slice(0, 2).toUpperCase(),
-      isVoxy: true,
+      isBuddy: true,
       domainLabel,
     };
   }
@@ -101,7 +104,7 @@ function deriveXAuthorMeta(item: FeedCuratedItem, agentName: string): {
       handle: `@${owner.toLowerCase()} · ${repo}`,
       avatarUrl: `https://github.com/${encodeURIComponent(owner)}.png?size=80`,
       monogram: owner.slice(0, 2).toUpperCase(),
-      isVoxy: false,
+      isBuddy: false,
       domainLabel: 'github.com',
     };
   }
@@ -114,7 +117,7 @@ function deriveXAuthorMeta(item: FeedCuratedItem, agentName: string): {
       handle: `@${author.replace(/\s+/g, '_').toLowerCase().slice(0, 18)} · PyPI`,
       avatarUrl: null,
       monogram: 'Py',
-      isVoxy: false,
+      isBuddy: false,
       domainLabel: 'pypi.org',
     };
   }
@@ -125,7 +128,7 @@ function deriveXAuthorMeta(item: FeedCuratedItem, agentName: string): {
     handle: `@${hnAuthor} · HN`,
     avatarUrl: null,
     monogram: 'HN',
-    isVoxy: false,
+    isBuddy: false,
     domainLabel,
   };
 }
@@ -179,8 +182,8 @@ function XTimelinePost({
         title={`在右侧内置容器中查看 ${author.displayName}`}
         className="mt-0.5 flex h-[40px] w-[40px] shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-opacity hover:opacity-90"
       >
-        {author.isVoxy ? (
-          <VoxyAvatar skin={skin} size={27} />
+        {author.isBuddy ? (
+          <BuddyAvatar skin={skin} size={27} />
         ) : author.avatarUrl && !avatarFailed ? (
           <img
             src={author.avatarUrl}
@@ -505,9 +508,9 @@ function RedNoteGridCard({
 
         <div className="flex items-center justify-between gap-2 pt-1 text-[11.5px] text-[var(--dcc-muted)]">
           <div className="flex min-w-0 items-center gap-1.5">
-            <VoxyAvatar skin={skin} size={15} />
+            <BuddyAvatar skin={skin} size={15} />
             <span className="truncate">
-              {(item.metrics.source || agentName).replace(/^Voxy\b/i, agentName)}
+              {item.metrics.source || agentName}
             </span>
           </div>
 
@@ -539,7 +542,11 @@ function RedNoteGridCard({
 
 export function FeedView() {
   const {
+    buddyIdentity,
     runtimeConfig,
+    personalMemory,
+    cuemeshAgents,
+    leadAgentId,
     feedItems,
     feedPreferences,
     feedFetchedAt,
@@ -557,7 +564,13 @@ export function FeedView() {
   const [activeTopic, setActiveTopic] = useState('全部');
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = resolveAgentDisplayName({
+    buddyIdentity,
+    runtimeConfig,
+    personalMemory,
+    cuemeshAgents,
+    leadAgentId,
+  });
   const isXLayout = feedPreferences.layout !== 'xiaohongshu';
 
   const handleContextLink = (e: React.MouseEvent, url: string, label: string) => {

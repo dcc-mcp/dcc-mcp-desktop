@@ -5,11 +5,11 @@
     "shortLabel": "EN",
     "bcp47": "en-US"
   },
-  "personas": {
-    "classic": "Classic Voxy",
-    "fold": "Fold Mochi",
-    "classicDesc": "Cyan voxel crown · Lead studio inspector",
-    "foldDesc": "Warm cream folded ears · Calm companion",
+  "appearances": {
+    "classic": "Classic",
+    "fold": "Fold",
+    "classicDesc": "Cyan layered voxel geometry · Classic look",
+    "foldDesc": "Warm cream folded silhouette · Soft look",
     "leadSuffix": "Lead"
   },
   "titlebar": {
@@ -32,12 +32,12 @@
     "pet": "Toggle Desktop Pet",
     "settings": "Preferences",
     "extHeader": "Extensions",
-    "switchPersona": "Switch Official Persona (Voxy / Fold)",
+    "switchPersona": "Switch Appearance (Classic / Fold)",
     "agentProvisioning": "Backup-First Agent Provisioning",
     "voiceAndTheme": "Voice & Theme Brightness"
   },
   "sidebar": {
-    "switchPersonaHint": "Switch between official personas: Classic Voxy / Fold Mochi",
+    "switchPersonaHint": "Switch appearance: Classic / Fold",
     "searchFilter": "Search sessions or agents",
     "searchPlaceholder": "Filter sessions, agents, or DCCs…",
     "newConversation": "New chat",
@@ -131,7 +131,7 @@
     "bindBotBtn": "Feishu / DingTalk",
     "langSwitchTitle": "Switch UI Language",
     "toggleRightPaneTitle": "Toggle right inspector & built-in browser",
-    "switchHeroTitle": "Switch between Classic Voxy and Fold Mochi",
+    "switchHeroTitle": "Switch appearance: Classic / Fold",
     "cuemeshLiveBadge": "CueMesh v1 · Live Stream",
     "cuemeshOfflineBadge": "CueMesh Offline · Check :7474",
     "handoffLine": "Connected to {{agent}} · Type @ for files/DCCs, $ for skills, or delegate to specialists",
@@ -212,8 +212,8 @@
     "uninstallRestore": "✓ Provisioned (Click to Restore .bak)",
     "backupInject": "Backup & Provision",
     "settingsTitle": "Preferences",
-    "settingsDesc": "Matte dark industrial aesthetic; companion strictly offers official Classic Voxy and Fold Mochi.",
-    "officialPersonasHeader": "Official Companion Personas",
+    "settingsDesc": "Matte industrial aesthetic with customizable global assistant profile, appearance, unified multi-thread chat, and synced memory.",
+    "officialAppearancesHeader": "Desktop Pet & Appearance",
     "standalonePetDesc": "Frameless always-on-top desktop pet window",
     "togglePetBtn": "Open / Toggle Standalone Pet Window",
     "appearanceTheme": "Theme",
@@ -253,7 +253,7 @@
     "allow": "Allow",
     "deny": "Deny",
     "miniPlaceholder": "Quick prompt to {{persona}}…",
-    "switchPersona": "Switch Persona",
+    "switchPersona": "Switch Appearance",
     "openWorkbench": "Open Workbench",
     "hidePet": "Hide Pet",
     "miniChatTitle": "Quick prompt",
@@ -359,5 +359,27 @@
     "ecosystemScope": "Manage tool and runtime updates here. The desktop app uses its own update settings.",
     "manageDesktop": "Review desktop updates",
     "ecosystemError": "The component update request failed. Check the connection to your runtime and try again."
+  },
+  "buddy": {
+    "profileDoc": "Profile",
+    "instructionsDoc": "Instructions",
+    "memoryDoc": "Memory",
+    "automationsDoc": "Automations"
+  },
+  "settings": {
+    "buddyIdentityTitle": "Assistant Profile & Global Name",
+    "buddyIdentityDesc": "Manage the global assistant name, description, and appearance; renaming cascades across manifests, instructions, windows, tray, and shared memory.",
+    "buddyVerifyBtn": "Verify Memory Sync",
+    "appearanceLabel": "Appearance",
+    "buddyNameLabel": "Global Name",
+    "buddyRoleLabel": "Role",
+    "buddyDescLabel": "Description",
+    "buddyResetBtn": "Reset to DCC Buddy",
+    "buddySavingBtn": "Syncing…",
+    "buddySaveCascadeBtn": "Save & Sync Globally",
+    "buddyMemoryVerified": "Config and shared memory are fully synchronized",
+    "buddyMemoryNeedsAttention": "Some memory files require synchronization",
+    "buddyStaleRefs": "Stale references: {{count}}",
+    "buddyLastUpdatedFiles": "Updated files: {{files}}"
   }
 }
