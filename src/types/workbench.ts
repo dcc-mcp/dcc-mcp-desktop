@@ -222,6 +222,8 @@ export interface ExecutionStep {
   id: string;
   status: 'running' | 'done' | 'failed';
   text: string;
+  /** Canonical MCP/runtime tool identifier when emitted by CueMesh events. */
+  toolName?: string;
   durationMs?: string;
   file?: {
     id: string;
@@ -233,6 +235,8 @@ export interface ExecutionStep {
 
 export interface ChatTurn {
   id: string;
+  /** Optional structural row kind; `'fresh-start'` renders an engine-reset divider. */
+  kind?: 'turn' | 'fresh-start';
   runId?: string;
   seq?: number;
   agentId: string;
@@ -269,6 +273,12 @@ export interface AttachedThreadRef {
 export interface WorkbenchThread {
   id: string;
   cuemeshSessionId: string;
+  /** True for an unmaterialized blank New Chat draft (never shown as an empty sidebar row). */
+  isDraft?: boolean;
+  /** True when the server-reported title was missing or a raw internal `ses_...` ID before display normalization. */
+  rawTitleWasSessionId?: boolean;
+  /** True once this thread's message history has been fetched from CueMesh in the current session. */
+  historyLoaded?: boolean;
   agentId: string;
   boundDccId?: string;
   title: string;

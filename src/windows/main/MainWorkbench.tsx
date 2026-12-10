@@ -44,6 +44,7 @@ import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanne
 import { VoxyAvatar } from '../../components/VoxyMascot';
 import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
 import { detectPlatformCapabilities } from '../../platform/platformAdapter';
+import { isStartFreshShortcut } from '../../lib/threadLifecycle';
 import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
@@ -503,6 +504,11 @@ export default function MainWorkbench() {
         ev.preventDefault();
         const cur = useWorkbenchStore.getState().agentProfileOpen;
         useWorkbenchStore.getState().setAgentProfileOpen(!cur);
+        return;
+      }
+      if (isStartFreshShortcut(ev)) {
+        ev.preventDefault();
+        void useWorkbenchStore.getState().startFreshSession();
         return;
       }
       if (mod && !ev.shiftKey && keyLow === 'b') {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
   Bell,
@@ -60,7 +60,16 @@ import {
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
 import { isProactiveThread } from '../../lib/autonomy';
+import { isOrphanEmptySideThread } from '../../lib/threadLifecycle';
+import { useTimelineSynchronizedAnimations } from '../../lib/animationTimelineSync';
 import type { CueMeshAgentProfile } from '../../types/workbench';
+
+/** Synchronized running spinner so all active sidebar rows step in phase. */
+function SyncedSpinner({ size, className }: { size: number; className: string }) {
+  const ref = useRef<SVGSVGElement | null>(null);
+  useTimelineSynchronizedAnimations(ref);
+  return <Loader2 ref={ref} size={size} className={className} />;
+}
 
 function formatShortThreadTime(iso?: string): string {
   if (!iso) return '';
@@ -188,12 +197,15 @@ function MuseSidebar({
     setTheme,
     setRailView,
     selectThread,
+    prefetchThread,
+    cancelPrefetchThread,
     createNewThread,
     togglePinThread,
     renameThread,
     deleteThread,
     archiveThread,
     forkThread,
+    startFreshSession,
     attachThreadRef,
     setGoalsPanelOpen,
     openArtifactTab,
@@ -224,13 +236,18 @@ function MuseSidebar({
   const sideChats = useMemo(
     () =>
       threads
-        .filter((t) => t.id !== personalSessionId)
+        .filter(
+          (t) =>
+            t.id !== personalSessionId &&
+            !t.isDraft &&
+            !isOrphanEmptySideThread(t, activeThreadId),
+        )
         .sort(
           (a, b) =>
             Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
             new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime(),
         ),
-    [threads, personalSessionId],
+    [threads, personalSessionId, activeThreadId],
   );
 
   const activeGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
@@ -517,10 +534,14 @@ function MuseSidebar({
                           setRailView('home');
                           void selectThread(th.id);
                         }}
+                        onMouseEnter={() => prefetchThread(th.id)}
+                        onFocus={() => prefetchThread(th.id)}
+                        onMouseLeave={() => cancelPrefetchThread(th.id)}
+                        onBlur={() => cancelPrefetchThread(th.id)}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       >
                         {th.running ? (
-                          <Loader2 size={12} className="shrink-0 animate-spin text-[#3b82f6]" />
+                          <SyncedSpinner size={12} className="shrink-0 animate-spin text-[#3b82f6]" />
                         ) : isLiveNow ? (
                           <AudioLines size={12.5} className="shrink-0 animate-pulse text-[#22c55e]" />
                         ) : isVoice ? (
@@ -559,6 +580,7 @@ function MuseSidebar({
         onTogglePin={togglePinThread}
         onReference={(th) => void attachThreadRef(th.cuemeshSessionId, th.title)}
         onFork={(id) => void forkThread(id)}
+        onStartFresh={(id) => void startFreshSession(id)}
         onArchive={(id) => void archiveThread(id)}
         onDelete={(id) => void deleteThread(id)}
       />
@@ -1430,12 +1452,15 @@ function CodexDotsSidebar({
     setRailView,
     setSidebarQuery,
     selectThread,
+    prefetchThread,
+    cancelPrefetchThread,
     createNewThread,
     togglePinThread,
     renameThread,
     deleteThread,
     archiveThread,
     forkThread,
+    startFreshSession,
     cleanupEmptyThreads,
     attachThreadRef,
     setGoalsPanelOpen,
@@ -1534,6 +1559,7 @@ function CodexDotsSidebar({
     const q = sidebarQuery.trim().toLowerCase();
     return threads.filter((t) => {
       if (t.id === personalSessionId) return false;
+      if (t.isDraft || isOrphanEmptySideThread(t, activeThreadId)) return false;
       if (isProactiveThread(t)) return false;
       if (priorityOnly && !t.pinned && !t.running) return false;
       const isVoice =
@@ -1548,7 +1574,16 @@ function CodexDotsSidebar({
         (t.projectDir || '').toLowerCase().includes(q)
       );
     });
-  }, [threads, sidebarQuery, priorityOnly, voiceFilter, livePhase, liveSessionId, personalSessionId]);
+  }, [
+    threads,
+    activeThreadId,
+    sidebarQuery,
+    priorityOnly,
+    voiceFilter,
+    livePhase,
+    liveSessionId,
+    personalSessionId,
+  ]);
 
   const groupedThreads = useMemo(() => {
     const ordered = [...filteredThreads].sort((a, b) =>
@@ -2023,10 +2058,14 @@ function CodexDotsSidebar({
                             setRailView('home');
                             void selectThread(th.id);
                           }}
+                          onMouseEnter={() => prefetchThread(th.id)}
+                          onFocus={() => prefetchThread(th.id)}
+                          onMouseLeave={() => cancelPrefetchThread(th.id)}
+                          onBlur={() => cancelPrefetchThread(th.id)}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
                           {th.running ? (
-                            <Loader2
+                            <SyncedSpinner
                               size={12.5}
                               className="shrink-0 animate-spin text-[#3b82f6]"
                             />
@@ -2112,6 +2151,7 @@ function CodexDotsSidebar({
         onTogglePin={togglePinThread}
         onReference={(th) => void attachThreadRef(th.cuemeshSessionId, th.title)}
         onFork={(id) => void forkThread(id)}
+        onStartFresh={(id) => void startFreshSession(id)}
         onArchive={(id) => void archiveThread(id)}
         onDelete={(id) => void deleteThread(id)}
       />

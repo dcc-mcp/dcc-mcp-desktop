@@ -154,7 +154,28 @@
     "quoteReply": "引用",
     "forkBranch": "Fork 分岐",
     "delegateBtn": "専門へ委譲",
-    "queuedCount": "送信キューに追加 ({{count}})"
+    "queuedCount": "送信キューに追加 ({{count}})",
+    "startFreshBtn": "新規コンテキスト",
+    "startFreshTooltip": "新規コンテキスト — 上の履歴を残したままエンジンセッションをリセット (Ctrl+Shift+K)",
+    "startFreshDivider": "新しいコンテキスト · これ以前の履歴は上に残ります",
+    "failure": {
+      "retryBtn": "再試行",
+      "detailsToggle": "技術的な詳細",
+      "reconciliationTitle": "前のターンが完了前に中断されました",
+      "reconciliationHint": "「再試行」でクリーンに続行するか、「新規コンテキスト」でエンジンをリセットできます。",
+      "predecessorBlockedTitle": "前のターンが失敗したため待機メッセージを一時停止しました",
+      "predecessorBlockedHint": "このメッセージを再試行するか、新規コンテキストでセッションをリセットしてください。",
+      "rateLimitTitle": "プロバイダーの利用上限またはレート制限に達しました",
+      "rateLimitHint": "入力欄で別のモデルに切り替えるか、少し待ってから再試行してください。",
+      "authTitle": "プロバイダーの認証またはログイン状態の確認が必要です",
+      "authHint": "設定で Codex / Claude アカウントを再接続してから再試行してください。",
+      "modelRejectedTitle": "選択したモデルではこのターンを完了できませんでした",
+      "modelRejectedHint": "再試行・新規コンテキストを試すか、別のモデルに切り替えてください。",
+      "timeoutTitle": "エージェントの応答がタイムアウトしました",
+      "timeoutHint": "再試行するか、新規コンテキストでセッションを再起動してください。",
+      "genericTitle": "ターンを完了できませんでした",
+      "genericHint": "再試行するか、セッションが不安定な場合は新規コンテキストをお試しください。"
+    }
   },
   "composer": {
     "placeholder": "{{agent}} に送信（@ でファイル/DCC選択、$ でスキル選択）…",
@@ -548,6 +569,7 @@
     "unpin": "固定を解除",
     "reference": "現在のチャットに引用",
     "fork": "会話をフォーク",
+    "startFresh": "新規コンテキスト (リセット)",
     "archive": "アーカイブ",
     "delete": "スレッドを削除",
     "cleanEmpty": "空のスレッドを整理",

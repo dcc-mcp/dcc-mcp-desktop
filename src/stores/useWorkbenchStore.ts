@@ -21,6 +21,18 @@ import { normalizeDccKey, resolveDccReferenceMeta } from '../components/DccBrand
 import { buildRunOptions } from '../lib/runOptions';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import {
+  createDraftThreadId,
+  isDraftThreadId,
+  isRawSessionIdTitle,
+  shouldSuppressRepeatStop,
+} from '../lib/threadLifecycle';
+import { planPostRunRefresh } from '../lib/eventInvalidation';
+import {
+  selectEvictableThreadIds,
+  touchRecentThreadOrder,
+} from '../lib/threadDetailRetention';
+import { ThreadPrefetchManager } from '../lib/threadPrefetch';
+import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
   resolveWorkspaceStreamUrl,
@@ -492,6 +504,22 @@ export function resolveAgentDisplayName(state: {
 }
 
 const activeRunControllers = new Map<string, AbortController>();
+const inflightDraftMaterializations = new Map<string, Promise<string | null>>();
+const pendingDraftSubmissions = new Set<string>();
+const sessionFreshDividers = new Map<string, ChatTurn[]>();
+let recentThreadVisitOrder: string[] = [];
+const sessionPrefetcher = new ThreadPrefetchManager(async (sessionId, signal) => {
+  const hist = await cuemeshClient.getSessionMessages(sessionId, signal).catch(() => null);
+  return signal.aborted ? null : hist;
+});
+
+function mergeFreshDividers(sessionId: string, turns: ChatTurn[]): ChatTurn[] {
+  const dividers = sessionFreshDividers.get(sessionId);
+  if (!dividers || dividers.length === 0) return turns;
+  const existingIds = new Set(turns.map((t) => t.id));
+  const missing = dividers.filter((d) => !existingIds.has(d.id));
+  return missing.length > 0 ? [...turns, ...missing] : turns;
+}
 
 export interface WorkbenchState {
   // Navigation & layout
@@ -680,7 +708,12 @@ export interface WorkbenchState {
   selectModelOption: (modelValue: string) => Promise<void>;
   selectEffortOption: (effortValue: string) => Promise<void>;
   createNewThread: (agentId?: string) => Promise<string | null>;
+  materializeDraftThread: (draftThreadId?: string) => Promise<string | null>;
+  startFreshSession: (threadId?: string) => Promise<void>;
+  retryFailedTurn: (turnId: string) => Promise<void>;
   selectThread: (threadId: string) => Promise<void>;
+  prefetchThread: (threadId: string) => void;
+  cancelPrefetchThread: (threadId: string) => void;
   setSidebarQuery: (q: string) => void;
   togglePinThread: (threadId: string) => void;
   renameThread: (threadId: string, title: string) => Promise<void>;
@@ -748,7 +781,17 @@ export interface WorkbenchState {
   togglePendingDccRef: (dccId: string) => void;
   setActiveBoundDccId: (dccId: string | null) => void;
   togglePendingSkill: (skillId: string) => Promise<void>;
-  sendPrompt: (overrideText?: string) => Promise<void>;
+  sendPrompt: (
+    overrideText?: string,
+    retryPayload?: {
+      quotedText?: string;
+      fileRefs?: AttachedFileRef[];
+      imageRefs?: AttachedImageRef[];
+      feedRefs?: AttachedFeedRef[];
+      dccRefs?: string[];
+      skillChips?: string[];
+    },
+  ) => Promise<void>;
   cancelActiveRun: () => Promise<void>;
   cancelLaneRun: (runId: string) => Promise<void>;
   refreshActiveLanes: () => Promise<void>;
@@ -932,11 +975,16 @@ function applyLiveCueMeshEventsToTurn(
     ) {
       const stepId = `tool_${ev.data.tool_id || ev.seq}`;
       const label = ev.data.title || ev.data.tool_name || 'MCP Tool Call';
+      const canonicalToolName =
+        typeof ev.data.tool_name === 'string' && ev.data.tool_name.trim()
+          ? ev.data.tool_name.trim()
+          : undefined;
       const idx = steps.findIndex((st) => st.id === stepId);
       if (idx >= 0) {
         steps[idx] = {
           ...steps[idx],
           text: label,
+          toolName: canonicalToolName ?? steps[idx].toolName,
           status: 'running',
         };
       } else {
@@ -944,6 +992,7 @@ function applyLiveCueMeshEventsToTurn(
           id: stepId,
           status: 'running',
           text: label,
+          toolName: canonicalToolName,
         });
       }
     } else if (ev.event_type === 'prompt.tool.completed') {
@@ -1608,27 +1657,39 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       };
 
       // Keep any extra sessions accessible behind the scenes without cluttering default Personal view
+      // Filter out background `personal_*` sessions for other agents (e.g. proactive heartbeat lanes).
       const sortedSessions = [...rawSessions]
-        .filter((s) => s.id !== personalSessionId)
+        .filter((s) => s.id !== personalSessionId && !s.id.startsWith('personal_'))
         .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
 
-      const extraThreads: WorkbenchThread[] = sortedSessions.slice(0, 24).map((sess) => ({
-        id: sess.id,
-        cuemeshSessionId: sess.id,
-        agentId: sess.agent_id,
-        title: sess.title || sess.id,
-        pinned: Boolean(sess.pinned),
-        projectDir: sess.project_dir || undefined,
-        gitBranch: sess.git_branch || undefined,
-        worktreePath: sess.worktree_path || undefined,
-        importSource: sess.source || undefined,
-        threadKind: sess.thread_kind === 'voice' ? 'voice' : undefined,
-        hasVoice: Boolean(sess.has_voice),
-        running: false,
-        eventCursor: -1,
-        updatedAt: sess.updated_at,
-        turns: [],
-      }));
+      const extraThreads: WorkbenchThread[] = sortedSessions.slice(0, 24).map((sess) => {
+        const rawWasSessionId = isRawSessionIdTitle(sess.title);
+        const cleanTitle =
+          sess.title && !rawWasSessionId
+            ? sess.title
+            : sess.project_dir
+              ? sess.project_dir.split(/[\\/]/).filter(Boolean).pop() || i18n.t('sidebar.newConversation')
+              : i18n.t('sidebar.newConversation');
+        return {
+          id: sess.id,
+          cuemeshSessionId: sess.id,
+          rawTitleWasSessionId: rawWasSessionId && !sess.project_dir,
+          historyLoaded: false,
+          agentId: sess.agent_id,
+          title: cleanTitle,
+          pinned: Boolean(sess.pinned),
+          projectDir: sess.project_dir || undefined,
+          gitBranch: sess.git_branch || undefined,
+          worktreePath: sess.worktree_path || undefined,
+          importSource: sess.source || undefined,
+          threadKind: sess.thread_kind === 'voice' ? 'voice' : undefined,
+          hasVoice: Boolean(sess.has_voice),
+          running: false,
+          eventCursor: -1,
+          updatedAt: sess.updated_at,
+          turns: [],
+        };
+      });
 
       const hydratedThreads = [personalThread, ...extraThreads];
       set({
@@ -1885,7 +1946,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ),
     }));
     const active = get().threads.find((t) => t.id === activeId);
-    if (active) {
+    if (active && !active.isDraft) {
       await cuemeshClient
         .updateSessionMeta(active.cuemeshSessionId, {
           projectDir: nextDir,
@@ -1899,18 +1960,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   refreshSessionsList: async () => {
     try {
       const rawSessions = await cuemeshClient.listSessions();
-      const sorted = [...rawSessions].sort(
-        (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
-      );
+      const leadPersonalId = `personal_${get().leadAgentId || 'voxy-lead'}`;
+      const sorted = [...rawSessions]
+        .filter((sess) => !sess.id.startsWith('personal_') || sess.id === leadPersonalId)
+        .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
       set((s) => {
         const existingById = new Map(s.threads.map((t) => [t.id, t]));
         const merged: WorkbenchThread[] = sorted.slice(0, 32).map((sess) => {
           const prev = existingById.get(sess.id);
+          const serverRawWasId = isRawSessionIdTitle(sess.title);
+          const candidateTitle = sess.title || prev?.title;
+          const safeTitle =
+            candidateTitle && !isRawSessionIdTitle(candidateTitle)
+              ? candidateTitle
+              : sess.id === leadPersonalId
+                ? resolveAgentDisplayName(s)
+                : i18n.t('sidebar.newConversation');
           return {
             id: sess.id,
             cuemeshSessionId: sess.id,
+            rawTitleWasSessionId:
+              sess.id !== leadPersonalId &&
+              serverRawWasId &&
+              !sess.project_dir &&
+              (prev ? Boolean(prev.rawTitleWasSessionId) : true),
+            historyLoaded: prev?.historyLoaded ?? false,
             agentId: sess.agent_id,
-            title: sess.title || prev?.title || sess.id,
+            title: safeTitle,
             pinned: sess.pinned ?? prev?.pinned ?? false,
             projectDir: sess.project_dir || prev?.projectDir,
             gitBranch: sess.git_branch || prev?.gitBranch,
@@ -1940,58 +2016,249 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  /**
+   * Open an in-memory blank New Chat draft (only persisted to CueMesh on first message).
+   * No empty session row is created in CueMesh or shown in the sidebar until the
+   * user sends the first message or starts a Live Call.
+   */
   createNewThread: async (targetAgentId) => {
     const agentId = targetAgentId || get().activeAgentId || get().leadAgentId;
-    const { draftProjectDir, draftGitBranch, draftWorktreePath } = get();
-    try {
-      const sess = await cuemeshClient.createSession(agentId, {
-        projectDir: draftProjectDir || undefined,
-        gitBranch: draftGitBranch || undefined,
-        worktreePath: draftWorktreePath || undefined,
-      });
-      const fresh: WorkbenchThread = {
-        id: sess.id,
-        cuemeshSessionId: sess.id,
-        agentId,
-        title: i18n.t('sidebar.newConversation'),
-        projectDir: sess.project_dir || draftProjectDir || undefined,
-        gitBranch: sess.git_branch || draftGitBranch || undefined,
-        worktreePath: sess.worktree_path || draftWorktreePath || undefined,
-        running: false,
-        eventCursor: -1,
-        updatedAt: sess.updated_at,
-        turns: [],
-      };
-      set((s) => ({
-        activeAgentId: agentId,
-        threads: [fresh, ...s.threads.filter((t) => t.id !== sess.id)],
-        activeThreadId: sess.id,
-        railView: 'home',
-      }));
-      const catalog = await cuemeshClient.discoverModelCatalog(
-        agentId,
-        sess.id,
-        get().runtimeConfig?.backend,
+    const { draftProjectDir, draftGitBranch, draftWorktreePath, threads, activeThreadId } = get();
+    const existingActive = threads.find((t) => t.id === activeThreadId);
+    if (existingActive?.isDraft && existingActive.agentId === agentId && existingActive.turns.length === 0) {
+      set({ railView: 'home' });
+      return existingActive.id;
+    }
+    const draftId = createDraftThreadId(agentId);
+    const draft: WorkbenchThread = {
+      id: draftId,
+      cuemeshSessionId: draftId,
+      isDraft: true,
+      agentId,
+      title: i18n.t('sidebar.newConversation'),
+      projectDir: draftProjectDir || undefined,
+      gitBranch: draftGitBranch || undefined,
+      worktreePath: draftWorktreePath || undefined,
+      running: false,
+      eventCursor: -1,
+      updatedAt: new Date().toISOString(),
+      turns: [],
+    };
+    set((s) => ({
+      activeAgentId: agentId,
+      threads: [draft, ...s.threads.filter((t) => !t.isDraft)],
+      activeThreadId: draftId,
+      railView: 'home',
+    }));
+    return draftId;
+  },
+
+  materializeDraftThread: async (draftThreadId) => {
+    const targetId = draftThreadId || get().activeThreadId;
+    const target = get().threads.find((t) => t.id === targetId);
+    const agentId = target?.agentId || get().activeAgentId || get().leadAgentId;
+    if (target && !target.isDraft && !isDraftThreadId(target.cuemeshSessionId)) {
+      return target.id;
+    }
+    const dedupeKey = targetId || `draft:${agentId}`;
+    const existingFlight = inflightDraftMaterializations.get(dedupeKey);
+    if (existingFlight) {
+      return existingFlight;
+    }
+    const projectDir = target?.projectDir || get().draftProjectDir || undefined;
+    const gitBranch = target?.gitBranch || get().draftGitBranch || undefined;
+    const worktreePath = target?.worktreePath || get().draftWorktreePath || undefined;
+    const work = (async (): Promise<string | null> => {
+      try {
+        const sess = await cuemeshClient.createSession(agentId, {
+          projectDir,
+          gitBranch,
+          worktreePath,
+        });
+        const materialized: WorkbenchThread = {
+          id: sess.id,
+          cuemeshSessionId: sess.id,
+          isDraft: false,
+          rawTitleWasSessionId: false,
+          historyLoaded: true,
+          agentId,
+          title: target?.title || i18n.t('sidebar.newConversation'),
+          projectDir: sess.project_dir || projectDir,
+          gitBranch: sess.git_branch || gitBranch,
+          worktreePath: sess.worktree_path || worktreePath,
+          running: false,
+          eventCursor: -1,
+          updatedAt: sess.updated_at,
+          turns: target?.turns ?? [],
+        };
+        set((s) => {
+          const isStillSelected = s.activeThreadId === targetId || !s.activeThreadId;
+          return {
+            activeAgentId: isStillSelected ? agentId : s.activeAgentId,
+            // Replace ONLY this draft (`targetId`) so any newer draft opened while awaiting stays intact.
+            threads: [
+              materialized,
+              ...s.threads.filter((t) => t.id !== targetId && t.id !== sess.id),
+            ],
+            activeThreadId: isStillSelected ? sess.id : s.activeThreadId,
+            railView: isStillSelected ? 'home' : s.railView,
+          };
+        });
+        void cuemeshClient
+          .discoverModelCatalog(agentId, sess.id, get().runtimeConfig?.backend)
+          .then((catalog) => {
+            if (get().activeThreadId === sess.id) {
+              set({ modelCatalog: catalog });
+            }
+          })
+          .catch(() => undefined);
+        return sess.id;
+      } catch (err) {
+        get().showToast(err instanceof Error ? err.message : String(err));
+        return null;
+      } finally {
+        inflightDraftMaterializations.delete(dedupeKey);
+      }
+    })();
+    inflightDraftMaterializations.set(dedupeKey, work);
+    return work;
+  },
+
+  startFreshSession: async (threadId) => {
+    const targetId = threadId || get().activeThreadId;
+    const thread = get().threads.find((t) => t.id === targetId);
+    if (!thread) return;
+    sessionPrefetcher.invalidate(thread.cuemeshSessionId);
+    if (thread.running) {
+      get().showToast(
+        i18n.t('chat.startFreshBusy', 'Please wait for or stop the current run before starting fresh'),
       );
-      set({ modelCatalog: catalog });
-      return sess.id;
+      return;
+    }
+    // Only treat as already-clean if it's an unsent draft OR its history was loaded and confirmed empty.
+    if (thread.isDraft || (thread.historyLoaded && thread.turns.length === 0)) {
+      get().showToast(i18n.t('chat.startFreshAlreadyClean', 'This conversation already has a fresh context'));
+      return;
+    }
+    if (thread.turns[thread.turns.length - 1]?.kind === 'fresh-start') {
+      get().showToast(i18n.t('chat.startFreshAlreadyClean', 'This conversation already has a fresh context'));
+      return;
+    }
+    try {
+      const res = await cuemeshClient.resetSession(
+        thread.cuemeshSessionId,
+        'Start fresh: operator reset session context from desktop workbench',
+      );
+      if (!res.ok) {
+        throw new Error('CueMesh failed to reset session context');
+      }
+      const dividerTurn: ChatTurn = {
+        id: `fresh_${Date.now()}`,
+        kind: 'fresh-start',
+        agentId: thread.agentId,
+        userText: '',
+        fileRefs: [],
+        imageRefs: [],
+        dccRefs: [],
+        skillChips: [],
+        thoughtText: '',
+        thoughtDurationSec: '0.0',
+        steps: [],
+        steeredNotes: [],
+        replyMarkdown: '',
+        streaming: false,
+        timestamp: formatClock(),
+      };
+      const prevDividers = sessionFreshDividers.get(thread.cuemeshSessionId) ?? [];
+      sessionFreshDividers.set(thread.cuemeshSessionId, [...prevDividers, dividerTurn]);
+      set((s) => ({
+        threads: s.threads.map((t) =>
+          t.id === thread.id
+            ? {
+                ...t,
+                turns: [...t.turns, dividerTurn],
+                updatedAt: new Date().toISOString(),
+              }
+            : t,
+        ),
+      }));
+      get().showToast(
+        i18n.t(
+          'chat.startFreshDone',
+          'Started fresh engine context — earlier messages stay visible above',
+        ),
+      );
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
-      return null;
     }
+  },
+
+  retryFailedTurn: async (turnId) => {
+    const activeId = get().activeThreadId;
+    const thread = get().threads.find((t) => t.id === activeId);
+    if (!thread || thread.running) return;
+    const failedTurn = thread.turns.find((tr) => tr.id === turnId);
+    const promptText = failedTurn?.userText?.trim();
+    if (!failedTurn || !promptText) return;
+    if (!thread.isDraft) {
+      await cuemeshClient
+        .reconcileSessionUncertainRuns(
+          thread.cuemeshSessionId,
+          'Reconciled before retrying failed turn from desktop workbench',
+        )
+        .catch(() => 0);
+    }
+    set((s) => ({
+      threads: s.threads.map((t) =>
+        t.id === thread.id
+          ? {
+              ...t,
+              turns: t.turns.map((tr) =>
+                tr.id === turnId ? { ...tr, errorText: undefined } : tr,
+              ),
+            }
+          : t,
+      ),
+    }));
+    await get().sendPrompt(promptText, {
+      quotedText: failedTurn.quotedText,
+      fileRefs: [...(failedTurn.fileRefs ?? [])],
+      imageRefs: [...(failedTurn.imageRefs ?? [])],
+      feedRefs: [...(failedTurn.feedRefs ?? [])],
+      dccRefs: [...(failedTurn.dccRefs ?? [])],
+      skillChips: [...(failedTurn.skillChips ?? [])],
+    });
   },
 
   selectThread: async (threadId) => {
     const thread = get().threads.find((t) => t.id === threadId);
     if (!thread) return;
-    set({
-      activeThreadId: threadId,
-      activeAgentId: thread.agentId,
-      railView: 'home',
+    recentThreadVisitOrder = touchRecentThreadOrder(recentThreadVisitOrder, threadId);
+    sessionPrefetcher.cancel(thread.cuemeshSessionId);
+    set((s) => {
+      const kept = thread.isDraft
+        ? s.threads
+        : s.threads.filter((t) => !t.isDraft || t.id === threadId);
+      const evictIds = selectEvictableThreadIds(kept, {
+        activeThreadId: threadId,
+        recentOrder: recentThreadVisitOrder,
+      });
+      return {
+        activeThreadId: threadId,
+        activeAgentId: thread.agentId,
+        railView: 'home',
+        // Discard abandoned blank New Chat drafts and release cached turns on stale inactive threads.
+        threads:
+          evictIds.size === 0
+            ? kept
+            : kept.map((t) => (evictIds.has(t.id) ? { ...t, turns: [] } : t)),
+      };
     });
-    const hist = await cuemeshClient
-      .getSessionMessages(thread.cuemeshSessionId)
-      .catch(() => null);
+    if (thread.isDraft) return;
+    const prefetched = sessionPrefetcher.consume(thread.cuemeshSessionId);
+    const hist =
+      prefetched ??
+      (await cuemeshClient.getSessionMessages(thread.cuemeshSessionId).catch(() => null));
     if (hist) {
       const turns = parsePersistedMessagesToTurns(hist.messages, thread.agentId);
       const agentObj = get().cuemeshAgents.find((a) => a.id === thread.agentId);
@@ -2000,7 +2267,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           t.id === threadId
             ? {
                 ...t,
-                turns: t.running ? t.turns : turns,
+                historyLoaded: true,
+                rawTitleWasSessionId: turns.length > 0 ? false : t.rawTitleWasSessionId,
+                turns: t.running ? t.turns : mergeFreshDividers(t.cuemeshSessionId, turns),
                 eventCursor: Math.max(t.eventCursor, hist.event_cursor),
                 title:
                   turns.length > 0
@@ -2020,6 +2289,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       thread.cuemeshSessionId,
     );
     set({ modelCatalog: catalog });
+  },
+
+  prefetchThread: (threadId) => {
+    const state = get();
+    if (!threadId || threadId === state.activeThreadId) return;
+    const thread = state.threads.find((t) => t.id === threadId);
+    if (!thread || thread.isDraft || !thread.cuemeshSessionId) return;
+    if (thread.turns.length > 0) return;
+    sessionPrefetcher.schedule(thread.cuemeshSessionId);
+  },
+
+  cancelPrefetchThread: (threadId) => {
+    const thread = get().threads.find((t) => t.id === threadId);
+    if (!thread?.cuemeshSessionId) return;
+    sessionPrefetcher.cancel(thread.cuemeshSessionId);
   },
 
   setSidebarQuery: (sidebarQuery) => set({ sidebarQuery }),
@@ -2057,6 +2341,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().showToast(i18n.t('threadMenu.cannotDeleteInbox', 'Primary inbox cannot be deleted'));
       return;
     }
+    sessionPrefetcher.invalidate(target.cuemeshSessionId);
     try {
       await cuemeshClient.deleteSession(target.cuemeshSessionId);
     } catch {
@@ -2562,11 +2847,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  sendPrompt: async (overrideText) => {
+  sendPrompt: async (overrideText, retryPayload) => {
     const state = get();
+    const isExplicitRetry = Boolean(retryPayload);
     const rawText = (overrideText ?? state.composerText).trim();
     if (
       !rawText &&
+      !isExplicitRetry &&
       state.pendingFiles.length === 0 &&
       state.pendingImages.length === 0 &&
       state.pendingFeedRefs.length === 0 &&
@@ -2576,11 +2863,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
 
     let thread = state.threads.find((t) => t.id === state.activeThreadId);
-    if (!thread) {
-      const createdId = await get().createNewThread(state.activeAgentId);
-      if (!createdId) return;
-      thread = get().threads.find((t) => t.id === createdId);
-      if (!thread) return;
+    if (!thread || thread.isDraft || isDraftThreadId(thread.cuemeshSessionId)) {
+      const submissionKey = thread?.id || `draft:${state.activeAgentId || state.leadAgentId}`;
+      if (pendingDraftSubmissions.has(submissionKey)) {
+        return;
+      }
+      pendingDraftSubmissions.add(submissionKey);
+      try {
+        const materializedId = await get().materializeDraftThread(thread?.id);
+        if (!materializedId) return;
+        thread = get().threads.find((t) => t.id === materializedId);
+        if (!thread) return;
+      } finally {
+        pendingDraftSubmissions.delete(submissionKey);
+      }
     }
 
     // Full-Duplex Multi-Lane Streaming for Personal Agent (`personal_voxy-lead`):
@@ -2592,7 +2888,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         id: `q_${Date.now()}`,
         text: rawText,
         createdAt: formatClock(),
-        thumbnailUrl: state.pendingImages[0]?.dataUrl,
+        thumbnailUrl: (isExplicitRetry ? retryPayload?.imageRefs?.[0] : state.pendingImages[0])?.dataUrl,
       };
       set((s) => ({
         queuedPrompts: [...s.queuedPrompts, queued],
@@ -2602,13 +2898,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
 
-    const files = [...state.pendingFiles];
-    const images = [...state.pendingImages];
-    const feedRefs = [...state.pendingFeedRefs];
-    const threadRefs = [...state.pendingThreadRefs];
-    const dccRefs = [...state.pendingDccRefs];
-    const skillIds = [...state.pendingSkillIds];
-    const quoted = state.quotedSelection;
+    const files = isExplicitRetry ? [...(retryPayload?.fileRefs ?? [])] : [...state.pendingFiles];
+    const images = isExplicitRetry ? [...(retryPayload?.imageRefs ?? [])] : [...state.pendingImages];
+    const feedRefs = isExplicitRetry ? [...(retryPayload?.feedRefs ?? [])] : [...state.pendingFeedRefs];
+    const threadRefs = isExplicitRetry ? [] : [...state.pendingThreadRefs];
+    const dccRefs = isExplicitRetry ? [...(retryPayload?.dccRefs ?? [])] : [...state.pendingDccRefs];
+    const skillIds = isExplicitRetry ? [...(retryPayload?.skillChips ?? [])] : [...state.pendingSkillIds];
+    const quoted = isExplicitRetry ? retryPayload?.quotedText ?? null : state.quotedSelection;
     const sessionId = thread.cuemeshSessionId;
     const agentId = thread.agentId;
 
@@ -2643,14 +2939,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
 
     set((s) => ({
-      composerText: overrideText ? s.composerText : '',
-      quotedSelection: null,
-      pendingFiles: [],
-      pendingImages: [],
-      pendingFeedRefs: [],
-      pendingThreadRefs: [],
-      pendingDccRefs: [],
-      pendingSkillIds: [],
+      composerText: overrideText || isExplicitRetry ? s.composerText : '',
+      quotedSelection: isExplicitRetry ? s.quotedSelection : null,
+      pendingFiles: isExplicitRetry ? s.pendingFiles : [],
+      pendingImages: isExplicitRetry ? s.pendingImages : [],
+      pendingFeedRefs: isExplicitRetry ? s.pendingFeedRefs : [],
+      pendingThreadRefs: isExplicitRetry ? s.pendingThreadRefs : [],
+      pendingDccRefs: isExplicitRetry ? s.pendingDccRefs : [],
+      pendingSkillIds: isExplicitRetry ? s.pendingSkillIds : [],
       oraPhase: 'observe',
       threads: s.threads.map((t) =>
         t.id === thread!.id
@@ -2658,7 +2954,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               ...t,
               running: true,
               title:
-                t.turns.length === 0 && rawText
+                !t.cuemeshSessionId.startsWith('personal_') && t.turns.length === 0 && rawText
                   ? rawText.slice(0, 36)
                   : t.title,
               turns: [...t.turns, optimisticTurn],
@@ -3081,12 +3377,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         speakCompanionReply(completedReplyText.slice(0, 220), get().locale);
       }
 
-      // Refresh runtime config (in case Agent updated reply language / preferences via MCP), live DCC scenes, memory & trace logs
-      void get().refreshRuntimeConfig();
-      void get().refreshLiveDccsAndFiles();
-      void get().refreshSceneOutliner(get().sceneOutlinerDcc, true);
-      void get().refreshPersonalMemory();
-      void get().refreshTraceLogs(get().traceLogCategory);
+      // Event-scoped incremental invalidation: only refresh workbench slices touched by this turn.
+      const completedTurn = get()
+        .threads.find((t) => t.id === thread!.id)
+        ?.turns.find((tr) => tr.id === turnId);
+      const refreshPlan = planPostRunRefresh({
+        steps: completedTurn?.steps ?? [],
+        replyMarkdown: completedReplyText,
+        isPersonalThread: thread!.cuemeshSessionId.startsWith('personal_'),
+      });
+      if (refreshPlan.refreshLiveDccsAndFiles) {
+        void get().refreshLiveDccsAndFiles();
+        void get().refreshSceneOutliner(get().sceneOutlinerDcc, true);
+      }
+      if (refreshPlan.refreshPersonalMemory) {
+        void get().refreshPersonalMemory();
+      }
+      if (refreshPlan.refreshAutomations) {
+        void get().refreshAutomations();
+      }
+      if (
+        refreshPlan.refreshLiveDccsAndFiles ||
+        refreshPlan.refreshPersonalMemory ||
+        refreshPlan.refreshAutomations
+      ) {
+        void get().refreshRuntimeConfig();
+        void get().refreshTraceLogs(get().traceLogCategory);
+      }
 
       // Drain next queued prompt automatically!
       const nextQueued = get().queuedPrompts[0];
@@ -3124,6 +3441,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   cancelActiveRun: async () => {
     const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
     if (!activeThread?.activeRunId) return;
+    if (shouldSuppressRepeatStop(activeThread.id)) return;
     await get().cancelLaneRun(activeThread.activeRunId);
   },
 
@@ -4386,12 +4704,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           const pendingOptimistic = th.turns.filter(
             (tr) => tr.streaming && (!tr.runId || !persistedRunIds.has(tr.runId)),
           );
-          const allTurns =
-            pendingOptimistic.length > 0 ? [...mergedTurns, ...pendingOptimistic] : mergedTurns;
+          const allTurns = mergeFreshDividers(
+            'personal_voxy-lead',
+            pendingOptimistic.length > 0 ? [...mergedTurns, ...pendingOptimistic] : mergedTurns,
+          );
           const anyStreaming = allTurns.find((tr) => tr.streaming);
 
           return {
             ...th,
+            historyLoaded: true,
             running: Boolean(anyStreaming),
             activeRunId: anyStreaming?.runId ?? th.activeRunId,
             turns: allTurns,
@@ -4475,8 +4796,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               }),
             }));
             void get().syncPersonalTimeline();
-            void get().refreshLiveDccsAndFiles();
-            void get().refreshPersonalMemory();
+            const remoteTurn = get()
+              .threads.find((t) => t.id === 'personal_voxy-lead')
+              ?.turns.find((tr) => tr.runId === remoteRunId);
+            const remotePlan = planPostRunRefresh({
+              steps: remoteTurn?.steps ?? [],
+              replyMarkdown: finalRun.output || '',
+              isPersonalThread: true,
+            });
+            if (remotePlan.refreshLiveDccsAndFiles) {
+              void get().refreshLiveDccsAndFiles();
+            }
+            if (remotePlan.refreshPersonalMemory) {
+              void get().refreshPersonalMemory();
+            }
+            if (remotePlan.refreshAutomations) {
+              void get().refreshAutomations();
+            }
           })
           .catch(() => {
             activeRunControllers.delete(remoteRunId);

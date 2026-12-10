@@ -20,6 +20,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   Terminal,
@@ -61,6 +62,7 @@ import {
 import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { HybridComposer } from './HybridComposer';
 import { isProactiveTurn } from '../../lib/autonomy';
+import { classifyTurnFailure } from '../../lib/threadLifecycle';
 
 function formatSourceBadge(
   source?: string,
@@ -151,10 +153,16 @@ const TurnItem = memo(function TurnItem({
     setLightboxImageUrl,
     triggerDccDeepLink,
     sendPrompt,
+    retryFailedTurn,
+    startFreshSession,
     showToast,
   } = useWorkbenchStore();
 
   const [copiedKind, setCopiedKind] = useState<'reply' | 'thought' | 'user' | null>(null);
+  const classifiedFailure = useMemo(
+    () => (turn.errorText ? classifyTurnFailure(turn.errorText) : null),
+    [turn.errorText],
+  );
 
   const currentSurface = useMemo(() => resolveCurrentSurfaceSource(), []);
   const sourceBadge = formatSourceBadge(turn.source, currentSurface);
@@ -199,6 +207,23 @@ const TurnItem = memo(function TurnItem({
     showToast(t('toast.copied'));
     window.setTimeout(() => setCopiedKind(null), 1400);
   };
+
+  if (turn.kind === 'fresh-start') {
+    return (
+      <div
+        role="separator"
+        data-testid="fresh-start-divider"
+        className="flex items-center gap-3 py-2 text-[11px] text-[var(--dcc-muted)] select-none"
+      >
+        <span className="h-[1px] flex-1 bg-[var(--dcc-divider)]" />
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 text-[10.5px] text-[var(--dcc-secondary)]">
+          <RotateCcw size={11} className="shrink-0" />
+          <span>{t('chat.startFreshDivider', 'Fresh context · earlier messages stay visible above')}</span>
+        </span>
+        <span className="h-[1px] flex-1 bg-[var(--dcc-divider)]" />
+      </div>
+    );
+  }
 
   return (
     <article className={`group ${chatSkin === 'compact-td' ? 'space-y-2' : 'space-y-3'}`}>
@@ -407,6 +432,7 @@ const TurnItem = memo(function TurnItem({
             {turn.replyMarkdown && (
               <RichMarkdown
                 content={turn.replyMarkdown}
+                streaming={turn.streaming}
                 onOpenFile={async (filePath) => {
                   const media = resolvePreviewableMediaUrl(filePath);
                   if (media) {
@@ -467,10 +493,54 @@ const TurnItem = memo(function TurnItem({
               />
             )}
 
-            {turn.errorText && (
-              <div className="mt-2 flex items-start gap-2 rounded-[10px] border border-[#ef4444]/30 bg-[#ef4444]/10 px-3 py-2 text-[12.5px] text-[#ef4444]">
-                <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                <span className="font-mono-tabular">{turn.errorText}</span>
+            {turn.errorText && classifiedFailure && (
+              <div
+                data-testid="failed-turn-recovery-card"
+                role="alert"
+                className="mt-2 rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-pane)] px-3.5 py-2.5 text-[12.5px] text-[var(--dcc-text)]"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle size={15} className="mt-0.5 shrink-0 text-[#ef4444]" />
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="font-medium leading-snug text-[var(--dcc-text)]">
+                      {t(classifiedFailure.titleKey, classifiedFailure.defaultTitle)}
+                    </div>
+                    <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
+                      {t(classifiedFailure.hintKey, classifiedFailure.defaultHint)}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      {classifiedFailure.canRetry && (
+                        <button
+                          type="button"
+                          onClick={() => void retryFailedTurn(turn.id)}
+                          className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
+                        >
+                          <RotateCcw size={11.5} className="shrink-0" />
+                          <span>{t('chat.failure.retryBtn', 'Retry')}</span>
+                        </button>
+                      )}
+                      {classifiedFailure.suggestFreshStart && (
+                        <button
+                          type="button"
+                          onClick={() => void startFreshSession()}
+                          className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                        >
+                          <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
+                        </button>
+                      )}
+                    </div>
+                    {classifiedFailure.rawDetail && (
+                      <details className="pt-1 text-[11px] text-[var(--dcc-muted)]">
+                        <summary className="cursor-pointer select-none hover:text-[var(--dcc-secondary)]">
+                          {t('chat.failure.detailsToggle', 'Technical details')}
+                        </summary>
+                        <pre className="mt-1 max-h-[120px] overflow-auto whitespace-pre-wrap break-all rounded-[7px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2 py-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
+                          {classifiedFailure.rawDetail}
+                        </pre>
+                      </details>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -584,6 +654,7 @@ const TurnItem = memo(function TurnItem({
 });
 
 export function CenterChatPane() {
+  const { t } = useTranslation();
   const {
     workspaceMode,
     layoutOverrides,
@@ -616,11 +687,13 @@ export function CenterChatPane() {
     togglePinThread,
     openArtifactTab,
     sendPrompt,
+    startFreshSession,
     syncPersonalTimeline,
     loadOlderPersonalTurns,
   } = useWorkbenchStore();
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
     [workspaceMode, layoutOverrides],
@@ -681,12 +754,48 @@ export function CenterChatPane() {
   }, [syncPersonalTimeline]);
 
   const lastTurnReplyLen = turns[turns.length - 1]?.replyMarkdown.length ?? 0;
+  const prevTurnCountRef = useRef(turns.length);
+  const prevThreadIdRef = useRef(activeThread?.id ?? null);
+  const pinnedToBottomRef = useRef(true);
+
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) {
+    if (!el) return undefined;
+    const onScroll = () => {
+      const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+      pinnedToBottomRef.current = distanceFromBottom <= 88;
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, []);
+
+  // Keep pinned scrolling synchronized with delayed smooth-reveal height growth.
+  useEffect(() => {
+    const contentEl = contentRef.current;
+    if (!contentEl || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      const scrollEl = scrollRef.current;
+      if (scrollEl && pinnedToBottomRef.current) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      }
+    });
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [activeThread?.id]);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const currentThreadId = activeThread?.id ?? null;
+    const switchedThread = currentThreadId !== prevThreadIdRef.current;
+    const addedTurn = !switchedThread && turns.length > prevTurnCountRef.current;
+    prevThreadIdRef.current = currentThreadId;
+    prevTurnCountRef.current = turns.length;
+    if (switchedThread || addedTurn || pinnedToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
+      pinnedToBottomRef.current = true;
     }
-  }, [turns.length, lastTurnReplyLen]);
+  }, [activeThread?.id, turns.length, lastTurnReplyLen]);
 
   const starters = useMemo(
     () =>
@@ -811,8 +920,19 @@ export function CenterChatPane() {
             </span>
           </button>
 
-          {/* Right: Quiet Side-Chat Fork + Spaces/Container Toggle (Zero noisy telemetry pills) */}
+          {/* Right: Quiet Side-Chat Fork + Start Fresh + Spaces/Container Toggle */}
           <div className="flex items-center justify-end gap-1">
+            {activeThread && !activeThread.isDraft && turns.length > 0 && !activeThread.running && (
+              <button
+                type="button"
+                onClick={() => void startFreshSession(activeThread.id)}
+                title={t('chat.startFreshTooltip', 'Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)')}
+                className="hidden h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] md:inline-flex"
+              >
+                <RotateCcw size={12} className="shrink-0" />
+                <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void createNewThread(leadAgentId)}
@@ -990,6 +1110,17 @@ export function CenterChatPane() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {activeThread && !activeThread.isDraft && turns.length > 0 && !activeThread.running && (
+              <button
+                type="button"
+                onClick={() => void startFreshSession(activeThread.id)}
+                title={t('chat.startFreshTooltip', 'Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)')}
+                className="hidden h-[27px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] lg:inline-flex"
+              >
+                <RotateCcw size={11.5} className="shrink-0" />
+                <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setGoalsPanelOpen(true)}
@@ -1149,6 +1280,7 @@ export function CenterChatPane() {
         className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 sm:px-5 sm:py-5 lg:px-7"
       >
         <div
+          ref={contentRef}
           className={`mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px] 2xl:max-w-[1000px] ${
             chatSkin === 'compact-td' ? 'space-y-3.5' : 'space-y-5'
           }`}

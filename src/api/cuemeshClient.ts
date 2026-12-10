@@ -639,9 +639,13 @@ export class CueMeshClient {
     return data.session;
   }
 
-  async getSessionMessages(sessionId: string): Promise<CueMeshMessageHistory> {
+  async getSessionMessages(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<CueMeshMessageHistory> {
     const { data } = await this.requestJson<CueMeshMessageHistory>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
+      signal ? { signal } : undefined,
     );
     return {
       messages: Array.isArray(data?.messages) ? data.messages : [],
@@ -965,7 +969,46 @@ export class CueMeshClient {
     return data ?? {};
   }
 
+  async resetSession(
+    sessionId: string,
+    note = 'Start fresh: operator reset session context',
+  ): Promise<{ ok: boolean; acknowledged_runs: number; reset_at?: string }> {
+    const { data } = await this.requestJson<{
+      ok?: boolean;
+      acknowledged_runs?: number;
+      reset_at?: string;
+    }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/reset`, {
+      method: 'POST',
+      jsonBody: { note },
+    });
+    if (data?.ok === false) {
+      throw new Error('Session reset was rejected by CueMesh');
+    }
+    return {
+      ok: true,
+      acknowledged_runs: typeof data?.acknowledged_runs === 'number' ? data.acknowledged_runs : 0,
+      reset_at: data?.reset_at,
+    };
+  }
+
   async reconcileSessionUncertainRuns(sessionId: string, note: string): Promise<number> {
+    // Prefer CueMesh's session-level reconcile endpoint (works in both local loopback and
+    // token-authenticated modes), falling back to legacy per-run acknowledgement routes.
+    try {
+      const { data } = await this.requestJson<{ ok?: boolean; acknowledged_runs?: number }>(
+        `/api/v1/sessions/${encodeURIComponent(sessionId)}/reconcile`,
+        {
+          method: 'POST',
+          jsonBody: { note },
+        },
+      );
+      if (data?.ok) {
+        return typeof data.acknowledged_runs === 'number' ? data.acknowledged_runs : 1;
+      }
+    } catch {
+      // Fall through to legacy per-run route for older CueMesh servers.
+    }
+
     let acknowledged = 0;
     for (let pass = 0; pass < 3; pass++) {
       let resume;

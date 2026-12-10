@@ -154,7 +154,28 @@
     "quoteReply": "Quote",
     "forkBranch": "Fork",
     "delegateBtn": "Delegate",
-    "queuedCount": "Added to send queue ({{count}})"
+    "queuedCount": "Added to send queue ({{count}})",
+    "startFreshBtn": "Start Fresh",
+    "startFreshTooltip": "Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)",
+    "startFreshDivider": "Fresh context · earlier messages stay visible above",
+    "failure": {
+      "retryBtn": "Retry",
+      "detailsToggle": "Technical details",
+      "reconciliationTitle": "Previous turn was interrupted before finishing",
+      "reconciliationHint": "Click Retry to continue cleanly, or Start Fresh to reset the engine session while keeping messages above.",
+      "predecessorBlockedTitle": "Queued follow-up paused after previous turn failed",
+      "predecessorBlockedHint": "Retry this message or Start Fresh to reset the thread engine session.",
+      "rateLimitTitle": "Provider usage or rate limit reached",
+      "rateLimitHint": "Switch models in the composer or wait briefly before retrying.",
+      "authTitle": "Provider sign-in or credentials need attention",
+      "authHint": "Reconnect your Codex / Claude account in Settings, then retry.",
+      "modelRejectedTitle": "The selected model could not complete this turn",
+      "modelRejectedHint": "Try Retry, Start Fresh, or switch to another model in the composer.",
+      "timeoutTitle": "Agent run timed out before replying",
+      "timeoutHint": "Retry the message or Start Fresh to restart the underlying session.",
+      "genericTitle": "Turn could not be completed",
+      "genericHint": "Retry this message or Start Fresh if the session became stale."
+    }
   },
   "composer": {
     "placeholder": "Message {{agent}}, type @ for files or DCC instances, $ for skills…",
@@ -548,6 +569,7 @@
     "unpin": "Unpin",
     "reference": "Reference in current chat",
     "fork": "Fork conversation",
+    "startFresh": "Start Fresh (reset context)",
     "archive": "Archive thread",
     "delete": "Delete thread",
     "cleanEmpty": "Clean empty threads",
