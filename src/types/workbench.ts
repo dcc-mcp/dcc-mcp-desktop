@@ -222,6 +222,8 @@ export interface ExecutionStep {
   id: string;
   status: 'running' | 'done' | 'failed';
   text: string;
+  /** Canonical MCP/runtime tool identifier when emitted by CueMesh events. */
+  toolName?: string;
   durationMs?: string;
   file?: {
     id: string;
@@ -273,6 +275,10 @@ export interface WorkbenchThread {
   cuemeshSessionId: string;
   /** True for an unmaterialized blank New Chat draft (never shown as an empty sidebar row). */
   isDraft?: boolean;
+  /** True when the server-reported title was missing or a raw internal `ses_...` ID before display normalization. */
+  rawTitleWasSessionId?: boolean;
+  /** True once this thread's message history has been fetched from CueMesh in the current session. */
+  historyLoaded?: boolean;
   agentId: string;
   boundDccId?: string;
   title: string;

@@ -34,6 +34,7 @@ export function isOrphanEmptySideThread(
     id: string;
     cuemeshSessionId?: string | null;
     title?: string | null;
+    rawTitleWasSessionId?: boolean;
     isDraft?: boolean;
     pinned?: boolean;
     hasVoice?: boolean;
@@ -50,7 +51,7 @@ export function isOrphanEmptySideThread(
     return false;
   }
   if ((thread.turns?.length ?? 0) > 0) return false;
-  return isRawSessionIdTitle(thread.title);
+  return Boolean(thread.rawTitleWasSessionId) || isRawSessionIdTitle(thread.title);
 }
 
 export type TurnFailureKind =
@@ -113,7 +114,7 @@ export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
     low.includes('rate_limit') ||
     low.includes('rate limit') ||
     low.includes('quota') ||
-    low.includes('429')
+    /\b(?:http\s*|status\s*[:=]?\s*)429\b/.test(low)
   ) {
     return {
       kind: 'rate_limit',
@@ -129,7 +130,7 @@ export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
 
   if (
     low.includes('unauthorized') ||
-    low.includes('401') ||
+    /\b(?:http\s*|status\s*[:=]?\s*)401\b/.test(low) ||
     low.includes('sign in') ||
     low.includes('missing bearer') ||
     low.includes('auth_failed')

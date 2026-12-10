@@ -626,6 +626,8 @@ function CodeBlockCard({
   const [wrapLines, setWrapLines] = useState(true);
   const lowLang = lang.toLowerCase();
   const displayCode = useThrottledStreamingValue(code, streaming, 160);
+  const lines = useMemo(() => displayCode.split('\n'), [displayCode]);
+  const showLineNumbers = lines.length >= 4;
 
   if (lowLang.startsWith('gfm-callout-')) {
     const kind = lowLang.replace('gfm-callout-', '').toUpperCase();
@@ -726,9 +728,6 @@ function CodeBlockCard({
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
   };
-
-  const lines = useMemo(() => displayCode.split('\n'), [displayCode]);
-  const showLineNumbers = lines.length >= 4;
 
   return (
     <div className="my-3 overflow-hidden rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-code-block)]">

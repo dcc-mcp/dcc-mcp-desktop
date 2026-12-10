@@ -65,13 +65,15 @@ export function alignRevealBoundary(
     idx += 1;
   }
 
-  // Advance past combining marks / ZWJ sequences attached to the previous codepoint.
+  // Advance past combining marks / ZWJ sequences attached to the previous codepoint,
+  // stepping by full UTF-16 code-unit width so astral combining marks never split surrogates.
   while (idx < goal && JOINS_PREVIOUS_RE.test(text.slice(idx, idx + 2))) {
-    idx += 1;
-    if (idx < goal && text.charCodeAt(idx - 1) === 0x200d) {
-      // Include the joined character after ZWJ.
-      const nextCode = text.charCodeAt(idx);
-      idx += nextCode >= 0xd800 && nextCode <= 0xdbff ? 2 : 1;
+    const cp = text.codePointAt(idx) ?? 0;
+    const width = cp > 0xffff ? 2 : 1;
+    idx += width;
+    if (idx < goal && cp === 0x200d) {
+      const joined = text.codePointAt(idx) ?? 0;
+      idx += joined > 0xffff ? 2 : 1;
     }
   }
 

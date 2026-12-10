@@ -557,34 +557,41 @@ export function HybridComposer() {
     modelCatalog.models.find((m) => m.value === modelCatalog.currentModel) ??
     modelCatalog.models[0];
 
+  const liveCallBusyRef = useRef(false);
   const toggleLiveCall = useCallback(async () => {
-    const liveDccSummary =
-      instances.length > 0
-        ? `Online DCC instances: ${instances
-            .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
-            .join(', ')}`
-        : 'No DCC instances currently connected';
-    let sessionId = activeThread?.cuemeshSessionId ?? null;
-    if (
-      !isLiveCallActive(livePhase) &&
-      activeThread &&
-      (activeThread.isDraft || isDraftThreadId(sessionId))
-    ) {
-      const materialized = await useWorkbenchStore
-        .getState()
-        .materializeDraftThread(activeThread.id);
-      sessionId = materialized ?? null;
+    if (liveCallBusyRef.current) return;
+    liveCallBusyRef.current = true;
+    try {
+      const liveDccSummary =
+        instances.length > 0
+          ? `Online DCC instances: ${instances
+              .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
+              .join(', ')}`
+          : 'No DCC instances currently connected';
+      let sessionId = activeThread?.cuemeshSessionId ?? null;
+      if (
+        !isLiveCallActive(livePhase) &&
+        activeThread &&
+        (activeThread.isDraft || isDraftThreadId(sessionId))
+      ) {
+        const materialized = await useWorkbenchStore
+          .getState()
+          .materializeDraftThread(activeThread.id);
+        sessionId = materialized ?? null;
+      }
+      await toggleStoreLiveCall({
+        sessionId,
+        agentId: activeThread?.agentId ?? leadAgentId ?? null,
+        context: `Workspace mode: ${workspaceMode}; ${liveDccSummary}`,
+        model: modelCatalog.currentModel,
+        modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
+        effort: modelCatalog.currentEffort,
+        permissionMode,
+        channelNotOpenMessage: t('liveCall.channelNotOpen'),
+      });
+    } finally {
+      liveCallBusyRef.current = false;
     }
-    await toggleStoreLiveCall({
-      sessionId,
-      agentId: activeThread?.agentId ?? leadAgentId ?? null,
-      context: `Workspace mode: ${workspaceMode}; ${liveDccSummary}`,
-      model: modelCatalog.currentModel,
-      modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
-      effort: modelCatalog.currentEffort,
-      permissionMode,
-      channelNotOpenMessage: t('liveCall.channelNotOpen'),
-    });
   }, [
     activeThread,
     currentModelObj?.label,

@@ -639,9 +639,13 @@ export class CueMeshClient {
     return data.session;
   }
 
-  async getSessionMessages(sessionId: string): Promise<CueMeshMessageHistory> {
+  async getSessionMessages(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<CueMeshMessageHistory> {
     const { data } = await this.requestJson<CueMeshMessageHistory>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}/messages`,
+      signal ? { signal } : undefined,
     );
     return {
       messages: Array.isArray(data?.messages) ? data.messages : [],
@@ -969,24 +973,22 @@ export class CueMeshClient {
     sessionId: string,
     note = 'Start fresh: operator reset session context',
   ): Promise<{ ok: boolean; acknowledged_runs: number; reset_at?: string }> {
-    try {
-      const { data } = await this.requestJson<{
-        ok?: boolean;
-        acknowledged_runs?: number;
-        reset_at?: string;
-      }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/reset`, {
-        method: 'POST',
-        jsonBody: { note },
-      });
-      return {
-        ok: data?.ok !== false,
-        acknowledged_runs: typeof data?.acknowledged_runs === 'number' ? data.acknowledged_runs : 0,
-        reset_at: data?.reset_at,
-      };
-    } catch {
-      const acknowledged_runs = await this.reconcileSessionUncertainRuns(sessionId, note);
-      return { ok: true, acknowledged_runs };
+    const { data } = await this.requestJson<{
+      ok?: boolean;
+      acknowledged_runs?: number;
+      reset_at?: string;
+    }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/reset`, {
+      method: 'POST',
+      jsonBody: { note },
+    });
+    if (data?.ok === false) {
+      throw new Error('Session reset was rejected by CueMesh');
     }
+    return {
+      ok: true,
+      acknowledged_runs: typeof data?.acknowledged_runs === 'number' ? data.acknowledged_runs : 0,
+      reset_at: data?.reset_at,
+    };
   }
 
   async reconcileSessionUncertainRuns(sessionId: string, note: string): Promise<number> {

@@ -67,6 +67,12 @@ describe('streamReveal', () => {
     const words = 'Render pipeline verified';
     const wordAligned = alignRevealBoundary(words, 10, words.length, true);
     expect(words.slice(0, wordAligned)).toBe('Render pipeline ');
+
+    // Astral combining mark (\u{1D165}, 2 UTF-16 code units) must never split into a lone high surrogate.
+    const astralCombining = `a\u{1D165}bcdef`;
+    const astralAligned = alignRevealBoundary(astralCombining, 1, astralCombining.length, false);
+    expect(astralAligned).toBe(3);
+    expect(astralCombining.slice(0, astralAligned)).toBe('a\u{1D165}');
   });
 
   it('schedules leading immediate and trailing delayed commits for expensive consumers', () => {

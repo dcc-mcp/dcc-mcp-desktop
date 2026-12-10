@@ -56,7 +56,8 @@ export function findHardcodedColors(relativePath: string, source: string): Hardc
     }
 
     if (isCss) {
-      if (/^--[a-z0-9-]+\s*:/i.test(trimmed)) return;
+      // Only semantic `--dcc-*` design tokens may declare raw color values.
+      if (/^--dcc-[a-z0-9-]+\s*:/i.test(trimmed)) return;
       const withoutComments = rawLine.replace(/\/\*[\s\S]*?\*\//g, '');
       const colonIdx = withoutComments.indexOf(':');
       if (colonIdx === -1) return;

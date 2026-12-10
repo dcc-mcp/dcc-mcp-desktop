@@ -693,6 +693,7 @@ export function CenterChatPane() {
   } = useWorkbenchStore();
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
     [workspaceMode, layoutOverrides],
@@ -754,6 +755,7 @@ export function CenterChatPane() {
 
   const lastTurnReplyLen = turns[turns.length - 1]?.replyMarkdown.length ?? 0;
   const prevTurnCountRef = useRef(turns.length);
+  const prevThreadIdRef = useRef(activeThread?.id ?? null);
   const pinnedToBottomRef = useRef(true);
 
   useEffect(() => {
@@ -767,16 +769,33 @@ export function CenterChatPane() {
     return () => el.removeEventListener('scroll', onScroll);
   }, []);
 
+  // Keep pinned scrolling synchronized with delayed smooth-reveal height growth.
+  useEffect(() => {
+    const contentEl = contentRef.current;
+    if (!contentEl || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => {
+      const scrollEl = scrollRef.current;
+      if (scrollEl && pinnedToBottomRef.current) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+      }
+    });
+    observer.observe(contentEl);
+    return () => observer.disconnect();
+  }, [activeThread?.id]);
+
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
-    const addedTurn = turns.length > prevTurnCountRef.current;
+    const currentThreadId = activeThread?.id ?? null;
+    const switchedThread = currentThreadId !== prevThreadIdRef.current;
+    const addedTurn = !switchedThread && turns.length > prevTurnCountRef.current;
+    prevThreadIdRef.current = currentThreadId;
     prevTurnCountRef.current = turns.length;
-    if (addedTurn || pinnedToBottomRef.current) {
+    if (switchedThread || addedTurn || pinnedToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
       pinnedToBottomRef.current = true;
     }
-  }, [turns.length, lastTurnReplyLen]);
+  }, [activeThread?.id, turns.length, lastTurnReplyLen]);
 
   const starters = useMemo(
     () =>
@@ -1261,6 +1280,7 @@ export function CenterChatPane() {
         className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 sm:px-5 sm:py-5 lg:px-7"
       >
         <div
+          ref={contentRef}
           className={`mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px] 2xl:max-w-[1000px] ${
             chatSkin === 'compact-td' ? 'space-y-3.5' : 'space-y-5'
           }`}

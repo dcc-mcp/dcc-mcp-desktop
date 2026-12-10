@@ -6,9 +6,11 @@
  */
 
 export interface ToolStepLike {
+  toolName?: string;
+  tool?: string;
   name?: string;
   label?: string;
-  tool?: string;
+  text?: string;
   status?: string;
 }
 
@@ -57,7 +59,7 @@ export function planPostRunRefresh(input: {
   };
 
   for (const step of input.steps) {
-    const raw = (step.tool || step.name || step.label || '').trim();
+    const raw = (step.toolName || step.tool || step.name || step.label || step.text || '').trim();
     if (!raw) continue;
     if (isReadOnlyToolName(raw)) continue;
 
@@ -81,7 +83,7 @@ export function planPostRunRefresh(input: {
     !plan.refreshPersonalMemory &&
     !plan.refreshAutomations &&
     input.steps.some((step) => {
-      const raw = (step.tool || step.name || step.label || '').trim();
+      const raw = (step.toolName || step.tool || step.name || step.label || step.text || '').trim();
       return raw.length > 0 && !isReadOnlyToolName(raw);
     })
   ) {

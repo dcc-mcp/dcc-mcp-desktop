@@ -59,7 +59,23 @@ describe('eventInvalidation', () => {
 
     expect(
       planPostRunRefresh({
-        steps: [{ name: 'maya_export_fbx' }],
+        steps: [{ id: 'tool_1', status: 'done', text: 'Remember preference', toolName: 'memory_remember' } as {
+          text: string;
+          toolName: string;
+          status: string;
+        }],
+        isPersonalThread: true,
+      }),
+    ).toEqual({
+      refreshTimeline: true,
+      refreshLiveDccsAndFiles: false,
+      refreshPersonalMemory: true,
+      refreshAutomations: false,
+    });
+
+    expect(
+      planPostRunRefresh({
+        steps: [{ text: 'maya_export_fbx', status: 'done' }],
         isPersonalThread: false,
       }),
     ).toEqual({

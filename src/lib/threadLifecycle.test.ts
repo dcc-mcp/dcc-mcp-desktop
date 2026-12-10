@@ -39,6 +39,13 @@ describe('threadLifecycle', () => {
     expect(
       isOrphanEmptySideThread({ ...orphan, title: 'Scene review' }, 'personal_voxy-lead'),
     ).toBe(false);
+    // Legacy empty thread whose raw server title was `ses_...` before normalizing to "New chat" stays hidden.
+    expect(
+      isOrphanEmptySideThread(
+        { ...orphan, title: 'New chat', rawTitleWasSessionId: true },
+        'personal_voxy-lead',
+      ),
+    ).toBe(true);
   });
 
   it('classifies reconciliation, predecessor, quota, auth, model, and timeout failures cleanly', () => {
@@ -56,7 +63,12 @@ describe('threadLifecycle', () => {
       classifyTurnFailure('blocked_by_uncertain_predecessor: not dispatched').kind,
     ).toBe('predecessor_blocked');
     expect(classifyTurnFailure('You hit your usage limit (HTTP 429)').kind).toBe('rate_limit');
-    expect(classifyTurnFailure('401 Unauthorized: missing bearer token').kind).toBe('auth');
+    expect(classifyTurnFailure('HTTP 401 Unauthorized: missing bearer token').kind).toBe('auth');
+    // Session ID digits containing 429/401 must never trigger false rate_limit/auth classification on HTTP 500.
+    expect(
+      classifyTurnFailure('CueMesh HTTP 500 (/api/v1/sessions/ses_42900401/runs): upstream panic')
+        .kind,
+    ).toBe('generic');
     expect(classifyTurnFailure('Codex turn did not complete').kind).toBe('model_rejected');
     expect(classifyTurnFailure('Codex turn produced no output for 120s').kind).toBe('timeout');
   });
