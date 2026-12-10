@@ -93,6 +93,7 @@
     "platformFeishu": "飞书机器人",
     "platformDingtalk": "钉钉机器人",
     "platformWecom": "企微机器人",
+    "platformWechat": "微信通道",
     "platformWebhook": "Webhook 桥接",
     "boundChannelsHeader": "已绑定通道 ({{count}})",
     "noBoundChannels": "当前专员尚未绑定外部 IM 机器人",
@@ -359,5 +360,113 @@
     "ecosystemScope": "在此管理工具和运行时更新。桌面客户端使用单独的更新设置。",
     "manageDesktop": "查看桌面更新",
     "ecosystemError": "组件更新请求失败。请确认运行时连接，然后重试。"
+  },
+  "liveCall": {
+    "phaseIdle": "实时通话",
+    "phaseConnecting": "正在接通…",
+    "phaseLive": "在听…",
+    "phaseThinking": "Agent 正在处理…",
+    "phaseEnded": "通话已结束",
+    "phaseError": "通话出错",
+    "mute": "静音",
+    "unmute": "取消静音",
+    "muted": "闭麦中",
+    "hangUp": "挂断",
+    "start": "开始实时通话",
+    "startHint": "开始实时语音通话（像打电话一样）",
+    "hangUpHint": "挂断实时语音通话",
+    "youSaid": "你",
+    "channelNotOpen": "已听到声音，但文字通道未打开",
+    "utteranceFailed": "把请求交给 Agent 失败",
+    "sendFailed": "把语音交给 Agent 失败"
+  },
+  "ringtone": {
+    "title": "通话彩铃",
+    "description": "拨号等待时播放的声音。默认是合成的回铃音，也可以指定自己的音频文件替换。",
+    "current": "当前",
+    "classic": "回铃音",
+    "melody": "彩铃",
+    "custom": "自定义",
+    "off": "静音",
+    "preview": "试听",
+    "previewing": "播放中…",
+    "placeholder": "C:\\tones\\ring.mp3 或 https://.../ring.mp3",
+    "save": "保存",
+    "remove": "移除",
+    "invalid": "请填写 .mp3 / .wav / .ogg / .m4a / .aac / .flac / .opus 文件，或音频 URL"
+  },
+  "debugBridge": {
+    "title": "自动化调试桥",
+    "on": "已开启",
+    "off": "已关闭",
+    "description": "开启后本机其他工具可以通过 CDP 连接并驱动这个客户端，用于自动化测试。",
+    "devBuild": "当前是开发构建，默认已开启。",
+    "releaseBuild": "正式版需要手动开启，并重启生效。",
+    "endpoint": "端点",
+    "port": "端口",
+    "saved": "设置已保存，重启后生效。",
+    "enable": "开启调试桥",
+    "disable": "关闭调试桥",
+    "restartNow": "立即重启"
+  },
+  "chatSkins": {
+    "title": "对话气泡与输入框皮肤",
+    "presets": "{{count}} 款预设",
+    "muse-calm": {
+      "label": "Muse 极简沉静",
+      "shortLabel": "Muse",
+      "desc": "默认 Personal Agent 风格：无框纯净正文、柔和圆角气泡与沉静输入条"
+    },
+    "antigravity-studio": {
+      "label": "Antigravity 工坊",
+      "shortLabel": "Antigravity",
+      "desc": "非对称对话尾角、微立体卡片与钴蓝胶囊发送键"
+    },
+    "codex-minimal": {
+      "label": "Codex 极简无框",
+      "shortLabel": "Codex",
+      "desc": "无边框纯净回答正文流与圆润悬浮输入框"
+    },
+    "graphite-dcc": {
+      "label": "DCC 石墨视口",
+      "shortLabel": "石墨视口",
+      "desc": "10px 工程硬朗倒角与左缘导轨线，契合工业级 DCC 视口审美"
+    },
+    "warm-editorial": {
+      "label": "暖砂手稿",
+      "shortLabel": "暖砂",
+      "desc": "温润纸感底色与柔和对比，适合长篇技术方案阅读"
+    },
+    "compact-td": {
+      "label": "TD 紧凑终端",
+      "shortLabel": "TD 紧凑",
+      "desc": "高信息密度排版与紧凑间距，同屏展示更多工具回执"
+    }
+  },
+  "chatFonts": {
+    "title": "对话字体与笔画字重",
+    "codex-sans": {
+      "label": "Codex 标准均衡",
+      "shortLabel": "Codex",
+      "desc": "Inter + Segoe UI Variable + 微软雅黑 ClearType 原生渲染"
+    },
+    "antigravity-sans": {
+      "label": "Antigravity 现代几何",
+      "shortLabel": "现代几何",
+      "desc": "Google Sans / Plus Jakarta Sans + 苹方/雅黑饱满字重"
+    },
+    "crisp-medium": {
+      "label": "高清晰中黑增强",
+      "shortLabel": "中黑增强",
+      "desc": "针对高分屏与多倍率缩放增强中英文笔画厚度"
+    }
+  },
+  "effortHint": {
+    "low": "极速响应",
+    "medium": "均衡推理",
+    "high": "深度思考",
+    "xhigh": "架构推演",
+    "max": "极限算力",
+    "standard": "标准推理"
   }
-}
+}

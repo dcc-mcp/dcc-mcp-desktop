@@ -11,12 +11,14 @@ import {
 } from 'lucide-react';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ImBotPlatform } from '../../types/workbench';
+import { SHARED_IM_CHANNEL_PLATFORMS } from '../../utils/feedManager';
 import { WeComBindingPanel } from './integrations/WeComBindingPanel';
 
 const PLATFORM_SHORT: Record<ImBotPlatform, string> = {
   feishu: '飞书',
   dingtalk: '钉钉',
   wecom: '企微',
+  wechat: '微信',
   webhook: 'Webhook',
 };
 
@@ -26,12 +28,13 @@ export function PlatformPill({ platform }: { platform: ImBotPlatform }) {
     feishu: t('bots.platformFeishu'),
     dingtalk: t('bots.platformDingtalk'),
     wecom: t('bots.platformWecom'),
+    wechat: t('bots.platformWechat'),
     webhook: t('bots.platformWebhook'),
   };
   return (
     <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--dcc-secondary)]">
-      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#22c55e]" />
-      <span>{labelMap[platform]}</span>
+      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)]" />
+      <span>{labelMap[platform] || platform}</span>
     </span>
   );
 }
@@ -185,9 +188,10 @@ export function CreateSpecialistAgentModal() {
                 className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[var(--dcc-text)]"
               >
                 <option value="none">暂不绑定（仅桌面与网页对话）</option>
+                <option value="wecom">企业微信</option>
+                <option value="wechat">微信通道</option>
                 <option value="feishu">飞书机器人</option>
                 <option value="dingtalk">钉钉机器人</option>
-                <option value="wecom">企业微信</option>
                 <option value="webhook">自定义 Webhook</option>
               </select>
             </label>
@@ -422,19 +426,19 @@ export function AgentBotBindingDrawer() {
               {t('bots.addChannelHeader')}
             </div>
 
-            <div className="grid grid-cols-4 gap-1.5">
-              {(['feishu', 'dingtalk', 'wecom', 'webhook'] as const).map((pf) => (
+            <div className="grid grid-cols-5 gap-1.5">
+              {SHARED_IM_CHANNEL_PLATFORMS.map((pf) => (
                 <button
-                  key={pf}
+                  key={pf.id}
                   type="button"
-                  onClick={() => setPlatform(pf)}
+                  onClick={() => setPlatform(pf.id)}
                   className={`rounded-[8px] border py-1.5 text-[11.5px] transition-colors ${
-                    platform === pf
+                    platform === pf.id
                       ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                       : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
                   }`}
                 >
-                  {PLATFORM_SHORT[pf]}
+                  {PLATFORM_SHORT[pf.id]}
                 </button>
               ))}
             </div>

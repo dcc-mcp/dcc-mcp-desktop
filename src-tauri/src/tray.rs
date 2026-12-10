@@ -98,10 +98,44 @@ fn toggle_quick_panel<R: Runtime>(
     let _ = window.set_focus();
 }
 
+/// What a window needs in order to come back from the tray.
+///
+/// `unminimize()` alone does not work on Windows: a minimized window stays
+/// minimized after `show()`, which is why clicking the tray icon used to leave
+/// the user staring at the small quick panel with no way back to the composer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestorePlan {
+    pub show: bool,
+    pub clear_minimized: bool,
+    pub restore_maximized: bool,
+}
+
+pub fn plan_restore(is_visible: bool, is_minimized: bool, is_maximized: bool) -> RestorePlan {
+    RestorePlan {
+        show: !is_visible,
+        clear_minimized: is_minimized,
+        // A maximized window that was minimized must come back maximized,
+        // otherwise restoring it lands on an odd reduced size.
+        restore_maximized: is_maximized,
+    }
+}
+
 pub fn show_main_window<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
+        let plan = plan_restore(
+            window.is_visible().unwrap_or(false),
+            window.is_minimized().unwrap_or(false),
+            window.is_maximized().unwrap_or(false),
+        );
+        if plan.clear_minimized {
+            restore_native(window.clone());
+        }
+        if plan.show {
+            let _ = window.show();
+        }
+        if plan.restore_maximized {
+            let _ = window.maximize();
+        }
         let _ = window.set_focus();
     }
 }
@@ -128,4 +162,62 @@ pub fn toggle_pet_window<R: Runtime>(app: &AppHandle<R>, force: Option<bool>) ->
         let _ = window.hide();
     }
     next_visible
+}
+
+/// Windows keeps a minimized window minimized through `show()`/`unminimize()`
+/// (Tauri has no `set_minimized`), so the native `SW_RESTORE` is required.
+fn restore_native<R: Runtime>(window: tauri::WebviewWindow<R>) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_RESTORE};
+        if let Ok(hwnd) = window.hwnd() {
+            // SAFETY: `hwnd` is this window's own top-level handle and
+            // `SW_RESTORE` is the documented way to leave the minimized state.
+            unsafe {
+                ShowWindow(hwnd.0 as _, SW_RESTORE);
+            }
+            return;
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window.unminimize();
+    }
+    let _ = window;
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::plan_restore;
+
+    #[test]
+    fn a_minimized_hidden_window_is_shown_and_unminimized() {
+        let plan = plan_restore(false, true, false);
+        assert!(plan.show);
+        assert!(plan.clear_minimized);
+        assert!(!plan.restore_maximized);
+    }
+
+    #[test]
+    fn a_visible_minimized_window_is_only_unminimized() {
+        let plan = plan_restore(true, true, false);
+        assert!(!plan.show);
+        assert!(plan.clear_minimized);
+    }
+
+    #[test]
+    fn a_minimized_maximized_window_comes_back_maximized() {
+        let plan = plan_restore(false, true, true);
+        assert!(plan.show);
+        assert!(plan.clear_minimized);
+        assert!(plan.restore_maximized);
+    }
+
+    #[test]
+    fn a_visible_window_only_needs_focus() {
+        let plan = plan_restore(true, false, false);
+        assert!(!plan.show);
+        assert!(!plan.clear_minimized);
+        assert!(!plan.restore_maximized);
+    }
 }

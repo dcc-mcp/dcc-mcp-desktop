@@ -6,7 +6,12 @@ mod browser_webview;
 mod commands;
 mod cuemesh;
 mod cuemesh_host;
+mod debug_bridge;
+mod debug_commands;
 mod desktop_lifecycle;
+mod feed_engine;
+mod live_call;
+mod live_call_commands;
 mod provisioner;
 mod runtime_update;
 mod sidecar;
@@ -14,6 +19,7 @@ mod skill_exports;
 mod skills;
 mod tray;
 mod voice;
+mod webview_permissions;
 mod window_frame;
 mod workbench_bridge;
 
@@ -121,6 +127,7 @@ fn run() {
 
             let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&manager));
+            manager.ensure_guardian();
             let lifecycle_for_gw = Arc::clone(&lifecycle_state);
             let gw_task = start_gateway_in_background(manager);
             let _initial_start = tauri::async_runtime::spawn(async move {
@@ -142,12 +149,18 @@ fn run() {
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
             app.manage(browser_webview::EmbeddedBrowserState::default());
             app.manage(Arc::new(voice::VoiceManager::default()));
+            app.manage(live_call::LiveCallState::default());
+            debug_bridge::ensure_development_default();
             tray::install(app.handle())?;
             if let Some(window) = app.get_webview_window("main") {
+                webview_permissions::install(&window);
                 window_frame::install_windows_maximize_fix(&window);
                 window_frame::fit_main_window_to_monitor(&window);
                 let _ = window.unminimize();
                 let _ = window.show();
+            }
+            if let Some(tray_win) = app.get_webview_window("tray") {
+                webview_permissions::install(&tray_win);
             }
             Ok(())
         })
@@ -220,6 +233,21 @@ fn run() {
             voice::finish_native_voice,
             voice::cancel_native_voice,
             voice::stop_native_voice,
+            live_call_commands::live_call_start,
+            live_call_commands::live_call_speak,
+            live_call_commands::live_call_stop,
+            live_call_commands::live_call_capabilities,
+            debug_commands::debug_bridge_status,
+            debug_commands::set_debug_bridge,
+            debug_commands::restart_app,
+            feed_engine::get_feed,
+            feed_engine::refresh_feed,
+            feed_engine::update_feed_preferences,
+            feed_engine::toggle_feed_like,
+            feed_engine::list_bot_bindings,
+            feed_engine::save_bot_binding,
+            feed_engine::delete_bot_binding,
+            feed_engine::dispatch_feed_to_channels,
         ])
         .build(tauri::generate_context!())
         .expect("error while building dcc-mcp-desktop");

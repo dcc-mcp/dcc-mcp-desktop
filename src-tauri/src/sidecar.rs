@@ -969,6 +969,45 @@ impl Drop for OwnedInprocGateway {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GatewayGuardianAction {
+    Noop,
+    /// Our in-process gateway yielded to a higher-version external gateway;
+    /// release our finished handle without touching the new listener and adopt it.
+    AdoptExternal,
+    /// No gateway is listening (either an adopted external gateway exited or our
+    /// in-process gateway stopped unexpectedly); start in-process gateway to protect
+    /// service continuity.
+    RecoverInproc,
+}
+
+fn plan_gateway_guardian_action(
+    user_stopped: bool,
+    has_owned_inproc: bool,
+    inproc_supervisor_finished: bool,
+    has_owned_child: bool,
+    current_mode: &str,
+    listener_present: bool,
+) -> GatewayGuardianAction {
+    if user_stopped || has_owned_child {
+        return GatewayGuardianAction::Noop;
+    }
+    if has_owned_inproc {
+        if !inproc_supervisor_finished {
+            return GatewayGuardianAction::Noop;
+        }
+        return if listener_present {
+            GatewayGuardianAction::AdoptExternal
+        } else {
+            GatewayGuardianAction::RecoverInproc
+        };
+    }
+    if current_mode == "external" && !listener_present {
+        return GatewayGuardianAction::RecoverInproc;
+    }
+    GatewayGuardianAction::Noop
+}
+
 struct RuntimeState {
     status: SidecarStatus,
     inproc: Option<OwnedInprocGateway>,
@@ -982,6 +1021,8 @@ pub struct SidecarManager<R: Runtime> {
     state: Arc<Mutex<RuntimeState>>,
     lifecycle: Mutex<()>,
     shutting_down: AtomicBool,
+    user_stopped: AtomicBool,
+    guardian_started: AtomicBool,
 }
 
 impl<R: Runtime> SidecarManager<R> {
@@ -990,6 +1031,8 @@ impl<R: Runtime> SidecarManager<R> {
             app,
             lifecycle: Mutex::new(()),
             shutting_down: AtomicBool::new(false),
+            user_stopped: AtomicBool::new(false),
+            guardian_started: AtomicBool::new(false),
             state: Arc::new(Mutex::new(RuntimeState {
                 status: SidecarStatus::stopped(),
                 inproc: None,
@@ -997,6 +1040,111 @@ impl<R: Runtime> SidecarManager<R> {
                 lifecycle: None,
                 logs: VecDeque::new(),
             })),
+        }
+    }
+
+    /// Start the background continuity guardian once.
+    ///
+    /// - If a higher-version external Gateway evicts our in-process Gateway, we
+    ///   yield cleanly and adopt the external Gateway without interrupting it.
+    /// - When an adopted external Gateway later exits, we protectively start our
+    ///   in-process Gateway so DCC hosts and CueMesh never lose service continuity.
+    pub fn ensure_guardian(self: &Arc<Self>) {
+        if self.guardian_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let manager = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(4));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Skip immediate first tick so startup completes before probing.
+            interval.tick().await;
+            loop {
+                interval.tick().await;
+                if manager.shutting_down.load(Ordering::Acquire) {
+                    break;
+                }
+                let manager_for_tick = Arc::clone(&manager);
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    manager_for_tick.guardian_tick();
+                })
+                .await;
+            }
+        });
+    }
+
+    fn guardian_tick(&self) {
+        if self.shutting_down.load(Ordering::Acquire) || self.user_stopped.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(_guard) = self.lifecycle.try_lock() else {
+            return;
+        };
+        let Ok(args) = GatewayArguments::for_app(&self.app) else {
+            return;
+        };
+        if args.launch_mode != GatewayLaunchMode::InProcess {
+            return;
+        }
+
+        let (has_inproc, inproc_finished, has_child, current_mode) = {
+            let state = lock(&self.state);
+            let finished = state
+                .inproc
+                .as_ref()
+                .and_then(|g| g.supervisor.as_ref())
+                .is_some_and(|handle| handle.is_finished());
+            (
+                state.inproc.is_some(),
+                finished,
+                state.child.is_some(),
+                state.status.mode.clone(),
+            )
+        };
+
+        let should_probe = (has_inproc && inproc_finished) || current_mode == "external";
+        if !should_probe {
+            return;
+        }
+
+        let observation = observe_gateway(&args);
+        let action = plan_gateway_guardian_action(
+            self.user_stopped.load(Ordering::Acquire),
+            has_inproc,
+            inproc_finished,
+            has_child,
+            &current_mode,
+            observation.listener_present,
+        );
+
+        match action {
+            GatewayGuardianAction::Noop => {}
+            GatewayGuardianAction::AdoptExternal => {
+                self.push_log(
+                    "gateway",
+                    "in-process gateway yielded to external gateway; adopting external instance",
+                );
+                let mut state = lock(&self.state);
+                // Drop our yielded handle without shutting down the external listener.
+                let _ = state.inproc.take();
+                state.status = if observation.registry.state == GatewayRegistryState::Confirmed {
+                    external_status(&observation, &args)
+                } else {
+                    unverified_external_status(&observation, &args)
+                };
+                emit_status(&self.app, &state.status);
+            }
+            GatewayGuardianAction::RecoverInproc => {
+                self.push_log(
+                    "gateway",
+                    "external or previous gateway is no longer listening; recovering in-process gateway",
+                );
+                {
+                    let mut state = lock(&self.state);
+                    let _ = state.inproc.take();
+                }
+                let _ = self.start_inproc(&args);
+            }
         }
     }
 
@@ -1062,6 +1210,7 @@ impl<R: Runtime> SidecarManager<R> {
     }
 
     pub fn start(&self) -> Result<SidecarStatus, String> {
+        self.user_stopped.store(false, Ordering::Release);
         let _lifecycle = lock(&self.lifecycle);
         self.start_inner()
     }
@@ -1217,6 +1366,7 @@ impl<R: Runtime> SidecarManager<R> {
     }
 
     pub fn stop(&self) -> SidecarStatus {
+        self.user_stopped.store(true, Ordering::Release);
         let _lifecycle = lock(&self.lifecycle);
         self.stop_inner()
     }
@@ -1890,6 +2040,40 @@ mod tests {
         assert!(error.contains("remained open after shutdown"), "{error}");
         drop(listener);
         let _ = std::fs::remove_dir_all(&registry_dir);
+    }
+
+    #[test]
+    fn gateway_guardian_handles_eviction_adoption_and_protective_recovery() {
+        // 1. Healthy owned in-process gateway -> do nothing
+        assert_eq!(
+            plan_gateway_guardian_action(false, true, false, false, "inproc", true),
+            GatewayGuardianAction::Noop
+        );
+        // 2. Owned in-process gateway yielded to a higher-version external gateway -> adopt external
+        assert_eq!(
+            plan_gateway_guardian_action(false, true, true, false, "inproc", true),
+            GatewayGuardianAction::AdoptExternal
+        );
+        // 3. Owned in-process gateway exited and nothing is listening -> recover in-process
+        assert_eq!(
+            plan_gateway_guardian_action(false, true, true, false, "inproc", false),
+            GatewayGuardianAction::RecoverInproc
+        );
+        // 4. Adopted external gateway is still alive -> stay attached
+        assert_eq!(
+            plan_gateway_guardian_action(false, false, false, false, "external", true),
+            GatewayGuardianAction::Noop
+        );
+        // 5. Adopted external gateway later exits -> protectively start in-process gateway
+        assert_eq!(
+            plan_gateway_guardian_action(false, false, false, false, "external", false),
+            GatewayGuardianAction::RecoverInproc
+        );
+        // 6. User explicitly stopped gateway -> guardian stays quiet
+        assert_eq!(
+            plan_gateway_guardian_action(true, false, false, false, "external", false),
+            GatewayGuardianAction::Noop
+        );
     }
 
     #[test]

@@ -10,17 +10,20 @@ tauri-build = { version = "2.5.1", features = [] }
 
 [dependencies]
 base64 = "0.22"
-cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }
-cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }
-cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }
-cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "5fefeef42e48a043cc92930e5f31246239393cd6" }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0ef2e6acea6e2d1c2b318de4dcca4870c0b92cb9" }
+cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0ef2e6acea6e2d1c2b318de4dcca4870c0b92cb9" }
+cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0ef2e6acea6e2d1c2b318de4dcca4870c0b92cb9" }
+cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0ef2e6acea6e2d1c2b318de4dcca4870c0b92cb9" }
 agent-buddy-client = "0.3.0"
 agent-buddy-protocol = "0.3.0"
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["admin-persist-sqlite"] }
 dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
+hmac = "0.12"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 sidecarkit = "0.3.0"
 tauri = { version = "2.9.0", features = ["tray-icon", "unstable"] }
 tauri-plugin-process = "2.4.0"
@@ -30,11 +33,14 @@ tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+webview2-com = "0.39"
+windows-core = "0.62"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 default = ["custom-protocol"]
 
 [dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 tauri = { version = "2.9.0", features = ["test"] }

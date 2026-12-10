@@ -9,6 +9,7 @@ import type { DccInstance, GatewayCallEvent, GatewayRuntimeStatus } from '../../
 import { HubRoutingGraph } from './HubRoutingGraph';
 import { LiveCallStream } from './LiveCallStream';
 import DccMcpBrand from '../../components/DccMcpBrand';
+import { LiveCallPanel } from './LiveCallPanel';
 import { RecentAgents } from './RecentAgents';
 import { openCueMeshLocation, requestQuickPanelSnapshot } from './quickPanelClient';
 import {
@@ -21,7 +22,7 @@ import {
 } from './quickPanelContract';
 import './quickPanel.css';
 
-type TrayTab = 'instances' | 'skills' | 'routing' | 'calls';
+type TrayTab = 'instances' | 'skills' | 'routing' | 'calls' | 'live';
 
 const emptySnapshotCursor: QuickPanelSnapshotCursor = { snapshot: null, revision: -1 };
 
@@ -37,6 +38,7 @@ function RuntimeView({ tab, runtime, events, instances, buddyEventsCount, buddyE
   buddyEventsCount: number;
   buddyEvents: ReturnType<typeof useBuddyStore.getState>['recentEvents'];
 }) {
+  if (tab === 'live') return <LiveCallPanel />;
   if (tab === 'routing') {
     return <HubRoutingGraph state={runtime.health.reachable ? 'connected' : 'failed'} events={events} />;
   }
@@ -230,6 +232,7 @@ export default function TrayApp() {
           ['skills', `技能 ${new Set(events.map((event) => event.skill_action)).size}`],
           ['routing', '路由'],
           ['calls', `调用 ${events.length}`],
+          ['live', '通话'],
         ] as Array<[TrayTab, string]>).map(([value, label]) => (
           <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => setTab(value)}>
             {label}

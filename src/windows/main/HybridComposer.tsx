@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
@@ -43,104 +43,80 @@ import {
   resolveAgentDisplayName,
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
-import type { ChatFontPreset, ChatSkinId } from '../../types/workbench';
+import type { ChatFontPreset as ChatFontPresetId, ChatSkinId } from '../../types/workbench';
+import type { TFunction } from 'i18next';
+import { LiveCallBar } from './LiveCallBar';
+import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
+import { isLiveCallActive } from '@dcc-mcp/live-call/types';
+import { userFacingGoals } from '../../lib/autonomy';
+import { PhoneCall, PhoneOff } from 'lucide-react';
 
-export const CHAT_SKIN_PRESETS: ReadonlyArray<{
+/**
+ * Skin and font presets.
+ *
+ * Only ids and colours live here; every visible string comes from the locale
+ * catalogs (`chatSkins.*`, `chatFonts.*`) so switching language re-labels the
+ * presets without touching this file.
+ */
+export interface ChatSkinPreset {
   id: ChatSkinId;
-  label: string;
-  shortLabel: string;
-  desc: string;
   swatchBg: string;
   swatchAccent: string;
-}> = [
-  {
-    id: 'muse-calm',
-    label: 'Muse 极简沉静',
-    shortLabel: 'Muse',
-    desc: '默认 Personal Agent 风格：无框纯净正文、柔和圆角气泡与沉静输入条',
-    swatchBg: '#1c1c1e',
-    swatchAccent: '#e4e4e7',
-  },
-  {
-    id: 'antigravity-studio',
-    label: 'Antigravity 工坊',
-    shortLabel: 'Antigravity',
-    desc: '非对称对话尾角、微立体卡片与钴蓝胶囊发送键',
-    swatchBg: '#1e2026',
-    swatchAccent: '#3b82f6',
-  },
-  {
-    id: 'codex-minimal',
-    label: 'Codex 极简无框',
-    shortLabel: 'Codex',
-    desc: '无边框纯净回答正文流与圆润悬浮输入框',
-    swatchBg: '#18181b',
-    swatchAccent: '#f0f0f2',
-  },
-  {
-    id: 'graphite-dcc',
-    label: 'DCC 石墨视口',
-    shortLabel: '石墨视口',
-    desc: '10px 工程硬朗倒角与左缘导轨线，契合工业级 DCC 视口审美',
-    swatchBg: '#141517',
-    swatchAccent: '#94a3b8',
-  },
-  {
-    id: 'warm-editorial',
-    label: '暖砂手稿',
-    shortLabel: '暖砂',
-    desc: '温润纸感底色与柔和对比，适合长篇技术方案阅读',
-    swatchBg: '#242320',
-    swatchAccent: '#d6d3cd',
-  },
-  {
-    id: 'compact-td',
-    label: 'TD 紧凑终端',
-    shortLabel: 'TD 紧凑',
-    desc: '高信息密度排版与紧凑间距，同屏展示更多工具回执',
-    swatchBg: '#191a1d',
-    swatchAccent: '#a1a1aa',
-  },
+}
+
+export const CHAT_SKIN_PRESETS: ReadonlyArray<ChatSkinPreset> = [
+  { id: 'muse-calm', swatchBg: '#1c1c1e', swatchAccent: '#e4e4e7' },
+  { id: 'antigravity-studio', swatchBg: '#1e2026', swatchAccent: '#3b82f6' },
+  { id: 'codex-minimal', swatchBg: '#18181b', swatchAccent: '#f0f0f2' },
+  { id: 'graphite-dcc', swatchBg: '#141517', swatchAccent: '#94a3b8' },
+  { id: 'warm-editorial', swatchBg: '#242320', swatchAccent: '#d6d3cd' },
+  { id: 'compact-td', swatchBg: '#191a1d', swatchAccent: '#a1a1aa' },
 ];
 
-export const CHAT_FONT_PRESETS: ReadonlyArray<{
-  id: ChatFontPreset;
-  label: string;
-  shortLabel: string;
+export interface ChatFontPreset {
+  id: ChatFontPresetId;
   weightTag: string;
-  desc: string;
-}> = [
-  {
-    id: 'codex-sans',
-    label: 'Codex 标准均衡',
-    shortLabel: 'Codex',
-    weightTag: '440',
-    desc: 'Inter + Segoe UI Variable + 微软雅黑 ClearType 原生渲染',
-  },
-  {
-    id: 'antigravity-sans',
-    label: 'Antigravity 现代几何',
-    shortLabel: '现代几何',
-    weightTag: '450',
-    desc: 'Google Sans / Plus Jakarta Sans + 苹方/雅黑饱满字重',
-  },
-  {
-    id: 'crisp-medium',
-    label: '高清晰中黑增强',
-    shortLabel: '中黑增强',
-    weightTag: '500',
-    desc: '针对高分屏与多倍率缩放增强中英文笔画厚度',
-  },
+}
+
+export const CHAT_FONT_PRESETS: ReadonlyArray<ChatFontPreset> = [
+  { id: 'codex-sans', weightTag: '440' },
+  { id: 'antigravity-sans', weightTag: '450' },
+  { id: 'crisp-medium', weightTag: '500' },
 ];
+
+export function skinLabel(t: TFunction, preset: ChatSkinPreset): string {
+  return t(`chatSkins.${preset.id}.label`);
+}
+
+export function skinShortLabel(t: TFunction, preset: ChatSkinPreset): string {
+  return t(`chatSkins.${preset.id}.shortLabel`);
+}
+
+export function skinDesc(t: TFunction, preset: ChatSkinPreset): string {
+  return t(`chatSkins.${preset.id}.desc`);
+}
+
+export function fontLabel(t: TFunction, preset: ChatFontPreset): string {
+  return t(`chatFonts.${preset.id}.label`);
+}
+
+export function fontShortLabel(t: TFunction, preset: ChatFontPreset): string {
+  return t(`chatFonts.${preset.id}.shortLabel`);
+}
+
+export function fontDesc(t: TFunction, preset: ChatFontPreset): string {
+  return t(`chatFonts.${preset.id}.desc`);
+}
 
 function getEffortMeta(value: string): { hint: string; level: number } {
   const v = value.toLowerCase();
-  if (v === 'low' || v === 'minimal') return { hint: '极速响应', level: 1 };
-  if (v === 'medium') return { hint: '均衡推理', level: 2 };
-  if (v === 'high') return { hint: '深度思考', level: 3 };
-  if (v.includes('xhigh') || v.includes('extra')) return { hint: '架构推演', level: 4 };
-  if (v === 'max') return { hint: '极限算力', level: 5 };
-  return { hint: '标准推理', level: 2 };
+  if (v === 'low' || v === 'minimal') return { hint: 'effortHint.low', level: 1 };
+  if (v === 'medium') return { hint: 'effortHint.medium', level: 2 };
+  if (v === 'high') return { hint: 'effortHint.high', level: 3 };
+  if (v.includes('xhigh') || v.includes('extra')) return { hint: 'effortHint.xhigh', level: 4 };
+  if (v === 'max') return { hint: 'effortHint.max', level: 5 };
+  return { hint: 'effortHint.standard', level: 2 };
 }
 
 function EffortSignalBars({ level }: { level: number }) {
@@ -240,13 +216,27 @@ export function HybridComposer() {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const diskFileInputRef = useRef<HTMLInputElement | null>(null);
   const dictationRef = useRef<DictationSession | null>(null);
+  const {
+    phase: livePhase,
+    muted: liveMuted,
+    provider: liveProvider,
+    heard: liveHeard,
+    caption: liveCaption,
+    audioStream: liveAudioStream,
+    ringbackStyle,
+    elapsedSec: liveElapsedSec,
+    toggleCall: toggleStoreLiveCall,
+    toggleMute: toggleLiveMute,
+    cycleRingtone: cycleLiveRingtone,
+  } = useLiveCallStore();
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
     [workspaceMode, layoutOverrides],
   );
   const ongoingAutonomyTasks = useMemo(
-    () => (personalMemory?.autonomy_tasks ?? []).filter((task) => task.status !== 'completed'),
+    // System patrols stay in the Goals panel; they must not occupy the chat queue.
+    () => userFacingGoals(personalMemory?.autonomy_tasks),
     [personalMemory?.autonomy_tasks],
   );
   const primaryOngoingGoal = ongoingAutonomyTasks[0] ?? null;
@@ -527,6 +517,36 @@ export function HybridComposer() {
     });
   };
 
+  const toggleLiveCall = useCallback(async () => {
+    const liveDccSummary =
+      instances.length > 0
+        ? `Online DCC instances: ${instances
+            .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
+            .join(', ')}`
+        : 'No DCC instances currently connected';
+    await toggleStoreLiveCall({
+      sessionId: activeThread?.cuemeshSessionId ?? null,
+      agentId: activeThread?.agentId ?? leadAgentId ?? null,
+      context: `Workspace mode: ${workspaceMode}; ${liveDccSummary}`,
+      channelNotOpenMessage: t('liveCall.channelNotOpen'),
+    });
+  }, [activeThread?.agentId, activeThread?.cuemeshSessionId, instances, leadAgentId, t, toggleStoreLiveCall, workspaceMode]);
+
+  // Ctrl/⌘+Shift+M mutes, Ctrl/⌘+Shift+H hangs up — the same bindings
+  // OpenMausBot uses, so the gesture carries over between tools.
+  useEffect(() => {
+    if (!isLiveCallActive(livePhase)) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const action = resolveCallShortcut(event);
+      if (!action) return;
+      event.preventDefault();
+      if (action === 'mute') toggleLiveMute();
+      else void toggleLiveCall();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [livePhase, toggleLiveCall, toggleLiveMute]);
+
   const currentModelObj =
     modelCatalog.models.find((m) => m.value === modelCatalog.currentModel) ??
     modelCatalog.models[0];
@@ -743,6 +763,21 @@ export function HybridComposer() {
           </div>
         )}
 
+        <LiveCallBar
+          phase={livePhase}
+          muted={liveMuted}
+          provider={liveProvider}
+          agentName={agentDisplayName}
+          heard={liveHeard}
+          caption={liveCaption}
+          ringbackStyle={ringbackStyle}
+          audioStream={liveAudioStream}
+          elapsedSec={liveElapsedSec}
+          onToggleMute={toggleLiveMute}
+          onCycleRingtone={cycleLiveRingtone}
+          onHangUp={() => void toggleLiveCall()}
+        />
+
         {/* Unified Single-Surface Composer Box (Skin-aware radius, ZERO inner focus rectangle, ZERO empty scrollbar thumb!) */}
         <div
           style={
@@ -944,7 +979,7 @@ export function HybridComposer() {
           />
 
           <div className="mt-2 flex min-w-0 items-center justify-between gap-1.5 select-none">
-            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-visible">
               <div className="relative shrink-0">
                 <button
                   type="button"
@@ -1329,7 +1364,7 @@ export function HybridComposer() {
                     setModelPopoverOpen(false);
                     setSkinPopoverOpen(false);
                   }}
-                  title={`推理思考强度：${shortEffort}（${activeEffortMeta.hint}）`}
+                  title={`${t('composer.effortPopoverTitle')}: ${shortEffort} (${t(activeEffortMeta.hint)})`}
                   className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] transition-colors ${
                     effortPopoverOpen
                       ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
@@ -1372,7 +1407,7 @@ export function HybridComposer() {
                               <span>{ef.label}</span>
                             </div>
                             <span className="flex items-center gap-1.5 text-[10.5px] text-[var(--dcc-muted)]">
-                              <span>{meta.hint}</span>
+                              <span>{t(meta.hint)}</span>
                               {selected && <Check size={12} className="text-[#22c55e]" />}
                             </span>
                           </button>
@@ -1393,7 +1428,7 @@ export function HybridComposer() {
                     setModelPopoverOpen(false);
                     setEffortPopoverOpen(false);
                   }}
-                  title={`自定义对话框皮肤与字体（当前：${activeSkinPreset.label}）`}
+                  title={`${t('chatSkins.title')}: ${skinLabel(t, activeSkinPreset)}`}
                   className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2 text-[11.5px] transition-colors ${
                     skinPopoverOpen
                       ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
@@ -1401,7 +1436,7 @@ export function HybridComposer() {
                   }`}
                 >
                   <Palette size={13} />
-                  <span className="hidden 2xl:inline">{activeSkinPreset.shortLabel}</span>
+                  <span className="hidden 2xl:inline">{skinShortLabel(t, activeSkinPreset)}</span>
                 </button>
 
                 {skinPopoverOpen && (
@@ -1412,10 +1447,10 @@ export function HybridComposer() {
                     <div className="flex items-center justify-between px-2 py-1">
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--dcc-text)]">
                         <Sparkles size={12} className="text-[var(--dcc-link)]" />
-                        <span>对话气泡与输入框皮肤</span>
+                        <span>{t('chatSkins.title')}</span>
                       </span>
                       <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                        {CHAT_SKIN_PRESETS.length} 款预设
+                        {t('chatSkins.presets', { count: CHAT_SKIN_PRESETS.length })}
                       </span>
                     </div>
 
@@ -1445,10 +1480,10 @@ export function HybridComposer() {
                               </span>
                               <div className="min-w-0">
                                 <div className="truncate text-[12px] font-medium text-[var(--dcc-text)]">
-                                  {preset.label}
+                                  {skinLabel(t, preset)}
                                 </div>
                                 <div className="line-clamp-1 text-[10.5px] text-[var(--dcc-muted)]">
-                                  {preset.desc}
+                                  {skinDesc(t, preset)}
                                 </div>
                               </div>
                             </div>
@@ -1463,7 +1498,7 @@ export function HybridComposer() {
                     <div className="flex items-center justify-between px-2 py-1">
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--dcc-text)]">
                         <Type size={12} className="text-[var(--dcc-secondary)]" />
-                        <span>对话字体与笔画字重</span>
+                        <span>{t('chatFonts.title')}</span>
                       </span>
                     </div>
 
@@ -1475,14 +1510,14 @@ export function HybridComposer() {
                             key={fp.id}
                             type="button"
                             onClick={() => setChatFont(fp.id)}
-                            title={fp.desc}
+                            title={fontDesc(t, fp)}
                             className={`rounded-[8px] border px-2 py-1.5 text-center transition-colors ${
                               active
                                 ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-semibold text-[var(--dcc-text)]'
                                 : 'border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
                             }`}
                           >
-                            <div className="truncate text-[11px]">{fp.shortLabel}</div>
+                            <div className="truncate text-[11px]">{fontShortLabel(t, fp)}</div>
                             <div className="font-mono-tabular text-[9.5px] opacity-75">
                               W{fp.weightTag}
                             </div>
@@ -1577,6 +1612,26 @@ export function HybridComposer() {
                 title={t('composer.micTooltip')}
               >
                 <Mic size={14} />
+              </button>
+
+              {/* Live call: CueMesh owns the upstream realtime session and
+                  delegates every spoken utterance into the active thread. */}
+              <button
+                type="button"
+                onClick={() => void toggleLiveCall()}
+                className={`relative grid h-[28px] w-[28px] place-items-center rounded-full border transition-colors ${
+                  livePhase === 'connecting'
+                    ? 'border-[#eab308]/40 bg-[#eab308]/12 text-[#eab308]'
+                    : isLiveCallActive(livePhase)
+                      ? 'border-[#22c55e]/40 bg-[#22c55e]/15 text-[#22c55e]'
+                      : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                }`}
+                title={isLiveCallActive(livePhase) ? t('liveCall.hangUpHint') : t('liveCall.startHint')}
+              >
+                {livePhase === 'connecting' && (
+                  <span className="pointer-events-none absolute inset-0 animate-ping rounded-full border border-[#eab308]/40" />
+                )}
+                {isLiveCallActive(livePhase) ? <PhoneOff size={14} /> : <PhoneCall size={14} />}
               </button>
 
               {isRunning && canSend && (

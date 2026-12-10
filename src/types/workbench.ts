@@ -28,7 +28,7 @@ export type PersonalAgentBackend = 'claude-code' | 'codex';
 
 export type OraPhase = 'idle' | 'observe' | 'reason' | 'act' | 'verify';
 
-export type ImBotPlatform = 'feishu' | 'dingtalk' | 'wecom' | 'webhook';
+export type ImBotPlatform = 'feishu' | 'dingtalk' | 'wecom' | 'wechat' | 'webhook';
 
 export interface ServiceProbe {
   id: string;
@@ -869,11 +869,47 @@ export interface ExternalAgentMemoryItem {
 
 export type FeedLayoutMode = 'x' | 'moments' | 'xiaohongshu';
 
+export interface FeedTopicTag {
+  id: string;
+  label: string;
+  keywords: string[];
+  enabled: boolean;
+}
+
+export interface FeedSubscriptionConfig {
+  enabled: boolean;
+  channelIds: string[];
+  topicIds: string[];
+  autoPushOnRefresh: boolean;
+  maxItemsPerPush: number;
+  scheduleExpr: string;
+  lastDispatchedAt?: string | null;
+}
+
 export interface FeedPreferences {
   prompt: string;
   topics: string[];
+  topicTags?: FeedTopicTag[];
   layout: FeedLayoutMode;
   likedIds: string[];
+  subscriptions?: FeedSubscriptionConfig;
+}
+
+export interface ChannelDispatchResult {
+  bindingId: string;
+  botName: string;
+  platform: string;
+  delivered: boolean;
+  httpStatus?: number | null;
+  transport: string;
+  error?: string | null;
+}
+
+export interface FeedDispatchReport {
+  ok: boolean;
+  dispatchedAt: string;
+  itemCount: number;
+  results: ChannelDispatchResult[];
 }
 
 export interface FeedPackageCard {
@@ -913,6 +949,10 @@ export interface FeedCuratedItem {
 export interface FeedResponse {
   ok: boolean;
   fetchedAt: string;
+  fromCache?: boolean;
+  inheritedFromLegacy?: boolean;
+  freshCount?: number;
+  totalCachedCount?: number;
   preferences: FeedPreferences;
   items: FeedCuratedItem[];
 }

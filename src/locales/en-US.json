@@ -93,6 +93,7 @@
     "platformFeishu": "Feishu Bot",
     "platformDingtalk": "DingTalk Bot",
     "platformWecom": "WeCom Bot",
+    "platformWechat": "WeChat Channel",
     "platformWebhook": "Webhook Bridge",
     "boundChannelsHeader": "Bound Channels ({{count}})",
     "noBoundChannels": "No external IM bots bound to this agent yet",
@@ -359,5 +360,113 @@
     "ecosystemScope": "Manage tool and runtime updates here. The desktop app uses its own update settings.",
     "manageDesktop": "Review desktop updates",
     "ecosystemError": "The component update request failed. Check the connection to your runtime and try again."
+  },
+  "liveCall": {
+    "phaseIdle": "Live call",
+    "phaseConnecting": "Connecting…",
+    "phaseLive": "Listening…",
+    "phaseThinking": "Agent is working…",
+    "phaseEnded": "Call ended",
+    "phaseError": "Call failed",
+    "mute": "Mute",
+    "unmute": "Unmute",
+    "muted": "Muted",
+    "hangUp": "Hang up",
+    "start": "Start live call",
+    "startHint": "Start a live voice call, like a phone call",
+    "hangUpHint": "Hang up the live call",
+    "youSaid": "You",
+    "channelNotOpen": "Audio is connected but the text channel never opened",
+    "utteranceFailed": "Could not hand your request to the agent",
+    "sendFailed": "Could not send your request to the agent"
+  },
+  "ringtone": {
+    "title": "Call ringtone",
+    "description": "Played while the call is connecting. The default tones are synthesised; point at your own audio file to replace them.",
+    "current": "Current",
+    "classic": "Ringback",
+    "melody": "Melody",
+    "custom": "Custom",
+    "off": "Silent",
+    "preview": "Preview",
+    "previewing": "Playing…",
+    "placeholder": "C:\\tones\\ring.mp3 or https://.../ring.mp3",
+    "save": "Save",
+    "remove": "Remove",
+    "invalid": "Use a .mp3 / .wav / .ogg / .m4a / .aac / .flac / .opus file, or an audio URL"
+  },
+  "debugBridge": {
+    "title": "Automation debug bridge",
+    "on": "On",
+    "off": "Off",
+    "description": "When enabled, other tools on this machine can connect to and drive this client over CDP for automated testing.",
+    "devBuild": "This is a development build, so it is on by default.",
+    "releaseBuild": "A released build needs this switched on manually and a restart.",
+    "endpoint": "Endpoint",
+    "port": "Port",
+    "saved": "Saved. It applies after a restart.",
+    "enable": "Enable bridge",
+    "disable": "Disable bridge",
+    "restartNow": "Restart now"
+  },
+  "chatSkins": {
+    "title": "Chat bubbles and composer skin",
+    "presets": "{{count}} presets",
+    "muse-calm": {
+      "label": "Muse Calm",
+      "shortLabel": "Muse",
+      "desc": "Default Personal Agent look: frameless body, soft rounded bubbles and a calm input bar"
+    },
+    "antigravity-studio": {
+      "label": "Antigravity Studio",
+      "shortLabel": "Antigravity",
+      "desc": "Asymmetric bubble tails, subtle raised cards and a cobalt send pill"
+    },
+    "codex-minimal": {
+      "label": "Codex Frameless",
+      "shortLabel": "Codex",
+      "desc": "Borderless answer stream with a rounded floating input"
+    },
+    "graphite-dcc": {
+      "label": "DCC Graphite",
+      "shortLabel": "Graphite",
+      "desc": "Hard 10px corners and a left rail line, tuned for industrial DCC viewports"
+    },
+    "warm-editorial": {
+      "label": "Warm Editorial",
+      "shortLabel": "Editorial",
+      "desc": "Paper-toned background with gentle contrast, good for long technical reading"
+    },
+    "compact-td": {
+      "label": "TD Compact",
+      "shortLabel": "TD",
+      "desc": "High information density and tight spacing to show more tool receipts per screen"
+    }
+  },
+  "chatFonts": {
+    "title": "Chat typography and stroke weight",
+    "codex-sans": {
+      "label": "Codex Balanced",
+      "shortLabel": "Codex",
+      "desc": "Inter + Segoe UI Variable + Microsoft YaHei with native ClearType rendering"
+    },
+    "antigravity-sans": {
+      "label": "Antigravity Geometric",
+      "shortLabel": "Geometric",
+      "desc": "Google Sans / Plus Jakarta Sans with full PingFang and YaHei weights"
+    },
+    "crisp-medium": {
+      "label": "Crisp Medium",
+      "shortLabel": "Medium",
+      "desc": "Thicker Latin and CJK strokes for high-DPI and multi-scale displays"
+    }
+  },
+  "effortHint": {
+    "low": "Fast reply",
+    "medium": "Balanced",
+    "high": "Deep thinking",
+    "xhigh": "Architecture",
+    "max": "Maximum",
+    "standard": "Standard"
   }
-}
+}

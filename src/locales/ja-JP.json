@@ -93,6 +93,7 @@
     "platformFeishu": "Feishu Bot",
     "platformDingtalk": "DingTalk Bot",
     "platformWecom": "WeCom Bot",
+    "platformWechat": "WeChat チャネル",
     "platformWebhook": "Webhook ブリッジ",
     "boundChannelsHeader": "連携済みチャネル ({{count}})",
     "noBoundChannels": "外部 IM Bot はまだ紐付けられていません",
@@ -359,5 +360,113 @@
     "ecosystemScope": "ツールとランタイムの更新を管理します。デスクトップアプリの更新は専用の設定で管理します。",
     "manageDesktop": "デスクトップの更新を確認",
     "ecosystemError": "コンポーネントの更新リクエストに失敗しました。ランタイムへの接続を確認してから、もう一度お試しください。"
+  },
+  "liveCall": {
+    "phaseIdle": "ライブ通話",
+    "phaseConnecting": "接続中…",
+    "phaseLive": "聞いています…",
+    "phaseThinking": "Agent が処理中…",
+    "phaseEnded": "通話が終了しました",
+    "phaseError": "通話エラー",
+    "mute": "ミュート",
+    "unmute": "ミュート解除",
+    "muted": "ミュート中",
+    "hangUp": "通話終了",
+    "start": "ライブ通話を開始",
+    "startHint": "ライブ音声通話を開始（電話のように）",
+    "hangUpHint": "ライブ通話を終了",
+    "youSaid": "あなた",
+    "channelNotOpen": "音声は接続しましたがテキストチャネルが開いていません",
+    "utteranceFailed": "Agent に依頼を渡せませんでした",
+    "sendFailed": "音声を Agent に渡せませんでした"
+  },
+  "ringtone": {
+    "title": "通話メロディ",
+    "description": "発信中に再生される音です。既定は合成音で、自分の音声ファイルに置き換えられます。",
+    "current": "現在",
+    "classic": "呼び出し音",
+    "melody": "メロディ",
+    "custom": "カスタム",
+    "off": "無音",
+    "preview": "試聴",
+    "previewing": "再生中…",
+    "placeholder": "C:\\tones\\ring.mp3 または https://.../ring.mp3",
+    "save": "保存",
+    "remove": "削除",
+    "invalid": ".mp3 / .wav / .ogg / .m4a / .aac / .flac / .opus ファイル、または音声 URL を指定してください"
+  },
+  "debugBridge": {
+    "title": "自動化デバッグブリッジ",
+    "on": "オン",
+    "off": "オフ",
+    "description": "有効にすると、この端末の他のツールが CDP で接続してこのクライアントを操作できます。自動テスト用です。",
+    "devBuild": "これは開発ビルドなので既定でオンです。",
+    "releaseBuild": "製品版では手動で有効にし、再起動が必要です。",
+    "endpoint": "エンドポイント",
+    "port": "ポート",
+    "saved": "保存しました。再起動後に反映されます。",
+    "enable": "ブリッジを有効化",
+    "disable": "ブリッジを無効化",
+    "restartNow": "今すぐ再起動"
+  },
+  "chatSkins": {
+    "title": "チャットバブルと入力欄のスキン",
+    "presets": "{{count}} 個のプリセット",
+    "muse-calm": {
+      "label": "Muse ミニマル",
+      "shortLabel": "Muse",
+      "desc": "既定の Personal Agent スタイル：枠なし本文、柔らかい角丸バブル、落ち着いた入力欄"
+    },
+    "antigravity-studio": {
+      "label": "Antigravity スタジオ",
+      "shortLabel": "Antigravity",
+      "desc": "非対称な吹き出し、立体的なカード、コバルトの送信ピル"
+    },
+    "codex-minimal": {
+      "label": "Codex フレームレス",
+      "shortLabel": "Codex",
+      "desc": "枠なしの回答本文と丸みのある浮遊入力欄"
+    },
+    "graphite-dcc": {
+      "label": "DCC グラファイト",
+      "shortLabel": "グラファイト",
+      "desc": "10px の角と左レール線、産業向け DCC ビューポートに調和"
+    },
+    "warm-editorial": {
+      "label": "ウォーム原稿",
+      "shortLabel": "原稿",
+      "desc": "紙のような色調と柔らかいコントラスト、長文の技術文書に最適"
+    },
+    "compact-td": {
+      "label": "TD コンパクト",
+      "shortLabel": "TD",
+      "desc": "高密度な組版と狭い余白で、ツール結果をより多く表示"
+    }
+  },
+  "chatFonts": {
+    "title": "チャットの書体とウェイト",
+    "codex-sans": {
+      "label": "Codex バランス",
+      "shortLabel": "Codex",
+      "desc": "Inter + Segoe UI Variable + 微软雅黑、ClearType ネイティブ描画"
+    },
+    "antigravity-sans": {
+      "label": "Antigravity ジオメトリック",
+      "shortLabel": "ジオメトリック",
+      "desc": "Google Sans / Plus Jakarta Sans + 苹方/雅黑の豊かなウェイト"
+    },
+    "crisp-medium": {
+      "label": "クリアミディアム",
+      "shortLabel": "ミディアム",
+      "desc": "高 DPI と複数スケール向けに欧文と中文の線を太く"
+    }
+  },
+  "effortHint": {
+    "low": "高速応答",
+    "medium": "バランス推論",
+    "high": "深い思考",
+    "xhigh": "アーキテクチャ",
+    "max": "最大",
+    "standard": "標準推論"
   }
-}
+}
