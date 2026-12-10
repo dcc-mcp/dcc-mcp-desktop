@@ -126,14 +126,14 @@ mod tests {
     #[test]
     fn a_gateway_taking_over_the_backend_is_reported_as_misconfigured() {
         let config = json!({
-            "model_provider": "magpie",
-            "openai_base_url": "http://127.0.0.1:3425/backend-api/codex"
+            "model_provider": "local-gateway",
+            "openai_base_url": "http://127.0.0.1:8080/backend-api/codex"
         });
         let verdict = evaluate(&chatgpt(), &config);
         assert_eq!(verdict.code(), "provider_misconfigured");
         let message = verdict.message();
-        assert!(message.contains("magpie"));
-        assert!(message.contains("127.0.0.1:3425"));
+        assert!(message.contains("local-gateway"));
+        assert!(message.contains("127.0.0.1:8080"));
     }
 
     #[test]

@@ -59,8 +59,7 @@ Then open the tray panel and press the phone button in the header. The first
 press asks for microphone permission; deny it and the panel shows the error
 instead of pretending to call.
 
-The binary path follows `CARGO_TARGET_DIR` if you set one (this machine builds
-into `P:\monica\.cargo-target`).
+The binary path follows `CARGO_TARGET_DIR` if you set one.
 
 ## Tests
 
