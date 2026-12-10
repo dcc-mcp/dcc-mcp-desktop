@@ -53,7 +53,7 @@ import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
-import { PhoneCall, PhoneOff } from 'lucide-react';
+import { AudioLines, Crosshair, Globe, PhoneCall } from 'lucide-react';
 
 /**
  * Skin and font presets.
@@ -227,6 +227,7 @@ export function HybridComposer() {
     provider: liveProvider,
     heard: liveHeard,
     caption: liveCaption,
+    transcriptTurns: liveTranscriptTurns,
     audioStream: liveAudioStream,
     ringbackStyle,
     elapsedSec: liveElapsedSec,
@@ -783,6 +784,7 @@ export function HybridComposer() {
           agentName={agentDisplayName}
           heard={liveHeard}
           caption={liveCaption}
+          transcriptTurns={liveTranscriptTurns}
           ringbackStyle={ringbackStyle}
           audioStream={liveAudioStream}
           elapsedSec={liveElapsedSec}
@@ -791,6 +793,7 @@ export function HybridComposer() {
           onToggleExpanded={toggleLiveExpanded}
           onCycleRingtone={cycleLiveRingtone}
           onHangUp={() => void toggleLiveCall()}
+          onOpenWebLink={(url, label) => openBrowserTab(url, label)}
         />
 
         {/* Unified Single-Surface Composer Box (Skin-aware radius, ZERO inner focus rectangle, ZERO empty scrollbar thumb!) */}
@@ -807,18 +810,53 @@ export function HybridComposer() {
           }
           className="relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
         >
-          {quotedSelection && (
-            <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2.5 py-1.5 text-[11.5px] text-[var(--dcc-secondary)]">
-              <span className="truncate">↳ {quotedSelection}</span>
-              <button
-                type="button"
-                onClick={() => setQuotedSelection(null)}
-                className="text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
-              >
-                <X size={13} />
-              </button>
-            </div>
-          )}
+          {quotedSelection && (() => {
+            const urlMatch = quotedSelection.match(/\((https?:\/\/[^\s)]+)\)/);
+            const urlStr = urlMatch?.[1] || '';
+            let hostLabel = '';
+            if (urlStr) {
+              try {
+                hostLabel = new URL(urlStr).host;
+              } catch {
+                hostLabel = urlStr;
+              }
+            }
+            const cleanSnippet = urlMatch
+              ? quotedSelection.replace(urlMatch[0], '').trim()
+              : quotedSelection.trim();
+            const isElementQuote = /^<[a-z0-9_-]+>/i.test(cleanSnippet) || Boolean(urlStr);
+            return (
+              <div className="mb-2 flex items-center gap-1.5">
+                <div className="inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-[8px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2 py-1 text-[11.5px] text-[var(--dcc-secondary)]">
+                  {isElementQuote ? (
+                    <Crosshair size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                  ) : (
+                    <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                  )}
+                  <span className="min-w-0 truncate font-medium text-[var(--dcc-text)]">
+                    {cleanSnippet || hostLabel}
+                  </span>
+                  {hostLabel && (
+                    <button
+                      type="button"
+                      onClick={() => openBrowserTab(urlStr, hostLabel)}
+                      title={urlStr}
+                      className="shrink-0 rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                    >
+                      {hostLabel}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setQuotedSelection(null)}
+                    className="ml-0.5 shrink-0 rounded p-0.5 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  >
+                    <X size={11.5} />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {(pendingImages.length > 0 ||
             pendingFeedRefs.length > 0 ||
@@ -1645,19 +1683,19 @@ export function HybridComposer() {
               <button
                 type="button"
                 onClick={() => void toggleLiveCall()}
-                className={`relative grid h-[28px] w-[28px] place-items-center rounded-full border transition-colors ${
+                className={`relative grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
                   livePhase === 'connecting'
-                    ? 'border-[#eab308]/40 bg-[#eab308]/12 text-[#eab308]'
+                    ? 'bg-[#eab308]/12 text-[#eab308]'
                     : isLiveCallActive(livePhase)
-                      ? 'border-[#22c55e]/40 bg-[#22c55e]/15 text-[#22c55e]'
-                      : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                      ? 'bg-[#22c55e]/12 text-[#22c55e] hover:bg-[#22c55e]/20'
+                      : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                 }`}
                 title={isLiveCallActive(livePhase) ? t('liveCall.hangUpHint') : t('liveCall.startHint')}
               >
                 {livePhase === 'connecting' && (
                   <span className="pointer-events-none absolute inset-0 animate-ping rounded-full border border-[#eab308]/40" />
                 )}
-                {isLiveCallActive(livePhase) ? <PhoneOff size={14} /> : <PhoneCall size={14} />}
+                {isLiveCallActive(livePhase) ? <AudioLines size={14} /> : <PhoneCall size={14} />}
               </button>
 
               {isRunning && canSend && (

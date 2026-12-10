@@ -1,15 +1,15 @@
-import { memo, useEffect, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Maximize2,
+  ChevronDown,
+  ChevronUp,
+  MessageSquareText,
   Mic,
   MicOff,
-  Minimize2,
   Music,
   PhoneOff,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import { hintFor } from '@dcc-mcp/live-call/shortcuts';
 import {
@@ -18,6 +18,8 @@ import {
   type LiveCallPhase,
 } from '@dcc-mcp/live-call/types';
 import type { RingbackStyle } from '@dcc-mcp/live-call/ringback';
+import type { LiveCallTranscriptTurn } from '../../stores/useLiveCallStore';
+import { RichMarkdown } from '../../components/RichMarkdown';
 
 interface LiveCallBarProps {
   phase: LiveCallPhase;
@@ -28,6 +30,7 @@ interface LiveCallBarProps {
   agentName: string;
   heard: string;
   caption: string;
+  transcriptTurns: LiveCallTranscriptTurn[];
   ringbackStyle: RingbackStyle;
   audioStream: MediaStream | null;
   elapsedSec: number;
@@ -36,6 +39,7 @@ interface LiveCallBarProps {
   onToggleExpanded: () => void;
   onCycleRingtone: () => void;
   onHangUp: () => void;
+  onOpenWebLink?: (url: string, label?: string) => void;
 }
 
 const PHASE_I18N_KEY: Record<LiveCallPhase, string> = {
@@ -55,8 +59,7 @@ function formatDuration(seconds: number): string {
 
 /**
  * 5-bar matte equalizer reacting to real microphone energy via Web Audio
- * AnalyserNode, falling back to a calm rhythmic pulse while dialling or
- * thinking. Uses matte surface colours only (no glow or gradients).
+ * AnalyserNode (throttled to <=20fps inside React.memo leaf).
  */
 const LiveVoiceWave = memo(function LiveVoiceWave({
   phase,
@@ -109,15 +112,14 @@ const LiveVoiceWave = memo(function LiveVoiceWave({
         analyser.getByteFrequencyData(freqData);
         const sample = (idx: number) => {
           const v = freqData ? freqData[idx] ?? 0 : 0;
-          return Math.max(4, Math.min(18, Math.round(4 + (v / 255) * 14)));
+          return Math.max(4, Math.min(16, Math.round(4 + (v / 255) * 12)));
         };
         setBars([sample(1), sample(3), sample(5), sample(7), sample(9)]);
       } else {
-        // Gentle phone-call breathing rhythm during connecting / thinking.
-        const amp = phase === 'connecting' ? 4.5 : 3.5;
+        const amp = phase === 'connecting' ? 4 : 3;
         const base = 6;
         const calc = (offset: number) =>
-          Math.max(4, Math.min(16, Math.round(base + Math.sin(tick + offset) * amp)));
+          Math.max(4, Math.min(14, Math.round(base + Math.sin(tick + offset) * amp)));
         setBars([calc(0), calc(0.8), calc(1.6), calc(2.4), calc(3.2)]);
       }
     };
@@ -134,23 +136,19 @@ const LiveVoiceWave = memo(function LiveVoiceWave({
     };
   }, [phase, muted, stream]);
 
-  const barTone =
-    muted
-      ? 'bg-[var(--dcc-muted)]/45'
-      : phase === 'connecting' || phase === 'thinking'
-        ? 'bg-[#eab308]/85'
-        : 'bg-[#22c55e]/90';
+  const barTone = muted
+    ? 'bg-[var(--dcc-muted)]/45'
+    : phase === 'connecting' || phase === 'thinking'
+      ? 'bg-[#eab308]/85'
+      : 'bg-[#22c55e]/90';
 
   return (
-    <span
-      className="inline-flex h-[18px] items-center gap-[2.5px] px-0.5"
-      aria-hidden="true"
-    >
+    <span className="inline-flex h-[16px] shrink-0 items-center gap-[2px] px-0.5" aria-hidden="true">
       {bars.map((height, idx) => (
         <span
           key={idx}
           style={{ height: `${height}px` }}
-          className={`w-[2.5px] rounded-full transition-[height] duration-75 ${barTone}`}
+          className={`w-[2px] rounded-full transition-[height] duration-75 ${barTone}`}
         />
       ))}
     </span>
@@ -166,6 +164,7 @@ export const LiveCallBar = memo(function LiveCallBar({
   agentName,
   heard,
   caption,
+  transcriptTurns,
   ringbackStyle,
   audioStream,
   elapsedSec,
@@ -174,157 +173,36 @@ export const LiveCallBar = memo(function LiveCallBar({
   onToggleExpanded,
   onCycleRingtone,
   onHangUp,
+  onOpenWebLink,
 }: LiveCallBarProps) {
   const { t } = useTranslation();
-
-  if (!isLiveCallVisible(phase)) return null;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const active = isLiveCallActive(phase);
   const isError = phase === 'error';
+  // Automatically reveal live streaming text output whenever speaker is muted (silent mode)
+  // or when the user explicitly expands the voice transcript panel.
+  const showTextDrawer = active && (speakerMuted || expanded);
 
-  if (expanded && active) {
-    return (
-      <div
-        role="status"
-        aria-live="polite"
-        className="mb-2.5 overflow-hidden rounded-[18px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-3.5 text-[12px] text-[var(--dcc-secondary)]"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              className={`h-2.5 w-2.5 shrink-0 rounded-full ${
-                phase === 'live'
-                  ? muted
-                    ? 'bg-[var(--dcc-muted)]'
-                    : 'animate-pulse bg-[#22c55e]'
-                  : 'animate-pulse bg-[#eab308]'
-              }`}
-            />
-            <span className="truncate text-[13px] font-semibold text-[var(--dcc-text)]">
-              {agentName}
-            </span>
-            {provider && (
-              <span className="rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-1.5 py-0.5 font-mono-tabular text-[9.5px] uppercase tracking-wide text-[var(--dcc-muted)]">
-                {provider}
-              </span>
-            )}
-            {(phase === 'live' || phase === 'thinking') && (
-              <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                {formatDuration(elapsedSec)}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={onToggleExpanded}
-            title={t('liveCall.collapseCard', 'Collapse voice card')}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-[var(--dcc-divider)] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          >
-            <Minimize2 size={12} />
-          </button>
-        </div>
+  useEffect(() => {
+    if (!showTextDrawer || !scrollRef.current) return;
+    scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [showTextDrawer, transcriptTurns, heard, caption]);
 
-        <div className="my-3 flex flex-col items-center justify-center gap-2 rounded-[14px] border border-[var(--dcc-divider)]/70 bg-[var(--dcc-canvas)] px-4 py-4 text-center">
-          <LiveVoiceWave phase={phase} muted={muted} stream={audioStream} />
-          <div className="text-[12.5px] font-medium text-[var(--dcc-text)]">
-            {phase === 'live'
-              ? muted
-                ? t('liveCall.muted')
-                : t('liveCall.listeningPrompt', 'Listening. Ask anything.')
-              : t(PHASE_I18N_KEY[phase])}
-          </div>
-          {heard ? (
-            <div className="max-w-full text-[11.5px] text-[var(--dcc-muted)]">
-              <span className="font-medium text-[var(--dcc-secondary)]">
-                {t('liveCall.youSaid')}:
-              </span>{' '}
-              {heard}
-            </div>
-          ) : null}
-          {caption ? (
-            <div className="max-h-[110px] w-full overflow-y-auto text-[12px] leading-relaxed text-[var(--dcc-text)]">
-              {caption}
-            </div>
-          ) : null}
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            {phase === 'connecting' && (
-              <button
-                type="button"
-                onClick={onCycleRingtone}
-                title={t('ringtone.title')}
-                className="inline-flex h-[28px] items-center gap-1.5 rounded-full border border-[var(--dcc-divider)] px-2.5 text-[11px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-              >
-                <Music size={12} />
-                <span>{t(`ringtone.${ringbackStyle}`)}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onToggleSpeakerMute}
-              aria-pressed={speakerMuted}
-              title={
-                speakerMuted
-                  ? t('liveCall.unmuteSpeaker', 'Unmute speaker')
-                  : t('liveCall.muteSpeaker', 'Mute speaker')
-              }
-              className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11px] transition-colors ${
-                speakerMuted
-                  ? 'border-[#7f1d1d]/60 bg-[#2a1f22] text-[#f0a3a3]'
-                  : 'border-[var(--dcc-divider)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              {speakerMuted ? <VolumeX size={12} /> : <Volume2 size={12} />}
-              <span>
-                {speakerMuted
-                  ? t('liveCall.speakerMuted', 'Speaker off')
-                  : t('liveCall.speakerOn', 'Speaker')}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={onToggleMute}
-              aria-pressed={muted}
-              aria-keyshortcuts={hintFor('mute').aria}
-              title={`${muted ? t('liveCall.unmute') : t('liveCall.mute')} (${hintFor('mute').text})`}
-              className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11px] transition-colors ${
-                muted
-                  ? 'border-[#7f1d1d]/60 bg-[#2a1f22] text-[#f0a3a3]'
-                  : 'border-[var(--dcc-divider)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              {muted ? <MicOff size={12} /> : <Mic size={12} />}
-              <span>{muted ? t('liveCall.muted') : t('liveCall.mute')}</span>
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={onHangUp}
-            aria-keyshortcuts={hintFor('hangUp').aria}
-            title={`${t('liveCall.hangUp')} (${hintFor('hangUp').text})`}
-            className="inline-flex h-[28px] items-center gap-1.5 rounded-full border border-[#7f1d1d]/70 bg-[#2c1618] px-3 text-[11px] font-medium text-[#fca5a5] transition-colors hover:bg-[#3f1d20]"
-          >
-            <PhoneOff size={12} />
-            <span>{t('liveCall.hangUp')}</span>
-          </button>
-        </div>
-      </div>
-    );
-  }
+  if (!isLiveCallVisible(phase)) return null;
 
   return (
     <div
       role="status"
       aria-live="polite"
-      className={`mb-2 overflow-hidden rounded-[14px] border px-3 py-2 text-[11.5px] transition-colors ${
+      className={`mb-2 overflow-hidden rounded-[14px] border transition-colors ${
         isError
-          ? 'border-[#7f1d1d] bg-[#2a1414] text-[#fecaca]'
-          : 'border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)]'
+          ? 'border-[#ef4444]/35 bg-[#ef4444]/[0.06] text-[#ef4444]'
+          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] text-[var(--dcc-secondary)]'
       }`}
     >
-      <div className="flex items-center gap-2.5">
+      {/* Sleek single-row matte voice control bar */}
+      <div className="flex items-center gap-2 px-3 py-1.5 text-[11.5px]">
         <span
           className={`h-2 w-2 shrink-0 rounded-full ${
             phase === 'live'
@@ -335,27 +213,31 @@ export const LiveCallBar = memo(function LiveCallBar({
                 ? 'animate-pulse bg-[#eab308]'
                 : isError
                   ? 'bg-[#ef4444]'
-                  : 'bg-[#71717a]'
+                  : 'bg-[var(--dcc-muted)]'
           }`}
         />
 
         {active && <LiveVoiceWave phase={phase} muted={muted} stream={audioStream} />}
 
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span
             className={`truncate font-medium ${
-              isError ? 'text-[#fecaca]' : 'text-[var(--dcc-text)]'
+              isError ? 'text-[#ef4444]' : 'text-[var(--dcc-text)]'
             }`}
           >
-            {agentName} · {t(PHASE_I18N_KEY[phase])}
+            {agentName}
+          </span>
+          <span className="shrink-0 text-[var(--dcc-muted)]">·</span>
+          <span className="truncate text-[11px] text-[var(--dcc-muted)]">
+            {muted && phase === 'live' ? t('liveCall.muted') : t(PHASE_I18N_KEY[phase])}
           </span>
           {provider && active && (
-            <span className="hidden rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-1.5 py-0.5 font-mono-tabular text-[9.5px] uppercase tracking-wide text-[var(--dcc-muted)] sm:inline">
+            <span className="hidden shrink-0 font-mono-tabular text-[10px] uppercase tracking-wide text-[var(--dcc-subtle)] sm:inline">
               {provider}
             </span>
           )}
           {(phase === 'live' || phase === 'thinking') && (
-            <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+            <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
               {formatDuration(elapsedSec)}
             </span>
           )}
@@ -368,12 +250,14 @@ export const LiveCallBar = memo(function LiveCallBar({
                 type="button"
                 onClick={onCycleRingtone}
                 title={t('ringtone.title')}
-                className="inline-flex h-[24px] items-center gap-1 rounded-full border border-[var(--dcc-divider)] px-2 text-[10.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                <Music size={11} />
+                <Music size={12} />
                 <span className="hidden sm:inline">{t(`ringtone.${ringbackStyle}`)}</span>
               </button>
             )}
+
+            {/* Speaker mute -> auto-engages Silent Live Text Output mode */}
             <button
               type="button"
               onClick={onToggleSpeakerMute}
@@ -381,67 +265,145 @@ export const LiveCallBar = memo(function LiveCallBar({
               title={
                 speakerMuted
                   ? t('liveCall.unmuteSpeaker', 'Unmute speaker')
-                  : t('liveCall.muteSpeaker', 'Mute speaker')
+                  : t('liveCall.muteSpeaker', 'Mute speaker (switch to live text output)')
               }
-              className={`inline-flex h-[24px] w-[24px] items-center justify-center rounded-full border transition-colors ${
+              className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full transition-colors ${
                 speakerMuted
-                  ? 'border-[#7f1d1d]/60 bg-[#2a1f22] text-[#f0a3a3]'
-                  : 'border-[var(--dcc-divider)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  ? 'bg-[var(--dcc-active)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)]'
+                  : 'w-[26px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              {speakerMuted ? <VolumeX size={11} /> : <Volume2 size={11} />}
+              {speakerMuted ? <VolumeX size={12.5} /> : <Volume2 size={12.5} />}
+              {speakerMuted && (
+                <span className="hidden sm:inline">
+                  {t('liveCall.silentTextMode', 'Text')}
+                </span>
+              )}
             </button>
+
             <button
               type="button"
               onClick={onToggleMute}
               aria-pressed={muted}
               aria-keyshortcuts={hintFor('mute').aria}
               title={`${muted ? t('liveCall.unmute') : t('liveCall.mute')} (${hintFor('mute').text})`}
-              className={`inline-flex h-[24px] items-center gap-1 rounded-full border px-2 text-[10.5px] transition-colors ${
+              className={`inline-flex h-[26px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full transition-colors ${
                 muted
-                  ? 'border-[#7f1d1d]/60 bg-[#2a1f22] text-[#f0a3a3]'
-                  : 'border-[var(--dcc-divider)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  ? 'bg-[#ef4444]/12 px-2.5 text-[11px] font-medium text-[#ef4444]'
+                  : 'w-[26px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              {muted ? <MicOff size={11} /> : <Mic size={11} />}
-              <span className="hidden sm:inline">
-                {muted ? t('liveCall.muted') : t('liveCall.mute')}
-              </span>
+              {muted ? <MicOff size={12.5} /> : <Mic size={12.5} />}
+              {muted && <span className="hidden sm:inline">{t('liveCall.muted')}</span>}
             </button>
-            <button
-              type="button"
-              onClick={onToggleExpanded}
-              title={t('liveCall.expandCard', 'Expand voice card')}
-              className="inline-flex h-[24px] w-[24px] items-center justify-center rounded-full border border-[var(--dcc-divider)] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            >
-              <Maximize2 size={11} />
-            </button>
+
+            {!speakerMuted && (
+              <button
+                type="button"
+                onClick={onToggleExpanded}
+                title={
+                  expanded
+                    ? t('liveCall.collapseCard', 'Collapse transcript')
+                    : t('liveCall.expandCard', 'Expand transcript')
+                }
+                className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                {expanded ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onHangUp}
               aria-keyshortcuts={hintFor('hangUp').aria}
               title={`${t('liveCall.hangUp')} (${hintFor('hangUp').text})`}
-              className="inline-flex h-[24px] items-center gap-1 rounded-full border border-[#7f1d1d]/70 bg-[#2c1618] px-2.5 text-[10.5px] font-medium text-[#fca5a5] transition-colors hover:bg-[#3f1d20]"
+              className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#ef4444]/12 px-2.5 text-[11px] font-medium text-[#ef4444] transition-colors hover:bg-[#ef4444]/20"
             >
-              <X size={11} />
-              <span>{t('liveCall.hangUp')}</span>
+              <PhoneOff size={11.5} />
+              <span className="hidden sm:inline">{t('liveCall.hangUp')}</span>
             </button>
           </div>
         )}
       </div>
 
-      {(heard || caption) && (
-        <div className="mt-2 space-y-1 border-t border-[var(--dcc-divider)]/80 pt-1.5">
-          {heard ? (
+      {/* Live Streaming Text Output Drawer (auto-opened when speaker is muted or expanded) */}
+      {showTextDrawer && (
+        <div className="border-t border-[var(--dcc-divider)]/80 bg-[var(--dcc-canvas)]/70">
+          {speakerMuted && (
+            <div className="flex items-center gap-1.5 border-b border-[var(--dcc-divider)]/60 px-3 py-1 text-[10.5px] text-[var(--dcc-muted)]">
+              <MessageSquareText size={11} className="shrink-0 opacity-80" />
+              <span className="truncate">
+                {t(
+                  'liveCall.silentTextHint',
+                  'Speaker muted — responses stream here in live text',
+                )}
+              </span>
+            </div>
+          )}
+
+          <div
+            ref={scrollRef}
+            className="max-h-[210px] space-y-2 overflow-y-auto px-3 py-2.5 text-[12.5px] leading-relaxed"
+          >
+            {transcriptTurns.length === 0 ? (
+              <div className="py-2 text-center text-[11.5px] text-[var(--dcc-muted)]">
+                {phase === 'thinking'
+                  ? t('liveCall.phaseThinking')
+                  : heard
+                    ? heard
+                    : t('liveCall.waitingReply', 'Listening — spoken replies will appear here.')}
+              </div>
+            ) : (
+              transcriptTurns.map((turn) =>
+                turn.role === 'user' ? (
+                  <div key={turn.id} className="flex justify-end">
+                    <div className="max-w-[85%] rounded-[12px] bg-[var(--dcc-active)] px-2.5 py-1.5 text-[12px] text-[var(--dcc-text)]">
+                      {turn.text}
+                    </div>
+                  </div>
+                ) : (
+                  <div key={turn.id} className="flex justify-start">
+                    <div className="min-w-0 max-w-full text-[12.5px] text-[var(--dcc-text)]">
+                      <RichMarkdown
+                        content={turn.text}
+                        variant="assistant"
+                        onOpenWebLink={onOpenWebLink}
+                      />
+                      {turn.streaming && (
+                        <span className="ml-1 inline-block h-2 w-2 animate-pulse rounded-full bg-[var(--dcc-muted)] align-middle" />
+                      )}
+                    </div>
+                  </div>
+                ),
+              )
+            )}
+            {heard &&
+              transcriptTurns[transcriptTurns.length - 1]?.text !== heard.trim() && (
+                <div className="flex justify-end">
+                  <div className="max-w-[85%] rounded-[12px] border border-dashed border-[var(--dcc-border-strong)] px-2.5 py-1 text-[11.5px] text-[var(--dcc-muted)]">
+                    {heard}
+                  </div>
+                </div>
+              )}
+          </div>
+        </div>
+      )}
+
+      {/* Subtle inline 1-line subtitle when compact (speaker ON, collapsed) or error detail */}
+      {!showTextDrawer && (heard || caption) && (
+        <div className="border-t border-[var(--dcc-divider)]/70 px-3 py-1.5 text-[11.5px]">
+          {heard && !isError ? (
             <div className="truncate text-[11px] text-[var(--dcc-muted)]">
-              <span className="font-medium text-[var(--dcc-secondary)]">{t('liveCall.youSaid')}:</span>{' '}
+              <span className="font-medium text-[var(--dcc-secondary)]">
+                {t('liveCall.youSaid')}:
+              </span>{' '}
               {heard}
             </div>
           ) : null}
           {caption ? (
             <div
-              className={`line-clamp-3 text-[11.5px] leading-relaxed ${
-                isError ? 'text-[#fecaca]' : 'text-[var(--dcc-text)]'
+              className={`line-clamp-2 leading-relaxed ${
+                isError ? 'text-[#ef4444]' : 'text-[var(--dcc-text)]'
               }`}
             >
               {caption}

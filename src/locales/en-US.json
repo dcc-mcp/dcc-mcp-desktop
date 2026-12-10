@@ -385,7 +385,10 @@
     "muteSpeaker": "Mute speaker",
     "unmuteSpeaker": "Unmute speaker",
     "speakerMuted": "Speaker off",
-    "speakerOn": "Speaker"
+    "speakerOn": "Speaker",
+    "silentTextMode": "Text",
+    "silentTextHint": "Speaker muted — responses stream here in live text",
+    "waitingReply": "Listening — spoken replies will appear here."
   },
   "projectBar": {
     "thisComputer": "This Computer",
@@ -395,7 +398,11 @@
     "worktreePlaceholder": "Optional worktree path",
     "clear": "Clear",
     "apply": "Apply",
-    "recent": "Recent"
+    "recent": "Recent",
+    "pathPlaceholder": "Search or paste folder path...",
+    "locationPlaceholder": "Filter locations...",
+    "cloud": "Cloud",
+    "defaultEnv": "Default environment"
   },
   "importer": {
     "buttonLabel": "Import",
@@ -418,7 +425,15 @@
   "browser": {
     "askElement": "Ask Agent",
     "askElementHint": "Point to a webpage element to comment or ask Agent (Ctrl+Shift+.)",
-    "commentPinned": "Pinned webpage element comment to Agent composer"
+    "commentPinned": "Pinned webpage element comment to Agent composer",
+    "loadingPage": "Loading {{host}}…"
+  },
+  "lifecycle": {
+    "startingTitle": "Waking up {{agent}}…",
+    "startingSubtitle": "Starting CueMesh control plane, DCC-MCP Gateway, and restoring workspace…",
+    "syncingBanner": "Syncing latest sessions & workspace…",
+    "goodbyeTitle": "See you next time",
+    "goodbyeSubtitle": "Saving Agent memory and shutting down local services…"
   },
   "ringtone": {
     "title": "Call ringtone",
@@ -509,4 +524,4 @@
     "max": "Maximum",
     "standard": "Standard"
   }
-}
+}

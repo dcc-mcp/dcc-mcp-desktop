@@ -683,6 +683,9 @@ export interface WorkbenchState {
   togglePinThread: (threadId: string) => void;
 
   // Specialist Agent Creation & Feishu/DingTalk Bot Actions
+  bootstrapPhase: 'starting' | 'syncing' | 'ready';
+  exitingState: 'idle' | 'quitting';
+  setExitingState: (next: 'idle' | 'quitting') => void;
   overlayOcclusionCount: number;
   pushOverlayOcclusion: () => void;
   popOverlayOcclusion: () => void;
@@ -1221,6 +1224,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   automations: [],
 
   topBannerCustomText: initialPrefs.topBannerCustomText ?? '',
+  bootstrapPhase: 'starting',
+  exitingState: 'idle',
   overlayOcclusionCount: 0,
   importModalOpen: false,
   draftProjectDir: '',
@@ -1530,6 +1535,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   bootstrapEcosystem: async () => {
+    set({ bootstrapPhase: get().threads.length > 0 ? 'syncing' : 'starting' });
     let eco = await getEcosystemStatus().catch(() => null);
     if (eco) set({ ecosystem: eco });
 
@@ -1636,11 +1642,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
 
       const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, personalSessionId);
-      set({ modelCatalog: catalog });
+      set({ modelCatalog: catalog, bootstrapPhase: 'ready' });
     } catch (err) {
       set({
         cuemeshOnline: false,
         cuemeshError: err instanceof Error ? err.message : String(err),
+        bootstrapPhase: 'ready',
       });
     }
 
@@ -1820,6 +1827,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         .catch(() => undefined);
     }
   },
+
+  setExitingState: (exitingState) => set({ exitingState }),
 
   pushOverlayOcclusion: () =>
     set((s) => ({ overlayOcclusionCount: s.overlayOcclusionCount + 1 })),

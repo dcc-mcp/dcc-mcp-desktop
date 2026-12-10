@@ -25,14 +25,24 @@ import {
   GitPullRequest,
   ImagePlus,
   Info,
+  Layers,
   Lightbulb,
   Maximize2,
   PanelRightOpen,
   Play,
+  Plug,
+  Scan,
+  Sparkles,
   Sun,
   WrapText,
 } from 'lucide-react';
-import { LIVE_BRIDGE_HTTP, openExternalUrl } from '../api/workbenchCommands';
+import {
+  embeddedBrowserAction,
+  LIVE_BRIDGE_HTTP,
+  openExternalUrl,
+} from '../api/workbenchCommands';
+import { parseRichRefUri } from '../lib/richRefs';
+import { useWorkbenchStore } from '../stores/useWorkbenchStore';
 import {
   AgUiInteractiveCard,
   DocumentPreviewCard,
@@ -288,7 +298,11 @@ function renderHighlightedCodeLine(line: string): ReactNode[] {
 
 function safeUrlTransform(url: string): string {
   const trimmed = (url || '').trim();
-  if (/^(https?:|mailto:|dcc:|file:|\/artifacts\/|data:image\/|[a-zA-Z]:[/\\])/i.test(trimmed)) {
+  if (
+    /^(https?:|mailto:|dcc:|file:|web-el:|region:|skill:|mcp-app:|plugin:|\/artifacts\/|data:image\/|[a-zA-Z]:[/\\])/i.test(
+      trimmed,
+    )
+  ) {
     return trimmed;
   }
   if (!trimmed.includes(':')) {
@@ -1019,6 +1033,68 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               />
             );
           }
+        }
+
+        // Canonical Rich Reference deep-link pills (`web-el://`, `region://`, `skill://`, `mcp-app://`, `plugin://`)
+        const richRef = parseRichRefUri(cleanHref, textLabel);
+        if (richRef) {
+          const Icon =
+            richRef.kind === 'web-el'
+              ? Crosshair
+              : richRef.kind === 'region'
+                ? Scan
+                : richRef.kind === 'skill'
+                  ? Sparkles
+                  : richRef.kind === 'mcp-app'
+                    ? Layers
+                    : Plug;
+          const badgePrefix =
+            richRef.kind === 'skill'
+              ? '$'
+              : richRef.kind === 'plugin'
+                ? '@'
+                : richRef.kind === 'mcp-app'
+                  ? 'app:'
+                  : '';
+          const handleRichRefClick = () => {
+            if (richRef.kind === 'web-el' || richRef.kind === 'region') {
+              if (richRef.url) {
+                cbRef.current.onOpenWebLink?.(richRef.url, richRef.label);
+              }
+              if (richRef.kind === 'web-el' && richRef.selector) {
+                window.setTimeout(() => {
+                  void embeddedBrowserAction(`highlight:${richRef.selector}`);
+                }, 450);
+              }
+              return;
+            }
+            if (richRef.kind === 'skill' || richRef.kind === 'mcp-app' || richRef.kind === 'plugin') {
+              useWorkbenchStore.getState().setRailView('plugins');
+              return;
+            }
+          };
+          const tooltipParts = [
+            richRef.url ? richRef.url : '',
+            richRef.selector ? `selector: ${richRef.selector}` : '',
+            richRef.rect
+              ? `box: ${richRef.rect.width}×${richRef.rect.height} @ (${richRef.rect.x}, ${richRef.rect.y})`
+              : '',
+            richRef.targetId ? `${richRef.kind}: ${richRef.targetId}` : '',
+          ].filter(Boolean);
+          return (
+            <button
+              type="button"
+              onClick={handleRichRefClick}
+              title={tooltipParts.join('\n') || richRef.rawUri}
+              className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-[6px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-code-pill)] px-2 py-0.5 align-baseline font-mono-tabular text-[11.8px] font-medium leading-[1.4] text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-focus-border)] hover:bg-[var(--dcc-active)]"
+            >
+              <Icon size={11} className="shrink-0 text-[var(--dcc-secondary)]" />
+              <span className="min-w-0 truncate">
+                {badgePrefix && !richRef.label.startsWith(badgePrefix) ? badgePrefix : ''}
+                {richRef.label}
+              </span>
+            </button>
+          );
         }
 
         // Render `.mp4`/`.webm`/`.mov` links directly as Calm User-Controlled Video Cards!

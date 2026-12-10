@@ -15,6 +15,11 @@ import {
 } from 'lucide-react';
 import { playUiSound } from '../../lib/uiSounds';
 import {
+  formatBrowserAnnotationMessage,
+  type BrowserElementAnnotation,
+} from '../../lib/richRefs';
+import { VoxyAvatar } from '../VoxyMascot';
+import {
   type BrowserAuthLiveStatus,
   embeddedBrowserAction,
   fetchBrowserAuthLiveStatus,
@@ -64,6 +69,7 @@ export function StandardBrowserSurface({
   const { t } = useTranslation();
   const {
     theme,
+    skin,
     rightPaneCollapsed,
     runtimeConfig,
     composerText,
@@ -82,6 +88,7 @@ export function StandardBrowserSurface({
   const [authPopoverOpen, setAuthPopoverOpen] = useState(false);
   const [authStatus, setAuthStatus] = useState<BrowserAuthLiveStatus | null>(null);
   const [pickerActive, setPickerActive] = useState(false);
+  const [pageLoading, setPageLoading] = useState(true);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -218,39 +225,51 @@ export function StandardBrowserSurface({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [shouldMountNativeKernel, toggleElementPicker]);
 
-  // Receive pinned element comments emitted from the embedded WebView2 overlay.
+  // Receive pinned element / drag-selected region annotations emitted from WebView2.
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    const unlistenPromise = listen<{
-      url: string;
-      tag: string;
-      selector: string;
-      text: string;
-      color: string;
-      background: string;
-      opacity: string;
-      font: string;
-      comment: string;
-    }>('embedded-browser://element-comment', ({ payload }) => {
-      setPickerActive(false);
-      playUiSound('pin-drop');
-      const snippet = [
-        `[Web Element Comment] <${payload.tag}> (${payload.selector})`,
-        `URL: ${payload.url}`,
-        payload.text ? `Text: "${payload.text}"` : '',
-        `Style: color=${payload.color}, bg=${payload.background}, font=${payload.font.split(',')[0]}`,
-        `Comment: ${payload.comment}`,
-      ]
-        .filter(Boolean)
-        .join('\n');
-      setQuotedSelection(`<${payload.tag}> ${payload.text || payload.selector} (${payload.url})`);
-      setComposerText(composerText ? `${composerText}\n\n${snippet}` : snippet);
-      showToast(t('browser.commentPinned', 'Pinned webpage element comment to Agent composer'));
-    });
+    const unlistenPromise = listen<BrowserElementAnnotation & { dispatch?: boolean }>(
+      'embedded-browser://element-comment',
+      ({ payload }) => {
+        setPickerActive(false);
+        playUiSound('pin-drop');
+        const formatted = formatBrowserAnnotationMessage(payload);
+        const st = useWorkbenchStore.getState();
+        if (payload.dispatch !== false) {
+          st.setRailView('home');
+          void st.sendPrompt(formatted);
+          showToast(t('browser.commentPinned', 'Sent webpage annotation to active thread'));
+        } else {
+          setQuotedSelection(`<${payload.tag}> ${payload.text || payload.selector} (${payload.url})`);
+          setComposerText(composerText ? `${composerText}\n\n${formatted}` : formatted);
+          showToast(t('browser.commentPinned', 'Pinned webpage element comment to Agent composer'));
+        }
+      },
+    );
     return () => {
       void unlistenPromise.then((fn) => fn());
     };
   }, [composerText, setComposerText, setQuotedSelection, showToast, t]);
+
+  // Show loading shimmer + skeleton backdrop while navigating or mounting WebView2.
+  useEffect(() => {
+    setPageLoading(true);
+    const fallback = window.setTimeout(() => setPageLoading(false), 3200);
+    return () => window.clearTimeout(fallback);
+  }, [activeUrl, reloadNonce]);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return undefined;
+    const unlistenPromise = listen<{ loading?: boolean }>(
+      'embedded-browser://nav-state',
+      ({ payload }) => {
+        setPageLoading(Boolean(payload?.loading));
+      },
+    );
+    return () => {
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, []);
 
   const navigateTo = (rawTarget: string) => {
     const normalized = normalizeNavigationInput(rawTarget);
@@ -490,11 +509,47 @@ export function StandardBrowserSurface({
         </button>
       </div>
 
+      {/* Slim Browser Navigation Progress Shimmer Bar */}
+      <div className="relative h-[2px] w-full shrink-0 overflow-hidden bg-transparent">
+        {pageLoading && (
+          <div className="dcc-progress-glide h-full w-1/3 rounded-full bg-[var(--dcc-secondary)]" />
+        )}
+      </div>
+
       {/* Genuine Standard Browser Viewport (Native Tauri WebView2 Child Surface OR Full-Engine Frame) */}
       <div
         ref={containerRef}
-        className="relative min-h-0 flex-1 overflow-hidden bg-white dark:bg-[#141417]"
+        className="relative min-h-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]"
       >
+        {/* Matte Webpage Skeleton + Mascot Backdrop (shown while WebView2 cold-mounts or during occlusion) */}
+        {!isVideoUrl && !isImageUrl && (
+          <div
+            aria-hidden={!pageLoading}
+            className="pointer-events-none absolute inset-0 flex flex-col gap-4 bg-[var(--dcc-canvas)] p-6 select-none"
+          >
+            <div className="flex items-center gap-3">
+              <div className="dcc-mascot-float grid h-9 w-9 shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
+                <VoxyAvatar skin={skin} size={22} animated active={pageLoading} />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <div className="truncate text-[12px] font-medium text-[var(--dcc-secondary)]">
+                  {t('browser.loadingPage', 'Loading {{host}}…', {
+                    host: activeUrl.replace(/^https?:\/\//i, '').split('/')[0] || activeUrl,
+                  })}
+                </div>
+                <div className="dcc-skeleton-bar h-[8px] w-2/5 rounded" />
+              </div>
+            </div>
+            <div className="dcc-skeleton-bar h-[140px] w-full rounded-[12px]" />
+            <div className="space-y-2.5">
+              <div className="dcc-skeleton-bar h-[14px] w-3/4 rounded" />
+              <div className="dcc-skeleton-bar h-[12px] w-full rounded" />
+              <div className="dcc-skeleton-bar h-[12px] w-5/6 rounded" />
+              <div className="dcc-skeleton-bar h-[12px] w-2/3 rounded" />
+            </div>
+          </div>
+        )}
+
         {isVideoUrl ? (
           <div className="flex h-full w-full items-center justify-center overflow-auto bg-black p-4">
             <video
@@ -524,8 +579,9 @@ export function StandardBrowserSurface({
               key={`${activeUrl}-${reloadNonce}`}
               src={standardFrameSrc}
               title={tab.title}
+              onLoad={() => setPageLoading(false)}
               allow="autoplay; clipboard-read; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-              className="h-full w-full border-0 bg-white"
+              className="relative z-10 h-full w-full border-0 bg-[var(--dcc-canvas)]"
             />
           )
         )}

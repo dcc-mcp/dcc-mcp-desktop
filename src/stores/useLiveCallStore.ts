@@ -97,6 +97,14 @@ export interface StartCallOptions {
   channelNotOpenMessage?: string;
 }
 
+export interface LiveCallTranscriptTurn {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  streaming?: boolean;
+  timestamp: number;
+}
+
 interface LiveCallStoreState {
   phase: LiveCallPhase;
   muted: boolean;
@@ -105,6 +113,7 @@ interface LiveCallStoreState {
   provider: string | null;
   heard: string;
   caption: string;
+  transcriptTurns: LiveCallTranscriptTurn[];
   audioStream: MediaStream | null;
   ringbackStyle: RingbackStyle;
   elapsedSec: number;
@@ -116,11 +125,88 @@ interface LiveCallStoreState {
   cycleRingtone: () => void;
 }
 
+const MAX_TRANSCRIPT_TURNS = 24;
+
+function makeTurnId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function appendUserTranscriptTurn(text: string) {
+  const clean = text.trim();
+  if (!clean) return;
+  useLiveCallStore.setState((state) => {
+    const prev = state.transcriptTurns;
+    const last = prev[prev.length - 1];
+    if (last && last.role === 'user' && last.text === clean) {
+      return state;
+    }
+    const next = [
+      ...prev.map((t) => (t.streaming ? { ...t, streaming: false } : t)),
+      { id: makeTurnId('u'), role: 'user' as const, text: clean, timestamp: Date.now() },
+    ].slice(-MAX_TRANSCRIPT_TURNS);
+    return { transcriptTurns: next };
+  });
+}
+
+function appendAssistantTranscriptDelta(delta: string) {
+  if (!delta) return;
+  useLiveCallStore.setState((state) => {
+    const prev = state.transcriptTurns;
+    const last = prev[prev.length - 1];
+    if (last && last.role === 'assistant' && last.streaming) {
+      const updated = [...prev];
+      updated[updated.length - 1] = { ...last, text: last.text + delta };
+      return { transcriptTurns: updated };
+    }
+    const next = [
+      ...prev,
+      {
+        id: makeTurnId('a'),
+        role: 'assistant' as const,
+        text: delta,
+        streaming: true,
+        timestamp: Date.now(),
+      },
+    ].slice(-MAX_TRANSCRIPT_TURNS);
+    return { transcriptTurns: next };
+  });
+}
+
+function finalizeAssistantTranscriptTurn(fullText: string) {
+  const clean = fullText.trim();
+  useLiveCallStore.setState((state) => {
+    const prev = state.transcriptTurns;
+    const last = prev[prev.length - 1];
+    if (last && last.role === 'assistant' && last.streaming) {
+      const updated = [...prev];
+      updated[updated.length - 1] = {
+        ...last,
+        text: clean || last.text,
+        streaming: false,
+      };
+      return { transcriptTurns: updated };
+    }
+    if (!clean) return state;
+    const next = [
+      ...prev,
+      {
+        id: makeTurnId('a'),
+        role: 'assistant' as const,
+        text: clean,
+        streaming: false,
+        timestamp: Date.now(),
+      },
+    ].slice(-MAX_TRANSCRIPT_TURNS);
+    return { transcriptTurns: next };
+  });
+}
+
 function submitUtterance(rawText: string) {
   const text = rawText.trim();
   const callId = activeCallId;
   if (!text || !callId) return;
   heardBuffer = '';
+  appendUserTranscriptTurn(text);
   useLiveCallStore.setState((s) => ({
     phase: s.phase === 'live' ? 'thinking' : s.phase,
   }));
@@ -144,6 +230,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   provider: null,
   heard: '',
   caption: '',
+  transcriptTurns: [],
   audioStream: null,
   ringbackStyle: readSavedRingback(),
   elapsedSec: 0,
@@ -179,6 +266,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       provider: null,
       heard: '',
       caption: '',
+      transcriptTurns: [],
       audioStream: null,
       elapsedSec: 0,
     });
@@ -202,6 +290,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       phase: 'connecting',
       heard: '',
       caption: '',
+      transcriptTurns: [],
       elapsedSec: 0,
     });
 
@@ -256,6 +345,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           if (mapped.kind === 'agentCaption') {
             captionBuffer = appendCaption(captionBuffer, mapped.delta);
             set({ caption: captionBuffer });
+            appendAssistantTranscriptDelta(mapped.delta);
             return;
           }
           if (mapped.kind === 'closed') {
@@ -322,6 +412,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           if (delta) {
             captionBuffer = appendCaption(captionBuffer, delta);
             set({ phase: 'live', caption: captionBuffer });
+            appendAssistantTranscriptDelta(delta);
           }
         } else if (ev.event === 'live.reply.done') {
           const text = typeof ev.data.text === 'string' ? ev.data.text : '';
@@ -329,6 +420,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           if (text) {
             captionBuffer = text.slice(-240);
             set({ caption: captionBuffer });
+            finalizeAssistantTranscriptTurn(text);
             activeDial?.sendEvent(
               contextAppendEvent(`[CueMesh Agent Result — speak this concisely to the user]: ${text}`),
             );

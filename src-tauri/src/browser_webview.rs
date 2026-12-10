@@ -14,20 +14,42 @@ use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, W
 const EMBEDDED_BROWSER_LABEL: &str = "embedded_standard_browser";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const BROWSER_ELEMENT_COMMENT_EVENT: &str = "embedded-browser://element-comment";
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+const BROWSER_NAV_STATE_EVENT: &str = "embedded-browser://nav-state";
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserElementRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BrowserElementCommentPayload {
+    #[serde(default)]
+    pub mode: Option<String>,
     pub url: String,
     pub tag: String,
     pub selector: String,
     pub text: String,
+    #[serde(default)]
+    pub outer_html: Option<String>,
+    #[serde(default)]
+    pub rect: Option<BrowserElementRect>,
     pub color: String,
     pub background: String,
     pub opacity: String,
     pub font: String,
     pub comment: String,
+    #[serde(default)]
+    pub element_count: Option<u32>,
+    #[serde(default)]
+    pub dispatch: Option<bool>,
 }
 
 #[derive(Default)]
@@ -68,14 +90,18 @@ fn apply_webview2_color_scheme(_webview: &tauri::Webview<Wry>, _dark: bool) {}
 
 #[cfg(target_os = "windows")]
 fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
-    use webview2_com::WebMessageReceivedEventHandler;
+    use webview2_com::{
+        NavigationCompletedEventHandler, NavigationStartingEventHandler,
+        WebMessageReceivedEventHandler,
+    };
     use windows_core::PWSTR;
 
     let _ = webview.with_webview(move |platform| unsafe {
         let Ok(core) = platform.controller().CoreWebView2() else {
             return;
         };
-        let mut token = 0i64;
+        let mut msg_token = 0i64;
+        let app_msg = app.clone();
         let handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
             let Some(args) = args else {
                 return Ok(());
@@ -88,7 +114,7 @@ fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
                             if let Ok(payload) =
                                 serde_json::from_value::<BrowserElementCommentPayload>(val)
                             {
-                                let _ = app.emit(BROWSER_ELEMENT_COMMENT_EVENT, payload);
+                                let _ = app_msg.emit(BROWSER_ELEMENT_COMMENT_EVENT, payload);
                             }
                         }
                     }
@@ -96,7 +122,29 @@ fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
             }
             Ok(())
         }));
-        let _ = core.add_WebMessageReceived(&handler, &mut token);
+        let _ = core.add_WebMessageReceived(&handler, &mut msg_token);
+
+        let mut start_token = 0i64;
+        let app_start = app.clone();
+        let start_handler = NavigationStartingEventHandler::create(Box::new(move |_, _| {
+            let _ = app_start.emit(
+                BROWSER_NAV_STATE_EVENT,
+                serde_json::json!({ "loading": true }),
+            );
+            Ok(())
+        }));
+        let _ = core.add_NavigationStarting(&start_handler, &mut start_token);
+
+        let mut done_token = 0i64;
+        let app_done = app.clone();
+        let done_handler = NavigationCompletedEventHandler::create(Box::new(move |_, _| {
+            let _ = app_done.emit(
+                BROWSER_NAV_STATE_EVENT,
+                serde_json::json!({ "loading": false }),
+            );
+            Ok(())
+        }));
+        let _ = core.add_NavigationCompleted(&done_handler, &mut done_token);
     });
 }
 
@@ -113,6 +161,9 @@ const ELEMENT_PICKER_START_JS: &str = r#"(function(){
   document.documentElement.appendChild(badge);
   let pinEl = null;
   let popoverEl = null;
+  let dragBox = null;
+  let dragStart = null;
+  let dragged = false;
   let locked = false;
 
   function cssSelector(el) {
@@ -134,11 +185,133 @@ const ELEMENT_PICKER_START_JS: &str = r#"(function(){
   function removePopover() {
     if (pinEl) { pinEl.remove(); pinEl = null; }
     if (popoverEl) { popoverEl.remove(); popoverEl = null; }
+    if (dragBox) { dragBox.remove(); dragBox = null; }
     locked = false;
+  }
+
+  function openAnnotationPopover(meta) {
+    removePopover();
+    locked = true;
+    const r = meta.rect;
+
+    pinEl = document.createElement('div');
+    pinEl.style.cssText = 'position:fixed;z-index:2147483646;width:18px;height:18px;border-radius:9999px 9999px 9999px 2px;background:#3b82f6;border:2px solid #ffffff;box-shadow:0 3px 10px rgba(0,0,0,0.4);pointer-events:none;';
+    pinEl.style.left = Math.min(window.innerWidth - 24, r.x + r.width - 6) + 'px';
+    pinEl.style.top = Math.max(6, r.y - 10) + 'px';
+    document.documentElement.appendChild(pinEl);
+
+    highlight.style.display = 'block';
+    highlight.style.left = r.x + 'px';
+    highlight.style.top = r.y + 'px';
+    highlight.style.width = r.width + 'px';
+    highlight.style.height = r.height + 'px';
+
+    popoverEl = document.createElement('div');
+    popoverEl.style.cssText = 'position:fixed;z-index:2147483647;width:316px;background:#1e1f22;color:#e4e4e7;border:1px solid #383a40;border-radius:14px;padding:12px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;box-shadow:0 14px 36px rgba(0,0,0,0.55);';
+    const left = Math.min(window.innerWidth - 332, Math.max(12, r.x));
+    const top = Math.min(window.innerHeight - 256, Math.max(12, r.y + r.height + 10));
+    popoverEl.style.left = left + 'px';
+    popoverEl.style.top = top + 'px';
+
+    const headerTag = meta.mode === 'region'
+      ? ('Region ' + Math.round(r.width) + 'x' + Math.round(r.height))
+      : ('&lt;' + meta.tag + '&gt;');
+    const subMeta = meta.mode === 'region'
+      ? (meta.elementCount + ' elements')
+      : meta.selector.replace(/</g,'&lt;');
+
+    popoverEl.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">' +
+        '<span style="font-family:ui-monospace,monospace;font-size:11px;color:#93c5fd;">' + headerTag + '</span>' +
+        '<span style="font-size:10px;color:#71717a;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + subMeta + '</span>' +
+      '</div>' +
+      '<input id="__dcc_cmt_input" type="text" placeholder="Describe changes or ask Agent (Enter to send)..." style="width:100%;box-sizing:border-box;background:#141517;color:#f4f4f5;border:1px solid #3f3f46;border-radius:8px;padding:7px 9px;font-size:12px;outline:none;margin-bottom:8px;" />' +
+      '<div style="display:grid;grid-template-columns:64px 1fr;gap:4px 8px;font-size:11px;color:#a1a1aa;margin-bottom:10px;">' +
+        '<span>Text</span><span style="color:#e4e4e7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (meta.text || '-').replace(/</g,'&lt;') + '</span>' +
+        '<span>Color</span><span style="color:#e4e4e7;font-family:ui-monospace,monospace;">' + (meta.color || '-') + '</span>' +
+        '<span>Background</span><span style="color:#e4e4e7;font-family:ui-monospace,monospace;">' + (meta.background || '-') + '</span>' +
+        '<span>Font</span><span style="color:#e4e4e7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + ((meta.font || '-').split(',')[0]) + '</span>' +
+      '</div>' +
+      '<div style="display:flex;justify-content:flex-end;gap:6px;">' +
+        '<button id="__dcc_cmt_cancel" type="button" style="background:#27272a;color:#d4d4d8;border:1px solid #3f3f46;border-radius:999px;padding:4px 11px;font-size:11px;cursor:pointer;">Cancel</button>' +
+        '<button id="__dcc_cmt_pin" type="button" style="background:#27272a;color:#e4e4e7;border:1px solid #52525b;border-radius:999px;padding:4px 11px;font-size:11px;cursor:pointer;">Insert</button>' +
+        '<button id="__dcc_cmt_send" type="button" style="background:#3b82f6;color:#ffffff;border:none;border-radius:999px;padding:4px 14px;font-size:11px;font-weight:600;cursor:pointer;">Send to Thread</button>' +
+      '</div>';
+
+    document.documentElement.appendChild(popoverEl);
+    const input = popoverEl.querySelector('#__dcc_cmt_input');
+    const cancelBtn = popoverEl.querySelector('#__dcc_cmt_cancel');
+    const pinBtn = popoverEl.querySelector('#__dcc_cmt_pin');
+    const sendBtn = popoverEl.querySelector('#__dcc_cmt_send');
+    if (input) input.focus();
+
+    function emitPayload(dispatch) {
+      const comment = (input && input.value ? input.value.trim() : '') || (meta.mode === 'region' ? 'Inspect this selected region' : 'Inspect this element');
+      const payload = {
+        type: 'dcc-browser-comment',
+        mode: meta.mode,
+        url: window.location.href,
+        tag: meta.tag,
+        selector: meta.selector,
+        text: meta.text,
+        outerHtml: meta.outerHtml,
+        rect: meta.rect,
+        color: meta.color,
+        background: meta.background,
+        opacity: meta.opacity,
+        font: meta.font,
+        elementCount: meta.elementCount,
+        comment,
+        dispatch,
+      };
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify(payload));
+      }
+      if (window.__dccPickerCleanup) window.__dccPickerCleanup();
+    }
+
+    if (cancelBtn) cancelBtn.addEventListener('click', () => { removePopover(); });
+    if (pinBtn) pinBtn.addEventListener('click', () => emitPayload(false));
+    if (sendBtn) sendBtn.addEventListener('click', () => emitPayload(true));
+    if (input) input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); emitPayload(true); }
+      if (ev.key === 'Escape') { removePopover(); }
+    });
+  }
+
+  function onMouseDown(e) {
+    if (locked || (popoverEl && popoverEl.contains(e.target))) return;
+    if (e.button !== 0) return;
+    dragStart = { x: e.clientX, y: e.clientY };
+    dragged = false;
   }
 
   function onMove(e) {
     if (locked) return;
+    if (dragStart) {
+      const dx = e.clientX - dragStart.x;
+      const dy = e.clientY - dragStart.y;
+      if (Math.hypot(dx, dy) > 14) {
+        dragged = true;
+        if (!dragBox) {
+          dragBox = document.createElement('div');
+          dragBox.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px dashed #38bdf8;background:rgba(56,189,248,0.14);border-radius:6px;';
+          document.documentElement.appendChild(dragBox);
+        }
+        const x = Math.min(dragStart.x, e.clientX);
+        const y = Math.min(dragStart.y, e.clientY);
+        dragBox.style.left = x + 'px';
+        dragBox.style.top = y + 'px';
+        dragBox.style.width = Math.abs(dx) + 'px';
+        dragBox.style.height = Math.abs(dy) + 'px';
+        highlight.style.display = 'none';
+        badge.style.display = 'block';
+        badge.textContent = 'Box ' + Math.round(Math.abs(dx)) + 'x' + Math.round(Math.abs(dy));
+        badge.style.left = Math.max(8, x) + 'px';
+        badge.style.top = Math.max(8, y - 24) + 'px';
+        return;
+      }
+    }
     const el = document.elementFromPoint(e.clientX, e.clientY);
     if (!el || el === highlight || el === badge || (popoverEl && popoverEl.contains(el))) return;
     const r = el.getBoundingClientRect();
@@ -148,86 +321,69 @@ const ELEMENT_PICKER_START_JS: &str = r#"(function(){
     highlight.style.width = r.width + 'px';
     highlight.style.height = r.height + 'px';
     badge.style.display = 'block';
-    badge.textContent = '<' + el.tagName.toLowerCase() + '>';
+    badge.textContent = '<' + el.tagName.toLowerCase() + '> · click or drag box';
     badge.style.left = Math.max(8, r.left) + 'px';
     badge.style.top = Math.max(8, r.top - 24) + 'px';
   }
 
+  function onMouseUp(e) {
+    if (!dragStart) return;
+    const start = dragStart;
+    dragStart = null;
+    if (!dragged) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const x = Math.min(start.x, e.clientX);
+    const y = Math.min(start.y, e.clientY);
+    const width = Math.max(16, Math.abs(e.clientX - start.x));
+    const height = Math.max(16, Math.abs(e.clientY - start.y));
+    const hits = [];
+    for (const el of document.querySelectorAll('h1,h2,h3,p,a,button,span,div,img,li,code')) {
+      if (el === highlight || el === badge || el === dragBox) continue;
+      const br = el.getBoundingClientRect();
+      if (br.width < 4 || br.height < 4) continue;
+      if (br.left < x + width && br.right > x && br.top < y + height && br.bottom > y) {
+        const txt = (el.innerText || '').trim();
+        if (txt && txt.length < 180) hits.push(txt);
+        if (hits.length >= 6) break;
+      }
+    }
+    openAnnotationPopover({
+      mode: 'region',
+      tag: 'region',
+      selector: '',
+      text: Array.from(new Set(hits)).join(' | ').slice(0, 180),
+      outerHtml: '',
+      rect: { x, y, width, height },
+      color: '-',
+      background: '-',
+      opacity: '1',
+      font: '-',
+      elementCount: hits.length || 1,
+    });
+  }
+
   function onClick(e) {
     if (popoverEl && popoverEl.contains(e.target)) return;
+    if (dragged) { dragged = false; e.preventDefault(); e.stopPropagation(); return; }
     e.preventDefault();
     e.stopPropagation();
     const el = document.elementFromPoint(e.clientX, e.clientY);
     if (!el || el === highlight || el === badge) return;
-    removePopover();
-    locked = true;
     const r = el.getBoundingClientRect();
     const cs = window.getComputedStyle(el);
-    const tag = el.tagName.toLowerCase();
-    const selector = cssSelector(el);
-    const text = (el.innerText || el.textContent || '').trim().slice(0, 140);
-
-    pinEl = document.createElement('div');
-    pinEl.style.cssText = 'position:fixed;z-index:2147483646;width:18px;height:18px;border-radius:9999px 9999px 9999px 2px;background:#3b82f6;border:2px solid #ffffff;box-shadow:0 3px 10px rgba(0,0,0,0.4);pointer-events:none;';
-    pinEl.style.left = Math.min(window.innerWidth - 24, r.right - 6) + 'px';
-    pinEl.style.top = Math.max(6, r.top - 10) + 'px';
-    document.documentElement.appendChild(pinEl);
-
-    popoverEl = document.createElement('div');
-    popoverEl.style.cssText = 'position:fixed;z-index:2147483647;width:300px;background:#1e1f22;color:#e4e4e7;border:1px solid #383a40;border-radius:14px;padding:12px;font-family:system-ui,-apple-system,sans-serif;font-size:12px;box-shadow:0 14px 36px rgba(0,0,0,0.55);';
-    const left = Math.min(window.innerWidth - 316, Math.max(12, r.left));
-    const top = Math.min(window.innerHeight - 250, Math.max(12, r.bottom + 10));
-    popoverEl.style.left = left + 'px';
-    popoverEl.style.top = top + 'px';
-
-    popoverEl.innerHTML =
-      '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">' +
-        '<span style="font-family:ui-monospace,monospace;font-size:11px;color:#a1a1aa;">&lt;' + tag + '&gt;</span>' +
-        '<span style="font-size:10px;color:#71717a;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + selector.replace(/</g,'&lt;') + '</span>' +
-      '</div>' +
-      '<input id="__dcc_cmt_input" type="text" placeholder="Describe changes or ask Agent..." style="width:100%;box-sizing:border-box;background:#141517;color:#f4f4f5;border:1px solid #3f3f46;border-radius:8px;padding:7px 9px;font-size:12px;outline:none;margin-bottom:8px;" />' +
-      '<div style="display:grid;grid-template-columns:64px 1fr;gap:4px 8px;font-size:11px;color:#a1a1aa;margin-bottom:10px;">' +
-        '<span>Text</span><span style="color:#e4e4e7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (text || '-').replace(/</g,'&lt;') + '</span>' +
-        '<span>Color</span><span style="color:#e4e4e7;font-family:ui-monospace,monospace;">' + cs.color + '</span>' +
-        '<span>Background</span><span style="color:#e4e4e7;font-family:ui-monospace,monospace;">' + cs.backgroundColor + '</span>' +
-        '<span>Font</span><span style="color:#e4e4e7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + cs.fontFamily.split(',')[0] + '</span>' +
-      '</div>' +
-      '<div style="display:flex;justify-content:flex-end;gap:6px;">' +
-        '<button id="__dcc_cmt_cancel" type="button" style="background:#27272a;color:#d4d4d8;border:1px solid #3f3f46;border-radius:999px;padding:4px 12px;font-size:11px;cursor:pointer;">Cancel</button>' +
-        '<button id="__dcc_cmt_send" type="button" style="background:#3b82f6;color:#ffffff;border:none;border-radius:999px;padding:4px 14px;font-size:11px;font-weight:600;cursor:pointer;">Send to Agent</button>' +
-      '</div>';
-
-    document.documentElement.appendChild(popoverEl);
-    const input = popoverEl.querySelector('#__dcc_cmt_input');
-    const cancelBtn = popoverEl.querySelector('#__dcc_cmt_cancel');
-    const sendBtn = popoverEl.querySelector('#__dcc_cmt_send');
-    if (input) input.focus();
-
-    function submit() {
-      const comment = (input && input.value ? input.value.trim() : '') || 'Inspect this element';
-      const payload = {
-        type: 'dcc-browser-comment',
-        url: window.location.href,
-        tag,
-        selector,
-        text,
-        color: cs.color,
-        background: cs.backgroundColor,
-        opacity: cs.opacity,
-        font: cs.fontFamily,
-        comment,
-      };
-      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-        window.chrome.webview.postMessage(JSON.stringify(payload));
-      }
-      if (window.__dccPickerCleanup) window.__dccPickerCleanup();
-    }
-
-    if (cancelBtn) cancelBtn.addEventListener('click', () => { removePopover(); });
-    if (sendBtn) sendBtn.addEventListener('click', submit);
-    if (input) input.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Enter') { ev.preventDefault(); submit(); }
-      if (ev.key === 'Escape') { removePopover(); }
+    openAnnotationPopover({
+      mode: 'element',
+      tag: el.tagName.toLowerCase(),
+      selector: cssSelector(el),
+      text: (el.innerText || el.textContent || '').trim().slice(0, 160),
+      outerHtml: (el.outerHTML || '').slice(0, 260),
+      rect: { x: r.left, y: r.top, width: r.width, height: r.height },
+      color: cs.color,
+      background: cs.backgroundColor,
+      opacity: cs.opacity,
+      font: cs.fontFamily,
+      elementCount: 1,
     });
   }
 
@@ -237,13 +393,17 @@ const ELEMENT_PICKER_START_JS: &str = r#"(function(){
     }
   }
 
+  document.addEventListener('mousedown', onMouseDown, true);
   document.addEventListener('mousemove', onMove, true);
+  document.addEventListener('mouseup', onMouseUp, true);
   document.addEventListener('click', onClick, true);
   document.addEventListener('keydown', onKey, true);
   document.documentElement.style.cursor = 'crosshair';
 
   window.__dccPickerCleanup = function() {
+    document.removeEventListener('mousedown', onMouseDown, true);
     document.removeEventListener('mousemove', onMove, true);
+    document.removeEventListener('mouseup', onMouseUp, true);
     document.removeEventListener('click', onClick, true);
     document.removeEventListener('keydown', onKey, true);
     document.documentElement.style.cursor = '';
@@ -629,6 +789,31 @@ pub async fn embedded_browser_action(app: AppHandle<Wry>, action: String) -> Res
     if action == "theme:light" {
         apply_webview2_color_scheme(&webview, false);
         return Ok(());
+    }
+    if let Some(selector) = action.strip_prefix("highlight:") {
+        let escaped = serde_json::to_string(selector).unwrap_or_else(|_| "\"\"".to_string());
+        let script = format!(
+            r#"(function(){{
+              const sel = {escaped};
+              if (!sel) return;
+              const el = document.querySelector(sel);
+              if (!el) return;
+              el.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+              const r = el.getBoundingClientRect();
+              const ring = document.createElement('div');
+              ring.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #3b82f6;background:rgba(59,130,246,0.16);border-radius:6px;transition:opacity 400ms ease;';
+              ring.style.left = r.left + 'px';
+              ring.style.top = r.top + 'px';
+              ring.style.width = r.width + 'px';
+              ring.style.height = r.height + 'px';
+              document.documentElement.appendChild(ring);
+              setTimeout(() => {{ ring.style.opacity = '0'; }}, 1400);
+              setTimeout(() => {{ ring.remove(); }}, 1850);
+            }})();"#
+        );
+        return webview
+            .eval(&script)
+            .map_err(|error| format!("browser highlight failed: {error}"));
     }
     let script = match action.as_str() {
         "back" => "window.history.back();",

@@ -662,24 +662,135 @@ fn strip_windows_verbatim_prefix(raw: &str) -> String {
     }
 }
 
-fn read_codex_default_model(codex_dir: &std::path::Path) -> Option<String> {
-    let cfg = std::fs::read_to_string(codex_dir.join("config.toml")).ok()?;
-    for line in cfg.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            break;
-        }
-        if let Some(rest) = trimmed.strip_prefix("model") {
-            let rest = rest.trim_start();
-            if let Some(val) = rest.strip_prefix('=') {
-                let cleaned = val.trim().trim_matches('"').trim_matches('\'').trim();
-                if !cleaned.is_empty() {
-                    return Some(cleaned.to_string());
-                }
+#[derive(Debug, Default)]
+struct CodexHostConfig {
+    default_model: Option<String>,
+    model_catalog_json: Option<String>,
+    openai_base_url: Option<String>,
+    provider_endpoints: Vec<(String, Option<String>)>,
+    enabled_efforts: Vec<String>,
+}
+
+fn unquote_toml_value(raw: &str) -> String {
+    // Strip trailing inline comments outside quotes.
+    let trimmed = raw.trim();
+    if let Some(first) = trimmed.chars().next() {
+        if first == '"' || first == '\'' {
+            if let Some(end_idx) = trimmed[1..].find(first) {
+                return trimmed[1..1 + end_idx].trim().to_string();
             }
         }
     }
-    None
+    trimmed
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .trim()
+        .to_string()
+}
+
+fn parse_toml_string_array(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.rsplit_once(']').map(|(before, _)| before))
+        .unwrap_or("");
+    inner
+        .split(',')
+        .map(unquote_toml_value)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn read_codex_host_config(codex_dir: &std::path::Path) -> CodexHostConfig {
+    let mut result = CodexHostConfig::default();
+    let Ok(cfg) = std::fs::read_to_string(codex_dir.join("config.toml")) else {
+        return result;
+    };
+
+    let mut section = String::new();
+    let mut cur_provider_url: Option<String> = None;
+    let mut cur_provider_token: Option<String> = None;
+
+    let flush_provider = |out: &mut Vec<(String, Option<String>)>,
+                          url: &mut Option<String>,
+                          token: &mut Option<String>| {
+        if let Some(u) = url.take() {
+            out.push((u, token.take()));
+        } else {
+            token.take();
+        }
+    };
+
+    for raw_line in cfg.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            flush_provider(
+                &mut result.provider_endpoints,
+                &mut cur_provider_url,
+                &mut cur_provider_token,
+            );
+            section = trimmed[1..trimmed.len() - 1].trim().to_string();
+            continue;
+        }
+        let Some((key_raw, val_raw)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = key_raw.trim();
+        if section.is_empty() {
+            match key {
+                "model" => {
+                    let v = unquote_toml_value(val_raw);
+                    if !v.is_empty() {
+                        result.default_model = Some(v);
+                    }
+                }
+                "model_catalog_json" => {
+                    let v = unquote_toml_value(val_raw);
+                    if !v.is_empty() {
+                        result.model_catalog_json = Some(v);
+                    }
+                }
+                "openai_base_url" => {
+                    let v = unquote_toml_value(val_raw);
+                    if !v.is_empty() {
+                        result.openai_base_url = Some(v);
+                    }
+                }
+                _ => {}
+            }
+        } else if section == "desktop" && key == "enabled-reasoning-efforts" {
+            result.enabled_efforts = parse_toml_string_array(val_raw);
+        } else if section.starts_with("model_providers.") {
+            match key {
+                "base_url" => {
+                    let v = unquote_toml_value(val_raw);
+                    if !v.is_empty() {
+                        cur_provider_url = Some(v);
+                    }
+                }
+                "experimental_bearer_token" | "api_key" => {
+                    let v = unquote_toml_value(val_raw);
+                    if !v.is_empty() {
+                        cur_provider_token = Some(v);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    flush_provider(
+        &mut result.provider_endpoints,
+        &mut cur_provider_url,
+        &mut cur_provider_token,
+    );
+    result
 }
 
 fn push_unique_model(
@@ -703,32 +814,176 @@ fn push_unique_model(
     });
 }
 
-fn discover_host_models_in_home(home: &std::path::Path, backend: &str) -> HostModelCatalog {
+fn collect_models_from_json_value(
+    val: &Value,
+    seen: &mut std::collections::HashSet<String>,
+    models: &mut Vec<HostModelOption>,
+) {
+    let entries = val
+        .get("models")
+        .and_then(Value::as_array)
+        .or_else(|| val.get("data").and_then(Value::as_array))
+        .or_else(|| val.as_array());
+    let Some(arr) = entries else {
+        return;
+    };
+    for item in arr {
+        if item.get("visibility").and_then(Value::as_str) == Some("hide") {
+            continue;
+        }
+        let Some(id) = item
+            .get("slug")
+            .or_else(|| item.get("id"))
+            .or_else(|| item.get("model"))
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        let label = item
+            .get("display_name")
+            .or_else(|| item.get("displayName"))
+            .or_else(|| item.get("name"))
+            .or_else(|| item.get("label"))
+            .and_then(Value::as_str)
+            .unwrap_or(id);
+        push_unique_model(seen, models, id, label);
+    }
+}
+
+fn probe_loopback_models_endpoint(
+    base_url: &str,
+    bearer_token: Option<&str>,
+    anthropic_style: bool,
+    seen: &mut std::collections::HashSet<String>,
+    models: &mut Vec<HostModelOption>,
+) {
+    let Ok((parsed, _)) = validate_loopback_http_url(base_url) else {
+        return;
+    };
+    let trimmed = base_url.trim_end_matches('/');
+    let mut candidates = Vec::<String>::new();
+    if trimmed.ends_with("/models") {
+        candidates.push(trimmed.to_string());
+    } else if trimmed.ends_with("/v1") {
+        candidates.push(format!("{trimmed}/models"));
+    } else {
+        candidates.push(format!("{trimmed}/models"));
+        if let Some(host) = parsed.host_str() {
+            let port_part = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
+            let v1_models = format!("{}://{host}{port_part}/v1/models", parsed.scheme());
+            if !candidates.contains(&v1_models) {
+                candidates.push(v1_models);
+            }
+        }
+    }
+
+    let Ok(client) = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_millis(550))
+        .redirect(Policy::none())
+        .build()
+    else {
+        return;
+    };
+
+    for url in candidates {
+        if validate_loopback_http_url(&url).is_err() {
+            continue;
+        }
+        let mut req = client.get(&url).header("Accept", "application/json");
+        if let Some(tok) = bearer_token.filter(|s| !s.trim().is_empty()) {
+            if anthropic_style {
+                req = req
+                    .header("x-api-key", tok)
+                    .header("anthropic-version", "2023-06-01");
+            }
+            req = req.bearer_auth(tok);
+        }
+        if let Ok(resp) = req.send() {
+            if resp.status().is_success() {
+                if let Ok(json_val) = resp.json::<Value>() {
+                    let before = models.len();
+                    collect_models_from_json_value(&json_val, seen, models);
+                    if models.len() > before {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn effort_display_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" => "None".into(),
+        "minimal" => "Minimal".into(),
+        "low" => "Low".into(),
+        "medium" => "Medium".into(),
+        "high" => "High".into(),
+        "xhigh" => "Extra High".into(),
+        "ultra" => "Ultra".into(),
+        "persistent" => "Persistent".into(),
+        "max" => "Max".into(),
+        other => other.to_string(),
+    }
+}
+
+fn discover_host_models_in_home(
+    home: &std::path::Path,
+    backend: &str,
+    probe_loopback: bool,
+) -> HostModelCatalog {
     let mut seen = std::collections::HashSet::<String>::new();
     let mut models = Vec::<HostModelOption>::new();
 
     if backend == "codex" {
         let codex_dir = home.join(".codex");
-        let default_model = read_codex_default_model(&codex_dir);
-        if let Ok(raw) = std::fs::read_to_string(codex_dir.join("models_cache.json")) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                if let Some(arr) = val.get("models").and_then(Value::as_array) {
-                    for item in arr {
-                        if item.get("visibility").and_then(Value::as_str) == Some("hide") {
-                            continue;
-                        }
-                        if let Some(slug) = item.get("slug").and_then(Value::as_str) {
-                            let label = item
-                                .get("display_name")
-                                .and_then(Value::as_str)
-                                .unwrap_or(slug);
-                            push_unique_model(&mut seen, &mut models, slug, label);
-                        }
-                    }
+        let cfg = read_codex_host_config(&codex_dir);
+
+        // 1. Custom `model_catalog_json` (configured by Codex or local proxy/middleware gateways).
+        if let Some(ref catalog_spec) = cfg.model_catalog_json {
+            let catalog_path = {
+                let p = std::path::PathBuf::from(catalog_spec);
+                if p.is_absolute() {
+                    p
+                } else {
+                    codex_dir.join(p)
+                }
+            };
+            if let Ok(raw) = std::fs::read_to_string(&catalog_path) {
+                if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                    collect_models_from_json_value(&val, &mut seen, &mut models);
                 }
             }
         }
-        if let Some(ref def) = default_model {
+
+        // 2. Standard Codex `models_cache.json`.
+        if let Ok(raw) = std::fs::read_to_string(codex_dir.join("models_cache.json")) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                collect_models_from_json_value(&val, &mut seen, &mut models);
+            }
+        }
+
+        // 3. Optional live probe of configured loopback OpenAI-compatible middleware/proxy endpoints.
+        if probe_loopback {
+            let mut probed_urls = std::collections::HashSet::<String>::new();
+            let mut endpoints = cfg.provider_endpoints.clone();
+            if let Some(ref base) = cfg.openai_base_url {
+                endpoints.insert(0, (base.clone(), None));
+            }
+            for (url, token) in endpoints {
+                if probed_urls.insert(url.clone()) {
+                    probe_loopback_models_endpoint(
+                        &url,
+                        token.as_deref(),
+                        false,
+                        &mut seen,
+                        &mut models,
+                    );
+                }
+            }
+        }
+
+        if let Some(ref def) = cfg.default_model {
             push_unique_model(&mut seen, &mut models, def, def);
         }
         if models.is_empty() {
@@ -736,11 +991,24 @@ fn discover_host_models_in_home(home: &std::path::Path, backend: &str) -> HostMo
             push_unique_model(&mut seen, &mut models, "gpt-5.3-codex", "GPT-5.3 Codex");
             push_unique_model(&mut seen, &mut models, "o4-mini", "o4-mini");
         }
-        return HostModelCatalog {
-            backend: "codex".to_string(),
-            default_model,
-            models,
-            efforts: vec![
+
+        let efforts = if !cfg.enabled_efforts.is_empty() {
+            let mut seen_eff = std::collections::HashSet::<String>::new();
+            cfg.enabled_efforts
+                .iter()
+                .filter_map(|raw| {
+                    let v = raw.trim().to_ascii_lowercase();
+                    if v.is_empty() || !seen_eff.insert(v.clone()) {
+                        return None;
+                    }
+                    Some(HostModelOption {
+                        label: effort_display_label(&v),
+                        value: v,
+                    })
+                })
+                .collect()
+        } else {
+            vec![
                 HostModelOption {
                     value: "low".into(),
                     label: "Low".into(),
@@ -757,12 +1025,21 @@ fn discover_host_models_in_home(home: &std::path::Path, backend: &str) -> HostMo
                     value: "xhigh".into(),
                     label: "Extra High".into(),
                 },
-            ],
+            ]
+        };
+
+        return HostModelCatalog {
+            backend: "codex".to_string(),
+            default_model: cfg.default_model,
+            models,
+            efforts,
         };
     }
 
-    // Claude Code host model discovery from `~/.claude/settings.json`.
+    // Claude Code host model discovery from `~/.claude/settings.json` + optional local proxy probe.
     let mut default_model: Option<String> = None;
+    let mut anthropic_base_url: Option<String> = None;
+    let mut anthropic_token: Option<String> = None;
     if let Ok(raw) = std::fs::read_to_string(home.join(".claude").join("settings.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
             default_model = val
@@ -783,17 +1060,52 @@ fn discover_host_models_in_home(home: &std::path::Path, backend: &str) -> HostMo
                     }
                 }
             }
-            if let Some(caps) = val
-                .get("env")
-                .and_then(|e| e.get("CLAUDE_CODE_MODEL_CAPABILITIES"))
-                .and_then(Value::as_str)
-            {
-                for seg in caps.split(';') {
-                    if let Some(mid) = seg.split('=').next() {
-                        push_unique_model(&mut seen, &mut models, mid, mid);
+            if let Some(env_obj) = val.get("env") {
+                if let Some(caps) = env_obj
+                    .get("CLAUDE_CODE_MODEL_CAPABILITIES")
+                    .and_then(Value::as_str)
+                {
+                    for seg in caps.split(';') {
+                        if let Some(mid) = seg.split('=').next() {
+                            push_unique_model(&mut seen, &mut models, mid, mid);
+                        }
                     }
                 }
+                for key in [
+                    "ANTHROPIC_MODEL",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                ] {
+                    if let Some(m) = env_obj.get(key).and_then(Value::as_str) {
+                        push_unique_model(&mut seen, &mut models, m, m);
+                    }
+                }
+                anthropic_base_url = env_obj
+                    .get("ANTHROPIC_BASE_URL")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                anthropic_token = env_obj
+                    .get("ANTHROPIC_AUTH_TOKEN")
+                    .or_else(|| env_obj.get("ANTHROPIC_API_KEY"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
             }
+        }
+    }
+    if probe_loopback {
+        if let Some(ref base_url) = anthropic_base_url {
+            probe_loopback_models_endpoint(
+                base_url,
+                anthropic_token.as_deref(),
+                true,
+                &mut seen,
+                &mut models,
+            );
         }
     }
     push_unique_model(
@@ -843,7 +1155,7 @@ fn discover_host_models_in_home(home: &std::path::Path, backend: &str) -> HostMo
 }
 
 #[tauri::command]
-pub fn discover_host_models(backend: Option<String>) -> HostModelCatalog {
+pub async fn discover_host_models(backend: Option<String>) -> Result<HostModelCatalog, String> {
     let home = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(std::path::PathBuf::from)
@@ -852,8 +1164,11 @@ pub fn discover_host_models(backend: Option<String>) -> HostModelCatalog {
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("codex");
-    discover_host_models_in_home(&home, bk)
+        .unwrap_or("codex")
+        .to_string();
+    tauri::async_runtime::spawn_blocking(move || discover_host_models_in_home(&home, &bk, true))
+        .await
+        .map_err(|e| format!("Host model discovery join error: {e}"))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1103,7 +1418,21 @@ mod tests {
         let claude_dir = base.join(".claude");
         std::fs::create_dir_all(&codex_dir).unwrap();
         std::fs::create_dir_all(&claude_dir).unwrap();
-        std::fs::write(codex_dir.join("config.toml"), "model = \"gpt-5.4\"\n").unwrap();
+        std::fs::write(
+            codex_dir.join("config.toml"),
+            concat!(
+                "model = \"proxy-frontier-1\"\n",
+                "model_catalog_json = \"custom-models.json\"\n",
+                "[desktop]\n",
+                "enabled-reasoning-efforts = [\"low\", \"medium\", \"high\", \"xhigh\", \"ultra\"]\n",
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            codex_dir.join("custom-models.json"),
+            r#"{"models":[{"slug":"proxy-frontier-1","display_name":"Proxy Frontier 1","visibility":"list"},{"slug":"proxy-fast-2","display_name":"Proxy Fast 2","visibility":"list"},{"slug":"proxy-hidden","visibility":"hide"}]}"#,
+        )
+        .unwrap();
         std::fs::write(
             codex_dir.join("models_cache.json"),
             r#"{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4"},{"slug":"hidden-m","visibility":"hide"}]}"#,
@@ -1115,12 +1444,16 @@ mod tests {
         )
         .unwrap();
 
-        let codex = discover_host_models_in_home(&base, "codex");
-        assert_eq!(codex.default_model.as_deref(), Some("gpt-5.4"));
-        assert_eq!(codex.models.len(), 1);
-        assert_eq!(codex.models[0].value, "gpt-5.4");
+        let codex = discover_host_models_in_home(&base, "codex", false);
+        assert_eq!(codex.default_model.as_deref(), Some("proxy-frontier-1"));
+        assert_eq!(codex.models.len(), 3);
+        assert_eq!(codex.models[0].value, "proxy-frontier-1");
+        assert_eq!(codex.models[1].value, "proxy-fast-2");
+        assert_eq!(codex.models[2].value, "gpt-5.4");
+        assert_eq!(codex.efforts.len(), 5);
+        assert_eq!(codex.efforts[4].value, "ultra");
 
-        let claude = discover_host_models_in_home(&base, "claude-code");
+        let claude = discover_host_models_in_home(&base, "claude-code", false);
         assert_eq!(claude.default_model.as_deref(), Some("claude-opus-4-6"));
         assert!(claude.models.iter().any(|m| m.value == "claude-opus-4-6"));
 

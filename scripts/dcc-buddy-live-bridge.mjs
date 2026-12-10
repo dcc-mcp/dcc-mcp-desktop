@@ -82,30 +82,59 @@ function queryTraceLogs({ category = '', q = '', limit = 160 } = {}) {
 function discoverHostBackendModels(backend = 'claude-code') {
   const home = os.homedir();
   if (backend === 'codex') {
-    const mcPath = path.join(home, '.codex', 'models_cache.json');
+    const codexDir = path.join(home, '.codex');
+    const seen = new Set();
     const models = [];
-    if (fs.existsSync(mcPath)) {
+    const pushModel = (val, label) => {
+      const clean = String(val || '').trim();
+      if (!clean || seen.has(clean)) return;
+      seen.add(clean);
+      models.push({ value: clean, label: String(label || clean).trim() });
+    };
+    const readCatalogFile = (filePath) => {
+      if (!fs.existsSync(filePath)) return;
       try {
-        const j = JSON.parse(fs.readFileSync(mcPath, 'utf8'));
-        for (const m of j.models || []) {
-          if (m.visibility === 'hide' || !m.slug) continue;
-          models.push({
-            value: m.slug,
-            label: m.display_name || m.slug,
-          });
+        const j = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        const list = Array.isArray(j?.models) ? j.models : Array.isArray(j?.data) ? j.data : Array.isArray(j) ? j : [];
+        for (const m of list) {
+          if (m?.visibility === 'hide') continue;
+          const id = m?.slug || m?.id || m?.model;
+          if (!id) continue;
+          pushModel(id, m?.display_name || m?.displayName || m?.name || id);
+        }
+      } catch {
+        // Ignore invalid catalog JSON
+      }
+    };
+
+    let defaultModel = null;
+    const cfgPath = path.join(codexDir, 'config.toml');
+    if (fs.existsSync(cfgPath)) {
+      try {
+        const cfgText = fs.readFileSync(cfgPath, 'utf8');
+        const topSection = cfgText.split(/^\s*\[/m)[0] || '';
+        const modelMatch = topSection.match(/^\s*model\s*=\s*["']([^"']+)["']/m);
+        if (modelMatch) defaultModel = modelMatch[1].trim();
+        const catalogMatch = topSection.match(/^\s*model_catalog_json\s*=\s*["']([^"']+)["']/m);
+        if (catalogMatch) {
+          const spec = catalogMatch[1].trim();
+          const resolved = path.isAbsolute(spec) ? spec : path.join(codexDir, spec);
+          readCatalogFile(resolved);
         }
       } catch {
         // Ignore
       }
     }
+
+    readCatalogFile(path.join(codexDir, 'models_cache.json'));
+    if (defaultModel) pushModel(defaultModel, defaultModel);
     if (models.length === 0) {
-      models.push(
-        { value: 'gpt-5.4', label: 'GPT-5.4' },
-        { value: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
-      );
+      pushModel('gpt-5.4', 'GPT-5.4');
+      pushModel('gpt-5.3-codex', 'GPT-5.3 Codex');
     }
     return {
       backend: 'codex',
+      defaultModel,
       models,
       efforts: [
         { value: 'low', label: 'Low' },
