@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
+import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,9 +9,11 @@ import {
   Globe,
   KeyRound,
   Lock,
+  MessageSquarePlus,
   MousePointerClick,
   RotateCw,
 } from 'lucide-react';
+import { playUiSound } from '../../lib/uiSounds';
 import {
   type BrowserAuthLiveStatus,
   embeddedBrowserAction,
@@ -57,9 +61,13 @@ export function StandardBrowserSurface({
   anyModalOpen: boolean;
   onOpenLightbox: (url: string) => void;
 }) {
+  const { t } = useTranslation();
   const {
+    theme,
     rightPaneCollapsed,
     runtimeConfig,
+    composerText,
+    setComposerText,
     openBrowserTab,
     setQuotedSelection,
     showToast,
@@ -73,6 +81,7 @@ export function StandardBrowserSurface({
   const [historyIdx, setHistoryIdx] = useState(0);
   const [authPopoverOpen, setAuthPopoverOpen] = useState(false);
   const [authStatus, setAuthStatus] = useState<BrowserAuthLiveStatus | null>(null);
+  const [pickerActive, setPickerActive] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
@@ -142,6 +151,7 @@ export function StandardBrowserSurface({
           width: 0,
           height: 0,
           visible: false,
+          theme,
         });
         return;
       }
@@ -153,6 +163,7 @@ export function StandardBrowserSurface({
         width: Math.max(0, Math.round(rect.width)),
         height: Math.max(0, Math.round(rect.height)),
         visible: rect.width > 40 && rect.height > 40,
+        theme,
       });
     };
 
@@ -170,9 +181,76 @@ export function StandardBrowserSurface({
         width: 0,
         height: 0,
         visible: false,
+        theme,
       });
     };
-  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed]);
+  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed, theme]);
+
+  // Sync live color scheme immediately when the user toggles Light / Dark theme.
+  useEffect(() => {
+    if (!isTauriRuntime() || !shouldMountNativeKernel) return;
+    void embeddedBrowserAction(theme === 'light' ? 'theme:light' : 'theme:dark');
+  }, [theme, shouldMountNativeKernel]);
+
+  const toggleElementPicker = useCallback(() => {
+    if (!isTauriRuntime()) {
+      showToast('Element comment picker is available in the desktop app.');
+      return;
+    }
+    setPickerActive((prev) => {
+      const next = !prev;
+      playUiSound('pin-drop');
+      void embeddedBrowserAction(next ? 'picker:start' : 'picker:stop');
+      return next;
+    });
+  }, [showToast]);
+
+  // Keyboard shortcut `Ctrl+Shift+.` (matching Codex Ask-on-Element UX).
+  useEffect(() => {
+    if (!shouldMountNativeKernel) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key === '.') {
+        e.preventDefault();
+        toggleElementPicker();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [shouldMountNativeKernel, toggleElementPicker]);
+
+  // Receive pinned element comments emitted from the embedded WebView2 overlay.
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    const unlistenPromise = listen<{
+      url: string;
+      tag: string;
+      selector: string;
+      text: string;
+      color: string;
+      background: string;
+      opacity: string;
+      font: string;
+      comment: string;
+    }>('embedded-browser://element-comment', ({ payload }) => {
+      setPickerActive(false);
+      playUiSound('pin-drop');
+      const snippet = [
+        `[Web Element Comment] <${payload.tag}> (${payload.selector})`,
+        `URL: ${payload.url}`,
+        payload.text ? `Text: "${payload.text}"` : '',
+        `Style: color=${payload.color}, bg=${payload.background}, font=${payload.font.split(',')[0]}`,
+        `Comment: ${payload.comment}`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+      setQuotedSelection(`<${payload.tag}> ${payload.text || payload.selector} (${payload.url})`);
+      setComposerText(composerText ? `${composerText}\n\n${snippet}` : snippet);
+      showToast(t('browser.commentPinned', 'Pinned webpage element comment to Agent composer'));
+    });
+    return () => {
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [composerText, setComposerText, setQuotedSelection, showToast, t]);
 
   const navigateTo = (rawTarget: string) => {
     const normalized = normalizeNavigationInput(rawTarget);
@@ -254,6 +332,25 @@ export function StandardBrowserSurface({
           className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
         >
           <RotateCw size={12.5} />
+        </button>
+
+        {/* Codex-style Ask Agent / Element Comment Pin Toggle (`Ctrl+Shift+.`) */}
+        <button
+          type="button"
+          onClick={toggleElementPicker}
+          aria-pressed={pickerActive}
+          title={t(
+            'browser.askElementHint',
+            'Point to a webpage element to comment or ask Agent (Ctrl+Shift+.)',
+          )}
+          className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
+            pickerActive
+              ? 'border-[#3b82f6] bg-[#1e3a5f] text-[#dbeafe]'
+              : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+          }`}
+        >
+          <MessageSquarePlus size={12} />
+          <span className="hidden sm:inline">{t('browser.askElement', 'Ask Agent')}</span>
         </button>
 
         {/* Standard Browser Omnibox (URL or Search Query) */}

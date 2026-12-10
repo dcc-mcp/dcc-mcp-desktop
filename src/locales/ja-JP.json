@@ -378,7 +378,47 @@
     "youSaid": "あなた",
     "channelNotOpen": "音声は接続しましたがテキストチャネルが開いていません",
     "utteranceFailed": "Agent に依頼を渡せませんでした",
-    "sendFailed": "音声を Agent に渡せませんでした"
+    "sendFailed": "音声を Agent に渡せませんでした",
+    "listeningPrompt": "聞いています。何でもどうぞ。",
+    "expandCard": "音声カードを展開",
+    "collapseCard": "音声カードを折りたたむ",
+    "muteSpeaker": "スピーカーをミュート",
+    "unmuteSpeaker": "スピーカーのミュート解除",
+    "speakerMuted": "スピーカーオフ",
+    "speakerOn": "スピーカー"
+  },
+  "projectBar": {
+    "thisComputer": "このコンピュータ",
+    "selectProject": "プロジェクトフォルダを設定",
+    "projectDirLabel": "プロジェクトディレクトリ",
+    "branchLabel": "Git ブランチ",
+    "worktreePlaceholder": "任意の Worktree パス",
+    "clear": "クリア",
+    "apply": "適用",
+    "recent": "最近"
+  },
+  "importer": {
+    "buttonLabel": "インポート",
+    "openTooltip": "Codex / Claude Code / Antigravity から会話とメモリを読み取り専用でインポート",
+    "title": "会話とメモリのインポート",
+    "subtitle": "ローカルの Codex、Claude Code、Antigravity から CueMesh へ読み取り専用で取り込みます。",
+    "rescan": "再スキャン",
+    "scanning": "ローカルディレクトリをスキャン中…",
+    "notFound": "このソースのローカルデータディレクトリが見つかりません。",
+    "sessionsHeading": "会話",
+    "selectRecent": "最新 10 件を選択",
+    "noSessions": "会話が見つかりませんでした。",
+    "importedBadge": "取込済",
+    "memoriesHeading": "メモリとノート",
+    "noMemories": "メモリファイルが見つかりませんでした。",
+    "readOnlyNote": "ソースファイルは一切変更されません（読み取り専用）。",
+    "importSelected": "選択項目をインポート ({{count}})",
+    "toastDone": "{{imported}} 件の会話（{{skipped}} 件スキップ）と {{memories}} 件のメモリを取り込みました"
+  },
+  "browser": {
+    "askElement": "Agent に質問",
+    "askElementHint": "Web 要素を指定してコメント・質問・修正依頼 (Ctrl+Shift+.)",
+    "commentPinned": "Web 要素のコメントを Agent 入力欄に追加しました"
   },
   "ringtone": {
     "title": "通話メロディ",

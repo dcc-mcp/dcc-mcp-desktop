@@ -3,6 +3,7 @@ import {
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { discoverHostModelsNative } from './workbenchCommands';
 import {
   FEED_CACHE_STORAGE_KEY,
   FEED_PREFS_STORAGE_KEY,
@@ -65,6 +66,12 @@ export interface CueMeshRawSession {
   agent_id: string;
   status?: string;
   title?: string | null;
+  pinned?: boolean;
+  project_dir?: string | null;
+  git_branch?: string | null;
+  worktree_path?: string | null;
+  source?: string | null;
+  external_id?: string | null;
   created_at?: string;
   updated_at: string;
 }
@@ -374,11 +381,50 @@ export class CueMeshClient {
     return Array.isArray(data?.runs) ? data.runs : [];
   }
 
-  async createSession(agentId: string): Promise<CueMeshRawSession> {
+  async createSession(
+    agentId: string,
+    meta?: {
+      title?: string;
+      projectDir?: string;
+      gitBranch?: string;
+      worktreePath?: string;
+    },
+  ): Promise<CueMeshRawSession> {
+    const body: Record<string, unknown> = { agent_id: agentId };
+    if (meta?.title?.trim()) body.title = meta.title.trim();
+    if (meta?.projectDir?.trim()) body.project_dir = meta.projectDir.trim();
+    if (meta?.gitBranch?.trim()) body.git_branch = meta.gitBranch.trim();
+    if (meta?.worktreePath?.trim()) body.worktree_path = meta.worktreePath.trim();
     const { data } = await this.requestJson<CueMeshRawSession>('/api/v1/sessions', {
       method: 'POST',
-      jsonBody: { agent_id: agentId },
+      jsonBody: body,
     });
+    return data;
+  }
+
+  async updateSessionMeta(
+    sessionId: string,
+    meta: {
+      title?: string;
+      pinned?: boolean;
+      projectDir?: string;
+      gitBranch?: string;
+      worktreePath?: string;
+    },
+  ): Promise<CueMeshRawSession> {
+    const body: Record<string, unknown> = {};
+    if (meta.title !== undefined) body.title = meta.title;
+    if (meta.pinned !== undefined) body.pinned = meta.pinned;
+    if (meta.projectDir !== undefined) body.project_dir = meta.projectDir;
+    if (meta.gitBranch !== undefined) body.git_branch = meta.gitBranch;
+    if (meta.worktreePath !== undefined) body.worktree_path = meta.worktreePath;
+    const { data } = await this.requestJson<CueMeshRawSession>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'PATCH',
+        jsonBody: body,
+      },
+    );
     return data;
   }
 
@@ -421,6 +467,53 @@ export class CueMeshClient {
     sessionId?: string,
     backendOverride?: PersonalAgentBackend,
   ): Promise<SessionModelCatalog> {
+    const resolveSavedModel = (backendKey: string, models: Array<{ value: string }>) => {
+      if (typeof window === 'undefined') return null;
+      try {
+        const saved = window.localStorage.getItem(`dcc_selected_model_${backendKey}`);
+        return saved && models.some((m) => m.value === saved) ? saved : null;
+      } catch {
+        return null;
+      }
+    };
+
+    // 0. Native Tauri host discovery (reads ~/.codex/models_cache.json + ~/.codex/config.toml
+    //    and ~/.claude/settings.json directly without requiring the dev bridge server).
+    const nativeCatalog = await discoverHostModelsNative(backendOverride);
+    if (nativeCatalog && Array.isArray(nativeCatalog.models) && nativeCatalog.models.length > 0) {
+      const bk = backendOverride || nativeCatalog.backend || 'codex';
+      const isCodex = bk === 'codex';
+      const saved = resolveSavedModel(bk, nativeCatalog.models);
+      const preferredDefault =
+        saved ||
+        (nativeCatalog.defaultModel &&
+        nativeCatalog.models.some((m) => m.value === nativeCatalog.defaultModel)
+          ? nativeCatalog.defaultModel
+          : null) ||
+        (isCodex
+          ? nativeCatalog.models[0].value
+          : nativeCatalog.models.find((m) => m.value === 'sonnet')?.value ||
+            nativeCatalog.models.find((m) => m.value.includes('claude-sonnet'))?.value ||
+            nativeCatalog.models[0].value);
+      const efforts =
+        Array.isArray(nativeCatalog.efforts) && nativeCatalog.efforts.length > 0
+          ? nativeCatalog.efforts
+          : [
+              { value: 'low', label: 'Low' },
+              { value: 'medium', label: 'Medium' },
+              { value: 'high', label: 'High' },
+            ];
+      return {
+        source: 'run_options',
+        models: nativeCatalog.models,
+        currentModel: preferredDefault,
+        efforts,
+        currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
+        tiers: ['standard'],
+        currentTier: 'standard',
+      };
+    }
+
     // 1. Query Studio Bridge unified model catalog (reads full ~/.claude/settings.json 70+ models + ~/.codex/models_cache.json + CueMesh run-options)
     try {
       const qs = backendOverride ? `?backend=${encodeURIComponent(backendOverride)}` : '';

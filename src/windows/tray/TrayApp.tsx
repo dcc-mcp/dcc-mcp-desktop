@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Activity, ExternalLink, RefreshCw, Settings, X } from 'lucide-react';
+import { Activity, ExternalLink, Flame, PhoneCall, Settings, X } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { openMainWindow, quitApp } from '../../api/tauriCommands';
 import { useBuddyStore } from '../../stores/useBuddyStore';
@@ -22,7 +22,17 @@ import {
 } from './quickPanelContract';
 import './quickPanel.css';
 
-type TrayTab = 'instances' | 'skills' | 'routing' | 'calls' | 'live';
+type TrayTab = 'feed' | 'live' | 'routing' | 'instances' | 'calls';
+
+interface TrayFeedHeadline {
+  id: string;
+  title: string;
+  source?: string;
+  topic?: string;
+  url?: string;
+}
+
+const TRAY_FEED_HEADLINES_EVENT = 'tray://feed-headlines';
 
 const emptySnapshotCursor: QuickPanelSnapshotCursor = { snapshot: null, revision: -1 };
 
@@ -30,45 +40,77 @@ function errorDetail(cause: unknown) {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function RuntimeView({ tab, runtime, events, instances, buddyEventsCount, buddyEvents }: {
+function RuntimeView({
+  tab,
+  runtime,
+  events,
+  instances,
+  buddyEventsCount,
+  buddyEvents,
+  feedHeadlines,
+  onOpenFeed,
+}: {
   tab: TrayTab;
   runtime: GatewayRuntimeStatus;
   events: GatewayCallEvent[];
   instances: DccInstance[];
   buddyEventsCount: number;
   buddyEvents: ReturnType<typeof useBuddyStore.getState>['recentEvents'];
+  feedHeadlines: TrayFeedHeadline[];
+  onOpenFeed: () => void;
 }) {
+  if (tab === 'feed') {
+    return (
+      <div className="tray-runtime-list">
+        {feedHeadlines.slice(0, 5).map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={onOpenFeed}
+            className="tray-runtime-item w-full text-left transition-colors hover:bg-[#222228]"
+          >
+            <span className="min-w-0 flex-1 pr-2">
+              <strong className="block truncate">{item.title}</strong>
+              <small>{[item.topic, item.source].filter(Boolean).join(' · ') || 'Community Feed'}</small>
+            </span>
+            <ExternalLink size={11} className="shrink-0 text-[#71717a]" />
+          </button>
+        ))}
+        {!feedHeadlines.length && (
+          <div className="flex flex-col items-center gap-2 py-4 text-center">
+            <p>暂无缓存热点，打开主窗口刷新动态流</p>
+            <button
+              type="button"
+              onClick={onOpenFeed}
+              className="rounded-md border border-[#32323a] bg-[#1e1e24] px-2.5 py-1 text-[11px] text-[#e4e4e7] hover:bg-[#27272f]"
+            >
+              前往热点动态
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
   if (tab === 'live') return <LiveCallPanel />;
   if (tab === 'routing') {
     return <HubRoutingGraph state={runtime.health.reachable ? 'connected' : 'failed'} events={events} />;
   }
   if (tab === 'calls') return <LiveCallStream events={events} buddyEvents={buddyEvents} />;
-  if (tab === 'instances') {
-    return <div className="tray-runtime-list">
-      {instances.slice(0, 4).map((instance) => <div key={instance.instance_id} className="tray-runtime-item">
-        <span><strong>{instance.dcc_app}</strong><small>{instance.scene_basename || instance.instance_id}</small></span>
-        <span data-state={instance.status}>{instance.status}</span>
-      </div>)}
-      {!instances.length && <p>当前网关没有已注册实例{buddyEventsCount > 0 ? ` · Buddy 事件 ${buddyEventsCount}` : ''}</p>}
-    </div>;
-  }
-  const recentSkills = events.flatMap<string>(({ skill_action }) =>
-    typeof skill_action === 'string' && skill_action ? [skill_action] : []);
-  const skills = [...new Set(recentSkills)].slice(0, 5);
   return <div className="tray-runtime-list">
-    {skills.map((skill) => <div key={skill} className="tray-runtime-item">
-      <span><strong>{skill}</strong><small>最近调用</small></span>
-      <span>{events.filter(({ skill_action }) => skill_action === skill).length} 次</span>
+    {instances.slice(0, 4).map((instance) => <div key={instance.instance_id} className="tray-runtime-item">
+      <span><strong>{instance.dcc_app}</strong><small>{instance.scene_basename || instance.instance_id}</small></span>
+      <span data-state={instance.status}>{instance.status}</span>
     </div>)}
-    {!skills.length && <p>尚无 Skill 调用记录</p>}
+    {!instances.length && <p>当前网关没有已注册实例{buddyEventsCount > 0 ? ` · Buddy 事件 ${buddyEventsCount}` : ''}</p>}
   </div>;
 }
 
 export default function TrayApp() {
-  const [tab, setTab] = useState<TrayTab>('routing');
+  const [tab, setTab] = useState<TrayTab>('feed');
   const [snapshot, setSnapshot] = useState<QuickPanelSnapshotV1 | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(true);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
+  const [feedHeadlines, setFeedHeadlines] = useState<TrayFeedHeadline[]>([]);
   const cursor = useRef<QuickPanelSnapshotCursor>(emptySnapshotCursor);
   const requestTimeout = useRef<number | undefined>(undefined);
   const { events, runtime, instances, gatewayUrl, refreshGateway, connectGateway, setRuntime } = useGatewayStore();
@@ -111,7 +153,9 @@ export default function TrayApp() {
     });
     requestTimeout.current = window.setTimeout(() => {
       setSnapshotLoading(false);
-      setSnapshotError((current) => current ?? '主窗口尚未发布可用的 CueMesh 状态。');
+      if (!cursor.current.snapshot) {
+        setSnapshotError((current) => current ?? '主窗口正在同步 CueMesh 状态，请稍候或打开主窗口。');
+      }
     }, 2500);
   }, []);
 
@@ -190,6 +234,11 @@ export default function TrayApp() {
     const unlistenSnapshot = listen<unknown>(QUICK_PANEL_SNAPSHOT_EVENT, ({ payload }) => {
       if (!disposed) acceptSnapshot(payload);
     });
+    const unlistenFeed = listen<TrayFeedHeadline[]>(TRAY_FEED_HEADLINES_EVENT, ({ payload }) => {
+      if (!disposed && Array.isArray(payload)) {
+        setFeedHeadlines(payload.slice(0, 6));
+      }
+    });
     const unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (!focused && !disposed) {
         void getCurrentWindow().hide();
@@ -205,6 +254,7 @@ export default function TrayApp() {
       stopBuddyStream();
       void unlistenStatus.then((unlisten) => unlisten());
       void unlistenSnapshot.then((unlisten) => unlisten());
+      void unlistenFeed.then((unlisten) => unlisten());
       void unlistenFocus.then((unlisten) => unlisten());
     };
   }, [acceptSnapshot, connectBuddy, connectGateway, gatewayUrl, refreshGateway, refreshSnapshot, setRuntime]);
@@ -223,16 +273,43 @@ export default function TrayApp() {
         <span className="font-mono text-[9px] text-[#68686f]">{snapshot?.context.state === 'connected' ? 'LIVE' : snapshot?.context.state === 'reconnecting' ? 'SYNC' : 'OFFLINE'}</span>
       </header>
 
+      <div className="grid grid-cols-2 gap-1.5 border-b border-[#26262c] bg-[#141418] px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setTab('live')}
+          className={`flex items-center justify-center gap-1.5 rounded-[9px] border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+            tab === 'live'
+              ? 'border-[#22c55e]/50 bg-[#14261c] text-[#86efac]'
+              : 'border-[#2b2b33] bg-[#1a1a20] text-[#e4e4e7] hover:bg-[#23232b]'
+          }`}
+        >
+          <PhoneCall size={12.5} />
+          <span>Agent 实时语音</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('feed')}
+          className={`flex items-center justify-center gap-1.5 rounded-[9px] border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors ${
+            tab === 'feed'
+              ? 'border-[#3b82f6]/50 bg-[#172133] text-[#93c5fd]'
+              : 'border-[#2b2b33] bg-[#1a1a20] text-[#e4e4e7] hover:bg-[#23232b]'
+          }`}
+        >
+          <Flame size={12.5} />
+          <span>热点浏览{feedHeadlines.length > 0 ? ` (${feedHeadlines.length})` : ''}</span>
+        </button>
+      </div>
+
       <RecentAgents snapshot={snapshot} buddySessions={buddySessions} loading={snapshotLoading} error={snapshotError}
         onOpenAgent={openAgent} onOpenSession={openSession} onRefresh={refreshSnapshot} />
 
       <nav className="tray-quick-nav" aria-label="快速面板视图" role="tablist">
         {([
-          ['instances', `实例 ${instances.length}`],
-          ['skills', `技能 ${new Set(events.map((event) => event.skill_action)).size}`],
-          ['routing', '路由'],
-          ['calls', `调用 ${events.length}`],
+          ['feed', `热点 ${feedHeadlines.length}`],
           ['live', '通话'],
+          ['routing', '路由'],
+          ['instances', `实例 ${instances.length}`],
+          ['calls', `调用 ${events.length}`],
         ] as Array<[TrayTab, string]>).map(([value, label]) => (
           <button key={value} type="button" role="tab" aria-selected={tab === value} onClick={() => setTab(value)}>
             {label}
@@ -246,7 +323,16 @@ export default function TrayApp() {
       </div>
 
       <div key={tab} className="tray-runtime-view magpie-tab-view" role="tabpanel">
-        <RuntimeView tab={tab} runtime={runtime} events={events} instances={instances} buddyEventsCount={buddyEvents.length} buddyEvents={buddyEvents} />
+        <RuntimeView
+          tab={tab}
+          runtime={runtime}
+          events={events}
+          instances={instances}
+          buddyEventsCount={buddyEvents.length}
+          buddyEvents={buddyEvents}
+          feedHeadlines={feedHeadlines}
+          onOpenFeed={() => void openMainWindow('feed')}
+        />
       </div>
 
       <footer className="tray-panel-footer" aria-label="应用操作">

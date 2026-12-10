@@ -11,6 +11,13 @@ This repository is the Tauri v2 desktop control plane for `dcc-mcp`.
 - Keep source code, identifiers, comments, and commit messages in English. User-facing UI copy may follow the product language defined in the PRD.
 - Git commits use the format `<type>: <message>` and the repository identity required by the project owner.
 
+## UI & Native-Surface Standards
+
+- **Native WebView2 Airspace**: Native child WebView2 surfaces (`embedded_standard_browser`) always render above HTML DOM regardless of CSS `z-index`. Every modal, drawer, or popover that can overlap the right pane MUST either be included in `MainWorkbench`'s `overlayOccluding` predicate or call `useOverlayOcclusion(open)` from `src/lib/useOverlayOcclusion.ts`.
+- **No Button Wrapping / Responsive Collapse**: Action pills and toolbar buttons MUST use `whitespace-nowrap shrink-0`; text containers inside flex rows MUST use `min-w-0 truncate`. Narrow toolbars collapse secondary actions into an overflow (`...`) menu rather than wrapping labels across lines.
+- **First-Paint & Render Performance**: Lazy-load heavy modals/drawers via `React.lazy` + `<Suspense>`, isolate high-frequency animations (waveforms/timers) inside `React.memo` leaf components throttled to <= 20fps, and hydrate cold-start sidebar/agent state from bounded `localStorage` snapshots before live CueMesh sync completes.
+- **Single-Source Workspace Grouping**: CueMesh owns canonical session metadata (`project_dir`, `git_branch`, `worktree_path`, `pinned`, `archived`, `updated_at`); the desktop client owns view projections (`Group By: Time | Project | Status`, `Sort By`).
+
 ## Validation
 
 Use the `vx` + `just` ecosystem as the single source of truth for local and CI tasks. Run `vx just validate` for the complete local gate. `vx.toml` declares tool versions only; all recipes live in the lowercase `justfile`.

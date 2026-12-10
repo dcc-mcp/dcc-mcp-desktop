@@ -683,6 +683,25 @@ export interface WorkbenchState {
   togglePinThread: (threadId: string) => void;
 
   // Specialist Agent Creation & Feishu/DingTalk Bot Actions
+  overlayOcclusionCount: number;
+  pushOverlayOcclusion: () => void;
+  popOverlayOcclusion: () => void;
+  importModalOpen: boolean;
+  draftProjectDir: string;
+  draftGitBranch: string;
+  draftWorktreePath: string;
+  setImportModalOpen: (open: boolean) => void;
+  setDraftProjectContext: (patch: {
+    projectDir?: string;
+    gitBranch?: string;
+    worktreePath?: string;
+  }) => void;
+  updateActiveThreadProject: (patch: {
+    projectDir?: string;
+    gitBranch?: string;
+    worktreePath?: string;
+  }) => Promise<void>;
+  refreshSessionsList: () => Promise<void>;
   setSpecialistModalOpen: (open: boolean) => void;
   setBotDrawerAgentId: (agentId: string | null) => void;
   createSpecialistAgent: (input: {
@@ -1015,6 +1034,45 @@ const initialCachedFeed = cuemeshClient.readLocalFeedCache();
 const initialFeedPrefs = cuemeshClient.readLocalFeedPrefs();
 const initialLocalBindings = cuemeshClient.readLocalBotBindings();
 
+const BOOTSTRAP_CACHE_KEY = 'dcc_buddy_bootstrap_cache_v1';
+
+interface BootstrapCacheSnapshot {
+  leadAgentId?: string;
+  activeAgentId?: string;
+  agents?: CueMeshAgentProfile[];
+  threads?: Array<Omit<WorkbenchThread, 'turns' | 'running'>>;
+}
+
+function readBootstrapCache(): BootstrapCacheSnapshot {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(BOOTSTRAP_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as BootstrapCacheSnapshot;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeBootstrapCache(data: BootstrapCacheSnapshot): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore quota errors.
+  }
+}
+
+const initialBootstrapCache = readBootstrapCache();
+const initialCachedThreads: WorkbenchThread[] = Array.isArray(initialBootstrapCache.threads)
+  ? initialBootstrapCache.threads.slice(0, 20).map((t) => ({
+      ...t,
+      running: false,
+      turns: [],
+    }))
+  : [];
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   sidebarCollapsed: initialDesktopWide ? !initialEffectiveLayout.defaultSidebarOpen : true,
@@ -1048,10 +1106,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   cuemeshOnline: false,
   cuemeshError: null,
-  cuemeshAgents: [],
+  cuemeshAgents: Array.isArray(initialBootstrapCache.agents) ? initialBootstrapCache.agents : [],
   cuemeshRuntimes: [],
-  leadAgentId: initialPrefs.leadAgentId ?? 'voxy-lead',
-  activeAgentId: initialPrefs.activeAgentId ?? 'voxy-lead',
+  leadAgentId: initialPrefs.leadAgentId ?? initialBootstrapCache.leadAgentId ?? 'voxy-lead',
+  activeAgentId: initialPrefs.activeAgentId ?? initialBootstrapCache.activeAgentId ?? 'voxy-lead',
   modelCatalog: {
     source: 'default',
     models: [{ value: 'default', label: 'Loading CueMesh ACP…' }],
@@ -1082,8 +1140,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   instances: [],
   activeBoundDccId: null,
 
-  threads: [],
-  activeThreadId: null,
+  threads: initialCachedThreads,
+  activeThreadId: initialCachedThreads[0]?.id ?? null,
   sidebarQuery: '',
 
   composerText: '',
@@ -1163,6 +1221,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   automations: [],
 
   topBannerCustomText: initialPrefs.topBannerCustomText ?? '',
+  overlayOcclusionCount: 0,
+  importModalOpen: false,
+  draftProjectDir: '',
+  draftGitBranch: '',
+  draftWorktreePath: '',
   topBannerVisible: false,
   customQuickPrompts: initialPrefs.customQuickPrompts ?? [],
   pluginsCategoryFilter: 'all',
@@ -1531,17 +1594,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         .filter((s) => s.id !== personalSessionId)
         .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
 
-      const extraThreads: WorkbenchThread[] = sortedSessions.slice(0, 8).map((sess) => ({
+      const extraThreads: WorkbenchThread[] = sortedSessions.slice(0, 24).map((sess) => ({
         id: sess.id,
         cuemeshSessionId: sess.id,
         agentId: sess.agent_id,
         title: sess.title || sess.id,
+        pinned: Boolean(sess.pinned),
+        projectDir: sess.project_dir || undefined,
+        gitBranch: sess.git_branch || undefined,
+        worktreePath: sess.worktree_path || undefined,
+        importSource: sess.source || undefined,
         running: false,
         eventCursor: -1,
         updatedAt: sess.updated_at,
         turns: [],
       }));
 
+      const hydratedThreads = [personalThread, ...extraThreads];
       set({
         cuemeshOnline: true,
         cuemeshError: null,
@@ -1549,7 +1618,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshRuntimes: runtimeData.runtimes,
         leadAgentId: preferredLead,
         activeAgentId: preferredActive,
-        threads: [personalThread, ...extraThreads],
+        threads: hydratedThreads,
         activeThreadId: personalThread.id,
         personalHasMore: Boolean(personalTl?.has_more),
         personalEarliestSeq: personalTl?.earliest_seq ?? null,
@@ -1558,6 +1627,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         personalMemoryGauge: personalTl?.memory_gauge ?? null,
         botBindings,
         cuemeshBots: bots,
+      });
+      writeBootstrapCache({
+        leadAgentId: preferredLead,
+        activeAgentId: preferredActive,
+        agents: agents.slice(0, 12),
+        threads: hydratedThreads.slice(0, 16).map(({ turns: _turns, running: _running, ...rest }) => rest),
       });
 
       const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, personalSessionId);
@@ -1697,8 +1772,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   selectModelOption: async (modelValue) => {
-    const { modelCatalog, activeThreadId, threads } = get();
+    const { modelCatalog, activeThreadId, threads, runtimeConfig } = get();
     set({ modelCatalog: { ...modelCatalog, currentModel: modelValue } });
+    if (typeof window !== 'undefined') {
+      try {
+        const bk = runtimeConfig?.backend || 'codex';
+        window.localStorage.setItem(`dcc_selected_model_${bk}`, modelValue);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
     const activeThread = threads.find((t) => t.id === activeThreadId);
     if (
       modelCatalog.source === 'acp_options' &&
@@ -1738,15 +1821,112 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  pushOverlayOcclusion: () =>
+    set((s) => ({ overlayOcclusionCount: s.overlayOcclusionCount + 1 })),
+
+  popOverlayOcclusion: () =>
+    set((s) => ({ overlayOcclusionCount: Math.max(0, s.overlayOcclusionCount - 1) })),
+
+  setImportModalOpen: (open) => set({ importModalOpen: open }),
+
+  setDraftProjectContext: (patch) =>
+    set((s) => ({
+      draftProjectDir: patch.projectDir !== undefined ? patch.projectDir : s.draftProjectDir,
+      draftGitBranch: patch.gitBranch !== undefined ? patch.gitBranch : s.draftGitBranch,
+      draftWorktreePath:
+        patch.worktreePath !== undefined ? patch.worktreePath : s.draftWorktreePath,
+    })),
+
+  updateActiveThreadProject: async (patch) => {
+    const activeId = get().activeThreadId;
+    const nextDir = patch.projectDir !== undefined ? patch.projectDir.trim() : undefined;
+    const nextBranch = patch.gitBranch !== undefined ? patch.gitBranch.trim() : undefined;
+    const nextWorktree =
+      patch.worktreePath !== undefined ? patch.worktreePath.trim() : undefined;
+    set((s) => ({
+      draftProjectDir: nextDir !== undefined ? nextDir : s.draftProjectDir,
+      draftGitBranch: nextBranch !== undefined ? nextBranch : s.draftGitBranch,
+      draftWorktreePath: nextWorktree !== undefined ? nextWorktree : s.draftWorktreePath,
+      threads: s.threads.map((t) =>
+        t.id === activeId
+          ? {
+              ...t,
+              projectDir: nextDir !== undefined ? nextDir || undefined : t.projectDir,
+              gitBranch: nextBranch !== undefined ? nextBranch || undefined : t.gitBranch,
+              worktreePath:
+                nextWorktree !== undefined ? nextWorktree || undefined : t.worktreePath,
+            }
+          : t,
+      ),
+    }));
+    const active = get().threads.find((t) => t.id === activeId);
+    if (active) {
+      await cuemeshClient
+        .updateSessionMeta(active.cuemeshSessionId, {
+          projectDir: nextDir,
+          gitBranch: nextBranch,
+          worktreePath: nextWorktree,
+        })
+        .catch(() => undefined);
+    }
+  },
+
+  refreshSessionsList: async () => {
+    try {
+      const rawSessions = await cuemeshClient.listSessions();
+      const sorted = [...rawSessions].sort(
+        (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+      );
+      set((s) => {
+        const existingById = new Map(s.threads.map((t) => [t.id, t]));
+        const merged: WorkbenchThread[] = sorted.slice(0, 32).map((sess) => {
+          const prev = existingById.get(sess.id);
+          return {
+            id: sess.id,
+            cuemeshSessionId: sess.id,
+            agentId: sess.agent_id,
+            title: sess.title || prev?.title || sess.id,
+            pinned: sess.pinned ?? prev?.pinned ?? false,
+            projectDir: sess.project_dir || prev?.projectDir,
+            gitBranch: sess.git_branch || prev?.gitBranch,
+            worktreePath: sess.worktree_path || prev?.worktreePath,
+            importSource: sess.source || prev?.importSource,
+            running: prev?.running ?? false,
+            activeRunId: prev?.activeRunId,
+            eventCursor: prev?.eventCursor ?? -1,
+            updatedAt: sess.updated_at,
+            turns: prev?.turns ?? [],
+          };
+        });
+        // Preserve active thread if not yet in the top slice.
+        if (s.activeThreadId && !merged.some((t) => t.id === s.activeThreadId)) {
+          const active = existingById.get(s.activeThreadId);
+          if (active) merged.unshift(active);
+        }
+        return { threads: merged };
+      });
+    } catch {
+      // Ignore transient refresh failures.
+    }
+  },
+
   createNewThread: async (targetAgentId) => {
     const agentId = targetAgentId || get().activeAgentId || get().leadAgentId;
+    const { draftProjectDir, draftGitBranch, draftWorktreePath } = get();
     try {
-      const sess = await cuemeshClient.createSession(agentId);
+      const sess = await cuemeshClient.createSession(agentId, {
+        projectDir: draftProjectDir || undefined,
+        gitBranch: draftGitBranch || undefined,
+        worktreePath: draftWorktreePath || undefined,
+      });
       const fresh: WorkbenchThread = {
         id: sess.id,
         cuemeshSessionId: sess.id,
         agentId,
         title: i18n.t('sidebar.newConversation'),
+        projectDir: sess.project_dir || draftProjectDir || undefined,
+        gitBranch: sess.git_branch || draftGitBranch || undefined,
+        worktreePath: sess.worktree_path || draftWorktreePath || undefined,
         running: false,
         eventCursor: -1,
         updatedAt: sess.updated_at,
@@ -1758,7 +1938,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         activeThreadId: sess.id,
         railView: 'home',
       }));
-      const catalog = await cuemeshClient.discoverModelCatalog(agentId, sess.id);
+      const catalog = await cuemeshClient.discoverModelCatalog(
+        agentId,
+        sess.id,
+        get().runtimeConfig?.backend,
+      );
       set({ modelCatalog: catalog });
       return sess.id;
     } catch (err) {

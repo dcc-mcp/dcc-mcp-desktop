@@ -11,10 +11,10 @@ tauri-build = { version = "2.5.1", features = [] }
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0ef2e6acea6e2d1c2b318de4dcca4870c0b92cb9" }
-cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0ef2e6acea6e2d1c2b318de4dcca4870c0b92cb9" }
-cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0ef2e6acea6e2d1c2b318de4dcca4870c0b92cb9" }
-cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0ef2e6acea6e2d1c2b318de4dcca4870c0b92cb9" }
+cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "12f2faade400064bd12b9130661ed489cc4ca771" }
+cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "12f2faade400064bd12b9130661ed489cc4ca771" }
+cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "12f2faade400064bd12b9130661ed489cc4ca771" }
+cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "12f2faade400064bd12b9130661ed489cc4ca771" }
 agent-buddy-client = "0.3.0"
 agent-buddy-protocol = "0.3.0"
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["admin-persist-sqlite"] }

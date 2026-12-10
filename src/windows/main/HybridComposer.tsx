@@ -46,6 +46,9 @@ import {
 import type { ChatFontPreset as ChatFontPresetId, ChatSkinId } from '../../types/workbench';
 import type { TFunction } from 'i18next';
 import { LiveCallBar } from './LiveCallBar';
+import { ProjectContextBar } from './ProjectContextBar';
+import { ModelProviderLogo } from '../../components/ModelProviderLogo';
+import { playUiSound } from '../../lib/uiSounds';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
@@ -219,6 +222,8 @@ export function HybridComposer() {
   const {
     phase: livePhase,
     muted: liveMuted,
+    speakerMuted: liveSpeakerMuted,
+    expanded: liveExpanded,
     provider: liveProvider,
     heard: liveHeard,
     caption: liveCaption,
@@ -227,6 +232,8 @@ export function HybridComposer() {
     elapsedSec: liveElapsedSec,
     toggleCall: toggleStoreLiveCall,
     toggleMute: toggleLiveMute,
+    toggleSpeakerMute: toggleLiveSpeakerMute,
+    toggleExpanded: toggleLiveExpanded,
     cycleRingtone: cycleLiveRingtone,
   } = useLiveCallStore();
 
@@ -498,11 +505,13 @@ export function HybridComposer() {
 
   const toggleVoice = async () => {
     if (voiceListening) {
+      playUiSound('mic-off');
       setVoiceListening(false);
       await dictationRef.current?.stop();
       dictationRef.current = null;
       return;
     }
+    playUiSound('mic-on');
     setVoiceListening(true);
     dictationRef.current = await startVoiceDictation({
       engine: voiceEngine,
@@ -763,9 +772,13 @@ export function HybridComposer() {
           </div>
         )}
 
+        <ProjectContextBar />
+
         <LiveCallBar
           phase={livePhase}
           muted={liveMuted}
+          speakerMuted={liveSpeakerMuted}
+          expanded={liveExpanded}
           provider={liveProvider}
           agentName={agentDisplayName}
           heard={liveHeard}
@@ -774,6 +787,8 @@ export function HybridComposer() {
           audioStream={liveAudioStream}
           elapsedSec={liveElapsedSec}
           onToggleMute={toggleLiveMute}
+          onToggleSpeakerMute={toggleLiveSpeakerMute}
+          onToggleExpanded={toggleLiveExpanded}
           onCycleRingtone={cycleLiveRingtone}
           onHangUp={() => void toggleLiveCall()}
         />
@@ -1204,6 +1219,10 @@ export function HybridComposer() {
                       : 'border-transparent text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                   }`}
                 >
+                  <ModelProviderLogo
+                    modelId={currentModelObj?.value || modelCatalog.currentModel || activeBackend}
+                    size={13.5}
+                  />
                   <span className="max-w-[148px] truncate font-medium">
                     {(currentModelObj?.label || modelCatalog.currentModel).replace(
                       /\s*\(Default Alias\)/i,
@@ -1235,13 +1254,14 @@ export function HybridComposer() {
                               setModelSearchQuery('');
                               void switchAgentBackend(bk.id);
                             }}
-                            className={`flex-1 rounded-[7px] py-1 text-center text-[11.5px] transition-colors ${
+                            className={`flex flex-1 items-center justify-center gap-1.5 rounded-[7px] py-1 text-center text-[11.5px] transition-colors ${
                               active
                                 ? 'bg-[var(--dcc-card)] font-semibold text-[var(--dcc-text)] shadow-sm'
                                 : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
                             }`}
                           >
-                            {bk.label}
+                            <ModelProviderLogo modelId={bk.id} size={12.5} />
+                            <span>{bk.label}</span>
                           </button>
                         );
                       })}
@@ -1290,13 +1310,16 @@ export function HybridComposer() {
                                     : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                                 }`}
                               >
-                                <div className="min-w-0">
-                                  <div className="truncate">{m.label}</div>
-                                  {m.label !== m.value && (
-                                    <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                                      {m.value}
-                                    </div>
-                                  )}
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <ModelProviderLogo modelId={m.value} size={14} />
+                                  <div className="min-w-0">
+                                    <div className="truncate">{m.label}</div>
+                                    {m.label !== m.value && (
+                                      <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                                        {m.value}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
                                 {selected && <Check size={12.5} className="shrink-0 text-[#22c55e]" />}
                               </button>
@@ -1329,13 +1352,16 @@ export function HybridComposer() {
                                     : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                                 }`}
                               >
-                                <div className="min-w-0">
-                                  <div className="truncate">{m.label}</div>
-                                  {m.label !== m.value && (
-                                    <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                                      {m.value}
-                                    </div>
-                                  )}
+                                <div className="flex min-w-0 items-center gap-2">
+                                  <ModelProviderLogo modelId={m.value} size={14} />
+                                  <div className="min-w-0">
+                                    <div className="truncate">{m.label}</div>
+                                    {m.label !== m.value && (
+                                      <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                                        {m.value}
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
                                 {selected && <Check size={12.5} className="shrink-0 text-[#22c55e]" />}
                               </button>
