@@ -259,7 +259,7 @@ export function RightMultiTabPane({
       className="flex h-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--dcc-pane)] text-[var(--dcc-text)]"
     >
       {/* Clean Multi-Tab Header Bar */}
-      <div className="flex h-[42px] shrink-0 items-center justify-between gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-2.5 select-none">
+      <div className="flex h-[42px] shrink-0 items-center justify-between gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2.5 select-none">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
           {rightTabs.map((tab) => {
             const active = tab.id === activeTab?.id;
@@ -279,10 +279,10 @@ export function RightMultiTabPane({
                   }
                 }}
                 title={tab.url ? `${tab.title}（右键可在外部浏览器打开）` : tab.title}
-                className={`group flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2.5 text-[11.5px] transition-colors ${
+                className={`group flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[8px] border px-2.5 text-[11.5px] transition-colors ${
                   active
-                    ? 'border-[var(--dcc-card-border)] bg-[var(--dcc-tab-active)] font-medium text-[var(--dcc-text)]'
-                    : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-secondary)]'
+                    ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-tab-active)] font-medium text-[var(--dcc-text)] shadow-sm'
+                    : 'border-[var(--dcc-divider)] bg-[var(--dcc-hover)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-card-border)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]'
                 }`}
               >
                 {tab.kind === 'diff' ? (

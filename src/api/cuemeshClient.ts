@@ -3,6 +3,7 @@ import {
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { discoverHostModelsNative } from './workbenchCommands';
 import {
   FEED_CACHE_STORAGE_KEY,
   FEED_PREFS_STORAGE_KEY,
@@ -466,6 +467,53 @@ export class CueMeshClient {
     sessionId?: string,
     backendOverride?: PersonalAgentBackend,
   ): Promise<SessionModelCatalog> {
+    const resolveSavedModel = (backendKey: string, models: Array<{ value: string }>) => {
+      if (typeof window === 'undefined') return null;
+      try {
+        const saved = window.localStorage.getItem(`dcc_selected_model_${backendKey}`);
+        return saved && models.some((m) => m.value === saved) ? saved : null;
+      } catch {
+        return null;
+      }
+    };
+
+    // 0. Native Tauri host discovery (reads ~/.codex/models_cache.json + ~/.codex/config.toml
+    //    and ~/.claude/settings.json directly without requiring the dev bridge server).
+    const nativeCatalog = await discoverHostModelsNative(backendOverride);
+    if (nativeCatalog && Array.isArray(nativeCatalog.models) && nativeCatalog.models.length > 0) {
+      const bk = backendOverride || nativeCatalog.backend || 'codex';
+      const isCodex = bk === 'codex';
+      const saved = resolveSavedModel(bk, nativeCatalog.models);
+      const preferredDefault =
+        saved ||
+        (nativeCatalog.defaultModel &&
+        nativeCatalog.models.some((m) => m.value === nativeCatalog.defaultModel)
+          ? nativeCatalog.defaultModel
+          : null) ||
+        (isCodex
+          ? nativeCatalog.models[0].value
+          : nativeCatalog.models.find((m) => m.value === 'sonnet')?.value ||
+            nativeCatalog.models.find((m) => m.value.includes('claude-sonnet'))?.value ||
+            nativeCatalog.models[0].value);
+      const efforts =
+        Array.isArray(nativeCatalog.efforts) && nativeCatalog.efforts.length > 0
+          ? nativeCatalog.efforts
+          : [
+              { value: 'low', label: 'Low' },
+              { value: 'medium', label: 'Medium' },
+              { value: 'high', label: 'High' },
+            ];
+      return {
+        source: 'run_options',
+        models: nativeCatalog.models,
+        currentModel: preferredDefault,
+        efforts,
+        currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
+        tiers: ['standard'],
+        currentTier: 'standard',
+      };
+    }
+
     // 1. Query Studio Bridge unified model catalog (reads full ~/.claude/settings.json 70+ models + ~/.codex/models_cache.json + CueMesh run-options)
     try {
       const qs = backendOverride ? `?backend=${encodeURIComponent(backendOverride)}` : '';

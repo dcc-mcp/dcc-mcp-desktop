@@ -554,6 +554,58 @@ export async function embeddedBrowserAction(
   }
 }
 
+export interface HostModelCatalogNative {
+  backend: string;
+  defaultModel?: string | null;
+  models: Array<{ value: string; label: string }>;
+  efforts: Array<{ value: string; label: string }>;
+}
+
+export async function discoverHostModelsNative(
+  backend?: string,
+): Promise<HostModelCatalogNative | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<HostModelCatalogNative>('discover_host_models', {
+      backend: backend ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export interface GitWorktreeItemNative {
+  path: string;
+  branch?: string | null;
+}
+
+export interface GitProjectInfoNative {
+  path: string;
+  name: string;
+  isGit: boolean;
+  branch?: string | null;
+  branches: string[];
+  worktrees: GitWorktreeItemNative[];
+}
+
+export async function pickProjectFolderNative(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<string | null>('pick_project_folder');
+  } catch {
+    return null;
+  }
+}
+
+export async function inspectGitProjectNative(dir: string): Promise<GitProjectInfoNative | null> {
+  if (!isTauriRuntime() || !dir.trim()) return null;
+  try {
+    return await invoke<GitProjectInfoNative>('inspect_git_project', { dir });
+  } catch {
+    return null;
+  }
+}
+
 // ============================================================================
 // Native Rust Feed Engine & Shared IM Channel Bindings IPC
 // ============================================================================

@@ -1772,8 +1772,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   selectModelOption: async (modelValue) => {
-    const { modelCatalog, activeThreadId, threads } = get();
+    const { modelCatalog, activeThreadId, threads, runtimeConfig } = get();
     set({ modelCatalog: { ...modelCatalog, currentModel: modelValue } });
+    if (typeof window !== 'undefined') {
+      try {
+        const bk = runtimeConfig?.backend || 'codex';
+        window.localStorage.setItem(`dcc_selected_model_${bk}`, modelValue);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
     const activeThread = threads.find((t) => t.id === activeThreadId);
     if (
       modelCatalog.source === 'acp_options' &&
@@ -1930,7 +1938,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         activeThreadId: sess.id,
         railView: 'home',
       }));
-      const catalog = await cuemeshClient.discoverModelCatalog(agentId, sess.id);
+      const catalog = await cuemeshClient.discoverModelCatalog(
+        agentId,
+        sess.id,
+        get().runtimeConfig?.backend,
+      );
       set({ modelCatalog: catalog });
       return sess.id;
     } catch (err) {

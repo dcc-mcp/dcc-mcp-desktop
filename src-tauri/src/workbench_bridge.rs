@@ -636,6 +636,399 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct HostModelOption {
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostModelCatalog {
+    pub backend: String,
+    pub default_model: Option<String>,
+    pub models: Vec<HostModelOption>,
+    pub efforts: Vec<HostModelOption>,
+}
+
+fn strip_windows_verbatim_prefix(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn read_codex_default_model(codex_dir: &std::path::Path) -> Option<String> {
+    let cfg = std::fs::read_to_string(codex_dir.join("config.toml")).ok()?;
+    for line in cfg.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            break;
+        }
+        if let Some(rest) = trimmed.strip_prefix("model") {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let cleaned = val.trim().trim_matches('"').trim_matches('\'').trim();
+                if !cleaned.is_empty() {
+                    return Some(cleaned.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn push_unique_model(
+    seen: &mut std::collections::HashSet<String>,
+    models: &mut Vec<HostModelOption>,
+    val: &str,
+    label: &str,
+) {
+    let v = val.trim();
+    if v.is_empty() || !seen.insert(v.to_string()) {
+        return;
+    }
+    let lbl = label.trim();
+    models.push(HostModelOption {
+        value: v.to_string(),
+        label: if lbl.is_empty() {
+            v.to_string()
+        } else {
+            lbl.to_string()
+        },
+    });
+}
+
+fn discover_host_models_in_home(home: &std::path::Path, backend: &str) -> HostModelCatalog {
+    let mut seen = std::collections::HashSet::<String>::new();
+    let mut models = Vec::<HostModelOption>::new();
+
+    if backend == "codex" {
+        let codex_dir = home.join(".codex");
+        let default_model = read_codex_default_model(&codex_dir);
+        if let Ok(raw) = std::fs::read_to_string(codex_dir.join("models_cache.json")) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(arr) = val.get("models").and_then(Value::as_array) {
+                    for item in arr {
+                        if item.get("visibility").and_then(Value::as_str) == Some("hide") {
+                            continue;
+                        }
+                        if let Some(slug) = item.get("slug").and_then(Value::as_str) {
+                            let label = item
+                                .get("display_name")
+                                .and_then(Value::as_str)
+                                .unwrap_or(slug);
+                            push_unique_model(&mut seen, &mut models, slug, label);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(ref def) = default_model {
+            push_unique_model(&mut seen, &mut models, def, def);
+        }
+        if models.is_empty() {
+            push_unique_model(&mut seen, &mut models, "gpt-5.4", "GPT-5.4");
+            push_unique_model(&mut seen, &mut models, "gpt-5.3-codex", "GPT-5.3 Codex");
+            push_unique_model(&mut seen, &mut models, "o4-mini", "o4-mini");
+        }
+        return HostModelCatalog {
+            backend: "codex".to_string(),
+            default_model,
+            models,
+            efforts: vec![
+                HostModelOption {
+                    value: "low".into(),
+                    label: "Low".into(),
+                },
+                HostModelOption {
+                    value: "medium".into(),
+                    label: "Medium".into(),
+                },
+                HostModelOption {
+                    value: "high".into(),
+                    label: "High".into(),
+                },
+                HostModelOption {
+                    value: "xhigh".into(),
+                    label: "Extra High".into(),
+                },
+            ],
+        };
+    }
+
+    // Claude Code host model discovery from `~/.claude/settings.json`.
+    let mut default_model: Option<String> = None;
+    if let Ok(raw) = std::fs::read_to_string(home.join(".claude").join("settings.json")) {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            default_model = val
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(opts) = val
+                .get("modelPicker")
+                .and_then(|p| p.get("options"))
+                .and_then(Value::as_array)
+            {
+                for opt in opts {
+                    if let Some(m) = opt.get("model").and_then(Value::as_str) {
+                        let lbl = opt.get("label").and_then(Value::as_str).unwrap_or(m);
+                        push_unique_model(&mut seen, &mut models, m, lbl);
+                    }
+                }
+            }
+            if let Some(caps) = val
+                .get("env")
+                .and_then(|e| e.get("CLAUDE_CODE_MODEL_CAPABILITIES"))
+                .and_then(Value::as_str)
+            {
+                for seg in caps.split(';') {
+                    if let Some(mid) = seg.split('=').next() {
+                        push_unique_model(&mut seen, &mut models, mid, mid);
+                    }
+                }
+            }
+        }
+    }
+    push_unique_model(
+        &mut seen,
+        &mut models,
+        "claude-sonnet-4-6",
+        "Claude Sonnet 4.6",
+    );
+    push_unique_model(&mut seen, &mut models, "claude-opus-4-6", "Claude Opus 4.6");
+    push_unique_model(
+        &mut seen,
+        &mut models,
+        "claude-haiku-4-5-20251001",
+        "Claude Haiku 4.5",
+    );
+    push_unique_model(&mut seen, &mut models, "sonnet", "Sonnet");
+    push_unique_model(&mut seen, &mut models, "opus", "Opus");
+    push_unique_model(&mut seen, &mut models, "haiku", "Haiku");
+
+    HostModelCatalog {
+        backend: "claude-code".to_string(),
+        default_model,
+        models,
+        efforts: vec![
+            HostModelOption {
+                value: "low".into(),
+                label: "Low".into(),
+            },
+            HostModelOption {
+                value: "medium".into(),
+                label: "Medium".into(),
+            },
+            HostModelOption {
+                value: "high".into(),
+                label: "High".into(),
+            },
+            HostModelOption {
+                value: "xhigh".into(),
+                label: "Extra High".into(),
+            },
+            HostModelOption {
+                value: "max".into(),
+                label: "Max".into(),
+            },
+        ],
+    }
+}
+
+#[tauri::command]
+pub fn discover_host_models(backend: Option<String>) -> HostModelCatalog {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let bk = backend
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("codex");
+    discover_host_models_in_home(&home, bk)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitWorktreeItem {
+    pub path: String,
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitProjectInfo {
+    pub path: String,
+    pub name: String,
+    pub is_git: bool,
+    pub branch: Option<String>,
+    pub branches: Vec<String>,
+    pub worktrees: Vec<GitWorktreeItem>,
+}
+
+fn hidden_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+#[tauri::command]
+pub async fn pick_project_folder() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "windows")]
+        {
+            let script = concat!(
+                "Add-Type -AssemblyName System.Windows.Forms; ",
+                "$d = New-Object System.Windows.Forms.FolderBrowserDialog; ",
+                "$d.Description = 'Select Project Workspace Folder'; ",
+                "$d.UseDescriptionForTitle = $true; ",
+                "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ",
+                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ",
+                "Write-Output $d.SelectedPath }"
+            );
+            let out = hidden_command("powershell")
+                .args(["-NoProfile", "-STA", "-Command", script])
+                .output()
+                .map_err(|e| format!("Failed to open folder dialog: {e}"))?;
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if path.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(strip_windows_verbatim_prefix(&path)))
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let out = hidden_command("osascript")
+                .args([
+                    "-e",
+                    "POSIX path of (choose folder with prompt \"Select Project Workspace Folder\")",
+                ])
+                .output()
+                .map_err(|e| format!("Failed to open folder dialog: {e}"))?;
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if path.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(path))
+            }
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let out = hidden_command("zenity")
+                .args([
+                    "--file-selection",
+                    "--directory",
+                    "--title=Select Project Workspace",
+                ])
+                .output()
+                .map_err(|e| format!("Failed to open folder dialog: {e}"))?;
+            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if path.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(path))
+            }
+        }
+    })
+    .await
+    .map_err(|e| format!("Folder picker join error: {e}"))?
+}
+
+#[tauri::command]
+pub async fn inspect_git_project(dir: String) -> Result<GitProjectInfo, String> {
+    let clean_dir = strip_windows_verbatim_prefix(&dir);
+    tauri::async_runtime::spawn_blocking(move || {
+        let path_buf = std::path::PathBuf::from(&clean_dir);
+        let name = path_buf
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&clean_dir)
+            .to_string();
+
+        let head = hidden_command("git")
+            .args(["-C", &clean_dir, "rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .ok();
+        let branch = head
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let is_git = branch.is_some();
+        let mut branches = Vec::new();
+        let mut worktrees = Vec::new();
+
+        if is_git {
+            if let Ok(out) = hidden_command("git")
+                .args(["-C", &clean_dir, "branch", "--format=%(refname:short)"])
+                .output()
+            {
+                if out.status.success() {
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        let b = line.trim();
+                        if !b.is_empty() {
+                            branches.push(b.to_string());
+                        }
+                    }
+                }
+            }
+            if let Ok(out) = hidden_command("git")
+                .args(["-C", &clean_dir, "worktree", "list", "--porcelain"])
+                .output()
+            {
+                if out.status.success() {
+                    let mut cur_path: Option<String> = None;
+                    let mut cur_branch: Option<String> = None;
+                    for line in String::from_utf8_lossy(&out.stdout).lines() {
+                        if let Some(p) = line.strip_prefix("worktree ") {
+                            if let Some(prev_p) = cur_path.take() {
+                                worktrees.push(GitWorktreeItem {
+                                    path: prev_p,
+                                    branch: cur_branch.take(),
+                                });
+                            }
+                            cur_path = Some(strip_windows_verbatim_prefix(p));
+                        } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
+                            cur_branch = Some(b.trim().to_string());
+                        }
+                    }
+                    if let Some(prev_p) = cur_path.take() {
+                        worktrees.push(GitWorktreeItem {
+                            path: prev_p,
+                            branch: cur_branch.take(),
+                        });
+                    }
+                }
+            }
+        }
+
+        Ok(GitProjectInfo {
+            path: clean_dir,
+            name,
+            is_git,
+            branch,
+            branches,
+            worktrees,
+        })
+    })
+    .await
+    .map_err(|e| format!("Git inspect join error: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -682,5 +1075,54 @@ mod tests {
         assert!(validate_loopback_http_url("https://example.com/api/v1/runtime").is_err());
         assert!(validate_loopback_http_url("http://192.168.1.10:7474/api/v1/runtime").is_err());
         assert!(validate_loopback_http_url("file:///C:/Windows/win.ini").is_err());
+    }
+
+    #[test]
+    fn strips_windows_verbatim_path_prefixes() {
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\F:\github\demo"),
+            r"F:\github\demo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(r"\\?\UNC\server\share\repo"),
+            r"\\server\share\repo"
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix("/home/user/repo"),
+            "/home/user/repo"
+        );
+    }
+
+    #[test]
+    fn discovers_codex_and_claude_models_from_synthetic_home() {
+        let base =
+            std::env::temp_dir().join(format!("dcc-host-models-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let codex_dir = base.join(".codex");
+        let claude_dir = base.join(".claude");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::write(codex_dir.join("config.toml"), "model = \"gpt-5.4\"\n").unwrap();
+        std::fs::write(
+            codex_dir.join("models_cache.json"),
+            r#"{"models":[{"slug":"gpt-5.4","display_name":"GPT-5.4"},{"slug":"hidden-m","visibility":"hide"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            claude_dir.join("settings.json"),
+            r#"{"model":"claude-opus-4-6","modelPicker":{"options":[{"model":"claude-opus-4-6","label":"Claude Opus 4.6"}]}}"#,
+        )
+        .unwrap();
+
+        let codex = discover_host_models_in_home(&base, "codex");
+        assert_eq!(codex.default_model.as_deref(), Some("gpt-5.4"));
+        assert_eq!(codex.models.len(), 1);
+        assert_eq!(codex.models[0].value, "gpt-5.4");
+
+        let claude = discover_host_models_in_home(&base, "claude-code");
+        assert_eq!(claude.default_model.as_deref(), Some("claude-opus-4-6"));
+        assert!(claude.models.iter().any(|m| m.value == "claude-opus-4-6"));
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
