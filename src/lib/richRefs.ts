@@ -6,9 +6,10 @@
  * - `region://box?url=...&rect=x,y,w,h&count=...`             -> Drag-selected webpage/viewport box
  * - `skill://<skill-id>`                                      -> DCC-MCP / Agent Skill
  * - `mcp-app://<app-id>` / `plugin://<plugin-id>`             -> Embedded MCP App or Plugin
+ * - `thread://<session-or-thread-id>`                         -> Clickable Conversation Thread Jump
  */
 
-export type RichRefKind = 'web-el' | 'region' | 'skill' | 'mcp-app' | 'plugin';
+export type RichRefKind = 'web-el' | 'region' | 'skill' | 'mcp-app' | 'plugin' | 'thread';
 
 export interface ParsedRichRef {
   kind: RichRefKind;
@@ -59,9 +60,17 @@ export function shortHostOf(url?: string): string {
   }
 }
 
+function safeDecodeComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 export function parseRichRefUri(rawHref: string, fallbackLabel = ''): ParsedRichRef | null {
   const href = rawHref.trim();
-  const match = href.match(/^(web-el|region|skill|mcp-app|plugin):\/\/(.*)$/i);
+  const match = href.match(/^(web-el|region|skill|mcp-app|plugin|thread):\/\/(.*)$/i);
   if (!match) return null;
 
   const kind = match[1]!.toLowerCase() as RichRefKind;
@@ -107,13 +116,24 @@ export function parseRichRefUri(rawHref: string, fallbackLabel = ''): ParsedRich
     };
   }
 
-  const targetId = decodeURIComponent(pathPart || params.get('id') || '').trim();
+  const targetId = safeDecodeComponent(pathPart || params.get('id') || '').trim();
+  const explicitLabel = params.get('label')?.trim() || '';
   return {
     kind,
     rawUri: href,
-    label: fallbackLabel || targetId || kind,
+    label: fallbackLabel || explicitLabel || targetId || kind,
     targetId,
   };
+}
+
+export function buildThreadRefUri(sessionId: string, label?: string): string {
+  const cleanId = sessionId.trim();
+  const base = `thread://${encodeURIComponent(cleanId)}`;
+  const cleanLabel = label?.trim();
+  if (!cleanLabel) return base;
+  const params = new URLSearchParams();
+  params.set('label', cleanLabel);
+  return `${base}?${params.toString()}`;
 }
 
 export function buildWebElementRefUri(annotation: BrowserElementAnnotation): string {
