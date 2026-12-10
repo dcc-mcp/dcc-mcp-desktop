@@ -57,11 +57,7 @@ impl std::error::Error for RpcError {}
 
 /// Environment variables that would flip `codex` from ChatGPT subscription auth
 /// to API-key auth. They are stripped before the voice process starts.
-pub const STRIPPED_ENV: [&str; 3] = [
-    "OPENAI_API_KEY",
-    "CODEX_API_KEY",
-    "CODEX_CHATGPT_TOKEN",
-];
+pub const STRIPPED_ENV: [&str; 3] = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_CHATGPT_TOKEN"];
 
 /// Resolve a program name the way a shell would. On Windows `codex` is usually a
 /// `.cmd` shim from npm, which `Command::new` will not find on its own, and the
@@ -266,7 +262,9 @@ impl RpcClient {
         let mut guard = self.stdin.lock().expect("stdin poisoned");
         let stdin = guard.as_mut().ok_or(RpcError::Closed)?;
         writeln!(stdin, "{encoded}").map_err(|error| RpcError::Io(error.to_string()))?;
-        stdin.flush().map_err(|error| RpcError::Io(error.to_string()))
+        stdin
+            .flush()
+            .map_err(|error| RpcError::Io(error.to_string()))
     }
 }
 

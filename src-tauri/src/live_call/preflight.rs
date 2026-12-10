@@ -14,9 +14,14 @@ const OFFICIAL_PROVIDERS: [&str; 2] = ["openai", "openai-chatgpt"];
 pub enum Preflight {
     Ready,
     /// Not signed in, or signed in with an API key rather than a ChatGPT plan.
-    AuthRequired { detail: String },
+    AuthRequired {
+        detail: String,
+    },
     /// Codex is pointed at a gateway that has no realtime endpoint.
-    ProviderMisconfigured { provider: String, base_url: String },
+    ProviderMisconfigured {
+        provider: String,
+        base_url: String,
+    },
 }
 
 impl Preflight {
@@ -81,10 +86,7 @@ pub fn evaluate(account: &Value, config: &Value) -> Preflight {
         .to_string();
 
     if !OFFICIAL_PROVIDERS.contains(&provider.as_str()) && !base_url.is_empty() {
-        return Preflight::ProviderMisconfigured {
-            provider,
-            base_url,
-        };
+        return Preflight::ProviderMisconfigured { provider, base_url };
     }
 
     Preflight::Ready

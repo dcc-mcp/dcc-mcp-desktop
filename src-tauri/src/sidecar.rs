@@ -1074,9 +1074,7 @@ impl<R: Runtime> SidecarManager<R> {
     }
 
     fn guardian_tick(&self) {
-        if self.shutting_down.load(Ordering::Acquire)
-            || self.user_stopped.load(Ordering::Acquire)
-        {
+        if self.shutting_down.load(Ordering::Acquire) || self.user_stopped.load(Ordering::Acquire) {
             return;
         }
         let Ok(_guard) = self.lifecycle.try_lock() else {

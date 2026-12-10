@@ -37,9 +37,7 @@ pub fn install<R: Runtime>(window: &WebviewWindow<R>) {
         ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
         COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     };
-    use webview2_com::{
-        PermissionRequestedEventHandler, SetPermissionStateCompletedHandler,
-    };
+    use webview2_com::{PermissionRequestedEventHandler, SetPermissionStateCompletedHandler};
     use windows_core::{Interface, HSTRING, PWSTR};
 
     let _ = window.with_webview(|webview| unsafe {
@@ -64,7 +62,8 @@ pub fn install<R: Runtime>(window: &WebviewWindow<R>) {
                             COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
                             COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
                         ] {
-                            let done = SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(())));
+                            let done =
+                                SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(())));
                             let _ = profile4.SetPermissionState(
                                 kind,
                                 &origin_h,

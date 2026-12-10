@@ -99,10 +99,7 @@ impl LiveCallState {
     }
 
     pub fn active_count(&self) -> usize {
-        self.sessions
-            .lock()
-            .expect("voice sessions poisoned")
-            .len()
+        self.sessions.lock().expect("voice sessions poisoned").len()
     }
 }
 
@@ -128,7 +125,9 @@ pub fn event_from_notification(
         .and_then(|value| value.as_str())
         .map(str::to_string);
     let kind = match method {
-        "thread/realtime/transcript/delta" | "thread/realtime/item/transcript/delta" => "transcriptDelta",
+        "thread/realtime/transcript/delta" | "thread/realtime/item/transcript/delta" => {
+            "transcriptDelta"
+        }
         "thread/realtime/transcript/done" => "transcriptDone",
         "thread/realtime/closed" => "closed",
         "thread/realtime/error" => "error",
@@ -348,7 +347,10 @@ mod tests {
         assert_eq!(buffer, " Three objects");
 
         let mut chinese = String::from("场景已经打开了。选中了三个物体");
-        assert_eq!(take_sentences(&mut chinese), vec!["场景已经打开了。".to_string()]);
+        assert_eq!(
+            take_sentences(&mut chinese),
+            vec!["场景已经打开了。".to_string()]
+        );
         assert_eq!(chinese, "选中了三个物体");
     }
 

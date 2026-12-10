@@ -43,7 +43,9 @@ pub fn start_delegate(
         .get("thread")
         .and_then(|value| value.get("id"))
         .and_then(Value::as_str)
-        .ok_or_else(|| LiveCallError::new("thread_failed", "Codex did not return a worker thread."))?
+        .ok_or_else(|| {
+            LiveCallError::new("thread_failed", "Codex did not return a worker thread.")
+        })?
         .to_string();
 
     Ok(Delegate { thread_id })

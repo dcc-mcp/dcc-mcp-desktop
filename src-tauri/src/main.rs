@@ -6,18 +6,18 @@ mod browser_webview;
 mod commands;
 mod cuemesh;
 mod cuemesh_host;
+mod debug_bridge;
+mod debug_commands;
 mod desktop_lifecycle;
 mod feed_engine;
+mod live_call;
+mod live_call_commands;
 mod provisioner;
 mod runtime_update;
 mod sidecar;
 mod skill_exports;
 mod skills;
 mod tray;
-mod debug_bridge;
-mod debug_commands;
-mod live_call;
-mod live_call_commands;
 mod voice;
 mod webview_permissions;
 mod window_frame;
@@ -661,4 +661,4 @@ mod startup_lifecycle_tests {
         assert_eq!(status.last_error.as_deref(), Some(error.as_str()));
         assert_eq!(manager.stop().state, sidecar::SidecarState::Stopped);
     }
-}
+}

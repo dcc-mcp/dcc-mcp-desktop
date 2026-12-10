@@ -44,7 +44,10 @@ fn stub_launch(mode: &str, journal: &Path, timeout: Duration) -> CodexLaunch {
                 journal.to_string_lossy().to_string(),
             ),
             // Must be stripped before the child starts.
-            ("OPENAI_API_KEY".to_string(), "sk-should-be-removed".to_string()),
+            (
+                "OPENAI_API_KEY".to_string(),
+                "sk-should-be-removed".to_string(),
+            ),
         ],
         cwd: None,
         start_timeout: timeout,
@@ -143,7 +146,10 @@ fn negotiates_a_webrtc_call_on_a_chatgpt_plan() {
     assert_eq!(params["clientManagedHandoffs"], json!(true));
     assert_eq!(params["voiceSessionId"], json!("voice-session-1"));
     assert!(
-        params["prompt"].as_str().unwrap_or_default().contains("voice"),
+        params["prompt"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("voice"),
         "a voice prompt is required"
     );
 
@@ -153,7 +159,10 @@ fn negotiates_a_webrtc_call_on_a_chatgpt_plan() {
         .filter(|entry| entry["kind"] == "request")
         .filter_map(|entry| entry["method"].as_str())
         .collect();
-    let initialize = order.iter().position(|m| *m == "initialize").expect("initialize");
+    let initialize = order
+        .iter()
+        .position(|m| *m == "initialize")
+        .expect("initialize");
     let thread_start = order
         .iter()
         .position(|m| *m == "thread/start")
@@ -322,7 +331,10 @@ fn hanging_up_lets_the_process_exit() {
 
     let deadline = Instant::now() + Duration::from_secs(6);
     while Instant::now() < deadline {
-        if read_journal(&journal).iter().any(|entry| entry["kind"] == "exit") {
+        if read_journal(&journal)
+            .iter()
+            .any(|entry| entry["kind"] == "exit")
+        {
             return;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -344,7 +356,10 @@ fn delegation_forwards_speech_and_speaks_the_reply() {
     assert_eq!(delegate.thread_id, "thread-fake-worker");
 
     let inner = std::sync::Arc::new(codex_session);
-    let session = std::sync::Arc::new(crate::live_call::LiveCallSession::new("s1".to_string(), inner));
+    let session = std::sync::Arc::new(crate::live_call::LiveCallSession::new(
+        "s1".to_string(),
+        inner,
+    ));
 
     let (tx, rx) = mpsc::channel();
     crate::live_call::pump_session(session, Some(delegate), move |event| {
@@ -362,11 +377,15 @@ fn delegation_forwards_speech_and_speaks_the_reply() {
     }
 
     assert!(
-        replies.iter().any(|line| line.contains("The scene is open")),
+        replies
+            .iter()
+            .any(|line| line.contains("The scene is open")),
         "first sentence should be spoken: {replies:?}"
     );
     assert!(
-        replies.iter().any(|line| line.contains("Three objects are selected")),
+        replies
+            .iter()
+            .any(|line| line.contains("Three objects are selected")),
         "trailing text should be spoken at turn end: {replies:?}"
     );
 
@@ -385,7 +404,9 @@ fn delegation_forwards_speech_and_speaks_the_reply() {
         "the call should read the agent reply: {spoken:?}"
     );
     assert!(
-        spoken.iter().all(|params| params["threadId"] == json!("thread-fake-1")),
+        spoken
+            .iter()
+            .all(|params| params["threadId"] == json!("thread-fake-1")),
         "speech must go to the realtime thread, not the worker"
     );
 }

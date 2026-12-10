@@ -56,9 +56,10 @@ impl LiveCallError {
 
     pub fn from_rpc(error: RpcError) -> Self {
         match error {
-            RpcError::Timeout { .. } => {
-                LiveCallError::new("timeout", "Codex did not answer in time. Try the call again.")
-            }
+            RpcError::Timeout { .. } => LiveCallError::new(
+                "timeout",
+                "Codex did not answer in time. Try the call again.",
+            ),
             RpcError::Closed => LiveCallError::new(
                 "process_exited",
                 "The Codex voice process exited. Check the Codex install and sign-in.",
@@ -173,9 +174,12 @@ pub fn voice_args(launch: &CodexLaunch) -> Vec<String> {
 
 /// True when the config points voice calls at a custom backend.
 pub fn has_custom_endpoint(config: &Value) -> bool {
-    CUSTOM_ENDPOINT_KEYS
-        .iter()
-        .any(|key| config.get(*key).map(|value| !value.is_null()).unwrap_or(false))
+    CUSTOM_ENDPOINT_KEYS.iter().any(|key| {
+        config
+            .get(*key)
+            .map(|value| !value.is_null())
+            .unwrap_or(false)
+    })
 }
 
 fn notification_field<'a>(params: &'a Value, field: &str) -> Option<&'a str> {
@@ -223,7 +227,9 @@ pub fn start_call(
             launch.start_timeout,
         )
         .map_err(LiveCallError::from_rpc)?;
-    client.notify("initialized").map_err(LiveCallError::from_rpc)?;
+    client
+        .notify("initialized")
+        .map_err(LiveCallError::from_rpc)?;
 
     let config_response = client
         .request(
@@ -244,7 +250,11 @@ pub fn start_call(
     }
 
     let account = client
-        .request("account/read", json!({ "refreshToken": false }), REQUEST_TIMEOUT)
+        .request(
+            "account/read",
+            json!({ "refreshToken": false }),
+            REQUEST_TIMEOUT,
+        )
         .map_err(LiveCallError::from_rpc)?;
 
     // Both failure modes are checked before a thread exists, so the user gets a
@@ -341,8 +351,8 @@ pub fn start_call(
         }
     }
 
-    let answer_sdp =
-        answer_sdp.ok_or_else(|| LiveCallError::new("timeout", "Codex did not send an SDP answer."))?;
+    let answer_sdp = answer_sdp
+        .ok_or_else(|| LiveCallError::new("timeout", "Codex did not send an SDP answer."))?;
     let realtime_session_id = realtime_session_id.ok_or_else(|| {
         LiveCallError::new("timeout", "Codex did not confirm the live call session.")
     })?;
