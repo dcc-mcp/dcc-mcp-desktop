@@ -48,12 +48,15 @@ import type { TFunction } from 'i18next';
 import { LiveCallBar } from './LiveCallBar';
 import { ProjectContextBar } from './ProjectContextBar';
 import { ModelProviderLogo } from '../../components/ModelProviderLogo';
+import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
+import { formatCompactTokens } from '../../api/contextBudgetClient';
+import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { playUiSound } from '../../lib/uiSounds';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
-import { AudioLines, Crosshair, Globe, PhoneCall } from 'lucide-react';
+import { AudioLines, Crosshair, Globe, History, PhoneCall } from 'lucide-react';
 
 /**
  * Skin and font presets.
@@ -169,6 +172,7 @@ export function HybridComposer() {
     pendingFiles,
     pendingImages,
     pendingFeedRefs,
+    pendingThreadRefs,
     pendingDccRefs,
     pendingSkillIds,
     queuedPrompts,
@@ -186,6 +190,7 @@ export function HybridComposer() {
     removePendingFile,
     removePendingImage,
     removePendingFeedRef,
+    removePendingThreadRef,
     togglePendingDccRef,
     togglePendingSkill,
     selectModelOption,
@@ -202,6 +207,9 @@ export function HybridComposer() {
     enqueueComposerPrompt,
     editQueuedPrompt,
     removeQueuedPrompt,
+    selectThread,
+    refreshSessionsList,
+    showToast,
   } = useWorkbenchStore();
 
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
@@ -227,6 +235,7 @@ export function HybridComposer() {
     provider: liveProvider,
     heard: liveHeard,
     caption: liveCaption,
+    progressLabel: liveProgressLabel,
     transcriptTurns: liveTranscriptTurns,
     audioStream: liveAudioStream,
     ringbackStyle,
@@ -263,6 +272,20 @@ export function HybridComposer() {
     threads.find((th) => th.id === 'personal_voxy-lead') ??
     null;
   const isRunning = Boolean(activeThread?.running);
+  useOverlayOcclusion(plusMenuOpen || modelPopoverOpen || effortPopoverOpen || skinPopoverOpen);
+
+  // Keep the main chat timeline & sidebar synced whenever a live voice reply finishes.
+  useEffect(() => {
+    const onLiveReplyDone = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ sessionId?: string | null }>).detail;
+      void refreshSessionsList();
+      if (detail?.sessionId && activeThreadId === detail.sessionId) {
+        void selectThread(detail.sessionId);
+      }
+    };
+    window.addEventListener('dcc:live-reply-done', onLiveReplyDone);
+    return () => window.removeEventListener('dcc:live-reply-done', onLiveReplyDone);
+  }, [activeThreadId, refreshSessionsList, selectThread]);
 
   // Dismiss any open popover cleanly on outside pointerdown or Escape key
   useEffect(() => {
@@ -784,6 +807,7 @@ export function HybridComposer() {
           agentName={agentDisplayName}
           heard={liveHeard}
           caption={liveCaption}
+          progressLabel={liveProgressLabel}
           transcriptTurns={liveTranscriptTurns}
           ringbackStyle={ringbackStyle}
           audioStream={liveAudioStream}
@@ -860,10 +884,38 @@ export function HybridComposer() {
 
           {(pendingImages.length > 0 ||
             pendingFeedRefs.length > 0 ||
+            pendingThreadRefs.length > 0 ||
             pendingFiles.length > 0 ||
             pendingDccRefs.length > 0 ||
             pendingSkillIds.length > 0) && (
             <div className="mb-2 flex flex-wrap items-center gap-2">
+              {pendingThreadRefs.map((tref) => (
+                <div
+                  key={tref.sessionId}
+                  className="inline-flex h-[28px] max-w-[340px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] pl-2 pr-1.5 text-[11.5px] text-[var(--dcc-text)]"
+                >
+                  <History size={12.5} className="shrink-0 text-[var(--dcc-link)]" />
+                  <button
+                    type="button"
+                    onClick={() => void selectThread(tref.sessionId)}
+                    title={`${tref.title} (${tref.messageCount} messages)`}
+                    className="flex min-w-0 items-center gap-1.5 text-left hover:underline"
+                  >
+                    <span className="shrink-0 rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+                      {t('threadMenu.refBadge', 'Thread')}
+                    </span>
+                    <span className="truncate font-medium">{tref.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => removePendingThreadRef(tref.sessionId)}
+                    title={t('threadMenu.removeRef', 'Remove thread reference')}
+                    className="rounded p-0.5 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
               {pendingFeedRefs.map((feed) => (
                 <div
                   key={feed.id}
@@ -1261,7 +1313,7 @@ export function HybridComposer() {
                     modelId={currentModelObj?.value || modelCatalog.currentModel || activeBackend}
                     size={13.5}
                   />
-                  <span className="max-w-[148px] truncate font-medium">
+                  <span className="min-w-0 max-w-[136px] truncate font-medium">
                     {(currentModelObj?.label || modelCatalog.currentModel).replace(
                       /\s*\(Default Alias\)/i,
                       '',
@@ -1429,14 +1481,14 @@ export function HybridComposer() {
                     setSkinPopoverOpen(false);
                   }}
                   title={`${t('composer.effortPopoverTitle')}: ${shortEffort} (${t(activeEffortMeta.hint)})`}
-                  className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] transition-colors ${
+                  className={`inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[11.5px] transition-colors ${
                     effortPopoverOpen
                       ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                       : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                   }`}
                 >
                   <EffortSignalBars level={activeEffortMeta.level} />
-                  <span className="hidden font-medium xl:inline">{shortEffort}</span>
+                  <span className="hidden font-medium 2xl:inline">{shortEffort}</span>
                   <ChevronDown size={11} className="shrink-0 opacity-70" />
                 </button>
 
@@ -1595,46 +1647,23 @@ export function HybridComposer() {
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
-              {/* Codex + Dots Circular Context / Shared-Memory Gauge Ring */}
+              {/* Verre-inspired Context Window Occupancy Gauge + One-Click Compaction & Quota Popover */}
               {effectiveLayout.showComposerContextGauge && (
-                <button
-                  type="button"
-                  onClick={() => setRailView('memory')}
-                  title={`共享记忆上下文占用：${personalMemoryGauge?.lines ?? 0}/200 行 (${Math.round(personalMemoryGauge?.pct ?? 0)}%) · 点击查看 MEMORY.md`}
-                  className="grid h-[28px] w-[28px] place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                >
-                  {(() => {
-                    const pct = Math.max(0, Math.min(100, personalMemoryGauge?.pct ?? 8));
-                    const r = 6.5;
-                    const c = 2 * Math.PI * r;
-                    const offset = c * (1 - pct / 100);
-                    return (
-                      <svg width="17" height="17" viewBox="0 0 18 18" aria-hidden="true">
-                        <circle
-                          cx="9"
-                          cy="9"
-                          r={r}
-                          fill="none"
-                          stroke="currentColor"
-                          strokeOpacity="0.22"
-                          strokeWidth="1.8"
-                        />
-                        <circle
-                          cx="9"
-                          cy="9"
-                          r={r}
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeDasharray={c}
-                          strokeDashoffset={offset}
-                          transform="rotate(-90 9 9)"
-                        />
-                      </svg>
-                    );
-                  })()}
-                </button>
+                <ContextBudgetPopover
+                  sessionId={activeThread?.cuemeshSessionId ?? null}
+                  memoryLines={personalMemoryGauge?.lines ?? 0}
+                  memoryPct={personalMemoryGauge?.pct ?? 8}
+                  isRunning={isRunning}
+                  onOpenMemory={() => setRailView('memory')}
+                  onCompacted={(saved) =>
+                    showToast(
+                      t('contextBudget.compactedToast', {
+                        saved: formatCompactTokens(saved),
+                        defaultValue: `Compacted · saved ${formatCompactTokens(saved)} tokens`,
+                      }),
+                    )
+                  }
+                />
               )}
 
               <button

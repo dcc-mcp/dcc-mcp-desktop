@@ -523,5 +523,40 @@
     "xhigh": "架构推演",
     "max": "极限算力",
     "standard": "标准推理"
+  },
+  "contextBudget": {
+    "title": "上下文窗口占用",
+    "memoryFallback": "共享记忆",
+    "cacheHit": "缓存命中",
+    "sessionTotal": "会话累计",
+    "compactedCount": "已压缩 {{count}} 次",
+    "compactNow": "立即压缩上下文",
+    "memoryBtn": "记忆",
+    "autoCompact": "达 {{pct}}% 时自动压缩",
+    "compactedToast": "已完成压缩 · 释放 {{saved}} tokens",
+    "rateLimits": "速率配额"
+  },
+  "threadMenu": {
+    "rename": "重命名对话",
+    "renamePrompt": "请输入新的对话标题",
+    "pin": "置顶为优先事项",
+    "unpin": "移出优先事项",
+    "reference": "引用到当前对话",
+    "fork": "从此分支新对话",
+    "archive": "归档对话",
+    "delete": "删除对话",
+    "cleanEmpty": "清理空对话与临时线程",
+    "cannotDeleteInbox": "主对话收件箱不可删除",
+    "deleted": "已删除该对话线程",
+    "archived": "已归档该对话线程",
+    "forkFailed": "分支新对话失败",
+    "cleanedCount": "已清理 {{count}} 个空对话线程",
+    "nothingToClean": "当前没有可清理的空对话线程",
+    "referencedToast": "已将「{{title}}」引用到当前对话",
+    "refBadge": "引用对话",
+    "removeRef": "移除对话引用",
+    "voiceBadge": "语音",
+    "searchPlaceholder": "搜索线程标题与历史对话内容…",
+    "searchInsertRef": "引用"
   }
 }

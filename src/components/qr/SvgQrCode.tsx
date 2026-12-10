@@ -1,9 +1,10 @@
 import { useMemo } from 'react';
 
 /**
- * Pure ISO/IEC 18004 Byte-Mode QR Code Matrix Encoder (Versions 1..10, ECC Level L).
- * Zero external runtime dependencies; renders crisp vector SVG on a high-contrast white quiet zone
- * so Enterprise WeChat / mobile cameras scan reliably regardless of dark/light theme.
+ * Pure ISO/IEC 18004 Byte-Mode QR Code Matrix Encoder (Versions 1..20, ECC Level M).
+ * Zero external runtime dependencies; selects the optimal mask via ISO penalty scoring
+ * and renders crisp vector SVG with the ISO-mandated 4-module white quiet zone so
+ * mobile cameras, WeChat, and Enterprise WeChat scan reliably across dark/light themes.
  */
 
 const EXP = new Uint8Array(512);
@@ -56,37 +57,222 @@ function rsRemainder(data: Uint8Array, ecLen: number): Uint8Array {
   return rem;
 }
 
-// Version 1..10 ECC-L parameters: [totalDataCodewords, ecCodewordsPerBlock, numBlocksGroup1, dataPerBlockG1, numBlocksG2, dataPerBlockG2]
-const VERSION_L_SPECS: Record<
-  number,
-  [number, number, number, number, number, number, number[]]
-> = {
-  1: [19, 7, 1, 19, 0, 0, []],
-  2: [34, 10, 1, 34, 0, 0, [6, 18]],
-  3: [55, 15, 1, 55, 0, 0, [6, 22]],
-  4: [80, 20, 1, 80, 0, 0, [6, 26]],
-  5: [108, 26, 1, 108, 0, 0, [6, 30]],
-  6: [136, 18, 2, 68, 0, 0, [6, 34]],
-  7: [156, 20, 2, 78, 0, 0, [6, 22, 38]],
-  8: [194, 24, 2, 97, 0, 0, [6, 24, 42]],
-  9: [232, 30, 2, 116, 0, 0, [6, 26, 46]],
-  10: [274, 18, 2, 68, 2, 69, [6, 28, 50]],
-};
+// ISO/IEC 18004 Table 9 — ECC Level M (15% recovery, format indicator 0b00), Versions 1..20.
+const MAX_VERSION = 20;
+const ECC_M_FORMAT_BITS = 0;
+const ECC_M_PER_BLOCK: readonly number[] = [
+  0, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26,
+];
+const ECC_M_NUM_BLOCKS: readonly number[] = [
+  0, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16,
+];
 
-function encodeQrMatrix(text: string): boolean[][] {
+function getAlignmentCenters(ver: number): number[] {
+  if (ver === 1) return [];
+  const numAlign = Math.floor(ver / 7) + 2;
+  const step =
+    ver === 32 ? 26 : Math.ceil((ver * 4 + 4) / (numAlign * 2 - 2)) * 2;
+  const result = [6];
+  for (let pos = ver * 4 + 10; result.length < numAlign; pos -= step) {
+    result.splice(1, 0, pos);
+  }
+  return result;
+}
+
+function getNumRawDataModules(ver: number): number {
+  let result = (16 * ver + 128) * ver + 64;
+  if (ver >= 2) {
+    const numAlign = Math.floor(ver / 7) + 2;
+    result -= (25 * numAlign - 10) * numAlign - 55;
+    if (ver >= 7) result -= 36;
+  }
+  return result;
+}
+
+function getVersionCapacityBytes(ver: number): {
+  totalCodewords: number;
+  totalData: number;
+  ecPerBlock: number;
+  numBlocks: number;
+  maxPayloadBytes: number;
+} {
+  const totalCodewords = Math.floor(getNumRawDataModules(ver) / 8);
+  const ecPerBlock = ECC_M_PER_BLOCK[ver]!;
+  const numBlocks = ECC_M_NUM_BLOCKS[ver]!;
+  const totalData = totalCodewords - ecPerBlock * numBlocks;
+  // Byte mode header: 4-bit mode indicator + 8-bit (v1..9) or 16-bit (v10..20) count.
+  const headerBits = 4 + (ver >= 10 ? 16 : 8);
+  const maxPayloadBytes = Math.floor((totalData * 8 - headerBits) / 8);
+  return { totalCodewords, totalData, ecPerBlock, numBlocks, maxPayloadBytes };
+}
+
+function formatBitsFor(eccFormatBits: number, maskId: number): number {
+  const data = (eccFormatBits << 3) | maskId;
+  let rem = data;
+  for (let i = 0; i < 10; i++) {
+    rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+  }
+  return ((data << 10) | rem) ^ 0x5412;
+}
+
+function versionBitsFor(ver: number): number {
+  let rem = ver;
+  for (let i = 0; i < 12; i++) {
+    rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+  }
+  return (ver << 12) | rem;
+}
+
+function maskBit(maskId: number, r: number, c: number): boolean {
+  switch (maskId) {
+    case 0:
+      return (r + c) % 2 === 0;
+    case 1:
+      return r % 2 === 0;
+    case 2:
+      return c % 3 === 0;
+    case 3:
+      return (r + c) % 3 === 0;
+    case 4:
+      return (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0;
+    case 5:
+      return ((r * c) % 2) + ((r * c) % 3) === 0;
+    case 6:
+      return (((r * c) % 2) + ((r * c) % 3)) % 2 === 0;
+    case 7:
+      return (((r + c) % 2) + ((r * c) % 3)) % 2 === 0;
+    default:
+      return false;
+  }
+}
+
+function writeFormatInfo(modules: boolean[][], size: number, maskId: number): void {
+  const bits = formatBitsFor(ECC_M_FORMAT_BITS, maskId);
+  const bitAt = (pos: number) => ((bits >>> pos) & 1) !== 0;
+
+  // ISO/IEC 18004 Figure 25 — MSB (bit 14) at (8,0) and (size-1,8), LSB (bit 0) at (0,8) and (8,size-1).
+  for (let i = 0; i <= 5; i++) modules[8]![i] = bitAt(14 - i);
+  modules[8]![7] = bitAt(8);
+  modules[8]![8] = bitAt(7);
+  modules[7]![8] = bitAt(6);
+  for (let i = 0; i <= 5; i++) modules[5 - i]![8] = bitAt(5 - i);
+
+  // Second copy: 7 bits vertically beside bottom-left finder (bits 14..8),
+  // leaving the fixed dark module at (size - 8, 8) untouched, and 8 bits horizontally
+  // under top-right finder (bits 7..0).
+  for (let i = 0; i < 7; i++) modules[size - 1 - i]![8] = bitAt(14 - i);
+  for (let i = 0; i < 8; i++) modules[8]![size - 8 + i] = bitAt(7 - i);
+}
+
+function computePenalty(modules: boolean[][]): number {
+  const size = modules.length;
+  let penalty = 0;
+
+  // N1: Adjacent modules in row/column of same color (5+ => 3 + (len - 5)).
+  for (let r = 0; r < size; r++) {
+    let runColor = modules[r]![0]!;
+    let runLen = 1;
+    for (let c = 1; c < size; c++) {
+      if (modules[r]![c] === runColor) {
+        runLen++;
+      } else {
+        if (runLen >= 5) penalty += 3 + (runLen - 5);
+        runColor = modules[r]![c]!;
+        runLen = 1;
+      }
+    }
+    if (runLen >= 5) penalty += 3 + (runLen - 5);
+  }
+  for (let c = 0; c < size; c++) {
+    let runColor = modules[0]![c]!;
+    let runLen = 1;
+    for (let r = 1; r < size; r++) {
+      if (modules[r]![c] === runColor) {
+        runLen++;
+      } else {
+        if (runLen >= 5) penalty += 3 + (runLen - 5);
+        runColor = modules[r]![c]!;
+        runLen = 1;
+      }
+    }
+    if (runLen >= 5) penalty += 3 + (runLen - 5);
+  }
+
+  // N2: 2x2 blocks of same color (+3 each).
+  for (let r = 0; r < size - 1; r++) {
+    for (let c = 0; c < size - 1; c++) {
+      const col = modules[r]![c];
+      if (
+        col === modules[r]![c + 1] &&
+        col === modules[r + 1]![c] &&
+        col === modules[r + 1]![c + 1]
+      ) {
+        penalty += 3;
+      }
+    }
+  }
+
+  // N3: Finder-like 1:1:3:1:1 patterns preceded or followed by 4 light modules (+40 each).
+  const checkFinderLike = (line: boolean[]) => {
+    for (let i = 0; i <= line.length - 11; i++) {
+      const p1 =
+        line[i] &&
+        !line[i + 1] &&
+        line[i + 2] &&
+        line[i + 3] &&
+        line[i + 4] &&
+        !line[i + 5] &&
+        line[i + 6] &&
+        !line[i + 7] &&
+        !line[i + 8] &&
+        !line[i + 9] &&
+        !line[i + 10];
+      const p2 =
+        !line[i] &&
+        !line[i + 1] &&
+        !line[i + 2] &&
+        !line[i + 3] &&
+        line[i + 4] &&
+        !line[i + 5] &&
+        line[i + 6] &&
+        line[i + 7] &&
+        line[i + 8] &&
+        !line[i + 9] &&
+        line[i + 10];
+      if (p1 || p2) penalty += 40;
+    }
+  };
+  for (let r = 0; r < size; r++) checkFinderLike(modules[r]!);
+  for (let c = 0; c < size; c++) {
+    const col: boolean[] = [];
+    for (let r = 0; r < size; r++) col.push(modules[r]![c]!);
+    checkFinderLike(col);
+  }
+
+  // N4: Balance of dark vs light modules.
+  let darkCount = 0;
+  for (let r = 0; r < size; r++) {
+    for (let c = 0; c < size; c++) {
+      if (modules[r]![c]) darkCount++;
+    }
+  }
+  const total = size * size;
+  const k = Math.floor(Math.abs(darkCount * 20 - total * 10) / total);
+  penalty += k * 10;
+
+  return penalty;
+}
+
+export function encodeQrMatrix(text: string): boolean[][] {
   const bytes = new TextEncoder().encode(text);
   let ver = 1;
-  while (ver <= 10) {
-    const cap = VERSION_L_SPECS[ver]![0] - (ver >= 10 ? 3 : 2);
-    if (bytes.length <= cap) break;
+  while (ver < MAX_VERSION && bytes.length > getVersionCapacityBytes(ver).maxPayloadBytes) {
     ver++;
   }
-  if (ver > 10) ver = 10;
 
-  const [totalData, ecPerBlock, g1Blocks, g1Data, g2Blocks, g2Data, alignCenters] =
-    VERSION_L_SPECS[ver]!;
-  const maxPayload = totalData - (ver >= 10 ? 3 : 2);
-  const payload = bytes.slice(0, maxPayload);
+  const { totalCodewords, totalData, ecPerBlock, numBlocks, maxPayloadBytes } =
+    getVersionCapacityBytes(ver);
+  const payload = bytes.slice(0, maxPayloadBytes);
 
   const bits: number[] = [];
   const pushBits = (val: number, len: number) => {
@@ -101,35 +287,37 @@ function encodeQrMatrix(text: string): boolean[][] {
   while (bits.length % 8 !== 0) bits.push(0);
 
   const dataWords = new Uint8Array(totalData);
-  for (let i = 0; i < bits.length / 8; i++) {
+  const usedBytes = bits.length / 8;
+  for (let i = 0; i < usedBytes; i++) {
     let w = 0;
     for (let b = 0; b < 8; b++) w = (w << 1) | bits[i * 8 + b]!;
     dataWords[i] = w;
   }
   let padToggle = true;
-  for (let i = bits.length / 8; i < totalData; i++) {
+  for (let i = usedBytes; i < totalData; i++) {
     dataWords[i] = padToggle ? 0xec : 0x11;
     padToggle = !padToggle;
   }
 
+  // Split into RS blocks (short blocks first, long blocks second per ISO/IEC 18004 Section 7.5.2).
+  const numLongBlocks = totalCodewords % numBlocks;
+  const numShortBlocks = numBlocks - numLongBlocks;
+  const shortDataLen = Math.floor(totalCodewords / numBlocks) - ecPerBlock;
+  const longDataLen = shortDataLen + 1;
+
   const dataBlocks: Uint8Array[] = [];
   const ecBlocks: Uint8Array[] = [];
   let offset = 0;
-  for (let b = 0; b < g1Blocks; b++) {
-    const blk = dataWords.slice(offset, offset + g1Data);
-    offset += g1Data;
-    dataBlocks.push(blk);
-    ecBlocks.push(rsRemainder(blk, ecPerBlock));
-  }
-  for (let b = 0; b < g2Blocks; b++) {
-    const blk = dataWords.slice(offset, offset + g2Data);
-    offset += g2Data;
+  for (let b = 0; b < numBlocks; b++) {
+    const blkLen = b < numShortBlocks ? shortDataLen : longDataLen;
+    const blk = dataWords.slice(offset, offset + blkLen);
+    offset += blkLen;
     dataBlocks.push(blk);
     ecBlocks.push(rsRemainder(blk, ecPerBlock));
   }
 
   const finalCodewords: number[] = [];
-  const maxBlkLen = Math.max(g1Data, g2Data);
+  const maxBlkLen = numLongBlocks > 0 ? longDataLen : shortDataLen;
   for (let i = 0; i < maxBlkLen; i++) {
     for (const blk of dataBlocks) {
       if (i < blk.length) finalCodewords.push(blk[i]!);
@@ -142,12 +330,12 @@ function encodeQrMatrix(text: string): boolean[][] {
   }
 
   const size = ver * 4 + 17;
-  const modules: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
+  const baseModules: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
   const isFunc: boolean[][] = Array.from({ length: size }, () => Array(size).fill(false));
 
   const setFunc = (r: number, c: number, dark: boolean) => {
     if (r < 0 || r >= size || c < 0 || c >= size) return;
-    modules[r]![c] = dark;
+    baseModules[r]![c] = dark;
     isFunc[r]![c] = true;
   };
 
@@ -171,9 +359,14 @@ function encodeQrMatrix(text: string): boolean[][] {
     setFunc(i, 6, i % 2 === 0);
   }
 
+  const alignCenters = getAlignmentCenters(ver);
   for (const ar of alignCenters) {
     for (const ac of alignCenters) {
-      if ((ar === 6 && ac === 6) || (ar === 6 && ac === size - 7) || (ar === size - 7 && ac === 6)) {
+      if (
+        (ar === 6 && ac === 6) ||
+        (ar === 6 && ac === size - 7) ||
+        (ar === size - 7 && ac === 6)
+      ) {
         continue;
       }
       for (let dr = -2; dr <= 2; dr++) {
@@ -185,7 +378,7 @@ function encodeQrMatrix(text: string): boolean[][] {
     }
   }
 
-  // Reserve format bits + dark module
+  // Reserve format information areas and set mandatory fixed dark module at (size - 8, 8).
   for (let i = 0; i <= 8; i++) {
     if (i !== 6) {
       isFunc[8]![i] = true;
@@ -199,9 +392,7 @@ function encodeQrMatrix(text: string): boolean[][] {
   setFunc(size - 8, 8, true);
 
   if (ver >= 7) {
-    let rem = ver;
-    for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
-    const vBits = (ver << 12) | rem;
+    const vBits = versionBitsFor(ver);
     for (let i = 0; i < 18; i++) {
       const bit = ((vBits >>> i) & 1) !== 0;
       const a = size - 11 + (i % 3);
@@ -211,7 +402,7 @@ function encodeQrMatrix(text: string): boolean[][] {
     }
   }
 
-  // Zigzag placement + Mask 0 ((r + c) % 2 === 0)
+  // Place unmasked codewords in zigzag order (right-to-left, 2-column vertical strips, skipping col 6).
   let bitIdx = 0;
   const totalBits = finalCodewords.length * 8;
   for (let right = size - 1; right >= 1; right -= 2) {
@@ -227,36 +418,43 @@ function encodeQrMatrix(text: string): boolean[][] {
             dark = ((finalCodewords[bitIdx >>> 3]! >>> (7 - (bitIdx & 7))) & 1) !== 0;
             bitIdx++;
           }
-          if ((r + c) % 2 === 0) dark = !dark;
-          modules[r]![c] = dark;
+          baseModules[r]![c] = dark;
         }
       }
     }
   }
 
-  // Write Format Info for ECC-L (01) + Mask 0 (000) => data = 0b01000 => BCH + XOR 0x5412 = 0x77c4
-  const fmtBits = 0x77c4;
-  for (let i = 0; i <= 5; i++) setFunc(8, i, ((fmtBits >>> i) & 1) !== 0);
-  setFunc(8, 7, ((fmtBits >>> 6) & 1) !== 0);
-  setFunc(8, 8, ((fmtBits >>> 7) & 1) !== 0);
-  setFunc(7, 8, ((fmtBits >>> 8) & 1) !== 0);
-  for (let i = 9; i < 15; i++) setFunc(14 - i, 8, ((fmtBits >>> i) & 1) !== 0);
-  for (let i = 0; i < 8; i++) setFunc(size - 1 - i, 8, ((fmtBits >>> i) & 1) !== 0);
-  for (let i = 8; i < 15; i++) setFunc(8, size - 15 + i, ((fmtBits >>> i) & 1) !== 0);
+  // Evaluate all 8 ISO/IEC 18004 mask patterns and pick the lowest-penalty matrix.
+  let bestModules: boolean[][] | null = null;
+  let bestPenalty = Number.POSITIVE_INFINITY;
+  for (let maskId = 0; maskId < 8; maskId++) {
+    const candidate = baseModules.map((row, r) =>
+      row.map((val, c) => (isFunc[r]![c] ? val : maskBit(maskId, r, c) ? !val : val)),
+    );
+    writeFormatInfo(candidate, size, maskId);
+    const penalty = computePenalty(candidate);
+    if (penalty < bestPenalty) {
+      bestPenalty = penalty;
+      bestModules = candidate;
+    }
+  }
 
-  return modules;
+  return bestModules!;
 }
 
 export function SvgQrCode({
   value,
   size = 184,
+  label = 'Pairing QR Code',
 }: {
   value: string;
   size?: number;
+  label?: string;
 }) {
   const matrix = useMemo(() => encodeQrMatrix(value || 'https://work.weixin.qq.com'), [value]);
   const n = matrix.length;
-  const quiet = 2;
+  // ISO/IEC 18004 Section 6.2 requires at least a 4-module quiet zone around the symbol.
+  const quiet = 4;
   const viewSize = n + quiet * 2;
 
   const pathD = useMemo(() => {
@@ -282,10 +480,10 @@ export function SvgQrCode({
         viewBox={`0 0 ${viewSize} ${viewSize}`}
         shapeRendering="crispEdges"
         role="img"
-        aria-label="Enterprise WeChat Binding QR Code"
+        aria-label={label}
       >
         <rect width={viewSize} height={viewSize} fill="#ffffff" />
-        <path d={pathD} fill="#111113" />
+        <path d={pathD} fill="#000000" />
       </svg>
     </div>
   );

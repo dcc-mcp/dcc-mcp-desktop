@@ -190,6 +190,9 @@ test-preview-launcher-security:
 test-ui-control:
     vx node scripts/tests/dcc-ui-control-smoke.mjs
 
+test-ui-e2e out="":
+    vx node scripts/tests/ui-e2e-automation.mjs {{ if out != "" { "--out " + out } else { "" } }}
+
 test-sidecars-1to1 target="x86_64-pc-windows-msvc": (fetch-sidecars target)
     vx node scripts/ci/smoke-sidecars.mjs {{target}}
 

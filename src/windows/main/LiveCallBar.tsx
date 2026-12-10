@@ -30,6 +30,7 @@ interface LiveCallBarProps {
   agentName: string;
   heard: string;
   caption: string;
+  progressLabel?: string;
   transcriptTurns: LiveCallTranscriptTurn[];
   ringbackStyle: RingbackStyle;
   audioStream: MediaStream | null;
@@ -164,6 +165,7 @@ export const LiveCallBar = memo(function LiveCallBar({
   agentName,
   heard,
   caption,
+  progressLabel,
   transcriptTurns,
   ringbackStyle,
   audioStream,
@@ -229,7 +231,11 @@ export const LiveCallBar = memo(function LiveCallBar({
           </span>
           <span className="shrink-0 text-[var(--dcc-muted)]">·</span>
           <span className="truncate text-[11px] text-[var(--dcc-muted)]">
-            {muted && phase === 'live' ? t('liveCall.muted') : t(PHASE_I18N_KEY[phase])}
+            {muted && phase === 'live'
+              ? t('liveCall.muted')
+              : phase === 'thinking' && progressLabel
+                ? progressLabel
+                : t(PHASE_I18N_KEY[phase])}
           </span>
           {provider && active && (
             <span className="hidden shrink-0 font-mono-tabular text-[10px] uppercase tracking-wide text-[var(--dcc-subtle)] sm:inline">

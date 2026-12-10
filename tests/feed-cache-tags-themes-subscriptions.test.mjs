@@ -416,11 +416,12 @@ test('FeedSubscriptionSettingsCard reuses shared WeCom/WeChat/Feishu/DingTalk ch
 });
 
 test('Feed engine, shared IM channel reuse, and theme token contracts are wired across Rust and UI', async () => {
-  const [feedRs, mainRs, tokensCss, railTsx, modalsTsx] = await Promise.all([
+  const [feedRs, mainRs, tokensCss, railTsx, settingsTsx, modalsTsx] = await Promise.all([
     readFile(path.join(repoRoot, 'src-tauri/src/feed_engine.rs'), 'utf8'),
     readFile(path.join(repoRoot, 'src-tauri/src/main.rs'), 'utf8'),
     readFile(path.join(repoRoot, 'src/styles/tokens.css'), 'utf8'),
     readFile(path.join(repoRoot, 'src/windows/main/RailSecondaryViews.tsx'), 'utf8'),
+    readFile(path.join(repoRoot, 'src/windows/main/settings/CodexSettingsWorkspace.tsx'), 'utf8'),
     readFile(path.join(repoRoot, 'src/windows/main/SpecialistAgentModals.tsx'), 'utf8'),
   ]);
 
@@ -429,7 +430,8 @@ test('Feed engine, shared IM channel reuse, and theme token contracts are wired 
   assert.match(feedRs, /"wechat"/, 'Shared Rust IM channel dispatcher must support WeChat alongside WeCom/Feishu/DingTalk');
   assert.match(mainRs, /feed_engine::get_feed/, 'get_feed command must be registered');
   assert.match(mainRs, /feed_engine::dispatch_feed_to_channels/, 'dispatch_feed_to_channels must be registered');
-  assert.match(railTsx, /<FeedSubscriptionSettingsCard/, 'Settings view must mount FeedSubscriptionSettingsCard');
+  assert.match(railTsx, /<CodexSettingsWorkspace/, 'RailSecondaryViews must mount CodexSettingsWorkspace for settings');
+  assert.match(settingsTsx, /<FeedSubscriptionSettingsCard/, 'Settings view must mount FeedSubscriptionSettingsCard');
   assert.match(modalsTsx, /SHARED_IM_CHANNEL_PLATFORMS/, 'Bot binding drawer must reuse SHARED_IM_CHANNEL_PLATFORMS');
   assert.match(tokensCss, /html\[data-theme="dark"\][\s\S]*--dcc-feed-accent:\s*#38bdf8/);
   assert.match(tokensCss, /html\[data-theme="light"\][\s\S]*--dcc-feed-accent:\s*#0f74d8/);

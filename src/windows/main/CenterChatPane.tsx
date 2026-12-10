@@ -1105,7 +1105,7 @@ export function CenterChatPane() {
             chatSkin === 'compact-td' ? 'space-y-3.5' : 'space-y-5'
           }`}
         >
-          {(personalHasMore || personalEpisodes.length > 0) && (
+          {(personalHasMore || (personalEpisodes?.length ?? 0) > 0) && (
             <div className="flex flex-col items-center gap-2 pb-1">
               {personalHasMore && (
                 <button
@@ -1119,14 +1119,17 @@ export function CenterChatPane() {
               )}
 
               {(() => {
-                const latestSummary = [...personalEpisodes]
+                const latestSummary = [...(personalEpisodes ?? [])]
                   .reverse()
                   .map((ep) => (ep?.summary ?? '').trim())
                   .find(
                     (summary) =>
                       summary.length > 0 &&
                       !/^(?:assistant:\s*)?\[HEARTBEAT_OK\]$/i.test(summary) &&
-                      !/^\[Proactive Check-in\b/i.test(summary),
+                      !/\[Proactive Check-in\b/i.test(summary) &&
+                      !/World Sensor Snapshot:/i.test(summary) &&
+                      !/HEARTBEAT\.md/i.test(summary) &&
+                      !/auto_heartbeat/i.test(summary),
                   );
                 if (!latestSummary) return null;
                 return (

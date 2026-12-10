@@ -523,5 +523,40 @@
     "xhigh": "Architecture",
     "max": "Maximum",
     "standard": "Standard"
+  },
+  "contextBudget": {
+    "title": "Context Window",
+    "memoryFallback": "Shared Memory",
+    "cacheHit": "Cache Hit",
+    "sessionTotal": "Session Total",
+    "compactedCount": "Compacted {{count}}×",
+    "compactNow": "Compact Context",
+    "memoryBtn": "Memory",
+    "autoCompact": "Auto-compact at {{pct}}%",
+    "compactedToast": "Compacted · saved {{saved}} tokens",
+    "rateLimits": "Quota"
+  },
+  "threadMenu": {
+    "rename": "Rename thread",
+    "renamePrompt": "Enter a new thread title",
+    "pin": "Pin to top",
+    "unpin": "Unpin",
+    "reference": "Reference in current chat",
+    "fork": "Fork conversation",
+    "archive": "Archive thread",
+    "delete": "Delete thread",
+    "cleanEmpty": "Clean empty threads",
+    "cannotDeleteInbox": "Primary inbox cannot be deleted",
+    "deleted": "Thread deleted",
+    "archived": "Thread archived",
+    "forkFailed": "Failed to fork thread",
+    "cleanedCount": "Cleaned {{count}} empty threads",
+    "nothingToClean": "No empty threads to clean",
+    "referencedToast": "Referenced thread \"{{title}}\"",
+    "refBadge": "Thread",
+    "removeRef": "Remove thread reference",
+    "voiceBadge": "Voice",
+    "searchPlaceholder": "Search titles & past messages...",
+    "searchInsertRef": "Reference"
   }
 }
