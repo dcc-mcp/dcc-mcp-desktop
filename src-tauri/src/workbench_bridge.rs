@@ -875,6 +875,7 @@ pub struct GitProjectInfo {
 }
 
 fn hidden_command(program: &str) -> Command {
+    #[allow(unused_mut)]
     let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
     {

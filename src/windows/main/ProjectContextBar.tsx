@@ -3,11 +3,15 @@ import { useTranslation } from 'react-i18next';
 import {
   Check,
   ChevronDown,
+  ChevronRight,
+  Cloud,
   Download,
   Folder,
   FolderOpen,
   GitBranch,
   Laptop,
+  Search,
+  Server,
   X,
 } from 'lucide-react';
 import {
@@ -16,8 +20,18 @@ import {
   pickProjectFolderNative,
   type GitProjectInfoNative,
 } from '../../api/workbenchCommands';
+import { resolveCueMeshOrigin } from '../../platform/platformAdapter';
+import { loopbackAwareFetch } from '../../api/tauriLoopbackFetch';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+
+export interface WorkLocationTarget {
+  id: string;
+  kind: 'local' | 'cloud' | 'remote';
+  label: string;
+  subtitle?: string;
+  online?: boolean;
+}
 
 /** Strip Windows verbatim `\\?\` prefix for clean display & storage. */
 export function cleanProjectPath(raw?: string | null): string {
@@ -79,26 +93,89 @@ export function ProjectContextBar() {
     return list.slice(0, 8);
   }, [threads]);
 
+  const [locationMenuOpen, setLocationMenuOpen] = useState(false);
+  const [locationQuery, setLocationQuery] = useState('');
+  const [workLocations, setWorkLocations] = useState<WorkLocationTarget[]>([
+    { id: 'local', kind: 'local', label: '此计算机', online: true },
+    { id: 'cloud', kind: 'cloud', label: '云端', subtitle: '默认环境', online: true },
+  ]);
+  const [activeLocationId, setActiveLocationId] = useState<string>('local');
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [manualPath, setManualPath] = useState('');
   const [gitInfo, setGitInfo] = useState<GitProjectInfoNative | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
 
-  useOverlayOcclusion(projectMenuOpen || branchMenuOpen);
+  useOverlayOcclusion(locationMenuOpen || projectMenuOpen || branchMenuOpen);
+
+  // Discover remote federated / relay compute hosts from CueMesh when opening Work Location menu.
+  useEffect(() => {
+    if (!locationMenuOpen) return;
+    let cancelled = false;
+    const origin = resolveCueMeshOrigin();
+    void loopbackAwareFetch(`${origin}/api/v1/relay/status`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { peers?: Array<{ node_id?: string; label?: string; online?: boolean }>; cloud_url?: string } | null) => {
+        if (cancelled || !data) return;
+        const base: WorkLocationTarget[] = [
+          { id: 'local', kind: 'local', label: t('projectBar.thisComputer', 'This Computer'), online: true },
+          {
+            id: 'cloud',
+            kind: 'cloud',
+            label: 'Cloud',
+            subtitle: data.cloud_url ? data.cloud_url.replace(/^https?:\/\//, '') : 'Default Environment',
+            online: Boolean(data.cloud_url),
+          },
+        ];
+        if (Array.isArray(data.peers)) {
+          for (const peer of data.peers) {
+            const id = peer.node_id || peer.label;
+            if (!id) continue;
+            base.push({
+              id: `remote:${id}`,
+              kind: 'remote',
+              label: peer.label || id,
+              subtitle: peer.node_id,
+              online: peer.online !== false,
+            });
+          }
+        }
+        setWorkLocations(base);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [locationMenuOpen, t]);
+
+  const activeLocation = useMemo(
+    () => workLocations.find((loc) => loc.id === activeLocationId) ?? workLocations[0],
+    [workLocations, activeLocationId],
+  );
+
+  const filteredLocations = useMemo(() => {
+    const q = locationQuery.trim().toLowerCase();
+    if (!q) return workLocations;
+    return workLocations.filter(
+      (loc) =>
+        loc.label.toLowerCase().includes(q) ||
+        (loc.subtitle || '').toLowerCase().includes(q),
+    );
+  }, [workLocations, locationQuery]);
 
   // Close popovers on outside click.
   useEffect(() => {
-    if (!projectMenuOpen && !branchMenuOpen) return undefined;
+    if (!locationMenuOpen && !projectMenuOpen && !branchMenuOpen) return undefined;
     const onPointerDown = (ev: MouseEvent) => {
       if (barRef.current && !barRef.current.contains(ev.target as Node)) {
+        setLocationMenuOpen(false);
         setProjectMenuOpen(false);
         setBranchMenuOpen(false);
       }
     };
     window.addEventListener('mousedown', onPointerDown);
     return () => window.removeEventListener('mousedown', onPointerDown);
-  }, [projectMenuOpen, branchMenuOpen]);
+  }, [locationMenuOpen, projectMenuOpen, branchMenuOpen]);
 
   // Automatically inspect Git branch & worktrees whenever the project directory changes.
   useEffect(() => {
@@ -149,11 +226,108 @@ export function ProjectContextBar() {
 
   return (
     <div ref={barRef} className="relative mb-1.5 flex items-center gap-1.5 px-1 text-[11px] text-[var(--dcc-muted)]">
-      {/* Host pill */}
-      <span className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-2 text-[10.5px] text-[var(--dcc-secondary)]">
-        <Laptop size={11} className="shrink-0" />
-        <span>{t('projectBar.thisComputer', 'This Computer')}</span>
-      </span>
+      {/* Work Location Switcher (`This Computer` / `Cloud` / `Remote Hosts`) */}
+      <div className="relative shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            setProjectMenuOpen(false);
+            setBranchMenuOpen(false);
+            setLocationMenuOpen((v) => !v);
+          }}
+          className={`inline-flex h-[24px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-[10.5px] transition-colors ${
+            locationMenuOpen
+              ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]'
+              : 'border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+          }`}
+        >
+          {activeLocation.kind === 'cloud' ? (
+            <Cloud size={11} className="shrink-0" />
+          ) : activeLocation.kind === 'remote' ? (
+            <span className="relative inline-flex shrink-0">
+              <Server size={11} />
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full ${
+                  activeLocation.online ? 'bg-[#22c55e]' : 'bg-[var(--dcc-muted)]'
+                }`}
+              />
+            </span>
+          ) : (
+            <Laptop size={11} className="shrink-0" />
+          )}
+          <span>
+            {activeLocation.kind === 'local'
+              ? t('projectBar.thisComputer', 'This Computer')
+              : activeLocation.label}
+          </span>
+        </button>
+
+        {locationMenuOpen && (
+          <div
+            className="absolute bottom-[30px] left-0 z-40 w-[240px] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[11.5px] text-[var(--dcc-text)]"
+            style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+          >
+            <div className="relative mb-1.5 px-0.5">
+              <Search
+                size={11.5}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+              />
+              <input
+                type="text"
+                value={locationQuery}
+                onChange={(e) => setLocationQuery(e.target.value)}
+                placeholder="工作位置 / Work location"
+                className="h-[26px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-2 text-[11px] text-[var(--dcc-text)] outline-none focus:border-[var(--dcc-focus-border)]"
+              />
+            </div>
+            <div className="space-y-0.5">
+              {filteredLocations.map((loc) => {
+                const selected = loc.id === activeLocation.id;
+                return (
+                  <button
+                    key={loc.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveLocationId(loc.id);
+                      setLocationMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
+                      selected
+                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                    }`}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {loc.kind === 'cloud' ? (
+                        <Cloud size={12.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                      ) : loc.kind === 'remote' ? (
+                        <Server size={12.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                      ) : (
+                        <Laptop size={12.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                      )}
+                      <span className="truncate">
+                        {loc.kind === 'local'
+                          ? t('projectBar.thisComputer', 'This Computer')
+                          : loc.label}
+                      </span>
+                      {loc.subtitle && (
+                        <span className="truncate text-[10px] text-[var(--dcc-muted)]">
+                          {loc.subtitle}
+                        </span>
+                      )}
+                    </span>
+                    {loc.kind !== 'local' ? (
+                      <ChevronRight size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                    ) : selected ? (
+                      <Check size={11.5} className="shrink-0 text-[#22c55e]" />
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Project Workspace Dropdown */}
       <div className="relative min-w-0">
