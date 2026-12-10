@@ -9,6 +9,7 @@ import {
   postCueMeshLiveUtterance,
   startCueMeshLiveSession,
   subscribeCueMeshLiveEvents,
+  updateCueMeshLiveSession,
 } from '../api/liveCallClient';
 import {
   dialVoiceCall,
@@ -94,7 +95,18 @@ export interface StartCallOptions {
   sessionId?: string | null;
   agentId?: string | null;
   context?: string | null;
+  model?: string | null;
+  modelLabel?: string | null;
+  effort?: string | null;
+  permissionMode?: string | null;
   channelNotOpenMessage?: string;
+}
+
+export interface LiveCallRunOptionsSync {
+  model?: string | null;
+  modelLabel?: string | null;
+  effort?: string | null;
+  permissionMode?: string | null;
 }
 
 export interface LiveCallTranscriptTurn {
@@ -112,6 +124,10 @@ interface LiveCallStoreState {
   speakerMuted: boolean;
   expanded: boolean;
   provider: string | null;
+  activeModel: string | null;
+  activeModelLabel: string | null;
+  activeEffort: string | null;
+  activePermissionMode: string | null;
   heard: string;
   caption: string;
   progressLabel: string;
@@ -120,6 +136,7 @@ interface LiveCallStoreState {
   ringbackStyle: RingbackStyle;
   elapsedSec: number;
   toggleCall: (options?: StartCallOptions) => Promise<void>;
+  syncRunOptions: (options: LiveCallRunOptionsSync) => Promise<void>;
   hangUp: () => Promise<void>;
   toggleMute: () => void;
   toggleSpeakerMute: () => void;
@@ -216,7 +233,15 @@ function submitUtterance(rawText: string) {
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? `utt_${crypto.randomUUID()}`
       : `utt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  void postCueMeshLiveUtterance(callId, { text, utteranceId, final: true }).catch((cause) => {
+  const { activeModel, activeEffort, activePermissionMode } = useLiveCallStore.getState();
+  void postCueMeshLiveUtterance(callId, {
+    text,
+    utteranceId,
+    final: true,
+    model: activeModel,
+    effort: activeEffort,
+    permissionMode: activePermissionMode,
+  }).catch((cause) => {
     useLiveCallStore.setState({
       phase: 'error',
       caption: describeLiveCallError(cause),
@@ -231,6 +256,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   speakerMuted: false,
   expanded: false,
   provider: null,
+  activeModel: null,
+  activeModelLabel: null,
+  activeEffort: null,
+  activePermissionMode: null,
   heard: '',
   caption: '',
   progressLabel: '',
@@ -238,6 +267,37 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   audioStream: null,
   ringbackStyle: readSavedRingback(),
   elapsedSec: 0,
+
+  syncRunOptions: async (options) => {
+    const nextModel =
+      options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
+        ? options.model.trim()
+        : null;
+    const nextLabel = options.modelLabel?.trim() || nextModel;
+    const nextEffort = options.effort?.trim() || null;
+    const nextPerm = options.permissionMode?.trim() || null;
+    const state = get();
+    if (
+      state.activeModel === nextModel &&
+      state.activeModelLabel === nextLabel &&
+      state.activeEffort === nextEffort &&
+      state.activePermissionMode === nextPerm
+    ) {
+      return;
+    }
+    set({
+      activeModel: nextModel,
+      activeModelLabel: nextLabel,
+      activeEffort: nextEffort,
+      activePermissionMode: nextPerm,
+    });
+    if (!activeCallId) return;
+    await updateCueMeshLiveSession(activeCallId, {
+      model: nextModel ?? 'default',
+      effort: nextEffort,
+      permissionMode: nextPerm,
+    }).catch(() => null);
+  },
 
   hangUp: async () => {
     if (utteranceTimer !== null && typeof window !== 'undefined') {
@@ -386,6 +446,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       activeDial = dialed;
       set({ audioStream: dialed.stream as unknown as MediaStream });
 
+      const requestedModel =
+        options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
+          ? options.model.trim()
+          : null;
+      const requestedLabel = options.modelLabel?.trim() || requestedModel;
+      const requestedEffort = options.effort?.trim() || null;
+      const requestedPerm = options.permissionMode?.trim() || null;
+
       const started = await startCueMeshLiveSession({
         sdp: dialed.offerSdp,
         sessionId: options.sessionId ?? null,
@@ -394,12 +462,21 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         source: 'desktop',
         context: options.context ?? null,
         replaceExisting: true,
+        model: requestedModel,
+        effort: requestedEffort,
+        permissionMode: requestedPerm,
       });
 
       activeCallId = started.callId;
+      const resolvedModel = started.model ?? requestedModel;
       set({
         provider: started.provider,
         activeSessionId: started.sessionId || options.sessionId || null,
+        activeModel: resolvedModel,
+        activeModelLabel:
+          requestedLabel && resolvedModel === requestedModel ? requestedLabel : resolvedModel,
+        activeEffort: started.effort ?? requestedEffort,
+        activePermissionMode: requestedPerm,
         progressLabel: '',
       });
       console.info('[live-call] connected', {
@@ -407,6 +484,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         sessionId: started.sessionId,
         agentId: started.agentId,
         provider: started.provider,
+        model: resolvedModel,
         contextReceipt: started.contextReceipt,
       });
 
@@ -450,10 +528,25 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
               }),
             );
           }
+        } else if (ev.event === 'live.options.updated') {
+          const nextModel = typeof ev.data.model === 'string' && ev.data.model.trim() ? ev.data.model.trim() : null;
+          const nextEffort = typeof ev.data.effort === 'string' && ev.data.effort.trim() ? ev.data.effort.trim() : null;
+          set((prev) => ({
+            activeModel: nextModel,
+            activeModelLabel:
+              prev.activeModel === nextModel && prev.activeModelLabel ? prev.activeModelLabel : nextModel,
+            activeEffort: nextEffort,
+          }));
         } else if (ev.event === 'live.closed') {
           ringback?.stop();
           stopElapsedTimer();
-          set({ phase: 'ended', activeSessionId: null, progressLabel: '' });
+          set({
+            phase: 'ended',
+            activeSessionId: null,
+            activeModel: null,
+            activeModelLabel: null,
+            progressLabel: '',
+          });
         }
       });
 

@@ -27,6 +27,7 @@ interface LiveCallBarProps {
   speakerMuted: boolean;
   expanded: boolean;
   provider: string | null;
+  brainModelLabel?: string | null;
   agentName: string;
   heard: string;
   caption: string;
@@ -162,6 +163,7 @@ export const LiveCallBar = memo(function LiveCallBar({
   speakerMuted,
   expanded,
   provider,
+  brainModelLabel,
   agentName,
   heard,
   caption,
@@ -237,9 +239,32 @@ export const LiveCallBar = memo(function LiveCallBar({
                 ? progressLabel
                 : t(PHASE_I18N_KEY[phase])}
           </span>
+          {brainModelLabel && active && (
+            <span
+              data-testid="live-call-brain-model"
+              title={t('liveCall.brainModelTooltip', {
+                model: brainModelLabel,
+                provider: (provider || 'realtime').toUpperCase(),
+                defaultValue: `Execution brain model: ${brainModelLabel} · Realtime voice transport: ${(provider || 'realtime').toUpperCase()}`,
+              })}
+              className="hidden max-w-[140px] shrink-0 truncate rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-[1px] text-[10px] font-medium text-[var(--dcc-text)] sm:inline-block"
+            >
+              {brainModelLabel}
+            </span>
+          )}
           {provider && active && (
-            <span className="hidden shrink-0 font-mono-tabular text-[10px] uppercase tracking-wide text-[var(--dcc-subtle)] sm:inline">
-              {provider}
+            <span
+              title={t('liveCall.brainModelTooltip', {
+                model: brainModelLabel || 'default',
+                provider: provider.toUpperCase(),
+                defaultValue: `Execution brain model: ${brainModelLabel || 'default'} · Realtime voice transport: ${provider.toUpperCase()}`,
+              })}
+              className="hidden shrink-0 whitespace-nowrap font-mono-tabular text-[10px] tracking-wide text-[var(--dcc-subtle)] md:inline"
+            >
+              {t('liveCall.voiceTransport', {
+                provider: provider.toUpperCase(),
+                defaultValue: `Voice: ${provider.toUpperCase()}`,
+              })}
             </span>
           )}
           {(phase === 'live' || phase === 'thinking') && (

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ChevronRight,
+  Globe,
   Loader2,
   Search,
   Sparkles,
@@ -9,6 +10,42 @@ import {
 } from 'lucide-react';
 import type { ReasoningDisplayMode } from '../../types/ecosystem';
 import type { ExecutionStep } from '../../types/workbench';
+
+interface SearchSourcePill {
+  url: string;
+  host: string;
+  label: string;
+}
+
+function extractWebSourcesFromStep(text: string): SearchSourcePill[] {
+  const matches = text.match(/https?:\/\/[^\s)>"'`]+/gi);
+  if (!matches || matches.length === 0) return [];
+  const seen = new Set<string>();
+  const out: SearchSourcePill[] = [];
+  for (const raw of matches) {
+    const clean = raw.replace(/[.,;:!?]+$/, '');
+    if (seen.has(clean)) continue;
+    seen.add(clean);
+    try {
+      const parsed = new URL(clean);
+      const host = parsed.hostname.replace(/^www\./i, '');
+      const slug = parsed.pathname
+        .split('/')
+        .filter(Boolean)
+        .slice(-2)
+        .join(' / ');
+      out.push({
+        url: clean,
+        host,
+        label: slug ? `${host} · ${slug}` : host,
+      });
+    } catch {
+      // Ignore malformed URLs.
+    }
+    if (out.length >= 12) break;
+  }
+  return out;
+}
 
 function classifyStepKind(text: string): 'search' | 'command' | 'context' {
   const low = text.toLowerCase();
@@ -113,6 +150,7 @@ export function ActivityTraceDisclosure({
   hasReplyText,
   displayMode = 'minimal',
   onOpenFile,
+  onOpenWebLink,
 }: {
   thoughtText: string;
   thoughtDurationSec: string;
@@ -121,6 +159,7 @@ export function ActivityTraceDisclosure({
   hasReplyText: boolean;
   displayMode?: ReasoningDisplayMode;
   onOpenFile?: (path: string, name?: string) => void;
+  onOpenWebLink?: (url: string, label?: string) => void;
 }) {
   const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
   const [notesExpanded, setNotesExpanded] = useState(false);
@@ -170,6 +209,10 @@ export function ActivityTraceDisclosure({
   const allowNotes = displayMode !== 'steps_only';
   const hasExpandableBody =
     visibleSteps.length > 0 || (allowNotes && thoughtSegments.length > 0);
+
+  if (displayMode === 'hidden') {
+    return null;
+  }
 
   if (!streaming && !hasExpandableBody) {
     return null;
@@ -251,43 +294,67 @@ export function ActivityTraceDisclosure({
           {visibleSteps.map((st) => {
             const cleaned = cleanStepLine(st.text);
             const kind = classifyStepKind(cleaned);
+            const webSources = extractWebSourcesFromStep(cleaned);
+            const headlineOnly =
+              webSources.length > 0
+                ? cleaned.replace(/https?:\/\/[^\s)>"'`]+/gi, '').replace(/\s+/g, ' ').trim() ||
+                  cleaned
+                : cleaned;
             return (
-              <div
-                key={st.id}
-                title={cleaned}
-                className="flex items-center justify-between gap-3 py-[1px] text-[var(--dcc-muted)]"
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  {st.status === 'running' ? (
-                    <Loader2 size={12} className="shrink-0 animate-spin text-[var(--dcc-secondary)]" />
-                  ) : st.status === 'failed' ? (
-                    <AlertCircle size={12} className="shrink-0 text-[#ef4444]" />
-                  ) : kind === 'search' ? (
-                    <Search size={12} className="shrink-0 opacity-65" />
-                  ) : (
-                    <TerminalSquare size={12.5} className="shrink-0 opacity-70" />
-                  )}
-                  <span className="truncate font-mono-tabular text-[11.8px] text-[var(--dcc-secondary)]">
-                    {cleaned}
-                  </span>
+              <div key={st.id} className="space-y-1.5 py-[1px]">
+                <div
+                  title={cleaned}
+                  className="flex items-center justify-between gap-3 text-[var(--dcc-muted)]"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    {st.status === 'running' ? (
+                      <Loader2 size={12} className="shrink-0 animate-spin text-[var(--dcc-secondary)]" />
+                    ) : st.status === 'failed' ? (
+                      <AlertCircle size={12} className="shrink-0 text-[#ef4444]" />
+                    ) : kind === 'search' ? (
+                      <Search size={12} className="shrink-0 opacity-65" />
+                    ) : (
+                      <TerminalSquare size={12.5} className="shrink-0 opacity-70" />
+                    )}
+                    <span className="truncate font-mono-tabular text-[11.8px] text-[var(--dcc-secondary)]">
+                      {headlineOnly}
+                    </span>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    {st.file && onOpenFile && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenFile(st.file!.path, st.file!.name)}
+                        className="font-mono-tabular text-[11px] text-[var(--dcc-link)] hover:underline"
+                      >
+                        {st.file.name}
+                      </button>
+                    )}
+                    {st.durationMs && (
+                      <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)]">
+                        {st.durationMs}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  {st.file && onOpenFile && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenFile(st.file!.path, st.file!.name)}
-                      className="font-mono-tabular text-[11px] text-[var(--dcc-link)] hover:underline"
-                    >
-                      {st.file.name}
-                    </button>
-                  )}
-                  {st.durationMs && (
-                    <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)]">
-                      {st.durationMs}
-                    </span>
-                  )}
-                </div>
+                {webSources.length > 0 && (
+                  <div className="grid grid-cols-2 gap-1.5 pl-5 sm:grid-cols-3 lg:grid-cols-4">
+                    {webSources.map((src) => (
+                      <button
+                        key={src.url}
+                        type="button"
+                        onClick={() => onOpenWebLink?.(src.url, src.label.slice(0, 32))}
+                        title={src.url}
+                        className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-1 text-left text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                      >
+                        <Globe size={11} className="shrink-0 opacity-70" />
+                        <span className="min-w-0 truncate">{src.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             );
           })}

@@ -339,20 +339,53 @@ const TurnItem = memo(function TurnItem({
               />
             </div>
           </div>
+
+          {reasoningDisplayMode === 'hidden' &&
+            (turn.streaming || Boolean(turn.replyMarkdown) || Boolean(turn.errorText)) && (
+              <div
+                data-testid="chat-read-receipt"
+                className="pr-1 text-[10.5px] leading-none text-[var(--dcc-muted)] select-none"
+              >
+                {t('chat.readReceipt', '已读')}
+              </div>
+            )}
         </div>
       )}
 
-      {/* 2. Assistant Turn — Minimalist Default-Collapsed Activity Trace + Skin-Aware Surface */}
+      {/* 2. Assistant Turn — IM Typing Bubble (`hidden`) or Collapsible Activity Trace (`minimal`/`steps_only`/`expanded`) */}
       <div className="space-y-1.5">
-        <ActivityTraceDisclosure
-          thoughtText={turn.thoughtText}
-          thoughtDurationSec={turn.thoughtDurationSec}
-          steps={turn.steps}
-          streaming={turn.streaming}
-          hasReplyText={Boolean(turn.replyMarkdown)}
-          displayMode={reasoningDisplayMode}
-          onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
-        />
+        {reasoningDisplayMode === 'hidden' ? (
+          turn.streaming && !turn.replyMarkdown && !turn.errorText ? (
+            <div
+              role="status"
+              aria-live="polite"
+              aria-label={t('chat.typingLabel', '对方正在输入…')}
+              data-testid="muse-typing-indicator"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5 select-none"
+            >
+              <span className="h-[6px] w-[6px] animate-pulse rounded-full bg-[var(--dcc-muted)]" />
+              <span
+                className="h-[6px] w-[6px] animate-pulse rounded-full bg-[var(--dcc-muted)]"
+                style={{ animationDelay: '180ms' }}
+              />
+              <span
+                className="h-[6px] w-[6px] animate-pulse rounded-full bg-[var(--dcc-muted)]"
+                style={{ animationDelay: '360ms' }}
+              />
+            </div>
+          ) : null
+        ) : (
+          <ActivityTraceDisclosure
+            thoughtText={turn.thoughtText}
+            thoughtDurationSec={turn.thoughtDurationSec}
+            steps={turn.steps}
+            streaming={turn.streaming}
+            hasReplyText={Boolean(turn.replyMarkdown)}
+            displayMode={reasoningDisplayMode}
+            onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
+            onOpenWebLink={(url, label) => openBrowserTab(url, label)}
+          />
+        )}
 
         {(Boolean(turn.replyMarkdown) || Boolean(turn.errorText)) && (
           <div className={`min-w-0 ${resolveAssistantSurfaceClass(chatSkin)}`}>

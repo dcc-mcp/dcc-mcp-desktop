@@ -147,6 +147,8 @@
     "copied": "コピー完了 ✓",
     "stepsHeader": "実行ステップ ({{count}})",
     "streamingStatus": "CueMesh からストリーミング応答中…",
+    "readReceipt": "既読",
+    "typingLabel": "入力中…",
     "copyReply": "コピー",
     "quoteReply": "引用",
     "forkBranch": "Fork 分岐",
@@ -388,7 +390,9 @@
     "speakerOn": "スピーカー",
     "silentTextMode": "テキスト",
     "silentTextHint": "スピーカー消音中 — 応答はここにリアルタイム文字出力されます",
-    "waitingReply": "聞き取り中 — 音声の応答がここに表示されます。"
+    "waitingReply": "聞き取り中 — 音声の応答がここに表示されます。",
+    "voiceTransport": "音声: {{provider}}",
+    "brainModelTooltip": "実行モデル: {{model}} · リアルタイム音声チャネル (WebRTC): {{provider}}（入力欄のモデル変更に即時追従）"
   },
   "projectBar": {
     "thisComputer": "このコンピュータ",

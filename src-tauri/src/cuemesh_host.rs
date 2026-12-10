@@ -608,6 +608,7 @@ fn build_voxy_lead_manifest(gateway_url: &str) -> String {
                 "        command: [claude]",
                 "        cwd: env:CUEMESH_WORKSPACE",
                 "        protocol: claude-cli",
+                "        discover_models: true",
                 "        delegation_target: true",
             ],
         )

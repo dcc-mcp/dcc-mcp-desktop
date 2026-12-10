@@ -1,4 +1,4 @@
-export type ReasoningDisplayMode = 'minimal' | 'steps_only' | 'expanded';
+export type ReasoningDisplayMode = 'hidden' | 'minimal' | 'steps_only' | 'expanded';
 
 export interface WecomInstallation {
   id: string;

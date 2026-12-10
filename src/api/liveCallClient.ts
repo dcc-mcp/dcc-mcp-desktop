@@ -7,14 +7,17 @@
  * voice provider and delegates every utterance into the existing session.
  */
 
-import { resolveCueMeshOrigin } from '../platform/platformAdapter';
+import { isTauriShell, resolveCueMeshOrigin } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { getCueMeshHostStatus } from './workbenchCommands';
 
 export interface CueMeshLiveSessionResponse {
   callId: string;
   sessionId: string;
   agentId?: string;
   provider: string;
+  model?: string | null;
+  effort?: string | null;
   sdp: string;
   eventsUrl: string;
   voice: string;
@@ -91,8 +94,15 @@ export async function startCueMeshLiveSession(params: {
   source?: string;
   context?: string | null;
   replaceExisting?: boolean;
+  model?: string | null;
+  effort?: string | null;
+  permissionMode?: string | null;
 }): Promise<CueMeshLiveSessionResponse> {
   const origin = resolveCueMeshOrigin();
+  const cleanModel =
+    params.model && params.model.trim() && params.model.trim().toLowerCase() !== 'default'
+      ? params.model.trim()
+      : undefined;
   const response = await fetch(`${origin}/api/v1/live/sessions`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -105,6 +115,9 @@ export async function startCueMeshLiveSession(params: {
       source: params.source ?? 'desktop',
       context: params.context ?? undefined,
       replaceExisting: params.replaceExisting ?? false,
+      model: cleanModel,
+      effort: params.effort?.trim() || undefined,
+      permissionMode: params.permissionMode?.trim() || undefined,
     }),
   });
   if (!response.ok) {
@@ -113,11 +126,56 @@ export async function startCueMeshLiveSession(params: {
   return (await response.json()) as CueMeshLiveSessionResponse;
 }
 
+export async function updateCueMeshLiveSession(
+  callId: string,
+  params: {
+    model?: string | null;
+    effort?: string | null;
+    permissionMode?: string | null;
+  },
+): Promise<{
+  callId: string;
+  model?: string | null;
+  effort?: string | null;
+  permissionMode?: string | null;
+} | null> {
+  const origin = resolveCueMeshOrigin();
+  const response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}`, {
+    method: 'PATCH',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify({
+      model: params.model !== undefined ? (params.model?.trim() || 'default') : undefined,
+      effort: params.effort?.trim() || undefined,
+      permissionMode: params.permissionMode?.trim() || undefined,
+    }),
+  });
+  if (!response.ok) {
+    return null;
+  }
+  return (await response.json()) as {
+    callId: string;
+    model?: string | null;
+    effort?: string | null;
+    permissionMode?: string | null;
+  };
+}
+
 export async function postCueMeshLiveUtterance(
   callId: string,
-  params: { text: string; utteranceId: string; final?: boolean },
+  params: {
+    text: string;
+    utteranceId: string;
+    final?: boolean;
+    model?: string | null;
+    effort?: string | null;
+    permissionMode?: string | null;
+  },
 ): Promise<CueMeshLiveUtteranceResponse> {
   const origin = resolveCueMeshOrigin();
+  const cleanModel =
+    params.model && params.model.trim() && params.model.trim().toLowerCase() !== 'default'
+      ? params.model.trim()
+      : undefined;
   const response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}/utterances`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -125,6 +183,9 @@ export async function postCueMeshLiveUtterance(
       text: params.text,
       utteranceId: params.utteranceId,
       final: params.final ?? true,
+      model: cleanModel,
+      effort: params.effort?.trim() || undefined,
+      permissionMode: params.permissionMode?.trim() || undefined,
     }),
   });
   if (!response.ok) {
@@ -156,10 +217,20 @@ export function subscribeCueMeshLiveEvents(
   const run = async () => {
     const origin = resolveCueMeshOrigin();
     const url = `${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}/events?after=${lastSeq}`;
+    let token = readBearerToken();
+    if (!token && isTauriShell()) {
+      const host = await getCueMeshHostStatus().catch(() => null);
+      if (host?.sse_token && host.sse_token.trim()) {
+        token = host.sse_token.trim();
+      }
+    }
+    const sseHeaders: Record<string, string> = { Accept: 'text/event-stream' };
+    if (token) sseHeaders.Authorization = `Bearer ${token}`;
     try {
-      const response = await fetch(url, {
+      // Always use native streaming fetch for SSE (loopbackAwareFetch buffers full body).
+      const response = await globalThis.fetch(url, {
         method: 'GET',
-        headers: authHeaders({ Accept: 'text/event-stream' }),
+        headers: sseHeaders,
         signal: controller.signal,
       });
       if (!response.ok || !response.body) {

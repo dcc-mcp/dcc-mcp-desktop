@@ -18,6 +18,10 @@ import {
 } from 'lucide-react';
 import { subscribeArtifactWorkspaceEvents } from '../../api/artifactsClient';
 import {
+  pushClientSurfaceState,
+  subscribeClientSurfaceActions,
+} from '../../api/surfaceBridgeClient';
+import {
   isTauriRuntime,
   subscribeBuddyEvents,
   subscribeCloseRequestedEvents,
@@ -101,6 +105,7 @@ export default function MainWorkbench() {
     activeThreadId,
     feedItems,
     instances,
+    rightTabs,
   } = useWorkbenchStore();
 
   const quickPanelRevisionRef = useRef(1);
@@ -167,6 +172,182 @@ export default function MainWorkbench() {
       void unlistenPromise.then((fn) => fn());
     };
   }, [quickPanelSnapshot, trayFeedHeadlines]);
+
+  // Mirror live Desktop environment + curated hotspots snapshot to CueMesh Surface Bridge
+  // so every Codex / Claude / Voice turn knows current view, open tabs, DCCs, and hotspots.
+  useEffect(() => {
+    if (!cuemeshOnline) return undefined;
+    const timer = window.setTimeout(() => {
+      void pushClientSurfaceState({
+        clientId: 'dcc-mcp-desktop',
+        appName: 'DCC Buddy Desktop',
+        appVersion: '0.1.4',
+        workspaceMode,
+        activeView: railView,
+        activeSessionId: activeThreadId || null,
+        activeAgentId: activeAgentId || leadAgentId || null,
+        sidebarCollapsed,
+        rightPaneCollapsed,
+        openTabs: rightTabs.slice(0, 20).map((tab) => ({
+          id: tab.id,
+          kind: tab.kind,
+          title: tab.title,
+          url: tab.url,
+          filePath: tab.filePath,
+        })),
+        onlineDccs: instances.slice(0, 24).map((inst) => {
+          const parsedPort = Number.parseInt(String(inst.port ?? ''), 10);
+          return {
+            id: inst.id,
+            dccApp: inst.dccApp,
+            name: inst.name,
+            scene: inst.scene,
+            port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : undefined,
+          };
+        }),
+        hotspots: feedItems.slice(0, 40).map((item) => ({
+          id: item.id,
+          title: item.title,
+          summary: [item.summaryBeforeLink, item.linkText, item.summaryAfterLink]
+            .filter(Boolean)
+            .join(' ')
+            .trim(),
+          topicTag: item.topicTag,
+          source: item.metrics?.source || item.sourceKind || 'Feed',
+          linkUrl: item.linkUrl,
+          publishedAt: item.publishedAt,
+          liked: Boolean(item.liked),
+        })),
+        supportedActions: [
+          'open_url',
+          'open_file',
+          'open_report',
+          'open_artifact',
+          'navigate_view',
+          'toggle_right_pane',
+          'toggle_sidebar',
+          'switch_workspace_mode',
+          'refresh_feed',
+        ],
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    cuemeshOnline,
+    workspaceMode,
+    railView,
+    activeThreadId,
+    activeAgentId,
+    leadAgentId,
+    sidebarCollapsed,
+    rightPaneCollapsed,
+    rightTabs,
+    instances,
+    feedItems,
+  ]);
+
+  // Execute agent-dispatched UI actions & schedule refresh notifications from CueMesh in real time.
+  useEffect(() => {
+    if (!cuemeshOnline) return undefined;
+    const stop = subscribeClientSurfaceActions((ev) => {
+      const st = useWorkbenchStore.getState();
+      const params = ev.params || {};
+      switch (ev.action) {
+        case 'open_url': {
+          const url = typeof params.url === 'string' ? params.url : '';
+          const title = typeof params.title === 'string' ? params.title : undefined;
+          if (url) {
+            st.openBrowserTab(url, title);
+            st.showToast(`已在右侧分栏打开：${title || url}`);
+          }
+          break;
+        }
+        case 'open_file': {
+          const fp = typeof params.filePath === 'string' ? params.filePath : '';
+          const title = typeof params.title === 'string' ? params.title : undefined;
+          if (fp) {
+            void st.openFileInRightPane(fp, title);
+          }
+          break;
+        }
+        case 'open_report': {
+          const title = typeof params.title === 'string' ? params.title : 'Agent 报告';
+          const md = typeof params.markdown === 'string' ? params.markdown : '';
+          if (md) {
+            st.openReportTab(title, md);
+          }
+          break;
+        }
+        case 'open_artifact': {
+          const artifactId = typeof params.artifactId === 'string' ? params.artifactId : undefined;
+          const title = typeof params.title === 'string' ? params.title : undefined;
+          st.openArtifactTab({ artifactId, title });
+          break;
+        }
+        case 'navigate_view': {
+          const view = typeof params.view === 'string' ? (params.view as RailViewId) : null;
+          if (view) {
+            st.setRailView(view);
+          }
+          break;
+        }
+        case 'toggle_right_pane': {
+          const wantOpen = typeof params.open === 'boolean' ? params.open : null;
+          if (wantOpen === null) {
+            st.toggleRightPane();
+          } else if (wantOpen && st.rightPaneCollapsed) {
+            st.toggleRightPane();
+          } else if (!wantOpen && !st.rightPaneCollapsed) {
+            st.toggleRightPane();
+          }
+          break;
+        }
+        case 'toggle_sidebar': {
+          const wantOpen = typeof params.open === 'boolean' ? params.open : null;
+          if (wantOpen === null) {
+            st.toggleSidebar();
+          } else if (wantOpen && st.sidebarCollapsed) {
+            st.toggleSidebar();
+          } else if (!wantOpen && !st.sidebarCollapsed) {
+            st.toggleSidebar();
+          }
+          break;
+        }
+        case 'switch_workspace_mode': {
+          const mode = params.mode;
+          if (mode === 'muse' || mode === 'grok-bots' || mode === 'codex-dots') {
+            st.setWorkspaceMode(mode, { applyDefaults: true });
+          }
+          break;
+        }
+        case 'refresh_feed': {
+          const query = typeof params.query === 'string' ? params.query : '';
+          if (query) {
+            void st.refreshFeedWithPrompt(query);
+          } else {
+            void st.loadFeed(true);
+          }
+          break;
+        }
+        case 'schedules_updated': {
+          void st.refreshAutomations();
+          const schedName =
+            params.schedule && typeof (params.schedule as Record<string, unknown>).name === 'string'
+              ? String((params.schedule as Record<string, unknown>).name)
+              : '';
+          if (params.op === 'created' && schedName) {
+            st.showToast(`✓ Agent 已创建计划任务：${schedName}`);
+          } else if (params.op === 'deleted') {
+            st.showToast('Agent 已移除计划任务');
+          }
+          break;
+        }
+        default:
+          break;
+      }
+    });
+    return () => stop();
+  }, [cuemeshOnline]);
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),

@@ -147,6 +147,8 @@
     "copied": "Copied ✓",
     "stepsHeader": "Execution Steps ({{count}})",
     "streamingStatus": "Streaming live from CueMesh…",
+    "readReceipt": "Read",
+    "typingLabel": "Typing…",
     "copyReply": "Copy",
     "quoteReply": "Quote",
     "forkBranch": "Fork",
@@ -388,7 +390,9 @@
     "speakerOn": "Speaker",
     "silentTextMode": "Text",
     "silentTextHint": "Speaker muted — responses stream here in live text",
-    "waitingReply": "Listening — spoken replies will appear here."
+    "waitingReply": "Listening — spoken replies will appear here.",
+    "voiceTransport": "Voice: {{provider}}",
+    "brainModelTooltip": "Execution brain model: {{model}} · Realtime voice transport: {{provider}} (follows composer model live)"
   },
   "projectBar": {
     "thisComputer": "This Computer",

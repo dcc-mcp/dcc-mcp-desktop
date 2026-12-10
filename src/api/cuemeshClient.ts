@@ -1636,7 +1636,42 @@ export class CueMeshClient {
     return body;
   }
 
-  async listAutomations(): Promise<StudioAutomationJob[]> {
+  private mapPersonalScheduleRows(
+    schedules: Array<Record<string, unknown>>,
+    fallbackAgentId: string,
+  ): StudioAutomationJob[] {
+    return schedules.map((item) => ({
+      id: String(item.id ?? ''),
+      name: String(item.name ?? item.title ?? 'Scheduled Job'),
+      agentId: String(item.agent_id ?? fallbackAgentId),
+      targetDcc: typeof item.target_dcc === 'string' ? item.target_dcc : null,
+      scheduleExpr: String(item.schedule_expr ?? item.cron ?? '0 9 * * *'),
+      scheduleLabel: String(item.schedule_label ?? item.schedule_expr ?? item.cron ?? '0 9 * * *'),
+      prompt: String(item.prompt ?? ''),
+      notifyBotBindingId: null,
+      enabled: item.enabled !== false,
+      createdAt: String(item.created_at ?? new Date().toISOString()),
+      lastRunAt: typeof item.last_run_at === 'string' ? item.last_run_at : null,
+      nextRunAt: typeof item.next_run_at === 'string' ? item.next_run_at : null,
+      lastSessionId: typeof item.last_session_id === 'string' ? item.last_session_id : null,
+      lastRunId: typeof item.last_run_id === 'string' ? item.last_run_id : null,
+      lastStatus: String(item.last_status ?? 'idle'),
+      runCount: typeof item.run_count === 'number' ? item.run_count : 0,
+    }));
+  }
+
+  async listAutomations(agentId = 'voxy-lead'): Promise<StudioAutomationJob[]> {
+    const safeAgent = encodeURIComponent(agentId || 'voxy-lead');
+    try {
+      const { data } = await this.requestJson<{
+        schedules?: Array<Record<string, unknown>>;
+      }>(`/api/v1/personal/${safeAgent}/schedules`);
+      if (Array.isArray(data?.schedules)) {
+        return this.mapPersonalScheduleRows(data.schedules, agentId || 'voxy-lead');
+      }
+    } catch {
+      // Fall back to Studio Bridge if personal schedule API is unreachable.
+    }
     try {
       const resp = await fetch(`${this.studioBridgeUrl}/api/automations`);
       if (resp.ok) {
@@ -1644,33 +1679,9 @@ export class CueMeshClient {
         if (Array.isArray(body.automations)) return body.automations;
       }
     } catch {
-      // Fall back to native CueMesh /api/v1/personal/voxy-lead/schedules
+      // Ignore bridge error when CueMesh is running standalone.
     }
-    try {
-      const { data } = await this.requestJson<{
-        schedules?: Array<Record<string, unknown>>;
-      }>('/api/v1/personal/voxy-lead/schedules');
-      return (data?.schedules ?? []).map((item) => ({
-        id: String(item.id ?? ''),
-        name: String(item.name ?? item.title ?? 'Scheduled Job'),
-        agentId: String(item.agent_id ?? 'voxy-lead'),
-        targetDcc: typeof item.target_dcc === 'string' ? item.target_dcc : null,
-        scheduleExpr: String(item.cron ?? item.schedule_expr ?? '0 9 * * *'),
-        scheduleLabel: String(item.schedule_label ?? item.cron ?? '0 9 * * *'),
-        prompt: String(item.prompt ?? ''),
-        notifyBotBindingId: null,
-        enabled: item.enabled !== false,
-        createdAt: String(item.created_at ?? new Date().toISOString()),
-        lastRunAt: typeof item.last_run_at === 'string' ? item.last_run_at : null,
-        nextRunAt: typeof item.next_run_at === 'string' ? item.next_run_at : null,
-        lastSessionId: typeof item.last_session_id === 'string' ? item.last_session_id : null,
-        lastRunId: typeof item.last_run_id === 'string' ? item.last_run_id : null,
-        lastStatus: String(item.last_status ?? 'idle'),
-        runCount: typeof item.run_count === 'number' ? item.run_count : 0,
-      }));
-    } catch {
-      return [];
-    }
+    return [];
   }
 
   async saveAutomation(params: {
@@ -1684,6 +1695,27 @@ export class CueMeshClient {
     notifyBotBindingId?: string | null;
     enabled?: boolean;
   }): Promise<StudioAutomationJob[]> {
+    const targetAgent = params.agentId || 'voxy-lead';
+    try {
+      const { data } = await this.requestJson<{
+        schedules?: Array<Record<string, unknown>>;
+      }>(`/api/v1/personal/${encodeURIComponent(targetAgent)}/schedules`, {
+        method: 'POST',
+        body: JSON.stringify({
+          id: params.id,
+          name: params.name,
+          schedule_expr: params.scheduleExpr,
+          prompt: params.prompt,
+          target_dcc: params.targetDcc ?? null,
+          enabled: params.enabled ?? true,
+        }),
+      });
+      if (Array.isArray(data?.schedules)) {
+        return this.mapPersonalScheduleRows(data.schedules, targetAgent);
+      }
+    } catch {
+      // Fall back to Studio Bridge if native CueMesh endpoint fails.
+    }
     const resp = await fetch(`${this.studioBridgeUrl}/api/automations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1697,7 +1729,23 @@ export class CueMeshClient {
     return Array.isArray(body.automations) ? body.automations : [];
   }
 
-  async toggleAutomation(id: string, enabled: boolean): Promise<StudioAutomationJob[]> {
+  async toggleAutomation(
+    id: string,
+    enabled: boolean,
+    existing?: StudioAutomationJob,
+  ): Promise<StudioAutomationJob[]> {
+    if (existing) {
+      return this.saveAutomation({
+        id: existing.id,
+        name: existing.name,
+        agentId: existing.agentId || 'voxy-lead',
+        targetDcc: existing.targetDcc,
+        scheduleExpr: existing.scheduleExpr,
+        scheduleLabel: existing.scheduleLabel,
+        prompt: existing.prompt,
+        enabled,
+      });
+    }
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/automations/${encodeURIComponent(id)}/toggle`,
       {
@@ -1711,10 +1759,35 @@ export class CueMeshClient {
     return Array.isArray(body.automations) ? body.automations : [];
   }
 
-  async runAutomationNow(id: string): Promise<{
+  async runAutomationNow(
+    id: string,
+    agentId = 'voxy-lead',
+  ): Promise<{
     triggered: { automationId: string; sessionId: string; runId: string | null };
     automations: StudioAutomationJob[];
   }> {
+    try {
+      const { data } = await this.requestJson<{
+        run_id?: string | null;
+        session_id?: string | null;
+        schedules?: Array<Record<string, unknown>>;
+      }>(
+        `/api/v1/personal/${encodeURIComponent(agentId || 'voxy-lead')}/schedules/${encodeURIComponent(id)}/run`,
+        { method: 'POST', body: '{}' },
+      );
+      return {
+        triggered: {
+          automationId: id,
+          sessionId: String(data?.session_id ?? `personal_${agentId || 'voxy-lead'}`),
+          runId: typeof data?.run_id === 'string' ? data.run_id : null,
+        },
+        automations: Array.isArray(data?.schedules)
+          ? this.mapPersonalScheduleRows(data.schedules, agentId || 'voxy-lead')
+          : await this.listAutomations(agentId),
+      };
+    } catch {
+      // Fall back to Studio Bridge.
+    }
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/automations/${encodeURIComponent(id)}/run`,
       {
@@ -1737,7 +1810,20 @@ export class CueMeshClient {
     };
   }
 
-  async deleteAutomation(id: string): Promise<StudioAutomationJob[]> {
+  async deleteAutomation(id: string, agentId = 'voxy-lead'): Promise<StudioAutomationJob[]> {
+    try {
+      const { data } = await this.requestJson<{
+        schedules?: Array<Record<string, unknown>>;
+      }>(
+        `/api/v1/personal/${encodeURIComponent(agentId || 'voxy-lead')}/schedules/${encodeURIComponent(id)}`,
+        { method: 'DELETE' },
+      );
+      if (Array.isArray(data?.schedules)) {
+        return this.mapPersonalScheduleRows(data.schedules, agentId || 'voxy-lead');
+      }
+    } catch {
+      // Fall back to Studio Bridge.
+    }
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/automations/${encodeURIComponent(id)}`,
       { method: 'DELETE' },

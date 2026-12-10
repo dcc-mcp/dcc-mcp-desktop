@@ -147,6 +147,8 @@
     "copied": "已复制 ✓",
     "stepsHeader": "工具与调度步骤 ({{count}})",
     "streamingStatus": "CueMesh 正在流式生成回复…",
+    "readReceipt": "已读",
+    "typingLabel": "对方正在输入…",
     "copyReply": "复制回复",
     "quoteReply": "引用回复",
     "forkBranch": "Fork 分支",
@@ -388,7 +390,9 @@
     "speakerOn": "扬声器",
     "silentTextMode": "文字",
     "silentTextHint": "听筒已关闭 — 回复将在此以实时文字输出",
-    "waitingReply": "正在聆听 — 语音回复将实时显示在这里。"
+    "waitingReply": "正在聆听 — 语音回复将实时显示在这里。",
+    "voiceTransport": "语音: {{provider}}",
+    "brainModelTooltip": "思考执行模型: {{model}} · 实时语音通道 (WebRTC): {{provider}}（跟随底部输入框切换实时生效）"
   },
   "projectBar": {
     "thisComputer": "本机电脑",
