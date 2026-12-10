@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildThreadRefUri,
   buildWebElementRefUri,
   formatBrowserAnnotationMessage,
   parseRichRefUri,
@@ -62,6 +63,25 @@ describe('richRefs protocol', () => {
     expect(parseRichRefUri('plugin://blender-adapter')).toMatchObject({
       kind: 'plugin',
       targetId: 'blender-adapter',
+    });
+  });
+
+  it('builds and parses thread:// deep-link references safely', () => {
+    const uri = buildThreadRefUri('ses_abc123', 'Lighting Review');
+    expect(uri).toBe('thread://ses_abc123?label=Lighting+Review');
+    expect(parseRichRefUri(uri)).toMatchObject({
+      kind: 'thread',
+      targetId: 'ses_abc123',
+      label: 'Lighting Review',
+    });
+    expect(parseRichRefUri('thread://ses_raw_only', 'Fallback Title')).toMatchObject({
+      kind: 'thread',
+      targetId: 'ses_raw_only',
+      label: 'Fallback Title',
+    });
+    expect(parseRichRefUri('thread://bad%ZZencoding')).toMatchObject({
+      kind: 'thread',
+      targetId: 'bad%ZZencoding',
     });
   });
 

@@ -101,6 +101,93 @@ export interface CueMeshMessageHistory {
   event_cursor: number;
 }
 
+export interface CueMeshSessionProvenance {
+  schema_version: number;
+  session_id: string;
+  agent_id: string;
+  harness_id?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  permission_mode?: string | null;
+  project_dir?: string | null;
+  bound_at: string;
+}
+
+export interface CueMeshSessionProvenanceResponse {
+  session_id: string;
+  bound: boolean;
+  provenance: CueMeshSessionProvenance | null;
+}
+
+export type CueMeshAdmissionSurface =
+  | 'direct-busy'
+  | 'direct'
+  | 'room'
+  | 'room-steer'
+  | 'guarded'
+  | 'unattended'
+  | 'peer'
+  | 'opened-thread'
+  | 'incident';
+
+export type CueMeshFollowUpChoice = 'steer' | 'queue' | 'restart';
+
+export interface CueMeshAdmissionMessage {
+  carries_images?: boolean;
+  engine_can_steer?: boolean;
+  engine_can_steer_images?: boolean;
+  pending_approval?: boolean;
+  follow_up?: CueMeshFollowUpChoice | null;
+  is_queue_head?: boolean;
+  speaker_present?: boolean;
+  speaker_addressed?: boolean | null;
+}
+
+export interface CueMeshAdmissionState {
+  agent_present?: boolean;
+  agent_busy?: boolean;
+  thread_busy?: boolean;
+  thread_running?: boolean;
+  at_capacity?: boolean;
+  group_turn?: boolean;
+  parks_behind_coordination?: boolean;
+  room_working?: boolean;
+  thread_working?: boolean | null;
+  session_fenced?: boolean;
+}
+
+export type CueMeshAdmissionDecision =
+  | { action: 'start' }
+  | { action: 'steer' }
+  | {
+      action: 'queue';
+      reason?: 'capacity' | 'group-turn';
+      blocked_by?: 'images' | 'addressee';
+      chose?: CueMeshFollowUpChoice;
+    }
+  | {
+      action: 'refuse';
+      code: 'guarded-busy' | 'queue-head-only' | 'busy' | 'missing' | 'fenced';
+    };
+
+export interface CueMeshAdmissionResponse {
+  session_id: string;
+  mode: 'live' | 'hypothetical';
+  surface: CueMeshAdmissionSurface;
+  state: Required<Omit<CueMeshAdmissionState, 'thread_working'>> & {
+    thread_working: boolean | null;
+  };
+  decision: CueMeshAdmissionDecision;
+}
+
+export interface CueMeshCodexWarmPoolStatus {
+  enabled: boolean;
+  active_warm_sessions: number;
+  max_warm_sessions: number;
+  idle_ttl_secs: number;
+  session_ids: string[];
+}
+
 export interface CueMeshRunRecord {
   id: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | string;
@@ -988,6 +1075,49 @@ export class CueMeshClient {
       ok: true,
       acknowledged_runs: typeof data?.acknowledged_runs === 'number' ? data.acknowledged_runs : 0,
       reset_at: data?.reset_at,
+    };
+  }
+
+  async getSessionProvenance(sessionId: string): Promise<CueMeshSessionProvenanceResponse> {
+    const { data } = await this.requestJson<CueMeshSessionProvenanceResponse>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/provenance`,
+    );
+    return {
+      session_id: data?.session_id ?? sessionId,
+      bound: Boolean(data?.bound),
+      provenance: data?.provenance ?? null,
+    };
+  }
+
+  async evaluateSessionAdmission(
+    sessionId: string,
+    body: {
+      surface?: CueMeshAdmissionSurface;
+      message?: CueMeshAdmissionMessage;
+      state_override?: CueMeshAdmissionState;
+    } = {},
+  ): Promise<CueMeshAdmissionResponse> {
+    const { data } = await this.requestJson<CueMeshAdmissionResponse>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/admit`,
+      {
+        method: 'POST',
+        jsonBody: body,
+      },
+    );
+    return data;
+  }
+
+  async getCodexWarmPoolStatus(): Promise<CueMeshCodexWarmPoolStatus> {
+    const { data } = await this.requestJson<CueMeshCodexWarmPoolStatus>(
+      '/api/v1/codex/warm-pool',
+    );
+    return {
+      enabled: Boolean(data?.enabled),
+      active_warm_sessions:
+        typeof data?.active_warm_sessions === 'number' ? data.active_warm_sessions : 0,
+      max_warm_sessions: typeof data?.max_warm_sessions === 'number' ? data.max_warm_sessions : 0,
+      idle_ttl_secs: typeof data?.idle_ttl_secs === 'number' ? data.idle_ttl_secs : 0,
+      session_ids: Array.isArray(data?.session_ids) ? data.session_ids : [],
     };
   }
 

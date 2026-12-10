@@ -29,6 +29,7 @@ import {
   Layers,
   Lightbulb,
   Maximize2,
+  MessageSquare,
   PanelRightOpen,
   Play,
   Plug,
@@ -1049,7 +1050,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           }
         }
 
-        // Canonical Rich Reference deep-link pills (`web-el://`, `region://`, `skill://`, `mcp-app://`, `plugin://`)
+        // Canonical Rich Reference deep-link pills (`web-el://`, `region://`, `skill://`, `mcp-app://`, `plugin://`, `thread://`)
         const richRef = parseRichRefUri(cleanHref, textLabel);
         if (richRef) {
           const Icon =
@@ -1061,7 +1062,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
                   ? Sparkles
                   : richRef.kind === 'mcp-app'
                     ? Layers
-                    : Plug;
+                    : richRef.kind === 'thread'
+                      ? MessageSquare
+                      : Plug;
           const badgePrefix =
             richRef.kind === 'skill'
               ? '$'
@@ -1079,6 +1082,25 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
                 window.setTimeout(() => {
                   void embeddedBrowserAction(`highlight:${richRef.selector}`);
                 }, 450);
+              }
+              return;
+            }
+            if (richRef.kind === 'thread' && richRef.targetId) {
+              const target = richRef.targetId;
+              const store = useWorkbenchStore.getState();
+              const findMatch = (threads: typeof store.threads) =>
+                threads.find((t) => t.id === target || t.cuemeshSessionId === target);
+              const existing = findMatch(store.threads);
+              if (existing) {
+                void store.selectThread(existing.id);
+              } else {
+                void store.refreshSessionsList().then(() => {
+                  const refreshed = useWorkbenchStore.getState();
+                  const found = findMatch(refreshed.threads);
+                  if (found) {
+                    void refreshed.selectThread(found.id);
+                  }
+                });
               }
               return;
             }
