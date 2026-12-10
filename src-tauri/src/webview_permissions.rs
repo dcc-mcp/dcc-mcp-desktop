@@ -6,6 +6,7 @@
 use tauri::{Runtime, WebviewWindow};
 
 /// Returns true only for the desktop application's own local/tauri origins.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn is_trusted_app_origin(uri: &str) -> bool {
     let lower = uri.trim().to_ascii_lowercase();
     for exact in [

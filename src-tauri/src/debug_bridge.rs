@@ -10,6 +10,8 @@
 //! release builds expose it through Settings and require a restart, because the
 //! policy is read while the webview is being created.
 
+#![cfg_attr(not(target_os = "windows"), allow(dead_code))]
+
 use serde::Serialize;
 
 pub const CDP_PORT: u16 = 9333;
