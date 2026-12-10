@@ -13,6 +13,41 @@ if (!target) {
   throw new Error('usage: node scripts/ci/fetch-sidecars.mjs <target-triple>');
 }
 
+const MAX_DOWNLOAD_ATTEMPTS = 4;
+
+async function fetchBufferWithRetry(url) {
+  let lastError;
+  for (let attempt = 1; attempt <= MAX_DOWNLOAD_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) {
+        return Buffer.from(await response.arrayBuffer());
+      }
+      const retryable = response.status === 429 || response.status >= 500;
+      lastError = new Error(`failed to download ${url}: HTTP ${response.status}`);
+      if (!retryable || attempt === MAX_DOWNLOAD_ATTEMPTS) {
+        throw lastError;
+      }
+      const delayMs = 1000 * 2 ** (attempt - 1);
+      console.warn(
+        `attempt ${attempt}/${MAX_DOWNLOAD_ATTEMPTS} failed for ${url} (HTTP ${response.status}); retrying in ${delayMs}ms`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    } catch (error) {
+      lastError = error;
+      if (attempt === MAX_DOWNLOAD_ATTEMPTS || (error instanceof Error && error.message.startsWith('failed to download '))) {
+        throw error;
+      }
+      const delayMs = 1000 * 2 ** (attempt - 1);
+      console.warn(
+        `attempt ${attempt}/${MAX_DOWNLOAD_ATTEMPTS} failed for ${url} (${error instanceof Error ? error.message : String(error)}); retrying in ${delayMs}ms`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw lastError;
+}
+
 const config = JSON.parse(await readFile(configPath, 'utf8'));
 await mkdir(outputDir, { recursive: true });
 
@@ -33,11 +68,7 @@ for (const binary of config.binaries) {
   }
 
   const url = `https://github.com/${binary.repository}/releases/download/${binary.releaseTag}/${descriptor.asset}`;
-  const response = await fetch(url);
-  if (!response.ok) {
-    throw new Error(`failed to download ${url}: HTTP ${response.status}`);
-  }
-  const downloadedBuffer = Buffer.from(await response.arrayBuffer());
+  const downloadedBuffer = await fetchBufferWithRetry(url);
 
   let binaryBuffer = downloadedBuffer;
   if (descriptor.archiveMember) {

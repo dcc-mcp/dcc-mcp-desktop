@@ -18,6 +18,7 @@ agents:
         command: [claude]
         cwd: env:CUEMESH_WORKSPACE
         protocol: claude-cli
+        discover_models: true
         delegation_parent: true
         delegation_target: true
     capabilities:

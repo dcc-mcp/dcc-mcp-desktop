@@ -233,6 +233,7 @@ export function HybridComposer() {
     speakerMuted: liveSpeakerMuted,
     expanded: liveExpanded,
     provider: liveProvider,
+    activeModelLabel: liveActiveModelLabel,
     heard: liveHeard,
     caption: liveCaption,
     progressLabel: liveProgressLabel,
@@ -241,6 +242,7 @@ export function HybridComposer() {
     ringbackStyle,
     elapsedSec: liveElapsedSec,
     toggleCall: toggleStoreLiveCall,
+    syncRunOptions: syncLiveRunOptions,
     toggleMute: toggleLiveMute,
     toggleSpeakerMute: toggleLiveSpeakerMute,
     toggleExpanded: toggleLiveExpanded,
@@ -550,6 +552,10 @@ export function HybridComposer() {
     });
   };
 
+  const currentModelObj =
+    modelCatalog.models.find((m) => m.value === modelCatalog.currentModel) ??
+    modelCatalog.models[0];
+
   const toggleLiveCall = useCallback(async () => {
     const liveDccSummary =
       instances.length > 0
@@ -561,9 +567,44 @@ export function HybridComposer() {
       sessionId: activeThread?.cuemeshSessionId ?? null,
       agentId: activeThread?.agentId ?? leadAgentId ?? null,
       context: `Workspace mode: ${workspaceMode}; ${liveDccSummary}`,
+      model: modelCatalog.currentModel,
+      modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
+      effort: modelCatalog.currentEffort,
+      permissionMode,
       channelNotOpenMessage: t('liveCall.channelNotOpen'),
     });
-  }, [activeThread?.agentId, activeThread?.cuemeshSessionId, instances, leadAgentId, t, toggleStoreLiveCall, workspaceMode]);
+  }, [
+    activeThread?.agentId,
+    activeThread?.cuemeshSessionId,
+    currentModelObj?.label,
+    instances,
+    leadAgentId,
+    modelCatalog.currentEffort,
+    modelCatalog.currentModel,
+    permissionMode,
+    t,
+    toggleStoreLiveCall,
+    workspaceMode,
+  ]);
+
+  // Hot-swap execution brain model, effort, and permission mode during an active call
+  // whenever the user changes them in the composer footer.
+  useEffect(() => {
+    if (!isLiveCallActive(livePhase)) return;
+    void syncLiveRunOptions({
+      model: modelCatalog.currentModel,
+      modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
+      effort: modelCatalog.currentEffort,
+      permissionMode,
+    });
+  }, [
+    currentModelObj?.label,
+    livePhase,
+    modelCatalog.currentEffort,
+    modelCatalog.currentModel,
+    permissionMode,
+    syncLiveRunOptions,
+  ]);
 
   // Ctrl/⌘+Shift+M mutes, Ctrl/⌘+Shift+H hangs up — the same bindings
   // OpenMausBot uses, so the gesture carries over between tools.
@@ -580,9 +621,6 @@ export function HybridComposer() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [livePhase, toggleLiveCall, toggleLiveMute]);
 
-  const currentModelObj =
-    modelCatalog.models.find((m) => m.value === modelCatalog.currentModel) ??
-    modelCatalog.models[0];
   const activeBackend = runtimeConfig?.backend || 'claude-code';
   const groupedModels = useMemo(() => {
     const q = modelSearchQuery.trim().toLowerCase();
@@ -804,6 +842,10 @@ export function HybridComposer() {
           speakerMuted={liveSpeakerMuted}
           expanded={liveExpanded}
           provider={liveProvider}
+          brainModelLabel={
+            liveActiveModelLabel ||
+            (modelCatalog.currentModel !== 'default' ? currentModelObj?.label ?? modelCatalog.currentModel : null)
+          }
           agentName={agentDisplayName}
           heard={liveHeard}
           caption={liveCaption}

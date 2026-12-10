@@ -416,6 +416,34 @@ function startMockCueMeshServer() {
         if (p === '/api/v1/dcc/instances') {
           return sendJson(200, { instances: [] });
         }
+        if (p === '/api/v1/client/state') {
+          if (method === 'POST') {
+            state.clientState = body;
+            return sendJson(200, { ok: true });
+          }
+          return sendJson(200, { connected: Boolean(state.clientState), state: state.clientState ?? null });
+        }
+        if (p === '/api/v1/client/actions/stream') {
+          const originHdr = req.headers.origin || '*';
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream',
+            'Cache-Control': 'no-cache',
+            Connection: 'keep-alive',
+            'Access-Control-Allow-Origin': originHdr,
+            'Access-Control-Allow-Credentials': 'true',
+          });
+          res.write(': connected\n\n');
+          state.actionStreams = state.actionStreams || [];
+          state.actionStreams.push(res);
+          const hb = setInterval(() => {
+            if (!res.writableEnded) res.write(': ping\n\n');
+          }, 10000);
+          res.on('close', () => {
+            clearInterval(hb);
+            state.actionStreams = (state.actionStreams || []).filter((r) => r !== res);
+          });
+          return;
+        }
         if (p === '/api/v1/runs') {
           return sendJson(200, { runs: [] });
         }
@@ -754,6 +782,17 @@ async function runSuite() {
         5000,
         'Codex two-column settings mounted',
       );
+      await cdp.waitFor(
+        `document.querySelector('[data-testid="reasoning-mode-hidden"]') !== null`,
+        4000,
+        'Muse IM hidden reasoning mode card visible',
+      );
+      await cdp.eval(`document.querySelector('[data-testid="reasoning-mode-hidden"]').click()`);
+      await cdp.waitFor(
+        `document.body.innerText.includes('已读')`,
+        3000,
+        'Muse IM read-receipt preview rendered',
+      );
       if (opts.outDir) await cdp.screenshot(path.join(opts.outDir, '04-codex-settings.png'));
 
       // Switch to Mobile Pairing tab and generate QR code
@@ -783,7 +822,49 @@ async function runSuite() {
       );
     });
 
-    await record('5. Zero uncaught page exceptions or console errors', async () => {
+    await record('5. Surface Bridge state mirror and agent-dispatched UI action over SSE', async () => {
+      if (mockSrv) {
+        // Wait up to 3s for debounced POST /api/v1/client/state mirror
+        const start = Date.now();
+        while (!mockSrv.state.clientState && Date.now() - start < 3000) {
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        assert.ok(mockSrv.state.clientState, 'Desktop must push surface state to CueMesh');
+        assert.ok(
+          Array.isArray(mockSrv.state.clientState.supportedActions) &&
+            mockSrv.state.clientState.supportedActions.includes('open_url'),
+          'Surface state must advertise supported UI actions',
+        );
+        // Dispatch navigate_view + open_report over live SSE action stream
+        const streams = mockSrv.state.actionStreams || [];
+        assert.ok(streams.length > 0, 'Desktop must hold an active /api/v1/client/actions/stream SSE');
+        const emitAction = (seq, action, params) => {
+          const ev = JSON.stringify({
+            seq,
+            id: `act_e2e_${seq}`,
+            action,
+            params,
+            createdAt: new Date().toISOString(),
+          });
+          for (const res of streams) {
+            if (!res.writableEnded) res.write(`id: ${seq}\nevent: client.action\ndata: ${ev}\n\n`);
+          }
+        };
+        emitAction(1, 'navigate_view', { view: 'home' });
+        emitAction(2, 'open_report', {
+          title: 'Agent Hotspot Briefing',
+          markdown: '# Live Surface Bridge OK\n\nAgent opened this report directly in the right pane.',
+        });
+        await cdp.waitFor(
+          `document.body.innerText.includes('Agent Hotspot Briefing') && document.body.innerText.includes('Live Surface Bridge OK')`,
+          5000,
+          'Agent-dispatched report rendered in Desktop right split pane',
+        );
+        if (opts.outDir) await cdp.screenshot(path.join(opts.outDir, '06-surface-bridge-action.png'));
+      }
+    });
+
+    await record('6. Zero uncaught page exceptions or console errors', async () => {
       assert.equal(cdp.pageErrors.length, 0, `Uncaught page errors: ${cdp.pageErrors.join('; ')}`);
       assert.equal(cdp.consoleErrors.length, 0, `Console errors: ${cdp.consoleErrors.join('; ')}`);
     });

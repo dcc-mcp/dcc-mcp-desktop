@@ -1024,6 +1024,8 @@ const initialChatSkin: ChatSkinId =
   initialPrefs.chatSkin ?? initialEffectiveLayout.recommendedChatSkin;
 const initialChatFont: ChatFontPreset = initialPrefs.chatFont ?? 'codex-sans';
 const initialReasoningDisplayMode: ReasoningDisplayMode =
+  initialPrefs.reasoningDisplayMode === 'hidden' ||
+  initialPrefs.reasoningDisplayMode === 'minimal' ||
   initialPrefs.reasoningDisplayMode === 'steps_only' ||
   initialPrefs.reasoningDisplayMode === 'expanded'
     ? initialPrefs.reasoningDisplayMode
@@ -1702,6 +1704,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   refreshLiveDccsAndFiles: async () => {
+    const scopedAgentId = get().activeAgentId || get().leadAgentId || 'voxy-lead';
     const [liveProbedDccs, wsFiles, gitDiff, bridgeSkills, fallbackSkills, pluginItems, autoItems] =
       await Promise.all([
         discoverLiveDccs().catch(() => []),
@@ -1712,7 +1715,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshClient.listInstalledSkills().catch(() => []),
         listProgressiveSkills().catch(() => []),
         cuemeshClient.listPlugins().catch(() => []),
-        cuemeshClient.listAutomations().catch(() => []),
+        cuemeshClient.listAutomations(scopedAgentId).catch(() => []),
       ]);
 
     // Only include health-verified reachable DCC endpoints (never re-inject stale unreachable registry ghosts!)
@@ -1782,6 +1785,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     } else {
       await get().createNewThread(agentId);
     }
+    void get().refreshAutomations();
   },
 
   setLeadAgent: async (agentId) => {
@@ -4132,13 +4136,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   refreshAutomations: async () => {
-    const automations = await cuemeshClient.listAutomations().catch(() => []);
+    const agentId = get().activeAgentId || get().leadAgentId || 'voxy-lead';
+    const automations = await cuemeshClient.listAutomations(agentId).catch(() => []);
     set({ automations });
   },
 
   saveAutomationJob: async (params) => {
     try {
-      const automations = await cuemeshClient.saveAutomation(params);
+      const targetAgent = params.agentId || get().activeAgentId || get().leadAgentId || 'voxy-lead';
+      const automations = await cuemeshClient.saveAutomation({ ...params, agentId: targetAgent });
       set({ automations });
       get().showToast(`✓ 已保存定时任务：${params.name}`);
     } catch (err) {
@@ -4148,7 +4154,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   toggleAutomationJob: async (id, enabled) => {
     try {
-      const automations = await cuemeshClient.toggleAutomation(id, enabled);
+      const existing = get().automations.find((j) => j.id === id);
+      const automations = await cuemeshClient.toggleAutomation(id, enabled, existing);
       set({ automations });
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
@@ -4157,7 +4164,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   runAutomationJobNow: async (id) => {
     try {
-      const { triggered, automations } = await cuemeshClient.runAutomationNow(id);
+      const existing = get().automations.find((j) => j.id === id);
+      const agentId = existing?.agentId || get().activeAgentId || get().leadAgentId || 'voxy-lead';
+      const { triggered, automations } = await cuemeshClient.runAutomationNow(id, agentId);
       set({ automations });
       get().showToast(`▶ 已触发定时任务运行 (${triggered.sessionId.slice(0, 10)})`);
       await get().bootstrapEcosystem();
@@ -4171,7 +4180,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   deleteAutomationJob: async (id) => {
     try {
-      const automations = await cuemeshClient.deleteAutomation(id);
+      const existing = get().automations.find((j) => j.id === id);
+      const agentId = existing?.agentId || get().activeAgentId || get().leadAgentId || 'voxy-lead';
+      const automations = await cuemeshClient.deleteAutomation(id, agentId);
       set({ automations });
       get().showToast('已删除定时任务');
     } catch (err) {
@@ -4442,6 +4453,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     ...tr,
                     streaming: false,
                     replyMarkdown: resolvedReply,
+                    errorText:
+                      tr.errorText ||
+                      (finalRun.status === 'failed' && !resolvedReply
+                        ? finalRun.error || 'Task execution failed'
+                        : undefined),
                     thoughtDurationSec: totalSec,
                     steps: tr.steps.map((st) => ({
                       ...st,
