@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import react from '@vitejs/plugin-react';
@@ -19,6 +20,10 @@ export default defineConfig({
       { find: /^@dcc-mcp\/live-call\/ringback$/, replacement: resolve(projectDir, 'packages/live-call/src/ringback.ts') },
       { find: /^@dcc-mcp\/live-call\/types$/, replacement: resolve(projectDir, 'packages/live-call/src/types.ts') },
     ],
+  },
+  test: {
+    include: ['src/**/*.test.ts', 'packages/**/*.test.ts'],
+    environment: 'node',
   },
   server: {
     host: '127.0.0.1',
