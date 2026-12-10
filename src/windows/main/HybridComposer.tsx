@@ -47,6 +47,7 @@ import type { ChatFontPreset as ChatFontPresetId, ChatSkinId } from '../../types
 import type { TFunction } from 'i18next';
 import { LiveCallBar } from './LiveCallBar';
 import { ProjectContextBar } from './ProjectContextBar';
+import { playUiSound } from '../../lib/uiSounds';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
@@ -503,11 +504,13 @@ export function HybridComposer() {
 
   const toggleVoice = async () => {
     if (voiceListening) {
+      playUiSound('mic-off');
       setVoiceListening(false);
       await dictationRef.current?.stop();
       dictationRef.current = null;
       return;
     }
+    playUiSound('mic-on');
     setVoiceListening(true);
     dictationRef.current = await startVoiceDictation({
       engine: voiceEngine,

@@ -532,6 +532,7 @@ export async function syncEmbeddedBrowser(params: {
   width: number;
   height: number;
   visible: boolean;
+  theme?: 'dark' | 'light';
 }): Promise<void> {
   if (isTauriRuntime()) {
     await invoke<void>('sync_embedded_browser', params);
@@ -539,7 +540,14 @@ export async function syncEmbeddedBrowser(params: {
 }
 
 export async function embeddedBrowserAction(
-  action: 'back' | 'forward' | 'reload',
+  action:
+    | 'back'
+    | 'forward'
+    | 'reload'
+    | 'picker:start'
+    | 'picker:stop'
+    | 'theme:dark'
+    | 'theme:light',
 ): Promise<void> {
   if (isTauriRuntime()) {
     await invoke<void>('embedded_browser_action', { action });

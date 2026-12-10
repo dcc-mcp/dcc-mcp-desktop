@@ -199,7 +199,7 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         let exe = executable_path()?;
-        return registry::set_enabled(&exe, enabled);
+        registry::set_enabled(&exe, enabled)
     }
     #[cfg(not(windows))]
     {

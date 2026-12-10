@@ -32,6 +32,7 @@ import {
 } from '@dcc-mcp/live-call/ringback';
 import { describeLiveCallError } from '@dcc-mcp/live-call';
 import type { LiveCallPhase } from '@dcc-mcp/live-call/types';
+import { playUiSound } from '../lib/uiSounds';
 
 const browserVoiceDeps: VoiceDeps = {
   getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
@@ -163,6 +164,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     const callId = activeCallId;
     activeCallId = null;
     ringback?.stop();
+    playUiSound('call-end');
     if (persistentAudio) {
       persistentAudio.srcObject = null;
       persistentAudio.muted = false;
@@ -311,6 +313,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       await dialed.applyAnswer(started.sdp);
       ringback?.stop();
       startElapsedTimer();
+      playUiSound('call-connect');
       set({ phase: 'live' });
 
       activeEventsStop = subscribeCueMeshLiveEvents(started.callId, (ev) => {
@@ -364,6 +367,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   toggleMute: () => {
     const next = !get().muted;
     activeDial?.setMuted(next);
+    playUiSound(next ? 'mic-off' : 'mic-on');
     set({ muted: next });
   },
 
@@ -372,6 +376,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     if (persistentAudio) {
       persistentAudio.muted = next;
     }
+    playUiSound(next ? 'speaker-off' : 'speaker-on');
     set({ speakerMuted: next });
   },
 

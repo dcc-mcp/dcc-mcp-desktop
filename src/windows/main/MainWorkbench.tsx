@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CalendarClock,
@@ -39,8 +39,12 @@ import { CenterChatPane } from './CenterChatPane';
 import { FeedView } from './FeedView';
 import { InstanceSidebar } from './InstanceSidebar';
 import { MuseGoalsDrawer } from './MuseGoalsDrawer';
-import { PersonalAgentProfileModal } from './PersonalAgentProfileModal';
-import { ExternalImportModal } from './ExternalImportModal';
+const PersonalAgentProfileModal = lazy(() =>
+  import('./PersonalAgentProfileModal').then((m) => ({ default: m.PersonalAgentProfileModal })),
+);
+const ExternalImportModal = lazy(() =>
+  import('./ExternalImportModal').then((m) => ({ default: m.ExternalImportModal })),
+);
 import { PersonalMemoryView } from './PersonalMemoryView';
 import { RailSecondaryView } from './RailSecondaryViews';
 import { RightMultiTabPane } from './RightMultiTabPane';
@@ -352,7 +356,9 @@ export default function MainWorkbench() {
                 className="absolute inset-0 z-30 bg-black/40"
               />
               <div className="absolute bottom-0 right-0 top-0 z-40 flex max-w-[92vw]">
-                <PersonalAgentProfileModal />
+                <Suspense fallback={null}>
+                  <PersonalAgentProfileModal />
+                </Suspense>
               </div>
             </>
           )}
@@ -506,11 +512,15 @@ export default function MainWorkbench() {
                 className="absolute bottom-0 right-0 top-0 z-40 flex"
                 style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
               >
-                <PersonalAgentProfileModal />
+                <Suspense fallback={null}>
+                  <PersonalAgentProfileModal />
+                </Suspense>
               </div>
             </>
           ) : (
-            <PersonalAgentProfileModal />
+            <Suspense fallback={null}>
+                  <PersonalAgentProfileModal />
+                </Suspense>
           ))}
 
         {showRightSplit &&
@@ -567,7 +577,9 @@ export default function MainWorkbench() {
 
       {/* Global Modals & Drawers */}
       <CreateSpecialistAgentModal />
-      <ExternalImportModal />
+      <Suspense fallback={null}>
+        <ExternalImportModal />
+      </Suspense>
       <AgentBotBindingDrawer />
       <MuseGoalsDrawer />
       <WorkspaceFilePickerModal />

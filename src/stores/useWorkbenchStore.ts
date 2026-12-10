@@ -1031,6 +1031,45 @@ const initialCachedFeed = cuemeshClient.readLocalFeedCache();
 const initialFeedPrefs = cuemeshClient.readLocalFeedPrefs();
 const initialLocalBindings = cuemeshClient.readLocalBotBindings();
 
+const BOOTSTRAP_CACHE_KEY = 'dcc_buddy_bootstrap_cache_v1';
+
+interface BootstrapCacheSnapshot {
+  leadAgentId?: string;
+  activeAgentId?: string;
+  agents?: CueMeshAgentProfile[];
+  threads?: Array<Omit<WorkbenchThread, 'turns' | 'running'>>;
+}
+
+function readBootstrapCache(): BootstrapCacheSnapshot {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(BOOTSTRAP_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as BootstrapCacheSnapshot;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeBootstrapCache(data: BootstrapCacheSnapshot): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(BOOTSTRAP_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    // Ignore quota errors.
+  }
+}
+
+const initialBootstrapCache = readBootstrapCache();
+const initialCachedThreads: WorkbenchThread[] = Array.isArray(initialBootstrapCache.threads)
+  ? initialBootstrapCache.threads.slice(0, 20).map((t) => ({
+      ...t,
+      running: false,
+      turns: [],
+    }))
+  : [];
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   sidebarCollapsed: initialDesktopWide ? !initialEffectiveLayout.defaultSidebarOpen : true,
@@ -1064,10 +1103,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   cuemeshOnline: false,
   cuemeshError: null,
-  cuemeshAgents: [],
+  cuemeshAgents: Array.isArray(initialBootstrapCache.agents) ? initialBootstrapCache.agents : [],
   cuemeshRuntimes: [],
-  leadAgentId: initialPrefs.leadAgentId ?? 'voxy-lead',
-  activeAgentId: initialPrefs.activeAgentId ?? 'voxy-lead',
+  leadAgentId: initialPrefs.leadAgentId ?? initialBootstrapCache.leadAgentId ?? 'voxy-lead',
+  activeAgentId: initialPrefs.activeAgentId ?? initialBootstrapCache.activeAgentId ?? 'voxy-lead',
   modelCatalog: {
     source: 'default',
     models: [{ value: 'default', label: 'Loading CueMesh ACP…' }],
@@ -1098,8 +1137,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   instances: [],
   activeBoundDccId: null,
 
-  threads: [],
-  activeThreadId: null,
+  threads: initialCachedThreads,
+  activeThreadId: initialCachedThreads[0]?.id ?? null,
   sidebarQuery: '',
 
   composerText: '',
@@ -1567,6 +1606,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         turns: [],
       }));
 
+      const hydratedThreads = [personalThread, ...extraThreads];
       set({
         cuemeshOnline: true,
         cuemeshError: null,
@@ -1574,7 +1614,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshRuntimes: runtimeData.runtimes,
         leadAgentId: preferredLead,
         activeAgentId: preferredActive,
-        threads: [personalThread, ...extraThreads],
+        threads: hydratedThreads,
         activeThreadId: personalThread.id,
         personalHasMore: Boolean(personalTl?.has_more),
         personalEarliestSeq: personalTl?.earliest_seq ?? null,
@@ -1583,6 +1623,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         personalMemoryGauge: personalTl?.memory_gauge ?? null,
         botBindings,
         cuemeshBots: bots,
+      });
+      writeBootstrapCache({
+        leadAgentId: preferredLead,
+        activeAgentId: preferredActive,
+        agents: agents.slice(0, 12),
+        threads: hydratedThreads.slice(0, 16).map(({ turns: _turns, running: _running, ...rest }) => rest),
       });
 
       const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, personalSessionId);

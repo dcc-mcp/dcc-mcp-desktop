@@ -415,6 +415,11 @@
     "importSelected": "選択項目をインポート ({{count}})",
     "toastDone": "{{imported}} 件の会話（{{skipped}} 件スキップ）と {{memories}} 件のメモリを取り込みました"
   },
+  "browser": {
+    "askElement": "Agent に質問",
+    "askElementHint": "Web 要素を指定してコメント・質問・修正依頼 (Ctrl+Shift+.)",
+    "commentPinned": "Web 要素のコメントを Agent 入力欄に追加しました"
+  },
   "ringtone": {
     "title": "通話メロディ",
     "description": "発信中に再生される音です。既定は合成音で、自分の音声ファイルに置き換えられます。",

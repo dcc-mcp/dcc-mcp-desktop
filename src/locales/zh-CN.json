@@ -415,6 +415,11 @@
     "importSelected": "导入所选项 ({{count}})",
     "toastDone": "已导入 {{imported}} 条会话（跳过 {{skipped}} 条）与 {{memories}} 条记忆"
   },
+  "browser": {
+    "askElement": "询问 Agent",
+    "askElementHint": "指向网页元素以批注、提问或请求修改 (Ctrl+Shift+.)",
+    "commentPinned": "已将网页元素批注发送到 Agent 输入框"
+  },
   "ringtone": {
     "title": "通话彩铃",
     "description": "拨号等待时播放的声音。默认是合成的回铃音，也可以指定自己的音频文件替换。",

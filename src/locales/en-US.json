@@ -415,6 +415,11 @@
     "importSelected": "Import Selected ({{count}})",
     "toastDone": "Imported {{imported}} sessions ({{skipped}} skipped) and {{memories}} memory facts"
   },
+  "browser": {
+    "askElement": "Ask Agent",
+    "askElementHint": "Point to a webpage element to comment or ask Agent (Ctrl+Shift+.)",
+    "commentPinned": "Pinned webpage element comment to Agent composer"
+  },
   "ringtone": {
     "title": "Call ringtone",
     "description": "Played while the call is connecting. The default tones are synthesised; point at your own audio file to replace them.",

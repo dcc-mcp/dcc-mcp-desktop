@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Maximize2,
@@ -58,7 +58,7 @@ function formatDuration(seconds: number): string {
  * AnalyserNode, falling back to a calm rhythmic pulse while dialling or
  * thinking. Uses matte surface colours only (no glow or gradients).
  */
-function LiveVoiceWave({
+const LiveVoiceWave = memo(function LiveVoiceWave({
   phase,
   muted,
   stream,
@@ -97,8 +97,12 @@ function LiveVoiceWave({
     }
 
     let tick = 0;
-    const step = () => {
-      tick += 0.14;
+    let lastPaint = 0;
+    const step = (now: number) => {
+      rafId = window.requestAnimationFrame(step);
+      if (now - lastPaint < 50) return;
+      lastPaint = now;
+      tick += 0.28;
       if (muted) {
         setBars([3, 3, 3, 3, 3]);
       } else if (analyser && freqData && phase === 'live') {
@@ -116,7 +120,6 @@ function LiveVoiceWave({
           Math.max(4, Math.min(16, Math.round(base + Math.sin(tick + offset) * amp)));
         setBars([calc(0), calc(0.8), calc(1.6), calc(2.4), calc(3.2)]);
       }
-      rafId = window.requestAnimationFrame(step);
     };
 
     rafId = window.requestAnimationFrame(step);
@@ -152,9 +155,9 @@ function LiveVoiceWave({
       ))}
     </span>
   );
-}
+});
 
-export function LiveCallBar({
+export const LiveCallBar = memo(function LiveCallBar({
   phase,
   muted,
   speakerMuted,
@@ -448,4 +451,4 @@ export function LiveCallBar({
       )}
     </div>
   );
-}
+});
