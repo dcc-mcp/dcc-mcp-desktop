@@ -257,6 +257,15 @@ export interface ChatTurn {
   timestamp: string;
 }
 
+export interface AttachedThreadRef {
+  sessionId: string;
+  title: string;
+  agentId?: string;
+  threadKind?: 'chat' | 'voice';
+  digest: string;
+  messageCount: number;
+}
+
 export interface WorkbenchThread {
   id: string;
   cuemeshSessionId: string;
@@ -268,6 +277,8 @@ export interface WorkbenchThread {
   gitBranch?: string;
   worktreePath?: string;
   importSource?: string;
+  threadKind?: 'chat' | 'voice';
+  hasVoice?: boolean;
   sourceChannel?: ImBotPlatform;
   running: boolean;
   activeRunId?: string;

@@ -109,7 +109,8 @@ export function WeComBindingPanel({
       setSessionId(res.session_id);
       setScanStatus(res.status || 'pending');
       setProviderMode(res.provider_mode || 'local_companion_qr');
-      if (res.qr_code_url) setQrUrl(res.qr_code_url);
+      setQrUrl(res.qr_code_url || null);
+      if (res.error_reason) setScanError(res.error_reason);
       if (typeof res.expires_in_seconds === 'number') setExpiresIn(res.expires_in_seconds);
       setPollSec(res.poll_interval_seconds || 2);
     } catch (err) {
@@ -339,9 +340,9 @@ export function WeComBindingPanel({
             </div>
           )}
 
-          {scanStatus === 'pending' && qrUrl && (
+          {scanStatus === 'pending' && providerMode === 'official_wecom_qc' && qrUrl && (
             <>
-              <SvgQrCode value={qrUrl} size={176} />
+              <SvgQrCode value={qrUrl} size={184} label="Enterprise WeChat Binding QR Code" />
               <div className="space-y-1">
                 <div className="text-[12.5px] font-medium text-[var(--dcc-text)]">
                   打开企业微信「扫一扫」一键创建并绑定智能机器人
@@ -356,25 +357,68 @@ export function WeComBindingPanel({
                 <button
                   type="button"
                   onClick={() => void startQrSession()}
-                  className="inline-flex h-[28px] items-center gap-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+                  className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                 >
                   <RefreshCw size={11.5} />
                   <span>刷新二维码</span>
                 </button>
-
-                {providerMode === 'local_companion_qr' && (
-                  <button
-                    type="button"
-                    disabled={submitting}
-                    onClick={() => void handleConfirmCompanionScan()}
-                    className="inline-flex h-[28px] items-center gap-1 rounded-[7px] bg-[var(--dcc-ink-btn)] px-3 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-50"
-                  >
-                    <ShieldCheck size={12} />
-                    <span>确认移动端已扫码授权</span>
-                  </button>
-                )}
               </div>
             </>
+          )}
+
+          {scanStatus === 'pending' && providerMode !== 'official_wecom_qc' && (
+            <div className="w-full space-y-3 py-2 text-left">
+              <div className="rounded-[10px] border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
+                <div className="font-semibold text-[var(--dcc-text)]">
+                  企业微信官方「扫一扫一键建机器人」需配置合作方 Source ID
+                </div>
+                <p className="mt-1 text-[11px] text-[var(--dcc-muted)]">
+                  若您是个人或自建企业，推荐直接使用右侧「绑定已有企微」填入机器人{' '}
+                  <code>Bot ID</code> 与 <code>Secret</code>（官方长连接通道，免公网 IP、无需回调域名，立即可用）。
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab('existing')}
+                  className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+                >
+                  <KeyRound size={12} />
+                  <span>使用 Bot ID + Secret 长连接绑定（推荐）</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void handleConfirmCompanionScan()}
+                  className="inline-flex h-[30px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)] disabled:opacity-50"
+                >
+                  <ShieldCheck size={12} />
+                  <span>创建本地占位绑定</span>
+                </button>
+              </div>
+
+              <div className="space-y-1.5 border-t border-[var(--dcc-divider)] pt-2.5">
+                <div className="text-[11px] font-medium text-[var(--dcc-secondary)]">
+                  已有企业微信官方扫码 Source ID？填入后立即拉取真实企微扫码二维码：
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    value={sourceIdInput}
+                    onChange={(e) => setSourceIdInput(e.target.value)}
+                    placeholder="输入企业微信 /ai/qc/generate Source ID…"
+                    className="h-[30px] min-w-0 flex-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[11.5px] text-[var(--dcc-text)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void startQrSession()}
+                    className="inline-flex h-[30px] shrink-0 items-center whitespace-nowrap rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                  >
+                    生成官方二维码
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
 
           {scanStatus === 'success' && (

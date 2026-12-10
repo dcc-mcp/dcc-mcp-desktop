@@ -75,6 +75,7 @@ import type {
   AttachedFeedRef,
   AttachedFileRef,
   AttachedImageRef,
+  AttachedThreadRef,
   BotChannelBinding,
   BuddyInstance,
   ChatFontPreset,
@@ -564,6 +565,7 @@ export interface WorkbenchState {
   pendingFiles: AttachedFileRef[];
   pendingImages: AttachedImageRef[];
   pendingFeedRefs: AttachedFeedRef[];
+  pendingThreadRefs: AttachedThreadRef[];
   pendingDccRefs: string[];
   pendingSkillIds: string[];
   queuedPrompts: QueuedPrompt[];
@@ -681,6 +683,13 @@ export interface WorkbenchState {
   selectThread: (threadId: string) => Promise<void>;
   setSidebarQuery: (q: string) => void;
   togglePinThread: (threadId: string) => void;
+  renameThread: (threadId: string, title: string) => Promise<void>;
+  deleteThread: (threadId: string) => Promise<void>;
+  archiveThread: (threadId: string) => Promise<void>;
+  forkThread: (threadId: string) => Promise<void>;
+  cleanupEmptyThreads: () => Promise<number>;
+  attachThreadRef: (sessionId: string, title?: string) => Promise<void>;
+  removePendingThreadRef: (sessionId: string) => void;
 
   // Specialist Agent Creation & Feishu/DingTalk Bot Actions
   bootstrapPhase: 'starting' | 'syncing' | 'ready';
@@ -1152,6 +1161,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   pendingFiles: [],
   pendingImages: [],
   pendingFeedRefs: [],
+  pendingThreadRefs: [],
   pendingDccRefs: [],
   pendingSkillIds: [],
   queuedPrompts: [],
@@ -1610,6 +1620,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         gitBranch: sess.git_branch || undefined,
         worktreePath: sess.worktree_path || undefined,
         importSource: sess.source || undefined,
+        threadKind: sess.thread_kind === 'voice' ? 'voice' : undefined,
+        hasVoice: Boolean(sess.has_voice),
         running: false,
         eventCursor: -1,
         updatedAt: sess.updated_at,
@@ -1900,6 +1912,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             gitBranch: sess.git_branch || prev?.gitBranch,
             worktreePath: sess.worktree_path || prev?.worktreePath,
             importSource: sess.source || prev?.importSource,
+            threadKind:
+              sess.thread_kind === 'voice'
+                ? 'voice'
+                : prev?.threadKind,
+            hasVoice: Boolean(sess.has_voice || prev?.hasVoice),
             running: prev?.running ?? false,
             activeRunId: prev?.activeRunId,
             eventCursor: prev?.eventCursor ?? -1,
@@ -2003,9 +2020,186 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setSidebarQuery: (sidebarQuery) => set({ sidebarQuery }),
 
-  togglePinThread: (threadId) =>
+  togglePinThread: (threadId) => {
+    const target = get().threads.find((t) => t.id === threadId);
+    const nextPinned = !target?.pinned;
     set((s) => ({
-      threads: s.threads.map((t) => (t.id === threadId ? { ...t, pinned: !t.pinned } : t)),
+      threads: s.threads.map((t) => (t.id === threadId ? { ...t, pinned: nextPinned } : t)),
+    }));
+    if (target?.cuemeshSessionId && !target.cuemeshSessionId.startsWith('personal_')) {
+      void cuemeshClient
+        .updateSessionMeta(target.cuemeshSessionId, { pinned: nextPinned })
+        .catch(() => undefined);
+    }
+  },
+
+  renameThread: async (threadId, rawTitle) => {
+    const title = rawTitle.trim();
+    if (!title) return;
+    const target = get().threads.find((t) => t.id === threadId);
+    set((s) => ({
+      threads: s.threads.map((t) => (t.id === threadId ? { ...t, title } : t)),
+    }));
+    if (target?.cuemeshSessionId) {
+      await cuemeshClient
+        .updateSessionMeta(target.cuemeshSessionId, { title })
+        .catch(() => undefined);
+    }
+  },
+
+  deleteThread: async (threadId) => {
+    const target = get().threads.find((t) => t.id === threadId);
+    if (!target || target.cuemeshSessionId.startsWith('personal_')) {
+      get().showToast(i18n.t('threadMenu.cannotDeleteInbox', 'Primary inbox cannot be deleted'));
+      return;
+    }
+    try {
+      await cuemeshClient.deleteSession(target.cuemeshSessionId);
+    } catch {
+      // Remove locally even if already deleted remotely.
+    }
+    set((s) => {
+      const remaining = s.threads.filter((t) => t.id !== threadId);
+      const nextActive =
+        s.activeThreadId === threadId ? (remaining[0]?.id ?? null) : s.activeThreadId;
+      return {
+        threads: remaining,
+        activeThreadId: nextActive,
+        pendingThreadRefs: s.pendingThreadRefs.filter(
+          (r) => r.sessionId !== target.cuemeshSessionId,
+        ),
+      };
+    });
+    get().showToast(i18n.t('threadMenu.deleted', 'Thread deleted'));
+  },
+
+  archiveThread: async (threadId) => {
+    const target = get().threads.find((t) => t.id === threadId);
+    if (!target || target.cuemeshSessionId.startsWith('personal_')) return;
+    await cuemeshClient
+      .updateSessionMeta(target.cuemeshSessionId, { archived: true })
+      .catch(() => undefined);
+    set((s) => {
+      const remaining = s.threads.filter((t) => t.id !== threadId);
+      const nextActive =
+        s.activeThreadId === threadId ? (remaining[0]?.id ?? null) : s.activeThreadId;
+      return { threads: remaining, activeThreadId: nextActive };
+    });
+    get().showToast(i18n.t('threadMenu.archived', 'Thread archived'));
+  },
+
+  forkThread: async (threadId) => {
+    const source = get().threads.find((t) => t.id === threadId);
+    if (!source) return;
+    try {
+      const forkedSess = await cuemeshClient.forkSession({
+        sourceSessionId: source.cuemeshSessionId,
+        targetAgentId: source.agentId,
+      });
+      const hist = await cuemeshClient
+        .getSessionMessages(forkedSess.id)
+        .catch(() => ({ messages: [], event_cursor: -1 }));
+      const turns = parsePersistedMessagesToTurns(hist.messages, source.agentId);
+      const newThread: WorkbenchThread = {
+        id: forkedSess.id,
+        cuemeshSessionId: forkedSess.id,
+        agentId: source.agentId,
+        title: `⑂ ${source.title}`,
+        forkedFrom: source.id,
+        projectDir: source.projectDir,
+        gitBranch: source.gitBranch,
+        worktreePath: source.worktreePath,
+        running: false,
+        eventCursor: hist.event_cursor,
+        updatedAt: forkedSess.updated_at,
+        turns,
+      };
+      set((s) => ({
+        threads: [newThread, ...s.threads],
+        activeThreadId: newThread.id,
+        activeAgentId: source.agentId,
+        railView: 'home',
+      }));
+      get().showToast(i18n.t('toast.forkedSession', { title: newThread.title }));
+    } catch {
+      get().showToast(i18n.t('threadMenu.forkFailed', 'Failed to fork thread'));
+    }
+  },
+
+  cleanupEmptyThreads: async () => {
+    const { threads, activeThreadId } = get();
+    const candidates = threads.filter(
+      (t) =>
+        !t.pinned &&
+        !t.running &&
+        t.id !== activeThreadId &&
+        !t.cuemeshSessionId.startsWith('personal_') &&
+        (t.turns.length === 0 &&
+          (/^ses_[0-9a-f]{8,}/i.test(t.title.trim()) ||
+            t.title.trim() === '新聊天' ||
+            t.title.trim() === 'New Conversation' ||
+            t.title.trim() === 'New chat')),
+    );
+    const ids = candidates.map((t) => t.cuemeshSessionId);
+    const { deletedCount } = await cuemeshClient.cleanupEmptySessions(ids);
+    if (deletedCount > 0 || ids.length > 0) {
+      const removedSet = new Set(ids);
+      set((s) => ({
+        threads: s.threads.filter((t) => !removedSet.has(t.cuemeshSessionId)),
+      }));
+      await get().refreshSessionsList();
+    }
+    const count = Math.max(deletedCount, ids.length);
+    get().showToast(
+      count > 0
+        ? i18n.t('threadMenu.cleanedCount', {
+            count,
+            defaultValue: `Cleaned ${count} empty threads`,
+          })
+        : i18n.t('threadMenu.nothingToClean', 'No empty threads to clean'),
+    );
+    return count;
+  },
+
+  attachThreadRef: async (sessionId, fallbackTitle) => {
+    if (!sessionId) return;
+    if (get().pendingThreadRefs.some((r) => r.sessionId === sessionId)) return;
+    const threadObj = get().threads.find(
+      (t) => t.cuemeshSessionId === sessionId || t.id === sessionId,
+    );
+    const digestRes = await cuemeshClient
+      .getSessionContextDigest(sessionId, { limit: 16, maxChars: 3600 })
+      .catch(() => ({
+        session_id: sessionId,
+        title: fallbackTitle || threadObj?.title || sessionId,
+        agent_id: undefined as string | undefined,
+        message_count: 0,
+        formatted_digest: '',
+      }));
+    const ref: AttachedThreadRef = {
+      sessionId,
+      title: fallbackTitle || threadObj?.title || digestRes.title || sessionId,
+      agentId: threadObj?.agentId || digestRes.agent_id,
+      threadKind: threadObj?.threadKind,
+      digest: digestRes.formatted_digest,
+      messageCount: digestRes.message_count,
+    };
+    set((s) => ({
+      pendingThreadRefs: s.pendingThreadRefs.some((r) => r.sessionId === sessionId)
+        ? s.pendingThreadRefs
+        : [...s.pendingThreadRefs, ref],
+    }));
+    get().showToast(
+      i18n.t('threadMenu.referencedToast', {
+        title: ref.title,
+        defaultValue: `Referenced thread "${ref.title}"`,
+      }),
+    );
+  },
+
+  removePendingThreadRef: (sessionId) =>
+    set((s) => ({
+      pendingThreadRefs: s.pendingThreadRefs.filter((r) => r.sessionId !== sessionId),
     })),
 
   setSpecialistModalOpen: (specialistModalOpen) => set({ specialistModalOpen }),
@@ -2371,7 +2565,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       !rawText &&
       state.pendingFiles.length === 0 &&
       state.pendingImages.length === 0 &&
-      state.pendingFeedRefs.length === 0
+      state.pendingFeedRefs.length === 0 &&
+      state.pendingThreadRefs.length === 0
     ) {
       return;
     }
@@ -2406,6 +2601,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const files = [...state.pendingFiles];
     const images = [...state.pendingImages];
     const feedRefs = [...state.pendingFeedRefs];
+    const threadRefs = [...state.pendingThreadRefs];
     const dccRefs = [...state.pendingDccRefs];
     const skillIds = [...state.pendingSkillIds];
     const quoted = state.quotedSelection;
@@ -2448,6 +2644,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       pendingFiles: [],
       pendingImages: [],
       pendingFeedRefs: [],
+      pendingThreadRefs: [],
       pendingDccRefs: [],
       pendingSkillIds: [],
       oraPhase: 'observe',
@@ -2596,6 +2793,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const cleanSummary = feed.summary.replace(/["\]|\r\n]/g, ' ').slice(0, 280).trim();
         contextBlocks.push(
           `[Referenced Feed Item: id="${feed.id}" | title="${cleanTitle}" | source="${feed.linkText}" | topic="${feed.topicTag}" | kind="${feed.sourceKind}" | url="${feed.linkUrl}" | summary="${cleanSummary}"]`,
+        );
+      }
+      for (const tref of threadRefs) {
+        const cleanTitle = tref.title.replace(/["\]|]/g, ' ').trim();
+        const body = tref.digest
+          ? `\n${tref.digest.slice(0, 2800)}`
+          : '\n(No recent messages persisted yet)';
+        contextBlocks.push(
+          `[Referenced Past Conversation: session_id="${tref.sessionId}" | title="${cleanTitle}" | messages=${tref.messageCount}]${body}`,
         );
       }
       if (skillIds.length > 0) {
@@ -4102,7 +4308,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         personalHasMore: tl.has_more,
         personalEarliestSeq: tl.earliest_seq,
         personalTotalMessages: tl.total_messages,
-        personalEpisodes: tl.episodes,
+        personalEpisodes: Array.isArray(tl.episodes) ? tl.episodes : [],
         personalMemoryGauge: tl.memory_gauge,
         threads: s.threads.map((th) => {
           if (th.id !== 'personal_voxy-lead') return th;
@@ -4303,7 +4509,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({
         personalMemory: mem,
         personalMemoryGauge: mem.gauge,
-        personalEpisodes: mem.episodes,
+        personalEpisodes: Array.isArray(mem.episodes) ? mem.episodes : [],
         externalMemories: ext,
       });
     } else {
@@ -4314,7 +4520,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   compactNowPersonalTimeline: async () => {
     try {
       const res = await cuemeshClient.compactPersonalTimeline('voxy-lead', 6);
-      set({ personalEpisodes: res.episodes });
+      set({ personalEpisodes: Array.isArray(res.episodes) ? res.episodes : [] });
       await get().refreshPersonalMemory();
       get().showToast(`已归档压缩历史上下文（新增 ${res.compacted} 条消息至分集摘要）`);
     } catch (err) {

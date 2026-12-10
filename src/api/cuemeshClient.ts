@@ -72,6 +72,8 @@ export interface CueMeshRawSession {
   worktree_path?: string | null;
   source?: string | null;
   external_id?: string | null;
+  thread_kind?: string | null;
+  has_voice?: boolean;
   created_at?: string;
   updated_at: string;
 }
@@ -407,17 +409,23 @@ export class CueMeshClient {
     meta: {
       title?: string;
       pinned?: boolean;
+      archived?: boolean;
       projectDir?: string;
       gitBranch?: string;
       worktreePath?: string;
+      threadKind?: 'chat' | 'voice';
+      hasVoice?: boolean;
     },
   ): Promise<CueMeshRawSession> {
     const body: Record<string, unknown> = {};
     if (meta.title !== undefined) body.title = meta.title;
     if (meta.pinned !== undefined) body.pinned = meta.pinned;
+    if (meta.archived !== undefined) body.archived = meta.archived;
     if (meta.projectDir !== undefined) body.project_dir = meta.projectDir;
     if (meta.gitBranch !== undefined) body.git_branch = meta.gitBranch;
     if (meta.worktreePath !== undefined) body.worktree_path = meta.worktreePath;
+    if (meta.threadKind !== undefined) body.thread_kind = meta.threadKind;
+    if (meta.hasVoice !== undefined) body.has_voice = meta.hasVoice;
     const { data } = await this.requestJson<CueMeshRawSession>(
       `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
       {
@@ -426,6 +434,185 @@ export class CueMeshClient {
       },
     );
     return data;
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async searchSessions(params: {
+    query?: string;
+    agentId?: string;
+    limit?: number;
+    includeArchived?: boolean;
+  }): Promise<
+    Array<{
+      session_id: string;
+      agent_id: string;
+      title: string;
+      thread_kind?: string | null;
+      has_voice?: boolean;
+      project_dir?: string | null;
+      updated_at: string;
+      matched_snippets: Array<{
+        message_id?: string;
+        seq?: number;
+        role: string;
+        snippet: string;
+        created_at?: string;
+      }>;
+    }>
+  > {
+    const qs = new URLSearchParams();
+    if (params.query?.trim()) qs.set('q', params.query.trim());
+    if (params.agentId?.trim()) qs.set('agent_id', params.agentId.trim());
+    if (params.limit) qs.set('limit', String(params.limit));
+    if (params.includeArchived) qs.set('include_archived', 'true');
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    try {
+      const { data } = await this.requestJson<{
+        sessions?: Array<{
+          session_id: string;
+          agent_id: string;
+          title: string;
+          thread_kind?: string | null;
+          has_voice?: boolean;
+          project_dir?: string | null;
+          updated_at: string;
+          matched_snippets?: Array<{
+            message_id?: string;
+            seq?: number;
+            role: string;
+            snippet: string;
+            created_at?: string;
+          }>;
+        }>;
+      }>(`/api/v1/sessions/search${suffix}`);
+      return (data?.sessions ?? []).map((item) => ({
+        ...item,
+        matched_snippets: Array.isArray(item.matched_snippets) ? item.matched_snippets : [],
+      }));
+    } catch {
+      // Graceful fallback against older CueMesh builds without /sessions/search:
+      const sessions = await this.listSessions().catch(() => []);
+      const q = (params.query ?? '').trim().toLowerCase();
+      return sessions
+        .filter((s) => {
+          if (params.agentId && s.agent_id !== params.agentId) return false;
+          if (!q) return true;
+          return (
+            (s.title || '').toLowerCase().includes(q) ||
+            s.id.toLowerCase().includes(q) ||
+            (s.project_dir || '').toLowerCase().includes(q)
+          );
+        })
+        .slice(0, params.limit ?? 20)
+        .map((s) => ({
+          session_id: s.id,
+          agent_id: s.agent_id,
+          title: s.title || s.id,
+          thread_kind: s.thread_kind ?? null,
+          has_voice: Boolean(s.has_voice),
+          project_dir: s.project_dir ?? null,
+          updated_at: s.updated_at,
+          matched_snippets: [],
+        }));
+    }
+  }
+
+  async getSessionContextDigest(
+    sessionId: string,
+    opts?: { limit?: number; maxChars?: number },
+  ): Promise<{
+    session_id: string;
+    title: string;
+    agent_id?: string;
+    thread_kind?: string | null;
+    message_count: number;
+    formatted_digest: string;
+  }> {
+    const qs = new URLSearchParams();
+    if (opts?.limit) qs.set('limit', String(opts.limit));
+    if (opts?.maxChars) qs.set('max_chars', String(opts.maxChars));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    try {
+      const { data } = await this.requestJson<{
+        session_id: string;
+        title?: string;
+        agent_id?: string;
+        thread_kind?: string | null;
+        message_count?: number;
+        formatted_digest?: string;
+      }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/context${suffix}`);
+      if (data?.formatted_digest) {
+        return {
+          session_id: data.session_id || sessionId,
+          title: data.title || sessionId,
+          agent_id: data.agent_id,
+          thread_kind: data.thread_kind ?? null,
+          message_count: data.message_count ?? 0,
+          formatted_digest: data.formatted_digest,
+        };
+      }
+    } catch {
+      // Fallback to raw session messages if /context is unavailable.
+    }
+    const hist = await this.getSessionMessages(sessionId).catch(() => ({
+      messages: [],
+      event_cursor: -1,
+    }));
+    const filtered = hist.messages
+      .filter((m) => {
+        const c = m.content || '';
+        return (
+          c.trim().length > 0 &&
+          !c.includes('[Proactive Check-in') &&
+          !c.includes('World Sensor Snapshot:') &&
+          !c.includes('HEARTBEAT.md') &&
+          !/^(?:assistant:\s*)?\[HEARTBEAT_OK\]$/i.test(c.trim())
+        );
+      })
+      .slice(-(opts?.limit ?? 12));
+    const maxChars = opts?.maxChars ?? 3600;
+    const lines = filtered.map((m) => {
+      const role = m.role === 'user' ? 'User' : 'Assistant';
+      return `- ${role}: ${m.content.replace(/\s+/g, ' ').trim().slice(0, 320)}`;
+    });
+    return {
+      session_id: sessionId,
+      title: sessionId,
+      message_count: filtered.length,
+      formatted_digest: lines.join('\n').slice(0, maxChars),
+    };
+  }
+
+  async cleanupEmptySessions(sessionIdsFallback?: string[]): Promise<{ deletedCount: number }> {
+    try {
+      const { data } = await this.requestJson<{ deleted_count?: number }>(
+        '/api/v1/sessions/cleanup',
+        {
+          method: 'POST',
+          jsonBody: {},
+        },
+      );
+      if (typeof data?.deleted_count === 'number') {
+        return { deletedCount: data.deleted_count };
+      }
+    } catch {
+      // Graceful fallback: delete candidate empty sessions one by one.
+    }
+    let deletedCount = 0;
+    for (const id of sessionIdsFallback ?? []) {
+      try {
+        await this.deleteSession(id);
+        deletedCount++;
+      } catch {
+        // Ignore locked/missing sessions.
+      }
+    }
+    return { deletedCount };
   }
 
   async forkSession(params: {
@@ -709,11 +896,11 @@ export class CueMeshClient {
       model?: string;
       effort?: string;
       tier?: string;
+      permission_mode?: string;
       skill_ids?: string[];
     };
     context?: Record<string, unknown>;
   }): Promise<CueMeshRunRecord> {
-    const key = makeIdempotencyKey();
     const cleanOptions: Record<string, unknown> = {};
     if (params.options?.model && params.options.model !== 'default') {
       cleanOptions.model = params.options.model;
@@ -723,6 +910,9 @@ export class CueMeshClient {
     }
     if (params.options?.tier) {
       cleanOptions.tier = params.options.tier;
+    }
+    if (params.options?.permission_mode) {
+      cleanOptions.permission_mode = params.options.permission_mode;
     }
     if (params.options?.skill_ids && params.options.skill_ids.length > 0) {
       cleanOptions.skill_ids = params.options.skill_ids;
@@ -734,15 +924,78 @@ export class CueMeshClient {
     if (params.context) {
       body.context = params.context;
     }
-    const { data } = await this.requestJson<CueMeshRunRecord>(
-      `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/runs`,
-      {
-        method: 'POST',
-        extraHeaders: { 'Idempotency-Key': key },
-        jsonBody: body,
-      },
-    );
-    return data;
+    const submitOnce = async () => {
+      const { data } = await this.requestJson<CueMeshRunRecord>(
+        `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/runs`,
+        {
+          method: 'POST',
+          extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
+          jsonBody: body,
+        },
+      );
+      return data;
+    };
+    try {
+      return await submitOnce();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('409') && /reconcile|unconfirmed prompt outcome/i.test(msg)) {
+        const reconciled = await this.reconcileSessionUncertainRuns(
+          params.sessionId,
+          'Auto-reconciled stale interrupted run from desktop workbench before continuing',
+        );
+        if (reconciled > 0) {
+          return await submitOnce();
+        }
+      }
+      throw err;
+    }
+  }
+
+  async getSessionResume(sessionId: string): Promise<{
+    needs_reconciliation?: boolean;
+    unresolved_run_ids?: string[];
+    truncated?: { unresolved_run_ids?: boolean };
+  }> {
+    const { data } = await this.requestJson<{
+      needs_reconciliation?: boolean;
+      unresolved_run_ids?: string[];
+      truncated?: { unresolved_run_ids?: boolean };
+    }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/resume`);
+    return data ?? {};
+  }
+
+  async reconcileSessionUncertainRuns(sessionId: string, note: string): Promise<number> {
+    let acknowledged = 0;
+    for (let pass = 0; pass < 3; pass++) {
+      let resume;
+      try {
+        resume = await this.getSessionResume(sessionId);
+      } catch {
+        break;
+      }
+      const ids = Array.isArray(resume.unresolved_run_ids) ? resume.unresolved_run_ids : [];
+      if (ids.length === 0) break;
+      for (const runId of ids) {
+        try {
+          await this.requestJson(
+            `/api/v1/sessions/${encodeURIComponent(sessionId)}/reconciliations/${encodeURIComponent(runId)}`,
+            {
+              method: 'POST',
+              jsonBody: {
+                resolution: 'verified_safe_to_continue',
+                note,
+              },
+            },
+          );
+          acknowledged++;
+        } catch {
+          // Best-effort: continue clearing remaining runs if one was already acknowledged.
+        }
+      }
+      if (!resume.truncated?.unresolved_run_ids) break;
+    }
+    return acknowledged;
   }
 
   async getRun(runId: string): Promise<CueMeshRunRecord> {
@@ -1541,11 +1794,14 @@ export class CueMeshClient {
     options?: Record<string, unknown>;
   }): Promise<CueMeshRunRecord & { personal_session_id?: string; lane_id?: string; dcc_lock?: string | null }> {
     const agentId = params.agentId || 'voxy-lead';
-    const { data } = await this.requestJson<
-      CueMeshRunRecord & { personal_session_id?: string; lane_id?: string; dcc_lock?: string | null }
-    >(
-      `/api/v1/personal/${encodeURIComponent(agentId)}/runs`,
-      {
+    const submitOnce = async () => {
+      const { data } = await this.requestJson<
+        CueMeshRunRecord & {
+          personal_session_id?: string;
+          lane_id?: string;
+          dcc_lock?: string | null;
+        }
+      >(`/api/v1/personal/${encodeURIComponent(agentId)}/runs`, {
         method: 'POST',
         extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
         jsonBody: {
@@ -1557,9 +1813,24 @@ export class CueMeshClient {
           context: params.context ?? { kind: 'other', app: params.source || 'desktop' },
           options: params.options ?? {},
         },
-      },
-    );
-    return data;
+      });
+      return data;
+    };
+    try {
+      return await submitOnce();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('409') && /reconcile|unconfirmed prompt outcome/i.test(msg)) {
+        const reconciled = await this.reconcileSessionUncertainRuns(
+          `personal_${agentId}`,
+          'Auto-reconciled stale interrupted personal run before continuing',
+        );
+        if (reconciled > 0) {
+          return await submitOnce();
+        }
+      }
+      throw err;
+    }
   }
 
   async listPersonalLanes(

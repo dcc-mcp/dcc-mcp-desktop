@@ -123,7 +123,7 @@ export function MobileHttpAccessCard() {
             </h2>
           </div>
           <p className="text-[11.5px] text-[var(--dcc-muted)]">
-            对标本地 Monica 无头守护进程模式：由 <code>CueMesh</code> 单端口统一托管响应式 Web
+            基于本地 <code>CueMesh</code> 单端口无头守护进程架构：统一托管响应式 Web
             工作台、多端同步对话、3D/EXR 流式预览与 A2UI 远程审批，手机无需暴露多端口。
           </p>
         </div>
@@ -152,13 +152,13 @@ export function MobileHttpAccessCard() {
           <div className="rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2">
             <div className="text-[10.5px] text-[var(--dcc-muted)]">局域网 / Tailscale 可达 IP</div>
             <div className="mt-0.5 truncate font-mono-tabular text-[12px] text-[var(--dcc-text)]">
-              {network.lan_hosts.join(' · ')}
+              {(network.lan_hosts ?? []).join(' · ') || '—'}
             </div>
           </div>
           <div className="rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2">
             <div className="text-[10.5px] text-[var(--dcc-muted)]">已配对移动设备</div>
             <div className="mt-0.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]">
-              {network.paired_sessions.length} 台在线会话
+              {(network.paired_sessions ?? []).length} 台在线会话
             </div>
           </div>
         </div>
@@ -217,9 +217,15 @@ export function MobileHttpAccessCard() {
       {ticket && remainingSecs > 0 && activeQrUrl && (
         <div className="flex flex-col items-center gap-4 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-4 sm:flex-row">
           <div className="shrink-0 rounded-[12px] bg-white p-2.5 shadow-sm">
-            <SvgQrCode value={activeQrUrl} size={148} />
+            <SvgQrCode value={activeQrUrl} size={168} label="Mobile Pairing QR Code" />
           </div>
           <div className="min-w-0 flex-1 space-y-2">
+            {/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(activeQrUrl) && (
+              <div className="rounded-[9px] border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-[var(--dcc-secondary)]">
+                当前二维码指向本机回环地址（<code>127.0.0.1</code>），实体手机扫码后无法直连。请点击上方「开启局域网
+                Wi-Fi 直连」或配置云端中继后再刷新二维码。
+              </div>
+            )}
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
                 手机相机 / 浏览器扫码即免密登录

@@ -203,6 +203,14 @@ test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts clean
             loader: 'js',
           }));
           build.onResolve({ filter: /^[^./]/ }, (args) => {
+            if (args.path === '@dcc-mcp/live-call') {
+              return { path: path.join(repoRoot, 'packages/live-call/src/index.ts') };
+            }
+            if (args.path.startsWith('@dcc-mcp/live-call/')) {
+              const sub = args.path.slice('@dcc-mcp/live-call/'.length);
+              const file = sub === 'events' ? 'realtimeEvents.ts' : `${sub}.ts`;
+              return { path: path.join(repoRoot, 'packages/live-call/src', file) };
+            }
             if (args.kind === 'entry-point' || path.isAbsolute(args.path) || args.path.startsWith('@auroraview/agent-ui')) {
               return null;
             }

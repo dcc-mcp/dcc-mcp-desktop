@@ -523,5 +523,40 @@
     "xhigh": "アーキテクチャ",
     "max": "最大",
     "standard": "標準推論"
+  },
+  "contextBudget": {
+    "title": "コンテキスト使用率",
+    "memoryFallback": "共有メモリ",
+    "cacheHit": "キャッシュ率",
+    "sessionTotal": "合計トークン",
+    "compactedCount": "{{count}} 回圧縮済み",
+    "compactNow": "今すぐ圧縮",
+    "memoryBtn": "メモリ",
+    "autoCompact": "{{pct}}% 到達時に自動圧縮",
+    "compactedToast": "圧縮完了 · {{saved}} トークン削減",
+    "rateLimits": "レート上限"
+  },
+  "threadMenu": {
+    "rename": "スレッド名を変更",
+    "renamePrompt": "新しいスレッド名を入力してください",
+    "pin": "上部に固定",
+    "unpin": "固定を解除",
+    "reference": "現在のチャットに引用",
+    "fork": "会話をフォーク",
+    "archive": "アーカイブ",
+    "delete": "スレッドを削除",
+    "cleanEmpty": "空のスレッドを整理",
+    "cannotDeleteInbox": "メイン受信トレイは削除できません",
+    "deleted": "スレッドを削除しました",
+    "archived": "スレッドをアーカイブしました",
+    "forkFailed": "スレッドのフォークに失敗しました",
+    "cleanedCount": "{{count}} 件の空スレッドを整理しました",
+    "nothingToClean": "整理対象の空スレッドはありません",
+    "referencedToast": "「{{title}}」を現在のチャットに引用しました",
+    "refBadge": "引用スレッド",
+    "removeRef": "スレッド引用を削除",
+    "voiceBadge": "音声",
+    "searchPlaceholder": "タイトルや過去の会話内容を検索…",
+    "searchInsertRef": "引用"
   }
 }

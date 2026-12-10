@@ -37,14 +37,17 @@ export interface BeginWecomScanResponse {
   session_id: string;
   status: 'creating' | 'pending' | 'success' | 'error' | string;
   provider_mode?: 'official_wecom_qc' | 'local_companion_qr' | string;
-  qr_code_url?: string;
+  official_qc_source_configured?: boolean;
+  qr_code_url?: string | null;
   expires_in_seconds?: number;
   poll_interval_seconds: number;
+  error_reason?: string | null;
 }
 
 export interface WecomScanStatusResponse {
   status: 'creating' | 'pending' | 'success' | 'error' | string;
   provider_mode?: string;
+  official_qc_source_configured?: boolean;
   qr_code_url?: string | null;
   expires_in_seconds?: number | null;
   poll_interval_seconds: number;

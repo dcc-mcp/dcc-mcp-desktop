@@ -1,0 +1,680 @@
+import { useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  AppWindow,
+  ArrowLeft,
+  Bug,
+  Download,
+  Globe,
+  LayoutTemplate,
+  MessageSquareShare,
+  Mic,
+  Palette,
+  Plug,
+  Search,
+  Smartphone,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import { DesktopCloseBehaviorCard } from '../../../components/shell/DesktopExitPrompt';
+import { VoxyAvatar } from '../../../components/VoxyMascot';
+import { getAvailableLocales } from '../../../i18n';
+import { detectPlatformCapabilities } from '../../../platform/platformAdapter';
+import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
+import {
+  CHAT_FONT_PRESETS,
+  CHAT_SKIN_PRESETS,
+  fontDesc,
+  fontLabel,
+  skinDesc,
+  skinLabel,
+} from '../HybridComposer';
+import { DesktopUpdateCard } from '../DesktopUpdateCard';
+import { ConversationDisplayCard } from './ConversationDisplayCard';
+import { DccMcpBindingCard } from './DccMcpBindingCard';
+import { DevBridgeCard } from './DevBridgeCard';
+import { EcosystemVersionsCard } from './EcosystemVersionsCard';
+import { FeedSubscriptionSettingsCard } from './FeedSubscriptionSettingsCard';
+import { MagpieMcpCard } from './MagpieMcpCard';
+import { MobileHttpAccessCard } from './MobileHttpAccessCard';
+import { RingtoneCard } from './RingtoneCard';
+import { WorkspaceModeSettingsCard } from './WorkspaceModeSettingsCard';
+
+export type CodexSettingsTabId =
+  | 'general'
+  | 'appearance'
+  | 'language'
+  | 'voice'
+  | 'mobile'
+  | 'channels'
+  | 'mcp'
+  | 'updates'
+  | 'window'
+  | 'debug';
+
+interface SettingsNavItem {
+  id: CodexSettingsTabId;
+  label: string;
+  desc: string;
+  keywords: string;
+  icon: typeof LayoutTemplate;
+}
+
+interface SettingsNavGroup {
+  id: string;
+  title: string;
+  items: SettingsNavItem[];
+}
+
+const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
+  {
+    id: 'app',
+    title: '应用',
+    items: [
+      {
+        id: 'general',
+        label: '模式与布局',
+        desc: '切换 Codex + Dots / Muse / GrokBot 工作台布局与对话展示密度',
+        keywords: 'mode layout codex muse grokbot sidebar reasoning display',
+        icon: LayoutTemplate,
+      },
+      {
+        id: 'appearance',
+        label: '外观与皮肤',
+        desc: '深浅主题、画布亮度、对话皮肤、字体字重与官方桌面伴侣形象',
+        keywords: 'theme dark light brightness skin font typography voxy pet',
+        icon: Palette,
+      },
+      {
+        id: 'language',
+        label: '语言与回复',
+        desc: '界面显示语言与全局 Agent 思考/回复输出语言偏好',
+        keywords: 'locale language zh en ja reply i18n',
+        icon: Globe,
+      },
+      {
+        id: 'voice',
+        label: '语音与彩铃',
+        desc: '实时语音通话引擎、Live API Key 与拨号彩铃音效配置',
+        keywords: 'voice live call ringtone audio codex openai webspeech mic',
+        icon: Mic,
+      },
+    ],
+  },
+  {
+    id: 'integrations',
+    title: '连接与集成',
+    items: [
+      {
+        id: 'mobile',
+        label: '手机扫码配对',
+        desc: '局域网 Wi-Fi 直连、4G/5G 云端中继与免密二维码配对',
+        keywords: 'mobile qr pair lan wifi relay wechat phone http',
+        icon: Smartphone,
+      },
+      {
+        id: 'channels',
+        label: '企微与消息通道',
+        desc: '企业微信、微信、飞书、钉钉机器人绑定与动态流推送订阅',
+        keywords: 'wecom wechat feishu dingtalk webhook feed subscription bot',
+        icon: MessageSquareShare,
+      },
+      {
+        id: 'mcp',
+        label: 'DCC-MCP 与插件',
+        desc: 'DCC-MCP 网关绑定策略、Magpie Artifact MCP 与本地插件生态',
+        keywords: 'mcp gateway dcc maya blender houdini unreal magpie plugin',
+        icon: Plug,
+      },
+    ],
+  },
+  {
+    id: 'system',
+    title: '系统与高级',
+    items: [
+      {
+        id: 'updates',
+        label: '版本与更新',
+        desc: '桌面客户端签名更新与 DCC-MCP / CueMesh / CUA 生态组件版本管理',
+        keywords: 'update version upgrade stable nightly sidecar ecosystem',
+        icon: Download,
+      },
+      {
+        id: 'window',
+        label: '窗口与托盘',
+        desc: '最小化到后台托盘与优雅退出守护进程策略',
+        keywords: 'window close tray minimize background quit',
+        icon: AppWindow,
+      },
+      {
+        id: 'debug',
+        label: '调试与自动化',
+        desc: 'WebView2 CDP 远程调试桥接开关（用于自动化测试与外部插件驱动）',
+        keywords: 'debug cdp automation playwright cua bridge devtools',
+        icon: Bug,
+      },
+    ],
+  },
+];
+
+const ALL_NAV_ITEMS = SETTINGS_NAV_GROUPS.flatMap((g) => g.items);
+
+/**
+ * Codex-aligned two-column Settings workspace:
+ * - Left categorized navigation sidebar with instant keyword search & distinct active pill.
+ * - Right clean detail canvas displaying only the active settings section.
+ */
+export function CodexSettingsWorkspace() {
+  const { t } = useTranslation();
+  const {
+    skin,
+    setSkin,
+    theme,
+    setTheme,
+    brightness,
+    setBrightness,
+    chatSkin,
+    setChatSkin,
+    chatFont,
+    setChatFont,
+    reasoningDisplayMode,
+    setReasoningDisplayMode,
+    locale,
+    setLocale,
+    setReplyLanguage,
+    voiceEngine,
+    setVoiceEngine,
+    openAiApiKey,
+    setOpenAiApiKey,
+    runtimeConfig,
+    setBotDrawerAgentId,
+    setCustomizeSection,
+    setRailView,
+    openStandalonePet,
+  } = useWorkbenchStore();
+
+  const [activeTab, setActiveTab] = useState<CodexSettingsTabId>('general');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const filteredGroups = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return SETTINGS_NAV_GROUPS;
+    return SETTINGS_NAV_GROUPS.map((group) => ({
+      ...group,
+      items: group.items.filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          item.desc.toLowerCase().includes(q) ||
+          item.keywords.toLowerCase().includes(q),
+      ),
+    })).filter((g) => g.items.length > 0);
+  }, [searchQuery]);
+
+  const currentTabMeta =
+    ALL_NAV_ITEMS.find((item) => item.id === activeTab) ?? ALL_NAV_ITEMS[0]!;
+
+  return (
+    <div
+      data-testid="codex-settings-workspace"
+      className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]"
+    >
+      {/* Left Categorized Navigation Column (matches Codex desktop settings rail) */}
+      <aside className="flex w-[232px] shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none">
+        <div className="space-y-2.5 px-3 pb-2.5 pt-4">
+          <div className="flex items-center justify-between gap-2 px-1">
+            <div className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
+              {t('views.settingsTitle')}
+            </div>
+            <button
+              type="button"
+              onClick={() => setRailView('home')}
+              title="返回对话"
+              className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] px-2 text-[11px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <ArrowLeft size={12} />
+              <span>返回</span>
+            </button>
+          </div>
+          <div className="relative">
+            <Search
+              size={12.5}
+              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+            />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索设置…"
+              data-testid="settings-search-input"
+              className="h-[30px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-7 text-[12px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:border-[var(--dcc-border-strong)] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <nav className="flex-1 space-y-4 overflow-y-auto px-2 pb-4 pt-1" aria-label="Settings sections">
+          {filteredGroups.map((group) => (
+            <div key={group.id} className="space-y-0.5">
+              <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                {group.title}
+              </div>
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-testid={`settings-tab-${item.id}`}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => setActiveTab(item.id)}
+                    className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-[8px] px-2.5 py-[7px] text-left text-[12.5px] transition-colors ${
+                      active
+                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                    }`}
+                  >
+                    <Icon
+                      size={14}
+                      strokeWidth={active ? 2 : 1.75}
+                      className={`shrink-0 ${active ? 'text-[var(--dcc-text)]' : 'text-[var(--dcc-muted)]'}`}
+                    />
+                    <span className="min-w-0 truncate">{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
+
+          {filteredGroups.length === 0 && (
+            <div className="px-3 py-4 text-center text-[11.5px] text-[var(--dcc-muted)]">
+              未匹配到相关设置项
+            </div>
+          )}
+        </nav>
+      </aside>
+
+      {/* Right Clean Detail Canvas */}
+      <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] px-5 py-6 sm:px-9 sm:py-8">
+        <div className="mx-auto max-w-[740px] space-y-5 pb-12">
+          <header className="border-b border-[var(--dcc-divider)] pb-4">
+            <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
+              {currentTabMeta.label}
+            </h1>
+            <p className="mt-1 text-[12.5px] text-[var(--dcc-muted)]">
+              {currentTabMeta.desc}
+            </p>
+          </header>
+
+          {activeTab === 'general' && (
+            <div className="space-y-5">
+              <WorkspaceModeSettingsCard />
+              <ConversationDisplayCard
+                mode={reasoningDisplayMode}
+                onChange={setReasoningDisplayMode}
+              />
+            </div>
+          )}
+
+          {activeTab === 'appearance' && (
+            <div className="space-y-5">
+              {/* Theme & Brightness */}
+              <section className="space-y-4 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <div className="text-[12.5px] font-medium text-[var(--dcc-text)]">
+                      {t('views.appearanceTheme')}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['dark', 'light'] as const).map((th) => (
+                        <button
+                          key={th}
+                          type="button"
+                          onClick={() => setTheme(th)}
+                          className={`h-[34px] rounded-[9px] border text-[12px] transition-colors ${
+                            theme === th
+                              ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                              : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                          }`}
+                        >
+                          {th === 'dark' ? t('views.darkTheme') : t('views.lightTheme')}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="text-[12.5px] font-medium text-[var(--dcc-text)]">
+                      {t('views.canvasBrightness', { pct: Math.round(brightness * 100) })}
+                    </div>
+                    <input
+                      type="range"
+                      min={0.85}
+                      max={1.15}
+                      step={0.02}
+                      value={brightness}
+                      onChange={(e) => setBrightness(Number.parseFloat(e.target.value))}
+                      className="mt-2 w-full accent-[var(--dcc-text)]"
+                    />
+                  </div>
+                </div>
+              </section>
+
+              {/* Chat Skins & Typography */}
+              <section className="space-y-4 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
+                <div>
+                  <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                    对话框自定义皮肤与排版字体
+                  </h2>
+                  <p className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
+                    融合 Antigravity 工坊卡片、Codex 极简无框流与 DCC 视口质感；也可在对话框左下角调色板一键切换。
+                  </p>
+                </div>
+
+                <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {CHAT_SKIN_PRESETS.map((preset) => {
+                    const active = chatSkin === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => setChatSkin(preset.id)}
+                        className={`flex flex-col justify-between gap-2 rounded-[12px] border p-3 text-left transition-colors ${
+                          active
+                            ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)]'
+                            : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] hover:bg-[var(--dcc-hover)]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
+                            {skinLabel(t, preset)}
+                          </span>
+                          <span
+                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-[var(--dcc-border-strong)]"
+                            style={{ backgroundColor: preset.swatchBg }}
+                          >
+                            <span
+                              className="h-1.5 w-1.5 rounded-full"
+                              style={{ backgroundColor: preset.swatchAccent }}
+                            />
+                          </span>
+                        </div>
+                        <p className="text-[11px] leading-[1.5] text-[var(--dcc-muted)]">
+                          {skinDesc(t, preset)}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-2 border-t border-[var(--dcc-divider)] pt-3">
+                  <div className="text-[12.5px] font-medium text-[var(--dcc-text)]">
+                    对话与正文统一字体字重 (Chat Typography)
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {CHAT_FONT_PRESETS.map((fp) => {
+                      const active = chatFont === fp.id;
+                      return (
+                        <button
+                          key={fp.id}
+                          type="button"
+                          onClick={() => setChatFont(fp.id)}
+                          className={`rounded-[10px] border p-2.5 text-left transition-colors ${
+                            active
+                              ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)]'
+                              : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] hover:bg-[var(--dcc-hover)]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[12px] font-semibold text-[var(--dcc-text)]">
+                              {fontLabel(t, fp)}
+                            </span>
+                            <span className="rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+                              W{fp.weightTag}
+                            </span>
+                          </div>
+                          <div className="mt-1 text-[11px] leading-[1.45] text-[var(--dcc-muted)]">
+                            {fontDesc(t, fp)}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+
+              {/* Official Companion Personas */}
+              <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
+                <div className="flex items-center justify-between gap-3">
+                  <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                    {t('views.officialPersonasHeader')}
+                  </h2>
+                  {detectPlatformCapabilities().canManageNativeTrayAndPet && (
+                    <button
+                      type="button"
+                      onClick={() => void openStandalonePet()}
+                      className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+                    >
+                      <Sparkles size={13} />
+                      <span>{t('views.togglePetBtn')}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {(['classic', 'fold'] as const).map((sk) => (
+                    <button
+                      key={sk}
+                      type="button"
+                      onClick={() => setSkin(sk)}
+                      className={`flex items-center gap-3 rounded-[12px] border p-3 text-left transition-colors ${
+                        skin === sk
+                          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)]'
+                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] hover:bg-[var(--dcc-hover)]'
+                      }`}
+                    >
+                      <VoxyAvatar skin={sk} size={32} />
+                      <div className="min-w-0">
+                        <div className="truncate text-[13px] font-semibold text-[var(--dcc-text)]">
+                          {t(`personas.${sk}`)}
+                        </div>
+                        <div className="text-[11.5px] text-[var(--dcc-muted)]">
+                          {t(`personas.${sk}Desc`)}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            </div>
+          )}
+
+          {activeTab === 'language' && (
+            <section className="space-y-4 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
+              <div className="space-y-1.5">
+                <div className="text-[12.5px] font-medium text-[var(--dcc-text)]">
+                  {t('views.uiLanguage')}
+                </div>
+                <p className="text-[11.5px] text-[var(--dcc-muted)]">
+                  {t('views.uiLanguageHint')}
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {getAvailableLocales().map((loc) => (
+                    <button
+                      key={loc.code}
+                      type="button"
+                      onClick={() => setLocale(loc.code)}
+                      className={`whitespace-nowrap rounded-[9px] border px-3 py-1.5 text-[12px] transition-colors ${
+                        locale === loc.code
+                          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+                      }`}
+                    >
+                      {loc.nativeName} ({loc.code})
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5 border-t border-[var(--dcc-divider)] pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-[12.5px] font-medium text-[var(--dcc-text)]">
+                    全局智能体回复语言 (Agent Reply Language)
+                  </div>
+                  <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+                    与 Agent 及 MCP 工具实时同步
+                  </span>
+                </div>
+                <p className="text-[11.5px] text-[var(--dcc-muted)]">
+                  统一约束 {runtimeConfig?.agentName || 'Voxy'} 在思考推理回执与正式回复中的输出语言。
+                </p>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {(
+                    [
+                      { code: 'zh-CN' as const, label: '简体中文 (zh-CN)' },
+                      { code: 'en-US' as const, label: 'English (en-US)' },
+                      { code: 'ja-JP' as const, label: '日本語 (ja-JP)' },
+                      { code: 'auto' as const, label: '跟随提问语言 (Auto)' },
+                    ] as const
+                  ).map((item) => {
+                    const activeLang = runtimeConfig?.replyLanguage || 'zh-CN';
+                    const isSelected = activeLang === item.code;
+                    return (
+                      <button
+                        key={item.code}
+                        type="button"
+                        onClick={() => void setReplyLanguage(item.code)}
+                        className={`whitespace-nowrap rounded-[9px] border px-3 py-1.5 text-[12px] transition-colors ${
+                          isSelected
+                            ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                            : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {activeTab === 'voice' && (
+            <div className="space-y-5">
+              <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
+                <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                  {t('views.voiceSectionHeader')}
+                </h2>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  {(
+                    [
+                      ['codex-openai', t('views.voiceCodexOption')],
+                      ['webspeech', t('views.voiceWebSpeechOption')],
+                    ] as const
+                  ).map(([eng, label]) => (
+                    <button
+                      key={eng}
+                      type="button"
+                      onClick={() => setVoiceEngine(eng)}
+                      className={`h-[36px] rounded-[9px] border px-3 text-left text-[12px] transition-colors ${
+                        voiceEngine === eng
+                          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="block space-y-1 text-[11.5px]">
+                  <span className="text-[var(--dcc-muted)]">{t('views.apiKeyLabel')}</span>
+                  <input
+                    type="password"
+                    value={openAiApiKey}
+                    onChange={(e) => setOpenAiApiKey(e.target.value)}
+                    placeholder="sk-..."
+                    className="h-[34px] w-full rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
+                  />
+                </label>
+              </section>
+
+              <RingtoneCard />
+            </div>
+          )}
+
+          {activeTab === 'mobile' && <MobileHttpAccessCard />}
+
+          {activeTab === 'channels' && (
+            <div className="space-y-5">
+              <section className="flex flex-wrap items-center justify-between gap-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                    企业微信 / 微信 / 飞书 / 钉钉机器人通道
+                  </div>
+                  <p className="text-[11.5px] text-[var(--dcc-muted)]">
+                    为主智能体绑定企业微信智能机器人（长连接免公网 IP）、飞书、钉钉或 Webhook 通道。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setBotDrawerAgentId('voxy-lead')}
+                  className="inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+                >
+                  <span>配置 IM 机器人通道 →</span>
+                </button>
+              </section>
+
+              <FeedSubscriptionSettingsCard />
+            </div>
+          )}
+
+          {activeTab === 'mcp' && (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="text-[13px] font-semibold text-[var(--dcc-text)]">
+                    独立 MCP 与插件市场
+                  </div>
+                  <p className="text-[11.5px] text-[var(--dcc-muted)]">
+                    管理已安装的 Skills、外部 MCP 服务与 DCC 适配器。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomizeSection('mcp');
+                    setRailView('plugins');
+                  }}
+                  className="inline-flex h-[30px] shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
+                >
+                  打开 MCP 与插件市场 →
+                </button>
+              </div>
+              <DccMcpBindingCard />
+              <MagpieMcpCard />
+            </div>
+          )}
+
+          {activeTab === 'updates' && (
+            <div className="space-y-5">
+              <DesktopUpdateCard />
+              <EcosystemVersionsCard />
+            </div>
+          )}
+
+          {activeTab === 'window' && <DesktopCloseBehaviorCard />}
+
+          {activeTab === 'debug' && <DevBridgeCard />}
+        </div>
+      </main>
+    </div>
+  );
+}

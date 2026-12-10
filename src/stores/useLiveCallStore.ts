@@ -107,12 +107,14 @@ export interface LiveCallTranscriptTurn {
 
 interface LiveCallStoreState {
   phase: LiveCallPhase;
+  activeSessionId: string | null;
   muted: boolean;
   speakerMuted: boolean;
   expanded: boolean;
   provider: string | null;
   heard: string;
   caption: string;
+  progressLabel: string;
   transcriptTurns: LiveCallTranscriptTurn[];
   audioStream: MediaStream | null;
   ringbackStyle: RingbackStyle;
@@ -224,12 +226,14 @@ function submitUtterance(rawText: string) {
 
 export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   phase: 'idle',
+  activeSessionId: null,
   muted: false,
   speakerMuted: false,
   expanded: false,
   provider: null,
   heard: '',
   caption: '',
+  progressLabel: '',
   transcriptTurns: [],
   audioStream: null,
   ringbackStyle: readSavedRingback(),
@@ -260,12 +264,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     captionBuffer = '';
     set({
       phase: 'idle',
+      activeSessionId: null,
       muted: false,
       speakerMuted: false,
       expanded: false,
       provider: null,
       heard: '',
       caption: '',
+      progressLabel: '',
       transcriptTurns: [],
       audioStream: null,
       elapsedSec: 0,
@@ -391,7 +397,11 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       });
 
       activeCallId = started.callId;
-      set({ provider: started.provider });
+      set({
+        provider: started.provider,
+        activeSessionId: started.sessionId || options.sessionId || null,
+        progressLabel: '',
+      });
       console.info('[live-call] connected', {
         callId: started.callId,
         sessionId: started.sessionId,
@@ -407,16 +417,24 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       set({ phase: 'live' });
 
       activeEventsStop = subscribeCueMeshLiveEvents(started.callId, (ev) => {
-        if (ev.event === 'live.reply.delta') {
+        if (ev.event === 'live.run.progress') {
+          const tool = typeof ev.data.tool === 'string' ? ev.data.tool : '';
+          const status = typeof ev.data.status === 'string' ? ev.data.status : '';
+          const detail = typeof ev.data.detail === 'string' ? ev.data.detail : '';
+          const label = detail || (tool ? `${status === 'completed' ? 'Done' : 'Running'} ${tool}` : '');
+          if (label) {
+            set({ phase: 'thinking', progressLabel: label });
+          }
+        } else if (ev.event === 'live.reply.delta') {
           const delta = typeof ev.data.delta === 'string' ? ev.data.delta : '';
           if (delta) {
             captionBuffer = appendCaption(captionBuffer, delta);
-            set({ phase: 'live', caption: captionBuffer });
+            set({ phase: 'live', progressLabel: '', caption: captionBuffer });
             appendAssistantTranscriptDelta(delta);
           }
         } else if (ev.event === 'live.reply.done') {
           const text = typeof ev.data.text === 'string' ? ev.data.text : '';
-          set({ phase: 'live' });
+          set({ phase: 'live', progressLabel: '' });
           if (text) {
             captionBuffer = text.slice(-240);
             set({ caption: captionBuffer });
@@ -425,10 +443,17 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
               contextAppendEvent(`[CueMesh Agent Result — speak this concisely to the user]: ${text}`),
             );
           }
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('dcc:live-reply-done', {
+                detail: { sessionId: started.sessionId || options.sessionId || null },
+              }),
+            );
+          }
         } else if (ev.event === 'live.closed') {
           ringback?.stop();
           stopElapsedTimer();
-          set({ phase: 'ended' });
+          set({ phase: 'ended', activeSessionId: null, progressLabel: '' });
         }
       });
 

@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  AudioLines,
   Bell,
   BookOpen,
   CalendarClock,
@@ -11,6 +12,8 @@ import {
   Eye,
   EyeOff,
   FolderPlus,
+  GitBranch,
+  History,
   Layers,
   LayoutGrid,
   Link2,
@@ -19,6 +22,7 @@ import {
   Moon,
   MoreHorizontal,
   PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   PinOff,
   Plus,
@@ -34,7 +38,15 @@ import {
 } from 'lucide-react';
 import { BotActivityDots, BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
+import {
+  ThreadContextMenu,
+  type ThreadContextMenuTarget,
+} from '../../components/ThreadContextMenu';
 import { VoxyAvatar } from '../../components/VoxyMascot';
+import { cuemeshClient } from '../../api/cuemeshClient';
+import { isLiveCallActive } from '@dcc-mcp/live-call/types';
+import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import {
   bucketThreadsByRecency,
   resolveBotEmblemStyle,
@@ -84,13 +96,21 @@ export function WorkspaceModeSidebar() {
     setWorkspaceMode,
   } = useWorkbenchStore();
 
-  // Plugins, DCC Scene Outliner (`files`), and active DCC setup cards defer to InstanceSidebar
+  // Settings renders its own Codex two-column nav rail; plugins/files/DCC-setup defer to InstanceSidebar
   if (
-    sidebarCollapsed ||
+    railView === 'settings' ||
     railView === 'plugins' ||
     railView === 'files' ||
     Boolean(dccSetupTargetId)
   ) {
+    return null;
+  }
+
+  // In GrokBot mode, collapsing the full roster shrinks cleanly into a 56px mascot icon rail.
+  if (sidebarCollapsed) {
+    if (workspaceMode === 'grok-bots') {
+      return <GrokBotsMiniRail onExpand={toggleSidebar} />;
+    }
     return null;
   }
 
@@ -170,12 +190,21 @@ function MuseSidebar({
     selectThread,
     createNewThread,
     togglePinThread,
+    renameThread,
+    deleteThread,
+    archiveThread,
+    forkThread,
+    attachThreadRef,
     setGoalsPanelOpen,
     openArtifactTab,
     openDccLiveViewportTab,
     refreshSpacesArtifacts,
     setAgentProfileOpen,
   } = useWorkbenchStore();
+
+  const [ctxMenu, setCtxMenu] = useState<ThreadContextMenuTarget | null>(null);
+  const livePhase = useLiveCallStore((s) => s.phase);
+  const liveSessionId = useLiveCallStore((s) => s.activeSessionId);
 
   const agentName = resolveAgentDisplayName({
     runtimeConfig,
@@ -464,9 +493,18 @@ function MuseSidebar({
               <div className="space-y-0.5">
                 {sideChats.slice(0, 12).map((th) => {
                   const active = railView === 'home' && activeThreadId === th.id;
+                  const isLiveNow =
+                    isLiveCallActive(livePhase) && liveSessionId === th.cuemeshSessionId;
+                  const isVoice =
+                    isLiveNow || th.threadKind === 'voice' || Boolean(th.hasVoice);
+                  const isBranch = Boolean(th.worktreePath || th.forkedFrom);
                   return (
                     <div
                       key={th.id}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setCtxMenu({ thread: th, x: e.clientX, y: e.clientY });
+                      }}
                       className={`group flex items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
                         active
                           ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
@@ -483,6 +521,12 @@ function MuseSidebar({
                       >
                         {th.running ? (
                           <Loader2 size={12} className="shrink-0 animate-spin text-[#3b82f6]" />
+                        ) : isLiveNow ? (
+                          <AudioLines size={12.5} className="shrink-0 animate-pulse text-[#22c55e]" />
+                        ) : isVoice ? (
+                          <AudioLines size={12} className="shrink-0 text-[#38bdf8]" />
+                        ) : isBranch ? (
+                          <GitBranch size={11.5} className="shrink-0 text-[#a78bfa]" />
                         ) : th.pinned ? (
                           <Pin size={11} className="shrink-0 text-[var(--dcc-muted)]" />
                         ) : null}
@@ -507,6 +551,17 @@ function MuseSidebar({
           </section>
         )}
       </div>
+
+      <ThreadContextMenu
+        target={ctxMenu}
+        onClose={() => setCtxMenu(null)}
+        onRename={(id, title) => void renameThread(id, title)}
+        onTogglePin={togglePinThread}
+        onReference={(th) => void attachThreadRef(th.cuemeshSessionId, th.title)}
+        onFork={(id) => void forkThread(id)}
+        onArchive={(id) => void archiveThread(id)}
+        onDelete={(id) => void deleteThread(id)}
+      />
 
       {/* Bottom Compact Gateway Strip + Quiet Utilities */}
       <div className="shrink-0 border-t border-[var(--dcc-divider)] p-2.5">
@@ -1224,8 +1279,127 @@ function GrokBotsSidebar({
 }
 
 /* ────────────────────────────────────────────────────────────────────────── */
+/* 2b. GROK BOT COLLAPSED MINI AVATAR RAIL (56px compact vertical strip)      */
+/* ────────────────────────────────────────────────────────────────────────── */
+
+function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
+  const {
+    railView,
+    skin,
+    cuemeshAgents,
+    leadAgentId,
+    activeAgentId,
+    hiddenBotIds,
+    threads,
+    setRailView,
+    selectAgent,
+    setSpecialistModalOpen,
+  } = useWorkbenchStore();
+
+  const hiddenSet = useMemo(() => new Set(hiddenBotIds), [hiddenBotIds]);
+  const runningByAgent = useMemo(() => {
+    const map = new Set<string>();
+    for (const th of threads) {
+      if (th.running && th.agentId) map.add(th.agentId);
+    }
+    return map;
+  }, [threads]);
+
+  const visibleBots = useMemo(() => {
+    if (cuemeshAgents.length > 0) {
+      return cuemeshAgents.filter((b) => !hiddenSet.has(b.id));
+    }
+    return [
+      {
+        id: leadAgentId || 'voxy-lead',
+        name: 'Voxy',
+        avatar: skin,
+        provider: null,
+        description: '',
+        instructions: '',
+        model: null,
+      } as CueMeshAgentProfile,
+    ];
+  }, [cuemeshAgents, hiddenSet, leadAgentId, skin]);
+
+  return (
+    <aside
+      aria-label="Grok Bots Compact Rail"
+      data-testid="grok-bots-mini-rail"
+      className="flex h-full w-[56px] shrink-0 flex-col items-center border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] py-2.5 select-none"
+    >
+      <div className="flex flex-1 flex-col items-center gap-2 overflow-y-auto px-1">
+        {visibleBots.map((bot, idx) => {
+          const active = railView === 'home' && activeAgentId === bot.id;
+          const running = runningByAgent.has(bot.id);
+          const emblem = resolveBotEmblemStyle(bot.id, idx);
+          return (
+            <button
+              key={bot.id}
+              type="button"
+              onClick={() => {
+                setRailView('home');
+                void selectAgent(bot.id);
+              }}
+              title={bot.name}
+              aria-label={bot.name}
+              className={`relative grid h-[38px] w-[38px] shrink-0 place-items-center rounded-[11px] transition-colors ${
+                active
+                  ? 'bg-[var(--dcc-active)] ring-1 ring-[var(--dcc-border-strong)]'
+                  : 'hover:bg-[var(--dcc-hover)]'
+              }`}
+            >
+              <BotGeometricAvatar
+                agentId={bot.id}
+                name={bot.name}
+                shape={emblem.shape}
+                accent={emblem.accent}
+                size={26}
+                active={active}
+                running={running}
+              />
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-2 flex shrink-0 flex-col items-center gap-1.5 border-t border-[var(--dcc-divider)] pt-2">
+        <button
+          type="button"
+          onClick={() => setSpecialistModalOpen(true)}
+          title="新建 Bot"
+          aria-label="新建 Bot"
+          className="grid h-8 w-8 place-items-center rounded-[9px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+        >
+          <Plus size={15} />
+        </button>
+        <button
+          type="button"
+          onClick={onExpand}
+          title="展开 Bot 列表 (Ctrl+B)"
+          aria-label="展开 Bot 列表"
+          className="grid h-8 w-8 place-items-center rounded-[9px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+        >
+          <PanelLeftOpen size={15} />
+        </button>
+      </div>
+    </aside>
+  );
+}
+
+/* ────────────────────────────────────────────────────────────────────────── */
 /* 3. CODEX + DOTS SIDEBAR (Observed from OpenAI Codex + Dots desktop app)    */
 /* ────────────────────────────────────────────────────────────────────────── */
+
+function readCollapsedGroups(): Record<string, boolean> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem('dcc.sidebar.collapsedGroups');
+    return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
 
 function CodexDotsSidebar({
   widthStyle,
@@ -1258,16 +1432,84 @@ function CodexDotsSidebar({
     selectThread,
     createNewThread,
     togglePinThread,
+    renameThread,
+    deleteThread,
+    archiveThread,
+    forkThread,
+    cleanupEmptyThreads,
+    attachThreadRef,
     setGoalsPanelOpen,
     setImportModalOpen,
   } = useWorkbenchStore();
 
+  const livePhase = useLiveCallStore((s) => s.phase);
+  const liveSessionId = useLiveCallStore((s) => s.activeSessionId);
+
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [priorityOnly, setPriorityOnly] = useState(false);
-  const [groupBy, setGroupBy] = useState<'time' | 'project' | 'status'>('time');
+  const [voiceFilter, setVoiceFilter] = useState<'all' | 'voice' | 'chat'>('all');
+  const [groupBy, setGroupBy] = useState<'time' | 'project' | 'status' | 'type'>('time');
   const [sortBy, setSortBy] = useState<'updated' | 'title'>('updated');
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(readCollapsedGroups);
+  const [ctxMenu, setCtxMenu] = useState<ThreadContextMenuTarget | null>(null);
+  const [searchHits, setSearchHits] = useState<
+    Array<{
+      session_id: string;
+      title: string;
+      thread_kind?: string | null;
+      has_voice?: boolean;
+      updated_at: string;
+      matched_snippets: Array<{ role: string; snippet: string }>;
+    }>
+  >([]);
+  const [searchingServer, setSearchingServer] = useState(false);
+
+  useOverlayOcclusion(modeMenuOpen || filterMenuOpen);
+
+  const toggleGroupCollapsed = (groupKey: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [groupKey]: !prev[groupKey] };
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('dcc.sidebar.collapsedGroups', JSON.stringify(next));
+        } catch {
+          // Ignore quota errors.
+        }
+      }
+      return next;
+    });
+  };
+
+  // Debounced full-text cross-thread search backed by CueMesh `/api/v1/sessions/search`.
+  useEffect(() => {
+    const q = sidebarQuery.trim();
+    if (!searchOpen || q.length < 2) {
+      setSearchHits([]);
+      setSearchingServer(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setSearchingServer(true);
+    const timer = window.setTimeout(() => {
+      void cuemeshClient
+        .searchSessions({ query: q, limit: 12 })
+        .then((hits) => {
+          if (!cancelled) {
+            setSearchHits(hits);
+            setSearchingServer(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setSearchingServer(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [sidebarQuery, searchOpen]);
 
   const agentName = resolveAgentDisplayName({
     runtimeConfig,
@@ -1294,10 +1536,19 @@ function CodexDotsSidebar({
       if (t.id === personalSessionId) return false;
       if (isProactiveThread(t)) return false;
       if (priorityOnly && !t.pinned && !t.running) return false;
+      const isVoice =
+        t.threadKind === 'voice' ||
+        Boolean(t.hasVoice) ||
+        (isLiveCallActive(livePhase) && liveSessionId === t.cuemeshSessionId);
+      if (voiceFilter === 'voice' && !isVoice) return false;
+      if (voiceFilter === 'chat' && isVoice) return false;
       if (!q) return true;
-      return t.title.toLowerCase().includes(q);
+      return (
+        t.title.toLowerCase().includes(q) ||
+        (t.projectDir || '').toLowerCase().includes(q)
+      );
     });
-  }, [threads, sidebarQuery, priorityOnly, personalSessionId]);
+  }, [threads, sidebarQuery, priorityOnly, voiceFilter, livePhase, liveSessionId, personalSessionId]);
 
   const groupedThreads = useMemo(() => {
     const ordered = [...filteredThreads].sort((a, b) =>
@@ -1308,14 +1559,31 @@ function CodexDotsSidebar({
     if (groupBy === 'time') {
       return bucketThreadsByRecency(ordered, new Date(), personalSessionId);
     }
+    if (groupBy === 'type') {
+      const pinned = ordered.filter((t) => t.pinned);
+      const voice = ordered.filter(
+        (t) =>
+          !t.pinned &&
+          (t.threadKind === 'voice' ||
+            Boolean(t.hasVoice) ||
+            (isLiveCallActive(livePhase) && liveSessionId === t.cuemeshSessionId)),
+      );
+      const voiceIds = new Set(voice.map((t) => t.id));
+      const chat = ordered.filter((t) => !t.pinned && !voiceIds.has(t.id));
+      const buckets: Array<{ key: string; label: string; threads: typeof ordered }> = [];
+      if (pinned.length > 0) buckets.push({ key: 'pinned', label: '优先事项', threads: pinned });
+      if (voice.length > 0) buckets.push({ key: 'voice', label: '语音通话', threads: voice });
+      if (chat.length > 0) buckets.push({ key: 'chat', label: '普通对话', threads: chat });
+      return buckets;
+    }
     if (groupBy === 'status') {
       const pinned = ordered.filter((t) => t.pinned);
       const running = ordered.filter((t) => !t.pinned && t.running);
       const idle = ordered.filter((t) => !t.pinned && !t.running);
-      const buckets: Array<{ id: string; label: string; threads: typeof ordered }> = [];
-      if (pinned.length > 0) buckets.push({ id: 'pinned', label: 'Pinned', threads: pinned });
-      if (running.length > 0) buckets.push({ id: 'running', label: 'Running', threads: running });
-      if (idle.length > 0) buckets.push({ id: 'idle', label: 'Idle', threads: idle });
+      const buckets: Array<{ key: string; label: string; threads: typeof ordered }> = [];
+      if (pinned.length > 0) buckets.push({ key: 'pinned', label: 'Pinned', threads: pinned });
+      if (running.length > 0) buckets.push({ key: 'running', label: 'Running', threads: running });
+      if (idle.length > 0) buckets.push({ key: 'idle', label: 'Idle', threads: idle });
       return buckets;
     }
     const pinned = ordered.filter((t) => t.pinned);
@@ -1330,15 +1598,15 @@ function CodexDotsSidebar({
       list.push(thread);
       byProject.set(label, list);
     }
-    const buckets: Array<{ id: string; label: string; threads: typeof ordered }> = [];
+    const buckets: Array<{ key: string; label: string; threads: typeof ordered }> = [];
     if (pinned.length > 0) {
-      buckets.push({ id: 'pinned', label: 'Pinned', threads: pinned });
+      buckets.push({ key: 'pinned', label: 'Pinned', threads: pinned });
     }
     for (const [label, list] of byProject.entries()) {
-      buckets.push({ id: `proj:${label}`, label, threads: list });
+      buckets.push({ key: `proj:${label}`, label, threads: list });
     }
     return buckets;
-  }, [filteredThreads, groupBy, sortBy, personalSessionId]);
+  }, [filteredThreads, groupBy, sortBy, livePhase, liveSessionId, personalSessionId]);
 
   return (
     <aside
@@ -1424,6 +1692,7 @@ function CodexDotsSidebar({
               </div>
               {([
                 ['time', 'Time'],
+                ['type', 'Type (Voice / Chat)'],
                 ['project', 'Project'],
                 ['status', 'Status (Running / Idle)'],
               ] as const).map(([key, label]) => (
@@ -1444,6 +1713,29 @@ function CodexDotsSidebar({
                   {groupBy === key && <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />}
                 </button>
               ))}
+              <div className="mt-1.5 border-t border-[var(--dcc-divider)] px-2 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
+                Thread Filter
+              </div>
+              <div className="grid grid-cols-3 gap-1 px-1 pb-1">
+                {([
+                  ['all', 'All'],
+                  ['voice', 'Voice'],
+                  ['chat', 'Chat'],
+                ] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setVoiceFilter(key)}
+                    className={`rounded-[6px] py-1 text-center text-[11px] transition-colors ${
+                      voiceFilter === key
+                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                        : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
               <div className="mt-1.5 border-t border-[var(--dcc-divider)] px-2 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
                 Sort By
               </div>
@@ -1468,6 +1760,19 @@ function CodexDotsSidebar({
                   {sortBy === key && <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />}
                 </button>
               ))}
+              <div className="mt-1.5 border-t border-[var(--dcc-divider)] pt-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterMenuOpen(false);
+                    void cleanupEmptyThreads();
+                  }}
+                  className="flex w-full items-center gap-1.5 whitespace-nowrap rounded-[7px] px-2 py-1.5 text-left text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                >
+                  <Trash2 size={12} className="shrink-0" />
+                  <span className="truncate">清理空对话与临时线程</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -1510,7 +1815,7 @@ function CodexDotsSidebar({
       </div>
 
       {searchOpen && (
-        <div className="px-2.5 pb-2">
+        <div className="space-y-1.5 px-2.5 pb-2">
           <div className="relative">
             <Search
               size={12}
@@ -1520,7 +1825,7 @@ function CodexDotsSidebar({
               autoFocus
               value={sidebarQuery}
               onChange={(e) => setSidebarQuery(e.target.value)}
-              placeholder="搜索线程标题…"
+              placeholder="搜索线程标题与历史对话内容…"
               className="h-[30px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-7 text-[12px] text-[var(--dcc-text)]"
             />
             {sidebarQuery && (
@@ -1533,6 +1838,54 @@ function CodexDotsSidebar({
               </button>
             )}
           </div>
+
+          {sidebarQuery.trim().length >= 2 && (searchingServer || searchHits.length > 0) && (
+            <div className="max-h-[188px] space-y-1 overflow-y-auto rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1.5 text-[11px]">
+              {searchingServer && searchHits.length === 0 ? (
+                <div className="flex items-center gap-1.5 px-2 py-1 text-[var(--dcc-muted)]">
+                  <Loader2 size={11} className="animate-spin" />
+                  <span>正在检索历史记录…</span>
+                </div>
+              ) : (
+                searchHits.map((hit) => (
+                  <div
+                    key={hit.session_id}
+                    className="flex items-start justify-between gap-1.5 rounded-[7px] px-2 py-1 hover:bg-[var(--dcc-hover)]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRailView('home');
+                        void selectThread(hit.session_id);
+                      }}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="flex items-center gap-1 truncate font-medium text-[var(--dcc-text)]">
+                        {(hit.thread_kind === 'voice' || hit.has_voice) && (
+                          <AudioLines size={11} className="shrink-0 text-[#38bdf8]" />
+                        )}
+                        <span className="truncate">{hit.title}</span>
+                      </div>
+                      {hit.matched_snippets[0]?.snippet && (
+                        <div className="mt-0.5 line-clamp-1 text-[10px] text-[var(--dcc-muted)]">
+                          {hit.matched_snippets[0].snippet}
+                        </div>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void attachThreadRef(hit.session_id, hit.title)}
+                      title="引用到当前对话供 Agent 参考"
+                      className="inline-flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[6px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 text-[10px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                    >
+                      <History size={10} />
+                      <span>引用</span>
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1605,8 +1958,11 @@ function CodexDotsSidebar({
         </div>
       </div>
 
-      {/* Priority & Recency-Bucketed Thread History */}
-      <div className="flex-1 space-y-4 overflow-y-auto px-2 pb-3 pt-1">
+      {/* Priority & Recency-Bucketed Multi-Level Collapsible Thread History */}
+      <div
+        className="flex-1 space-y-3 overflow-y-auto px-2 pb-3 pt-1"
+        onContextMenu={(e) => e.preventDefault()}
+      >
         {groupedThreads.length === 0 ? (
           <div className="px-2.5 py-4 text-center text-[11.5px] leading-[1.6] text-[var(--dcc-muted)]">
             {priorityOnly
@@ -1614,66 +1970,151 @@ function CodexDotsSidebar({
               : '点击上方「新聊天」创建独立任务线程，或在 Dots 中保持持续对话。'}
           </div>
         ) : (
-          groupedThreads.map((group) => (
-            <section key={group.key} className="space-y-0.5">
-              <div className="px-2.5 pb-1 text-[11px] font-medium text-[var(--dcc-muted)]">
-                {group.label}
-              </div>
+          groupedThreads.map((group) => {
+            const isCollapsed = Boolean(collapsedGroups[group.key]);
+            return (
+              <section key={group.key} className="space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => toggleGroupCollapsed(group.key)}
+                  aria-expanded={!isCollapsed}
+                  className="flex w-full items-center justify-between gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)]/60 hover:text-[var(--dcc-secondary)]"
+                >
+                  <span className="flex min-w-0 items-center gap-1">
+                    {isCollapsed ? (
+                      <ChevronRight size={11} className="shrink-0 opacity-75" />
+                    ) : (
+                      <ChevronDown size={11} className="shrink-0 opacity-75" />
+                    )}
+                    <span className="truncate">{group.label}</span>
+                  </span>
+                  <span className="shrink-0 font-mono-tabular text-[10px] opacity-70">
+                    {group.threads.length}
+                  </span>
+                </button>
 
-              {group.threads.map((th) => {
-                const active = railView === 'home' && activeThreadId === th.id;
-                const timeLabel = formatShortThreadTime(th.updatedAt);
-                return (
-                  <div
-                    key={th.id}
-                    className={`group flex items-center gap-1.5 rounded-[8px] px-2.5 py-[6.5px] text-[12.5px] transition-colors ${
-                      active
-                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRailView('home');
-                        void selectThread(th.id);
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                    >
-                      {th.running && (
-                        <Loader2
-                          size={12.5}
-                          className="shrink-0 animate-spin text-[#3b82f6]"
-                        />
-                      )}
-                      <span className="truncate">{th.title}</span>
-                    </button>
-
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      {timeLabel && (
-                        <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)] group-hover:hidden">
-                          {timeLabel}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
+                {!isCollapsed &&
+                  group.threads.map((th) => {
+                    const active = railView === 'home' && activeThreadId === th.id;
+                    const timeLabel = formatShortThreadTime(th.updatedAt);
+                    const isLiveNow =
+                      isLiveCallActive(livePhase) && liveSessionId === th.cuemeshSessionId;
+                    const isVoice =
+                      isLiveNow || th.threadKind === 'voice' || Boolean(th.hasVoice);
+                    const isBranch = Boolean(th.worktreePath || th.forkedFrom);
+                    return (
+                      <div
+                        key={th.id}
+                        data-testid={`thread-row-${th.id}`}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
                           e.stopPropagation();
-                          togglePinThread(th.id);
+                          setCtxMenu({ thread: th, x: e.clientX, y: e.clientY });
                         }}
-                        title={th.pinned ? '移出优先事项' : '置顶为优先事项'}
-                        className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid"
+                        className={`group flex items-center gap-1.5 rounded-[8px] px-2.5 py-[6.5px] text-[12.5px] transition-colors ${
+                          active
+                            ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                            : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                        }`}
                       >
-                        {th.pinned ? <PinOff size={11} /> : <Pin size={11} />}
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </section>
-          ))
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRailView('home');
+                            void selectThread(th.id);
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          {th.running ? (
+                            <Loader2
+                              size={12.5}
+                              className="shrink-0 animate-spin text-[#3b82f6]"
+                            />
+                          ) : isLiveNow ? (
+                            <AudioLines
+                              size={13}
+                              className="shrink-0 animate-pulse text-[#22c55e]"
+                            />
+                          ) : isVoice ? (
+                            <AudioLines
+                              size={12.5}
+                              className="shrink-0 text-[#38bdf8]"
+                            />
+                          ) : isBranch ? (
+                            <GitBranch
+                              size={12}
+                              className="shrink-0 text-[#a78bfa]"
+                            />
+                          ) : null}
+                          <span className="truncate">{th.title}</span>
+                        </button>
+
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {isLiveNow && (
+                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#22c55e] group-hover:hidden" />
+                          )}
+                          {!isLiveNow && isVoice && (
+                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#38bdf8] group-hover:hidden" />
+                          )}
+                          {timeLabel && (
+                            <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)] group-hover:hidden">
+                              {timeLabel}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void attachThreadRef(th.cuemeshSessionId, th.title);
+                            }}
+                            title="引用到当前对话"
+                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid"
+                          >
+                            <History size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              togglePinThread(th.id);
+                            }}
+                            title={th.pinned ? '移出优先事项' : '置顶为优先事项'}
+                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid"
+                          >
+                            {th.pinned ? <PinOff size={11} /> : <Pin size={11} />}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              setCtxMenu({ thread: th, x: rect.right - 180, y: rect.bottom + 4 });
+                            }}
+                            title="更多操作（重命名 / 归档 / 删除）"
+                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid"
+                          >
+                            <MoreHorizontal size={11.5} />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </section>
+            );
+          })
         )}
       </div>
+
+      <ThreadContextMenu
+        target={ctxMenu}
+        onClose={() => setCtxMenu(null)}
+        onRename={(id, title) => void renameThread(id, title)}
+        onTogglePin={togglePinThread}
+        onReference={(th) => void attachThreadRef(th.cuemeshSessionId, th.title)}
+        onFork={(id) => void forkThread(id)}
+        onArchive={(id) => void archiveThread(id)}
+        onDelete={(id) => void deleteThread(id)}
+      />
 
       {/* Bottom Compact DCC Gateway Quick Strip */}
       {showGatewayStrip && (
