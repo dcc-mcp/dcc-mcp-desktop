@@ -62,6 +62,12 @@ export default function MainWorkbench() {
     oraPhase,
     runtimeConfig,
     agentProfileOpen,
+    goalsPanelOpen,
+    importModalOpen,
+    specialistModalOpen,
+    botDrawerAgentId,
+    filePickerOpen,
+    overlayOcclusionCount,
     sidebarCollapsed,
     rightPaneCollapsed,
     dccSetupTargetId,
@@ -569,7 +575,17 @@ export default function MainWorkbench() {
               <RightMultiTabPane
                 widthPx={clampedDockedRightPx}
                 maxWidthPx={maxAllowedDockedRightPx}
-                overlayOccluding={Boolean(isProfileOverlay || exitModalOpen)}
+                overlayOccluding={Boolean(
+                  isProfileOverlay ||
+                    exitModalOpen ||
+                    goalsPanelOpen ||
+                    importModalOpen ||
+                    specialistModalOpen ||
+                    botDrawerAgentId ||
+                    lightboxImageUrl ||
+                    filePickerOpen ||
+                    overlayOcclusionCount > 0,
+                )}
               />
             </>
           ))}

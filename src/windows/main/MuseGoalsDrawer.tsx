@@ -76,13 +76,13 @@ export function MuseGoalsDrawer() {
               由 CueMesh 持久追踪，{agentName} 可在空闲或 DCC 场景变更时自动推进。
             </p>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               type="button"
               onClick={() => setAdding((v) => !v)}
-              className="inline-flex h-[28px] items-center gap-1 rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+              className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
             >
-              <Plus size={12.5} />
+              <Plus size={12.5} className="shrink-0" />
               <span>新建目标</span>
             </button>
             <button

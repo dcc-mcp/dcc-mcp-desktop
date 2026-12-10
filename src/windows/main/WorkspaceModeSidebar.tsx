@@ -10,7 +10,6 @@ import {
   Download,
   Eye,
   EyeOff,
-  Folder,
   FolderPlus,
   Layers,
   LayoutGrid,
@@ -1266,7 +1265,9 @@ function CodexDotsSidebar({
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [priorityOnly, setPriorityOnly] = useState(false);
-  const [groupByProject, setGroupByProject] = useState(false);
+  const [groupBy, setGroupBy] = useState<'time' | 'project' | 'status'>('time');
+  const [sortBy, setSortBy] = useState<'updated' | 'title'>('updated');
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
 
   const agentName = resolveAgentDisplayName({
     runtimeConfig,
@@ -1299,12 +1300,27 @@ function CodexDotsSidebar({
   }, [threads, sidebarQuery, priorityOnly, personalSessionId]);
 
   const groupedThreads = useMemo(() => {
-    if (!groupByProject) {
-      return bucketThreadsByRecency(filteredThreads, new Date(), personalSessionId);
+    const ordered = [...filteredThreads].sort((a, b) =>
+      sortBy === 'title'
+        ? a.title.localeCompare(b.title)
+        : Date.parse(b.updatedAt) - Date.parse(a.updatedAt),
+    );
+    if (groupBy === 'time') {
+      return bucketThreadsByRecency(ordered, new Date(), personalSessionId);
     }
-    const pinned = filteredThreads.filter((t) => t.pinned);
-    const rest = filteredThreads.filter((t) => !t.pinned);
-    const byProject = new Map<string, typeof filteredThreads>();
+    if (groupBy === 'status') {
+      const pinned = ordered.filter((t) => t.pinned);
+      const running = ordered.filter((t) => !t.pinned && t.running);
+      const idle = ordered.filter((t) => !t.pinned && !t.running);
+      const buckets: Array<{ id: string; label: string; threads: typeof ordered }> = [];
+      if (pinned.length > 0) buckets.push({ id: 'pinned', label: 'Pinned', threads: pinned });
+      if (running.length > 0) buckets.push({ id: 'running', label: 'Running', threads: running });
+      if (idle.length > 0) buckets.push({ id: 'idle', label: 'Idle', threads: idle });
+      return buckets;
+    }
+    const pinned = ordered.filter((t) => t.pinned);
+    const rest = ordered.filter((t) => !t.pinned);
+    const byProject = new Map<string, typeof ordered>();
     for (const thread of rest) {
       const raw = thread.projectDir?.trim();
       const label = raw
@@ -1314,7 +1330,7 @@ function CodexDotsSidebar({
       list.push(thread);
       byProject.set(label, list);
     }
-    const buckets: Array<{ id: string; label: string; threads: typeof filteredThreads }> = [];
+    const buckets: Array<{ id: string; label: string; threads: typeof ordered }> = [];
     if (pinned.length > 0) {
       buckets.push({ id: 'pinned', label: 'Pinned', threads: pinned });
     }
@@ -1322,7 +1338,7 @@ function CodexDotsSidebar({
       buckets.push({ id: `proj:${label}`, label, threads: list });
     }
     return buckets;
-  }, [filteredThreads, groupByProject, personalSessionId]);
+  }, [filteredThreads, groupBy, sortBy, personalSessionId]);
 
   return (
     <aside
@@ -1383,20 +1399,77 @@ function CodexDotsSidebar({
           </div>
         )}
 
-        <div className="flex items-center gap-1">
+        <div className="relative flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setGroupByProject((v) => !v)}
-            title={groupByProject ? '按时间分组' : '按项目工程分组'}
-            aria-pressed={groupByProject}
+            onClick={() => setFilterMenuOpen((v) => !v)}
+            title="分组与排序 (Group By / Sort By)"
+            aria-expanded={filterMenuOpen}
             className={`grid h-7 w-7 place-items-center rounded-[8px] transition-colors ${
-              groupByProject
+              filterMenuOpen || groupBy !== 'time'
                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                 : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
             }`}
           >
-            <Folder size={13} />
+            <SlidersHorizontal size={13} />
           </button>
+
+          {filterMenuOpen && (
+            <div
+              className="absolute right-0 top-[34px] z-40 w-[204px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[11.5px] text-[var(--dcc-secondary)]"
+              style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+            >
+              <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
+                Group By
+              </div>
+              {([
+                ['time', 'Time'],
+                ['project', 'Project'],
+                ['status', 'Status (Running / Idle)'],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setGroupBy(key);
+                    setFilterMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-[7px] px-2 py-1.5 text-left transition-colors ${
+                    groupBy === key
+                      ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                      : 'hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {groupBy === key && <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />}
+                </button>
+              ))}
+              <div className="mt-1.5 border-t border-[var(--dcc-divider)] px-2 pb-1 pt-2 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
+                Sort By
+              </div>
+              {([
+                ['updated', 'Last Updated'],
+                ['title', 'Title (A-Z)'],
+              ] as const).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => {
+                    setSortBy(key);
+                    setFilterMenuOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-[7px] px-2 py-1.5 text-left transition-colors ${
+                    sortBy === key
+                      ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                      : 'hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {sortBy === key && <span className="h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />}
+                </button>
+              ))}
+            </div>
+          )}
 
           <button
             type="button"

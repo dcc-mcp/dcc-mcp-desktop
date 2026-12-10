@@ -683,6 +683,9 @@ export interface WorkbenchState {
   togglePinThread: (threadId: string) => void;
 
   // Specialist Agent Creation & Feishu/DingTalk Bot Actions
+  overlayOcclusionCount: number;
+  pushOverlayOcclusion: () => void;
+  popOverlayOcclusion: () => void;
   importModalOpen: boolean;
   draftProjectDir: string;
   draftGitBranch: string;
@@ -1218,6 +1221,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   automations: [],
 
   topBannerCustomText: initialPrefs.topBannerCustomText ?? '',
+  overlayOcclusionCount: 0,
   importModalOpen: false,
   draftProjectDir: '',
   draftGitBranch: '',
@@ -1808,6 +1812,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         .catch(() => undefined);
     }
   },
+
+  pushOverlayOcclusion: () =>
+    set((s) => ({ overlayOcclusionCount: s.overlayOcclusionCount + 1 })),
+
+  popOverlayOcclusion: () =>
+    set((s) => ({ overlayOcclusionCount: Math.max(0, s.overlayOcclusionCount - 1) })),
 
   setImportModalOpen: (open) => set({ importModalOpen: open }),
 

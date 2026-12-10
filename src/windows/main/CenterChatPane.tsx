@@ -11,7 +11,9 @@ import {
   Compass,
   Copy,
   CornerUpLeft,
+  GitFork,
   Link2,
+  MoreHorizontal,
   PanelLeft,
   PanelRight,
   PanelRightOpen,
@@ -21,7 +23,10 @@ import {
   SlidersHorizontal,
   Sparkles,
   Terminal,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
+import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
@@ -157,6 +162,36 @@ const TurnItem = memo(function TurnItem({
     () => stripLeadingMetadataBlocks(turn.userText || ''),
     [turn.userText],
   );
+
+  const [speakingReply, setSpeakingReply] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+
+  const toggleReadAloud = (rawText: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      showToast('Read aloud is unavailable in this runtime');
+      return;
+    }
+    if (speakingReply) {
+      window.speechSynthesis.cancel();
+      setSpeakingReply(false);
+      playUiSound('speaker-off');
+      return;
+    }
+    const clean = rawText
+      .replace(/```[\s\S]*?```/g, ' ')
+      .replace(/[#>*_`[\]()]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!clean) return;
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(clean.slice(0, 2400));
+    utter.lang = /[\u4e00-\u9fff]/.test(clean) ? 'zh-CN' : 'en-US';
+    utter.onend = () => setSpeakingReply(false);
+    utter.onerror = () => setSpeakingReply(false);
+    playUiSound('speaker-on');
+    setSpeakingReply(true);
+    window.speechSynthesis.speak(utter);
+  };
 
   const copyText = async (text: string, kind: 'reply' | 'thought' | 'user') => {
     await navigator.clipboard.writeText(text).catch(() => undefined);
@@ -393,45 +428,105 @@ const TurnItem = memo(function TurnItem({
           </div>
         )}
 
-        {/* Quiet Action Bar */}
+        {/* Quiet Action Bar: Copy · Read Aloud · Overflow (Fork to New Chat / Quote / Expand) · Timestamp */}
         {!turn.streaming && (turn.replyMarkdown || turn.errorText) && (
-          <div className="flex items-center gap-1 px-1 text-[11.5px] text-[var(--dcc-muted)] opacity-0 transition-opacity group-hover:opacity-100">
+          <div className="relative flex items-center gap-1 px-1 text-[11.5px] text-[var(--dcc-muted)] opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
             <button
               type="button"
               onClick={() => void copyText(turn.replyMarkdown, 'reply')}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              title={copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
+              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
             >
-              {copiedKind === 'reply' ? <Check size={11.5} /> : <Copy size={11.5} />}
-              <span>{copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}</span>
+              {copiedKind === 'reply' ? <Check size={12.5} /> : <Copy size={12.5} />}
+              <span className="hidden sm:inline">
+                {copiedKind === 'reply' ? t('chat.copied') : t('chat.copyReply')}
+              </span>
             </button>
 
-            <button
-              type="button"
-              onClick={() =>
-                setQuotedSelection((turn.replyMarkdown || turn.userText).slice(0, 140))
-              }
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            >
-              <CornerUpLeft size={11.5} />
-              <span>{t('chat.quoteReply')}</span>
-            </button>
-
-            {turn.replyMarkdown.length > 120 && (
+            {turn.replyMarkdown && (
               <button
                 type="button"
-                onClick={() => {
-                  const headingMatch = turn.replyMarkdown.match(/^#+\s+(.+)$/m);
-                  const reportTitle =
-                    headingMatch?.[1]?.trim() ||
-                    turn.userText.slice(0, 26) ||
-                    '分析报告';
-                  openReportTab(reportTitle, turn.replyMarkdown);
-                }}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                onClick={() => toggleReadAloud(turn.replyMarkdown)}
+                aria-pressed={speakingReply}
+                title={speakingReply ? '停止朗读' : '朗读回复'}
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                  speakingReply
+                    ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                    : 'hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                }`}
               >
-                <PanelRightOpen size={11.5} />
-                <span>在右侧容器展开</span>
+                {speakingReply ? <VolumeX size={13} /> : <Volume2 size={13} />}
               </button>
+            )}
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setMoreMenuOpen((v) => !v)}
+                aria-expanded={moreMenuOpen}
+                title="更多操作（分支到新聊天 / 引用）"
+                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                  moreMenuOpen
+                    ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                    : 'hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                }`}
+              >
+                <MoreHorizontal size={13.5} />
+              </button>
+
+              {moreMenuOpen && (
+                <div
+                  className="absolute bottom-[32px] left-0 z-30 min-w-[168px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1 text-[12px] text-[var(--dcc-text)]"
+                  style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      void useWorkbenchStore.getState().forkTurnToThread(turn.id);
+                    }}
+                    className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)]"
+                  >
+                    <GitFork size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
+                    <span>分支到新聊天</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setQuotedSelection((turn.replyMarkdown || turn.userText).slice(0, 140));
+                    }}
+                    className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)]"
+                  >
+                    <CornerUpLeft size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
+                    <span>{t('chat.quoteReply')}</span>
+                  </button>
+                  {turn.replyMarkdown.length > 120 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false);
+                        const headingMatch = turn.replyMarkdown.match(/^#+\s+(.+)$/m);
+                        const reportTitle =
+                          headingMatch?.[1]?.trim() ||
+                          turn.userText.slice(0, 26) ||
+                          '分析报告';
+                        openReportTab(reportTitle, turn.replyMarkdown);
+                      }}
+                      className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)]"
+                    >
+                      <PanelRightOpen size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
+                      <span>在右侧容器展开</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {turn.timestamp && (
+              <span className="ml-1 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+                {turn.timestamp}
+              </span>
             )}
           </div>
         )}
