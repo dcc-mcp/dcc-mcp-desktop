@@ -45,46 +45,12 @@ import {
 } from '../../stores/useWorkbenchStore';
 import type { ChatFontPreset as ChatFontPresetId, ChatSkinId } from '../../types/workbench';
 import type { TFunction } from 'i18next';
-import {
-  deleteCueMeshLiveSession,
-  postCueMeshLiveUtterance,
-  startCueMeshLiveSession,
-  subscribeCueMeshLiveEvents,
-} from '../../api/liveCallClient';
 import { LiveCallBar } from './LiveCallBar';
-import {
-  dialVoiceCall,
-  type PeerConnectionLike,
-  type VoiceDial,
-  type VoiceDeps,
-} from '@dcc-mcp/live-call/peer';
-import {
-  appendCaption,
-  closeCallEvent,
-  contextAppendEvent,
-  mapRealtimeEvent,
-} from '@dcc-mcp/live-call/events';
+import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
-import {
-  Ringback,
-  availableStyles,
-  browserRingbackDeps,
-  nextRingbackStyle,
-  resolveRingtoneSource,
-  type RingbackStyle,
-} from '@dcc-mcp/live-call/ringback';
-import {
-  isLiveCallActive,
-  type LiveCallPhase,
-} from '@dcc-mcp/live-call/types';
-import { describeLiveCallError } from '@dcc-mcp/live-call';
+import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
 import { PhoneCall, PhoneOff } from 'lucide-react';
-
-const browserVoiceDeps: VoiceDeps = {
-  getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
-  createPeerConnection: (config) => new RTCPeerConnection(config) as unknown as PeerConnectionLike,
-};
 
 /**
  * Skin and font presets.
@@ -250,35 +216,19 @@ export function HybridComposer() {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const diskFileInputRef = useRef<HTMLInputElement | null>(null);
   const dictationRef = useRef<DictationSession | null>(null);
-  const liveCallRef = useRef<VoiceDial | null>(null);
-  const liveSessionRef = useRef<string | null>(null);
-  const liveEventsStopRef = useRef<(() => void) | null>(null);
-  const liveUtteranceTimerRef = useRef<number | null>(null);
-  const liveAudioRef = useRef<HTMLAudioElement | null>(null);
-  const [liveAudioStream, setLiveAudioStream] = useState<MediaStream | null>(null);
-  const [liveProvider, setLiveProvider] = useState<string | null>(null);
-  const [livePhase, setLivePhase] = useState<LiveCallPhase>('idle');
-  const [liveCaption, setLiveCaption] = useState('');
-  const liveCaptionRef = useRef('');
-  const liveChannelRef = useRef(false);
-  const [liveMuted, setLiveMuted] = useState(false);
-  const [ringbackStyle, setRingbackStyle] = useState<RingbackStyle>(() => {
-    const saved = typeof window !== 'undefined' ? window.localStorage.getItem('dcc.ringback') : null;
-    return saved === 'classic' || saved === 'melody' || saved === 'custom' || saved === 'off'
-      ? saved
-      : 'classic';
-  });
-  const ringbackRef = useRef<Ringback | null>(null);
-  const customRingtone = useMemo(
-    () =>
-      resolveRingtoneSource(
-        typeof window !== 'undefined' ? window.localStorage.getItem('dcc.ringtone') : null,
-      ),
-    [],
-  );
-  const ringbackStyles = useMemo(() => availableStyles(customRingtone), [customRingtone]);
-  const [liveHeard, setLiveHeard] = useState('');
-  const liveHeardRef = useRef('');
+  const {
+    phase: livePhase,
+    muted: liveMuted,
+    provider: liveProvider,
+    heard: liveHeard,
+    caption: liveCaption,
+    audioStream: liveAudioStream,
+    ringbackStyle,
+    elapsedSec: liveElapsedSec,
+    toggleCall: toggleStoreLiveCall,
+    toggleMute: toggleLiveMute,
+    cycleRingtone: cycleLiveRingtone,
+  } = useLiveCallStore();
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
@@ -567,237 +517,20 @@ export function HybridComposer() {
     });
   };
 
-  const submitLiveUtterance = useCallback((rawText: string) => {
-    const text = rawText.trim();
-    const callId = liveSessionRef.current;
-    if (!text || !callId) return;
-    liveHeardRef.current = '';
-    setLivePhase((current) => (current === 'live' ? 'thinking' : current));
-    const utteranceId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? `utt_${crypto.randomUUID()}`
-        : `utt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    void postCueMeshLiveUtterance(callId, { text, utteranceId, final: true }).catch((cause) => {
-      setLivePhase('error');
-      setLiveCaption(describeLiveCallError(cause));
+  const toggleLiveCall = useCallback(async () => {
+    const liveDccSummary =
+      instances.length > 0
+        ? `Online DCC instances: ${instances
+            .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
+            .join(', ')}`
+        : 'No DCC instances currently connected';
+    await toggleStoreLiveCall({
+      sessionId: activeThread?.cuemeshSessionId ?? null,
+      agentId: activeThread?.agentId ?? leadAgentId ?? null,
+      context: `Workspace mode: ${workspaceMode}; ${liveDccSummary}`,
+      channelNotOpenMessage: t('liveCall.channelNotOpen'),
     });
-  }, []);
-
-  /**
-   * Start or end a live call backed by CueMesh's `/api/v1/live/sessions`.
-   *
-   * The call binds directly to the active CueMesh session so conversation
-   * history, memory, tools, and approvals are inherited automatically.
-   */
-  const toggleLiveCall = async () => {
-    if (liveCallRef.current) {
-      if (liveUtteranceTimerRef.current !== null) {
-        window.clearTimeout(liveUtteranceTimerRef.current);
-        liveUtteranceTimerRef.current = null;
-      }
-      liveEventsStopRef.current?.();
-      liveEventsStopRef.current = null;
-      liveCallRef.current.sendEvent(closeCallEvent());
-      liveCallRef.current.close();
-      liveCallRef.current = null;
-      const callId = liveSessionRef.current;
-      liveSessionRef.current = null;
-      ringbackRef.current?.stop();
-      setLiveAudioStream(null);
-      setLiveProvider(null);
-      setLivePhase('idle');
-      setLiveCaption('');
-      setLiveHeard('');
-      liveHeardRef.current = '';
-      liveCaptionRef.current = '';
-      if (callId) await deleteCueMeshLiveSession(callId);
-      return;
-    }
-
-    setLivePhase('connecting');
-    setLiveCaption('');
-    setLiveHeard('');
-    liveHeardRef.current = '';
-    liveCaptionRef.current = '';
-    try {
-      ringbackRef.current ??= new Ringback(browserRingbackDeps());
-      ringbackRef.current.setSource(customRingtone);
-      ringbackRef.current.start(ringbackStyle);
-    } catch {
-      // Audio may be blocked before the first gesture; dialling still proceeds.
-    }
-    try {
-      const dialed = await dialVoiceCall(browserVoiceDeps, {
-        onRemoteTrack: (track) => {
-          const element = liveAudioRef.current;
-          if (!element) return;
-          const stream = new MediaStream();
-          stream.addTrack(track as MediaStreamTrack);
-          element.srcObject = stream;
-          void element.play().catch(() => undefined);
-        },
-        onRealtimeEvent: (event) => {
-          console.debug('[live-call] frame', event);
-          const mapped = mapRealtimeEvent(event);
-          if (!mapped) return;
-          if (mapped.kind === 'userCaption') {
-            liveHeardRef.current = appendCaption(liveHeardRef.current, mapped.delta, 160);
-            setLiveHeard(liveHeardRef.current);
-            if (liveUtteranceTimerRef.current !== null) {
-              window.clearTimeout(liveUtteranceTimerRef.current);
-            }
-            liveUtteranceTimerRef.current = window.setTimeout(() => {
-              liveUtteranceTimerRef.current = null;
-              if (liveHeardRef.current.trim()) {
-                submitLiveUtterance(liveHeardRef.current);
-              }
-            }, 1200);
-            return;
-          }
-          if (mapped.kind === 'userFinal') {
-            if (liveUtteranceTimerRef.current !== null) {
-              window.clearTimeout(liveUtteranceTimerRef.current);
-              liveUtteranceTimerRef.current = null;
-            }
-            setLiveHeard(mapped.text);
-            submitLiveUtterance(mapped.text);
-            return;
-          }
-          if (mapped.kind === 'agentCaption') {
-            liveCaptionRef.current = appendCaption(liveCaptionRef.current, mapped.delta);
-            setLiveCaption(liveCaptionRef.current);
-            return;
-          }
-          if (mapped.kind === 'closed') {
-            ringbackRef.current?.stop();
-            setLivePhase('ended');
-            return;
-          }
-          if (mapped.kind === 'error') {
-            ringbackRef.current?.stop();
-            setLivePhase('error');
-            setLiveCaption(mapped.message);
-          }
-        },
-        onEventsChannelOpen: () => {
-          liveChannelRef.current = true;
-        },
-        onConnectionState: (state) => {
-          if (state === 'connected') {
-            ringbackRef.current?.stop();
-            setLivePhase('live');
-          }
-          if (state === 'failed') {
-            ringbackRef.current?.stop();
-            setLivePhase('error');
-          }
-          if (state === 'closed') {
-            ringbackRef.current?.stop();
-            setLivePhase('ended');
-          }
-        },
-      });
-      liveCallRef.current = dialed;
-      setLiveAudioStream(dialed.stream as unknown as MediaStream);
-      const liveDccSummary =
-        instances.length > 0
-          ? `Online DCC instances: ${instances
-              .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
-              .join(', ')}`
-          : 'No DCC instances currently connected';
-      const started = await startCueMeshLiveSession({
-        sdp: dialed.offerSdp,
-        sessionId: activeThread?.cuemeshSessionId ?? null,
-        agentId: activeThread?.agentId ?? leadAgentId ?? null,
-        provider: 'auto',
-        source: 'desktop',
-        context: `Workspace mode: ${workspaceMode}; ${liveDccSummary}`,
-      });
-      liveSessionRef.current = started.callId;
-      setLiveProvider(started.provider);
-      console.info('[live-call] connected', {
-        callId: started.callId,
-        sessionId: started.sessionId,
-        agentId: started.agentId,
-        provider: started.provider,
-        contextReceipt: started.contextReceipt,
-      });
-      await dialed.applyAnswer(started.sdp);
-      ringbackRef.current?.stop();
-      setLivePhase('live');
-
-      liveEventsStopRef.current = subscribeCueMeshLiveEvents(started.callId, (ev) => {
-        if (ev.event === 'live.reply.delta') {
-          const delta = typeof ev.data.delta === 'string' ? ev.data.delta : '';
-          if (delta) {
-            setLivePhase('live');
-            liveCaptionRef.current = appendCaption(liveCaptionRef.current, delta);
-            setLiveCaption(liveCaptionRef.current);
-          }
-        } else if (ev.event === 'live.reply.done') {
-          const text = typeof ev.data.text === 'string' ? ev.data.text : '';
-          setLivePhase('live');
-          if (text) {
-            liveCaptionRef.current = text.slice(-240);
-            setLiveCaption(liveCaptionRef.current);
-            // Push the real CueMesh agent's tool/query result onto the WebRTC
-            // `oai-events` channel so the voice model speaks the actual answer.
-            liveCallRef.current?.sendEvent(
-              contextAppendEvent(`[CueMesh Agent Result — speak this concisely to the user]: ${text}`),
-            );
-          }
-        } else if (ev.event === 'live.closed') {
-          ringbackRef.current?.stop();
-          setLivePhase('ended');
-        }
-      });
-
-      window.setTimeout(() => {
-        const active = liveCallRef.current;
-        if (!active || active.eventsChannelState() === 'open') return;
-        setLiveCaption(`${t('liveCall.channelNotOpen')} (${active.eventsChannelState()})`);
-      }, 6000);
-    } catch (error) {
-      liveEventsStopRef.current?.();
-      liveEventsStopRef.current = null;
-      liveCallRef.current?.close();
-      liveCallRef.current = null;
-      liveSessionRef.current = null;
-      ringbackRef.current?.stop();
-      setLiveAudioStream(null);
-      setLiveProvider(null);
-      setLivePhase('error');
-      setLiveCaption(describeLiveCallError(error));
-    }
-  };
-
-  const toggleLiveMute = useCallback(() => {
-    setLiveMuted((current) => {
-      const next = !current;
-      liveCallRef.current?.setMuted(next);
-      return next;
-    });
-  }, []);
-
-  const cycleLiveRingtone = useCallback(() => {
-    setRingbackStyle((current) => {
-      const next = nextRingbackStyle(current, ringbackStyles);
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem('dcc.ringback', next);
-      }
-      ringbackRef.current?.stop();
-      if (livePhase === 'connecting' && next !== 'off') {
-        try {
-          ringbackRef.current ??= new Ringback(browserRingbackDeps());
-          ringbackRef.current.setSource(customRingtone);
-          ringbackRef.current.start(next);
-        } catch {
-          // Ignore audio play restriction.
-        }
-      }
-      return next;
-    });
-  }, [customRingtone, livePhase, ringbackStyles]);
+  }, [activeThread?.agentId, activeThread?.cuemeshSessionId, instances, leadAgentId, t, toggleStoreLiveCall, workspaceMode]);
 
   // Ctrl/⌘+Shift+M mutes, Ctrl/⌘+Shift+H hangs up — the same bindings
   // OpenMausBot uses, so the gesture carries over between tools.
@@ -813,16 +546,6 @@ export function HybridComposer() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [livePhase, toggleLiveCall, toggleLiveMute]);
-  useEffect(
-    () => () => {
-      if (liveUtteranceTimerRef.current !== null) {
-        window.clearTimeout(liveUtteranceTimerRef.current);
-      }
-      liveEventsStopRef.current?.();
-      ringbackRef.current?.stop();
-    },
-    [],
-  );
 
   const currentModelObj =
     modelCatalog.models.find((m) => m.value === modelCatalog.currentModel) ??
@@ -1040,10 +763,6 @@ export function HybridComposer() {
           </div>
         )}
 
-        {/* Remote call audio. Without this element the model's voice is
-            negotiated but never played. */}
-        <audio ref={liveAudioRef} autoPlay playsInline className="hidden" />
-
         <LiveCallBar
           phase={livePhase}
           muted={liveMuted}
@@ -1053,6 +772,7 @@ export function HybridComposer() {
           caption={liveCaption}
           ringbackStyle={ringbackStyle}
           audioStream={liveAudioStream}
+          elapsedSec={liveElapsedSec}
           onToggleMute={toggleLiveMute}
           onCycleRingtone={cycleLiveRingtone}
           onHangUp={() => void toggleLiveCall()}

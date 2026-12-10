@@ -33,18 +33,51 @@ pub fn is_trusted_app_origin(uri: &str) -> bool {
 #[cfg(target_os = "windows")]
 pub fn install<R: Runtime>(window: &WebviewWindow<R>) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2, ICoreWebView2PermissionRequestedEventArgs,
-        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION, COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
-        COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        ICoreWebView2, ICoreWebView2PermissionRequestedEventArgs, ICoreWebView2Profile4,
+        ICoreWebView2_13, COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
     };
-    use webview2_com::PermissionRequestedEventHandler;
-    use windows_core::PWSTR;
+    use webview2_com::{
+        PermissionRequestedEventHandler, SetPermissionStateCompletedHandler,
+    };
+    use windows_core::{Interface, HSTRING, PWSTR};
 
     let _ = window.with_webview(|webview| unsafe {
         let controller = webview.controller();
         let Ok(core) = controller.CoreWebView2() else {
             return;
         };
+
+        // 1. Proactively override any previously cached "Denied" permission in
+        //    the WebView2 profile for our trusted local app origins.
+        if let Ok(core13) = core.cast::<ICoreWebView2_13>() {
+            if let Ok(profile) = core13.Profile() {
+                if let Ok(profile4) = profile.cast::<ICoreWebView2Profile4>() {
+                    for origin in [
+                        "http://tauri.localhost",
+                        "https://tauri.localhost",
+                        "http://127.0.0.1:1420",
+                        "http://localhost:1420",
+                    ] {
+                        let origin_h = HSTRING::from(origin);
+                        for kind in [
+                            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE,
+                            COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION,
+                        ] {
+                            let done = SetPermissionStateCompletedHandler::create(Box::new(|_| Ok(())));
+                            let _ = profile4.SetPermissionState(
+                                kind,
+                                &origin_h,
+                                COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+                                &done,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Also auto-allow fresh runtime permission prompts for trusted app origins.
         let mut token = 0i64;
         let handler = PermissionRequestedEventHandler::create(Box::new(
             move |_sender: Option<ICoreWebView2>,

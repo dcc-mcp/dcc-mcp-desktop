@@ -18,6 +18,7 @@ interface LiveCallBarProps {
   caption: string;
   ringbackStyle: RingbackStyle;
   audioStream: MediaStream | null;
+  elapsedSec: number;
   onToggleMute: () => void;
   onCycleRingtone: () => void;
   onHangUp: () => void;
@@ -148,25 +149,12 @@ export function LiveCallBar({
   caption,
   ringbackStyle,
   audioStream,
+  elapsedSec,
   onToggleMute,
   onCycleRingtone,
   onHangUp,
 }: LiveCallBarProps) {
   const { t } = useTranslation();
-  const [elapsedSec, setElapsedSec] = useState(0);
-
-  useEffect(() => {
-    if (phase !== 'live' && phase !== 'thinking') {
-      if (phase === 'idle' || phase === 'connecting') {
-        setElapsedSec(0);
-      }
-      return undefined;
-    }
-    const timer = window.setInterval(() => {
-      setElapsedSec((s) => s + 1);
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [phase]);
 
   if (!isLiveCallVisible(phase)) return null;
 
