@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
   Bell,
@@ -61,7 +61,15 @@ import {
 } from '../../stores/useWorkbenchStore';
 import { isProactiveThread } from '../../lib/autonomy';
 import { isOrphanEmptySideThread } from '../../lib/threadLifecycle';
+import { useTimelineSynchronizedAnimations } from '../../lib/animationTimelineSync';
 import type { CueMeshAgentProfile } from '../../types/workbench';
+
+/** Synchronized running spinner so all active sidebar rows step in phase. */
+function SyncedSpinner({ size, className }: { size: number; className: string }) {
+  const ref = useRef<SVGSVGElement | null>(null);
+  useTimelineSynchronizedAnimations(ref);
+  return <Loader2 ref={ref} size={size} className={className} />;
+}
 
 function formatShortThreadTime(iso?: string): string {
   if (!iso) return '';
@@ -189,6 +197,8 @@ function MuseSidebar({
     setTheme,
     setRailView,
     selectThread,
+    prefetchThread,
+    cancelPrefetchThread,
     createNewThread,
     togglePinThread,
     renameThread,
@@ -524,10 +534,14 @@ function MuseSidebar({
                           setRailView('home');
                           void selectThread(th.id);
                         }}
+                        onMouseEnter={() => prefetchThread(th.id)}
+                        onFocus={() => prefetchThread(th.id)}
+                        onMouseLeave={() => cancelPrefetchThread(th.id)}
+                        onBlur={() => cancelPrefetchThread(th.id)}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       >
                         {th.running ? (
-                          <Loader2 size={12} className="shrink-0 animate-spin text-[#3b82f6]" />
+                          <SyncedSpinner size={12} className="shrink-0 animate-spin text-[#3b82f6]" />
                         ) : isLiveNow ? (
                           <AudioLines size={12.5} className="shrink-0 animate-pulse text-[#22c55e]" />
                         ) : isVoice ? (
@@ -1438,6 +1452,8 @@ function CodexDotsSidebar({
     setRailView,
     setSidebarQuery,
     selectThread,
+    prefetchThread,
+    cancelPrefetchThread,
     createNewThread,
     togglePinThread,
     renameThread,
@@ -2042,10 +2058,14 @@ function CodexDotsSidebar({
                             setRailView('home');
                             void selectThread(th.id);
                           }}
+                          onMouseEnter={() => prefetchThread(th.id)}
+                          onFocus={() => prefetchThread(th.id)}
+                          onMouseLeave={() => cancelPrefetchThread(th.id)}
+                          onBlur={() => cancelPrefetchThread(th.id)}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
                           {th.running ? (
-                            <Loader2
+                            <SyncedSpinner
                               size={12.5}
                               className="shrink-0 animate-spin text-[#3b82f6]"
                             />

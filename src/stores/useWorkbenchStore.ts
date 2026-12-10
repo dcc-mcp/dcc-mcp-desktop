@@ -26,6 +26,12 @@ import {
   isRawSessionIdTitle,
   shouldSuppressRepeatStop,
 } from '../lib/threadLifecycle';
+import { planPostRunRefresh } from '../lib/eventInvalidation';
+import {
+  selectEvictableThreadIds,
+  touchRecentThreadOrder,
+} from '../lib/threadDetailRetention';
+import { ThreadPrefetchManager } from '../lib/threadPrefetch';
 import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
@@ -498,6 +504,11 @@ export function resolveAgentDisplayName(state: {
 }
 
 const activeRunControllers = new Map<string, AbortController>();
+let recentThreadVisitOrder: string[] = [];
+const sessionPrefetcher = new ThreadPrefetchManager(async (sessionId, signal) => {
+  const hist = await cuemeshClient.getSessionMessages(sessionId).catch(() => null);
+  return signal.aborted ? null : hist;
+});
 
 export interface WorkbenchState {
   // Navigation & layout
@@ -690,6 +701,8 @@ export interface WorkbenchState {
   startFreshSession: (threadId?: string) => Promise<void>;
   retryFailedTurn: (turnId: string) => Promise<void>;
   selectThread: (threadId: string) => Promise<void>;
+  prefetchThread: (threadId: string) => void;
+  cancelPrefetchThread: (threadId: string) => void;
   setSidebarQuery: (q: string) => void;
   togglePinThread: (threadId: string) => void;
   renameThread: (threadId: string, title: string) => Promise<void>;
@@ -2057,6 +2070,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const targetId = threadId || get().activeThreadId;
     const thread = get().threads.find((t) => t.id === targetId);
     if (!thread) return;
+    sessionPrefetcher.invalidate(thread.cuemeshSessionId);
     if (thread.running) {
       get().showToast(
         i18n.t('chat.startFreshBusy', 'Please wait for or stop the current run before starting fresh'),
@@ -2148,17 +2162,32 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   selectThread: async (threadId) => {
     const thread = get().threads.find((t) => t.id === threadId);
     if (!thread) return;
-    set((s) => ({
-      activeThreadId: threadId,
-      activeAgentId: thread.agentId,
-      railView: 'home',
-      // Discard abandoned blank New Chat drafts when switching to an existing conversation.
-      threads: thread.isDraft ? s.threads : s.threads.filter((t) => !t.isDraft || t.id === threadId),
-    }));
+    recentThreadVisitOrder = touchRecentThreadOrder(recentThreadVisitOrder, threadId);
+    sessionPrefetcher.cancel(thread.cuemeshSessionId);
+    set((s) => {
+      const kept = thread.isDraft
+        ? s.threads
+        : s.threads.filter((t) => !t.isDraft || t.id === threadId);
+      const evictIds = selectEvictableThreadIds(kept, {
+        activeThreadId: threadId,
+        recentOrder: recentThreadVisitOrder,
+      });
+      return {
+        activeThreadId: threadId,
+        activeAgentId: thread.agentId,
+        railView: 'home',
+        // Discard abandoned blank New Chat drafts and release cached turns on stale inactive threads.
+        threads:
+          evictIds.size === 0
+            ? kept
+            : kept.map((t) => (evictIds.has(t.id) ? { ...t, turns: [] } : t)),
+      };
+    });
     if (thread.isDraft) return;
-    const hist = await cuemeshClient
-      .getSessionMessages(thread.cuemeshSessionId)
-      .catch(() => null);
+    const prefetched = sessionPrefetcher.consume(thread.cuemeshSessionId);
+    const hist =
+      prefetched ??
+      (await cuemeshClient.getSessionMessages(thread.cuemeshSessionId).catch(() => null));
     if (hist) {
       const turns = parsePersistedMessagesToTurns(hist.messages, thread.agentId);
       const agentObj = get().cuemeshAgents.find((a) => a.id === thread.agentId);
@@ -2187,6 +2216,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       thread.cuemeshSessionId,
     );
     set({ modelCatalog: catalog });
+  },
+
+  prefetchThread: (threadId) => {
+    const state = get();
+    if (!threadId || threadId === state.activeThreadId) return;
+    const thread = state.threads.find((t) => t.id === threadId);
+    if (!thread || thread.isDraft || !thread.cuemeshSessionId) return;
+    if (thread.turns.length > 0) return;
+    sessionPrefetcher.schedule(thread.cuemeshSessionId);
+  },
+
+  cancelPrefetchThread: (threadId) => {
+    const thread = get().threads.find((t) => t.id === threadId);
+    if (!thread?.cuemeshSessionId) return;
+    sessionPrefetcher.cancel(thread.cuemeshSessionId);
   },
 
   setSidebarQuery: (sidebarQuery) => set({ sidebarQuery }),
@@ -2224,6 +2268,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().showToast(i18n.t('threadMenu.cannotDeleteInbox', 'Primary inbox cannot be deleted'));
       return;
     }
+    sessionPrefetcher.invalidate(target.cuemeshSessionId);
     try {
       await cuemeshClient.deleteSession(target.cuemeshSessionId);
     } catch {
@@ -3248,12 +3293,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         speakCompanionReply(completedReplyText.slice(0, 220), get().locale);
       }
 
-      // Refresh runtime config (in case Agent updated reply language / preferences via MCP), live DCC scenes, memory & trace logs
-      void get().refreshRuntimeConfig();
-      void get().refreshLiveDccsAndFiles();
-      void get().refreshSceneOutliner(get().sceneOutlinerDcc, true);
-      void get().refreshPersonalMemory();
-      void get().refreshTraceLogs(get().traceLogCategory);
+      // Event-scoped incremental invalidation: only refresh workbench slices touched by this turn.
+      const completedTurn = get()
+        .threads.find((t) => t.id === thread!.id)
+        ?.turns.find((tr) => tr.id === turnId);
+      const refreshPlan = planPostRunRefresh({
+        steps: completedTurn?.steps ?? [],
+        replyMarkdown: completedReplyText,
+        isPersonalThread: thread!.cuemeshSessionId.startsWith('personal_'),
+      });
+      if (refreshPlan.refreshLiveDccsAndFiles) {
+        void get().refreshLiveDccsAndFiles();
+        void get().refreshSceneOutliner(get().sceneOutlinerDcc, true);
+      }
+      if (refreshPlan.refreshPersonalMemory) {
+        void get().refreshPersonalMemory();
+      }
+      if (refreshPlan.refreshAutomations) {
+        void get().refreshAutomations();
+      }
+      if (
+        refreshPlan.refreshLiveDccsAndFiles ||
+        refreshPlan.refreshPersonalMemory ||
+        refreshPlan.refreshAutomations
+      ) {
+        void get().refreshRuntimeConfig();
+        void get().refreshTraceLogs(get().traceLogCategory);
+      }
 
       // Drain next queued prompt automatically!
       const nextQueued = get().queuedPrompts[0];
@@ -4643,8 +4709,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               }),
             }));
             void get().syncPersonalTimeline();
-            void get().refreshLiveDccsAndFiles();
-            void get().refreshPersonalMemory();
+            const remoteTurn = get()
+              .threads.find((t) => t.id === 'personal_voxy-lead')
+              ?.turns.find((tr) => tr.runId === remoteRunId);
+            const remotePlan = planPostRunRefresh({
+              steps: remoteTurn?.steps ?? [],
+              replyMarkdown: finalRun.output || '',
+              isPersonalThread: true,
+            });
+            if (remotePlan.refreshLiveDccsAndFiles) {
+              void get().refreshLiveDccsAndFiles();
+            }
+            if (remotePlan.refreshPersonalMemory) {
+              void get().refreshPersonalMemory();
+            }
+            if (remotePlan.refreshAutomations) {
+              void get().refreshAutomations();
+            }
           })
           .catch(() => {
             activeRunControllers.delete(remoteRunId);

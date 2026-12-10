@@ -2,6 +2,7 @@ import {
   Children,
   isValidElement,
   memo,
+  useDeferredValue,
   useEffect,
   useMemo,
   useRef,
@@ -42,6 +43,8 @@ import {
   openExternalUrl,
 } from '../api/workbenchCommands';
 import { parseRichRefUri } from '../lib/richRefs';
+import { useSmoothStreamedText } from '../hooks/useSmoothStreamedText';
+import { useThrottledStreamingValue } from '../hooks/useThrottledStreamingValue';
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
 import {
   AgUiInteractiveCard,
@@ -53,6 +56,7 @@ import { DccBrandLogo } from './DccBrandLogo';
 export interface RichMarkdownProps {
   content: string;
   variant?: 'assistant' | 'user';
+  streaming?: boolean;
   onOpenFile?: (filePath: string) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
   onDccDeepLink?: (uri: string) => void;
@@ -606,12 +610,14 @@ function DccObjectToken({
 function CodeBlockCard({
   lang,
   code,
+  streaming = false,
   onSelectAgUiChoice,
   onOpenFile,
   onOpenWebLink,
 }: {
   lang: string;
   code: string;
+  streaming?: boolean;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
   onOpenFile?: (filePath: string) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
@@ -619,6 +625,7 @@ function CodeBlockCard({
   const [copied, setCopied] = useState(false);
   const [wrapLines, setWrapLines] = useState(true);
   const lowLang = lang.toLowerCase();
+  const displayCode = useThrottledStreamingValue(code, streaming, 160);
 
   if (lowLang.startsWith('gfm-callout-')) {
     const kind = lowLang.replace('gfm-callout-', '').toUpperCase();
@@ -720,7 +727,7 @@ function CodeBlockCard({
     window.setTimeout(() => setCopied(false), 1500);
   };
 
-  const lines = useMemo(() => code.split('\n'), [code]);
+  const lines = useMemo(() => displayCode.split('\n'), [displayCode]);
   const showLineNumbers = lines.length >= 4;
 
   return (
@@ -789,6 +796,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   const {
     content,
     variant = 'assistant',
+    streaming = false,
     onOpenFile,
     onOpenWebLink,
     onDccDeepLink,
@@ -797,6 +805,12 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
     onQuoteImageToChat,
     onSelectAgUiChoice,
   } = props;
+
+  const smoothContent = useSmoothStreamedText(content || '', streaming);
+  const deferredContent = useDeferredValue(smoothContent);
+  const renderContent = streaming ? deferredContent : content;
+  const streamingRef = useRef(streaming);
+  streamingRef.current = streaming;
 
   // Keep callback handlers in a mutable ref so `components` inside `useMemo(..., [])` NEVER changes reference
   // across parent re-renders — preventing ReactMarkdown from unmounting/remounting `<video>` and `<img>` cards!
@@ -824,12 +838,12 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   const normalizedContent = useMemo(
     () =>
       preprocessMarkdownForAst(
-        (content || '')
+        (renderContent || '')
           .replace(/\[(?:AUTONOMY_DONE|AUTONOMY_TASK|MEMORY_REMEMBER):[^\]]*\]/gi, '')
           .replace(/^\s*\[HEARTBEAT_OK\]\s*$/gim, '')
           .trim(),
       ),
-    [content],
+    [renderContent],
   );
 
   const autoEchoImages = useMemo(() => {
@@ -902,6 +916,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             <CodeBlockCard
               lang={lang}
               code={rawCode}
+              streaming={streamingRef.current}
               onSelectAgUiChoice={(v, m) => cbRef.current.onSelectAgUiChoice?.(v, m)}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}

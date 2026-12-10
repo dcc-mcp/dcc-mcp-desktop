@@ -432,6 +432,7 @@ const TurnItem = memo(function TurnItem({
             {turn.replyMarkdown && (
               <RichMarkdown
                 content={turn.replyMarkdown}
+                streaming={turn.streaming}
                 onOpenFile={async (filePath) => {
                   const media = resolvePreviewableMediaUrl(filePath);
                   if (media) {
@@ -752,10 +753,28 @@ export function CenterChatPane() {
   }, [syncPersonalTimeline]);
 
   const lastTurnReplyLen = turns[turns.length - 1]?.replyMarkdown.length ?? 0;
+  const prevTurnCountRef = useRef(turns.length);
+  const pinnedToBottomRef = useRef(true);
+
   useEffect(() => {
     const el = scrollRef.current;
-    if (el) {
+    if (!el) return undefined;
+    const onScroll = () => {
+      const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
+      pinnedToBottomRef.current = distanceFromBottom <= 88;
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const addedTurn = turns.length > prevTurnCountRef.current;
+    prevTurnCountRef.current = turns.length;
+    if (addedTurn || pinnedToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
+      pinnedToBottomRef.current = true;
     }
   }, [turns.length, lastTurnReplyLen]);
 
