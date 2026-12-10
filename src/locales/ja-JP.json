@@ -385,7 +385,10 @@
     "muteSpeaker": "スピーカーをミュート",
     "unmuteSpeaker": "スピーカーのミュート解除",
     "speakerMuted": "スピーカーオフ",
-    "speakerOn": "スピーカー"
+    "speakerOn": "スピーカー",
+    "silentTextMode": "テキスト",
+    "silentTextHint": "スピーカー消音中 — 応答はここにリアルタイム文字出力されます",
+    "waitingReply": "聞き取り中 — 音声の応答がここに表示されます。"
   },
   "projectBar": {
     "thisComputer": "このコンピュータ",
@@ -395,7 +398,11 @@
     "worktreePlaceholder": "任意の Worktree パス",
     "clear": "クリア",
     "apply": "適用",
-    "recent": "最近"
+    "recent": "最近",
+    "pathPlaceholder": "フォルダパスを検索または貼り付け...",
+    "locationPlaceholder": "場所を絞り込み...",
+    "cloud": "クラウド",
+    "defaultEnv": "デフォルト環境"
   },
   "importer": {
     "buttonLabel": "インポート",
@@ -418,7 +425,15 @@
   "browser": {
     "askElement": "Agent に質問",
     "askElementHint": "Web 要素を指定してコメント・質問・修正依頼 (Ctrl+Shift+.)",
-    "commentPinned": "Web 要素のコメントを Agent 入力欄に追加しました"
+    "commentPinned": "Web 要素のコメントを Agent 入力欄に追加しました",
+    "loadingPage": "{{host}} を読み込み中…"
+  },
+  "lifecycle": {
+    "startingTitle": "{{agent}} を起動中…",
+    "startingSubtitle": "CueMesh コントロールプレーンと DCC-MCP ゲートウェイを起動しています…",
+    "syncingBanner": "最新の会話とワークスペースを同期中…",
+    "goodbyeTitle": "またね",
+    "goodbyeSubtitle": "Agent のメモリを保存してローカルサービスを終了しています…"
   },
   "ringtone": {
     "title": "通話メロディ",
@@ -509,4 +524,4 @@
     "max": "最大",
     "standard": "標準推論"
   }
-}
+}

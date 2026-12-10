@@ -30,6 +30,7 @@ import {
   requestDesktopWindowClose,
   useDesktopExitModalOpen,
 } from '../../components/shell/DesktopExitPrompt';
+import { AppLifecycleOverlay } from '../../components/shell/AppLifecycleOverlay';
 import {
   MobileBottomNav,
   type MobilePrimaryTab,
@@ -679,6 +680,7 @@ export default function MainWorkbench() {
       <MuseGoalsDrawer />
       <WorkspaceFilePickerModal />
       <DesktopExitPromptModal />
+      <AppLifecycleOverlay />
 
       {/* Full-Resolution Inline Render Lightbox */}
       {lightboxImageUrl && (

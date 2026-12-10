@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Minimize2, Power, ShieldCheck, X } from 'lucide-react';
 import { isTauriRuntime, quitApp, windowHide } from '../../api/workbenchCommands';
+import { playUiSound } from '../../lib/uiSounds';
+import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+
+async function performGracefulPetQuit(): Promise<void> {
+  notifyModal('closed');
+  useWorkbenchStore.getState().setExitingState('quitting');
+  playUiSound('call-end');
+  await new Promise<void>((resolve) => window.setTimeout(resolve, 420));
+  await quitApp();
+}
 
 export type DesktopCloseBehavior = 'ask' | 'minimize_to_tray' | 'quit_app';
 
@@ -54,7 +64,7 @@ export function requestDesktopWindowClose(): void {
     return;
   }
   if (behavior === 'quit_app') {
-    void quitApp();
+    void performGracefulPetQuit();
     return;
   }
   notifyModal('close_choice');
@@ -120,7 +130,7 @@ export function DesktopExitPromptModal() {
       setDesktopCloseBehavior('quit_app');
     }
     setQuitting(true);
-    await quitApp();
+    await performGracefulPetQuit();
   };
 
   return (

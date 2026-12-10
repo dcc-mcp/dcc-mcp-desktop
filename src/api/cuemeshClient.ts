@@ -477,8 +477,46 @@ export class CueMeshClient {
       }
     };
 
-    // 0. Native Tauri host discovery (reads ~/.codex/models_cache.json + ~/.codex/config.toml
-    //    and ~/.claude/settings.json directly without requiring the dev bridge server).
+    // 0. If the selected agent is a CueMesh direct API / custom runtime (not Codex/Claude CLI)
+    //    and no CLI backend override was requested, query CueMesh run-options first so direct
+    //    OpenAI-compatible / Anthropic API / proxy agents expose their configured models.
+    const isCliHostAgent =
+      Boolean(backendOverride) ||
+      !agentId ||
+      /codex|claude/i.test(agentId);
+    if (!isCliHostAgent) {
+      try {
+        const { data } = await this.requestJson<{
+          models?: string[];
+          model_labels?: Record<string, string>;
+          efforts?: string[];
+          tiers?: string[];
+        }>(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`);
+        if (Array.isArray(data?.models) && data.models.length > 0) {
+          const labels = data.model_labels ?? {};
+          const models = data.models.map((m) => ({ value: m, label: labels[m] || m }));
+          const saved = resolveSavedModel(agentId, models);
+          const efforts = (data.efforts ?? ['low', 'medium', 'high']).map((e) => ({
+            value: e,
+            label: e,
+          }));
+          return {
+            source: 'run_options',
+            models,
+            currentModel: saved || models[0].value,
+            efforts,
+            currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
+            tiers: data.tiers ?? ['standard'],
+            currentTier: data.tiers?.[0] || 'standard',
+          };
+        }
+      } catch {
+        // Fall through to native host discovery
+      }
+    }
+
+    // 1. Native Tauri host discovery (reads ~/.codex/config.toml `model_catalog_json` +
+    //    `models_cache.json`, ~/.claude/settings.json, and loopback proxy `/models`).
     const nativeCatalog = await discoverHostModelsNative(backendOverride);
     if (nativeCatalog && Array.isArray(nativeCatalog.models) && nativeCatalog.models.length > 0) {
       const bk = backendOverride || nativeCatalog.backend || 'codex';

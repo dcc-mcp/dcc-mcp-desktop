@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  ArrowRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -53,11 +54,8 @@ function shortFolderName(path: string): string {
 }
 
 /**
- * Codex / Antigravity-style Workspace & Git Context strip docked above the composer.
- * - `This Computer` host pill
- * - `📁 <project>` popover: pick from recent projects, open native OS folder picker, or paste a path
- * - `⎇ <branch>` popover: automatically inspects local Git branches & worktrees for the chosen folder
- * - `Import` button: read-only Codex / Claude Code / Antigravity session & memory importer
+ * Refined Codex / Antigravity-style Workspace & Git Context strip docked above the composer.
+ * Uses borderless ghost triggers that stay quiet until hovered or bound to a workspace.
  */
 export function ProjectContextBar() {
   const { t } = useTranslation();
@@ -95,10 +93,9 @@ export function ProjectContextBar() {
 
   const [locationMenuOpen, setLocationMenuOpen] = useState(false);
   const [locationQuery, setLocationQuery] = useState('');
-  const [workLocations, setWorkLocations] = useState<WorkLocationTarget[]>([
-    { id: 'local', kind: 'local', label: '此计算机', online: true },
-    { id: 'cloud', kind: 'cloud', label: '云端', subtitle: '默认环境', online: true },
-  ]);
+  const [remotePeers, setRemotePeers] = useState<WorkLocationTarget[]>([]);
+  const [cloudSubtitle, setCloudSubtitle] = useState<string | null>(null);
+  const [cloudOnline, setCloudOnline] = useState(false);
   const [activeLocationId, setActiveLocationId] = useState<string>('local');
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
@@ -108,6 +105,26 @@ export function ProjectContextBar() {
 
   useOverlayOcclusion(locationMenuOpen || projectMenuOpen || branchMenuOpen);
 
+  const workLocations = useMemo<WorkLocationTarget[]>(
+    () => [
+      {
+        id: 'local',
+        kind: 'local',
+        label: t('projectBar.thisComputer', 'This Computer'),
+        online: true,
+      },
+      {
+        id: 'cloud',
+        kind: 'cloud',
+        label: t('projectBar.cloud', 'Cloud'),
+        subtitle: cloudSubtitle || t('projectBar.defaultEnv', 'Default environment'),
+        online: cloudOnline,
+      },
+      ...remotePeers,
+    ],
+    [t, cloudSubtitle, cloudOnline, remotePeers],
+  );
+
   // Discover remote federated / relay compute hosts from CueMesh when opening Work Location menu.
   useEffect(() => {
     if (!locationMenuOpen) return;
@@ -115,38 +132,38 @@ export function ProjectContextBar() {
     const origin = resolveCueMeshOrigin();
     void loopbackAwareFetch(`${origin}/api/v1/relay/status`)
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { peers?: Array<{ node_id?: string; label?: string; online?: boolean }>; cloud_url?: string } | null) => {
-        if (cancelled || !data) return;
-        const base: WorkLocationTarget[] = [
-          { id: 'local', kind: 'local', label: t('projectBar.thisComputer', 'This Computer'), online: true },
-          {
-            id: 'cloud',
-            kind: 'cloud',
-            label: 'Cloud',
-            subtitle: data.cloud_url ? data.cloud_url.replace(/^https?:\/\//, '') : 'Default Environment',
-            online: Boolean(data.cloud_url),
-          },
-        ];
-        if (Array.isArray(data.peers)) {
-          for (const peer of data.peers) {
-            const id = peer.node_id || peer.label;
-            if (!id) continue;
-            base.push({
-              id: `remote:${id}`,
-              kind: 'remote',
-              label: peer.label || id,
-              subtitle: peer.node_id,
-              online: peer.online !== false,
-            });
+      .then(
+        (
+          data: {
+            peers?: Array<{ node_id?: string; label?: string; online?: boolean }>;
+            cloud_url?: string;
+          } | null,
+        ) => {
+          if (cancelled || !data) return;
+          setCloudSubtitle(data.cloud_url ? data.cloud_url.replace(/^https?:\/\//, '') : null);
+          setCloudOnline(Boolean(data.cloud_url));
+          const peers: WorkLocationTarget[] = [];
+          if (Array.isArray(data.peers)) {
+            for (const peer of data.peers) {
+              const id = peer.node_id || peer.label;
+              if (!id) continue;
+              peers.push({
+                id: `remote:${id}`,
+                kind: 'remote',
+                label: peer.label || id,
+                subtitle: peer.node_id,
+                online: peer.online !== false,
+              });
+            }
           }
-        }
-        setWorkLocations(base);
-      })
+          setRemotePeers(peers);
+        },
+      )
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [locationMenuOpen, t]);
+  }, [locationMenuOpen]);
 
   const activeLocation = useMemo(
     () => workLocations.find((loc) => loc.id === activeLocationId) ?? workLocations[0],
@@ -162,6 +179,12 @@ export function ProjectContextBar() {
         (loc.subtitle || '').toLowerCase().includes(q),
     );
   }, [workLocations, locationQuery]);
+
+  const filteredRecentProjects = useMemo(() => {
+    const q = manualPath.trim().toLowerCase();
+    if (!q) return recentProjects;
+    return recentProjects.filter((p) => p.toLowerCase().includes(q));
+  }, [recentProjects, manualPath]);
 
   // Close popovers on outside click.
   useEffect(() => {
@@ -225,7 +248,10 @@ export function ProjectContextBar() {
   };
 
   return (
-    <div ref={barRef} className="relative mb-1.5 flex items-center gap-1.5 px-1 text-[11px] text-[var(--dcc-muted)]">
+    <div
+      ref={barRef}
+      className="relative mb-1.5 flex items-center gap-0.5 px-1 text-[11.5px] text-[var(--dcc-muted)]"
+    >
       {/* Work Location Switcher (`This Computer` / `Cloud` / `Remote Hosts`) */}
       <div className="relative shrink-0">
         <button
@@ -235,17 +261,17 @@ export function ProjectContextBar() {
             setBranchMenuOpen(false);
             setLocationMenuOpen((v) => !v);
           }}
-          className={`inline-flex h-[24px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border px-2 text-[10.5px] transition-colors ${
+          className={`inline-flex h-[24px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2 text-[11px] transition-colors ${
             locationMenuOpen
-              ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]'
-              : 'border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+              ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+              : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
           }`}
         >
           {activeLocation.kind === 'cloud' ? (
-            <Cloud size={11} className="shrink-0" />
+            <Cloud size={12} className="shrink-0" />
           ) : activeLocation.kind === 'remote' ? (
             <span className="relative inline-flex shrink-0">
-              <Server size={11} />
+              <Server size={12} />
               <span
                 className={`absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full ${
                   activeLocation.online ? 'bg-[#22c55e]' : 'bg-[var(--dcc-muted)]'
@@ -253,21 +279,17 @@ export function ProjectContextBar() {
               />
             </span>
           ) : (
-            <Laptop size={11} className="shrink-0" />
+            <Laptop size={12} className="shrink-0 opacity-80" />
           )}
-          <span>
-            {activeLocation.kind === 'local'
-              ? t('projectBar.thisComputer', 'This Computer')
-              : activeLocation.label}
-          </span>
+          <span>{activeLocation.label}</span>
         </button>
 
         {locationMenuOpen && (
           <div
-            className="absolute bottom-[30px] left-0 z-40 w-[240px] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[11.5px] text-[var(--dcc-text)]"
+            className="absolute bottom-[30px] left-0 z-40 w-[244px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[11.5px] text-[var(--dcc-text)]"
             style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
           >
-            <div className="relative mb-1.5 px-0.5">
+            <div className="relative mb-1">
               <Search
                 size={11.5}
                 className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
@@ -276,8 +298,8 @@ export function ProjectContextBar() {
                 type="text"
                 value={locationQuery}
                 onChange={(e) => setLocationQuery(e.target.value)}
-                placeholder="工作位置 / Work location"
-                className="h-[26px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-2 text-[11px] text-[var(--dcc-text)] outline-none focus:border-[var(--dcc-focus-border)]"
+                placeholder={t('projectBar.locationPlaceholder', 'Filter locations…')}
+                className="h-[28px] w-full rounded-[8px] bg-[var(--dcc-canvas)] pl-7 pr-2 text-[11.5px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)] focus:ring-1 focus:ring-[var(--dcc-focus-border)]"
               />
             </div>
             <div className="space-y-0.5">
@@ -305,21 +327,17 @@ export function ProjectContextBar() {
                       ) : (
                         <Laptop size={12.5} className="shrink-0 text-[var(--dcc-muted)]" />
                       )}
-                      <span className="truncate">
-                        {loc.kind === 'local'
-                          ? t('projectBar.thisComputer', 'This Computer')
-                          : loc.label}
-                      </span>
+                      <span className="truncate">{loc.label}</span>
                       {loc.subtitle && (
                         <span className="truncate text-[10px] text-[var(--dcc-muted)]">
                           {loc.subtitle}
                         </span>
                       )}
                     </span>
-                    {loc.kind !== 'local' ? (
+                    {selected ? (
+                      <Check size={12} className="shrink-0 text-[#22c55e]" />
+                    ) : loc.kind !== 'local' ? (
                       <ChevronRight size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
-                    ) : selected ? (
-                      <Check size={11.5} className="shrink-0 text-[#22c55e]" />
                     ) : null}
                   </button>
                 );
@@ -334,88 +352,34 @@ export function ProjectContextBar() {
         <button
           type="button"
           onClick={() => {
+            setLocationMenuOpen(false);
             setBranchMenuOpen(false);
             setProjectMenuOpen((v) => !v);
           }}
-          title={currentProjectDir || t('projectBar.selectProject', 'Set project folder')}
-          className={`inline-flex h-[24px] max-w-[240px] items-center gap-1.5 rounded-md border px-2 text-[10.5px] transition-colors ${
-            projectMenuOpen || currentProjectDir
-              ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]'
-              : 'border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+          title={currentProjectDir || t('projectBar.selectProject', 'Select workspace')}
+          className={`inline-flex h-[24px] max-w-[240px] items-center gap-1.5 rounded-md px-2 text-[11px] transition-colors ${
+            projectMenuOpen
+              ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+              : currentProjectDir
+                ? 'text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]'
+                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
           }`}
         >
-          <Folder size={11} className="shrink-0 text-[var(--dcc-secondary)]" />
+          <Folder size={12} className="shrink-0 opacity-80" />
           <span className="min-w-0 truncate font-medium">
             {currentProjectDir
               ? shortFolderName(currentProjectDir)
               : t('projectBar.selectProject', 'Select workspace')}
           </span>
-          <ChevronDown size={10.5} className="shrink-0 opacity-65" />
+          <ChevronDown size={10.5} className="shrink-0 opacity-55" />
         </button>
 
         {projectMenuOpen && (
           <div
-            className="absolute bottom-[30px] left-0 z-40 w-[300px] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[11.5px] text-[var(--dcc-text)]"
+            className="absolute bottom-[30px] left-0 z-40 w-[300px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[11.5px] text-[var(--dcc-text)]"
             style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
           >
-            <div className="mb-1.5 flex items-center justify-between px-1.5">
-              <span className="text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
-                {t('projectBar.projectDirLabel', 'Workspace')}
-              </span>
-              {currentProjectDir && (
-                <button
-                  type="button"
-                  onClick={() => void selectProjectDirectory('')}
-                  className="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
-                >
-                  <X size={10.5} />
-                  <span>{t('projectBar.clear', 'Clear')}</span>
-                </button>
-              )}
-            </div>
-
-            {isTauriRuntime() && (
-              <button
-                type="button"
-                onClick={() => void handleBrowseNativeFolder()}
-                className="mb-1.5 flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1.5 text-left text-[11.5px] font-medium text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
-              >
-                <FolderOpen size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
-                <span>{t('projectBar.selectProject', 'Open local folder…')}</span>
-              </button>
-            )}
-
-            {recentProjects.length > 0 && (
-              <div className="max-h-[168px] space-y-0.5 overflow-y-auto py-0.5">
-                <div className="px-1.5 py-0.5 text-[10px] text-[var(--dcc-muted)]">
-                  {t('projectBar.recent', 'Recent')}
-                </div>
-                {recentProjects.map((proj) => {
-                  const selected = proj.toLowerCase() === currentProjectDir.toLowerCase();
-                  return (
-                    <button
-                      key={proj}
-                      type="button"
-                      onClick={() => void selectProjectDirectory(proj)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
-                        selected
-                          ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                          : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[11.5px]">{shortFolderName(proj)}</div>
-                        <div className="truncate font-mono-tabular text-[9.5px] text-[var(--dcc-muted)]">
-                          {proj}
-                        </div>
-                      </div>
-                      {selected && <Check size={12} className="shrink-0 text-[#22c55e]" />}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
+            {/* Unified search / paste-path input at top (no nested bordered chrome) */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -423,23 +387,92 @@ export function ProjectContextBar() {
                   void selectProjectDirectory(manualPath);
                 }
               }}
-              className="mt-1.5 flex items-center gap-1 border-t border-[var(--dcc-divider)] pt-1.5"
+              className="relative mb-1"
             >
+              <Search
+                size={12}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+              />
               <input
                 type="text"
+                autoFocus
                 value={manualPath}
                 onChange={(e) => setManualPath(e.target.value)}
-                placeholder="Paste folder path..."
-                className="min-w-0 flex-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2 py-1 font-mono-tabular text-[10.5px] text-[var(--dcc-text)] outline-none focus:border-[var(--dcc-focus-border)]"
+                placeholder={t(
+                  'projectBar.pathPlaceholder',
+                  'Search or paste folder path…',
+                )}
+                className="h-[29px] w-full rounded-[8px] bg-[var(--dcc-canvas)] pl-7 pr-7 text-[11.5px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)] focus:ring-1 focus:ring-[var(--dcc-focus-border)]"
               />
-              <button
-                type="submit"
-                disabled={!manualPath.trim()}
-                className="inline-flex h-[24px] shrink-0 items-center whitespace-nowrap rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 text-[10.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:opacity-40"
-              >
-                {t('projectBar.apply', 'Apply')}
-              </button>
+              {manualPath.trim() && (
+                <button
+                  type="submit"
+                  title={t('projectBar.apply', 'Apply')}
+                  className="absolute right-1 top-1/2 grid h-[21px] w-[21px] -translate-y-1/2 place-items-center rounded-[6px] bg-[var(--dcc-active)] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                >
+                  <ArrowRight size={11.5} />
+                </button>
+              )}
             </form>
+
+            {isTauriRuntime() && (
+              <button
+                type="button"
+                onClick={() => void handleBrowseNativeFolder()}
+                className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2 py-1.5 text-left text-[11.5px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-hover)]"
+              >
+                <FolderOpen size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
+                <span>{t('projectBar.selectProject', 'Choose local folder…')}</span>
+              </button>
+            )}
+
+            {filteredRecentProjects.length > 0 && (
+              <div className="mt-1 border-t border-[var(--dcc-divider)] pt-1">
+                <div className="flex items-center justify-between px-2 py-0.5 text-[10px] font-medium text-[var(--dcc-muted)]">
+                  <span>{t('projectBar.recent', 'Recent')}</span>
+                  {currentProjectDir && (
+                    <button
+                      type="button"
+                      onClick={() => void selectProjectDirectory('')}
+                      className="inline-flex items-center gap-0.5 text-[10px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                    >
+                      <X size={10} />
+                      <span>{t('projectBar.clear', 'Clear')}</span>
+                    </button>
+                  )}
+                </div>
+                <div className="max-h-[172px] space-y-0.5 overflow-y-auto pt-0.5">
+                  {filteredRecentProjects.map((proj) => {
+                    const selected = proj.toLowerCase() === currentProjectDir.toLowerCase();
+                    return (
+                      <button
+                        key={proj}
+                        type="button"
+                        onClick={() => void selectProjectDirectory(proj)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
+                          selected
+                            ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                            : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                        }`}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <Folder size={12} className="shrink-0 opacity-65" />
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[11.5px] text-[var(--dcc-text)]">
+                              {shortFolderName(proj)}
+                            </div>
+                            <div className="truncate font-mono-tabular text-[9.5px] text-[var(--dcc-muted)]">
+                              {proj}
+                            </div>
+                          </div>
+                        </div>
+                        {selected && <Check size={12} className="shrink-0 text-[#22c55e]" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -450,34 +483,35 @@ export function ProjectContextBar() {
           <button
             type="button"
             onClick={() => {
+              setLocationMenuOpen(false);
               setProjectMenuOpen(false);
               setBranchMenuOpen((v) => !v);
             }}
             title={currentWorktree ? `Worktree: ${currentWorktree}` : currentBranch}
-            className={`inline-flex h-[24px] max-w-[190px] items-center gap-1 rounded-md border px-2 font-mono-tabular text-[10.5px] transition-colors ${
+            className={`inline-flex h-[24px] max-w-[190px] items-center gap-1 rounded-md px-2 font-mono-tabular text-[11px] transition-colors ${
               branchMenuOpen
-                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]'
-                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
             }`}
           >
-            <GitBranch size={11} className="shrink-0" />
+            <GitBranch size={11.5} className="shrink-0 opacity-80" />
             <span className="min-w-0 truncate">{currentBranch || gitInfo?.branch || 'HEAD'}</span>
             {currentWorktree && (
               <span className="hidden rounded bg-[var(--dcc-active)] px-1 text-[9px] text-[var(--dcc-muted)] sm:inline">
                 wt
               </span>
             )}
-            <ChevronDown size={10} className="shrink-0 opacity-65" />
+            <ChevronDown size={10} className="shrink-0 opacity-55" />
           </button>
 
           {branchMenuOpen && (
             <div
-              className="absolute bottom-[30px] left-0 z-40 w-[264px] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[11.5px] text-[var(--dcc-text)]"
+              className="absolute bottom-[30px] left-0 z-40 w-[264px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[11.5px] text-[var(--dcc-text)]"
               style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
             >
               {gitInfo && gitInfo.worktrees.length > 0 && (
-                <div className="mb-1.5 space-y-0.5">
-                  <div className="px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
+                <div className="mb-1 space-y-0.5">
+                  <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
                     Worktrees
                   </div>
                   <div className="max-h-[120px] space-y-0.5 overflow-y-auto">
@@ -520,8 +554,8 @@ export function ProjectContextBar() {
               )}
 
               {gitInfo && gitInfo.branches.length > 0 && (
-                <div className="space-y-0.5 border-t border-[var(--dcc-divider)] pt-1.5">
-                  <div className="px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
+                <div className="space-y-0.5 border-t border-[var(--dcc-divider)] pt-1">
+                  <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
                     {t('projectBar.branchLabel', 'Branches')}
                   </div>
                   <div className="max-h-[120px] space-y-0.5 overflow-y-auto">
@@ -557,14 +591,17 @@ export function ProjectContextBar() {
         </div>
       )}
 
-      {/* Read-only Ecosystem Importer Button */}
+      {/* Read-only Ecosystem Importer Ghost Action */}
       <button
         type="button"
         onClick={() => setImportModalOpen(true)}
-        title={t('importer.openTooltip', 'Import sessions & memories from Codex, Claude Code, or Antigravity')}
-        className="ml-auto inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-2 text-[10.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+        title={t(
+          'importer.openTooltip',
+          'Import sessions & memories from Codex, Claude Code, or Antigravity',
+        )}
+        className="ml-auto inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[11px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
       >
-        <Download size={11} className="shrink-0" />
+        <Download size={11.5} className="shrink-0 opacity-80" />
         <span>{t('importer.buttonLabel', 'Import')}</span>
       </button>
     </div>

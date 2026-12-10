@@ -547,7 +547,8 @@ export async function embeddedBrowserAction(
     | 'picker:start'
     | 'picker:stop'
     | 'theme:dark'
-    | 'theme:light',
+    | 'theme:light'
+    | `highlight:${string}`,
 ): Promise<void> {
   if (isTauriRuntime()) {
     await invoke<void>('embedded_browser_action', { action });

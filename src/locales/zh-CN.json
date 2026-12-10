@@ -385,7 +385,10 @@
     "muteSpeaker": "将扬声器静音",
     "unmuteSpeaker": "取消扬声器静音",
     "speakerMuted": "已静音播放",
-    "speakerOn": "扬声器"
+    "speakerOn": "扬声器",
+    "silentTextMode": "文字",
+    "silentTextHint": "听筒已关闭 — 回复将在此以实时文字输出",
+    "waitingReply": "正在聆听 — 语音回复将实时显示在这里。"
   },
   "projectBar": {
     "thisComputer": "本机电脑",
@@ -395,7 +398,11 @@
     "worktreePlaceholder": "可选 Worktree 路径",
     "clear": "清除",
     "apply": "应用",
-    "recent": "最近项目"
+    "recent": "最近项目",
+    "pathPlaceholder": "搜索或粘贴项目目录路径...",
+    "locationPlaceholder": "筛选工作位置...",
+    "cloud": "云端",
+    "defaultEnv": "默认环境"
   },
   "importer": {
     "buttonLabel": "导入",
@@ -418,7 +425,15 @@
   "browser": {
     "askElement": "询问 Agent",
     "askElementHint": "指向网页元素以批注、提问或请求修改 (Ctrl+Shift+.)",
-    "commentPinned": "已将网页元素批注发送到 Agent 输入框"
+    "commentPinned": "已将网页元素批注发送到 Agent 输入框",
+    "loadingPage": "正在加载 {{host}}…"
+  },
+  "lifecycle": {
+    "startingTitle": "正在唤醒 {{agent}}…",
+    "startingSubtitle": "正在启动 CueMesh 控制面、DCC-MCP 网关并恢复工作区…",
+    "syncingBanner": "正在同步最新会话与工作区…",
+    "goodbyeTitle": "下次见",
+    "goodbyeSubtitle": "正在安全保存 Agent 记忆并优雅关闭后台服务…"
   },
   "ringtone": {
     "title": "通话彩铃",
@@ -509,4 +524,4 @@
     "max": "极限算力",
     "standard": "标准推理"
   }
-}
+}

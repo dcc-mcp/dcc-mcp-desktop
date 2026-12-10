@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildWebElementRefUri,
+  formatBrowserAnnotationMessage,
+  parseRichRefUri,
+} from './richRefs';
+
+describe('richRefs protocol', () => {
+  it('builds and parses web-el:// element pin URIs', () => {
+    const uri = buildWebElementRefUri({
+      mode: 'element',
+      url: 'https://github.com/dcc-mcp/cuemesh',
+      tag: 'h1',
+      selector: 'main > h1.title',
+      text: 'CueMesh',
+      rect: { x: 120, y: 80, width: 320, height: 42 },
+      color: 'rgb(240, 240, 242)',
+      background: 'rgba(0, 0, 0, 0)',
+      opacity: '1',
+      font: 'Inter, sans-serif',
+      comment: 'Make this heading tighter',
+    });
+    expect(uri.startsWith('web-el://pin?')).toBe(true);
+    const parsed = parseRichRefUri(uri);
+    expect(parsed?.kind).toBe('web-el');
+    expect(parsed?.tag).toBe('h1');
+    expect(parsed?.selector).toBe('main > h1.title');
+    expect(parsed?.rect).toEqual({ x: 120, y: 80, width: 320, height: 42 });
+  });
+
+  it('builds and parses region:// box selection URIs', () => {
+    const uri = buildWebElementRefUri({
+      mode: 'region',
+      url: 'https://example.com/app',
+      tag: 'region',
+      selector: '',
+      text: 'Selected 3 cards',
+      rect: { x: 10, y: 20, width: 400, height: 260 },
+      color: '',
+      background: '',
+      opacity: '1',
+      font: '',
+      comment: 'Align spacing in this region',
+      elementCount: 3,
+    });
+    expect(uri.startsWith('region://box?')).toBe(true);
+    const parsed = parseRichRefUri(uri);
+    expect(parsed?.kind).toBe('region');
+    expect(parsed?.count).toBe(3);
+    expect(parsed?.rect).toEqual({ x: 10, y: 20, width: 400, height: 260 });
+  });
+
+  it('parses skill://, mcp-app://, and plugin:// references', () => {
+    expect(parseRichRefUri('skill://dcc-model-quality')).toMatchObject({
+      kind: 'skill',
+      targetId: 'dcc-model-quality',
+    });
+    expect(parseRichRefUri('mcp-app://lighting-panel')).toMatchObject({
+      kind: 'mcp-app',
+      targetId: 'lighting-panel',
+    });
+    expect(parseRichRefUri('plugin://blender-adapter')).toMatchObject({
+      kind: 'plugin',
+      targetId: 'blender-adapter',
+    });
+  });
+
+  it('formats browser annotations with clickable protocol pill and structured details', () => {
+    const md = formatBrowserAnnotationMessage({
+      mode: 'element',
+      url: 'https://github.com/dcc-mcp/dcc-mcp-desktop',
+      tag: 'button',
+      selector: '#submit-btn',
+      text: 'Submit',
+      color: '#fff',
+      background: '#000',
+      opacity: '1',
+      font: 'Inter',
+      comment: 'Add loading spinner',
+    });
+    expect(md).toContain('[<button> · github.com](web-el://pin?');
+    expect(md).toContain('Add loading spinner');
+    expect(md).toContain('Selector: `#submit-btn`');
+  });
+});
