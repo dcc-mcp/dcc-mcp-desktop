@@ -149,6 +149,7 @@
     "streamingStatus": "Streaming live from CueMesh…",
     "readReceipt": "Read",
     "typingLabel": "Typing…",
+    "runFailedCompact": "Run failed — please retry",
     "copyReply": "Copy",
     "quoteReply": "Quote",
     "forkBranch": "Fork",

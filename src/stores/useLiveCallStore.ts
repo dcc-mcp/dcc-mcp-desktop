@@ -53,6 +53,29 @@ function readCustomRingtone() {
   return resolveRingtoneSource(window.localStorage.getItem('dcc.ringtone'));
 }
 
+interface LiveRunOptionSnapshot {
+  model: string | null;
+  modelLabel: string | null;
+  effort: string | null;
+  permissionMode: string | null;
+}
+
+const EMPTY_RUN_OPTIONS: LiveRunOptionSnapshot = {
+  model: null,
+  modelLabel: null,
+  effort: null,
+  permissionMode: null,
+};
+
+function sameRunOptions(a: LiveRunOptionSnapshot, b: LiveRunOptionSnapshot): boolean {
+  return (
+    a.model === b.model &&
+    a.modelLabel === b.modelLabel &&
+    a.effort === b.effort &&
+    a.permissionMode === b.permissionMode
+  );
+}
+
 // Persistent non-React handles so unmounting HybridComposer across layout modes
 // never interrupts WebRTC audio, SSE streaming, or the elapsed call timer.
 let activeDial: VoiceDial | null = null;
@@ -63,6 +86,11 @@ let elapsedTimer: number | null = null;
 let ringback: Ringback | null = null;
 let persistentAudio: HTMLAudioElement | null = null;
 let heardBuffer = '';
+let desiredRunOptions: LiveRunOptionSnapshot = { ...EMPTY_RUN_OPTIONS };
+let acknowledgedRunOptions: LiveRunOptionSnapshot = { ...EMPTY_RUN_OPTIONS };
+let desiredOptionsRevision = 0;
+let confirmedOptionsRevision = 0;
+let optionsSyncInFlight = false;
 let captionBuffer = '';
 
 function ensureAudioElement(): HTMLAudioElement | null {
@@ -233,14 +261,14 @@ function submitUtterance(rawText: string) {
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
       ? `utt_${crypto.randomUUID()}`
       : `utt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const { activeModel, activeEffort, activePermissionMode } = useLiveCallStore.getState();
+  const targetOpts = desiredRunOptions;
   void postCueMeshLiveUtterance(callId, {
     text,
     utteranceId,
     final: true,
-    model: activeModel,
-    effort: activeEffort,
-    permissionMode: activePermissionMode,
+    model: targetOpts.model,
+    effort: targetOpts.effort,
+    permissionMode: targetOpts.permissionMode,
   }).catch((cause) => {
     useLiveCallStore.setState({
       phase: 'error',
@@ -276,27 +304,91 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     const nextLabel = options.modelLabel?.trim() || nextModel;
     const nextEffort = options.effort?.trim() || null;
     const nextPerm = options.permissionMode?.trim() || null;
-    const state = get();
+    const nextOpts: LiveRunOptionSnapshot = {
+      model: nextModel,
+      modelLabel: nextLabel,
+      effort: nextEffort,
+      permissionMode: nextPerm,
+    };
     if (
-      state.activeModel === nextModel &&
-      state.activeModelLabel === nextLabel &&
-      state.activeEffort === nextEffort &&
-      state.activePermissionMode === nextPerm
+      sameRunOptions(desiredRunOptions, nextOpts) &&
+      confirmedOptionsRevision === desiredOptionsRevision
     ) {
       return;
     }
-    set({
-      activeModel: nextModel,
-      activeModelLabel: nextLabel,
-      activeEffort: nextEffort,
-      activePermissionMode: nextPerm,
-    });
-    if (!activeCallId) return;
-    await updateCueMeshLiveSession(activeCallId, {
-      model: nextModel ?? 'default',
-      effort: nextEffort,
-      permissionMode: nextPerm,
-    }).catch(() => null);
+    desiredRunOptions = nextOpts;
+    desiredOptionsRevision += 1;
+
+    if (!activeCallId) {
+      acknowledgedRunOptions = nextOpts;
+      confirmedOptionsRevision = desiredOptionsRevision;
+      set({
+        activeModel: nextModel,
+        activeModelLabel: nextLabel,
+        activeEffort: nextEffort,
+        activePermissionMode: nextPerm,
+      });
+      return;
+    }
+
+    if (optionsSyncInFlight) return;
+    optionsSyncInFlight = true;
+    try {
+      while (activeCallId && confirmedOptionsRevision < desiredOptionsRevision) {
+        const targetRev = desiredOptionsRevision;
+        const targetOpts = { ...desiredRunOptions };
+        const callId = activeCallId;
+        try {
+          const ack = await updateCueMeshLiveSession(callId, {
+            model: targetOpts.model ?? 'default',
+            effort: targetOpts.effort,
+            permissionMode: targetOpts.permissionMode,
+          });
+          if (activeCallId !== callId) break;
+          confirmedOptionsRevision = Math.max(confirmedOptionsRevision, targetRev);
+          const resolvedModel =
+            ack && typeof ack.model === 'string' && ack.model.trim() ? ack.model.trim() : targetOpts.model;
+          const resolvedEffort =
+            ack && typeof ack.effort === 'string' && ack.effort.trim() ? ack.effort.trim() : targetOpts.effort;
+          const resolvedPerm =
+            ack && typeof ack.permissionMode === 'string' && ack.permissionMode.trim()
+              ? ack.permissionMode.trim()
+              : targetOpts.permissionMode;
+          const confirmed: LiveRunOptionSnapshot = {
+            model: resolvedModel,
+            modelLabel:
+              targetOpts.modelLabel && resolvedModel === targetOpts.model
+                ? targetOpts.modelLabel
+                : resolvedModel,
+            effort: resolvedEffort,
+            permissionMode: resolvedPerm,
+          };
+          acknowledgedRunOptions = confirmed;
+          if (targetRev === desiredOptionsRevision) {
+            set({
+              activeModel: confirmed.model,
+              activeModelLabel: confirmed.modelLabel,
+              activeEffort: confirmed.effort,
+              activePermissionMode: confirmed.permissionMode,
+            });
+          }
+        } catch (cause) {
+          if (activeCallId !== callId) break;
+          // Restore call bar display to the last server-confirmed options and surface the error,
+          // while leaving `confirmedOptionsRevision < desiredOptionsRevision` so retrying works.
+          set({
+            activeModel: acknowledgedRunOptions.model,
+            activeModelLabel: acknowledgedRunOptions.modelLabel,
+            activeEffort: acknowledgedRunOptions.effort,
+            activePermissionMode: acknowledgedRunOptions.permissionMode,
+            caption: describeLiveCallError(cause),
+          });
+          break;
+        }
+      }
+    } finally {
+      optionsSyncInFlight = false;
+    }
   },
 
   hangUp: async () => {
@@ -314,6 +406,11 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     }
     const callId = activeCallId;
     activeCallId = null;
+    desiredRunOptions = { ...EMPTY_RUN_OPTIONS };
+    acknowledgedRunOptions = { ...EMPTY_RUN_OPTIONS };
+    desiredOptionsRevision = 0;
+    confirmedOptionsRevision = 0;
+    optionsSyncInFlight = false;
     ringback?.stop();
     playUiSound('call-end');
     if (persistentAudio) {
@@ -469,13 +566,26 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
       activeCallId = started.callId;
       const resolvedModel = started.model ?? requestedModel;
+      const resolvedLabel =
+        requestedLabel && resolvedModel === requestedModel ? requestedLabel : resolvedModel;
+      const resolvedEffort = started.effort ?? requestedEffort;
+      const initialOpts: LiveRunOptionSnapshot = {
+        model: resolvedModel,
+        modelLabel: resolvedLabel,
+        effort: resolvedEffort,
+        permissionMode: requestedPerm,
+      };
+      desiredRunOptions = initialOpts;
+      acknowledgedRunOptions = initialOpts;
+      desiredOptionsRevision = 0;
+      confirmedOptionsRevision = 0;
+      optionsSyncInFlight = false;
       set({
         provider: started.provider,
         activeSessionId: started.sessionId || options.sessionId || null,
         activeModel: resolvedModel,
-        activeModelLabel:
-          requestedLabel && resolvedModel === requestedModel ? requestedLabel : resolvedModel,
-        activeEffort: started.effort ?? requestedEffort,
+        activeModelLabel: resolvedLabel,
+        activeEffort: resolvedEffort,
         activePermissionMode: requestedPerm,
         progressLabel: '',
       });
@@ -531,12 +641,32 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         } else if (ev.event === 'live.options.updated') {
           const nextModel = typeof ev.data.model === 'string' && ev.data.model.trim() ? ev.data.model.trim() : null;
           const nextEffort = typeof ev.data.effort === 'string' && ev.data.effort.trim() ? ev.data.effort.trim() : null;
-          set((prev) => ({
-            activeModel: nextModel,
-            activeModelLabel:
-              prev.activeModel === nextModel && prev.activeModelLabel ? prev.activeModelLabel : nextModel,
-            activeEffort: nextEffort,
-          }));
+          const hasPendingLocalSelection = confirmedOptionsRevision < desiredOptionsRevision;
+          const matchesDesired =
+            desiredRunOptions.model === nextModel && desiredRunOptions.effort === nextEffort;
+          // Ignore stale server acknowledgments from an earlier PATCH when a newer local selection is in flight.
+          if (hasPendingLocalSelection && !matchesDesired) {
+            return;
+          }
+          const resolvedLabel =
+            desiredRunOptions.model === nextModel && desiredRunOptions.modelLabel
+              ? desiredRunOptions.modelLabel
+              : nextModel;
+          const updatedAck: LiveRunOptionSnapshot = {
+            model: nextModel,
+            modelLabel: resolvedLabel,
+            effort: nextEffort,
+            permissionMode: desiredRunOptions.permissionMode,
+          };
+          acknowledgedRunOptions = updatedAck;
+          if (!hasPendingLocalSelection) {
+            desiredRunOptions = updatedAck;
+          }
+          set({
+            activeModel: updatedAck.model,
+            activeModelLabel: updatedAck.modelLabel,
+            activeEffort: updatedAck.effort,
+          });
         } else if (ev.event === 'live.closed') {
           ringback?.stop();
           stopElapsedTimer();

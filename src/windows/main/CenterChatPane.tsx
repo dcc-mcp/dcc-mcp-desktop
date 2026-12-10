@@ -340,15 +340,18 @@ const TurnItem = memo(function TurnItem({
             </div>
           </div>
 
-          {reasoningDisplayMode === 'hidden' &&
-            (turn.streaming || Boolean(turn.replyMarkdown) || Boolean(turn.errorText)) && (
-              <div
-                data-testid="chat-read-receipt"
-                className="pr-1 text-[10.5px] leading-none text-[var(--dcc-muted)] select-none"
-              >
-                {t('chat.readReceipt', '已读')}
-              </div>
-            )}
+          {reasoningDisplayMode === 'hidden' && (
+            <div role="status" aria-live="polite" className="min-h-0">
+              {(turn.streaming || Boolean(turn.replyMarkdown) || Boolean(turn.errorText)) && (
+                <div
+                  data-testid="chat-read-receipt"
+                  className="pr-1 text-[10.5px] leading-none text-[var(--dcc-muted)] select-none"
+                >
+                  {t('chat.readReceipt', '已读')}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -372,6 +375,18 @@ const TurnItem = memo(function TurnItem({
                 className="h-[6px] w-[6px] animate-pulse rounded-full bg-[var(--dcc-muted)]"
                 style={{ animationDelay: '360ms' }}
               />
+            </div>
+          ) : !turn.streaming &&
+            !turn.replyMarkdown &&
+            !turn.errorText &&
+            turn.steps.some((st) => st.status === 'failed') ? (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="muse-failed-indicator"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-1.5 text-[11.5px] text-red-400"
+            >
+              <span>{t('chat.runFailedCompact', '执行失败，请重试')}</span>
             </div>
           ) : null
         ) : (

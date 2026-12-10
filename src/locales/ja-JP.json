@@ -149,6 +149,7 @@
     "streamingStatus": "CueMesh からストリーミング応答中…",
     "readReceipt": "既読",
     "typingLabel": "入力中…",
+    "runFailedCompact": "実行に失敗しました。再試行してください",
     "copyReply": "コピー",
     "quoteReply": "引用",
     "forkBranch": "Fork 分岐",

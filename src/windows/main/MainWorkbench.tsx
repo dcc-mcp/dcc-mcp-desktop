@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import {
   QUICK_PANEL_SNAPSHOT_EVENT,
@@ -20,6 +20,7 @@ import { subscribeArtifactWorkspaceEvents } from '../../api/artifactsClient';
 import {
   pushClientSurfaceState,
   subscribeClientSurfaceActions,
+  type ClientSurfaceSnapshotPayload,
 } from '../../api/surfaceBridgeClient';
 import {
   isTauriRuntime,
@@ -173,191 +174,290 @@ export default function MainWorkbench() {
     };
   }, [quickPanelSnapshot, trayFeedHeadlines]);
 
+  // Responsive percentage split (0.28..0.62) + live viewport breakpoint observer across 360px..4K
+  const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.46);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
+
+  const surfaceSnapshotPayload = useMemo<ClientSurfaceSnapshotPayload>(
+    () => ({
+      clientId: 'dcc-mcp-desktop',
+      appName: 'DCC Buddy Desktop',
+      appVersion: '0.1.4',
+      workspaceMode,
+      activeView: railView,
+      activeSessionId: activeThreadId || null,
+      activeAgentId: activeAgentId || leadAgentId || null,
+      sidebarCollapsed,
+      rightPaneCollapsed,
+      openTabs: rightTabs.slice(0, 20).map((tab) => ({
+        id: tab.id,
+        kind: tab.kind,
+        title: tab.title,
+        url: tab.url,
+        filePath: tab.filePath,
+      })),
+      onlineDccs: instances.slice(0, 24).map((inst) => {
+        const parsedPort = Number.parseInt(String(inst.port ?? ''), 10);
+        return {
+          id: inst.id,
+          dccApp: inst.dccApp,
+          name: inst.name,
+          scene: inst.scene,
+          port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : undefined,
+        };
+      }),
+      hotspots: feedItems.slice(0, 40).map((item) => ({
+        id: item.id,
+        title: item.title,
+        summary: [item.summaryBeforeLink, item.linkText, item.summaryAfterLink]
+          .filter(Boolean)
+          .join(' ')
+          .trim(),
+        topicTag: item.topicTag,
+        source: item.metrics?.source || item.sourceKind || 'Feed',
+        linkUrl: item.linkUrl,
+        publishedAt: item.publishedAt,
+        liked: Boolean(item.liked),
+      })),
+      supportedActions: [
+        'open_url',
+        'open_file',
+        'open_report',
+        'open_artifact',
+        'navigate_view',
+        'toggle_right_pane',
+        'toggle_sidebar',
+        'switch_workspace_mode',
+        'refresh_feed',
+      ],
+    }),
+    [
+      workspaceMode,
+      railView,
+      activeThreadId,
+      activeAgentId,
+      leadAgentId,
+      sidebarCollapsed,
+      rightPaneCollapsed,
+      rightTabs,
+      instances,
+      feedItems,
+    ],
+  );
+
+  // Serialized, coalescing publisher for Desktop Surface Bridge snapshots:
+  // guarantees at most one POST in flight at a time so older snapshots can never
+  // overwrite newer UI state, retries failed publications, and republishes after reconnects.
+  const latestSurfaceSnapshotRef = useRef<ClientSurfaceSnapshotPayload>(surfaceSnapshotPayload);
+  latestSurfaceSnapshotRef.current = surfaceSnapshotPayload;
+  const surfacePublisherRef = useRef<{
+    inFlight: boolean;
+    dirty: boolean;
+    retryMs: number;
+    retryTimer: number | null;
+    mounted: boolean;
+  }>({
+    inFlight: false,
+    dirty: false,
+    retryMs: 2000,
+    retryTimer: null,
+    mounted: true,
+  });
+
+  useEffect(() => {
+    const pub = surfacePublisherRef.current;
+    pub.mounted = true;
+    return () => {
+      pub.mounted = false;
+      if (pub.retryTimer !== null) {
+        window.clearTimeout(pub.retryTimer);
+        pub.retryTimer = null;
+      }
+    };
+  }, []);
+
+  const flushSurfaceSnapshot = useCallback(() => {
+    const pub = surfacePublisherRef.current;
+    pub.dirty = true;
+    if (pub.retryTimer !== null) {
+      window.clearTimeout(pub.retryTimer);
+      pub.retryTimer = null;
+    }
+    if (pub.inFlight) return;
+    pub.inFlight = true;
+
+    const drain = async () => {
+      try {
+        while (pub.mounted && pub.dirty && useWorkbenchStore.getState().cuemeshOnline) {
+          pub.dirty = false;
+          const payload = latestSurfaceSnapshotRef.current;
+          const ok = await pushClientSurfaceState(payload);
+          if (!pub.mounted) return;
+          if (ok) {
+            pub.retryMs = 2000;
+          } else {
+            pub.dirty = true;
+            const delay = pub.retryMs;
+            pub.retryMs = Math.min(pub.retryMs * 2, 16_000);
+            pub.retryTimer = window.setTimeout(() => {
+              pub.retryTimer = null;
+              flushSurfaceSnapshot();
+            }, delay);
+            break;
+          }
+        }
+      } finally {
+        pub.inFlight = false;
+      }
+    };
+    void drain();
+  }, []);
+
   // Mirror live Desktop environment + curated hotspots snapshot to CueMesh Surface Bridge
   // so every Codex / Claude / Voice turn knows current view, open tabs, DCCs, and hotspots.
   useEffect(() => {
     if (!cuemeshOnline) return undefined;
     const timer = window.setTimeout(() => {
-      void pushClientSurfaceState({
-        clientId: 'dcc-mcp-desktop',
-        appName: 'DCC Buddy Desktop',
-        appVersion: '0.1.4',
-        workspaceMode,
-        activeView: railView,
-        activeSessionId: activeThreadId || null,
-        activeAgentId: activeAgentId || leadAgentId || null,
-        sidebarCollapsed,
-        rightPaneCollapsed,
-        openTabs: rightTabs.slice(0, 20).map((tab) => ({
-          id: tab.id,
-          kind: tab.kind,
-          title: tab.title,
-          url: tab.url,
-          filePath: tab.filePath,
-        })),
-        onlineDccs: instances.slice(0, 24).map((inst) => {
-          const parsedPort = Number.parseInt(String(inst.port ?? ''), 10);
-          return {
-            id: inst.id,
-            dccApp: inst.dccApp,
-            name: inst.name,
-            scene: inst.scene,
-            port: Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : undefined,
-          };
-        }),
-        hotspots: feedItems.slice(0, 40).map((item) => ({
-          id: item.id,
-          title: item.title,
-          summary: [item.summaryBeforeLink, item.linkText, item.summaryAfterLink]
-            .filter(Boolean)
-            .join(' ')
-            .trim(),
-          topicTag: item.topicTag,
-          source: item.metrics?.source || item.sourceKind || 'Feed',
-          linkUrl: item.linkUrl,
-          publishedAt: item.publishedAt,
-          liked: Boolean(item.liked),
-        })),
-        supportedActions: [
-          'open_url',
-          'open_file',
-          'open_report',
-          'open_artifact',
-          'navigate_view',
-          'toggle_right_pane',
-          'toggle_sidebar',
-          'switch_workspace_mode',
-          'refresh_feed',
-        ],
-      });
+      flushSurfaceSnapshot();
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [
-    cuemeshOnline,
-    workspaceMode,
-    railView,
-    activeThreadId,
-    activeAgentId,
-    leadAgentId,
-    sidebarCollapsed,
-    rightPaneCollapsed,
-    rightTabs,
-    instances,
-    feedItems,
-  ]);
+  }, [cuemeshOnline, surfaceSnapshotPayload, flushSurfaceSnapshot]);
 
   // Execute agent-dispatched UI actions & schedule refresh notifications from CueMesh in real time.
   useEffect(() => {
     if (!cuemeshOnline) return undefined;
-    const stop = subscribeClientSurfaceActions((ev) => {
-      const st = useWorkbenchStore.getState();
-      const params = ev.params || {};
-      switch (ev.action) {
-        case 'open_url': {
-          const url = typeof params.url === 'string' ? params.url : '';
-          const title = typeof params.title === 'string' ? params.title : undefined;
-          if (url) {
-            st.openBrowserTab(url, title);
-            st.showToast(`已在右侧分栏打开：${title || url}`);
-          }
-          break;
-        }
-        case 'open_file': {
-          const fp = typeof params.filePath === 'string' ? params.filePath : '';
-          const title = typeof params.title === 'string' ? params.title : undefined;
-          if (fp) {
-            void st.openFileInRightPane(fp, title);
-          }
-          break;
-        }
-        case 'open_report': {
-          const title = typeof params.title === 'string' ? params.title : 'Agent 报告';
-          const md = typeof params.markdown === 'string' ? params.markdown : '';
-          if (md) {
-            st.openReportTab(title, md);
-          }
-          break;
-        }
-        case 'open_artifact': {
-          const artifactId = typeof params.artifactId === 'string' ? params.artifactId : undefined;
-          const title = typeof params.title === 'string' ? params.title : undefined;
-          st.openArtifactTab({ artifactId, title });
-          break;
-        }
-        case 'navigate_view': {
-          const view = typeof params.view === 'string' ? (params.view as RailViewId) : null;
-          if (view) {
-            st.setRailView(view);
-          }
-          break;
-        }
-        case 'toggle_right_pane': {
-          const wantOpen = typeof params.open === 'boolean' ? params.open : null;
-          if (wantOpen === null) {
-            st.toggleRightPane();
-          } else if (wantOpen && st.rightPaneCollapsed) {
-            st.toggleRightPane();
-          } else if (!wantOpen && !st.rightPaneCollapsed) {
-            st.toggleRightPane();
-          }
-          break;
-        }
-        case 'toggle_sidebar': {
-          const wantOpen = typeof params.open === 'boolean' ? params.open : null;
-          if (wantOpen === null) {
-            st.toggleSidebar();
-          } else if (wantOpen && st.sidebarCollapsed) {
-            st.toggleSidebar();
-          } else if (!wantOpen && !st.sidebarCollapsed) {
-            st.toggleSidebar();
-          }
-          break;
-        }
-        case 'switch_workspace_mode': {
-          const mode = params.mode;
-          if (mode === 'muse' || mode === 'grok-bots' || mode === 'codex-dots') {
-            st.setWorkspaceMode(mode, { applyDefaults: true });
-          }
-          break;
-        }
-        case 'refresh_feed': {
-          const query = typeof params.query === 'string' ? params.query : '';
-          if (query) {
-            void st.refreshFeedWithPrompt(query);
-          } else {
-            void st.loadFeed(true);
-          }
-          break;
-        }
-        case 'schedules_updated': {
-          void st.refreshAutomations();
-          const schedName =
-            params.schedule && typeof (params.schedule as Record<string, unknown>).name === 'string'
-              ? String((params.schedule as Record<string, unknown>).name)
-              : '';
-          if (params.op === 'created' && schedName) {
-            st.showToast(`✓ Agent 已创建计划任务：${schedName}`);
-          } else if (params.op === 'deleted') {
-            st.showToast('Agent 已移除计划任务');
-          }
-          break;
-        }
-        default:
-          break;
+    const ensureRightPaneVisible = (st: ReturnType<typeof useWorkbenchStore.getState>) => {
+      const supportsRightPane =
+        st.railView === 'home' ||
+        st.railView === 'feed' ||
+        st.railView === 'memory' ||
+        st.railView === 'files';
+      if (!supportsRightPane) {
+        st.setRailView('home');
       }
-    });
+      if (st.rightPaneCollapsed) {
+        st.toggleRightPane();
+      }
+      setMobileTab('artifacts');
+    };
+    const stop = subscribeClientSurfaceActions(
+      (ev) => {
+        const st = useWorkbenchStore.getState();
+        const params = ev.params || {};
+        switch (ev.action) {
+          case 'open_url': {
+            const url = typeof params.url === 'string' ? params.url : '';
+            const title = typeof params.title === 'string' ? params.title : undefined;
+            if (url) {
+              st.openBrowserTab(url, title);
+              ensureRightPaneVisible(useWorkbenchStore.getState());
+              st.showToast(`已在右侧分栏打开：${title || url}`);
+            }
+            break;
+          }
+          case 'open_file': {
+            const fp = typeof params.filePath === 'string' ? params.filePath : '';
+            const title = typeof params.title === 'string' ? params.title : undefined;
+            if (fp) {
+              ensureRightPaneVisible(useWorkbenchStore.getState());
+              void st.openFileInRightPane(fp, title);
+            }
+            break;
+          }
+          case 'open_report': {
+            const title = typeof params.title === 'string' ? params.title : 'Agent 报告';
+            const md = typeof params.markdown === 'string' ? params.markdown : '';
+            if (md) {
+              st.openReportTab(title, md);
+              ensureRightPaneVisible(useWorkbenchStore.getState());
+            }
+            break;
+          }
+          case 'open_artifact': {
+            const artifactId = typeof params.artifactId === 'string' ? params.artifactId : undefined;
+            const title = typeof params.title === 'string' ? params.title : undefined;
+            st.openArtifactTab({ artifactId, title });
+            ensureRightPaneVisible(useWorkbenchStore.getState());
+            break;
+          }
+          case 'navigate_view': {
+            const view = typeof params.view === 'string' ? (params.view as RailViewId) : null;
+            if (view) {
+              st.setRailView(view);
+            }
+            break;
+          }
+          case 'toggle_right_pane': {
+            const wantOpen = typeof params.open === 'boolean' ? params.open : null;
+            if (wantOpen === null) {
+              st.toggleRightPane();
+            } else if (wantOpen && st.rightPaneCollapsed) {
+              st.toggleRightPane();
+            } else if (!wantOpen && !st.rightPaneCollapsed) {
+              st.toggleRightPane();
+            }
+            break;
+          }
+          case 'toggle_sidebar': {
+            const wantOpen = typeof params.open === 'boolean' ? params.open : null;
+            if (wantOpen === null) {
+              st.toggleSidebar();
+            } else if (wantOpen && st.sidebarCollapsed) {
+              st.toggleSidebar();
+            } else if (!wantOpen && !st.sidebarCollapsed) {
+              st.toggleSidebar();
+            }
+            break;
+          }
+          case 'switch_workspace_mode': {
+            const mode = params.mode;
+            if (mode === 'muse' || mode === 'grok-bots' || mode === 'codex-dots') {
+              st.setWorkspaceMode(mode, { applyDefaults: true });
+            }
+            break;
+          }
+          case 'refresh_feed': {
+            const query = typeof params.query === 'string' ? params.query : '';
+            if (query) {
+              void st.refreshFeedWithPrompt(query);
+            } else {
+              void st.loadFeed(true);
+            }
+            break;
+          }
+          case 'schedules_updated': {
+            void st.refreshAutomations();
+            const schedName =
+              params.schedule && typeof (params.schedule as Record<string, unknown>).name === 'string'
+                ? String((params.schedule as Record<string, unknown>).name)
+                : '';
+            if (params.op === 'created' && schedName) {
+              st.showToast(`✓ Agent 已创建计划任务：${schedName}`);
+            } else if (params.op === 'deleted') {
+              st.showToast('Agent 已移除计划任务');
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      },
+      {
+        onConnected: ({ reconnected, instanceReset }) => {
+          if (reconnected || instanceReset) {
+            flushSurfaceSnapshot();
+          }
+        },
+      },
+    );
     return () => stop();
-  }, [cuemeshOnline]);
+  }, [cuemeshOnline, flushSurfaceSnapshot]);
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
     [workspaceMode, layoutOverrides],
   );
-
-  // Responsive percentage split (0.28..0.62) + live viewport breakpoint observer across 360px..4K
-  const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.46);
-  const [draggingSplit, setDraggingSplit] = useState(false);
-  const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
   const exitModalOpen = useDesktopExitModalOpen();
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1440,

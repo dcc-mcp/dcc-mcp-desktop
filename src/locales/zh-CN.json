@@ -149,6 +149,7 @@
     "streamingStatus": "CueMesh 正在流式生成回复…",
     "readReceipt": "已读",
     "typingLabel": "对方正在输入…",
+    "runFailedCompact": "执行失败，请重试",
     "copyReply": "复制回复",
     "quoteReply": "引用回复",
     "forkBranch": "Fork 分支",

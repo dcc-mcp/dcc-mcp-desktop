@@ -7,9 +7,9 @@
  * voice provider and delegates every utterance into the existing session.
  */
 
-import { isTauriShell, resolveCueMeshOrigin } from '../platform/platformAdapter';
+import { resolveCueMeshOrigin } from '../platform/platformAdapter';
+import { resolveScopedCueMeshSseHeaders } from './surfaceBridgeClient';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
-import { getCueMeshHostStatus } from './workbenchCommands';
 
 export interface CueMeshLiveSessionResponse {
   callId: string;
@@ -150,7 +150,7 @@ export async function updateCueMeshLiveSession(
     }),
   });
   if (!response.ok) {
-    return null;
+    throw await parseError(response);
   }
   return (await response.json()) as {
     callId: string;
@@ -217,15 +217,9 @@ export function subscribeCueMeshLiveEvents(
   const run = async () => {
     const origin = resolveCueMeshOrigin();
     const url = `${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}/events?after=${lastSeq}`;
-    let token = readBearerToken();
-    if (!token && isTauriShell()) {
-      const host = await getCueMeshHostStatus().catch(() => null);
-      if (host?.sse_token && host.sse_token.trim()) {
-        token = host.sse_token.trim();
-      }
-    }
-    const sseHeaders: Record<string, string> = { Accept: 'text/event-stream' };
-    if (token) sseHeaders.Authorization = `Bearer ${token}`;
+    const sseHeaders = await resolveScopedCueMeshSseHeaders(origin, {
+      Accept: 'text/event-stream',
+    });
     try {
       // Always use native streaming fetch for SSE (loopbackAwareFetch buffers full body).
       const response = await globalThis.fetch(url, {

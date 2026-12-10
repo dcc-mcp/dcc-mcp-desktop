@@ -1704,6 +1704,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   refreshLiveDccsAndFiles: async () => {
+    const scopedAgentId = get().activeAgentId || get().leadAgentId || 'voxy-lead';
     const [liveProbedDccs, wsFiles, gitDiff, bridgeSkills, fallbackSkills, pluginItems, autoItems] =
       await Promise.all([
         discoverLiveDccs().catch(() => []),
@@ -1714,7 +1715,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshClient.listInstalledSkills().catch(() => []),
         listProgressiveSkills().catch(() => []),
         cuemeshClient.listPlugins().catch(() => []),
-        cuemeshClient.listAutomations().catch(() => []),
+        cuemeshClient.listAutomations(scopedAgentId).catch(() => []),
       ]);
 
     // Only include health-verified reachable DCC endpoints (never re-inject stale unreachable registry ghosts!)
@@ -1784,6 +1785,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     } else {
       await get().createNewThread(agentId);
     }
+    void get().refreshAutomations();
   },
 
   setLeadAgent: async (agentId) => {
@@ -4451,6 +4453,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     ...tr,
                     streaming: false,
                     replyMarkdown: resolvedReply,
+                    errorText:
+                      tr.errorText ||
+                      (finalRun.status === 'failed' && !resolvedReply
+                        ? finalRun.error || 'Task execution failed'
+                        : undefined),
                     thoughtDurationSec: totalSec,
                     steps: tr.steps.map((st) => ({
                       ...st,

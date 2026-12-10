@@ -17,13 +17,33 @@ interface SearchSourcePill {
   label: string;
 }
 
+function trimTrailingUrlPunctuation(raw: string): string {
+  let s = raw.replace(/[.,;:!?]+$/, '');
+  while (s.endsWith(')') || s.endsWith(']')) {
+    const openCh = s.endsWith(')') ? '(' : '[';
+    const closeCh = s[s.length - 1];
+    let opens = 0;
+    let closes = 0;
+    for (const ch of s) {
+      if (ch === openCh) opens += 1;
+      else if (ch === closeCh) closes += 1;
+    }
+    if (closes > opens) {
+      s = s.slice(0, -1).replace(/[.,;:!?]+$/, '');
+    } else {
+      break;
+    }
+  }
+  return s;
+}
+
 function extractWebSourcesFromStep(text: string): SearchSourcePill[] {
-  const matches = text.match(/https?:\/\/[^\s)>"'`]+/gi);
+  const matches = text.match(/https?:\/\/[^\s<>"'`]+/gi);
   if (!matches || matches.length === 0) return [];
   const seen = new Set<string>();
   const out: SearchSourcePill[] = [];
   for (const raw of matches) {
-    const clean = raw.replace(/[.,;:!?]+$/, '');
+    const clean = trimTrailingUrlPunctuation(raw);
     if (seen.has(clean)) continue;
     seen.add(clean);
     try {
