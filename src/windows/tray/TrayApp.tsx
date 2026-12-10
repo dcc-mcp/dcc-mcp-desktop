@@ -3,9 +3,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Activity, ExternalLink, Flame, PhoneCall, Settings, X } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { openMainWindow, quitApp } from '../../api/tauriCommands';
-import { resolveCueMeshOrigin } from '../../platform/platformAdapter';
-import { loopbackAwareFetch } from '../../api/tauriLoopbackFetch';
-import { FEED_CACHE_STORAGE_KEY } from '../../utils/feedManager';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import { useGatewayStore } from '../../stores/useGatewayStore';
 import type { DccInstance, GatewayCallEvent, GatewayRuntimeStatus } from '../../types/gateway';
@@ -35,97 +32,7 @@ interface TrayFeedHeadline {
   url?: string;
 }
 
-function readCachedFeedHeadlines(): TrayFeedHeadline[] {
-  try {
-    const raw = window.localStorage.getItem(FEED_CACHE_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    const list = Array.isArray(parsed)
-      ? parsed
-      : Array.isArray((parsed as { items?: unknown[] })?.items)
-        ? ((parsed as { items: unknown[] }).items)
-        : [];
-    return list
-      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
-      .slice(0, 6)
-      .map((item, idx) => ({
-        id: typeof item.id === 'string' ? item.id : `feed-${idx}`,
-        title:
-          typeof item.title === 'string' && item.title.trim()
-            ? item.title.trim()
-            : 'Untitled Feed Item',
-        source:
-          typeof item.source_label === 'string'
-            ? item.source_label
-            : typeof item.source === 'string'
-              ? item.source
-              : undefined,
-        topic: typeof item.topic === 'string' ? item.topic : undefined,
-        url: typeof item.url === 'string' ? item.url : undefined,
-      }));
-  } catch {
-    return [];
-  }
-}
-
-async function fetchDirectCueMeshSnapshot(): Promise<QuickPanelSnapshotV1 | null> {
-  try {
-    const origin = resolveCueMeshOrigin();
-    const [agentsRes, sessionsRes] = await Promise.all([
-      loopbackAwareFetch(`${origin}/api/v1/agents`),
-      loopbackAwareFetch(`${origin}/api/v1/sessions`),
-    ]);
-    if (!agentsRes.ok) return null;
-    const agentsJson = (await agentsRes.json()) as {
-      agents?: Array<{ id: string; name?: string; description?: string }>;
-    };
-    const sessionsJson = sessionsRes.ok
-      ? ((await sessionsRes.json()) as {
-          sessions?: Array<{
-            id: string;
-            agent_id: string;
-            title?: string | null;
-            updated_at: string;
-          }>;
-        })
-      : { sessions: [] };
-    const agents = Array.isArray(agentsJson.agents) ? agentsJson.agents : [];
-    const primary = agents[0] ?? null;
-    const sessions = (Array.isArray(sessionsJson.sessions) ? sessionsJson.sessions : [])
-      .filter((s) => !primary || s.agent_id === primary.id)
-      .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
-      .slice(0, 5)
-      .map((s) => ({
-        id: s.id,
-        agent_id: s.agent_id,
-        title: s.title?.trim() || s.id,
-        state: 'idle' as const,
-        updated_at: s.updated_at,
-        subagent_count: 0,
-      }));
-    return {
-      schema_version: 1,
-      revision: 0,
-      published_at: new Date().toISOString(),
-      context: {
-        context_id: origin,
-        display_name: 'CueMesh Local',
-        state: 'connected',
-      },
-      main_agent: primary
-        ? {
-            id: primary.id,
-            name: primary.name?.trim() || primary.id,
-            state: 'idle',
-            active_session_id: sessions[0]?.id ?? null,
-          }
-        : null,
-      recent_sessions: sessions,
-    };
-  } catch {
-    return null;
-  }
-}
+const TRAY_FEED_HEADLINES_EVENT = 'tray://feed-headlines';
 
 const emptySnapshotCursor: QuickPanelSnapshotCursor = { snapshot: null, revision: -1 };
 
@@ -203,9 +110,7 @@ export default function TrayApp() {
   const [snapshot, setSnapshot] = useState<QuickPanelSnapshotV1 | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(true);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
-  const [feedHeadlines, setFeedHeadlines] = useState<TrayFeedHeadline[]>(() =>
-    readCachedFeedHeadlines(),
-  );
+  const [feedHeadlines, setFeedHeadlines] = useState<TrayFeedHeadline[]>([]);
   const cursor = useRef<QuickPanelSnapshotCursor>(emptySnapshotCursor);
   const requestTimeout = useRef<number | undefined>(undefined);
   const { events, runtime, instances, gatewayUrl, refreshGateway, connectGateway, setRuntime } = useGatewayStore();
@@ -242,23 +147,16 @@ export default function TrayApp() {
   const refreshSnapshot = useCallback(() => {
     window.clearTimeout(requestTimeout.current);
     setSnapshotLoading(true);
-    setFeedHeadlines(readCachedFeedHeadlines());
-    void requestQuickPanelSnapshot().catch(() => undefined);
-    // Fallback directly to CueMesh HTTP if the main window is minimized or hasn't published yet.
+    void requestQuickPanelSnapshot().catch((cause: unknown) => {
+      setSnapshotLoading(false);
+      setSnapshotError(`无法请求主窗口状态：${errorDetail(cause)}`);
+    });
     requestTimeout.current = window.setTimeout(() => {
-      void fetchDirectCueMeshSnapshot().then((direct) => {
-        if (direct && !cursor.current.snapshot) {
-          setSnapshot(direct);
-          setSnapshotLoading(false);
-          setSnapshotError(null);
-          return;
-        }
-        setSnapshotLoading(false);
-        if (!cursor.current.snapshot) {
-          setSnapshotError((current) => current ?? 'CueMesh 服务尚未就绪，可点击下方打开主窗口。');
-        }
-      });
-    }, 900);
+      setSnapshotLoading(false);
+      if (!cursor.current.snapshot) {
+        setSnapshotError((current) => current ?? '主窗口正在同步 CueMesh 状态，请稍候或打开主窗口。');
+      }
+    }, 2500);
   }, []);
 
   const openLocation = useCallback(async (location: CueMeshOpenLocation) => {
@@ -336,6 +234,11 @@ export default function TrayApp() {
     const unlistenSnapshot = listen<unknown>(QUICK_PANEL_SNAPSHOT_EVENT, ({ payload }) => {
       if (!disposed) acceptSnapshot(payload);
     });
+    const unlistenFeed = listen<TrayFeedHeadline[]>(TRAY_FEED_HEADLINES_EVENT, ({ payload }) => {
+      if (!disposed && Array.isArray(payload)) {
+        setFeedHeadlines(payload.slice(0, 6));
+      }
+    });
     const unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
       if (!focused && !disposed) {
         void getCurrentWindow().hide();
@@ -351,6 +254,7 @@ export default function TrayApp() {
       stopBuddyStream();
       void unlistenStatus.then((unlisten) => unlisten());
       void unlistenSnapshot.then((unlisten) => unlisten());
+      void unlistenFeed.then((unlisten) => unlisten());
       void unlistenFocus.then((unlisten) => unlisten());
     };
   }, [acceptSnapshot, connectBuddy, connectGateway, gatewayUrl, refreshGateway, refreshSnapshot, setRuntime]);

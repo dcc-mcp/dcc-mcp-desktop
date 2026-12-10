@@ -1,4 +1,11 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { emitTo, listen } from '@tauri-apps/api/event';
+import {
+  QUICK_PANEL_SNAPSHOT_EVENT,
+  QUICK_PANEL_SNAPSHOT_REQUEST_EVENT,
+  QUICK_PANEL_SNAPSHOT_VERSION,
+  type QuickPanelSnapshotV1,
+} from '../tray/quickPanelContract';
 import {
   BookOpen,
   CalendarClock,
@@ -85,8 +92,80 @@ export default function MainWorkbench() {
     openBrowserTab,
     openArtifactTab,
     captureBrowserImageToChat,
+    cuemeshOnline,
+    cuemeshAgents,
+    leadAgentId,
+    activeAgentId,
+    threads,
+    activeThreadId,
+    feedItems,
     instances,
   } = useWorkbenchStore();
+
+  const quickPanelRevisionRef = useRef(1);
+  const quickPanelSnapshot = useMemo<QuickPanelSnapshotV1>(() => {
+    const rev = quickPanelRevisionRef.current++;
+    const mainAgentId = activeAgentId || leadAgentId || cuemeshAgents[0]?.id || '';
+    const agentObj = cuemeshAgents.find((a) => a.id === mainAgentId);
+    const agentThreads = threads
+      .filter((t) => !mainAgentId || t.agentId === mainAgentId)
+      .slice(0, 6);
+    const runningAny = agentThreads.some((t) => t.running);
+    return {
+      schema_version: QUICK_PANEL_SNAPSHOT_VERSION,
+      revision: rev,
+      published_at: new Date().toISOString(),
+      context: {
+        context_id: 'cuemesh-local',
+        display_name: 'CueMesh Local',
+        state: cuemeshOnline ? 'connected' : 'reconnecting',
+      },
+      main_agent: mainAgentId
+        ? {
+            id: mainAgentId,
+            name: agentObj?.name || mainAgentId,
+            state: runningAny ? 'running' : 'idle',
+            active_session_id: activeThreadId || agentThreads[0]?.id,
+          }
+        : null,
+      recent_sessions: agentThreads.map((t) => ({
+        id: t.id,
+        agent_id: t.agentId,
+        title: t.title || t.id,
+        updated_at: t.updatedAt || new Date().toISOString(),
+        state: t.running ? 'running' : 'idle',
+        subagent_count: 0,
+      })),
+    };
+  }, [cuemeshOnline, cuemeshAgents, leadAgentId, activeAgentId, threads, activeThreadId]);
+
+  const trayFeedHeadlines = useMemo(
+    () =>
+      feedItems.slice(0, 6).map((item) => ({
+        id: item.id,
+        title: item.title,
+        source: item.metrics?.source || item.sourceKind || 'Feed',
+        topic: item.topicTag,
+        url: item.linkUrl,
+      })),
+    [feedItems],
+  );
+
+  // Publish sanitized Agent/Session snapshot & hot feed headlines to the tray Quick Panel.
+  useEffect(() => {
+    if (!isTauriRuntime()) return undefined;
+    const publish = () => {
+      void emitTo('tray', QUICK_PANEL_SNAPSHOT_EVENT, quickPanelSnapshot).catch(() => undefined);
+      void emitTo('tray', 'tray://feed-headlines', trayFeedHeadlines).catch(() => undefined);
+    };
+    publish();
+    const unlistenPromise = listen(QUICK_PANEL_SNAPSHOT_REQUEST_EVENT, () => {
+      publish();
+    });
+    return () => {
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [quickPanelSnapshot, trayFeedHeadlines]);
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
