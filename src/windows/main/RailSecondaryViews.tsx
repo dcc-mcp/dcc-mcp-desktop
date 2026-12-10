@@ -19,12 +19,20 @@ import { DesktopCloseBehaviorCard } from '../../components/shell/DesktopExitProm
 import { VoxyAvatar } from '../../components/VoxyMascot';
 import { getAvailableLocales } from '../../i18n';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
-import { CHAT_FONT_PRESETS, CHAT_SKIN_PRESETS } from './HybridComposer';
+import {
+  CHAT_FONT_PRESETS,
+  CHAT_SKIN_PRESETS,
+  fontDesc,
+  fontLabel,
+  skinDesc,
+  skinLabel,
+} from './HybridComposer';
 import { PluginsMarketplaceView } from './PluginsMarketplaceView';
 import { ConversationDisplayCard } from './settings/ConversationDisplayCard';
 import { DccMcpBindingCard } from './settings/DccMcpBindingCard';
 import { DesktopUpdateCard } from './DesktopUpdateCard';
 import { EcosystemVersionsCard } from './settings/EcosystemVersionsCard';
+import { FeedSubscriptionSettingsCard } from './settings/FeedSubscriptionSettingsCard';
 import { MagpieMcpCard } from './settings/MagpieMcpCard';
 import { MobileHttpAccessCard } from './settings/MobileHttpAccessCard';
 import { WorkspaceModeSettingsCard } from './settings/WorkspaceModeSettingsCard';
@@ -548,7 +556,7 @@ export function RailSecondaryView() {
               onClick={() => setBotDrawerAgentId('voxy-lead')}
               className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
             >
-              飞书 / 钉钉 / 企微扫码通道 →
+              企微 / 微信 / 飞书 / 钉钉通道 →
             </button>
             <button
               type="button"
@@ -594,6 +602,9 @@ export function RailSecondaryView() {
 
         {/* 1. Mobile HTTP Single-Port Access & QR Pairing */}
         {showChannelsGroup && <MobileHttpAccessCard />}
+
+        {/* 1b. Live Feed Multi-Channel Subscription (Reuses WeCom / WeChat / Feishu / DingTalk / Webhook) */}
+        {showChannelsGroup && <FeedSubscriptionSettingsCard />}
 
         {/* 2. CueMesh Artifact MCP (Magpie Mode for Local Agents & Gateway #3069 Coexistence) */}
         {showRuntimeGroup && <MagpieMcpCard />}
@@ -692,7 +703,7 @@ export function RailSecondaryView() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
-                      {preset.label}
+                      {skinLabel(t, preset)}
                     </span>
                     <span
                       className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-[var(--dcc-border-strong)]"
@@ -704,7 +715,7 @@ export function RailSecondaryView() {
                       />
                     </span>
                   </div>
-                  <p className="text-[11px] leading-[1.5] text-[var(--dcc-muted)]">{preset.desc}</p>
+                  <p className="text-[11px] leading-[1.5] text-[var(--dcc-muted)]">{skinDesc(t, preset)}</p>
                 </button>
               );
             })}
@@ -730,14 +741,14 @@ export function RailSecondaryView() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[12px] font-semibold text-[var(--dcc-text)]">
-                        {fp.label}
+                        {fontLabel(t, fp)}
                       </span>
                       <span className="rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
                         Weight {fp.weightTag}
                       </span>
                     </div>
                     <div className="mt-1 text-[11px] leading-[1.45] text-[var(--dcc-muted)]">
-                      {fp.desc}
+                      {fontDesc(t, fp)}
                     </div>
                   </button>
                 );
@@ -898,4 +909,4 @@ export function RailSecondaryView() {
       </div>
     </div>
   );
-}
+}

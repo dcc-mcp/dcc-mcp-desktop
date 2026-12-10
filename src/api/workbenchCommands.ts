@@ -18,9 +18,13 @@ import {
 import { cuemeshClient } from './cuemeshClient';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
+  BotChannelBinding,
   BuddyIpcEvent,
   CaptureGateAck,
   EcosystemStatus,
+  FeedDispatchReport,
+  FeedPreferences,
+  FeedResponse,
   HydratedSkill,
   LiveDccEndpoint,
   SkillStub,
@@ -540,6 +544,91 @@ export async function embeddedBrowserAction(
   if (isTauriRuntime()) {
     await invoke<void>('embedded_browser_action', { action });
   }
+}
+
+// ============================================================================
+// Native Rust Feed Engine & Shared IM Channel Bindings IPC
+// ============================================================================
+
+export async function invokeNativeGetFeed(force = false): Promise<FeedResponse | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<FeedResponse>('get_feed', { force });
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeRefreshFeed(
+  patch?: Partial<FeedPreferences>,
+): Promise<FeedResponse | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<FeedResponse>('refresh_feed', { patch: patch ?? null });
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeUpdateFeedPreferences(
+  patch: Partial<FeedPreferences> & { refresh?: boolean },
+): Promise<FeedResponse | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<FeedResponse>('update_feed_preferences', { patch });
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeToggleFeedLike(
+  id: string,
+): Promise<{ ok: boolean; id: string; liked: boolean; likedIds: string[] } | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<{ ok: boolean; id: string; liked: boolean; likedIds: string[] }>(
+      'toggle_feed_like',
+      { id },
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeListBotBindings(): Promise<BotChannelBinding[] | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<BotChannelBinding[]>('list_bot_bindings');
+  } catch {
+    return null;
+  }
+}
+
+export async function invokeNativeSaveBotBinding(
+  binding: Partial<BotChannelBinding>,
+): Promise<BotChannelBinding[] | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<BotChannelBinding[]>('save_bot_binding', { binding });
+}
+
+export async function invokeNativeDeleteBotBinding(
+  bindingId: string,
+): Promise<BotChannelBinding[] | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<BotChannelBinding[]>('delete_bot_binding', { bindingId });
+}
+
+export async function invokeNativeDispatchFeedToChannels(params?: {
+  channelIds?: string[];
+  topicFilter?: string;
+  limit?: number;
+}): Promise<FeedDispatchReport | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<FeedDispatchReport>('dispatch_feed_to_channels', {
+    channelIds: params?.channelIds ?? null,
+    topicFilter: params?.topicFilter ?? null,
+    limit: params?.limit ?? null,
+  });
 }
 
 export interface BrowserAuthLiveStatus {

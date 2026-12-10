@@ -6,6 +6,7 @@
 
 pub mod agent;
 pub mod codex;
+pub mod preflight;
 pub mod rpc;
 
 #[cfg(test)]

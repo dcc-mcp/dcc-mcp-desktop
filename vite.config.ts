@@ -8,24 +8,28 @@ const projectDir = dirname(fileURLToPath(import.meta.url));
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  resolve: {
+    alias: [
+      // Exact matches only: a prefix alias would rewrite
+      // `@dcc-mcp/live-call/peer` into `.../index.ts/peer`.
+      { find: /^@dcc-mcp\/live-call$/, replacement: resolve(projectDir, 'packages/live-call/src/index.ts') },
+      { find: /^@dcc-mcp\/live-call\/peer$/, replacement: resolve(projectDir, 'packages/live-call/src/peer.ts') },
+      { find: /^@dcc-mcp\/live-call\/events$/, replacement: resolve(projectDir, 'packages/live-call/src/realtimeEvents.ts') },
+      { find: /^@dcc-mcp\/live-call\/shortcuts$/, replacement: resolve(projectDir, 'packages/live-call/src/shortcuts.ts') },
+      { find: /^@dcc-mcp\/live-call\/ringback$/, replacement: resolve(projectDir, 'packages/live-call/src/ringback.ts') },
+      { find: /^@dcc-mcp\/live-call\/types$/, replacement: resolve(projectDir, 'packages/live-call/src/types.ts') },
+    ],
+  },
   server: {
     host: '127.0.0.1',
     port: 1420,
     strictPort: true,
-    proxy: {
-      '/gateway': {
-        target: 'http://127.0.0.1:9765',
-        changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/gateway/, ''),
-      },
-    },
   },
   build: {
     rollupOptions: {
       input: {
         main: resolve(projectDir, 'index.html'),
         tray: resolve(projectDir, 'tray.html'),
-        external: resolve(projectDir, 'external.html'),
       },
     },
   },

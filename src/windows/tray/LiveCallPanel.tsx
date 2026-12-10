@@ -6,14 +6,14 @@ import {
   initialPanelState,
   isActive,
   reduceCall,
-} from '../../lib/liveCall/callMachine';
+} from '@dcc-mcp/live-call';
 import {
   dialVoiceCall,
   type PeerConnectionLike,
   type VoiceDial,
   type VoiceDeps,
-} from '../../lib/liveCall/peer';
-import type { CallState } from '../../lib/liveCall/types';
+} from '@dcc-mcp/live-call/peer';
+import type { CallState } from '@dcc-mcp/live-call/types';
 
 const browserDeps: VoiceDeps = {
   getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
@@ -129,11 +129,12 @@ export function LiveCallPanel({ agentId = null }: { agentId?: string | null }) {
     }));
     try {
       const dialed = await dialVoiceCall(browserDeps, {
-        onRemoteStream: (remote) => {
-          if (audioRef.current && remote instanceof MediaStream) {
-            audioRef.current.srcObject = remote;
-            void audioRef.current.play().catch(() => undefined);
-          }
+        onRemoteTrack: (track) => {
+          if (!audioRef.current) return;
+          const stream = new MediaStream();
+          stream.addTrack(track as MediaStreamTrack);
+          audioRef.current.srcObject = stream;
+          void audioRef.current.play().catch(() => undefined);
         },
       });
       dialRef.current = dialed;

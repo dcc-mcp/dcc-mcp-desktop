@@ -14,7 +14,12 @@ interface RawLocaleModule {
 }
 
 const STORAGE_KEY = 'dcc_buddy_locale_v1';
-export const DEFAULT_LOCALE = 'zh-CN';
+/**
+ * English is the source language. A machine with no saved choice and an
+ * unrecognised system locale gets English, not Chinese, so the UI never opens
+ * in a language the person did not ask for.
+ */
+export const DEFAULT_LOCALE = 'en-US';
 export const FALLBACK_LOCALE = 'en-US';
 
 // Automatically discover every JSON locale catalog placed under src/locales/*.json.
@@ -66,6 +71,14 @@ export function normalizeLocaleCode(raw?: string | null): string {
       lower.startsWith(`${item.code.split('-')[0].toLowerCase()}`),
   );
   return match?.code ?? DEFAULT_LOCALE;
+}
+
+/** The system locale before any user choice, for the "follow system" option. */
+export function systemLocale(): string {
+  if (typeof navigator !== 'undefined' && navigator.language) {
+    return normalizeLocaleCode(navigator.language);
+  }
+  return DEFAULT_LOCALE;
 }
 
 function detectInitialLocale(): string {

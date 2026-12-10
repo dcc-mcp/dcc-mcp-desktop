@@ -1,3 +1,5 @@
+import { DevBridgeCard } from '../settings/DevBridgeCard';
+import { RingtoneCard } from '../settings/RingtoneCard';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import AgentAvatar, { avatarPresets, validAvatar } from './Avatar';
 import EnterpriseConnection from './EnterpriseConnection';
@@ -247,6 +249,8 @@ export default function CueMeshSettings({ section, connection, agentId, mainAgen
     {error && <p role="alert" className="rounded-lg border border-red-900/60 bg-red-950/30 p-3 text-sm text-red-300">{error}</p>}
     {loading && <p role="status" className="py-5 text-sm text-[var(--dcc-muted)]">正在加载设置</p>}
     {!loading && <div className="space-y-4">
+        <RingtoneCard />
+        <DevBridgeCard />
       {workbuddyLocal && <>
         <section aria-label="WorkBuddy Local 能力边界"
           className="rounded-xl border border-[#526166] bg-[#1b2021] p-4">

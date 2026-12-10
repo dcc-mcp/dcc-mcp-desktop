@@ -50,3 +50,25 @@ export interface VoiceStartResult {
   answerSdp: string;
   agentId?: string | null;
 }
+
+/** Where a live call is in its lifecycle, as the composer renders it. */
+export type LiveCallPhase = 'idle' | 'connecting' | 'live' | 'thinking' | 'ended' | 'error';
+
+export const LIVE_CALL_PHASE_LABEL: Record<LiveCallPhase, string> = {
+  idle: '',
+  connecting: '正在接通…',
+  live: '在听…',
+  thinking: 'Agent 正在处理…',
+  ended: '通话已结束',
+  error: '通话出错',
+};
+
+/** True while the call panel should stay on screen. */
+export function isLiveCallVisible(phase: LiveCallPhase): boolean {
+  return phase !== 'idle';
+}
+
+/** True while the hang-up affordance should be shown. */
+export function isLiveCallActive(phase: LiveCallPhase): boolean {
+  return phase === 'connecting' || phase === 'live' || phase === 'thinking';
+}

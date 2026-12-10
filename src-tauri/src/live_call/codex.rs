@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::preflight;
 use super::rpc::{RpcClient, RpcError};
 
 /// Feature gates disabled for a voice thread: the realtime model must never
@@ -245,16 +246,14 @@ pub fn start_call(
     let account = client
         .request("account/read", json!({ "refreshToken": false }), REQUEST_TIMEOUT)
         .map_err(LiveCallError::from_rpc)?;
-    let account_type = account
-        .get("account")
-        .and_then(|value| value.get("type"))
-        .and_then(Value::as_str)
-        .unwrap_or("none");
-    if account_type != "chatgpt" {
-        return Err(LiveCallError::new(
-            "auth_required",
-            "Sign in to Codex with a ChatGPT plan to use live calls.",
-        ));
+
+    // Both failure modes are checked before a thread exists, so the user gets a
+    // sentence they can act on instead of a gateway's endpoint listing.
+    match preflight::evaluate(&account, &config) {
+        preflight::Preflight::Ready => {}
+        verdict => {
+            return Err(LiveCallError::new(verdict.code(), verdict.message()));
+        }
     }
 
     let thread = client

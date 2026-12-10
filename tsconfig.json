@@ -15,7 +15,13 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "jsx": "react-jsx",
-    "types": ["vite/client", "node"]
+    "types": ["vite/client", "node"],
+    "baseUrl": ".",
+    "paths": {
+      "@dcc-mcp/live-call": ["packages/live-call/src/index.ts"],
+      "@dcc-mcp/live-call/*": ["packages/live-call/src/*"],
+      "@dcc-mcp/live-call/events": ["packages/live-call/src/realtimeEvents.ts"]
+    }
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "packages/live-call/src", "vite.config.ts"]
 }

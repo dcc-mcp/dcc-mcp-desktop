@@ -46,6 +46,7 @@ import {
   resolveAgentDisplayName,
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
+import { isProactiveThread } from '../../lib/autonomy';
 import type { CueMeshAgentProfile } from '../../types/workbench';
 
 function formatShortThreadTime(iso?: string): string {
@@ -1286,6 +1287,7 @@ function CodexDotsSidebar({
     const q = sidebarQuery.trim().toLowerCase();
     return threads.filter((t) => {
       if (t.id === personalSessionId) return false;
+      if (isProactiveThread(t)) return false;
       if (priorityOnly && !t.pinned && !t.running) return false;
       if (!q) return true;
       return t.title.toLowerCase().includes(q);

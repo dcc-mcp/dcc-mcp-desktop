@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import type { VoiceCapabilities, VoiceEventPayload, VoiceStartResult } from '../lib/liveCall/types';
+import type { VoiceCapabilities, VoiceEventPayload, VoiceStartResult } from '@dcc-mcp/live-call/types';
 
 export const getLiveCallCapabilities = () => invoke<VoiceCapabilities>('live_call_capabilities');
 

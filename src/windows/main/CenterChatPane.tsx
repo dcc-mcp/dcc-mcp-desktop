@@ -55,6 +55,7 @@ import {
 } from '../../stores/useWorkbenchStore';
 import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { HybridComposer } from './HybridComposer';
+import { isProactiveTurn } from '../../lib/autonomy';
 
 function formatSourceBadge(
   source?: string,
@@ -496,7 +497,10 @@ export function CenterChatPane() {
     [cuemeshAgents, activeAgentId],
   );
   const isSpecialistActive = Boolean(activeAgentObj && activeAgentObj.id !== leadAgentId);
-  const turns = activeThread?.turns ?? [];
+  const turns = useMemo(
+    () => (activeThread?.turns ?? []).filter((turn) => !isProactiveTurn(turn)),
+    [activeThread?.turns],
+  );
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
   const isAgentActive = Boolean(
     activeThread?.running || latestTurn?.streaming || oraPhase !== 'idle' || activeLanes.length > 0,

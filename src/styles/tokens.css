@@ -256,6 +256,12 @@ html[data-theme="dark"] {
   --dcc-link: #7cb4ff;
   --dcc-file-link: #8cbcff;
   --dcc-desk-table: #1d1d21;
+  --dcc-feed-accent: #38bdf8;
+  --dcc-feed-repost: #22c55e;
+  --dcc-feed-like: #f43f5e;
+  --dcc-feed-header-bg: rgba(24, 24, 27, 0.9);
+  --dcc-feed-overlay-bg: rgba(20, 20, 23, 0.86);
+  --dcc-feed-overlay-fg: #f4f4f6;
 }
 
 html[data-theme="light"] {
@@ -305,6 +311,12 @@ html[data-theme="light"] {
   --dcc-link: #1a5fd6;
   --dcc-file-link: #1a5fd6;
   --dcc-desk-table: #ebebe7;
+  --dcc-feed-accent: #0f74d8;
+  --dcc-feed-repost: #15803d;
+  --dcc-feed-like: #be185d;
+  --dcc-feed-header-bg: rgba(255, 255, 255, 0.92);
+  --dcc-feed-overlay-bg: rgba(255, 255, 255, 0.92);
+  --dcc-feed-overlay-fg: #141413;
 }
 
 :root {
