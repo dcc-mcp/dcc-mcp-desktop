@@ -154,7 +154,28 @@
     "quoteReply": "引用回复",
     "forkBranch": "Fork 分支",
     "delegateBtn": "转交专员",
-    "queuedCount": "已加入发送队列 ({{count}})"
+    "queuedCount": "已加入发送队列 ({{count}})",
+    "startFreshBtn": "全新上下文",
+    "startFreshTooltip": "开启全新上下文 — 重置底层引擎会话并保留上方历史 (Ctrl+Shift+K)",
+    "startFreshDivider": "已切换全新上下文 · 上方历史记录继续保留",
+    "failure": {
+      "retryBtn": "重试",
+      "detailsToggle": "查看技术详情",
+      "reconciliationTitle": "上一轮对话在完成前意外中断",
+      "reconciliationHint": "可点击“重试”自动清理并继续，或点击“全新上下文”重置底层会话（上方消息保留）。",
+      "predecessorBlockedTitle": "因上一轮失败，排队消息已暂停",
+      "predecessorBlockedHint": "点击重试重新发送，或开启全新上下文重置当前线程。",
+      "rateLimitTitle": "模型提供商配额或速率受限",
+      "rateLimitHint": "请在输入框切换其他模型，或稍候片刻再重试。",
+      "authTitle": "模型账号登录态或凭据异常",
+      "authHint": "请在设置中重新登录 Codex / Claude 账号后再重试。",
+      "modelRejectedTitle": "当前所选模型无法完成本轮回复",
+      "modelRejectedHint": "可尝试重试、开启全新上下文，或在底部切换其他模型。",
+      "timeoutTitle": "Agent 本轮响应超时",
+      "timeoutHint": "请点击重试，或开启全新上下文重启底层会话进程。",
+      "genericTitle": "本轮对话未能完成",
+      "genericHint": "可点击重试，或若会话状态异常请使用全新上下文重置。"
+    }
   },
   "composer": {
     "placeholder": "向 {{agent}} 发送消息，输入 @ 选择文件或 DCC 实例，输入 $ 选择技能…",
@@ -548,6 +569,7 @@
     "unpin": "移出优先事项",
     "reference": "引用到当前对话",
     "fork": "从此分支新对话",
+    "startFresh": "重置引擎上下文 (Start Fresh)",
     "archive": "归档对话",
     "delete": "删除对话",
     "cleanEmpty": "清理空对话与临时线程",

@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'vitest';
+import {
+  classifyTurnFailure,
+  createDraftThreadId,
+  isDraftThreadId,
+  isOrphanEmptySideThread,
+  isRawSessionIdTitle,
+  isStartFreshShortcut,
+  resetStopGuard,
+  shouldSuppressRepeatStop,
+} from './threadLifecycle';
+
+describe('threadLifecycle', () => {
+  it('identifies draft blank chat ids cleanly', () => {
+    const draft = createDraftThreadId('voxy-lead');
+    expect(isDraftThreadId(draft)).toBe(true);
+    expect(isDraftThreadId('ses_abcdef123456')).toBe(false);
+    expect(isDraftThreadId('personal_voxy-lead')).toBe(false);
+  });
+
+  it('detects raw session IDs and filters orphan empty side threads from sidebar', () => {
+    expect(isRawSessionIdTitle('ses_2b833bc7d34d40dea8927ae99febb199')).toBe(true);
+    expect(isRawSessionIdTitle('personal_voxy-lead')).toBe(true);
+    expect(isRawSessionIdTitle('Check Arnold lighting')).toBe(false);
+
+    const orphan = {
+      id: 'ses_2b833bc7d34d40dea8927ae99febb199',
+      cuemeshSessionId: 'ses_2b833bc7d34d40dea8927ae99febb199',
+      title: 'ses_2b833bc7d34d40dea8927ae99febb199',
+      turns: [],
+    };
+    expect(isOrphanEmptySideThread(orphan, 'personal_voxy-lead')).toBe(true);
+    // Keep visible when currently selected or pinned or voice or titled
+    expect(isOrphanEmptySideThread(orphan, orphan.id)).toBe(false);
+    expect(isOrphanEmptySideThread({ ...orphan, pinned: true }, 'personal_voxy-lead')).toBe(false);
+    expect(isOrphanEmptySideThread({ ...orphan, hasVoice: true }, 'personal_voxy-lead')).toBe(
+      false,
+    );
+    expect(
+      isOrphanEmptySideThread({ ...orphan, title: 'Scene review' }, 'personal_voxy-lead'),
+    ).toBe(false);
+  });
+
+  it('classifies reconciliation, predecessor, quota, auth, model, and timeout failures cleanly', () => {
+    expect(
+      classifyTurnFailure(
+        'needs_reconciliation: external prompt outcome unconfirmed; inspect before continuing',
+      ).kind,
+    ).toBe('reconciliation');
+    expect(
+      classifyTurnFailure(
+        'CueMesh HTTP 409 (/api/v1/sessions/ses_1/runs): session has an unconfirmed prompt outcome; reconcile before submitting new work',
+      ).kind,
+    ).toBe('reconciliation');
+    expect(
+      classifyTurnFailure('blocked_by_uncertain_predecessor: not dispatched').kind,
+    ).toBe('predecessor_blocked');
+    expect(classifyTurnFailure('You hit your usage limit (HTTP 429)').kind).toBe('rate_limit');
+    expect(classifyTurnFailure('401 Unauthorized: missing bearer token').kind).toBe('auth');
+    expect(classifyTurnFailure('Codex turn did not complete').kind).toBe('model_rejected');
+    expect(classifyTurnFailure('Codex turn produced no output for 120s').kind).toBe('timeout');
+  });
+
+  it('debounces rapid duplicate Stop clicks per thread without blocking separate threads', () => {
+    resetStopGuard();
+    expect(shouldSuppressRepeatStop('ses_1', 1000)).toBe(false);
+    expect(shouldSuppressRepeatStop('ses_1', 1400)).toBe(true);
+    expect(shouldSuppressRepeatStop('ses_2', 1400)).toBe(false);
+    expect(shouldSuppressRepeatStop('ses_1', 2100)).toBe(false);
+  });
+
+  it('matches Ctrl+Shift+K and Cmd+Shift+K for Start Fresh', () => {
+    expect(
+      isStartFreshShortcut({
+        key: 'K',
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: true,
+        altKey: false,
+      }),
+    ).toBe(true);
+    expect(
+      isStartFreshShortcut({
+        key: 'k',
+        ctrlKey: false,
+        metaKey: true,
+        shiftKey: true,
+        altKey: false,
+      }),
+    ).toBe(true);
+    expect(
+      isStartFreshShortcut({
+        key: 'k',
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+      }),
+    ).toBe(false);
+  });
+});

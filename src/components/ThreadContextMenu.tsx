@@ -8,6 +8,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  RotateCcw,
   Trash2,
 } from 'lucide-react';
 import type { WorkbenchThread } from '../types/workbench';
@@ -26,6 +27,7 @@ interface ThreadContextMenuProps {
   onTogglePin: (threadId: string) => void;
   onReference: (thread: WorkbenchThread) => void;
   onFork: (threadId: string) => void;
+  onStartFresh?: (threadId: string) => void;
   onArchive: (threadId: string) => void;
   onDelete: (threadId: string) => void;
 }
@@ -42,6 +44,7 @@ export function ThreadContextMenu({
   onTogglePin,
   onReference,
   onFork,
+  onStartFresh,
   onArchive,
   onDelete,
 }: ThreadContextMenuProps) {
@@ -181,6 +184,21 @@ export function ThreadContextMenu({
             <GitFork size={13} className="shrink-0" />
             <span className="truncate">{t('threadMenu.fork', 'Fork conversation')}</span>
           </button>
+
+          {onStartFresh && !thread.isDraft && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onStartFresh(thread.id);
+                onClose();
+              }}
+              className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <RotateCcw size={13} className="shrink-0" />
+              <span className="truncate">{t('threadMenu.startFresh', 'Start Fresh (reset context)')}</span>
+            </button>
+          )}
 
           {!isInbox && (
             <>

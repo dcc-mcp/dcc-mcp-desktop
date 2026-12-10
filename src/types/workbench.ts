@@ -233,6 +233,8 @@ export interface ExecutionStep {
 
 export interface ChatTurn {
   id: string;
+  /** Optional structural row kind; `'fresh-start'` renders an engine-reset divider. */
+  kind?: 'turn' | 'fresh-start';
   runId?: string;
   seq?: number;
   agentId: string;
@@ -269,6 +271,8 @@ export interface AttachedThreadRef {
 export interface WorkbenchThread {
   id: string;
   cuemeshSessionId: string;
+  /** True for an unmaterialized blank New Chat draft (never shown as an empty sidebar row). */
+  isDraft?: boolean;
   agentId: string;
   boundDccId?: string;
   title: string;

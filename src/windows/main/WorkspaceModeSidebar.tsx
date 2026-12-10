@@ -60,6 +60,7 @@ import {
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
 import { isProactiveThread } from '../../lib/autonomy';
+import { isOrphanEmptySideThread } from '../../lib/threadLifecycle';
 import type { CueMeshAgentProfile } from '../../types/workbench';
 
 function formatShortThreadTime(iso?: string): string {
@@ -194,6 +195,7 @@ function MuseSidebar({
     deleteThread,
     archiveThread,
     forkThread,
+    startFreshSession,
     attachThreadRef,
     setGoalsPanelOpen,
     openArtifactTab,
@@ -224,13 +226,18 @@ function MuseSidebar({
   const sideChats = useMemo(
     () =>
       threads
-        .filter((t) => t.id !== personalSessionId)
+        .filter(
+          (t) =>
+            t.id !== personalSessionId &&
+            !t.isDraft &&
+            !isOrphanEmptySideThread(t, activeThreadId),
+        )
         .sort(
           (a, b) =>
             Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
             new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime(),
         ),
-    [threads, personalSessionId],
+    [threads, personalSessionId, activeThreadId],
   );
 
   const activeGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
@@ -559,6 +566,7 @@ function MuseSidebar({
         onTogglePin={togglePinThread}
         onReference={(th) => void attachThreadRef(th.cuemeshSessionId, th.title)}
         onFork={(id) => void forkThread(id)}
+        onStartFresh={(id) => void startFreshSession(id)}
         onArchive={(id) => void archiveThread(id)}
         onDelete={(id) => void deleteThread(id)}
       />
@@ -1436,6 +1444,7 @@ function CodexDotsSidebar({
     deleteThread,
     archiveThread,
     forkThread,
+    startFreshSession,
     cleanupEmptyThreads,
     attachThreadRef,
     setGoalsPanelOpen,
@@ -1534,6 +1543,7 @@ function CodexDotsSidebar({
     const q = sidebarQuery.trim().toLowerCase();
     return threads.filter((t) => {
       if (t.id === personalSessionId) return false;
+      if (t.isDraft || isOrphanEmptySideThread(t, activeThreadId)) return false;
       if (isProactiveThread(t)) return false;
       if (priorityOnly && !t.pinned && !t.running) return false;
       const isVoice =
@@ -1548,7 +1558,16 @@ function CodexDotsSidebar({
         (t.projectDir || '').toLowerCase().includes(q)
       );
     });
-  }, [threads, sidebarQuery, priorityOnly, voiceFilter, livePhase, liveSessionId, personalSessionId]);
+  }, [
+    threads,
+    activeThreadId,
+    sidebarQuery,
+    priorityOnly,
+    voiceFilter,
+    livePhase,
+    liveSessionId,
+    personalSessionId,
+  ]);
 
   const groupedThreads = useMemo(() => {
     const ordered = [...filteredThreads].sort((a, b) =>
@@ -2112,6 +2131,7 @@ function CodexDotsSidebar({
         onTogglePin={togglePinThread}
         onReference={(th) => void attachThreadRef(th.cuemeshSessionId, th.title)}
         onFork={(id) => void forkThread(id)}
+        onStartFresh={(id) => void startFreshSession(id)}
         onArchive={(id) => void archiveThread(id)}
         onDelete={(id) => void deleteThread(id)}
       />

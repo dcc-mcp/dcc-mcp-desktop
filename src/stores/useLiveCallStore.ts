@@ -34,6 +34,7 @@ import {
 import { describeLiveCallError } from '@dcc-mcp/live-call';
 import type { LiveCallPhase } from '@dcc-mcp/live-call/types';
 import { playUiSound } from '../lib/uiSounds';
+import { classifyTurnFailure, isDraftThreadId } from '../lib/threadLifecycle';
 
 const browserVoiceDeps: VoiceDeps = {
   getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
@@ -551,9 +552,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       const requestedEffort = options.effort?.trim() || null;
       const requestedPerm = options.permissionMode?.trim() || null;
 
+      const safeSessionId = isDraftThreadId(options.sessionId) ? null : (options.sessionId ?? null);
       const started = await startCueMeshLiveSession({
         sdp: dialed.offerSdp,
-        sessionId: options.sessionId ?? null,
+        sessionId: safeSessionId,
         agentId: options.agentId ?? null,
         provider: 'auto',
         source: 'desktop',
@@ -622,14 +624,23 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           }
         } else if (ev.event === 'live.reply.done') {
           const text = typeof ev.data.text === 'string' ? ev.data.text : '';
+          const failed = ev.data.failed === true;
           set({ phase: 'live', progressLabel: '' });
           if (text) {
-            captionBuffer = text.slice(-240);
-            set({ caption: captionBuffer });
-            finalizeAssistantTranscriptTurn(text);
-            activeDial?.sendEvent(
-              contextAppendEvent(`[CueMesh Agent Result — speak this concisely to the user]: ${text}`),
-            );
+            if (failed) {
+              const classified = classifyTurnFailure(text);
+              const friendly = `${classified.defaultTitle}: ${classified.rawDetail.slice(0, 140)}`;
+              captionBuffer = friendly.slice(-240);
+              set({ caption: captionBuffer });
+              finalizeAssistantTranscriptTurn(friendly);
+            } else {
+              captionBuffer = text.slice(-240);
+              set({ caption: captionBuffer });
+              finalizeAssistantTranscriptTurn(text);
+              activeDial?.sendEvent(
+                contextAppendEvent(`[CueMesh Agent Result — speak this concisely to the user]: ${text}`),
+              );
+            }
           }
           if (typeof window !== 'undefined') {
             window.dispatchEvent(

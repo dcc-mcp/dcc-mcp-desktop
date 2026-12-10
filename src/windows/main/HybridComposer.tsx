@@ -56,6 +56,7 @@ import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
+import { isDraftThreadId } from '../../lib/threadLifecycle';
 import { AudioLines, Crosshair, Globe, History, PhoneCall } from 'lucide-react';
 
 /**
@@ -563,8 +564,19 @@ export function HybridComposer() {
             .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
             .join(', ')}`
         : 'No DCC instances currently connected';
+    let sessionId = activeThread?.cuemeshSessionId ?? null;
+    if (
+      !isLiveCallActive(livePhase) &&
+      activeThread &&
+      (activeThread.isDraft || isDraftThreadId(sessionId))
+    ) {
+      const materialized = await useWorkbenchStore
+        .getState()
+        .materializeDraftThread(activeThread.id);
+      sessionId = materialized ?? null;
+    }
     await toggleStoreLiveCall({
-      sessionId: activeThread?.cuemeshSessionId ?? null,
+      sessionId,
       agentId: activeThread?.agentId ?? leadAgentId ?? null,
       context: `Workspace mode: ${workspaceMode}; ${liveDccSummary}`,
       model: modelCatalog.currentModel,
@@ -574,11 +586,11 @@ export function HybridComposer() {
       channelNotOpenMessage: t('liveCall.channelNotOpen'),
     });
   }, [
-    activeThread?.agentId,
-    activeThread?.cuemeshSessionId,
+    activeThread,
     currentModelObj?.label,
     instances,
     leadAgentId,
+    livePhase,
     modelCatalog.currentEffort,
     modelCatalog.currentModel,
     permissionMode,
