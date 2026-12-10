@@ -683,6 +683,22 @@ export interface WorkbenchState {
   togglePinThread: (threadId: string) => void;
 
   // Specialist Agent Creation & Feishu/DingTalk Bot Actions
+  importModalOpen: boolean;
+  draftProjectDir: string;
+  draftGitBranch: string;
+  draftWorktreePath: string;
+  setImportModalOpen: (open: boolean) => void;
+  setDraftProjectContext: (patch: {
+    projectDir?: string;
+    gitBranch?: string;
+    worktreePath?: string;
+  }) => void;
+  updateActiveThreadProject: (patch: {
+    projectDir?: string;
+    gitBranch?: string;
+    worktreePath?: string;
+  }) => Promise<void>;
+  refreshSessionsList: () => Promise<void>;
   setSpecialistModalOpen: (open: boolean) => void;
   setBotDrawerAgentId: (agentId: string | null) => void;
   createSpecialistAgent: (input: {
@@ -1163,6 +1179,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   automations: [],
 
   topBannerCustomText: initialPrefs.topBannerCustomText ?? '',
+  importModalOpen: false,
+  draftProjectDir: '',
+  draftGitBranch: '',
+  draftWorktreePath: '',
   topBannerVisible: false,
   customQuickPrompts: initialPrefs.customQuickPrompts ?? [],
   pluginsCategoryFilter: 'all',
@@ -1531,11 +1551,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         .filter((s) => s.id !== personalSessionId)
         .sort((a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime());
 
-      const extraThreads: WorkbenchThread[] = sortedSessions.slice(0, 8).map((sess) => ({
+      const extraThreads: WorkbenchThread[] = sortedSessions.slice(0, 24).map((sess) => ({
         id: sess.id,
         cuemeshSessionId: sess.id,
         agentId: sess.agent_id,
         title: sess.title || sess.id,
+        pinned: Boolean(sess.pinned),
+        projectDir: sess.project_dir || undefined,
+        gitBranch: sess.git_branch || undefined,
+        worktreePath: sess.worktree_path || undefined,
+        importSource: sess.source || undefined,
         running: false,
         eventCursor: -1,
         updatedAt: sess.updated_at,
@@ -1738,15 +1763,106 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  setImportModalOpen: (open) => set({ importModalOpen: open }),
+
+  setDraftProjectContext: (patch) =>
+    set((s) => ({
+      draftProjectDir: patch.projectDir !== undefined ? patch.projectDir : s.draftProjectDir,
+      draftGitBranch: patch.gitBranch !== undefined ? patch.gitBranch : s.draftGitBranch,
+      draftWorktreePath:
+        patch.worktreePath !== undefined ? patch.worktreePath : s.draftWorktreePath,
+    })),
+
+  updateActiveThreadProject: async (patch) => {
+    const activeId = get().activeThreadId;
+    const nextDir = patch.projectDir !== undefined ? patch.projectDir.trim() : undefined;
+    const nextBranch = patch.gitBranch !== undefined ? patch.gitBranch.trim() : undefined;
+    const nextWorktree =
+      patch.worktreePath !== undefined ? patch.worktreePath.trim() : undefined;
+    set((s) => ({
+      draftProjectDir: nextDir !== undefined ? nextDir : s.draftProjectDir,
+      draftGitBranch: nextBranch !== undefined ? nextBranch : s.draftGitBranch,
+      draftWorktreePath: nextWorktree !== undefined ? nextWorktree : s.draftWorktreePath,
+      threads: s.threads.map((t) =>
+        t.id === activeId
+          ? {
+              ...t,
+              projectDir: nextDir !== undefined ? nextDir || undefined : t.projectDir,
+              gitBranch: nextBranch !== undefined ? nextBranch || undefined : t.gitBranch,
+              worktreePath:
+                nextWorktree !== undefined ? nextWorktree || undefined : t.worktreePath,
+            }
+          : t,
+      ),
+    }));
+    const active = get().threads.find((t) => t.id === activeId);
+    if (active) {
+      await cuemeshClient
+        .updateSessionMeta(active.cuemeshSessionId, {
+          projectDir: nextDir,
+          gitBranch: nextBranch,
+          worktreePath: nextWorktree,
+        })
+        .catch(() => undefined);
+    }
+  },
+
+  refreshSessionsList: async () => {
+    try {
+      const rawSessions = await cuemeshClient.listSessions();
+      const sorted = [...rawSessions].sort(
+        (a, b) => new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime(),
+      );
+      set((s) => {
+        const existingById = new Map(s.threads.map((t) => [t.id, t]));
+        const merged: WorkbenchThread[] = sorted.slice(0, 32).map((sess) => {
+          const prev = existingById.get(sess.id);
+          return {
+            id: sess.id,
+            cuemeshSessionId: sess.id,
+            agentId: sess.agent_id,
+            title: sess.title || prev?.title || sess.id,
+            pinned: sess.pinned ?? prev?.pinned ?? false,
+            projectDir: sess.project_dir || prev?.projectDir,
+            gitBranch: sess.git_branch || prev?.gitBranch,
+            worktreePath: sess.worktree_path || prev?.worktreePath,
+            importSource: sess.source || prev?.importSource,
+            running: prev?.running ?? false,
+            activeRunId: prev?.activeRunId,
+            eventCursor: prev?.eventCursor ?? -1,
+            updatedAt: sess.updated_at,
+            turns: prev?.turns ?? [],
+          };
+        });
+        // Preserve active thread if not yet in the top slice.
+        if (s.activeThreadId && !merged.some((t) => t.id === s.activeThreadId)) {
+          const active = existingById.get(s.activeThreadId);
+          if (active) merged.unshift(active);
+        }
+        return { threads: merged };
+      });
+    } catch {
+      // Ignore transient refresh failures.
+    }
+  },
+
   createNewThread: async (targetAgentId) => {
     const agentId = targetAgentId || get().activeAgentId || get().leadAgentId;
+    const { draftProjectDir, draftGitBranch, draftWorktreePath } = get();
     try {
-      const sess = await cuemeshClient.createSession(agentId);
+      const sess = await cuemeshClient.createSession(agentId, {
+        projectDir: draftProjectDir || undefined,
+        gitBranch: draftGitBranch || undefined,
+        worktreePath: draftWorktreePath || undefined,
+      });
       const fresh: WorkbenchThread = {
         id: sess.id,
         cuemeshSessionId: sess.id,
         agentId,
         title: i18n.t('sidebar.newConversation'),
+        projectDir: sess.project_dir || draftProjectDir || undefined,
+        gitBranch: sess.git_branch || draftGitBranch || undefined,
+        worktreePath: sess.worktree_path || draftWorktreePath || undefined,
         running: false,
         eventCursor: -1,
         updatedAt: sess.updated_at,

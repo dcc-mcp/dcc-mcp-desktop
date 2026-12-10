@@ -264,6 +264,10 @@ export interface WorkbenchThread {
   boundDccId?: string;
   title: string;
   pinned?: boolean;
+  projectDir?: string;
+  gitBranch?: string;
+  worktreePath?: string;
+  importSource?: string;
   sourceChannel?: ImBotPlatform;
   running: boolean;
   activeRunId?: string;

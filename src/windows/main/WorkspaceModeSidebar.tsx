@@ -7,8 +7,10 @@ import {
   ChevronRight,
   CircleDot,
   Compass,
+  Download,
   Eye,
   EyeOff,
+  Folder,
   FolderPlus,
   Layers,
   LayoutGrid,
@@ -1258,11 +1260,13 @@ function CodexDotsSidebar({
     createNewThread,
     togglePinThread,
     setGoalsPanelOpen,
+    setImportModalOpen,
   } = useWorkbenchStore();
 
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [priorityOnly, setPriorityOnly] = useState(false);
+  const [groupByProject, setGroupByProject] = useState(false);
 
   const agentName = resolveAgentDisplayName({
     runtimeConfig,
@@ -1294,10 +1298,31 @@ function CodexDotsSidebar({
     });
   }, [threads, sidebarQuery, priorityOnly, personalSessionId]);
 
-  const groupedThreads = useMemo(
-    () => bucketThreadsByRecency(filteredThreads, new Date(), personalSessionId),
-    [filteredThreads, personalSessionId],
-  );
+  const groupedThreads = useMemo(() => {
+    if (!groupByProject) {
+      return bucketThreadsByRecency(filteredThreads, new Date(), personalSessionId);
+    }
+    const pinned = filteredThreads.filter((t) => t.pinned);
+    const rest = filteredThreads.filter((t) => !t.pinned);
+    const byProject = new Map<string, typeof filteredThreads>();
+    for (const thread of rest) {
+      const raw = thread.projectDir?.trim();
+      const label = raw
+        ? raw.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || raw
+        : 'General';
+      const list = byProject.get(label) ?? [];
+      list.push(thread);
+      byProject.set(label, list);
+    }
+    const buckets: Array<{ id: string; label: string; threads: typeof filteredThreads }> = [];
+    if (pinned.length > 0) {
+      buckets.push({ id: 'pinned', label: 'Pinned', threads: pinned });
+    }
+    for (const [label, list] of byProject.entries()) {
+      buckets.push({ id: `proj:${label}`, label, threads: list });
+    }
+    return buckets;
+  }, [filteredThreads, groupByProject, personalSessionId]);
 
   return (
     <aside
@@ -1359,6 +1384,20 @@ function CodexDotsSidebar({
         )}
 
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setGroupByProject((v) => !v)}
+            title={groupByProject ? '按时间分组' : '按项目工程分组'}
+            aria-pressed={groupByProject}
+            className={`grid h-7 w-7 place-items-center rounded-[8px] transition-colors ${
+              groupByProject
+                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <Folder size={13} />
+          </button>
+
           <button
             type="button"
             onClick={() => setPriorityOnly((v) => !v)}
@@ -1424,19 +1463,29 @@ function CodexDotsSidebar({
         </div>
       )}
 
-      {/* Quick Actions: `✎ 新聊天` + `Voxy · Dots` Personal Companion Entry */}
+      {/* Quick Actions: `✎ 新聊天` + `Import` + `Voxy · Dots` Personal Companion Entry */}
       <div className="shrink-0 space-y-0.5 px-2 pb-2">
-        <button
-          type="button"
-          onClick={() => {
-            setRailView('home');
-            void createNewThread(leadAgentId);
-          }}
-          className="flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-[7px] text-left text-[13px] text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-        >
-          <SquarePen size={14.5} strokeWidth={1.8} />
-          <span>新聊天</span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              setRailView('home');
+              void createNewThread(leadAgentId);
+            }}
+            className="flex flex-1 items-center gap-2.5 rounded-[9px] px-2.5 py-[7px] text-left text-[13px] text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <SquarePen size={14.5} strokeWidth={1.8} />
+            <span>新聊天</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setImportModalOpen(true)}
+            title="Import from Codex, Claude Code, or Antigravity"
+            className="grid h-[32px] w-[32px] shrink-0 place-items-center rounded-[9px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <Download size={14} />
+          </button>
+        </div>
 
         <div
           className={`group flex items-center justify-between gap-1 rounded-[9px] px-2 py-[6px] transition-colors ${

@@ -99,6 +99,8 @@ export interface StartCallOptions {
 interface LiveCallStoreState {
   phase: LiveCallPhase;
   muted: boolean;
+  speakerMuted: boolean;
+  expanded: boolean;
   provider: string | null;
   heard: string;
   caption: string;
@@ -108,6 +110,8 @@ interface LiveCallStoreState {
   toggleCall: (options?: StartCallOptions) => Promise<void>;
   hangUp: () => Promise<void>;
   toggleMute: () => void;
+  toggleSpeakerMute: () => void;
+  toggleExpanded: () => void;
   cycleRingtone: () => void;
 }
 
@@ -134,6 +138,8 @@ function submitUtterance(rawText: string) {
 export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   phase: 'idle',
   muted: false,
+  speakerMuted: false,
+  expanded: false,
   provider: null,
   heard: '',
   caption: '',
@@ -159,12 +165,15 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     ringback?.stop();
     if (persistentAudio) {
       persistentAudio.srcObject = null;
+      persistentAudio.muted = false;
     }
     heardBuffer = '';
     captionBuffer = '';
     set({
       phase: 'idle',
       muted: false,
+      speakerMuted: false,
+      expanded: false,
       provider: null,
       heard: '',
       caption: '',
@@ -210,6 +219,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           const stream = new MediaStream();
           stream.addTrack(track as MediaStreamTrack);
           el.srcObject = stream;
+          el.muted = get().speakerMuted;
           void el.play().catch(() => undefined);
         },
         onRealtimeEvent: (event) => {
@@ -285,6 +295,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         provider: 'auto',
         source: 'desktop',
         context: options.context ?? null,
+        replaceExisting: true,
       });
 
       activeCallId = started.callId;
@@ -354,6 +365,18 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     const next = !get().muted;
     activeDial?.setMuted(next);
     set({ muted: next });
+  },
+
+  toggleSpeakerMute: () => {
+    const next = !get().speakerMuted;
+    if (persistentAudio) {
+      persistentAudio.muted = next;
+    }
+    set({ speakerMuted: next });
+  },
+
+  toggleExpanded: () => {
+    set((s) => ({ expanded: !s.expanded }));
   },
 
   cycleRingtone: () => {

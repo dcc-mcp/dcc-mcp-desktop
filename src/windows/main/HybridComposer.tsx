@@ -46,6 +46,7 @@ import {
 import type { ChatFontPreset as ChatFontPresetId, ChatSkinId } from '../../types/workbench';
 import type { TFunction } from 'i18next';
 import { LiveCallBar } from './LiveCallBar';
+import { ProjectContextBar } from './ProjectContextBar';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
@@ -219,6 +220,8 @@ export function HybridComposer() {
   const {
     phase: livePhase,
     muted: liveMuted,
+    speakerMuted: liveSpeakerMuted,
+    expanded: liveExpanded,
     provider: liveProvider,
     heard: liveHeard,
     caption: liveCaption,
@@ -227,6 +230,8 @@ export function HybridComposer() {
     elapsedSec: liveElapsedSec,
     toggleCall: toggleStoreLiveCall,
     toggleMute: toggleLiveMute,
+    toggleSpeakerMute: toggleLiveSpeakerMute,
+    toggleExpanded: toggleLiveExpanded,
     cycleRingtone: cycleLiveRingtone,
   } = useLiveCallStore();
 
@@ -763,9 +768,13 @@ export function HybridComposer() {
           </div>
         )}
 
+        <ProjectContextBar />
+
         <LiveCallBar
           phase={livePhase}
           muted={liveMuted}
+          speakerMuted={liveSpeakerMuted}
+          expanded={liveExpanded}
           provider={liveProvider}
           agentName={agentDisplayName}
           heard={liveHeard}
@@ -774,6 +783,8 @@ export function HybridComposer() {
           audioStream={liveAudioStream}
           elapsedSec={liveElapsedSec}
           onToggleMute={toggleLiveMute}
+          onToggleSpeakerMute={toggleLiveSpeakerMute}
+          onToggleExpanded={toggleLiveExpanded}
           onCycleRingtone={cycleLiveRingtone}
           onHangUp={() => void toggleLiveCall()}
         />

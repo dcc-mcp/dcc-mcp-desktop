@@ -65,6 +65,12 @@ export interface CueMeshRawSession {
   agent_id: string;
   status?: string;
   title?: string | null;
+  pinned?: boolean;
+  project_dir?: string | null;
+  git_branch?: string | null;
+  worktree_path?: string | null;
+  source?: string | null;
+  external_id?: string | null;
   created_at?: string;
   updated_at: string;
 }
@@ -374,11 +380,50 @@ export class CueMeshClient {
     return Array.isArray(data?.runs) ? data.runs : [];
   }
 
-  async createSession(agentId: string): Promise<CueMeshRawSession> {
+  async createSession(
+    agentId: string,
+    meta?: {
+      title?: string;
+      projectDir?: string;
+      gitBranch?: string;
+      worktreePath?: string;
+    },
+  ): Promise<CueMeshRawSession> {
+    const body: Record<string, unknown> = { agent_id: agentId };
+    if (meta?.title?.trim()) body.title = meta.title.trim();
+    if (meta?.projectDir?.trim()) body.project_dir = meta.projectDir.trim();
+    if (meta?.gitBranch?.trim()) body.git_branch = meta.gitBranch.trim();
+    if (meta?.worktreePath?.trim()) body.worktree_path = meta.worktreePath.trim();
     const { data } = await this.requestJson<CueMeshRawSession>('/api/v1/sessions', {
       method: 'POST',
-      jsonBody: { agent_id: agentId },
+      jsonBody: body,
     });
+    return data;
+  }
+
+  async updateSessionMeta(
+    sessionId: string,
+    meta: {
+      title?: string;
+      pinned?: boolean;
+      projectDir?: string;
+      gitBranch?: string;
+      worktreePath?: string;
+    },
+  ): Promise<CueMeshRawSession> {
+    const body: Record<string, unknown> = {};
+    if (meta.title !== undefined) body.title = meta.title;
+    if (meta.pinned !== undefined) body.pinned = meta.pinned;
+    if (meta.projectDir !== undefined) body.project_dir = meta.projectDir;
+    if (meta.gitBranch !== undefined) body.git_branch = meta.gitBranch;
+    if (meta.worktreePath !== undefined) body.worktree_path = meta.worktreePath;
+    const { data } = await this.requestJson<CueMeshRawSession>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: 'PATCH',
+        jsonBody: body,
+      },
+    );
     return data;
   }
 

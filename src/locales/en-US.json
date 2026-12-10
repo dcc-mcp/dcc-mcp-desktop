@@ -378,7 +378,42 @@
     "youSaid": "You",
     "channelNotOpen": "Audio is connected but the text channel never opened",
     "utteranceFailed": "Could not hand your request to the agent",
-    "sendFailed": "Could not send your request to the agent"
+    "sendFailed": "Could not send your request to the agent",
+    "listeningPrompt": "Listening. Ask anything.",
+    "expandCard": "Expand voice card",
+    "collapseCard": "Collapse voice card",
+    "muteSpeaker": "Mute speaker",
+    "unmuteSpeaker": "Unmute speaker",
+    "speakerMuted": "Speaker off",
+    "speakerOn": "Speaker"
+  },
+  "projectBar": {
+    "thisComputer": "This Computer",
+    "selectProject": "Set project folder",
+    "projectDirLabel": "Project directory",
+    "branchLabel": "Git branch",
+    "worktreePlaceholder": "Optional worktree path",
+    "clear": "Clear",
+    "apply": "Apply",
+    "recent": "Recent"
+  },
+  "importer": {
+    "buttonLabel": "Import",
+    "openTooltip": "Import sessions & memories from Codex, Claude Code, or Antigravity",
+    "title": "Import Conversations & Memory",
+    "subtitle": "Read-only import from local Codex, Claude Code, and Antigravity data into CueMesh.",
+    "rescan": "Rescan",
+    "scanning": "Scanning local directories...",
+    "notFound": "No local data directory found for this source.",
+    "sessionsHeading": "Conversations",
+    "selectRecent": "Select latest 10",
+    "noSessions": "No conversations found.",
+    "importedBadge": "Imported",
+    "memoriesHeading": "Memory & Notes",
+    "noMemories": "No memory files found.",
+    "readOnlyNote": "Source files are never modified (read-only).",
+    "importSelected": "Import Selected ({{count}})",
+    "toastDone": "Imported {{imported}} sessions ({{skipped}} skipped) and {{memories}} memory facts"
   },
   "ringtone": {
     "title": "Call ringtone",

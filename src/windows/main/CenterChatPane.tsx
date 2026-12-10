@@ -1023,14 +1023,26 @@ export function CenterChatPane() {
                 </button>
               )}
 
-              {personalEpisodes.length > 0 && (
-                <div className="w-full rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-3.5 py-2 text-[11.5px] text-[var(--dcc-muted)]">
-                  <span className="font-medium text-[var(--dcc-secondary)]">
-                    近期自动归档摘要：
-                  </span>
-                  <span>{personalEpisodes[personalEpisodes.length - 1]?.summary}</span>
-                </div>
-              )}
+              {(() => {
+                const latestSummary = [...personalEpisodes]
+                  .reverse()
+                  .map((ep) => (ep?.summary ?? '').trim())
+                  .find(
+                    (summary) =>
+                      summary.length > 0 &&
+                      !/^(?:assistant:\s*)?\[HEARTBEAT_OK\]$/i.test(summary) &&
+                      !/^\[Proactive Check-in\b/i.test(summary),
+                  );
+                if (!latestSummary) return null;
+                return (
+                  <div className="w-full rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-3.5 py-2 text-[11.5px] text-[var(--dcc-muted)]">
+                    <span className="font-medium text-[var(--dcc-secondary)]">
+                      近期自动归档摘要：
+                    </span>
+                    <span>{latestSummary}</span>
+                  </div>
+                );
+              })()}
             </div>
           )}
 

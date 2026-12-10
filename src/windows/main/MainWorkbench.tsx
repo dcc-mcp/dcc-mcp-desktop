@@ -40,6 +40,7 @@ import { FeedView } from './FeedView';
 import { InstanceSidebar } from './InstanceSidebar';
 import { MuseGoalsDrawer } from './MuseGoalsDrawer';
 import { PersonalAgentProfileModal } from './PersonalAgentProfileModal';
+import { ExternalImportModal } from './ExternalImportModal';
 import { PersonalMemoryView } from './PersonalMemoryView';
 import { RailSecondaryView } from './RailSecondaryViews';
 import { RightMultiTabPane } from './RightMultiTabPane';
@@ -566,6 +567,7 @@ export default function MainWorkbench() {
 
       {/* Global Modals & Drawers */}
       <CreateSpecialistAgentModal />
+      <ExternalImportModal />
       <AgentBotBindingDrawer />
       <MuseGoalsDrawer />
       <WorkspaceFilePickerModal />

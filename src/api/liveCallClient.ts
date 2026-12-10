@@ -90,6 +90,7 @@ export async function startCueMeshLiveSession(params: {
   provider?: 'auto' | 'codex' | 'gemini' | 'openai';
   source?: string;
   context?: string | null;
+  replaceExisting?: boolean;
 }): Promise<CueMeshLiveSessionResponse> {
   const origin = resolveCueMeshOrigin();
   const response = await fetch(`${origin}/api/v1/live/sessions`, {
@@ -103,6 +104,7 @@ export async function startCueMeshLiveSession(params: {
       provider: params.provider ?? 'auto',
       source: params.source ?? 'desktop',
       context: params.context ?? undefined,
+      replaceExisting: params.replaceExisting ?? false,
     }),
   });
   if (!response.ok) {

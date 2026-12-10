@@ -378,7 +378,42 @@
     "youSaid": "你",
     "channelNotOpen": "已听到声音，但文字通道未打开",
     "utteranceFailed": "把请求交给 Agent 失败",
-    "sendFailed": "把语音交给 Agent 失败"
+    "sendFailed": "把语音交给 Agent 失败",
+    "listeningPrompt": "正在聆听，请随时提问。",
+    "expandCard": "展开语音卡片",
+    "collapseCard": "收起语音卡片",
+    "muteSpeaker": "将扬声器静音",
+    "unmuteSpeaker": "取消扬声器静音",
+    "speakerMuted": "已静音播放",
+    "speakerOn": "扬声器"
+  },
+  "projectBar": {
+    "thisComputer": "本机电脑",
+    "selectProject": "绑定项目目录",
+    "projectDirLabel": "项目工程目录",
+    "branchLabel": "Git 分支",
+    "worktreePlaceholder": "可选 Worktree 路径",
+    "clear": "清除",
+    "apply": "应用",
+    "recent": "最近项目"
+  },
+  "importer": {
+    "buttonLabel": "导入",
+    "openTooltip": "从 Codex、Claude Code 或 Antigravity 只读导入会话与记忆",
+    "title": "导入外部会话与记忆",
+    "subtitle": "以只读方式从本地 Codex、Claude Code 和 Antigravity 导入到 CueMesh。",
+    "rescan": "重新扫描",
+    "scanning": "正在扫描本地目录…",
+    "notFound": "未检测到该来源的本地数据目录。",
+    "sessionsHeading": "历史会话",
+    "selectRecent": "勾选最近 10 条",
+    "noSessions": "未找到可导入的会话。",
+    "importedBadge": "已导入",
+    "memoriesHeading": "记忆与笔记",
+    "noMemories": "未找到可导入的记忆文件。",
+    "readOnlyNote": "全程只读，不会修改源目录中的任何文件。",
+    "importSelected": "导入所选项 ({{count}})",
+    "toastDone": "已导入 {{imported}} 条会话（跳过 {{skipped}} 条）与 {{memories}} 条记忆"
   },
   "ringtone": {
     "title": "通话彩铃",
