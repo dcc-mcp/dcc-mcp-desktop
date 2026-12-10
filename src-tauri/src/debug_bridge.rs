@@ -40,10 +40,11 @@ pub fn browser_arguments() -> String {
 /// The policy value name is the executable *file name* (not the full path):
 /// WebView2 matches `--webview-exe-name` in the browser process command line.
 pub fn policy_value_name(exe_path: &str) -> String {
-    std::path::Path::new(exe_path)
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| exe_path.to_string())
+    exe_path
+        .rsplit(['\\', '/'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(exe_path)
+        .to_string()
 }
 
 pub fn status(enabled: bool, restart_required: bool) -> DebugBridgeStatus {
