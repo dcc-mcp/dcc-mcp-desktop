@@ -33,19 +33,26 @@ impl Preflight {
         }
     }
 
-    /// Message for the call bar. Localised here so every surface agrees.
+    /// Message for the call bar. Kept in English in Rust; clients localize by `code()`.
     pub fn message(&self) -> String {
         match self {
             Preflight::Ready => String::new(),
             Preflight::AuthRequired { detail } => {
-                format!("请先登录 Codex（ChatGPT 账号）后再使用实时语音。{detail}")
+                if detail.is_empty() {
+                    "Sign in to Codex with a ChatGPT account before starting a live call."
+                        .to_string()
+                } else {
+                    format!(
+                        "Sign in to Codex with a ChatGPT account before starting a live call. {detail}"
+                    )
+                }
             }
             Preflight::ProviderMisconfigured {
                 provider,
                 base_url,
             } => format!(
-                "Codex 后端被「{provider}」接管（{base_url}），该网关没有实时语音端点。\
-                 请在 ~/.codex/config.toml 里把 model_provider 改回 openai，或在 CueMesh 侧配置语音 provider。"
+                "Codex backend is overridden by '{provider}' ({base_url}), which does not serve live voice endpoints. \
+                 Reset model_provider to openai in ~/.codex/config.toml or configure a voice provider in CueMesh."
             ),
         }
     }
@@ -65,8 +72,11 @@ pub fn evaluate(account: &Value, config: &Value) -> Preflight {
     if account_type != "chatgpt" {
         let detail = match account_type {
             "none" => String::new(),
-            "apikey" => "当前是 API Key 登录，实时语音只对 ChatGPT 订阅开放。".to_string(),
-            other => format!("当前账号类型为 {other}。"),
+            "apikey" => {
+                "Currently signed in with an API Key; live voice requires a ChatGPT subscription."
+                    .to_string()
+            }
+            other => format!("Current account type is {other}."),
         };
         return Preflight::AuthRequired { detail };
     }
@@ -112,7 +122,7 @@ mod tests {
         let account = json!({ "account": null });
         let verdict = evaluate(&account, &json!({}));
         assert_eq!(verdict.code(), "auth_required");
-        assert!(verdict.message().contains("登录"));
+        assert!(verdict.message().contains("Sign in"));
     }
 
     #[test]
