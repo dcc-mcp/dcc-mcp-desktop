@@ -6,6 +6,7 @@ mod browser_webview;
 mod commands;
 mod cuemesh;
 mod cuemesh_host;
+mod dcc_viewport;
 mod debug_bridge;
 mod debug_commands;
 mod desktop_lifecycle;
@@ -280,6 +281,8 @@ fn run() {
             browser_webview::prefetch_embedded_browser,
             browser_webview::embedded_browser_action,
             browser_webview::get_browser_auth_status,
+            dcc_viewport::capture_dcc_live_frame,
+            dcc_viewport::snap_dcc_window,
             complete_startup,
             browser_webview::launch_shared_cdp_browser,
             workbench_bridge::get_ecosystem_status,
