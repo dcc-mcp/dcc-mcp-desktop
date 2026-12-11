@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][string]$CueMeshExecutable,
-    [Parameter(Mandatory=$true)][string]$OutputDirectory
+    [Parameter(Mandatory=$true)][string]$OutputDirectory,
+    [string]$AssistantWebArchive,
+    [string]$AssistantWebSha256
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,17 +18,31 @@ if ((Test-Path -LiteralPath $portable) -or (Test-Path -LiteralPath $archive)) {
     throw 'Choose an output directory without an existing preview of this version.'
 }
 
+$includeAssistant = $PSBoundParameters.ContainsKey('AssistantWebArchive')
+if ($includeAssistant -ne $PSBoundParameters.ContainsKey('AssistantWebSha256')) {
+    throw 'Supply the local Assistant release ZIP and its independently trusted SHA-256 together.'
+}
+if ($includeAssistant) {
+    $AssistantWebArchive = (Resolve-Path -LiteralPath $AssistantWebArchive).Path
+}
+
 $runtimeVersion = (& $cueMesh --version | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $runtimeVersion -notmatch '^cuemesh \d+\.\d+\.\d+') {
     throw 'The selected CueMesh executable did not report a valid version.'
 }
 
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
-$overlay = Join-Path $destination ("dcc-mcp-preview-" + [Guid]::NewGuid().ToString('N') + '.tauri.json')
+$buildId = [Guid]::NewGuid().ToString('N')
+$overlay = Join-Path $destination "dcc-mcp-preview-$buildId.tauri.json"
+$stagedWeb = Join-Path $destination "dcc-assistant-web-$buildId"
 try {
     '{"identifier":"dev.dcc-mcp.desktop.preview-managed","bundle":{"createUpdaterArtifacts":false}}' | Set-Content -LiteralPath $overlay -Encoding ascii
     Push-Location $repoRoot
     try {
+        if ($includeAssistant) {
+            & vx python scripts/packaging/stage_assistant_web.py $AssistantWebArchive $AssistantWebSha256 $stagedWeb
+            if ($LASTEXITCODE -ne 0) { throw 'Assistant web bundle verification or staging failed.' }
+        }
         & vx node node_modules/@tauri-apps/cli/tauri.js build --target $target --no-bundle --config $overlay
         if ($LASTEXITCODE -ne 0) { throw 'The Windows preview build failed.' }
         $cargoTarget = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $repoRoot 'src-tauri/target' }
@@ -59,6 +75,11 @@ try {
     foreach ($file in $previewFiles) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $portable
     }
+    if ($includeAssistant) {
+        # The preview launcher already resolves this directory for CueMesh's
+        # ordinary HTTP surface. Never embed it in Tauri's privileged frontendDist.
+        Move-Item -LiteralPath $stagedWeb -Destination (Join-Path $portable 'web')
+    }
     $checksums = Get-ChildItem -LiteralPath $portable -Filter '*.exe' | ForEach-Object {
         $algorithm = [Security.Cryptography.SHA256]::Create()
         $stream = [IO.File]::OpenRead($_.FullName)
@@ -66,12 +87,16 @@ try {
         finally { $stream.Dispose(); $algorithm.Dispose() }
         [ordered]@{ file = $_.Name; sha256 = $sha256 }
     }
-    [ordered]@{ version = $package.version; target = $target; cue_mesh = $runtimeVersion; executables = @($checksums) } |
-        ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $portable 'build-manifest.json') -Encoding ascii
+    $manifest = [ordered]@{ version = $package.version; target = $target; cue_mesh = $runtimeVersion; executables = @($checksums) }
+    if ($includeAssistant) {
+        $manifest['assistant_web'] = @{ repository = 'dcc-mcp/dcc-assistant'; root = 'web'; archive_sha256 = $AssistantWebSha256.ToLowerInvariant() }
+    }
+    $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $portable 'build-manifest.json') -Encoding ascii
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($portable, $archive, [IO.Compression.CompressionLevel]::Optimal, $true)
     Write-Output "PORTABLE_DIR=$portable"
     Write-Output "PREVIEW_ARCHIVE=$archive"
 } finally {
     if (Test-Path -LiteralPath $overlay) { Remove-Item -LiteralPath $overlay }
+    if (Test-Path -LiteralPath $stagedWeb) { Remove-Item -LiteralPath $stagedWeb -Recurse -Force }
 }
