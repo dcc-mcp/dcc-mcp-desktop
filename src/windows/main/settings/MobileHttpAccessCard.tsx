@@ -37,6 +37,7 @@ function buildVerifiedQrOptions(
   diagnostics: LanDiagnosticsReport | null,
   port: number,
   relayLabel: string,
+  lanListening: boolean,
 ): ResolvedQrOption[] {
   if (!ticket) return [];
   const options: ResolvedQrOption[] = [];
@@ -59,7 +60,8 @@ function buildVerifiedQrOptions(
     }
   }
 
-  if (diagnostics && diagnostics.candidates.length > 0) {
+  // Only synthesize LAN candidate URLs when the listener is actually bound to LAN (not loopback-only).
+  if (lanListening && diagnostics && diagnostics.candidates.length > 0) {
     for (const cand of diagnostics.candidates) {
       const url = `http://${cand.ip}:${port}${redeemPath}`;
       if (seen.has(url)) continue;
@@ -101,23 +103,32 @@ export function MobileHttpAccessCard() {
   const [lanManagedByDesktop, setLanManagedByDesktop] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const loadDiagnostics = useCallback(() => {
+    void diagnoseLanAccess()
+      .then((diag) => {
+        if (diag) setDiagnostics(diag);
+      })
+      .catch(() => {
+        // Diagnostics are advisory and must never block network controls.
+      });
+  }, []);
+
   const loadNetwork = useCallback(async () => {
     try {
-      const [status, host, diag] = await Promise.all([
+      const [status, host] = await Promise.all([
         getMobileNetworkStatus(),
         getCueMeshHostStatus(),
-        diagnoseLanAccess(),
       ]);
       setNetwork(status);
       setLanManagedByDesktop(host?.mode === 'inproc');
-      if (diag) setDiagnostics(diag);
       setActionError(null);
+      loadDiagnostics();
       return true;
     } catch {
       // Embedded CueMesh may still be finishing startup on first render
       return false;
     }
-  }, []);
+  }, [loadDiagnostics]);
 
   useEffect(() => {
     let cancelled = false;
@@ -195,8 +206,9 @@ export function MobileHttpAccessCard() {
         diagnostics,
         network?.port ?? 17342,
         t('mobileAccess.cloudRelayLabel', '4G/5G Cloud Relay'),
+        network?.loopback_only === false,
       ),
-    [ticket, diagnostics, network?.port, t],
+    [ticket, diagnostics, network?.port, network?.loopback_only, t],
   );
 
   const activeQrUrl =

@@ -449,8 +449,17 @@ export function mergeFeedItemsWithCache(
     return tb - ta;
   });
 
+  // Always preserve saved favorites outside the rolling history cap so long-term bookmarks are never evicted.
+  const likedItems = merged.filter((it) => it.liked);
+  const regularItems = merged.filter((it) => !it.liked).slice(0, maxItems);
+  const retained = [...likedItems, ...regularItems].sort((a, b) => {
+    const ta = Date.parse(a.publishedAt) || 0;
+    const tb = Date.parse(b.publishedAt) || 0;
+    return tb - ta;
+  });
+
   return {
-    items: merged.slice(0, maxItems),
+    items: retained,
     freshCount,
   };
 }
