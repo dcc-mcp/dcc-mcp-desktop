@@ -786,7 +786,7 @@ export function HybridComposer() {
                         type="button"
                         onClick={() => removeQueuedPrompt(qp.id)}
                         title="删除排队消息"
-                        className="grid h-7 w-7 place-items-center rounded-lg hover:bg-[var(--dcc-hover)] hover:text-[#ef4444]"
+                        className="grid h-7 w-7 place-items-center rounded-lg hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-failed)]"
                       >
                         <Trash2 size={13} />
                       </button>
@@ -873,7 +873,7 @@ export function HybridComposer() {
                 type="button"
                 onClick={() => void deleteAutonomyTask(primaryOngoingGoal.id)}
                 title="移除该目标"
-                className="grid h-6 w-6 place-items-center rounded-md hover:bg-[#ef4444]/10 hover:text-[#ef4444]"
+                className="grid h-6 w-6 place-items-center rounded-md hover:bg-[color-mix(in_srgb,var(--dcc-failed)_10%,transparent)] hover:text-[var(--dcc-failed)]"
               >
                 <Trash2 size={11.5} />
               </button>
@@ -1070,7 +1070,7 @@ export function HybridComposer() {
                   <button
                     type="button"
                     onClick={() => removePendingImage(img.id)}
-                    className="absolute -right-1.5 -top-1.5 grid h-[18px] w-[18px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)] hover:bg-[#ef4444] hover:text-white"
+                    className="absolute -right-1.5 -top-1.5 grid h-[18px] w-[18px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)] hover:bg-[var(--dcc-failed)] hover:text-white"
                   >
                     <X size={10} />
                   </button>
@@ -1315,7 +1315,7 @@ export function HybridComposer() {
                             </span>
                           </span>
                           {permissionMode === 'approval' && (
-                            <Check size={13} className="shrink-0 text-[#22c55e]" />
+                            <Check size={13} className="shrink-0 text-[var(--dcc-connected)]" />
                           )}
                         </button>
 
@@ -1450,7 +1450,7 @@ export function HybridComposer() {
                                 <span className="truncate font-mono text-[11.5px]">${sk.id}</span>
                               </span>
                               {selected ? (
-                                <Check size={12.5} className="shrink-0 text-[#22c55e]" />
+                                <Check size={12.5} className="shrink-0 text-[var(--dcc-connected)]" />
                               ) : (
                                 <span className="max-w-[110px] shrink-0 truncate text-[10.5px] text-[var(--dcc-muted)]">
                                   {sk.description || 'Skill'}
@@ -1524,7 +1524,7 @@ export function HybridComposer() {
                                       </span>
                                     </span>
                                     <span className="flex shrink-0 items-center gap-1.5">
-                                      <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
+                                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
                                       {selected && <Check size={12} />}
                                     </span>
                                   </button>
@@ -1691,7 +1691,7 @@ export function HybridComposer() {
                                     )}
                                   </div>
                                 </div>
-                                {selected && <Check size={12.5} className="shrink-0 text-[#22c55e]" />}
+                                {selected && <Check size={12.5} className="shrink-0 text-[var(--dcc-connected)]" />}
                               </button>
                             );
                           })}
@@ -1733,7 +1733,7 @@ export function HybridComposer() {
                                     )}
                                   </div>
                                 </div>
-                                {selected && <Check size={12.5} className="shrink-0 text-[#22c55e]" />}
+                                {selected && <Check size={12.5} className="shrink-0 text-[var(--dcc-connected)]" />}
                               </button>
                             );
                           })}
@@ -1804,7 +1804,7 @@ export function HybridComposer() {
                             </div>
                             <span className="flex items-center gap-1.5 text-[10.5px] text-[var(--dcc-muted)]">
                               <span>{t(meta.hint)}</span>
-                              {selected && <Check size={12} className="text-[#22c55e]" />}
+                              {selected && <Check size={12} className="text-[var(--dcc-connected)]" />}
                             </span>
                           </button>
                         );
@@ -1883,7 +1883,7 @@ export function HybridComposer() {
                                 </div>
                               </div>
                             </div>
-                            {active && <Check size={12.5} className="mt-1 shrink-0 text-[#22c55e]" />}
+                            {active && <Check size={12.5} className="mt-1 shrink-0 text-[var(--dcc-connected)]" />}
                           </button>
                         );
                       })}
@@ -1959,7 +1959,7 @@ export function HybridComposer() {
                 {permissionMode === 'auto' ? (
                   <Shield size={14} />
                 ) : (
-                  <ShieldAlert size={14} className="text-[#f59e0b]" />
+                  <ShieldAlert size={14} className="text-[var(--dcc-warning)]" />
                 )}
               </button>
 
@@ -1979,7 +1979,7 @@ export function HybridComposer() {
                 onClick={() => void toggleVoice()}
                 className={`grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
                   voiceListening
-                    ? 'bg-[#ef4444]/15 text-[#ef4444]'
+                    ? 'bg-[color-mix(in_srgb,var(--dcc-failed)_15%,transparent)] text-[var(--dcc-failed)]'
                     : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                 }`}
                 title={t('composer.micTooltip')}
@@ -1994,15 +1994,15 @@ export function HybridComposer() {
                 onClick={() => void toggleLiveCall()}
                 className={`relative grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
                   livePhase === 'connecting'
-                    ? 'bg-[#eab308]/12 text-[#eab308]'
+                    ? 'bg-[color-mix(in_srgb,var(--dcc-warning)_12%,transparent)] text-[var(--dcc-warning)]'
                     : isLiveCallActive(livePhase)
-                      ? 'bg-[#22c55e]/12 text-[#22c55e] hover:bg-[#22c55e]/20'
+                      ? 'bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] text-[var(--dcc-connected)] hover:bg-[color-mix(in_srgb,var(--dcc-connected)_20%,transparent)]'
                       : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                 }`}
                 title={isLiveCallActive(livePhase) ? t('liveCall.hangUpHint') : t('liveCall.startHint')}
               >
                 {livePhase === 'connecting' && (
-                  <span className="pointer-events-none absolute inset-0 animate-ping rounded-full border border-[#eab308]/40" />
+                  <span className="pointer-events-none absolute inset-0 animate-ping rounded-full border border-[color-mix(in_srgb,var(--dcc-warning)_40%,transparent)]" />
                 )}
                 {isLiveCallActive(livePhase) ? <AudioLines size={14} /> : <PhoneCall size={14} />}
               </button>
@@ -2014,7 +2014,7 @@ export function HybridComposer() {
                   className="inline-flex h-[30px] items-center gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
                   title="实时打断当前任务并按最新输入调整方向"
                 >
-                  <Zap size={11.5} className="text-[#f59e0b]" />
+                  <Zap size={11.5} className="text-[var(--dcc-warning)]" />
                   <span>打断纠偏</span>
                 </button>
               )}
