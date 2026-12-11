@@ -114,6 +114,11 @@ impl RpcClient {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         command
             .args(args)
             .stdin(Stdio::piped())
@@ -269,28 +274,40 @@ impl RpcClient {
         }
     }
 
-    /// Gracefully close stdin, wait briefly for polite exit, then terminate the entire OS
-    /// process tree. Safe and idempotent to call before `Drop` (e.g., when a pump thread still
-    /// holds an `Arc<RpcClient>`).
+    /// Gracefully close stdin when uncontended, wait briefly for polite exit, then terminate
+    /// the entire OS process tree. Safe and idempotent to call before `Drop` (e.g., when a pump
+    /// thread still holds an `Arc<RpcClient>` or another thread is blocked inside `write_line`).
     pub fn shutdown(&self, grace: Duration) {
         self.closed.store(true, Ordering::SeqCst);
-        if let Ok(mut guard) = self.stdin.lock() {
-            guard.take();
-        }
+        // Never block on `self.stdin`: a stalled writer holding the stdin mutex must not stall
+        // teardown. Killing the child/process tree breaks the pipe and unblocks any stuck write.
+        let stdin_closed = match self.stdin.try_lock() {
+            Ok(mut guard) => {
+                guard.take();
+                true
+            }
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                poisoned.into_inner().take();
+                true
+            }
+            Err(std::sync::TryLockError::WouldBlock) => false,
+        };
 
         let mut exited = false;
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
-                let deadline = std::time::Instant::now() + grace;
-                loop {
-                    if matches!(child.try_wait(), Ok(Some(_))) {
-                        exited = true;
-                        break;
+                if stdin_closed && !grace.is_zero() {
+                    let deadline = std::time::Instant::now() + grace;
+                    loop {
+                        if matches!(child.try_wait(), Ok(Some(_))) {
+                            exited = true;
+                            break;
+                        }
+                        if std::time::Instant::now() >= deadline {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(50));
                     }
-                    if std::time::Instant::now() >= deadline {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(50));
                 }
                 if !exited {
                     if let Ok(mut tree) = self.tree_guard.lock() {
@@ -308,6 +325,9 @@ impl RpcClient {
             if let Some(tree_guard) = tree.take() {
                 let _ = tree_guard.terminate();
             }
+        }
+        if let Ok(mut guard) = self.stdin.try_lock() {
+            guard.take();
         }
     }
 
@@ -358,5 +378,28 @@ mod tests {
     #[test]
     fn keeps_an_explicit_path_as_given() {
         assert!(resolve_program(Path::new("./definitely-not-here-binary")).is_none());
+    }
+
+    #[test]
+    fn shutdown_does_not_block_when_stdin_mutex_is_held() {
+        let client = RpcClient::spawn(
+            Path::new("node"),
+            &["-e".to_string(), "setInterval(() => {}, 1000);".to_string()],
+            None,
+            &[],
+        )
+        .expect("spawn node sleeper");
+
+        // Simulate a concurrent writer stuck holding the stdin mutex on a stalled pipe.
+        let _held_stdin = client.stdin.lock().expect("lock stdin");
+
+        let started = std::time::Instant::now();
+        client.shutdown(Duration::from_millis(600));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "shutdown must terminate the child immediately without waiting on stdin, took {:?}",
+            started.elapsed()
+        );
+        assert!(client.is_closed());
     }
 }

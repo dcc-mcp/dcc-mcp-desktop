@@ -155,14 +155,25 @@ impl CodexSession {
         result
     }
 
-    /// Bounded shutdown path used when the desktop app is exiting so a stuck child can never
-    /// delay teardown for `REQUEST_TIMEOUT` (20s).
+    /// Bounded shutdown path used when the desktop app is exiting so a stuck child or blocked
+    /// `stdin` writer can never delay teardown.
     pub fn force_stop(&self) {
-        let _ = self.client.request(
-            "thread/realtime/stop",
-            json!({ "threadId": self.call.thread_id }),
-            Duration::from_millis(400),
-        );
+        // Run the cooperative stop request on a helper thread with an independent wall-clock
+        // deadline so a blocked `write_line` holding the stdin mutex cannot stall termination.
+        let client = Arc::clone(&self.client);
+        let thread_id = self.call.thread_id.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let _ = std::thread::Builder::new()
+            .name("dcc-live-call-stop".to_string())
+            .spawn(move || {
+                let _ = client.request(
+                    "thread/realtime/stop",
+                    json!({ "threadId": thread_id }),
+                    Duration::from_millis(400),
+                );
+                let _ = done_tx.send(());
+            });
+        let _ = done_rx.recv_timeout(Duration::from_millis(400));
         self.client.shutdown(Duration::from_millis(300));
     }
 

@@ -31,6 +31,11 @@ pub const CUEMESH_DEFAULT_PORT: u16 = 7474;
 pub const CUEMESH_PORT_ENV: &str = "DCC_BUDDY_CUEMESH_PORT";
 pub const CUEMESH_LAN_ENV: &str = "DCC_BUDDY_CUEMESH_LAN";
 pub const CUEMESH_EMBEDDED_VERSION: &str = "0.5.0";
+/// Matches `cuemesh_server::SHUTDOWN_DRAIN` (3s) when an SSE event stream stays open.
+const CUEMESH_REQUEST_DRAIN_BUDGET: Duration = Duration::from_secs(3);
+/// Dedicated post-drain budget reserved for scheduler lanes, live voice call teardown,
+/// and warm `codex app-server` cleanup so open SSE streams can never starve cleanup.
+const CUEMESH_POST_DRAIN_CLEANUP_BUDGET: Duration = Duration::from_secs(6);
 
 const TEMPLATE_MAIN: &str = include_str!("../../scripts/windows/preview.cuemesh.yaml");
 const TEMPLATE_CODEBUDDY: &str =
@@ -150,7 +155,8 @@ impl OwnedCueMeshServer {
         let _ = self.stop_tx.send(true);
         withdraw_endpoint_file(&self.endpoint_file);
         let mut handle = self.join_handle;
-        if tokio::time::timeout(Duration::from_secs(4), &mut handle)
+        let total_budget = CUEMESH_REQUEST_DRAIN_BUDGET + CUEMESH_POST_DRAIN_CLEANUP_BUDGET;
+        if tokio::time::timeout(total_budget, &mut handle)
             .await
             .is_err()
         {
@@ -158,10 +164,10 @@ impl OwnedCueMeshServer {
         }
     }
 
-    fn drain_or_abort(self, max_wait: Duration) {
+    fn drain_or_abort(self, drain_budget: Duration, cleanup_budget: Duration) {
         let _ = self.stop_tx.send(true);
         withdraw_endpoint_file(&self.endpoint_file);
-        let deadline = std::time::Instant::now() + max_wait;
+        let deadline = std::time::Instant::now() + drain_budget + cleanup_budget;
         while !self.join_handle.is_finished() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(15));
         }
@@ -260,9 +266,13 @@ impl<R: Runtime> CueMeshHostManager<R> {
             .unwrap_or_else(|err| err.into_inner())
             .take();
         if let Some(srv) = previous {
-            // Allow embedded CueMesh enough budget to stop scheduler lanes, live calls,
-            // and warm `codex app-server` process trees cleanly before process exit.
-            srv.drain_or_abort(Duration::from_millis(3500));
+            // Reserve dedicated post-drain cleanup time beyond `SHUTDOWN_DRAIN` (3s) so an open
+            // SSE stream cannot consume the budget needed to stop scheduler lanes, live calls,
+            // and warm `codex app-server` process trees.
+            srv.drain_or_abort(
+                CUEMESH_REQUEST_DRAIN_BUDGET,
+                CUEMESH_POST_DRAIN_CLEANUP_BUDGET,
+            );
         }
         let mut status = self
             .status_cache
