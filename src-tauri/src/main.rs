@@ -283,6 +283,7 @@ fn run() {
             browser_webview::get_browser_auth_status,
             dcc_viewport::capture_dcc_live_frame,
             dcc_viewport::snap_dcc_window,
+            dcc_viewport::send_dcc_viewport_input,
             complete_startup,
             browser_webview::launch_shared_cdp_browser,
             workbench_bridge::get_ecosystem_status,

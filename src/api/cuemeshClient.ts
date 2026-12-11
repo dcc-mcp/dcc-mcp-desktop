@@ -6,7 +6,9 @@ import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import {
   captureDccLiveFrameNative,
   discoverHostModelsNative,
+  sendDccViewportInputNative,
   snapDccWindowNative,
+  type DccRemoteInputEventNative,
 } from './workbenchCommands';
 import {
   FEED_CACHE_STORAGE_KEY,
@@ -2295,6 +2297,38 @@ export class CueMeshClient {
         ok: false,
         dcc,
         mode,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  /**
+   * Transport-neutral remote input pass-through for DCC Live Viewport.
+   * Uses native Rust Win32 SendInput inside Tauri Desktop and falls back to
+   * HTTP `/api/dcc/viewport-input` for Web / Mobile LAN remote control.
+   */
+  async sendDccViewportInput(
+    dcc: string,
+    event: DccRemoteInputEventNative,
+  ): Promise<{ ok: boolean; dcc: string; reason?: string }> {
+    const native = await sendDccViewportInputNative(dcc, event);
+    if (native) {
+      return native;
+    }
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/viewport-input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dcc, event }),
+      });
+      if (!resp.ok) {
+        return { ok: false, dcc, reason: `HTTP ${resp.status}` };
+      }
+      return (await resp.json()) as { ok: boolean; dcc: string; reason?: string };
+    } catch (error) {
+      return {
+        ok: false,
+        dcc,
         reason: error instanceof Error ? error.message : String(error),
       };
     }

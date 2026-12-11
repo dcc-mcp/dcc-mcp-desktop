@@ -5,8 +5,45 @@
 //! Node studio bridge. DCC matching is parameterized across all supported hosts
 //! (Unreal, Maya, Blender, Houdini, 3ds Max, Krita, ZBrush, Nuke, Photoshop, etc.).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Wry};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DccRemoteInputEvent {
+    pub kind: String,
+    #[serde(default)]
+    pub nx: f64,
+    #[serde(default)]
+    pub ny: f64,
+    #[serde(default)]
+    pub end_nx: Option<f64>,
+    #[serde(default)]
+    pub end_ny: Option<f64>,
+    #[serde(default)]
+    pub button: Option<String>,
+    #[serde(default)]
+    pub delta_y: Option<f64>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub shift: bool,
+    #[serde(default)]
+    pub alt: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DccRemoteInputResult {
+    pub ok: bool,
+    pub dcc: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,6 +105,21 @@ pub async fn snap_dcc_window(
             mode: None,
             title: None,
             reason: Some("window snap task failed".to_string()),
+        })
+}
+
+#[tauri::command]
+pub async fn send_dcc_viewport_input(
+    dcc: String,
+    event: DccRemoteInputEvent,
+) -> DccRemoteInputResult {
+    let target = dcc.trim().to_lowercase();
+    tauri::async_runtime::spawn_blocking(move || send_input_impl(&target, &event))
+        .await
+        .unwrap_or_else(|_| DccRemoteInputResult {
+            ok: false,
+            dcc,
+            reason: Some("viewport input task failed".to_string()),
         })
 }
 
@@ -508,5 +560,300 @@ fn snap_window_impl(_app: &AppHandle<Wry>, dcc: &str, mode: &str) -> SnapDccWind
         mode: Some(mode.to_string()),
         title: None,
         reason: Some("Native window snapping is currently supported on Windows".to_string()),
+    }
+}
+
+#[cfg(windows)]
+fn to_virtual_desktop_abs(px: i32, py: i32) -> (i32, i32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
+    unsafe {
+        let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+        let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+        let ax = (((px - vx) as f64) * 65535.0 / ((vw - 1).max(1) as f64)).round() as i32;
+        let ay = (((py - vy) as f64) * 65535.0 / ((vh - 1).max(1) as f64)).round() as i32;
+        (ax.clamp(0, 65535), ay.clamp(0, 65535))
+    }
+}
+
+#[cfg(windows)]
+fn send_mouse_input(dx: i32, dy: i32, flags: u32, mouse_data: u32) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT,
+    };
+    unsafe {
+        let input = INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouseData: mouse_data,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let _ = SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(windows)]
+fn send_vk_input(vk: u16, key_up: bool) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    };
+    unsafe {
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if key_up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        let _ = SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(windows)]
+fn map_key_to_vk(key: &str) -> Option<u16> {
+    let trimmed = key.trim();
+    if trimmed.len() == 1 {
+        let ch = trimmed.chars().next()?.to_ascii_uppercase();
+        if ch.is_ascii_alphanumeric() {
+            return Some(ch as u16);
+        }
+        if ch == ' ' {
+            return Some(0x20);
+        }
+    }
+    match trimmed.to_lowercase().as_str() {
+        "escape" | "esc" => Some(0x1B),
+        "enter" | "return" => Some(0x0D),
+        "space" | " " => Some(0x20),
+        "tab" => Some(0x09),
+        "backspace" => Some(0x08),
+        "delete" | "del" => Some(0x2E),
+        "arrowleft" | "left" => Some(0x25),
+        "arrowup" | "up" => Some(0x26),
+        "arrowright" | "right" => Some(0x27),
+        "arrowdown" | "down" => Some(0x28),
+        "home" => Some(0x24),
+        "end" => Some(0x23),
+        "pageup" => Some(0x21),
+        "pagedown" => Some(0x22),
+        "f1" => Some(0x70),
+        "f2" => Some(0x71),
+        "f3" => Some(0x72),
+        "f4" => Some(0x73),
+        "f5" => Some(0x74),
+        "f6" => Some(0x75),
+        "f7" => Some(0x76),
+        "f8" => Some(0x77),
+        "f9" => Some(0x78),
+        "f10" => Some(0x79),
+        "f11" => Some(0x7A),
+        "f12" => Some(0x7B),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn send_input_impl(dcc: &str, event: &DccRemoteInputEvent) -> DccRemoteInputResult {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+        MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
+        MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+        MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, VK_CONTROL, VK_MENU, VK_SHIFT,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+    };
+
+    let Some(found) = find_dcc_window(dcc) else {
+        return DccRemoteInputResult {
+            ok: false,
+            dcc: dcc.to_string(),
+            reason: Some(format!("No visible {} window found", dcc.to_uppercase())),
+        };
+    };
+
+    let hwnd = found.hwnd as HWND;
+    let mut rect = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let _ = SetForegroundWindow(hwnd);
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return DccRemoteInputResult {
+                ok: false,
+                dcc: dcc.to_string(),
+                reason: Some("Failed to read target window bounds".to_string()),
+            };
+        }
+    }
+
+    let w = (rect.right - rect.left).max(1) as f64;
+    let h = (rect.bottom - rect.top).max(1) as f64;
+    let map_point = |nx: f64, ny: f64| -> (i32, i32) {
+        let px = rect.left + (nx.clamp(0.0, 1.0) * (w - 1.0)).round() as i32;
+        let py = rect.top + (ny.clamp(0.0, 1.0) * (h - 1.0)).round() as i32;
+        to_virtual_desktop_abs(px, py)
+    };
+
+    let base_move = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+
+    match event.kind.as_str() {
+        "click" | "dblclick" | "rightclick" => {
+            let (ax, ay) = map_point(event.nx, event.ny);
+            let (down, up) = if event.kind == "rightclick" || event.button.as_deref() == Some("right")
+            {
+                (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+            } else if event.button.as_deref() == Some("middle") {
+                (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)
+            } else {
+                (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+            };
+
+            send_mouse_input(ax, ay, base_move, 0);
+            send_mouse_input(ax, ay, base_move | down, 0);
+            send_mouse_input(ax, ay, base_move | up, 0);
+            if event.kind == "dblclick" {
+                std::thread::sleep(std::time::Duration::from_millis(35));
+                send_mouse_input(ax, ay, base_move | down, 0);
+                send_mouse_input(ax, ay, base_move | up, 0);
+            }
+        }
+        "drag" => {
+            let (ax1, ay1) = map_point(event.nx, event.ny);
+            let (ax2, ay2) = map_point(
+                event.end_nx.unwrap_or(event.nx),
+                event.end_ny.unwrap_or(event.ny),
+            );
+            let (down, up) = match event.button.as_deref() {
+                Some("right") => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+                Some("middle") => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+                _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+            };
+            send_mouse_input(ax1, ay1, base_move, 0);
+            send_mouse_input(ax1, ay1, base_move | down, 0);
+            let steps = 8;
+            for i in 1..=steps {
+                let t = i as f64 / steps as f64;
+                let ix = ax1 + (((ax2 - ax1) as f64) * t).round() as i32;
+                let iy = ay1 + (((ay2 - ay1) as f64) * t).round() as i32;
+                send_mouse_input(ix, iy, base_move, 0);
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            send_mouse_input(ax2, ay2, base_move | up, 0);
+        }
+        "wheel" => {
+            let (ax, ay) = map_point(event.nx, event.ny);
+            let delta = event.delta_y.unwrap_or(0.0);
+            // Browser positive deltaY scrolls down, Win32 WHEEL_DELTA negative scrolls down.
+            let wheel_amount: i32 = if delta > 0.0 { -120 } else { 120 };
+            send_mouse_input(ax, ay, base_move, 0);
+            send_mouse_input(ax, ay, MOUSEEVENTF_WHEEL, wheel_amount as u32);
+        }
+        "key" => {
+            if let Some(ref key_name) = event.key {
+                if let Some(vk) = map_key_to_vk(key_name) {
+                    if event.ctrl {
+                        send_vk_input(VK_CONTROL, false);
+                    }
+                    if event.shift {
+                        send_vk_input(VK_SHIFT, false);
+                    }
+                    if event.alt {
+                        send_vk_input(VK_MENU, false);
+                    }
+                    send_vk_input(vk, false);
+                    send_vk_input(vk, true);
+                    if event.alt {
+                        send_vk_input(VK_MENU, true);
+                    }
+                    if event.shift {
+                        send_vk_input(VK_SHIFT, true);
+                    }
+                    if event.ctrl {
+                        send_vk_input(VK_CONTROL, true);
+                    }
+                }
+            }
+        }
+        "text" => {
+            if let Some(ref text) = event.text {
+                for unit in text.encode_utf16() {
+                    unsafe {
+                        let down = INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: 0,
+                                    wScan: unit,
+                                    dwFlags: KEYEVENTF_UNICODE,
+                                    time: 0,
+                                    dwExtraInfo: 0,
+                                },
+                            },
+                        };
+                        let up = INPUT {
+                            r#type: INPUT_KEYBOARD,
+                            Anonymous: INPUT_0 {
+                                ki: KEYBDINPUT {
+                                    wVk: 0,
+                                    wScan: unit,
+                                    dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                                    time: 0,
+                                    dwExtraInfo: 0,
+                                },
+                            },
+                        };
+                        let _ = SendInput(1, &down, std::mem::size_of::<INPUT>() as i32);
+                        let _ = SendInput(1, &up, std::mem::size_of::<INPUT>() as i32);
+                    }
+                }
+            }
+        }
+        other => {
+            return DccRemoteInputResult {
+                ok: false,
+                dcc: dcc.to_string(),
+                reason: Some(format!("Unsupported viewport input kind: {other}")),
+            };
+        }
+    }
+
+    DccRemoteInputResult {
+        ok: true,
+        dcc: dcc.to_string(),
+        reason: None,
+    }
+}
+
+#[cfg(not(windows))]
+fn send_input_impl(dcc: &str, _event: &DccRemoteInputEvent) -> DccRemoteInputResult {
+    DccRemoteInputResult {
+        ok: false,
+        dcc: dcc.to_string(),
+        reason: Some("Native viewport input pass-through is currently supported on Windows".to_string()),
     }
 }

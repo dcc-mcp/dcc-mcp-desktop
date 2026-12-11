@@ -606,6 +606,33 @@ export async function snapDccWindowNative(
   }
 }
 
+export interface DccRemoteInputEventNative {
+  kind: 'click' | 'dblclick' | 'rightclick' | 'drag' | 'wheel' | 'key' | 'text';
+  nx?: number;
+  ny?: number;
+  endNx?: number;
+  endNy?: number;
+  button?: 'left' | 'right' | 'middle';
+  deltaY?: number;
+  key?: string;
+  text?: string;
+  ctrl?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+}
+
+export async function sendDccViewportInputNative(
+  dcc: string,
+  event: DccRemoteInputEventNative,
+): Promise<{ ok: boolean; dcc: string; reason?: string } | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke('send_dcc_viewport_input', { dcc, event });
+  } catch {
+    return null;
+  }
+}
+
 export interface GitWorktreeItemNative {
   path: string;
   branch?: string | null;
