@@ -186,10 +186,13 @@ pub(crate) fn classify_and_rank_adapters(
 
 #[cfg(windows)]
 fn collect_windows_diagnostics() -> LanDiagnosticsReport {
+    use std::io::Read;
     use std::os::windows::process::CommandExt;
-    use std::process::Command;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DIAGNOSTICS_TIMEOUT: Duration = Duration::from_secs(4);
     let exe_path = std::env::current_exe()
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
@@ -223,12 +226,11 @@ if ($exe) {
 "#;
 
     let mut cmd = Command::new("powershell");
-    cmd.creation_flags(CREATE_NO_WINDOW).args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        ps_script,
-    ]);
+    cmd.creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps_script]);
     if let Some(ref exe) = exe_path {
         cmd.env("DCC_DIAG_EXE", exe);
     }
@@ -237,9 +239,31 @@ if ($exe) {
     let mut active_network_profile: Option<String> = None;
     let mut firewall_rule_present: Option<bool> = None;
 
-    if let Ok(output) = cmd.output() {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Ok(mut child) = cmd.spawn() {
+        let deadline = Instant::now() + DIAGNOSTICS_TIMEOUT;
+        let exited_ok = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break false;
+                    }
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break false;
+                }
+            }
+        };
+        if exited_ok {
+            let mut stdout = String::new();
+            if let Some(mut out) = child.stdout.take() {
+                let _ = out.read_to_string(&mut stdout);
+            }
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
                 active_network_profile = val
                     .get("profile")

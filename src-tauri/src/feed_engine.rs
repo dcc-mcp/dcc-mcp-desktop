@@ -812,8 +812,13 @@ pub fn merge_feed_items(
         .collect();
 
     merged.sort_by_key(|item| std::cmp::Reverse(parse_rfc3339_millis(&item.published_at)));
-    merged.truncate(MAX_CACHED_FEED_ITEMS);
-    (merged, newly_added)
+    // Preserve saved favorites outside the rolling history cap so bookmarks are never displaced.
+    let (mut liked_items, mut regular_items): (Vec<FeedCuratedItem>, Vec<FeedCuratedItem>) =
+        merged.into_iter().partition(|item| item.liked);
+    regular_items.truncate(MAX_CACHED_FEED_ITEMS);
+    liked_items.append(&mut regular_items);
+    liked_items.sort_by_key(|item| std::cmp::Reverse(parse_rfc3339_millis(&item.published_at)));
+    (liked_items, newly_added)
 }
 
 fn http_client(timeout_secs: u64) -> Result<Client, String> {
