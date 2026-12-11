@@ -38,6 +38,7 @@ import { FeedSubscriptionSettingsCard } from './FeedSubscriptionSettingsCard';
 import { MagpieMcpCard } from './MagpieMcpCard';
 import { MobileHttpAccessCard } from './MobileHttpAccessCard';
 import { RingtoneCard } from './RingtoneCard';
+import { VoiceModelsConfigCard } from './VoiceModelsConfigCard';
 import { WorkspaceModeSettingsCard } from './WorkspaceModeSettingsCard';
 
 export type CodexSettingsTabId =
@@ -605,6 +606,8 @@ export function CodexSettingsWorkspace() {
                   />
                 </label>
               </section>
+
+              <VoiceModelsConfigCard />
 
               <RingtoneCard />
             </div>

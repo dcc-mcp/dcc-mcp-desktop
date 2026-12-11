@@ -31,6 +31,7 @@ import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
+import { InlineApprovalCard } from '../../components/chat/InlineApprovalCard';
 import {
   DCC_ECOSYSTEM_CATALOG,
   DCC_OFFICIAL_LOGO_MAP,
@@ -690,6 +691,10 @@ export function CenterChatPane() {
     startFreshSession,
     syncPersonalTimeline,
     loadOlderPersonalTurns,
+    pendingApprovalsBySession,
+    resolvingApprovalIds,
+    refreshSessionApprovals,
+    resolvePendingApproval,
   } = useWorkbenchStore();
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -716,6 +721,11 @@ export function CenterChatPane() {
   const turns = useMemo(
     () => (activeThread?.turns ?? []).filter((turn) => !isProactiveTurn(turn)),
     [activeThread?.turns],
+  );
+  const activeSessionId = activeThread?.cuemeshSessionId ?? '';
+  const pendingApprovals = useMemo(
+    () => (activeSessionId ? (pendingApprovalsBySession[activeSessionId] ?? []) : []),
+    [activeSessionId, pendingApprovalsBySession],
   );
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
   const isAgentActive = Boolean(
@@ -753,8 +763,15 @@ export function CenterChatPane() {
     return () => window.clearInterval(timer);
   }, [syncPersonalTimeline]);
 
+  // Hydrate pending approvals whenever chat mounts or switches to an active session.
+  useEffect(() => {
+    if (!activeSessionId) return;
+    void refreshSessionApprovals(activeSessionId);
+  }, [activeSessionId, refreshSessionApprovals]);
+
   const lastTurnReplyLen = turns[turns.length - 1]?.replyMarkdown.length ?? 0;
   const prevTurnCountRef = useRef(turns.length);
+  const prevApprovalCountRef = useRef(pendingApprovals.length);
   const prevThreadIdRef = useRef(activeThread?.id ?? null);
   const pinnedToBottomRef = useRef(true);
 
@@ -789,13 +806,16 @@ export function CenterChatPane() {
     const currentThreadId = activeThread?.id ?? null;
     const switchedThread = currentThreadId !== prevThreadIdRef.current;
     const addedTurn = !switchedThread && turns.length > prevTurnCountRef.current;
+    const addedApproval =
+      !switchedThread && pendingApprovals.length > prevApprovalCountRef.current;
     prevThreadIdRef.current = currentThreadId;
     prevTurnCountRef.current = turns.length;
-    if (switchedThread || addedTurn || pinnedToBottomRef.current) {
+    prevApprovalCountRef.current = pendingApprovals.length;
+    if (switchedThread || addedTurn || addedApproval || pinnedToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
       pinnedToBottomRef.current = true;
     }
-  }, [activeThread?.id, turns.length, lastTurnReplyLen]);
+  }, [activeThread?.id, turns.length, lastTurnReplyLen, pendingApprovals.length]);
 
   const starters = useMemo(
     () =>
@@ -1361,6 +1381,21 @@ export function CenterChatPane() {
             const showTimestamp = idx === 0 || (Boolean(turn.timestamp) && turn.timestamp !== prevTs);
             return <TurnItem key={turn.id} turn={turn} showTimestamp={showTimestamp} />;
           })}
+
+          {pendingApprovals.length > 0 && activeSessionId && (
+            <div id="pending-approvals-anchor" className="space-y-2.5 pt-1">
+              {pendingApprovals.map((approval) => (
+                <InlineApprovalCard
+                  key={approval.approval_id}
+                  approval={approval}
+                  resolving={Boolean(resolvingApprovalIds[approval.approval_id])}
+                  onDecide={(runId, approvalId, optionId) => {
+                    void resolvePendingApproval(activeSessionId, runId, approvalId, optionId);
+                  }}
+                />
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

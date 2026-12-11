@@ -5,6 +5,8 @@ import {
   closeCallEvent,
   contextAppendEvent,
   mapRealtimeEvent,
+  openAiConversationItemEvent,
+  openAiResponseCreateEvent,
 } from './realtimeEvents';
 
 describe('event names', () => {
@@ -94,5 +96,20 @@ describe('client → server payloads', () => {
 
   it('hangs up through the channel', () => {
     expect(closeCallEvent()).toEqual({ type: 'session.close' });
+  });
+
+  it('builds OpenAI Realtime item and response events for direct OpenAI fallback calls', () => {
+    expect(openAiConversationItemEvent('Disk C has 120 GB free')).toEqual({
+      type: 'conversation.item.create',
+      item: {
+        type: 'message',
+        role: 'system',
+        content: [{ type: 'input_text', text: 'Disk C has 120 GB free' }],
+      },
+    });
+    expect(openAiResponseCreateEvent('Speak concisely')).toEqual({
+      type: 'response.create',
+      response: { instructions: 'Speak concisely' },
+    });
   });
 });

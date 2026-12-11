@@ -585,5 +585,39 @@
     "voiceBadge": "语音",
     "searchPlaceholder": "搜索线程标题与历史对话内容…",
     "searchInsertRef": "引用"
+  },
+  "approval": {
+    "title": "需要你的授权确认",
+    "subtitle": "智能体在执行该操作前已暂停，等待你批准或拒绝。",
+    "voiceHint": "可直接点击下方按钮，或在通话中口头说「同意 / 拒绝」。",
+    "resolvedToast": "已提交授权决定",
+    "failedToast": "提交授权决定失败",
+    "allowOnce": "仅本次允许",
+    "allowSession": "本次会话允许",
+    "decline": "拒绝",
+    "pendingBadge": "待授权"
+  },
+  "voiceSettings": {
+    "modelsTitle": "语音模型与执行模型独立配置",
+    "modelsSubtitle": "将负责实时听说交互的语音模型，与后台调用工具/执行命令的执行脑模型分开配置。",
+    "speechModelLabel": "实时语音模型（听说传输层）",
+    "speechModelPlaceholder": "留空则使用默认实时语音模型",
+    "voicePersonaLabel": "通话音色",
+    "execModelLabel": "语音执行脑模型（工具与任务推理）",
+    "execModelFollow": "跟随当前输入框 / Agent 默认模型",
+    "execEffortLabel": "语音执行推理强度",
+    "effortAuto": "自动",
+    "approvalPolicyLabel": "语音与工具授权模式",
+    "approvalUi": "仅对话卡片确认",
+    "approvalVoice": "语音口头 + 卡片确认",
+    "approvalAuto": "自动放行（低/中风险）",
+    "voiceRiskLabel": "语音口头放行风险上限",
+    "riskNone": "不允许口头放行",
+    "riskRead": "仅只读操作",
+    "riskWrite": "读与写操作",
+    "saveBtn": "保存语音与模型配置",
+    "saving": "保存中…",
+    "savedToast": "已保存语音与执行模型配置",
+    "saveError": "保存语音配置失败"
   }
 }

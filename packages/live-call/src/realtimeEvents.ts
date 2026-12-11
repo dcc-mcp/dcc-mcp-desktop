@@ -91,4 +91,26 @@ export function contextAppendEvent(text: string) {
   };
 }
 
+/** Standard OpenAI Realtime `conversation.item.create` frame for direct OpenAI WebRTC calls. */
+export function openAiConversationItemEvent(
+  text: string,
+  role: 'user' | 'system' = 'system',
+) {
+  return {
+    type: 'conversation.item.create',
+    item: {
+      type: 'message',
+      role,
+      content: [{ type: 'input_text', text }],
+    },
+  };
+}
+
+/** Standard OpenAI Realtime `response.create` frame to trigger immediate spoken delivery. */
+export function openAiResponseCreateEvent(instructions?: string) {
+  return instructions
+    ? { type: 'response.create', response: { instructions } }
+    : { type: 'response.create' };
+}
+
 export const closeCallEvent = () => ({ type: REALTIME_EVENT_NAMES.closeRequest });

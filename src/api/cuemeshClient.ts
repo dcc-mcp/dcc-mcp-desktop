@@ -188,6 +188,22 @@ export interface CueMeshCodexWarmPoolStatus {
   session_ids: string[];
 }
 
+export interface CueMeshApprovalOption {
+  id: string;
+  label: string;
+  kind?: string | null;
+}
+
+export interface CueMeshPendingApproval {
+  approval_id: string;
+  session_id: string;
+  run_id: string;
+  title: string;
+  detail: string;
+  expires_at?: string;
+  options: CueMeshApprovalOption[];
+}
+
 export interface CueMeshRunRecord {
   id: string;
   status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | string;
@@ -223,6 +239,10 @@ export interface CueMeshPromptEvent {
     tool_name?: string;
     kind?: string;
     layers?: Record<string, unknown>;
+    approval_id?: string;
+    option_id?: string;
+    expires_at?: string;
+    options?: CueMeshApprovalOption[];
   };
 }
 
@@ -1119,6 +1139,33 @@ export class CueMeshClient {
       idle_ttl_secs: typeof data?.idle_ttl_secs === 'number' ? data.idle_ttl_secs : 0,
       session_ids: Array.isArray(data?.session_ids) ? data.session_ids : [],
     };
+  }
+
+  async listSessionApprovals(sessionId: string): Promise<CueMeshPendingApproval[]> {
+    const { data } = await this.requestJson<{ approvals?: CueMeshPendingApproval[] }>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/approvals`,
+    );
+    return Array.isArray(data?.approvals) ? data.approvals : [];
+  }
+
+  async decideRunApproval(
+    runId: string,
+    approvalId: string,
+    optionId: string,
+  ): Promise<{ run_id: string; approval_id: string; option_id: string; status: string }> {
+    const { data } = await this.requestJson<{
+      run_id: string;
+      approval_id: string;
+      option_id: string;
+      status: string;
+    }>(
+      `/api/v1/runs/${encodeURIComponent(runId)}/approvals/${encodeURIComponent(approvalId)}`,
+      {
+        method: 'POST',
+        jsonBody: { option_id: optionId },
+      },
+    );
+    return data;
   }
 
   async reconcileSessionUncertainRuns(sessionId: string, note: string): Promise<number> {

@@ -210,6 +210,8 @@ export function HybridComposer() {
     removeQueuedPrompt,
     selectThread,
     refreshSessionsList,
+    refreshSessionApprovals,
+    pendingApprovalsBySession,
     showToast,
   } = useWorkbenchStore();
 
@@ -234,6 +236,8 @@ export function HybridComposer() {
     speakerMuted: liveSpeakerMuted,
     expanded: liveExpanded,
     provider: liveProvider,
+    activeSessionId: liveActiveSessionId,
+    voiceModel: liveVoiceModel,
     activeModelLabel: liveActiveModelLabel,
     heard: liveHeard,
     caption: liveCaption,
@@ -282,13 +286,16 @@ export function HybridComposer() {
     const onLiveReplyDone = (ev: Event) => {
       const detail = (ev as CustomEvent<{ sessionId?: string | null }>).detail;
       void refreshSessionsList();
+      if (detail?.sessionId) {
+        void refreshSessionApprovals(detail.sessionId);
+      }
       if (detail?.sessionId && activeThreadId === detail.sessionId) {
         void selectThread(detail.sessionId);
       }
     };
     window.addEventListener('dcc:live-reply-done', onLiveReplyDone);
     return () => window.removeEventListener('dcc:live-reply-done', onLiveReplyDone);
-  }, [activeThreadId, refreshSessionsList, selectThread]);
+  }, [activeThreadId, refreshSessionApprovals, refreshSessionsList, selectThread]);
 
   // Dismiss any open popover cleanly on outside pointerdown or Escape key
   useEffect(() => {
@@ -607,9 +614,25 @@ export function HybridComposer() {
   ]);
 
   // Hot-swap execution brain model, effort, and permission mode during an active call
-  // whenever the user changes them in the composer footer.
+  // ONLY when the user explicitly changes them in the composer footer (never on phase
+  // transitions alone, so saved Voice & Execution settings stay intact on call start).
+  const prevComposerRunOptsRef = useRef({
+    model: modelCatalog.currentModel,
+    effort: modelCatalog.currentEffort,
+    permissionMode,
+  });
   useEffect(() => {
-    if (!isLiveCallActive(livePhase)) return;
+    const prev = prevComposerRunOptsRef.current;
+    const changed =
+      prev.model !== modelCatalog.currentModel ||
+      prev.effort !== modelCatalog.currentEffort ||
+      prev.permissionMode !== permissionMode;
+    prevComposerRunOptsRef.current = {
+      model: modelCatalog.currentModel,
+      effort: modelCatalog.currentEffort,
+      permissionMode,
+    };
+    if (!changed || !isLiveCallActive(livePhase)) return;
     void syncLiveRunOptions({
       model: modelCatalog.currentModel,
       modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
@@ -861,10 +884,30 @@ export function HybridComposer() {
           speakerMuted={liveSpeakerMuted}
           expanded={liveExpanded}
           provider={liveProvider}
+          voiceModelLabel={liveVoiceModel}
           brainModelLabel={
             liveActiveModelLabel ||
             (modelCatalog.currentModel !== 'default' ? currentModelObj?.label ?? modelCatalog.currentModel : null)
           }
+          pendingApprovalCount={(() => {
+            const targetSession = liveActiveSessionId || activeThread?.cuemeshSessionId || '';
+            return targetSession ? (pendingApprovalsBySession[targetSession]?.length ?? 0) : 0;
+          })()}
+          onFocusApprovals={() => {
+            const targetSession = liveActiveSessionId || activeThread?.cuemeshSessionId || '';
+            const focusCard = () => {
+              document
+                .getElementById('pending-approvals-anchor')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            };
+            if (targetSession && activeThread?.cuemeshSessionId !== targetSession) {
+              void selectThread(targetSession).then(() => {
+                window.requestAnimationFrame(focusCard);
+              });
+            } else {
+              focusCard();
+            }
+          }}
           agentName={agentDisplayName}
           heard={liveHeard}
           caption={liveCaption}

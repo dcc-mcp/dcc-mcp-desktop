@@ -585,5 +585,39 @@
     "voiceBadge": "Voice",
     "searchPlaceholder": "Search titles & past messages...",
     "searchInsertRef": "Reference"
+  },
+  "approval": {
+    "title": "Permission Required",
+    "subtitle": "The agent paused to ask for your confirmation before continuing.",
+    "voiceHint": "Click an option below or confirm by voice.",
+    "resolvedToast": "Approval decision sent",
+    "failedToast": "Failed to send approval decision",
+    "allowOnce": "Allow once",
+    "allowSession": "Allow for session",
+    "decline": "Decline",
+    "pendingBadge": "Needs approval"
+  },
+  "voiceSettings": {
+    "modelsTitle": "Voice & Execution Models",
+    "modelsSubtitle": "Configure the realtime speech model separately from the backend execution brain that runs tools and commands.",
+    "speechModelLabel": "Realtime Speech Model",
+    "speechModelPlaceholder": "Default (leave blank to use provider default)",
+    "voicePersonaLabel": "Voice Persona",
+    "execModelLabel": "Voice Execution Brain Model",
+    "execModelFollow": "Follow active composer / agent model",
+    "execEffortLabel": "Voice Execution Effort",
+    "effortAuto": "Auto",
+    "approvalPolicyLabel": "Voice & Tool Approval Mode",
+    "approvalUi": "UI Card Only",
+    "approvalVoice": "Voice + UI Card",
+    "approvalAuto": "Auto Approve",
+    "voiceRiskLabel": "Max Voice-Approvable Risk",
+    "riskNone": "None (UI only)",
+    "riskRead": "Read only",
+    "riskWrite": "Read & Write",
+    "saveBtn": "Save Voice Model Config",
+    "saving": "Saving...",
+    "savedToast": "Voice & execution model settings saved",
+    "saveError": "Failed to save voice settings"
   }
 }

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { resolveAgentHostSurface } from '@auroraview/agent-ui';
 import {
   cuemeshClient,
+  type CueMeshPendingApproval,
   type CueMeshPromptEvent,
   type CueMeshRawMessage,
   type CueMeshRawSession,
@@ -586,6 +587,8 @@ export interface WorkbenchState {
   threads: WorkbenchThread[];
   activeThreadId: string | null;
   sidebarQuery: string;
+  pendingApprovalsBySession: Record<string, CueMeshPendingApproval[]>;
+  resolvingApprovalIds: Record<string, boolean>;
 
   // Composer State & Real File/Context Pickers
   composerText: string;
@@ -723,6 +726,15 @@ export interface WorkbenchState {
   cleanupEmptyThreads: () => Promise<number>;
   attachThreadRef: (sessionId: string, title?: string) => Promise<void>;
   removePendingThreadRef: (sessionId: string) => void;
+  refreshSessionApprovals: (sessionId: string) => Promise<void>;
+  upsertPendingApproval: (approval: CueMeshPendingApproval) => void;
+  removePendingApproval: (sessionId: string, approvalId: string) => void;
+  resolvePendingApproval: (
+    sessionId: string,
+    runId: string,
+    approvalId: string,
+    optionId: string,
+  ) => Promise<void>;
 
   // Specialist Agent Creation & Feishu/DingTalk Bot Actions
   bootstrapPhase: 'starting' | 'syncing' | 'ready';
@@ -1059,6 +1071,87 @@ function applyLiveCueMeshEventsToTurn(
     thoughtDurationSec: elapsedSec ?? tr.thoughtDurationSec,
   };
 }
+const approvalSessionEpochs = new Map<string, number>();
+
+function getApprovalSessionEpoch(sessionId: string): number {
+  return approvalSessionEpochs.get(sessionId) ?? 0;
+}
+
+function bumpApprovalSessionEpoch(sessionId: string): number {
+  const next = getApprovalSessionEpoch(sessionId) + 1;
+  approvalSessionEpochs.set(sessionId, next);
+  return next;
+}
+
+function applyApprovalEventsToMap(
+  current: Record<string, CueMeshPendingApproval[]>,
+  sessionId: string,
+  events: CueMeshPromptEvent[],
+): Record<string, CueMeshPendingApproval[]> {
+  let nextMap: Record<string, CueMeshPendingApproval[]> | null = null;
+  const ensureList = () => {
+    if (!nextMap) {
+      nextMap = { ...current };
+    }
+    return [...(nextMap[sessionId] ?? [])];
+  };
+
+  for (const ev of events) {
+    if (ev.event_type === 'prompt.approval.requested') {
+      const approvalId = ev.data.approval_id?.trim();
+      const runId = ev.data.run_id?.trim();
+      if (!approvalId || !runId) continue;
+      const options = Array.isArray(ev.data.options)
+        ? ev.data.options.filter(
+            (opt): opt is { id: string; label: string; kind?: string | null } =>
+              Boolean(opt && typeof opt.id === 'string' && typeof opt.label === 'string'),
+          )
+        : [];
+      const item: CueMeshPendingApproval = {
+        approval_id: approvalId,
+        session_id: ev.data.session_id?.trim() || sessionId,
+        run_id: runId,
+        title: ev.data.title?.trim() || 'Permission required',
+        detail: ev.data.detail?.trim() || '',
+        expires_at: ev.data.expires_at,
+        options,
+      };
+      const list = ensureList().filter((a) => a.approval_id !== approvalId);
+      list.push(item);
+      nextMap![sessionId] = list;
+    } else if (ev.event_type === 'prompt.approval.resolved') {
+      const approvalId = ev.data.approval_id?.trim();
+      if (!approvalId) continue;
+      const existing = nextMap ? nextMap[sessionId] : current[sessionId];
+      if (existing && existing.some((a) => a.approval_id === approvalId)) {
+        const filtered = ensureList().filter((a) => a.approval_id !== approvalId);
+        nextMap![sessionId] = filtered;
+      }
+    }
+  }
+
+  if (nextMap) {
+    bumpApprovalSessionEpoch(sessionId);
+  }
+  return nextMap ?? current;
+}
+
+function clearApprovalsForRun(
+  current: Record<string, CueMeshPendingApproval[]>,
+  sessionId: string,
+  runId: string,
+): Record<string, CueMeshPendingApproval[]> {
+  const existing = current[sessionId];
+  if (!existing || !existing.some((a) => a.run_id === runId)) {
+    return current;
+  }
+  bumpApprovalSessionEpoch(sessionId);
+  return {
+    ...current,
+    [sessionId]: existing.filter((a) => a.run_id !== runId),
+  };
+}
+
 const initialWorkspaceMode: WorkspaceModeId = isWorkspaceModeId(initialPrefs.workspaceMode)
   ? initialPrefs.workspaceMode
   : DEFAULT_WORKSPACE_MODE;
@@ -1206,6 +1299,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   threads: initialCachedThreads,
   activeThreadId: initialCachedThreads[0]?.id ?? null,
   sidebarQuery: '',
+  pendingApprovalsBySession: {},
+  resolvingApprovalIds: {},
 
   composerText: '',
   quotedSelection: null,
@@ -1718,6 +1813,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, personalSessionId);
       set({ modelCatalog: catalog, bootstrapPhase: 'ready' });
+      void get().refreshSessionApprovals(personalSessionId);
     } catch (err) {
       set({
         cuemeshOnline: false,
@@ -2289,6 +2385,97 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       thread.cuemeshSessionId,
     );
     set({ modelCatalog: catalog });
+    void get().refreshSessionApprovals(thread.cuemeshSessionId);
+  },
+
+  refreshSessionApprovals: async (sessionId) => {
+    const clean = sessionId.trim();
+    if (!clean || isDraftThreadId(clean)) return;
+    // Track per-session epoch so stale GET snapshots never overwrite newer live events or decisions.
+    const requestEpoch = bumpApprovalSessionEpoch(clean);
+    try {
+      const approvals = await cuemeshClient.listSessionApprovals(clean);
+      if (getApprovalSessionEpoch(clean) !== requestEpoch) return;
+      set((s) => ({
+        pendingApprovalsBySession: {
+          ...s.pendingApprovalsBySession,
+          [clean]: approvals,
+        },
+      }));
+    } catch {
+      // Non-fatal: server might be offline or an older CueMesh build without /approvals.
+    }
+  },
+
+  upsertPendingApproval: (approval) => {
+    const sessionId = approval.session_id?.trim();
+    const approvalId = approval.approval_id?.trim();
+    if (!sessionId || !approvalId) return;
+    bumpApprovalSessionEpoch(sessionId);
+    set((s) => {
+      const existing = s.pendingApprovalsBySession[sessionId] ?? [];
+      const filtered = existing.filter((a) => a.approval_id !== approvalId);
+      return {
+        pendingApprovalsBySession: {
+          ...s.pendingApprovalsBySession,
+          [sessionId]: [...filtered, approval],
+        },
+      };
+    });
+  },
+
+  removePendingApproval: (sessionId, approvalId) => {
+    const cleanSession = sessionId.trim();
+    const cleanId = approvalId.trim();
+    if (!cleanSession || !cleanId) return;
+    bumpApprovalSessionEpoch(cleanSession);
+    set((s) => {
+      const existing = s.pendingApprovalsBySession[cleanSession];
+      if (!existing || !existing.some((a) => a.approval_id === cleanId)) return s;
+      return {
+        pendingApprovalsBySession: {
+          ...s.pendingApprovalsBySession,
+          [cleanSession]: existing.filter((a) => a.approval_id !== cleanId),
+        },
+      };
+    });
+  },
+
+  resolvePendingApproval: async (sessionId, runId, approvalId, optionId) => {
+    if (get().resolvingApprovalIds[approvalId]) return;
+    bumpApprovalSessionEpoch(sessionId);
+    set((s) => ({
+      resolvingApprovalIds: { ...s.resolvingApprovalIds, [approvalId]: true },
+    }));
+    try {
+      await cuemeshClient.decideRunApproval(runId, approvalId, optionId);
+      bumpApprovalSessionEpoch(sessionId);
+      set((s) => {
+        const nextResolving = { ...s.resolvingApprovalIds };
+        delete nextResolving[approvalId];
+        const existing = s.pendingApprovalsBySession[sessionId] ?? [];
+        return {
+          resolvingApprovalIds: nextResolving,
+          pendingApprovalsBySession: {
+            ...s.pendingApprovalsBySession,
+            [sessionId]: existing.filter((a) => a.approval_id !== approvalId),
+          },
+        };
+      });
+    } catch (err) {
+      set((s) => {
+        const nextResolving = { ...s.resolvingApprovalIds };
+        delete nextResolving[approvalId];
+        return { resolvingApprovalIds: nextResolving };
+      });
+      await get().refreshSessionApprovals(sessionId);
+      const stillPending = (get().pendingApprovalsBySession[sessionId] ?? []).some(
+        (a) => a.approval_id === approvalId,
+      );
+      if (stillPending) {
+        get().showToast(err instanceof Error ? err.message : String(err));
+      }
+    }
   },
 
   prefetchThread: (threadId) => {
@@ -2680,6 +2867,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         signal: ctrl.signal,
         onEvents: (events, nextCursor) => {
           set((s) => ({
+            pendingApprovalsBySession: applyApprovalEventsToMap(
+              s.pendingApprovalsBySession,
+              dispatched.sessionId,
+              events,
+            ),
             threads: s.threads.map((t) => {
               if (t.id !== dispatched.sessionId) return t;
               return {
@@ -2698,6 +2890,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       activeRunControllers.delete(dispatched.runId);
 
       set((s) => ({
+        pendingApprovalsBySession: clearApprovalsForRun(
+          s.pendingApprovalsBySession,
+          dispatched.sessionId,
+          dispatched.runId,
+        ),
         threads: s.threads.map((t) =>
           t.id === dispatched.sessionId
             ? {
@@ -3253,6 +3450,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         onEvents: (events, nextCursor) => {
           const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
           set((s) => ({
+            pendingApprovalsBySession: applyApprovalEventsToMap(
+              s.pendingApprovalsBySession,
+              sessionId,
+              events,
+            ),
             threads: s.threads.map((t) => {
               if (t.id !== thread!.id) return t;
               return {
@@ -3273,6 +3475,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       set((s) => ({
         oraPhase: activeRunControllers.size > 0 ? s.oraPhase : 'idle',
+        pendingApprovalsBySession: clearApprovalsForRun(
+          s.pendingApprovalsBySession,
+          sessionId,
+          run.id,
+        ),
         threads: s.threads.map((t) => {
           if (t.id !== thread!.id) return t;
           const updatedTurns = t.turns.map((tr) => {
@@ -3573,6 +3780,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         onEvents: (events, nextCursor) => {
           const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
           set((s) => ({
+            pendingApprovalsBySession: applyApprovalEventsToMap(
+              s.pendingApprovalsBySession,
+              'personal_voxy-lead',
+              events,
+            ),
             threads: s.threads.map((t) =>
               t.id === 'personal_voxy-lead'
                 ? {
@@ -3592,6 +3804,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       activeRunControllers.delete(steeredRun.id);
       const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
       set((s) => ({
+        pendingApprovalsBySession: clearApprovalsForRun(
+          s.pendingApprovalsBySession,
+          'personal_voxy-lead',
+          steeredRun.id,
+        ),
         threads: s.threads.map((t) => {
           if (t.id !== 'personal_voxy-lead') return t;
           const updated = t.turns.map((tr) =>
@@ -4737,6 +4954,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             onEvents: (events, nextCursor) => {
               const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
               set((s) => ({
+                pendingApprovalsBySession: applyApprovalEventsToMap(
+                  s.pendingApprovalsBySession,
+                  'personal_voxy-lead',
+                  events,
+                ),
                 threads: s.threads.map((t) =>
                   t.id === 'personal_voxy-lead'
                     ? {
@@ -4757,6 +4979,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             activeRunControllers.delete(remoteRunId);
             const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
             set((s) => ({
+              pendingApprovalsBySession: clearApprovalsForRun(
+                s.pendingApprovalsBySession,
+                'personal_voxy-lead',
+                remoteRunId,
+              ),
               threads: s.threads.map((t) => {
                 if (t.id !== 'personal_voxy-lead') return t;
                 const updatedTurns = t.turns.map((tr) => {
@@ -5331,6 +5558,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           signal: ctrl.signal,
           onEvents: (events, nextCursor) => {
             set((s) => ({
+              pendingApprovalsBySession: applyApprovalEventsToMap(
+                s.pendingApprovalsBySession,
+                'personal_voxy-lead',
+                events,
+              ),
               threads: s.threads.map((t) => {
                 if (t.id !== 'personal_voxy-lead') return t;
                 return {
@@ -5353,6 +5585,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         });
         activeRunControllers.delete(runId);
         set((s) => ({
+          pendingApprovalsBySession: clearApprovalsForRun(
+            s.pendingApprovalsBySession,
+            'personal_voxy-lead',
+            runId,
+          ),
           threads: s.threads.map((t) =>
             t.id === 'personal_voxy-lead'
               ? {
@@ -5469,4 +5706,72 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     await get().refreshTraceLogs(get().traceLogCategory);
     get().showToast('已清空调试追溯日志');
   },
-}));
+}));
+
+// Long-lived store-level ingestion for live voice approval events so approval cards
+// are never missed while CenterChatPane is unmounted (e.g. while Settings is open).
+if (typeof window !== 'undefined') {
+  const globalKey = '__dccWorkbenchApprovalBridgeBound';
+  const win = window as unknown as Record<string, unknown>;
+  if (!win[globalKey]) {
+    win[globalKey] = true;
+    window.addEventListener('dcc:live-approval-requested', (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          sessionId?: string | null;
+          approval?: Record<string, unknown>;
+        }>
+      ).detail;
+      const store = useWorkbenchStore.getState();
+      const activeThread = store.threads.find((t) => t.id === store.activeThreadId);
+      const targetSession = (detail?.sessionId || activeThread?.cuemeshSessionId || '').trim();
+      const raw = detail?.approval;
+      if (
+        targetSession &&
+        raw &&
+        typeof raw.approval_id === 'string' &&
+        typeof raw.run_id === 'string'
+      ) {
+        const parsed: CueMeshPendingApproval = {
+          approval_id: raw.approval_id,
+          session_id:
+            typeof raw.session_id === 'string' && raw.session_id.trim()
+              ? raw.session_id.trim()
+              : targetSession,
+          run_id: raw.run_id,
+          title: typeof raw.title === 'string' ? raw.title : 'Permission required',
+          detail: typeof raw.detail === 'string' ? raw.detail : '',
+          expires_at: typeof raw.expires_at === 'string' ? raw.expires_at : undefined,
+          options: Array.isArray(raw.options)
+            ? raw.options.filter(
+                (opt): opt is { id: string; label: string; kind?: string | null } =>
+                  Boolean(
+                    opt &&
+                      typeof (opt as { id?: unknown }).id === 'string' &&
+                      typeof (opt as { label?: unknown }).label === 'string',
+                  ),
+              )
+            : [],
+        };
+        store.upsertPendingApproval(parsed);
+      }
+      if (targetSession) {
+        void store.refreshSessionApprovals(targetSession);
+      }
+    });
+
+    window.addEventListener('dcc:live-approval-resolved', (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ sessionId?: string | null; approvalId?: string }>
+      ).detail;
+      const store = useWorkbenchStore.getState();
+      const activeThread = store.threads.find((t) => t.id === store.activeThreadId);
+      const targetSession = (detail?.sessionId || activeThread?.cuemeshSessionId || '').trim();
+      if (targetSession && detail?.approvalId) {
+        store.removePendingApproval(targetSession, detail.approvalId);
+      } else if (targetSession) {
+        void store.refreshSessionApprovals(targetSession);
+      }
+    });
+  }
+}

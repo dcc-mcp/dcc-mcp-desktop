@@ -6,6 +6,7 @@
 import { create } from 'zustand';
 import {
   deleteCueMeshLiveSession,
+  getCueMeshLiveConfig,
   postCueMeshLiveUtterance,
   startCueMeshLiveSession,
   subscribeCueMeshLiveEvents,
@@ -20,8 +21,9 @@ import {
 import {
   appendCaption,
   closeCallEvent,
-  contextAppendEvent,
   mapRealtimeEvent,
+  openAiConversationItemEvent,
+  openAiResponseCreateEvent,
 } from '@dcc-mcp/live-call/events';
 import {
   Ringback,
@@ -124,6 +126,8 @@ export interface StartCallOptions {
   sessionId?: string | null;
   agentId?: string | null;
   context?: string | null;
+  voice?: string | null;
+  voiceModel?: string | null;
   model?: string | null;
   modelLabel?: string | null;
   effort?: string | null;
@@ -153,6 +157,8 @@ interface LiveCallStoreState {
   speakerMuted: boolean;
   expanded: boolean;
   provider: string | null;
+  voice: string | null;
+  voiceModel: string | null;
   activeModel: string | null;
   activeModelLabel: string | null;
   activeEffort: string | null;
@@ -285,6 +291,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   speakerMuted: false,
   expanded: false,
   provider: null,
+  voice: null,
+  voiceModel: null,
   activeModel: null,
   activeModelLabel: null,
   activeEffort: null,
@@ -427,6 +435,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       speakerMuted: false,
       expanded: false,
       provider: null,
+      voice: null,
+      voiceModel: null,
       heard: '',
       caption: '',
       progressLabel: '',
@@ -544,33 +554,42 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       activeDial = dialed;
       set({ audioStream: dialed.stream as unknown as MediaStream });
 
+      const liveCfg = await getCueMeshLiveConfig().catch(() => null);
       const requestedModel =
         options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
           ? options.model.trim()
           : null;
-      const requestedLabel = options.modelLabel?.trim() || requestedModel;
-      const requestedEffort = options.effort?.trim() || null;
+      const effectiveModel = liveCfg?.execution_model?.trim() || requestedModel;
+      const requestedLabel =
+        effectiveModel && effectiveModel === requestedModel
+          ? options.modelLabel?.trim() || effectiveModel
+          : effectiveModel;
+      const effectiveEffort = liveCfg?.execution_effort?.trim() || options.effort?.trim() || null;
       const requestedPerm = options.permissionMode?.trim() || null;
+      const effectiveVoice = options.voice?.trim() || liveCfg?.voice?.trim() || null;
+      const effectiveVoiceModel = options.voiceModel?.trim() || liveCfg?.voice_model?.trim() || null;
 
       const safeSessionId = isDraftThreadId(options.sessionId) ? null : (options.sessionId ?? null);
       const started = await startCueMeshLiveSession({
         sdp: dialed.offerSdp,
         sessionId: safeSessionId,
         agentId: options.agentId ?? null,
+        voice: effectiveVoice,
+        voiceModel: effectiveVoiceModel,
         provider: 'auto',
         source: 'desktop',
         context: options.context ?? null,
         replaceExisting: true,
-        model: requestedModel,
-        effort: requestedEffort,
+        model: effectiveModel,
+        effort: effectiveEffort,
         permissionMode: requestedPerm,
       });
 
       activeCallId = started.callId;
-      const resolvedModel = started.model ?? requestedModel;
+      const resolvedModel = started.model ?? effectiveModel;
       const resolvedLabel =
-        requestedLabel && resolvedModel === requestedModel ? requestedLabel : resolvedModel;
-      const resolvedEffort = started.effort ?? requestedEffort;
+        requestedLabel && resolvedModel === effectiveModel ? requestedLabel : resolvedModel;
+      const resolvedEffort = started.effort ?? effectiveEffort;
       const initialOpts: LiveRunOptionSnapshot = {
         model: resolvedModel,
         modelLabel: resolvedLabel,
@@ -584,6 +603,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       optionsSyncInFlight = false;
       set({
         provider: started.provider,
+        voice: started.voice ?? null,
+        voiceModel: started.voiceModel ?? null,
         activeSessionId: started.sessionId || options.sessionId || null,
         activeModel: resolvedModel,
         activeModelLabel: resolvedLabel,
@@ -596,6 +617,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         sessionId: started.sessionId,
         agentId: started.agentId,
         provider: started.provider,
+        voice: started.voice,
+        voiceModel: started.voiceModel,
         model: resolvedModel,
         contextReceipt: started.contextReceipt,
       });
@@ -606,6 +629,18 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       playUiSound('call-connect');
       set({ phase: 'live' });
 
+      const pushOpenAiRealtimeUpdate = (text: string, speakNow: boolean) => {
+        if (started.provider !== 'openai' || !activeDial || !text.trim()) return;
+        activeDial.sendEvent(openAiConversationItemEvent(text, 'system'));
+        if (speakNow) {
+          activeDial.sendEvent(
+            openAiResponseCreateEvent(
+              'Concisely report the latest CueMesh agent update to the user in their language.',
+            ),
+          );
+        }
+      };
+
       activeEventsStop = subscribeCueMeshLiveEvents(started.callId, (ev) => {
         if (ev.event === 'live.run.progress') {
           const tool = typeof ev.data.tool === 'string' ? ev.data.tool : '';
@@ -614,6 +649,57 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           const label = detail || (tool ? `${status === 'completed' ? 'Done' : 'Running'} ${tool}` : '');
           if (label) {
             set({ phase: 'thinking', progressLabel: label });
+          }
+        } else if (ev.event === 'live.run.milestone') {
+          const milestone = typeof ev.data.text === 'string' ? ev.data.text.trim() : '';
+          if (milestone) {
+            // Keep milestone text out of `captionBuffer` so reply deltas never concatenate onto it.
+            set({ phase: 'thinking', progressLabel: milestone, caption: milestone.slice(-240) });
+            pushOpenAiRealtimeUpdate(`[CueMesh Live Progress] ${milestone}`, false);
+          }
+        } else if (ev.event === 'live.approval.requested') {
+          const title = typeof ev.data.title === 'string' ? ev.data.title : 'Permission required';
+          const detail = typeof ev.data.detail === 'string' ? ev.data.detail : '';
+          set({ phase: 'thinking', progressLabel: title });
+          pushOpenAiRealtimeUpdate(
+            `[CueMesh Approval Needed] ${title}${detail ? ` (${detail})` : ''}`,
+            true,
+          );
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('dcc:live-approval-requested', {
+                detail: {
+                  sessionId: started.sessionId || options.sessionId || null,
+                  approval: ev.data,
+                },
+              }),
+            );
+          }
+        } else if (ev.event === 'live.approval.audit') {
+          const decision = typeof ev.data.decision === 'string' ? ev.data.decision : '';
+          const approvalId =
+            typeof ev.data.approvalId === 'string'
+              ? ev.data.approvalId
+              : typeof ev.data.approval_id === 'string'
+                ? ev.data.approval_id
+                : '';
+          if (decision === 'approved' || decision === 'denied') {
+            if (typeof window !== 'undefined' && approvalId) {
+              window.dispatchEvent(
+                new CustomEvent('dcc:live-approval-resolved', {
+                  detail: {
+                    sessionId: started.sessionId || options.sessionId || null,
+                    approvalId,
+                    decision,
+                  },
+                }),
+              );
+            }
+          } else if (decision === 'blocked_ui_required') {
+            pushOpenAiRealtimeUpdate(
+              '[CueMesh Approval Policy] This action requires clicking the confirmation card in the app UI rather than voice approval.',
+              true,
+            );
           }
         } else if (ev.event === 'live.reply.delta') {
           const delta = typeof ev.data.delta === 'string' ? ev.data.delta : '';
@@ -624,6 +710,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           }
         } else if (ev.event === 'live.reply.done') {
           const text = typeof ev.data.text === 'string' ? ev.data.text : '';
+          const spokenText = typeof ev.data.spokenText === 'string' ? ev.data.spokenText : text;
           const failed = ev.data.failed === true;
           set({ phase: 'live', progressLabel: '' });
           if (text) {
@@ -633,13 +720,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
               captionBuffer = friendly.slice(-240);
               set({ caption: captionBuffer });
               finalizeAssistantTranscriptTurn(friendly);
+              pushOpenAiRealtimeUpdate(`[CueMesh Agent Failed] ${friendly}`, true);
             } else {
               captionBuffer = text.slice(-240);
               set({ caption: captionBuffer });
               finalizeAssistantTranscriptTurn(text);
-              activeDial?.sendEvent(
-                contextAppendEvent(`[CueMesh Agent Result — speak this concisely to the user]: ${text}`),
-              );
+              // Codex v3 WebRTC receives authoritative server-side `appendText` + `appendSpeech`
+              // through CueMesh's `CodexLiveHandle`; only direct OpenAI WebRTC calls push over `oai-events`.
+              pushOpenAiRealtimeUpdate(`[CueMesh Agent Result] ${spokenText}`, true);
             }
           }
           if (typeof window !== 'undefined') {
