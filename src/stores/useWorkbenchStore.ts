@@ -231,6 +231,43 @@ function savePrefs(prefs: PersistedPrefs): void {
   }
 }
 
+const rememberedBrowsedUrls = new Set<string>();
+
+function recordBrowsedPageInAgentMemory(
+  url: string,
+  title: string,
+  agentId: string,
+): void {
+  const trimmed = url.trim();
+  if (
+    !trimmed ||
+    !/^https?:\/\//i.test(trimmed) ||
+    /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/api\/v1\/runtime/i.test(trimmed)
+  ) {
+    return;
+  }
+  if (rememberedBrowsedUrls.has(trimmed)) {
+    return;
+  }
+  rememberedBrowsedUrls.add(trimmed);
+  if (rememberedBrowsedUrls.size > 200) {
+    const first = rememberedBrowsedUrls.values().next().value;
+    if (first) rememberedBrowsedUrls.delete(first);
+  }
+  const cleanTitle = (title || trimmed).trim().slice(0, 120);
+  void cuemeshClient
+    .updatePersonalMemory({
+      agentId: agentId || 'voxy-lead',
+      action: 'remember',
+      topic: 'browsed-web',
+      source: 'embedded-browser',
+      content: `浏览网页记录: ${cleanTitle} (${trimmed})`,
+    })
+    .catch(() => {
+      // Best-effort Muse-style browsing memory; never block navigation.
+    });
+}
+
 export function applyDocumentAppearance(
   theme: 'dark' | 'light',
   brightness: number,
@@ -4256,6 +4293,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   openBrowserTab: (url = `${resolveCueMeshOrigin()}/api/v1/runtime`, title = 'Browser') => {
     const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    recordBrowsedPageInAgentMemory(
+      normalized,
+      title,
+      get().leadAgentId || get().activeAgentId || 'voxy-lead',
+    );
     const existing = get().rightTabs.find((t) => t.kind === 'browser' && t.url === normalized);
     if (existing) {
       set({
@@ -5420,7 +5462,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         feedPreferences: normalizeFeedPreferences(s.feedPreferences, { likedIds: res.likedIds }),
       }));
       if (nextLiked) {
-        void get().refreshPersonalMemory();
+        const snippet = `${item.title}${item.linkUrl ? ` (${item.linkUrl})` : ''}`.slice(0, 240);
+        void cuemeshClient
+          .updatePersonalMemory({
+            agentId: get().leadAgentId || get().activeAgentId || 'voxy-lead',
+            action: 'remember',
+            topic: 'feed-favorites',
+            source: 'feed-favorite',
+            content: `收藏动态 [${item.topicTag || 'Feed'}]: ${snippet}`,
+          })
+          .then(() => get().refreshPersonalMemory())
+          .catch(() => {
+            void get().refreshPersonalMemory();
+          });
+        get().showToast('已收藏并同步至智能体记忆');
       }
     } catch {
       // Keep optimistic toggle

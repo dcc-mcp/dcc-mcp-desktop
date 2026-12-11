@@ -48,20 +48,26 @@ export const AppLifecycleOverlay = memo(function AppLifecycleOverlay() {
       <div
         role="status"
         aria-live="assertive"
-        className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-[var(--dcc-canvas)]/95 backdrop-blur-[3px] select-none"
+        className="fixed inset-0 z-[70] flex flex-col items-center justify-center bg-[var(--dcc-canvas)]/95 backdrop-blur-[4px] select-none"
       >
-        <div className="dcc-mascot-goodbye flex flex-col items-center gap-3">
-          <div className="grid h-[76px] w-[76px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] shadow-lg">
-            <VoxyAvatar skin={skin} size={48} animated active />
+        <div className="dcc-mascot-goodbye flex flex-col items-center gap-3.5">
+          <div className="relative grid h-[92px] w-[92px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] shadow-lg">
+            <span className="pointer-events-none absolute -inset-1.5 rounded-full border border-[var(--dcc-divider)] opacity-70" />
+            <VoxyAvatar skin={skin} size={76} animated active />
           </div>
-          <div className="text-[15px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
-            {t('lifecycle.goodbyeTitle', 'See you next time', { agent: agentName })}
+          <div className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
+            {skin === 'fold'
+              ? t('lifecycle.goodbyeTitleOrb', '小圆球先休息啦，下次见')
+              : t('lifecycle.goodbyeTitle', 'See you next time', { agent: agentName })}
           </div>
           <div className="text-[12px] text-[var(--dcc-muted)]">
             {t(
               'lifecycle.goodbyeSubtitle',
               'Saving Agent memory and shutting down local services…',
             )}
+          </div>
+          <div className="mt-1 h-[3px] w-[148px] overflow-hidden rounded-full bg-[var(--dcc-hover)]">
+            <div className="dcc-progress-glide h-full w-1/2 rounded-full bg-[var(--dcc-secondary)]" />
           </div>
         </div>
       </div>
@@ -93,8 +99,8 @@ export const AppLifecycleOverlay = memo(function AppLifecycleOverlay() {
         {/* Center Mascot Welcome + Skeleton Cards */}
         <div className="relative flex flex-1 flex-col items-center justify-center px-6">
           <div className="dcc-mascot-enter flex flex-col items-center text-center">
-            <div className="dcc-mascot-float grid h-[74px] w-[74px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
-              <VoxyAvatar skin={skin} size={46} animated active />
+            <div className="dcc-mascot-float grid h-[88px] w-[88px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
+              <VoxyAvatar skin={skin} size={74} animated active />
             </div>
             <h2 className="mt-4 text-[16px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
               {t('lifecycle.startingTitle', 'Waking up {{agent}}…', { agent: agentName })}
