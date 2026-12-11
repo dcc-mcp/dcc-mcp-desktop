@@ -14,7 +14,7 @@ pub mod rpc;
 mod codex_tests;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -51,6 +51,10 @@ impl LiveCallSession {
         self.inner.stop()
     }
 
+    pub fn force_stop(&self) {
+        self.inner.force_stop();
+    }
+
     pub fn thread_id(&self) -> &str {
         self.inner.thread_id()
     }
@@ -64,6 +68,7 @@ impl LiveCallSession {
 pub struct LiveCallState {
     sessions: Mutex<HashMap<String, Arc<LiveCallSession>>>,
     counter: AtomicU64,
+    shutting_down: AtomicBool,
 }
 
 impl LiveCallState {
@@ -77,10 +82,13 @@ impl LiveCallState {
     }
 
     pub fn insert(&self, session: Arc<LiveCallSession>) {
-        self.sessions
-            .lock()
-            .expect("voice sessions poisoned")
-            .insert(session.id.clone(), session);
+        let mut guard = self.sessions.lock().expect("voice sessions poisoned");
+        if self.shutting_down.load(Ordering::SeqCst) {
+            drop(guard);
+            session.force_stop();
+            return;
+        }
+        guard.insert(session.id.clone(), session);
     }
 
     pub fn get(&self, session_id: &str) -> Option<Arc<LiveCallSession>> {
@@ -100,6 +108,28 @@ impl LiveCallState {
 
     pub fn active_count(&self) -> usize {
         self.sessions.lock().expect("voice sessions poisoned").len()
+    }
+
+    /// Gracefully stop and terminate every active desktop-side live voice session on app exit,
+    /// and reject late registrations after shutdown begins.
+    pub fn stop_all(&self) {
+        let drained: Vec<Arc<LiveCallSession>> = match self.sessions.lock() {
+            Ok(mut guard) => {
+                self.shutting_down.store(true, Ordering::SeqCst);
+                guard.drain().map(|(_, session)| session).collect()
+            }
+            Err(poisoned) => {
+                self.shutting_down.store(true, Ordering::SeqCst);
+                poisoned
+                    .into_inner()
+                    .drain()
+                    .map(|(_, session)| session)
+                    .collect()
+            }
+        };
+        for session in drained {
+            session.force_stop();
+        }
     }
 }
 

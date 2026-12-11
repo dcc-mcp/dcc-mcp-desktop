@@ -184,7 +184,9 @@ pub fn attach_app_handle(app: &AppHandle<Wry>, state: &Arc<DesktopLifecycleState
                     return;
                 }
                 let code = signal.recommended_exit_code();
+                spawn_teardown_deadline_watchdog(code);
                 shutdown_all_subsystems(&app_for_evict, reason);
+                spawn_exit_watchdog(code);
                 app_for_evict.exit(code);
             });
     }
@@ -228,6 +230,9 @@ pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownR
     if let Some(voice) = app.try_state::<Arc<crate::voice::VoiceManager>>() {
         voice.stop_all();
     }
+    if let Some(live_calls) = app.try_state::<crate::live_call::LiveCallState>() {
+        live_calls.stop_all();
+    }
 
     // Step 4: Sweep ManagedSidecarGroup and release the SidecarRuntime instance lock immediately.
     if let Some(lifecycle) = app.try_state::<Arc<DesktopLifecycleState>>() {
@@ -236,9 +241,51 @@ pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownR
     }
 }
 
+/// Install a hard upper bound across the full teardown sequence on explicit exit/eviction
+/// so no single stalled subsystem can prevent process exit indefinitely.
+fn spawn_teardown_deadline_watchdog(exit_code: i32) {
+    #[cfg(not(test))]
+    {
+        static TEARDOWN_ARMED: AtomicBool = AtomicBool::new(false);
+        if TEARDOWN_ARMED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("dcc-desktop-teardown-watchdog".to_string())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_secs(15));
+                std::process::exit(exit_code);
+            });
+    }
+    #[cfg(test)]
+    let _ = exit_code;
+}
+
+/// Install a single bounded exit-deadline watchdog after subsystems are torn down so a stalled
+/// WebView2/tray message pump can never leave `dcc-mcp-desktop.exe` running as a background zombie.
+fn spawn_exit_watchdog(exit_code: i32) {
+    #[cfg(not(test))]
+    {
+        static ARMED: AtomicBool = AtomicBool::new(false);
+        if ARMED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let _ = std::thread::Builder::new()
+            .name("dcc-desktop-exit-watchdog".to_string())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(2500));
+                std::process::exit(exit_code);
+            });
+    }
+    #[cfg(test)]
+    let _ = exit_code;
+}
+
 /// Execute the complete 4-step graceful exit pipeline and terminate the Tauri event loop.
 pub fn perform_graceful_app_exit<R: Runtime>(app: &AppHandle<R>, exit_code: i32) {
+    spawn_teardown_deadline_watchdog(exit_code);
     shutdown_all_subsystems(app, ShutdownReason::AdminStop);
+    spawn_exit_watchdog(exit_code);
     app.exit(exit_code);
 }
 

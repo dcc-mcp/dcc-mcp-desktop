@@ -139,16 +139,42 @@ impl CodexSession {
             .map_err(LiveCallError::from_rpc)
     }
 
-    /// End the live call and let the process wind down.
+    /// End the live call and terminate the backing process tree even if a pump thread still
+    /// holds a clone of `Arc<RpcClient>`.
     pub fn stop(&self) -> Result<(), LiveCallError> {
-        self.client
+        let result = self
+            .client
             .request(
                 "thread/realtime/stop",
                 json!({ "threadId": self.call.thread_id }),
                 REQUEST_TIMEOUT,
             )
             .map(|_| ())
-            .map_err(LiveCallError::from_rpc)
+            .map_err(LiveCallError::from_rpc);
+        self.client.shutdown(Duration::from_millis(600));
+        result
+    }
+
+    /// Bounded shutdown path used when the desktop app is exiting so a stuck child or blocked
+    /// `stdin` writer can never delay teardown.
+    pub fn force_stop(&self) {
+        // Run the cooperative stop request on a helper thread with an independent wall-clock
+        // deadline so a blocked `write_line` holding the stdin mutex cannot stall termination.
+        let client = Arc::clone(&self.client);
+        let thread_id = self.call.thread_id.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let _ = std::thread::Builder::new()
+            .name("dcc-live-call-stop".to_string())
+            .spawn(move || {
+                let _ = client.request(
+                    "thread/realtime/stop",
+                    json!({ "threadId": thread_id }),
+                    Duration::from_millis(400),
+                );
+                let _ = done_tx.send(());
+            });
+        let _ = done_rx.recv_timeout(Duration::from_millis(400));
+        self.client.shutdown(Duration::from_millis(300));
     }
 
     pub fn client(&self) -> &Arc<RpcClient> {
