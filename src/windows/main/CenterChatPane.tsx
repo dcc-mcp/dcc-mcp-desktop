@@ -31,6 +31,8 @@ import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
+import { InlineApprovalCard } from '../../components/chat/InlineApprovalCard';
+import type { CueMeshPendingApproval } from '../../api/cuemeshClient';
 import {
   DCC_ECOSYSTEM_CATALOG,
   DCC_OFFICIAL_LOGO_MAP,
@@ -690,6 +692,12 @@ export function CenterChatPane() {
     startFreshSession,
     syncPersonalTimeline,
     loadOlderPersonalTurns,
+    pendingApprovalsBySession,
+    resolvingApprovalIds,
+    refreshSessionApprovals,
+    upsertPendingApproval,
+    removePendingApproval,
+    resolvePendingApproval,
   } = useWorkbenchStore();
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -716,6 +724,11 @@ export function CenterChatPane() {
   const turns = useMemo(
     () => (activeThread?.turns ?? []).filter((turn) => !isProactiveTurn(turn)),
     [activeThread?.turns],
+  );
+  const activeSessionId = activeThread?.cuemeshSessionId ?? '';
+  const pendingApprovals = useMemo(
+    () => (activeSessionId ? (pendingApprovalsBySession[activeSessionId] ?? []) : []),
+    [activeSessionId, pendingApprovalsBySession],
   );
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
   const isAgentActive = Boolean(
@@ -752,6 +765,71 @@ export function CenterChatPane() {
     }, 2500);
     return () => window.clearInterval(timer);
   }, [syncPersonalTimeline]);
+
+  // Keep inline permission cards synchronized with real-time voice approval SSE events.
+  useEffect(() => {
+    const onApprovalRequested = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          sessionId?: string | null;
+          approval?: Record<string, unknown>;
+        }>
+      ).detail;
+      const targetSession = (detail?.sessionId || activeSessionId || '').trim();
+      const raw = detail?.approval;
+      if (
+        targetSession &&
+        raw &&
+        typeof raw.approval_id === 'string' &&
+        typeof raw.run_id === 'string'
+      ) {
+        const parsed: CueMeshPendingApproval = {
+          approval_id: raw.approval_id,
+          session_id:
+            typeof raw.session_id === 'string' && raw.session_id.trim()
+              ? raw.session_id.trim()
+              : targetSession,
+          run_id: raw.run_id,
+          title: typeof raw.title === 'string' ? raw.title : 'Permission required',
+          detail: typeof raw.detail === 'string' ? raw.detail : '',
+          expires_at: typeof raw.expires_at === 'string' ? raw.expires_at : undefined,
+          options: Array.isArray(raw.options)
+            ? raw.options.filter(
+                (opt): opt is { id: string; label: string; kind?: string | null } =>
+                  Boolean(
+                    opt &&
+                      typeof (opt as { id?: unknown }).id === 'string' &&
+                      typeof (opt as { label?: unknown }).label === 'string',
+                  ),
+              )
+            : [],
+        };
+        upsertPendingApproval(parsed);
+      }
+      if (targetSession) {
+        void refreshSessionApprovals(targetSession);
+      }
+    };
+
+    const onApprovalResolved = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ sessionId?: string | null; approvalId?: string }>
+      ).detail;
+      const targetSession = (detail?.sessionId || activeSessionId || '').trim();
+      if (targetSession && detail?.approvalId) {
+        removePendingApproval(targetSession, detail.approvalId);
+      } else if (targetSession) {
+        void refreshSessionApprovals(targetSession);
+      }
+    };
+
+    window.addEventListener('dcc:live-approval-requested', onApprovalRequested);
+    window.addEventListener('dcc:live-approval-resolved', onApprovalResolved);
+    return () => {
+      window.removeEventListener('dcc:live-approval-requested', onApprovalRequested);
+      window.removeEventListener('dcc:live-approval-resolved', onApprovalResolved);
+    };
+  }, [activeSessionId, refreshSessionApprovals, removePendingApproval, upsertPendingApproval]);
 
   const lastTurnReplyLen = turns[turns.length - 1]?.replyMarkdown.length ?? 0;
   const prevTurnCountRef = useRef(turns.length);
@@ -791,11 +869,11 @@ export function CenterChatPane() {
     const addedTurn = !switchedThread && turns.length > prevTurnCountRef.current;
     prevThreadIdRef.current = currentThreadId;
     prevTurnCountRef.current = turns.length;
-    if (switchedThread || addedTurn || pinnedToBottomRef.current) {
+    if (switchedThread || addedTurn || pendingApprovals.length > 0 || pinnedToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
       pinnedToBottomRef.current = true;
     }
-  }, [activeThread?.id, turns.length, lastTurnReplyLen]);
+  }, [activeThread?.id, turns.length, lastTurnReplyLen, pendingApprovals.length]);
 
   const starters = useMemo(
     () =>
@@ -1361,6 +1439,21 @@ export function CenterChatPane() {
             const showTimestamp = idx === 0 || (Boolean(turn.timestamp) && turn.timestamp !== prevTs);
             return <TurnItem key={turn.id} turn={turn} showTimestamp={showTimestamp} />;
           })}
+
+          {pendingApprovals.length > 0 && activeSessionId && (
+            <div id="pending-approvals-anchor" className="space-y-2.5 pt-1">
+              {pendingApprovals.map((approval) => (
+                <InlineApprovalCard
+                  key={approval.approval_id}
+                  approval={approval}
+                  resolving={Boolean(resolvingApprovalIds[approval.approval_id])}
+                  onDecide={(runId, approvalId, optionId) => {
+                    void resolvePendingApproval(activeSessionId, runId, approvalId, optionId);
+                  }}
+                />
+              ))}
+            </div>
+          )}
         </div>
       </div>
 

@@ -585,5 +585,39 @@
     "voiceBadge": "音声",
     "searchPlaceholder": "タイトルや過去の会話内容を検索…",
     "searchInsertRef": "引用"
+  },
+  "approval": {
+    "title": "操作の承認が必要です",
+    "subtitle": "エージェントは続行前にあなたの確認を待っています。",
+    "voiceHint": "下のボタンをクリックするか、音声で承認・拒否できます。",
+    "resolvedToast": "承認結果を送信しました",
+    "failedToast": "承認結果の送信に失敗しました",
+    "allowOnce": "今回のみ許可",
+    "allowSession": "このセッションで許可",
+    "decline": "拒否",
+    "pendingBadge": "承認待ち"
+  },
+  "voiceSettings": {
+    "modelsTitle": "音声モデルと実行モデルの個別設定",
+    "modelsSubtitle": "リアルタイム音声モデルと、ツール・コマンドを実行するバックエンド推論モデルを個別に設定できます。",
+    "speechModelLabel": "リアルタイム音声モデル",
+    "speechModelPlaceholder": "空欄の場合は既定の音声モデルを使用",
+    "voicePersonaLabel": "音声ボイス",
+    "execModelLabel": "音声通話の実行モデル",
+    "execModelFollow": "コンポーザー / エージェント既定モデルに追従",
+    "execEffortLabel": "音声実行の推論強度",
+    "effortAuto": "自動",
+    "approvalPolicyLabel": "音声・ツール承認ポリシー",
+    "approvalUi": "チャットカードのみ",
+    "approvalVoice": "音声 + チャットカード",
+    "approvalAuto": "自動承認",
+    "voiceRiskLabel": "音声承認の最大リスク",
+    "riskNone": "なし（UIのみ）",
+    "riskRead": "読み取りのみ",
+    "riskWrite": "読み取りと書き込み",
+    "saveBtn": "音声・モデル設定を保存",
+    "saving": "保存中…",
+    "savedToast": "音声・実行モデル設定を保存しました",
+    "saveError": "音声設定の保存に失敗しました"
   }
 }

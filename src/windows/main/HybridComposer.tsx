@@ -210,6 +210,8 @@ export function HybridComposer() {
     removeQueuedPrompt,
     selectThread,
     refreshSessionsList,
+    refreshSessionApprovals,
+    pendingApprovalsBySession,
     showToast,
   } = useWorkbenchStore();
 
@@ -234,6 +236,7 @@ export function HybridComposer() {
     speakerMuted: liveSpeakerMuted,
     expanded: liveExpanded,
     provider: liveProvider,
+    voiceModel: liveVoiceModel,
     activeModelLabel: liveActiveModelLabel,
     heard: liveHeard,
     caption: liveCaption,
@@ -282,13 +285,16 @@ export function HybridComposer() {
     const onLiveReplyDone = (ev: Event) => {
       const detail = (ev as CustomEvent<{ sessionId?: string | null }>).detail;
       void refreshSessionsList();
+      if (detail?.sessionId) {
+        void refreshSessionApprovals(detail.sessionId);
+      }
       if (detail?.sessionId && activeThreadId === detail.sessionId) {
         void selectThread(detail.sessionId);
       }
     };
     window.addEventListener('dcc:live-reply-done', onLiveReplyDone);
     return () => window.removeEventListener('dcc:live-reply-done', onLiveReplyDone);
-  }, [activeThreadId, refreshSessionsList, selectThread]);
+  }, [activeThreadId, refreshSessionApprovals, refreshSessionsList, selectThread]);
 
   // Dismiss any open popover cleanly on outside pointerdown or Escape key
   useEffect(() => {
@@ -861,10 +867,21 @@ export function HybridComposer() {
           speakerMuted={liveSpeakerMuted}
           expanded={liveExpanded}
           provider={liveProvider}
+          voiceModelLabel={liveVoiceModel}
           brainModelLabel={
             liveActiveModelLabel ||
             (modelCatalog.currentModel !== 'default' ? currentModelObj?.label ?? modelCatalog.currentModel : null)
           }
+          pendingApprovalCount={
+            activeThread?.cuemeshSessionId
+              ? (pendingApprovalsBySession[activeThread.cuemeshSessionId]?.length ?? 0)
+              : 0
+          }
+          onFocusApprovals={() => {
+            document
+              .getElementById('pending-approvals-anchor')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }}
           agentName={agentDisplayName}
           heard={liveHeard}
           caption={liveCaption}

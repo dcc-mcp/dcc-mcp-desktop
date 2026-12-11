@@ -18,10 +18,25 @@ export interface CueMeshLiveSessionResponse {
   provider: string;
   model?: string | null;
   effort?: string | null;
+  voiceModel?: string | null;
   sdp: string;
   eventsUrl: string;
   voice: string;
   contextReceipt?: Record<string, unknown>;
+}
+
+export interface CueMeshLiveApprovalConfig {
+  mode: 'ui' | 'voice' | 'auto';
+  voice_max_risk: 'none' | 'read' | 'write';
+  always_ui: string[];
+}
+
+export interface CueMeshLiveConfig {
+  approval: CueMeshLiveApprovalConfig;
+  voice_model?: string | null;
+  voice?: string | null;
+  execution_model?: string | null;
+  execution_effort?: string | null;
 }
 
 export interface CueMeshLiveUtteranceResponse {
@@ -90,6 +105,7 @@ export async function startCueMeshLiveSession(params: {
   sessionId?: string | null;
   agentId?: string | null;
   voice?: string | null;
+  voiceModel?: string | null;
   provider?: 'auto' | 'codex' | 'gemini' | 'openai';
   source?: string;
   context?: string | null;
@@ -103,6 +119,12 @@ export async function startCueMeshLiveSession(params: {
     params.model && params.model.trim() && params.model.trim().toLowerCase() !== 'default'
       ? params.model.trim()
       : undefined;
+  const cleanVoiceModel =
+    params.voiceModel &&
+    params.voiceModel.trim() &&
+    params.voiceModel.trim().toLowerCase() !== 'default'
+      ? params.voiceModel.trim()
+      : undefined;
   const response = await fetch(`${origin}/api/v1/live/sessions`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -111,6 +133,7 @@ export async function startCueMeshLiveSession(params: {
       sessionId: params.sessionId ?? undefined,
       agentId: params.agentId ?? undefined,
       voice: params.voice ?? undefined,
+      voiceModel: cleanVoiceModel,
       provider: params.provider ?? 'auto',
       source: params.source ?? 'desktop',
       context: params.context ?? undefined,
@@ -124,6 +147,33 @@ export async function startCueMeshLiveSession(params: {
     throw await parseError(response);
   }
   return (await response.json()) as CueMeshLiveSessionResponse;
+}
+
+export async function getCueMeshLiveConfig(): Promise<CueMeshLiveConfig> {
+  const origin = resolveCueMeshOrigin();
+  const response = await fetch(`${origin}/api/v1/live/config`, {
+    method: 'GET',
+    headers: authHeaders(),
+  });
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  return (await response.json()) as CueMeshLiveConfig;
+}
+
+export async function patchCueMeshLiveConfig(
+  config: CueMeshLiveConfig,
+): Promise<CueMeshLiveConfig> {
+  const origin = resolveCueMeshOrigin();
+  const response = await fetch(`${origin}/api/v1/live/config`, {
+    method: 'PATCH',
+    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    body: JSON.stringify(config),
+  });
+  if (!response.ok) {
+    throw await parseError(response);
+  }
+  return (await response.json()) as CueMeshLiveConfig;
 }
 
 export async function updateCueMeshLiveSession(
