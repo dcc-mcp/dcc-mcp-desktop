@@ -1,24 +1,101 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Check, Cloud, Copy, QrCode, RefreshCw, ShieldAlert, Smartphone, Wifi } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  Check,
+  Cloud,
+  Copy,
+  QrCode,
+  RefreshCw,
+  ShieldAlert,
+  Smartphone,
+  Terminal,
+  Wifi,
+} from 'lucide-react';
 import {
   createMobilePairingTicket,
   getMobileNetworkStatus,
 } from '../../../api/artifactsClient';
 import {
+  diagnoseLanAccess,
   getCueMeshHostStatus,
   isTauriRuntime,
   setCueMeshLanAccess,
+  type LanDiagnosticsReport,
 } from '../../../api/workbenchCommands';
 import { SvgQrCode } from '../../../components/qr/SvgQrCode';
 import type { MobileNetworkStatus, MobilePairTicketPayload } from '../../../types/artifacts';
 import { CloudRelayTunnelSection } from './CloudRelayTunnelSection';
 
+interface ResolvedQrOption {
+  url: string;
+  label: string;
+  isRelay: boolean;
+}
+
+function buildVerifiedQrOptions(
+  ticket: MobilePairTicketPayload | null,
+  diagnostics: LanDiagnosticsReport | null,
+  port: number,
+  relayLabel: string,
+): ResolvedQrOption[] {
+  if (!ticket) return [];
+  const options: ResolvedQrOption[] = [];
+  const seen = new Set<string>();
+
+  if (ticket.relay_redeem_url) {
+    options.push({ url: ticket.relay_redeem_url, label: relayLabel, isRelay: true });
+    seen.add(ticket.relay_redeem_url);
+  }
+
+  // Extract ticket query path from any existing redeem URL so we can attach verified physical NIC IPs.
+  let redeemPath = `/api/v1/web-auth/pair/redeem?ticket=${encodeURIComponent(ticket.ticket)}`;
+  const sampleUrl = ticket.redeem_urls[0] || ticket.primary_redeem_url;
+  if (sampleUrl) {
+    try {
+      const parsed = new URL(sampleUrl);
+      redeemPath = `${parsed.pathname}${parsed.search}`;
+    } catch {
+      // Keep canonical fallback path
+    }
+  }
+
+  if (diagnostics && diagnostics.candidates.length > 0) {
+    for (const cand of diagnostics.candidates) {
+      const url = `http://${cand.ip}:${port}${redeemPath}`;
+      if (seen.has(url)) continue;
+      seen.add(url);
+      options.push({
+        url,
+        label: `${cand.adapterName} · ${cand.ip}`,
+        isRelay: false,
+      });
+    }
+  }
+
+  for (let idx = 0; idx < ticket.redeem_urls.length; idx += 1) {
+    const url = ticket.redeem_urls[idx];
+    if (!url || seen.has(url)) continue;
+    const isRelay = Boolean(ticket.relay_redeem_url && url === ticket.relay_redeem_url);
+    seen.add(url);
+    options.push({
+      url,
+      label: isRelay ? relayLabel : ticket.lan_hosts[idx] || `LAN #${idx + 1}`,
+      isRelay,
+    });
+  }
+
+  return options;
+}
+
 export function MobileHttpAccessCard() {
+  const { t } = useTranslation();
   const [network, setNetwork] = useState<MobileNetworkStatus | null>(null);
+  const [diagnostics, setDiagnostics] = useState<LanDiagnosticsReport | null>(null);
   const [ticket, setTicket] = useState<MobilePairTicketPayload | null>(null);
   const [selectedUrlIdx, setSelectedUrlIdx] = useState(0);
   const [loading, setLoading] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
+  const [copiedFwCmd, setCopiedFwCmd] = useState(false);
   const [remainingSecs, setRemainingSecs] = useState(0);
   const [togglingLan, setTogglingLan] = useState(false);
   const [lanManagedByDesktop, setLanManagedByDesktop] = useState(false);
@@ -26,12 +103,14 @@ export function MobileHttpAccessCard() {
 
   const loadNetwork = useCallback(async () => {
     try {
-      const [status, host] = await Promise.all([
+      const [status, host, diag] = await Promise.all([
         getMobileNetworkStatus(),
         getCueMeshHostStatus(),
+        diagnoseLanAccess(),
       ]);
       setNetwork(status);
       setLanManagedByDesktop(host?.mode === 'inproc');
+      if (diag) setDiagnostics(diag);
       setActionError(null);
       return true;
     } catch {
@@ -74,15 +153,18 @@ export function MobileHttpAccessCard() {
     setLoading(true);
     setActionError(null);
     try {
-      const created = await createMobilePairingTicket('手机端 HTTP 工作台');
+      const created = await createMobilePairingTicket(
+        t('mobileAccess.deviceLabel', 'Mobile HTTP Workbench'),
+      );
       setTicket(created);
-      const relayIdx = created.relay_redeem_url
-        ? created.redeem_urls.indexOf(created.relay_redeem_url)
-        : -1;
-      setSelectedUrlIdx(relayIdx >= 0 ? relayIdx : 0);
+      setSelectedUrlIdx(0);
       await loadNetwork();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : '生成手机扫码配对码失败');
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : t('mobileAccess.qrError', 'Failed to generate mobile pairing QR code'),
+      );
     } finally {
       setLoading(false);
     }
@@ -96,14 +178,29 @@ export function MobileHttpAccessCard() {
       setTicket(null);
       await loadNetwork();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : '切换局域网监听模式失败');
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : t('mobileAccess.lanToggleError', 'Failed to toggle LAN listener mode'),
+      );
     } finally {
       setTogglingLan(false);
     }
   };
 
+  const qrOptions = useMemo(
+    () =>
+      buildVerifiedQrOptions(
+        ticket,
+        diagnostics,
+        network?.port ?? 17342,
+        t('mobileAccess.cloudRelayLabel', '4G/5G Cloud Relay'),
+      ),
+    [ticket, diagnostics, network?.port, t],
+  );
+
   const activeQrUrl =
-    ticket?.redeem_urls?.[selectedUrlIdx] || ticket?.primary_redeem_url || '';
+    qrOptions[selectedUrlIdx]?.url || qrOptions[0]?.url || ticket?.primary_redeem_url || '';
 
   const copyLink = async (text: string) => {
     if (!text) return;
@@ -112,6 +209,20 @@ export function MobileHttpAccessCard() {
     setTimeout(() => setCopiedUrl(false), 1800);
   };
 
+  const copyFirewallCommand = async (cmd: string) => {
+    if (!cmd) return;
+    await navigator.clipboard.writeText(cmd);
+    setCopiedFwCmd(true);
+    setTimeout(() => setCopiedFwCmd(false), 1800);
+  };
+
+  const displayLanSummary = useMemo(() => {
+    if (diagnostics && diagnostics.candidates.length > 0) {
+      return diagnostics.candidates.map((c) => `${c.adapterName} · ${c.ip}`).join(' | ');
+    }
+    return (network?.lan_hosts ?? []).join(' · ') || '—';
+  }, [diagnostics, network?.lan_hosts]);
+
   return (
     <section className="space-y-3.5 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -119,12 +230,17 @@ export function MobileHttpAccessCard() {
           <div className="flex items-center gap-2">
             <Smartphone size={15} className="text-[var(--dcc-text)]" />
             <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
-              手机端 HTTP 访问与免密扫码配对 (CueMesh 单端口网关)
+              {t(
+                'mobileAccess.title',
+                'Mobile HTTP Access & Passwordless QR Pairing (CueMesh Single-Port Gateway)',
+              )}
             </h2>
           </div>
           <p className="text-[11.5px] text-[var(--dcc-muted)]">
-            基于本地 <code>CueMesh</code> 单端口无头守护进程架构：统一托管响应式 Web
-            工作台、多端同步对话、3D/EXR 流式预览与 A2UI 远程审批，手机无需暴露多端口。
+            {t(
+              'mobileAccess.subtitle',
+              'Powered by the local CueMesh single-port daemon: serves the responsive Web workbench, synced chat threads, live viewport streaming, and remote approvals without exposing multiple ports.',
+            )}
           </p>
         </div>
 
@@ -132,33 +248,50 @@ export function MobileHttpAccessCard() {
           type="button"
           disabled={loading}
           onClick={() => void handleGenerateQr()}
-          className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-50"
+          className="inline-flex h-[32px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium whitespace-nowrap text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-50"
         >
           {loading ? <RefreshCw size={12} className="animate-spin" /> : <QrCode size={13} />}
-          <span>{ticket && remainingSecs > 0 ? '刷新配对二维码' : '生成手机扫码配对码'}</span>
+          <span>
+            {ticket && remainingSecs > 0
+              ? t('mobileAccess.refreshQr', 'Refresh Pairing QR')
+              : t('mobileAccess.generateQr', 'Generate Mobile QR')}
+          </span>
         </button>
       </div>
 
       {network && (
         <div className="grid gap-2 sm:grid-cols-3">
           <div className="rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2">
-            <div className="text-[10.5px] text-[var(--dcc-muted)]">监听地址 / 模式</div>
+            <div className="text-[10.5px] text-[var(--dcc-muted)]">
+              {t('mobileAccess.bindAddress', 'Listen Address / Mode')}
+            </div>
             <div className="mt-0.5 flex items-center gap-1.5 font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
-              <Wifi size={12} className="text-emerald-400" />
-              <span>{network.bind}</span>
-              <span className="text-[10.5px] text-[var(--dcc-muted)]">({network.mode})</span>
+              <Wifi size={12} className="shrink-0 text-emerald-400" />
+              <span className="truncate">{network.bind}</span>
+              <span className="shrink-0 text-[10.5px] text-[var(--dcc-muted)]">
+                ({network.mode})
+              </span>
             </div>
           </div>
           <div className="rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2">
-            <div className="text-[10.5px] text-[var(--dcc-muted)]">局域网 / Tailscale 可达 IP</div>
-            <div className="mt-0.5 truncate font-mono-tabular text-[12px] text-[var(--dcc-text)]">
-              {(network.lan_hosts ?? []).join(' · ') || '—'}
+            <div className="text-[10.5px] text-[var(--dcc-muted)]">
+              {t('mobileAccess.reachableLan', 'Verified LAN / Tailscale IPs')}
+            </div>
+            <div
+              title={displayLanSummary}
+              className="mt-0.5 truncate font-mono-tabular text-[12px] text-[var(--dcc-text)]"
+            >
+              {displayLanSummary}
             </div>
           </div>
           <div className="rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2">
-            <div className="text-[10.5px] text-[var(--dcc-muted)]">已配对移动设备</div>
+            <div className="text-[10.5px] text-[var(--dcc-muted)]">
+              {t('mobileAccess.pairedDevices', 'Paired Mobile Sessions')}
+            </div>
             <div className="mt-0.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]">
-              {(network.paired_sessions ?? []).length} 台在线会话
+              {t('mobileAccess.pairedCount', '{{count}} active sessions', {
+                count: (network.paired_sessions ?? []).length,
+              })}
             </div>
           </div>
         </div>
@@ -169,8 +302,11 @@ export function MobileHttpAccessCard() {
           <div className="flex min-w-0 flex-1 items-start gap-2">
             <ShieldAlert size={14} className="mt-0.5 shrink-0 text-amber-400" />
             <div>
-              当前内嵌 CueMesh 默认仅监听本机回环（<code>{network.bind}</code>，免防火墙弹窗）。若需实体手机通过同局域网
-              Wi-Fi / Tailscale 扫码直连，可一键开启受随机密钥保护的局域网监听，或启用下方 4G/5G 云端中继。
+              {t(
+                'mobileAccess.loopbackNotice',
+                'Embedded CueMesh defaults to loopback ({{bind}}) to avoid firewall prompts. Enable LAN Wi-Fi listening (protected by a 256-bit token + one-time QR cookie) or configure Cloud Relay below for phone access.',
+                { bind: network.bind },
+              )}
             </div>
           </div>
           {isTauriRuntime() && lanManagedByDesktop && (
@@ -178,10 +314,16 @@ export function MobileHttpAccessCard() {
               type="button"
               disabled={togglingLan}
               onClick={() => void handleToggleLanAccess(true)}
-              className="inline-flex h-[28px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-3 text-[11px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-50"
+              className="inline-flex h-[28px] shrink-0 items-center gap-1.5 rounded-full bg-[var(--dcc-ink-btn)] px-3 text-[11px] font-medium whitespace-nowrap text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-50"
             >
               <Wifi size={11.5} />
-              <span>{togglingLan ? '正在切换…' : `开启局域网 Wi-Fi 直连 (0.0.0.0:${network.port})`}</span>
+              <span>
+                {togglingLan
+                  ? t('mobileAccess.switching', 'Switching...')
+                  : t('mobileAccess.enableLan', 'Enable LAN Wi-Fi (0.0.0.0:{{port}})', {
+                      port: network.port,
+                    })}
+              </span>
             </button>
           )}
         </div>
@@ -189,20 +331,84 @@ export function MobileHttpAccessCard() {
 
       {network && !network.loopback_only && isTauriRuntime() && lanManagedByDesktop && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11.5px] text-[var(--dcc-secondary)]">
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2">
             <Wifi size={13.5} className="shrink-0 text-emerald-400" />
-            <span>
-              已开启局域网 Wi-Fi 手机扫码直连（<code>{network.bind}</code> · 256-bit Bearer 鉴权 + 一次性二维码 Cookie 配对）。
+            <span className="min-w-0">
+              {t(
+                'mobileAccess.lanEnabledBanner',
+                'LAN Wi-Fi direct access is active ({{bind}} · 256-bit Bearer auth + one-time QR cookie pairing).',
+                { bind: network.bind },
+              )}
             </span>
           </div>
           <button
             type="button"
             disabled={togglingLan}
             onClick={() => void handleToggleLanAccess(false)}
-            className="inline-flex h-[26px] shrink-0 items-center rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
+            className="inline-flex h-[26px] shrink-0 items-center rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] whitespace-nowrap text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
           >
-            {togglingLan ? '切换中…' : '切回仅本机回环'}
+            {togglingLan
+              ? t('mobileAccess.switching', 'Switching...')
+              : t('mobileAccess.revertLoopback', 'Revert to Loopback Only')}
           </button>
+        </div>
+      )}
+
+      {/* Windows Firewall Inbound Self-Check Banner */}
+      {network &&
+        !network.loopback_only &&
+        diagnostics?.firewallRulePresent === false &&
+        diagnostics.firewallFixCommand && (
+          <div className="space-y-2 rounded-[11px] border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-[11.5px] text-[var(--dcc-secondary)]">
+            <div className="flex items-start gap-2">
+              <ShieldAlert size={14} className="mt-0.5 shrink-0 text-amber-400" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-[var(--dcc-text)]">
+                  {t(
+                    'mobileAccess.firewallBlockedTitle',
+                    'Windows Firewall may block LAN devices (Profile: {{profile}})',
+                    { profile: diagnostics.activeNetworkProfile || 'Public' },
+                  )}
+                </div>
+                <p className="mt-0.5 text-[11px] text-[var(--dcc-muted)]">
+                  {t(
+                    'mobileAccess.firewallBlockedHint',
+                    'No inbound allow rule was found for this executable on the active Windows network profile. Run the command below in an elevated terminal to allow LAN connections:',
+                  )}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]">
+                <Terminal size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                <span className="min-w-0 truncate">{diagnostics.firewallFixCommand}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void copyFirewallCommand(diagnostics.firewallFixCommand!)}
+                className="inline-flex h-[28px] shrink-0 items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] whitespace-nowrap text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
+              >
+                {copiedFwCmd ? <Check size={11.5} /> : <Copy size={11.5} />}
+                <span>
+                  {copiedFwCmd
+                    ? t('mobileAccess.copied', 'Copied')
+                    : t('mobileAccess.copyCommand', 'Copy Command')}
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Corporate VLAN / AP Isolation Advisory */}
+      {network && !network.loopback_only && diagnostics?.corporateVlanWarning && !network.relay_connected && (
+        <div className="flex items-start gap-2 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2 text-[11px] text-[var(--dcc-muted)]">
+          <Cloud size={13.5} className="mt-0.5 shrink-0 text-[var(--dcc-secondary)]" />
+          <div>
+            {t(
+              'mobileAccess.corporateVlanHint',
+              'Detected a corporate wired subnet without a local 192.168.x.x Wi-Fi adapter. If your phone on office Wi-Fi cannot reach this IP due to VLAN/AP isolation, enable Cloud Relay below or connect via Tailscale.',
+            )}
+          </div>
         </div>
       )}
 
@@ -222,45 +428,43 @@ export function MobileHttpAccessCard() {
           <div className="min-w-0 flex-1 space-y-2">
             {/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(activeQrUrl) && (
               <div className="rounded-[9px] border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-[var(--dcc-secondary)]">
-                当前二维码指向本机回环地址（<code>127.0.0.1</code>），实体手机扫码后无法直连。请点击上方「开启局域网
-                Wi-Fi 直连」或配置云端中继后再刷新二维码。
+                {t(
+                  'mobileAccess.loopbackQrWarning',
+                  'This QR code points to loopback (127.0.0.1), which phones cannot reach. Enable LAN Wi-Fi listening or configure Cloud Relay above, then refresh the QR code.',
+                )}
               </div>
             )}
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
-                手机相机 / 浏览器扫码即免密登录
+                {t('mobileAccess.scanToLogin', 'Scan with phone camera or browser to sign in')}
               </span>
-              <span className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 font-mono-tabular text-[11px] text-[var(--dcc-secondary)]">
-                单次有效 · {remainingSecs}s
+              <span className="shrink-0 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 font-mono-tabular text-[11px] text-[var(--dcc-secondary)]">
+                {t('mobileAccess.oneTimeBadge', 'One-time · {{secs}}s', { secs: remainingSecs })}
               </span>
             </div>
             <p className="text-[11.5px] text-[var(--dcc-muted)]">
-              扫码后自动核销一次性票据并下发 12 小时 <code>HttpOnly</code> 会话 Cookie，无需在手机键盘输入长
-              Token。
+              {t(
+                'mobileAccess.cookieHint',
+                'Scanning redeems the one-time ticket and issues a 12-hour HttpOnly session cookie — no manual token entry required.',
+              )}
             </p>
-            {ticket.redeem_urls.length > 1 && (
+            {qrOptions.length > 1 && (
               <div className="flex flex-wrap gap-1.5">
-                {ticket.redeem_urls.map((url, idx) => {
-                  const isRelay = Boolean(ticket.relay_redeem_url && url === ticket.relay_redeem_url);
-                  const label = isRelay
-                    ? '4G/5G 云端中继'
-                    : ticket.lan_hosts[idx] || `LAN #${idx + 1}`;
-                  return (
-                    <button
-                      key={url}
-                      type="button"
-                      onClick={() => setSelectedUrlIdx(idx)}
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono-tabular text-[11px] ${
-                        selectedUrlIdx === idx
-                          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                          : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)]'
-                      }`}
-                    >
-                      {isRelay && <Cloud size={11} />}
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
+                {qrOptions.map((opt, idx) => (
+                  <button
+                    key={opt.url}
+                    type="button"
+                    onClick={() => setSelectedUrlIdx(idx)}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono-tabular text-[11px] whitespace-nowrap ${
+                      selectedUrlIdx === idx
+                        ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                        : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)]'
+                    }`}
+                  >
+                    {opt.isRelay && <Cloud size={11} />}
+                    <span>{opt.label}</span>
+                  </button>
+                ))}
               </div>
             )}
             <div className="flex items-center gap-2">
@@ -272,10 +476,14 @@ export function MobileHttpAccessCard() {
               <button
                 type="button"
                 onClick={() => void copyLink(activeQrUrl)}
-                className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
+                className="inline-flex h-[30px] shrink-0 items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] whitespace-nowrap text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
               >
                 {copiedUrl ? <Check size={12} /> : <Copy size={12} />}
-                <span>{copiedUrl ? '已复制' : '复制链接'}</span>
+                <span>
+                  {copiedUrl
+                    ? t('mobileAccess.copied', 'Copied')
+                    : t('mobileAccess.copyLink', 'Copy Link')}
+                </span>
               </button>
             </div>
           </div>

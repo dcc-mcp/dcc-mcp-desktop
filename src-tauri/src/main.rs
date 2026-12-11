@@ -11,6 +11,7 @@ mod debug_bridge;
 mod debug_commands;
 mod desktop_lifecycle;
 mod feed_engine;
+mod lan_diagnostics;
 mod live_call;
 mod live_call_commands;
 mod provisioner;
@@ -267,6 +268,7 @@ fn run() {
             cuemesh::cuemesh_discover,
             cuemesh_host::get_cuemesh_host_status,
             cuemesh_host::set_cuemesh_lan_access,
+            lan_diagnostics::diagnose_lan_access,
             cuemesh::open_workbuddy_consent,
             cuemesh::workbuddy_http_auth_action_status,
             cuemesh::open_workbuddy_http_auth_action,
