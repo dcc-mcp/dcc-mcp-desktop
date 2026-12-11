@@ -49,11 +49,11 @@ function Switch({
       disabled={disabled}
       onClick={() => onChange(!checked)}
       className={`relative h-[20px] w-[34px] shrink-0 rounded-full transition-colors disabled:opacity-40 ${
-        checked ? 'bg-[var(--dcc-accent,#3b82f6)]' : 'bg-[var(--dcc-border-strong)]'
+        checked ? 'bg-[var(--dcc-text)]' : 'bg-[var(--dcc-border-strong)]'
       }`}
     >
       <span
-        className={`absolute top-[2px] h-[16px] w-[16px] rounded-full bg-white transition-all ${
+        className={`absolute top-[2px] h-[16px] w-[16px] rounded-full bg-[var(--dcc-canvas)] transition-all ${
           checked ? 'left-[16px]' : 'left-[2px]'
         }`}
       />
@@ -157,7 +157,7 @@ export function ComputerControlPage() {
   return (
     <div className="space-y-5" data-testid="computer-control-settings">
       {error && (
-        <div role="alert" className="rounded-[12px] border border-red-500/30 bg-red-500/10 px-3 py-2 text-[12px] text-red-300">
+        <div role="alert" className="rounded-[12px] border border-[var(--dcc-warning)] px-3 py-2 text-[12px] text-[var(--dcc-warning)]">
           {error}
         </div>
       )}
@@ -202,7 +202,7 @@ export function ComputerControlPage() {
                 aria-label={`撤销 ${item.name}`}
                 title="撤销授权"
                 onClick={() => void persist(withAppAllowed(settings, item, false))}
-                className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[7px] text-red-400 hover:bg-red-500/10"
+                className="inline-flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[7px] text-[var(--dcc-warning)] hover:bg-[var(--dcc-hover)]"
               >
                 <Trash2 size={13} />
               </button>
