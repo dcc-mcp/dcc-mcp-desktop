@@ -2,6 +2,34 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.5](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.4...v0.1.5) (2026-12-11)
+
+
+### Features
+
+* add Computer Control settings with app allow-list and browser extension host registration ([#58](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/58)) ([6949a75](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6949a7519a868d677111cafd6d6b77443106f3a7))
+* add multi-NIC LAN ranking and Windows firewall reachability diagnostics ([#56](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/56)) ([5193769](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/51937693a61955fd2596c1ce288c7cfc12637fa0))
+* context budget, ISO QR fix, voice threads, thread recall menu, Codex settings, and automated E2E ([#49](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/49)) ([dffe4db](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/dffe4db6cb609f41d140146992d6e03f1c72aae4))
+* integrate CueMesh turn admission, session provenance, warm-pool APIs, and thread deep-link chips ([#52](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/52)) ([3944a09](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/3944a094ddd57c122374cf85e5ec62309c534a86))
+* lifecycle skeletons, rich ref links, silent voice text mode, and proxy model discovery ([#48](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/48)) ([15989d2](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/15989d2323bed55ea4c8ce39a813a4b6e9236799))
+* live voice calls via CueMesh, dynamic feed, gateway guardian, and i18n ([#45](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/45)) ([4d57b18](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/4d57b189378c4d6dce7d7e0c8a065bb043a31f67))
+* live voice progress bridge, inline approval cards, and separate voice/execution models ([#53](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/53)) ([9bb18ae](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9bb18aec02a5ee08be68f0541d29ec91422a84ca))
+* project context bar, read-only ecosystem importer, and upgraded voice card ([#47](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/47)) ([9048aa7](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9048aa74bbcb59c80efcd60d83ef76c843ebb2c6))
+* session lifecycle recovery, smooth quantized streaming, and frontend performance gates ([#51](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/51)) ([b669aa5](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b669aa5afef46ee99e65c10c4b1b28792af17084))
+* stage verified DCC Assistant bundles in portable previews ([#33](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/33)) ([10d2b6c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/10d2b6c82d4106df48e2e63babf56a9814c5c94b))
+* voice brain model sync, Muse IM read/typing UX, Surface Bridge desktop control, and SSE fix ([#50](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/50)) ([d137b6a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/d137b6a97e4b9e1ddb1a6fad74d7f6cca0cf2424))
+
+
+### Bug Fixes
+
+* contain child process trees on exit and bump cuemesh shutdown fixes ([#54](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/54)) ([6e95479](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6e95479f3ef4cfc3f714edfcbfa6fb3b81066a71))
+* preserve feed favorites, gate LAN QR on active listener, and bound diagnostics timeout ([#59](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/59)) ([9b12104](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9b1210425c45898db423a3de4eabc203ce3f83d7))
+
+
+### Performance Improvements
+
+* preload workspace on startup, accelerate embedded browser & theme switch, and add DCC/Office agent-ui primitives ([#55](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/55)) ([bacfd97](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/bacfd97260d663014715425a9549b4e9362b8f63))
+
 ## [0.1.4](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.3...v0.1.4) (2026-12-09)
 
 
