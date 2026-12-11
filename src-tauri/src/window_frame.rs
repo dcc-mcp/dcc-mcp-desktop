@@ -336,9 +336,10 @@ pub fn ensure_windows_headless_console() -> HeadlessConsoleStatus {
         unsafe extern "system" fn(*mut AllocConsoleOptions, *mut i32) -> i32;
 
     unsafe {
-        let kernel32 = GetModuleHandleA(b"kernel32.dll\0".as_ptr());
+        let kernel32 = GetModuleHandleA(c"kernel32.dll".as_ptr().cast());
         if !kernel32.is_null() {
-            if let Some(proc_ptr) = GetProcAddress(kernel32, b"AllocConsoleWithOptions\0".as_ptr())
+            if let Some(proc_ptr) =
+                GetProcAddress(kernel32, c"AllocConsoleWithOptions".as_ptr().cast())
             {
                 let func: AllocConsoleWithOptionsFn = std::mem::transmute(proc_ptr);
                 let mut opts = AllocConsoleOptions {

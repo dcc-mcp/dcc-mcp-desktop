@@ -34,7 +34,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: resolve(projectDir, 'index.html'),
-        splash: resolve(projectDir, 'splash.html'),
         tray: resolve(projectDir, 'tray.html'),
       },
     },

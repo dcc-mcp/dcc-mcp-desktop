@@ -193,8 +193,8 @@ fn find_dcc_window(dcc: &str) -> Option<FoundWindow> {
     use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-        GetWindowThreadProcessId, IsWindowVisible,
+        EnumWindows, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible,
     };
 
     struct SearchCtx {
@@ -315,7 +315,10 @@ fn capture_hwnd_as_bmp_data_url(hwnd_raw: isize) -> Option<String> {
 
         let (dst_w, dst_h) = if src_w > MAX_CAPTURE_WIDTH {
             let scale = MAX_CAPTURE_WIDTH as f64 / src_w as f64;
-            (MAX_CAPTURE_WIDTH, ((src_h as f64) * scale).round().max(1.0) as i32)
+            (
+                MAX_CAPTURE_WIDTH,
+                ((src_h as f64) * scale).round().max(1.0) as i32,
+            )
         } else {
             (src_w, src_h)
         };
@@ -399,8 +402,8 @@ fn capture_hwnd_as_bmp_data_url(hwnd_raw: isize) -> Option<String> {
                 bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
                 bmp_bytes.extend_from_slice(&54u32.to_le_bytes());
                 bmp_bytes.extend_from_slice(&40u32.to_le_bytes());
-                bmp_bytes.extend_from_slice(&(dst_w as i32).to_le_bytes());
-                bmp_bytes.extend_from_slice(&(dst_h as i32).to_le_bytes());
+                bmp_bytes.extend_from_slice(&dst_w.to_le_bytes());
+                bmp_bytes.extend_from_slice(&dst_h.to_le_bytes());
                 bmp_bytes.extend_from_slice(&1u16.to_le_bytes());
                 bmp_bytes.extend_from_slice(&24u16.to_le_bytes());
                 bmp_bytes.extend_from_slice(&0u32.to_le_bytes());
@@ -724,14 +727,14 @@ fn send_input_impl(dcc: &str, event: &DccRemoteInputEvent) -> DccRemoteInputResu
     match event.kind.as_str() {
         "click" | "dblclick" | "rightclick" => {
             let (ax, ay) = map_point(event.nx, event.ny);
-            let (down, up) = if event.kind == "rightclick" || event.button.as_deref() == Some("right")
-            {
-                (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
-            } else if event.button.as_deref() == Some("middle") {
-                (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)
-            } else {
-                (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
-            };
+            let (down, up) =
+                if event.kind == "rightclick" || event.button.as_deref() == Some("right") {
+                    (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+                } else if event.button.as_deref() == Some("middle") {
+                    (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)
+                } else {
+                    (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+                };
 
             send_mouse_input(ax, ay, base_move, 0);
             send_mouse_input(ax, ay, base_move | down, 0);
@@ -854,6 +857,8 @@ fn send_input_impl(dcc: &str, _event: &DccRemoteInputEvent) -> DccRemoteInputRes
     DccRemoteInputResult {
         ok: false,
         dcc: dcc.to_string(),
-        reason: Some("Native viewport input pass-through is currently supported on Windows".to_string()),
+        reason: Some(
+            "Native viewport input pass-through is currently supported on Windows".to_string(),
+        ),
     }
 }
