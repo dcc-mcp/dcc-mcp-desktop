@@ -121,7 +121,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
 
   const effectiveLayout = resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides);
 
-  // 1. Codex-style `自定义` contextual sub-sidebar (`插件` / `技能` / `MCP 与网关` + `已安装` list)
+  // 1. Contextual Customize sub-sidebar (Plugins / Skills / MCP & Gateway + Installed list)
   if (!forceGatewayDrawer && railView === 'plugins') {
     return (
       <aside className="hidden w-[180px] shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none sm:flex md:w-[220px]">
@@ -185,7 +185,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
             </button>
           </nav>
 
-          {/* Codex-style `已安装` direct jump list */}
+          {/* Installed direct jump list */}
           <div className="space-y-1">
             <div className="px-2.5 text-[11px] font-medium text-[var(--dcc-muted)]">
               已安装

@@ -703,5 +703,24 @@
     "oneTimeBadge": "1回限り · {{secs}}s",
     "cookieHint": "スキャンするとワンタイムチケットを検証し、12 時間有効な HttpOnly セッション Cookie を発行します。",
     "copyLink": "リンクをコピー"
+  },
+  "cloudRelay": {
+    "saveError": "クラウド中継設定の保存に失敗しました",
+    "title": "4G / 5G クラウド中継リバーストンネル (パブリック IP 不要)",
+    "connected": "接続済み",
+    "connecting": "接続中",
+    "disabled": "無効",
+    "reconnect": "再接続",
+    "disableTunnel": "中継を無効化",
+    "enableTunnel": "トンネルを有効化",
+    "description": "このワークステーションから CueMesh Cloud Relay へ暗号化 WebSocket を確立し、ルーター設定なしで Web ワークベンチと SSE ストリームを /r/{{nodeId}}/ に安全公開します。",
+    "urlLabel": "Cloud Relay URL (HTTP / HTTPS / WSS)",
+    "tokenLabel": "中継認証トークン",
+    "tokenSavedHint": "(保存済み・空欄で維持)",
+    "tokenOptionalHint": "(任意 / 既定 HMAC)",
+    "nodeLabel": "ワークステーション別名",
+    "nodePlaceholder": "メイン DCC ワークステーション",
+    "save": "保存",
+    "publicEntry": "公開モバイル URL："
   }
 }

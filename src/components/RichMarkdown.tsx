@@ -1150,7 +1150,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           );
         }
 
-        // Render `.md`/`.docx`/`.pdf`/`.csv` document links (`[Hermes 培训大纲.md](...)`) as 图三 Document Preview Cards!
+        // Render `.md`/`.docx`/`.pdf`/`.csv` document links as Document Preview Cards.
         if (
           cleanHref &&
           !/^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(cleanHref) &&

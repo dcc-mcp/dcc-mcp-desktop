@@ -157,7 +157,7 @@ function buildCollapsedHeadline({
 /**
  * Minimalist Codex / Multica-style Collapsible Activity & Reasoning Disclosure:
  * - Default (`displayMode === 'minimal'`): Collapsed by default BOTH while streaming AND after completion!
- *   Shows a single borderless, quiet summary line (`[>-] 已执行 7 项操作 ›`).
+ *   Shows a single borderless, quiet summary line (`[>-] Executed 7 actions ›`).
  * - Expanded state: Clean, borderless indented list of single-line monochrome `[>-]` / `🔍` step rows
  *   without nested card borders, colored traffic-light dots, or `#1 #2` boxes.
  * - Users can switch `displayMode` in Settings (`minimal` | `steps_only` | `expanded`).

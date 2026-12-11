@@ -91,7 +91,7 @@ function formatShortThreadTime(iso?: string): string {
  * Renders the authentic sidebar architecture for the active workspace mode:
  * - `muse`: Meta Muse calm personal agent navigation + Spaces shelf + Side Chats
  * - `grok-bots`: xAI Grok Bot persistent multi-bot roster + geometric avatars + Pin/Sections/Hide + Connect Apps
- * - `codex-dots`: OpenAI Codex + Dots thread tree (`新聊天` + `Dots` companion + `优先事项` + recency buckets)
+ * - `codex-dots`: Codex + Dots thread tree (New Chat + Dots companion + Priority + recency buckets)
  */
 export function WorkspaceModeSidebar() {
   const {
@@ -1924,7 +1924,7 @@ function CodexDotsSidebar({
         </div>
       )}
 
-      {/* Quick Actions: `✎ 新聊天` + `Import` + `Voxy · Dots` Personal Companion Entry */}
+      {/* Quick Actions: New Chat + Import + Personal Companion Entry */}
       <div className="shrink-0 space-y-0.5 px-2 pb-2">
         <div className="flex items-center gap-1">
           <button

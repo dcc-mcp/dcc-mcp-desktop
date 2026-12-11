@@ -169,7 +169,7 @@ export function ActivityRail() {
     <aside className="relative z-20 flex w-[48px] shrink-0 flex-col items-center justify-between border-r border-[var(--dcc-divider)] bg-[var(--dcc-rail)] py-3 select-none">
       {/* Clean Monochrome Primary Rail (Zero DCC logo clutter — scales cleanly to 40+ DCCs) */}
       <div className="flex flex-col items-center gap-1.5">
-        {/* #1 对话 (Chat) */}
+        {/* #1 Chat */}
         <button
           type="button"
           onClick={() => selectView('home')}
@@ -180,7 +180,7 @@ export function ActivityRail() {
           <MessageCircle size={17.5} strokeWidth={1.75} />
         </button>
 
-        {/* #2 动态 / 热点 (Feed) */}
+        {/* #2 Feed */}
         <button
           type="button"
           onClick={() => selectView('feed')}
@@ -194,7 +194,7 @@ export function ActivityRail() {
           )}
         </button>
 
-        {/* #3 互通记忆 (Memory) */}
+        {/* #3 Memory */}
         <button
           type="button"
           onClick={() => selectView('memory')}
@@ -205,7 +205,7 @@ export function ActivityRail() {
           <BookOpen size={17} strokeWidth={1.75} />
         </button>
 
-        {/* #4 自动化与定时触发 (Automations) */}
+        {/* #4 Automations */}
         <button
           type="button"
           onClick={() => selectView('automations')}
@@ -216,7 +216,7 @@ export function ActivityRail() {
           <CalendarCheck2 size={17} strokeWidth={1.75} />
         </button>
 
-        {/* #5 插件：网关中心 / 插件目录 / 技能与 MCP (Plugins & Gateway Center) */}
+        {/* #5 Plugins & Gateway Center */}
         <button
           type="button"
           onClick={() => selectView('plugins')}

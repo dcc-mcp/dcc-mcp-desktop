@@ -196,7 +196,7 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
 
   return (
     <div className="flex-1 overflow-y-auto bg-[var(--dcc-canvas)] px-8 py-6">
-      {/* Top Breadcrumb (`插件 > <Name>` — 1:1 Codex Screenshot `media_1796616522685_2246eef6.png`) */}
+      {/* Top Breadcrumb (Plugins > <Name>) */}
       <div className="mb-6 flex items-center gap-1.5 text-[12.5px] text-[var(--dcc-muted)]">
         <button
           type="button"
@@ -366,7 +366,7 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
           {plugin.runtimeDetail ? ` 当前运行态：${plugin.runtimeDetail}。` : ''}
         </p>
 
-        {/* Bound MCP Servers & Skills (`应用 / 服务` in Codex Detail Layout) */}
+        {/* Bound MCP Servers & Skills (Apps / Services section) */}
         <section className="space-y-2.5 border-t border-[var(--dcc-divider)] pt-5">
           <div className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
             MCP 服务与技能{' '}
@@ -421,7 +421,7 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
           </div>
         </section>
 
-        {/* 2-Column Metadata Table (`信息` — 1:1 Codex Screenshot `media_1796616522685_2246eef6.png`) */}
+        {/* 2-Column Metadata Table (Info section) */}
         <section className="space-y-3 border-t border-[var(--dcc-divider)] pt-5">
           <div className="text-[12.5px] font-semibold text-[var(--dcc-text)]">信息</div>
           <div className="divide-y divide-[var(--dcc-divider)] text-[12.5px]">
@@ -1042,7 +1042,7 @@ export function PluginsMarketplaceView() {
     );
   }
 
-  // Sub-view 3A: Inline Plugin Detail Page (`插件 > <Name>` — 1:1 Codex `media_1796616522685_2246eef6.png`)
+  // Sub-view 3A: Inline Plugin Detail Page (Plugins > <Name>)
   if (selectedPlugin) {
     return <PluginInlineDetailView plugin={selectedPlugin} />;
   }
@@ -1103,7 +1103,7 @@ export function PluginsMarketplaceView() {
           </div>
         </div>
 
-        {/* Scope Pills (`全部` / `已安装`) */}
+        {/* Scope Pills (All / Installed) */}
         <div className="flex items-center gap-1.5">
           <button
             type="button"

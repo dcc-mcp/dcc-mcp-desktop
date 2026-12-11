@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Cloud, Globe, KeyRound, RefreshCw } from 'lucide-react';
 import {
   getCloudRelayStatus,
@@ -12,6 +13,7 @@ interface CloudRelayTunnelSectionProps {
 }
 
 export function CloudRelayTunnelSection({ onStatusChange }: CloudRelayTunnelSectionProps) {
+  const { t } = useTranslation();
   const [relay, setRelay] = useState<RelayStatusSnapshot | null>(null);
   const [relayUrlInput, setRelayUrlInput] = useState('');
   const [relayTokenInput, setRelayTokenInput] = useState('');
@@ -55,7 +57,11 @@ export function CloudRelayTunnelSection({ onStatusChange }: CloudRelayTunnelSect
       setRelayTokenInput('');
       onStatusChange?.(updated);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '保存中继配置失败');
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : t('cloudRelay.saveError', 'Failed to save Cloud Relay configuration'),
+      );
     } finally {
       setSaving(false);
     }
@@ -78,10 +84,10 @@ export function CloudRelayTunnelSection({ onStatusChange }: CloudRelayTunnelSect
         <div className="flex items-center gap-2">
           <Cloud size={14} className="text-[var(--dcc-text)]" />
           <span className="text-[12.5px] font-semibold text-[var(--dcc-text)]">
-            4G / 5G 外网云端中继反向隧道 (Cloud Relay · 零公网 IP)
+            {t('cloudRelay.title', '4G / 5G Cloud Relay Reverse Tunnel (Zero Public IP)')}
           </span>
           <span
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono-tabular text-[10.5px] ${
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono-tabular text-[10.5px] whitespace-nowrap ${
               relay?.connected
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
                 : relay?.enabled
@@ -99,10 +105,10 @@ export function CloudRelayTunnelSection({ onStatusChange }: CloudRelayTunnelSect
               }`}
             />
             {relay?.connected
-              ? `已连通${typeof relay.last_latency_ms === 'number' ? ` · ${relay.last_latency_ms}ms` : ''}`
+              ? `${t('cloudRelay.connected', 'Connected')}${typeof relay.last_latency_ms === 'number' ? ` · ${relay.last_latency_ms}ms` : ''}`
               : relay?.enabled
-                ? '拨号连接中'
-                : '未启用'}
+                ? t('cloudRelay.connecting', 'Connecting')
+                : t('cloudRelay.disabled', 'Disabled')}
           </span>
         </div>
 
@@ -112,36 +118,41 @@ export function CloudRelayTunnelSection({ onStatusChange }: CloudRelayTunnelSect
               type="button"
               disabled={reconnecting}
               onClick={() => void handleReconnect()}
-              className="inline-flex h-[27px] items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
+              className="inline-flex h-[27px] shrink-0 items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] whitespace-nowrap text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
             >
               <RefreshCw size={11} className={reconnecting ? 'animate-spin' : ''} />
-              <span>重连隧道</span>
+              <span>{t('cloudRelay.reconnect', 'Reconnect')}</span>
             </button>
           )}
           <button
             type="button"
             disabled={saving || (!relay?.enabled && !relayUrlInput.trim())}
             onClick={() => void handleSave(!relay?.enabled)}
-            className={`inline-flex h-[27px] items-center rounded-full px-3 text-[11px] font-medium transition-opacity disabled:opacity-50 ${
+            className={`inline-flex h-[27px] shrink-0 items-center rounded-full px-3 text-[11px] font-medium whitespace-nowrap transition-opacity disabled:opacity-50 ${
               relay?.enabled
                 ? 'border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)]'
                 : 'bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)]'
             }`}
           >
-            {relay?.enabled ? '停用外网中继' : '启用反向隧道'}
+            {relay?.enabled
+              ? t('cloudRelay.disableTunnel', 'Disable Relay')
+              : t('cloudRelay.enableTunnel', 'Enable Reverse Tunnel')}
           </button>
         </div>
       </div>
 
       <p className="text-[11px] leading-relaxed text-[var(--dcc-muted)]">
-        本机工作站主动向公网 <code>CueMesh Cloud Relay</code> 发起出站加密 WebSocket（无需路由器端口映射），把单端口 Web 工作台、实时 SSE 对话流与 Magpie 交互微应用安全映射至{' '}
-        <code className="font-mono-tabular">/r/{relay?.node_id || 'node_id'}/</code>。
+        {t(
+          'cloudRelay.description',
+          'Opens an outbound encrypted WebSocket from this workstation to CueMesh Cloud Relay (no router port forwarding required), securely mapping the single-port Web workbench, live SSE stream, and interactive artifacts to /r/{{nodeId}}/.',
+          { nodeId: relay?.node_id || 'node_id' },
+        )}
       </p>
 
       <div className="grid gap-2 sm:grid-cols-3">
         <div>
           <label className="mb-1 block text-[10.5px] text-[var(--dcc-muted)]">
-            Cloud Relay 地址 (HTTP / HTTPS / WSS)
+            {t('cloudRelay.urlLabel', 'Cloud Relay URL (HTTP / HTTPS / WSS)')}
           </label>
           <div className="relative">
             <Globe
@@ -159,8 +170,10 @@ export function CloudRelayTunnelSection({ onStatusChange }: CloudRelayTunnelSect
 
         <div>
           <label className="mb-1 block text-[10.5px] text-[var(--dcc-muted)]">
-            中继鉴权 Token{' '}
-            {relay?.relay_token_configured ? '(已保存，留空保持不变)' : '(可选 / 默认 HMAC)'}
+            {t('cloudRelay.tokenLabel', 'Relay Auth Token')}{' '}
+            {relay?.relay_token_configured
+              ? t('cloudRelay.tokenSavedHint', '(saved, leave blank to keep)')
+              : t('cloudRelay.tokenOptionalHint', '(optional / default HMAC)')}
           </label>
           <div className="relative">
             <KeyRound
@@ -180,12 +193,12 @@ export function CloudRelayTunnelSection({ onStatusChange }: CloudRelayTunnelSect
         <div className="flex items-end gap-2">
           <div className="min-w-0 flex-1">
             <label className="mb-1 block text-[10.5px] text-[var(--dcc-muted)]">
-              工作站节点别名
+              {t('cloudRelay.nodeLabel', 'Workstation Node Alias')}
             </label>
             <input
               value={nodeLabelInput}
               onChange={(e) => setNodeLabelInput(e.target.value)}
-              placeholder="Maya / Blender 主工作站"
+              placeholder={t('cloudRelay.nodePlaceholder', 'Primary DCC Workstation')}
               className="h-[30px] w-full rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)]"
             />
           </div>
@@ -193,16 +206,18 @@ export function CloudRelayTunnelSection({ onStatusChange }: CloudRelayTunnelSect
             type="button"
             disabled={saving || !relayUrlInput.trim()}
             onClick={() => void handleSave()}
-            className="inline-flex h-[30px] shrink-0 items-center rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
+            className="inline-flex h-[30px] shrink-0 items-center rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] font-medium whitespace-nowrap text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
           >
-            保存
+            {t('cloudRelay.save', 'Save')}
           </button>
         </div>
       </div>
 
       {relay?.public_mobile_url && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-1.5 text-[11px]">
-          <span className="text-[var(--dcc-muted)]">4G/5G 外网工作台入口：</span>
+          <span className="text-[var(--dcc-muted)]">
+            {t('cloudRelay.publicEntry', 'Public Mobile Entry:')}
+          </span>
           <code className="truncate font-mono-tabular text-[var(--dcc-text)]">
             {relay.public_mobile_url}
           </code>

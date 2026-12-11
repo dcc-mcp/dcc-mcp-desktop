@@ -3,7 +3,7 @@ import type { AutonomousTaskItem, ChatTurn, WorkbenchThread } from '../types/wor
 /**
  * Triggers that belong to the background sensor, not to the person typing.
  *
- * A scene patrol ("恢复场景巡检") is created by the DCC sensor on idle/changes or
+ * A scene patrol goal is created by the DCC sensor on idle/changes or
  * on an interval. It is system bookkeeping, so it must not occupy the chat
  * queue: the Goals panel still lists everything, the composer only surfaces
  * goals the user actually asked for.
