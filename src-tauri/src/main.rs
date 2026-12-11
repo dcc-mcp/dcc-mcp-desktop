@@ -118,6 +118,7 @@ fn run() {
     if start_portable_launcher().unwrap_or(false) {
         return;
     }
+    window_frame::configure_debug_cdp();
     let _ = window_frame::ensure_windows_headless_console();
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
         desktop_lifecycle::SingleInstanceBootstrap::Primary(state) => state,
@@ -126,28 +127,52 @@ fn run() {
 
     let builder = tauri::Builder::default();
 
+    let was_minimized = Arc::new(AtomicBool::new(false));
+    let was_minimized_for_events = Arc::clone(&was_minimized);
+
     let app = builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    if desktop_lifecycle::is_exiting(window.app_handle()) {
-                        return;
+                match event {
+                    WindowEvent::Resized(size) => {
+                        if size.width == 0 || size.height == 0 {
+                            was_minimized_for_events.store(true, Ordering::SeqCst);
+                        } else if was_minimized_for_events.swap(false, Ordering::SeqCst) {
+                            if let Some(ww) = window.app_handle().get_webview_window("main") {
+                                window_frame::refresh_webview2_after_restore(&ww);
+                            }
+                        }
                     }
-                    api.prevent_close();
-                    window.state::<Arc<voice::VoiceManager>>().stop_all();
-                    // If the main window is visible, notify the frontend so the user's
-                    // close preference ('ask' | 'minimize_to_tray' | 'quit_app') is honored;
-                    // if already hidden or frontend is unreachable, hide to tray safely.
-                    if window.is_visible().unwrap_or(false) {
-                        if window.emit("desktop://close-requested", ()).is_err() {
+                    WindowEvent::Focused(true) => {
+                        if was_minimized_for_events.swap(false, Ordering::SeqCst)
+                            || !window.is_minimized().unwrap_or(true)
+                        {
+                            if let Some(ww) = window.app_handle().get_webview_window("main") {
+                                window_frame::refresh_webview2_after_restore(&ww);
+                            }
+                        }
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        if desktop_lifecycle::is_exiting(window.app_handle()) {
+                            return;
+                        }
+                        api.prevent_close();
+                        window.state::<Arc<voice::VoiceManager>>().stop_all();
+                        // If the main window is visible, notify the frontend so the user's
+                        // close preference ('ask' | 'minimize_to_tray' | 'quit_app') is honored;
+                        // if already hidden or frontend is unreachable, hide to tray safely.
+                        if window.is_visible().unwrap_or(false) {
+                            if window.emit("desktop://close-requested", ()).is_err() {
+                                let _ = window.hide();
+                            }
+                        } else {
                             let _ = window.hide();
                         }
-                    } else {
-                        let _ = window.hide();
                     }
+                    _ => {}
                 }
             }
         })
