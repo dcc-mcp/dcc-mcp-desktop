@@ -15,7 +15,9 @@ import {
   FolderOpen,
   HardDrive,
   ImagePlus,
+  Lightbulb,
   ListPlus,
+  MessageSquare,
   Mic,
   Palette,
   Pencil,
@@ -26,6 +28,7 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  Target,
   Trash2,
   Type,
   X,
@@ -168,6 +171,7 @@ export function HybridComposer() {
     workspaceFiles,
     threads,
     activeThreadId,
+    rightTabs,
     composerText,
     quotedSelection,
     pendingFiles,
@@ -191,6 +195,7 @@ export function HybridComposer() {
     removePendingFile,
     removePendingImage,
     removePendingFeedRef,
+    attachThreadRef,
     removePendingThreadRef,
     togglePendingDccRef,
     togglePendingSkill,
@@ -1212,21 +1217,26 @@ export function HybridComposer() {
 
                 {plusMenuOpen && (
                   <div
-                    className="absolute bottom-[36px] left-0 z-40 w-[268px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
+                    className="absolute bottom-[36px] left-0 z-40 max-h-[420px] w-[320px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
                     style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
                   >
                     {plusSubView === 'root' ? (
                       <>
+                        <div className="px-2.5 pb-1 pt-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                          添加
+                        </div>
+
                         <button
                           type="button"
                           onClick={() => {
                             setPlusMenuOpen(false);
                             setFilePickerOpen(true);
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <FolderOpen size={14} className="shrink-0" />
-                          <span>工作区与 DCC 产物文件…</span>
+                          <span className="min-w-0 flex-1 truncate">文件和文件夹</span>
+                          <span className="shrink-0 text-[10.5px] text-[var(--dcc-muted)]">工作区</span>
                         </button>
 
                         <button
@@ -1235,10 +1245,10 @@ export function HybridComposer() {
                             setPlusMenuOpen(false);
                             diskFileInputRef.current?.click();
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <HardDrive size={14} className="shrink-0" />
-                          <span>从本机磁盘添加文件…</span>
+                          <span className="min-w-0 flex-1 truncate">从本机磁盘添加文件…</span>
                         </button>
 
                         <button
@@ -1247,19 +1257,56 @@ export function HybridComposer() {
                             setPlusMenuOpen(false);
                             imageInputRef.current?.click();
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <ImagePlus size={14} className="shrink-0" />
-                          <span>上传参考截图 / 图像…</span>
+                          <span className="min-w-0 flex-1 truncate">上传参考截图 / 图像…</span>
                         </button>
 
-                        <div className="my-1 h-[1px] bg-[var(--dcc-divider)]" />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            setGoalsPanelOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <Target size={14} className="shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">
+                            目标 <span className="ml-1 text-[11px] text-[var(--dcc-muted)]">设置要持续追求的目标</span>
+                          </span>
+                        </button>
 
-                        {/* Clean Scalable Entry for 40+ DCC Softwares (no inline row dump!) */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextMode = permissionMode === 'approval' ? 'auto' : 'approval';
+                            setPermissionMode(nextMode);
+                            setPlusMenuOpen(false);
+                            showToast(
+                              nextMode === 'approval'
+                                ? '已开启计划审批模式（写操作先规划并确认）'
+                                : '已切回自动执行模式',
+                            );
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <Lightbulb size={14} className="shrink-0" />
+                            <span className="truncate">
+                              计划模式 <span className="ml-1 text-[11px] text-[var(--dcc-muted)]">先规划并逐步审批</span>
+                            </span>
+                          </span>
+                          {permissionMode === 'approval' && (
+                            <Check size={13} className="shrink-0 text-[#22c55e]" />
+                          )}
+                        </button>
+
+                        {/* Clean Scalable Entry for 40+ DCC Softwares */}
                         <button
                           type="button"
                           onClick={() => setPlusSubView('dcc')}
-                          className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                          className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <span className="flex items-center gap-2.5">
                             <Cpu size={14} className="shrink-0" />
@@ -1271,18 +1318,116 @@ export function HybridComposer() {
                           </span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPlusMenuOpen(false);
-                            setComposerText(composerText ? `${composerText} $` : '$');
-                            textareaRef.current?.focus();
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                        >
-                          <Zap size={14} className="shrink-0" />
-                          <span>调用技能 ($skills)</span>
-                        </button>
+                        {/* Recent Threads Section */}
+                        {threads.some((t) => t.id !== activeThreadId) && (
+                          <>
+                            <div className="my-1.5 h-[1px] bg-[var(--dcc-divider)]" />
+                            <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                              引用历史对话
+                            </div>
+                            {threads
+                              .filter((t) => t.id !== activeThreadId)
+                              .slice(0, 5)
+                              .map((th) => {
+                                const attached = pendingThreadRefs.some(
+                                  (r) => r.sessionId === th.id,
+                                );
+                                return (
+                                  <button
+                                    key={th.id}
+                                    type="button"
+                                    onClick={() => {
+                                      void attachThreadRef(th.id, th.title);
+                                      setPlusMenuOpen(false);
+                                      showToast(`已引用对话「${th.title || th.id}」`);
+                                    }}
+                                    className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      <MessageSquare size={13} className="shrink-0 text-[var(--dcc-muted)]" />
+                                      <span className="truncate">{th.title || '未命名对话'}</span>
+                                    </span>
+                                    <span className="shrink-0 text-[10.5px] text-[var(--dcc-muted)]">
+                                      {attached ? '已引用' : '对话'}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                          </>
+                        )}
+
+                        {/* Open Browser Tabs Section */}
+                        {rightTabs.some((t) => t.kind === 'browser' && Boolean(t.url)) && (
+                          <>
+                            <div className="my-1.5 h-[1px] bg-[var(--dcc-divider)]" />
+                            <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                              标签页
+                            </div>
+                            {rightTabs
+                              .filter((t) => t.kind === 'browser' && Boolean(t.url))
+                              .slice(0, 5)
+                              .map((bt) => {
+                                const host = (bt.url || '')
+                                  .replace(/^https?:\/\//i, '')
+                                  .split('/')[0];
+                                return (
+                                  <button
+                                    key={bt.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setQuotedSelection(
+                                        `[网页上下文: ${bt.title || host} (${bt.url})]`,
+                                      );
+                                      setPlusMenuOpen(false);
+                                      showToast(`已引用标签页「${bt.title || host}」`);
+                                    }}
+                                    className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                                  >
+                                    <span className="flex min-w-0 items-center gap-2">
+                                      <Globe size={13} className="shrink-0 text-[var(--dcc-muted)]" />
+                                      <span className="truncate">{bt.title || host}</span>
+                                    </span>
+                                    <span className="shrink-0 font-mono text-[10px] text-[var(--dcc-muted)]">
+                                      {host}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                          </>
+                        )}
+
+                        {/* Skills & Plugins Section */}
+                        <div className="my-1.5 h-[1px] bg-[var(--dcc-divider)]" />
+                        <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                          插件与技能
+                        </div>
+                        {skills.slice(0, 4).map((sk) => {
+                          const selected = pendingSkillIds.includes(sk.id);
+                          return (
+                            <button
+                              key={sk.id}
+                              type="button"
+                              onClick={() => {
+                                togglePendingSkill(sk.id);
+                                setPlusMenuOpen(false);
+                                showToast(`已绑定技能 $${sk.id}`);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <Zap size={13} className="shrink-0 text-[var(--dcc-muted)]" />
+                                <span className="truncate font-mono text-[11.5px]">${sk.id}</span>
+                              </span>
+                              {selected ? (
+                                <Check size={12.5} className="shrink-0 text-[#22c55e]" />
+                              ) : (
+                                <span className="max-w-[110px] shrink-0 truncate text-[10.5px] text-[var(--dcc-muted)]">
+                                  {sk.description || 'Skill'}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
 
                         <button
                           type="button"
@@ -1290,10 +1435,10 @@ export function HybridComposer() {
                             setPlusMenuOpen(false);
                             setRailView('plugins');
                           }}
-                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-2 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <Blocks size={14} className="shrink-0" />
-                          <span>插件与技能中心</span>
+                          <span>打开插件与技能中心…</span>
                         </button>
                       </>
                     ) : (
