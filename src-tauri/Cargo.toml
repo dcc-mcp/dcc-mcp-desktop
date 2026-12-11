@@ -1,6 +1,6 @@
 [package]
 name = "dcc-mcp-desktop"
-version = "0.1.4"
+version = "0.1.5"
 description = "Tauri shell for the dcc-mcp desktop gateway client"
 authors = ["DCC-MCP Team"]
 edition = "2021"
