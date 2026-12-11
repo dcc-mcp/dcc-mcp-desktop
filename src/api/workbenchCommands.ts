@@ -1042,3 +1042,31 @@ export function windowSetAlwaysOnTop(alwaysOnTop: boolean): void {
     void getCurrentWindow().setAlwaysOnTop(alwaysOnTop);
   }
 }
+
+export interface LanAdapterCandidate {
+  ip: string;
+  adapterName: string;
+  kind: 'lan' | 'tailscale' | 'corporate' | string;
+  recommended: boolean;
+}
+
+export interface LanDiagnosticsReport {
+  candidates: LanAdapterCandidate[];
+  filteredOut: string[];
+  activeNetworkProfile?: string | null;
+  firewallRulePresent?: boolean | null;
+  currentExePath?: string | null;
+  firewallFixCommand?: string | null;
+  corporateVlanWarning: boolean;
+}
+
+export async function diagnoseLanAccess(): Promise<LanDiagnosticsReport | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  try {
+    return await invoke<LanDiagnosticsReport>('diagnose_lan_access');
+  } catch {
+    return null;
+  }
+}
