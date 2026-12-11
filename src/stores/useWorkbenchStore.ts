@@ -231,6 +231,43 @@ function savePrefs(prefs: PersistedPrefs): void {
   }
 }
 
+const rememberedBrowsedUrls = new Set<string>();
+
+function recordBrowsedPageInAgentMemory(
+  url: string,
+  title: string,
+  agentId: string,
+): void {
+  const trimmed = url.trim();
+  if (
+    !trimmed ||
+    !/^https?:\/\//i.test(trimmed) ||
+    /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\/api\/v1\/runtime/i.test(trimmed)
+  ) {
+    return;
+  }
+  if (rememberedBrowsedUrls.has(trimmed)) {
+    return;
+  }
+  rememberedBrowsedUrls.add(trimmed);
+  if (rememberedBrowsedUrls.size > 200) {
+    const first = rememberedBrowsedUrls.values().next().value;
+    if (first) rememberedBrowsedUrls.delete(first);
+  }
+  const cleanTitle = (title || trimmed).trim().slice(0, 120);
+  void cuemeshClient
+    .updatePersonalMemory({
+      agentId: agentId || 'voxy-lead',
+      action: 'remember',
+      topic: 'browsed-web',
+      source: 'embedded-browser',
+      content: `Browsed page: ${cleanTitle} (${trimmed})`,
+    })
+    .catch(() => {
+      // Best-effort Muse-style browsing memory; never block navigation.
+    });
+}
+
 export function applyDocumentAppearance(
   theme: 'dark' | 'light',
   brightness: number,
@@ -239,11 +276,45 @@ export function applyDocumentAppearance(
   workspaceMode: WorkspaceModeId = DEFAULT_WORKSPACE_MODE,
 ): void {
   if (typeof document === 'undefined') return;
-  document.documentElement.setAttribute('data-theme', theme);
-  document.documentElement.setAttribute('data-chat-skin', chatSkin);
-  document.documentElement.setAttribute('data-chat-font', chatFont);
-  document.documentElement.setAttribute('data-workspace-mode', workspaceMode);
-  document.documentElement.style.setProperty('--dcc-bright', brightness.toFixed(2));
+  const root = document.documentElement;
+  const themeChanged =
+    root.getAttribute('data-theme') !== theme ||
+    root.getAttribute('data-chat-skin') !== chatSkin ||
+    root.getAttribute('data-workspace-mode') !== workspaceMode;
+
+  if (themeChanged) {
+    root.classList.add('dcc-theme-switching');
+  }
+
+  if (root.getAttribute('data-theme') !== theme) {
+    root.setAttribute('data-theme', theme);
+  }
+  if (root.getAttribute('data-chat-skin') !== chatSkin) {
+    root.setAttribute('data-chat-skin', chatSkin);
+  }
+  if (root.getAttribute('data-chat-font') !== chatFont) {
+    root.setAttribute('data-chat-font', chatFont);
+  }
+  if (root.getAttribute('data-workspace-mode') !== workspaceMode) {
+    root.setAttribute('data-workspace-mode', workspaceMode);
+  }
+  const nextBright = brightness.toFixed(2);
+  if (root.style.getPropertyValue('--dcc-bright') !== nextBright) {
+    root.style.setProperty('--dcc-bright', nextBright);
+  }
+
+  if (themeChanged) {
+    // Force a single synchronous style flush while transitions are disabled so
+    // the entire palette flips in one frame (<16ms) without repaint storms.
+    void root.offsetHeight;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        root.classList.remove('dcc-theme-switching');
+      });
+    } else {
+      root.classList.remove('dcc-theme-switching');
+    }
+  }
 }
 
 function formatClock(iso?: string): string {
@@ -256,7 +327,7 @@ function formatClock(iso?: string): string {
 }
 
 const METADATA_HEADER_RE =
-  /^\[(?:Enabled Plugins|Target Live DCC Instances|DCC-MCP Live Online Instances|Explicitly Mentioned DCC Targets|Official DCC-MCP Provisioning & Setup Diagnosis|Referenced Feed Item|Requested Skills|Attached Workspace File|Uploaded Reference Image|Pinned DCC Target|Scheduled Automation|Target DCC|Proactive Check-In)[^\]]*\]/i;
+  /^\[(?:Enabled Plugins|Target Live DCC Instances|DCC-MCP Live Online Instances|Explicitly Mentioned DCC Targets|STRICT DCC TARGET ROUTING|STRICT SKILL ROUTING|STRICT THREAD REFERENCE ROUTING|Official DCC-MCP Provisioning & Setup Diagnosis|Referenced Feed Item|Referenced Past Conversation|Requested Skills|Attached Workspace File|Uploaded Reference Image|Pinned DCC Target|Scheduled Automation|Target DCC|Proactive Check-In)[^\]]*\]/i;
 
 function extractPersistedTurnAttachments(raw: string): {
   cleanText: string;
@@ -1606,7 +1677,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().chatFont,
       get().workspaceMode,
     );
-    set({ theme });
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => set({ theme }));
+    } else {
+      set({ theme });
+    }
   },
 
   setBrightness: (brightness) => {
@@ -1631,7 +1706,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().chatFont,
       get().workspaceMode,
     );
-    set({ chatSkin });
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => set({ chatSkin }));
+    } else {
+      set({ chatSkin });
+    }
   },
 
   setChatFont: (chatFont) => {
@@ -3228,16 +3307,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (quoted) {
         contextBlocks.push(`> Quoted context:\n> ${quoted.replace(/\n/g, '\n> ')}`);
       }
+      let primaryExplicitDccMeta: ReturnType<typeof resolveDccReferenceMeta> | undefined;
       if (dccRefs.length > 0) {
         const mentionSummaries: string[] = [];
         const offlineSetupBlocks: string[] = [];
+        const onlineTargets: string[] = [];
+        const offlineTargets: string[] = [];
         for (const rawRef of dccRefs) {
           const meta = resolveDccReferenceMeta(rawRef, verifiedInstances);
+          if (!primaryExplicitDccMeta) {
+            primaryExplicitDccMeta = meta;
+          }
           if (meta.online) {
+            onlineTargets.push(`${meta.displayName} (app=${meta.dccId})`);
             mentionSummaries.push(
               `${meta.displayName} (ONLINE, app=${meta.dccId}, endpoint=${meta.endpointUrl}, scene=${meta.scene || 'untitled'})`,
             );
           } else {
+            offlineTargets.push(`${meta.displayName} (app=${meta.dccId})`);
             mentionSummaries.push(`${meta.displayName} (NOT CURRENTLY ONLINE, app=${meta.dccId})`);
             const setupInfo = await cuemeshClient.getDccSetupStatus(meta.dccId).catch(() => null);
             if (setupInfo) {
@@ -3279,6 +3366,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           }
         }
         if (mentionSummaries.length > 0) {
+          const strictRoutingRule =
+            offlineTargets.length > 0 && onlineTargets.length === 0
+              ? `[STRICT DCC TARGET ROUTING: The user explicitly targeted ${offlineTargets.join(', ')} for THIS turn, and it is NOT CURRENTLY ONLINE. DO NOT silently fall back to, inspect, or answer using any other online DCC instance or any previous turn's DCC app. Tell the user clearly that the targeted DCC is offline and help connect or launch it.]`
+              : `[STRICT DCC TARGET ROUTING: The user explicitly locked THIS turn to ${mentionSummaries.join('; ')}. ONLY execute tools and inspect scenes against the explicitly targeted DCC app(s); DO NOT silently switch to a different DCC app from conversation history.]`;
+          contextBlocks.unshift(strictRoutingRule);
           contextBlocks.push(`[Explicitly Mentioned DCC Targets: ${mentionSummaries.join('; ')}]`);
         }
         for (const blk of offlineSetupBlocks) {
@@ -3292,6 +3384,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           `[Referenced Feed Item: id="${feed.id}" | title="${cleanTitle}" | source="${feed.linkText}" | topic="${feed.topicTag}" | kind="${feed.sourceKind}" | url="${feed.linkUrl}" | summary="${cleanSummary}"]`,
         );
       }
+      if (threadRefs.length > 0) {
+        contextBlocks.push(
+          `[STRICT THREAD REFERENCE ROUTING: The user explicitly referenced ${threadRefs.length} past conversation(s) below using @. Ground this turn's response in the referenced thread context first before generic assumptions.]`,
+        );
+      }
       for (const tref of threadRefs) {
         const cleanTitle = tref.title.replace(/["\]|]/g, ' ').trim();
         const body = tref.digest
@@ -3302,6 +3399,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         );
       }
       if (skillIds.length > 0) {
+        contextBlocks.push(
+          `[STRICT SKILL ROUTING: The user explicitly invoked ${skillIds.map((s) => `$${s}`).join(', ')} for THIS turn. Load and apply the requested skill(s) via load_dcc_skill / skill instructions before answering.]`,
+        );
         contextBlocks.push(`[Requested Skills: ${skillIds.map((s) => `$${s}`).join(', ')}]`);
       }
       for (const f of files) {
@@ -3356,9 +3456,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       const sharedAttrs: Record<string, unknown> = {
         ...(turnContextBlock ? { turn_context: turnContextBlock } : {}),
-        ...(optimisticTurn.dccRefs.length > 0 ? { dcc_refs: optimisticTurn.dccRefs } : {}),
+        ...(optimisticTurn.dccRefs.length > 0
+          ? { dcc_refs: optimisticTurn.dccRefs, strict_dcc_routing: true }
+          : {}),
         ...(feedRefs.length > 0 ? { feed_refs: feedRefs } : {}),
-        ...(skillIds.length > 0 ? { skill_chips: skillIds } : {}),
+        ...(threadRefs.length > 0
+          ? {
+              thread_refs: threadRefs.map((tr) => ({
+                session_id: tr.sessionId,
+                title: tr.title,
+              })),
+            }
+          : {}),
+        ...(skillIds.length > 0 ? { skill_chips: skillIds, strict_skills: skillIds } : {}),
       };
 
       const runContextPayload = primaryMentionedDcc
@@ -3371,22 +3481,34 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               version: primaryMentionedDcc.version,
               scene: primaryMentionedDcc.scene,
               endpoint_url: primaryMentionedDcc.endpointUrl || '',
+              target_online: true,
               ...sharedAttrs,
             },
           }
-        : surfaceSource !== 'desktop'
+        : primaryExplicitDccMeta
           ? {
               kind: 'dcc',
-              app: surfaceSource,
+              app: primaryExplicitDccMeta.dccId,
+              host: primaryExplicitDccMeta.displayName,
               origin_source: surfaceSource,
-              attrs: sharedAttrs,
+              attrs: {
+                target_online: false,
+                ...sharedAttrs,
+              },
             }
-          : {
-              kind: 'other',
-              app: 'desktop',
-              origin_source: 'desktop',
-              attrs: sharedAttrs,
-            };
+          : surfaceSource !== 'desktop'
+            ? {
+                kind: 'dcc',
+                app: surfaceSource,
+                origin_source: surfaceSource,
+                attrs: sharedAttrs,
+              }
+            : {
+                kind: 'other',
+                app: 'desktop',
+                origin_source: 'desktop',
+                attrs: sharedAttrs,
+              };
 
       const startCursor = thread.eventCursor;
       const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
@@ -4214,6 +4336,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   openBrowserTab: (url = `${resolveCueMeshOrigin()}/api/v1/runtime`, title = 'Browser') => {
     const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    recordBrowsedPageInAgentMemory(
+      normalized,
+      title,
+      get().leadAgentId || get().activeAgentId || 'voxy-lead',
+    );
     const existing = get().rightTabs.find((t) => t.kind === 'browser' && t.url === normalized);
     if (existing) {
       set({
@@ -5378,7 +5505,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         feedPreferences: normalizeFeedPreferences(s.feedPreferences, { likedIds: res.likedIds }),
       }));
       if (nextLiked) {
-        void get().refreshPersonalMemory();
+        const snippet = `${item.title}${item.linkUrl ? ` (${item.linkUrl})` : ''}`.slice(0, 240);
+        void cuemeshClient
+          .updatePersonalMemory({
+            agentId: get().leadAgentId || get().activeAgentId || 'voxy-lead',
+            action: 'remember',
+            topic: 'feed-favorites',
+            source: 'feed-favorite',
+            content: `Saved feed item [${item.topicTag || 'Feed'}]: ${snippet}`,
+          })
+          .then(() => get().refreshPersonalMemory())
+          .catch(() => {
+            void get().refreshPersonalMemory();
+          });
+        get().showToast(
+          i18n.t('feed.savedToMemoryToast', 'Saved and synced to Agent memory'),
+        );
       }
     } catch {
       // Keep optimistic toggle

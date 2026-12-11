@@ -201,7 +201,28 @@
     "mentionHeaderFiles": "Workspace & DCC Files",
     "mentionHeaderDccs": "Live DCC Hosts",
     "mentionHeaderAgents": "Delegate to Specialist Agent",
-    "mentionHeaderSkills": "Installed Skills (~/.agents/skills)"
+    "mentionHeaderSkills": "Installed Skills (~/.agents/skills)",
+    "plusAddSection": "Add",
+    "plusFilesAndFolders": "Files and folders",
+    "plusWorkspaceBadge": "Workspace",
+    "plusLocalFiles": "Add files from local disk...",
+    "plusUploadImage": "Upload reference screenshot / image...",
+    "plusGoals": "Goals",
+    "plusGoalsHint": "Set ongoing goals to pursue",
+    "planModeOnToast": "Plan & approval mode enabled (writes require confirmation)",
+    "planModeOffToast": "Switched back to auto-execute mode",
+    "plusPlanMode": "Plan mode",
+    "plusPlanModeHint": "Plan first and approve steps",
+    "plusThreadsSection": "Reference past threads",
+    "attachedThreadToast": "Referenced thread \"{{title}}\"",
+    "untitledThread": "Untitled thread",
+    "threadAttachedBadge": "Attached",
+    "threadBadge": "Thread",
+    "plusTabsSection": "Browser tabs",
+    "attachedTabToast": "Referenced tab \"{{title}}\"",
+    "plusSkillsSection": "Plugins & skills",
+    "boundSkillToast": "Bound skill ${{id}}",
+    "openPluginsCenter": "Open Plugins & Skills Center..."
   },
   "rightPane": {
     "diffTab": "Changes",
@@ -459,7 +480,8 @@
     "startingSubtitle": "Starting CueMesh control plane, DCC-MCP Gateway, and restoring workspace…",
     "syncingBanner": "Syncing latest sessions & workspace…",
     "goodbyeTitle": "See you next time",
-    "goodbyeSubtitle": "Saving Agent memory and shutting down local services…"
+    "goodbyeSubtitle": "Saving Agent memory and shutting down local services…",
+    "goodbyeTitleOrb": "Orb is taking a break — see you next time"
   },
   "ringtone": {
     "title": "Call ringtone",
@@ -619,5 +641,38 @@
     "saving": "Saving...",
     "savedToast": "Voice & execution model settings saved",
     "saveError": "Failed to save voice settings"
+  },
+  "viewport": {
+    "capturedToChat": "Captured {{dcc}} viewport frame to chat composer",
+    "remoteControlOnToast": "{{dcc}} remote pass-through enabled (clicks, drags, scroll, and shortcuts forward directly)",
+    "remoteControlOffToast": "Switched back to view & zoom mode",
+    "remoteControlTooltip": "Forward clicks, drags, scroll, and keyboard shortcuts directly to the target DCC window",
+    "controlling": "Controlling",
+    "remoteControl": "Remote Control",
+    "zoomOut": "Zoom out",
+    "resetZoom": "Reset zoom and pan (100%)",
+    "zoomIn": "Zoom in",
+    "fitWindow": "Fit to window",
+    "pauseStream": "Pause DWM live viewport stream",
+    "resumeStream": "Resume DWM live viewport stream",
+    "paused": "Paused",
+    "magneticSnapTooltip": "Snap native DCC window side-by-side to the right 62% of the screen for zero-latency native input",
+    "magneticSnap": "Snap Split",
+    "focusWindow": "Bring target DCC window to foreground",
+    "captureToChat": "Capture",
+    "connecting": "Connecting to {{dcc}} viewport via non-invasive DWM stream...",
+    "streamActive": "● DWM Live Stream · {{title}} (PID {{pid}})",
+    "snapshotFallback": "○ No foreground {{dcc}} window detected · Showing latest snapshot ({{name}})",
+    "remoteActiveHint": "Remote control active · Click, drag, scroll, and shortcuts forward to window · Ctrl+Wheel to zoom",
+    "viewHint": "Ctrl+Wheel to zoom · Drag to pan when zoomed · Enable Remote Control for input pass-through",
+    "noWindowTitle": "{{dcc}} window not detected",
+    "noWindowDesc": "Launch {{dcc}} to stream its live viewport via Windows DWM with zoom/pan, remote input pass-through, and side-by-side snap."
+  },
+  "feed": {
+    "favoritesTab": "Saved",
+    "emptyFavorites": "No saved items yet. Click the bookmark icon on any card to save it and sync to Agent memory.",
+    "emptyTopic": "No matching items for this topic. Refresh to fetch live updates or adjust your topic tags.",
+    "fetchNow": "Fetch Live Now",
+    "savedToMemoryToast": "Saved and synced to Agent memory"
   }
 }

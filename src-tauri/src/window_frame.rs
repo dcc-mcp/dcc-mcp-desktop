@@ -185,6 +185,105 @@ pub fn install_windows_maximize_fix<R: Runtime>(window: &WebviewWindow<R>) {
 #[cfg(not(windows))]
 pub fn install_windows_maximize_fix<R: Runtime>(_window: &WebviewWindow<R>) {}
 
+/// Re-synchronizes WebView2 controller visibility, client bounds, and Win32
+/// redraw state after restoring from a minimized state so the DirectComposition
+/// surface never stays stuck on a black frame.
+#[cfg(windows)]
+pub fn refresh_webview2_after_restore(window: &WebviewWindow<tauri::Wry>) {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        RedrawWindow, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
+
+    let Ok(hwnd_raw) = window.hwnd() else {
+        return;
+    };
+    let hwnd = hwnd_raw.0 as HWND;
+    if hwnd.is_null() {
+        return;
+    }
+
+    let mut client = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    let has_rect = unsafe { GetClientRect(hwnd, &mut client) != 0 };
+    if !has_rect || client.right <= client.left || client.bottom <= client.top {
+        return;
+    }
+
+    let (left, top, right, bottom) = (client.left, client.top, client.right, client.bottom);
+
+    let _ = window.with_webview(move |platform| unsafe {
+        let controller = platform.controller();
+        let mut bounds = Default::default();
+        let _ = controller.Bounds(&mut bounds);
+        bounds.left = left;
+        bounds.top = top;
+        bounds.right = right;
+        bounds.bottom = bottom;
+        let _ = controller.SetIsVisible(true);
+        let _ = controller.SetBounds(bounds);
+        let _ = controller.NotifyParentWindowPositionChanged();
+    });
+
+    unsafe {
+        let _ = RedrawWindow(
+            hwnd,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn refresh_webview2_after_restore(_window: &WebviewWindow<tauri::Wry>) {}
+
+/// Enables WebView2 Chrome DevTools Protocol (CDP) in debug builds (default port
+/// 9222, overridable via `DCC_MCP_CDP_PORT`, set `0` to disable) before Tauri
+/// initializes the WebView2 environment.
+#[cfg(windows)]
+pub fn configure_debug_cdp() {
+    let port = match std::env::var("DCC_MCP_CDP_PORT") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
+                return;
+            }
+            trimmed.to_string()
+        }
+        Err(_) => {
+            if cfg!(debug_assertions) {
+                "9222".to_string()
+            } else {
+                return;
+            }
+        }
+    };
+
+    let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+    if existing.contains("--remote-debugging-port") {
+        return;
+    }
+
+    let next_args = if existing.trim().is_empty() {
+        format!("--remote-debugging-port={port}")
+    } else {
+        format!("{existing} --remote-debugging-port={port}")
+    };
+    // SAFETY: Called once at process startup in `run()` before spawning threads or WebView2.
+    unsafe {
+        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", next_args);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn configure_debug_cdp() {}
+
 /// Result of installing a headless/hidden Windows console host on a GUI process.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -237,9 +336,10 @@ pub fn ensure_windows_headless_console() -> HeadlessConsoleStatus {
         unsafe extern "system" fn(*mut AllocConsoleOptions, *mut i32) -> i32;
 
     unsafe {
-        let kernel32 = GetModuleHandleA(b"kernel32.dll\0".as_ptr());
+        let kernel32 = GetModuleHandleA(c"kernel32.dll".as_ptr().cast());
         if !kernel32.is_null() {
-            if let Some(proc_ptr) = GetProcAddress(kernel32, b"AllocConsoleWithOptions\0".as_ptr())
+            if let Some(proc_ptr) =
+                GetProcAddress(kernel32, c"AllocConsoleWithOptions".as_ptr().cast())
             {
                 let func: AllocConsoleWithOptionsFn = std::mem::transmute(proc_ptr);
                 let mut opts = AllocConsoleOptions {

@@ -38,6 +38,7 @@ import {
   Sun,
   WrapText,
 } from 'lucide-react';
+import { useOverlayOcclusion } from '../lib/useOverlayOcclusion';
 import {
   embeddedBrowserAction,
   LIVE_BRIDGE_HTTP,
@@ -83,6 +84,10 @@ export function FloatingLinkContextMenu({
   onClose: () => void;
   onOpenInContainer?: (url: string, label?: string) => void;
 }) {
+  // Temporarily occlude native WebView2 child surfaces so the floating menu
+  // never renders underneath or collides with the embedded browser pane.
+  useOverlayOcclusion(Boolean(menu));
+
   useEffect(() => {
     if (!menu) return;
     const dismiss = () => onClose();

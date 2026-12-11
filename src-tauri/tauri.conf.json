@@ -26,7 +26,23 @@
         "maximizable": true,
         "closable": true,
         "skipTaskbar": false,
+        "visible": false,
         "url": "index.html"
+      },
+      {
+        "label": "splashscreen",
+        "title": "DCC Buddy · Starting",
+        "theme": "Dark",
+        "backgroundColor": "#18181b",
+        "width": 380,
+        "height": 188,
+        "resizable": false,
+        "decorations": false,
+        "center": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "visible": true,
+        "url": "splash.html"
       },
       {
         "label": "tray",

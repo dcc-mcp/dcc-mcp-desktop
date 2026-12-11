@@ -575,6 +575,64 @@ export async function discoverHostModelsNative(
   }
 }
 
+export async function captureDccLiveFrameNative(
+  dcc: string,
+): Promise<{
+  ok: boolean;
+  dcc: string;
+  liveWindowFound: boolean;
+  source: 'win32_dwm' | 'snapshot_fallback' | 'none';
+  windowTitle?: string;
+  pid?: number;
+  frameUrl?: string;
+} | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke('capture_dcc_live_frame', { dcc });
+  } catch {
+    return null;
+  }
+}
+
+export async function snapDccWindowNative(
+  dcc: string,
+  mode: 'snap-side-by-side' | 'focus-dcc' = 'snap-side-by-side',
+): Promise<{ ok: boolean; dcc: string; mode?: string; title?: string; reason?: string } | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke('snap_dcc_window', { dcc, mode });
+  } catch {
+    return null;
+  }
+}
+
+export interface DccRemoteInputEventNative {
+  kind: 'click' | 'dblclick' | 'rightclick' | 'drag' | 'wheel' | 'key' | 'text';
+  nx?: number;
+  ny?: number;
+  endNx?: number;
+  endNy?: number;
+  button?: 'left' | 'right' | 'middle';
+  deltaY?: number;
+  key?: string;
+  text?: string;
+  ctrl?: boolean;
+  shift?: boolean;
+  alt?: boolean;
+}
+
+export async function sendDccViewportInputNative(
+  dcc: string,
+  event: DccRemoteInputEventNative,
+): Promise<{ ok: boolean; dcc: string; reason?: string } | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke('send_dcc_viewport_input', { dcc, event });
+  } catch {
+    return null;
+  }
+}
+
 export interface GitWorktreeItemNative {
   path: string;
   branch?: string | null;

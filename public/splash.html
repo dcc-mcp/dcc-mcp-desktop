@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#18181b" />
+    <title>DCC Buddy · Starting</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --sp-bg: #161619;
+        --sp-card: #1f1f24;
+        --sp-border: #2e2e36;
+        --sp-text: #f4f4f5;
+        --sp-muted: #9ca3af;
+        --sp-subtle: #63636b;
+        --sp-track: #27272e;
+        --sp-accent: #e4e4e7;
+        --sp-ring: rgba(255, 255, 255, 0.08);
+      }
+      :root[data-theme='light'] {
+        color-scheme: light;
+        --sp-bg: #f5f5f7;
+        --sp-card: #ffffff;
+        --sp-border: #dcdce2;
+        --sp-text: #18181b;
+        --sp-muted: #52525b;
+        --sp-subtle: #71717a;
+        --sp-track: #e4e4e7;
+        --sp-accent: #18181b;
+        --sp-ring: rgba(24, 24, 27, 0.08);
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: var(--sp-bg);
+        color: var(--sp-text);
+        font-family: 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, sans-serif;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      .shell {
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 22px 24px 18px;
+        background: var(--sp-bg);
+        border: 1px solid var(--sp-border);
+        animation: shell-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+      .hero {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+      }
+      .mascot-stage {
+        position: relative;
+        width: 68px;
+        height: 68px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+      }
+      .pulse-ring {
+        position: absolute;
+        inset: -3px;
+        border-radius: 999px;
+        border: 1px solid var(--sp-border);
+        animation: ring-breathe 2.2s ease-in-out infinite;
+      }
+      .orbit-svg {
+        position: absolute;
+        inset: -2px;
+        width: 72px;
+        height: 72px;
+        transform: rotate(-90deg);
+      }
+      .orbit-track {
+        fill: none;
+        stroke: var(--sp-ring);
+        stroke-width: 2;
+      }
+      .orbit-fill {
+        fill: none;
+        stroke: var(--sp-accent);
+        stroke-width: 2;
+        stroke-linecap: round;
+        stroke-dasharray: 207.3;
+        stroke-dashoffset: 160;
+        transition: stroke-dashoffset 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .avatar-well {
+        width: 60px;
+        height: 60px;
+        border-radius: 999px;
+        background: var(--sp-card);
+        border: 1px solid var(--sp-border);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        overflow: hidden;
+      }
+      .mascot-bob {
+        transform-origin: center;
+        animation: mascot-bob 1.9s ease-in-out infinite;
+      }
+      .mascot-blink {
+        transform-origin: center;
+        animation: mascot-blink 3.8s ease-in-out infinite;
+      }
+      .mascot-crown {
+        transform-origin: center;
+        animation: mascot-wiggle 2.4s ease-in-out infinite;
+      }
+      .hero-copy {
+        min-width: 0;
+        flex: 1;
+      }
+      .title-row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .title {
+        font-size: 15px;
+        font-weight: 650;
+        letter-spacing: -0.01em;
+        color: var(--sp-text);
+      }
+      .skin-pill {
+        padding: 1px 7px;
+        border-radius: 999px;
+        border: 1px solid var(--sp-border);
+        background: var(--sp-card);
+        font-family: 'Cascadia Mono', ui-monospace, monospace;
+        font-size: 10px;
+        color: var(--sp-muted);
+      }
+      .subtitle {
+        margin-top: 4px;
+        font-size: 11.5px;
+        color: var(--sp-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .status-block {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .status-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        font-size: 11.5px;
+      }
+      .status-label {
+        color: var(--sp-muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .status-pct {
+        font-family: 'Cascadia Mono', ui-monospace, monospace;
+        font-size: 11px;
+        color: var(--sp-subtle);
+        flex-shrink: 0;
+      }
+      .track {
+        width: 100%;
+        height: 3px;
+        border-radius: 999px;
+        background: var(--sp-track);
+        overflow: hidden;
+      }
+      .fill {
+        width: 24%;
+        height: 100%;
+        border-radius: 999px;
+        background: var(--sp-accent);
+        transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      .footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-family: 'Cascadia Mono', ui-monospace, monospace;
+        font-size: 10px;
+        color: var(--sp-subtle);
+      }
+      @keyframes shell-in {
+        from {
+          opacity: 0;
+          transform: scale(0.96) translateY(4px);
+        }
+        to {
+          opacity: 1;
+          transform: scale(1) translateY(0);
+        }
+      }
+      @keyframes mascot-bob {
+        0%,
+        100% {
+          transform: translateY(0px) scale(1);
+        }
+        50% {
+          transform: translateY(-2.5px) scale(1.03);
+        }
+      }
+      @keyframes mascot-blink {
+        0%,
+        44%,
+        48%,
+        100% {
+          transform: scaleY(1);
+        }
+        46% {
+          transform: scaleY(0.14);
+        }
+      }
+      @keyframes mascot-wiggle {
+        0%,
+        100% {
+          transform: rotate(0deg);
+        }
+        35% {
+          transform: rotate(-4deg);
+        }
+        70% {
+          transform: rotate(4deg);
+        }
+      }
+      @keyframes ring-breathe {
+        0%,
+        100% {
+          opacity: 0.35;
+          transform: scale(1);
+        }
+        50% {
+          opacity: 0.8;
+          transform: scale(1.03);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell" data-tauri-drag-region>
+      <div class="hero">
+        <div class="mascot-stage" aria-hidden="true">
+          <div class="pulse-ring"></div>
+          <svg class="orbit-svg" viewBox="0 0 72 72">
+            <circle class="orbit-track" cx="36" cy="36" r="33" />
+            <circle id="orbit-fill" class="orbit-fill" cx="36" cy="36" r="33" />
+          </svg>
+          <div id="mascot-slot" class="avatar-well"></div>
+        </div>
+
+        <div class="hero-copy">
+          <div class="title-row">
+            <span id="brand-title" class="title">DCC Buddy</span>
+            <span id="skin-pill" class="skin-pill">Voxy</span>
+          </div>
+          <div id="hero-subtitle" class="subtitle">Waking up your workspace and local services...</div>
+        </div>
+      </div>
+
+      <div class="status-block">
+        <div class="status-row">
+          <span id="stage-label" class="status-label">Preloading workspace records and local services...</span>
+          <span id="stage-pct" class="status-pct">24%</span>
+        </div>
+        <div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="24">
+          <div id="stage-fill" class="fill"></div>
+        </div>
+      </div>
+
+      <div class="footer">
+        <span>CueMesh · DCC-MCP</span>
+        <span>v0.1.4</span>
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        var PREFS_KEY = 'dcc_buddy_workbench_prefs_v2';
+        var LOCALE_KEY = 'dcc_buddy_locale_v1';
+        var skin = 'classic';
+        var theme = 'dark';
+        var locale = 'en';
+        try {
+          var raw = localStorage.getItem(PREFS_KEY);
+          if (raw) {
+            var parsed = JSON.parse(raw);
+            if (parsed && parsed.skin === 'fold') skin = 'fold';
+            if (parsed && parsed.theme === 'light') theme = 'light';
+          }
+          var savedLocale = (localStorage.getItem(LOCALE_KEY) || navigator.language || 'en').toLowerCase();
+          if (savedLocale.indexOf('zh') === 0) locale = 'zh';
+          else if (savedLocale.indexOf('ja') === 0) locale = 'ja';
+        } catch (e) {}
+
+        var COPY = {
+          en: {
+            orb: 'Orb is organizing your workspace and memory context...',
+            voxy: 'Voxy is waking up your workspace and local services...',
+            stages: [
+              'Preloading workspace records and local services...',
+              'Loading core modules and CueMesh control plane...',
+              'Syncing threads, DCC instances, and memory...',
+              'Almost ready...',
+            ],
+          },
+          zh: {
+            orb: '\u5c0f\u5706\u7403\u6b63\u5728\u6574\u7406\u5de5\u4f5c\u533a\u4e0e\u8bb0\u5fc6\u4e0a\u4e0b\u6587\u2026',
+            voxy: 'Voxy \u6b63\u5728\u5524\u9192\u4f60\u7684\u5de5\u4f5c\u533a\u4e0e\u672c\u5730\u670d\u52a1\u2026',
+            stages: [
+              '\u6b63\u5728\u9884\u52a0\u8f7d\u5de5\u4f5c\u533a\u8bb0\u5f55\u4e0e\u672c\u5730\u670d\u52a1...',
+              '\u52a0\u8f7d\u6838\u5fc3\u6a21\u5757\u4e0e CueMesh \u63a7\u5236\u9762...',
+              '\u540c\u6b65\u4f1a\u8bdd\u3001DCC \u5b9e\u4f8b\u4e0e\u8bb0\u5fc6\u72b6\u6001...',
+              '\u5373\u5c06\u5c31\u7eea...',
+            ],
+          },
+          ja: {
+            orb: 'Orb \u304c\u30ef\u30fc\u30af\u30b9\u30da\u30fc\u30b9\u3068\u30e1\u30e2\u30ea\u3092\u6e96\u5099\u3057\u3066\u3044\u307e\u3059...',
+            voxy: 'Voxy \u304c\u30ef\u30fc\u30af\u30b9\u30da\u30fc\u30b9\u3068\u30ed\u30fc\u30ab\u30eb\u30b5\u30fc\u30d3\u30b9\u3092\u8d77\u52d5\u3057\u3066\u3044\u307e\u3059...',
+            stages: [
+              '\u30ef\u30fc\u30af\u30b9\u30da\u30fc\u30b9\u5c65\u6b74\u3068\u30ed\u30fc\u30ab\u30eb\u30b5\u30fc\u30d3\u30b9\u3092\u4e8b\u524d\u8aad\u307f\u8fbc\u307f\u4e2d...',
+              '\u30b3\u30a2\u30e2\u30b8\u30e5\u30fc\u30eb\u3068 CueMesh \u3092\u8aad\u307f\u8fbc\u307f\u4e2d...',
+              '\u30b9\u30ec\u30c3\u30c9\u3001DCC \u30a4\u30f3\u30b9\u30bf\u30f3\u30b9\u3001\u30e1\u30e2\u30ea\u3092\u540c\u671f\u4e2d...',
+              '\u307e\u3082\u306a\u304f\u6e96\u5099\u5b8c\u4e86...',
+            ],
+          },
+        };
+        var activeCopy = COPY[locale] || COPY.en;
+
+        document.documentElement.setAttribute('data-theme', theme);
+
+        var classicSvg =
+          '<svg width="52" height="52" viewBox="-1.3 -1.38 2.6 2.75" aria-hidden="true">' +
+          '<g class="mascot-bob">' +
+          '<rect x="-0.95" y="-0.72" width="1.76" height="1.74" rx="0.46" fill="#0E84EE" />' +
+          '<rect x="-0.82" y="-0.86" width="1.76" height="1.74" rx="0.46" fill="#16B9E6" />' +
+          '<path d="M-0.4-0.9L-0.17-0.74L0-1.12L0.17-0.74L0.4-0.9L0.31-0.63L-0.31-0.63Z" fill="#FACC15" class="mascot-crown" />' +
+          '<g class="mascot-blink">' +
+          '<rect x="-0.45" y="-0.21" width="0.31" height="0.45" rx="0.13" fill="#E9F6FB" />' +
+          '<rect x="0.16" y="-0.21" width="0.31" height="0.45" rx="0.13" fill="#E9F6FB" />' +
+          '<rect x="-0.34" y="-0.09" width="0.17" height="0.25" rx="0.08" fill="#0B1F45" />' +
+          '<rect x="0.22" y="-0.09" width="0.17" height="0.25" rx="0.08" fill="#0B1F45" />' +
+          '<circle cx="-0.29" cy="-0.03" r="0.05" fill="#FFF" />' +
+          '<circle cx="0.27" cy="-0.03" r="0.05" fill="#FFF" />' +
+          '</g>' +
+          '<ellipse cx="-0.56" cy="0.28" rx="0.12" ry="0.065" fill="#7DD3FC" opacity="0.7" />' +
+          '<ellipse cx="0.58" cy="0.28" rx="0.12" ry="0.065" fill="#7DD3FC" opacity="0.7" />' +
+          '<circle cx="-0.52" cy="0.93" r="0.19" fill="#E0F2FE" stroke="#0E84EE" stroke-width="0.07" />' +
+          '<circle cx="0.54" cy="0.93" r="0.19" fill="#E0F2FE" stroke="#0E84EE" stroke-width="0.07" />' +
+          '</g></svg>';
+
+        var foldSvg =
+          '<svg width="52" height="52" viewBox="-1.3 -1.32 2.6 2.68" aria-hidden="true">' +
+          '<g class="mascot-bob">' +
+          '<path d="M-0.90-0.06C-0.84-0.60-0.49-0.94-0.03-0.96C0.48-0.99 0.83-0.62 0.91-0.11C1.03 0.08 1.05 0.33 0.92 0.54C0.74 0.85 0.37 0.95 0 0.95C-0.43 0.97-0.82 0.82-0.94 0.54C-1.06 0.33-1.02 0.08-0.90-0.06Z" fill="#FFF6E5" stroke="#392735" stroke-width="0.085" />' +
+          '<ellipse cx="-0.44" cy="0.31" rx="0.14" ry="0.075" fill="#EFAEAA" />' +
+          '<ellipse cx="0.44" cy="0.31" rx="0.14" ry="0.075" fill="#EFAEAA" />' +
+          '<g class="mascot-blink">' +
+          '<ellipse cx="-0.29" cy="0.11" rx="0.125" ry="0.18" fill="#392735" />' +
+          '<ellipse cx="0.29" cy="0.11" rx="0.125" ry="0.18" fill="#392735" />' +
+          '<circle cx="-0.25" cy="0.04" r="0.045" fill="#FFF" />' +
+          '<circle cx="0.33" cy="0.04" r="0.045" fill="#FFF" />' +
+          '</g>' +
+          '<path d="M-0.11 0.31 Q-0.01 0.39 0.09 0.31" stroke="#392735" stroke-width="0.06" fill="none" stroke-linecap="round" />' +
+          '<g class="mascot-crown">' +
+          '<path d="M0.34-0.65L0.68-0.92L0.84-0.73L0.51-0.48Z" fill="#62C6D2" stroke="#392735" stroke-width="0.06" />' +
+          '<rect x="0.47" y="-0.69" width="0.115" height="0.115" fill="#E9AD55" stroke="#392735" stroke-width="0.03" />' +
+          '</g></g></svg>';
+
+        var mascotSlot = document.getElementById('mascot-slot');
+        var skinPill = document.getElementById('skin-pill');
+        var heroSubtitle = document.getElementById('hero-subtitle');
+        if (mascotSlot) mascotSlot.innerHTML = skin === 'fold' ? foldSvg : classicSvg;
+        if (skinPill) skinPill.textContent = skin === 'fold' ? 'Orb' : 'Voxy';
+        if (heroSubtitle) {
+          heroSubtitle.textContent = skin === 'fold' ? activeCopy.orb : activeCopy.voxy;
+        }
+
+        var labelEl = document.getElementById('stage-label');
+        var pctEl = document.getElementById('stage-pct');
+        var fillEl = document.getElementById('stage-fill');
+        var orbitEl = document.getElementById('orbit-fill');
+        var trackEl = document.querySelector('.track');
+        var CIRCUMFERENCE = 207.3;
+
+        function update(label, progress) {
+          var clamped = Math.max(0, Math.min(100, Number(progress) || 0));
+          if (labelEl && label) labelEl.textContent = label;
+          if (pctEl) pctEl.textContent = clamped + '%';
+          if (fillEl) fillEl.style.width = clamped + '%';
+          if (orbitEl) {
+            orbitEl.style.strokeDashoffset = String(CIRCUMFERENCE * (1 - clamped / 100));
+          }
+          if (trackEl) trackEl.setAttribute('aria-valuenow', String(clamped));
+        }
+
+        var stages = [
+          { at: 0, label: activeCopy.stages[0], pct: 26 },
+          { at: 450, label: activeCopy.stages[1], pct: 54 },
+          { at: 1050, label: activeCopy.stages[2], pct: 78 },
+          { at: 1850, label: activeCopy.stages[3], pct: 92 },
+        ];
+        stages.forEach(function (step) {
+          setTimeout(function () {
+            update(step.label, step.pct);
+          }, step.at);
+        });
+      })();
+    </script>
+  </body>
+</html>

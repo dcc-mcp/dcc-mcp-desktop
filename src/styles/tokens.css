@@ -1,8 +1,17 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 @import '@auroraview/agent-ui/styles.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Suppress transitions across the DOM tree during the single paint frame of a
+   theme/skin switch to eliminate multi-second style recalculation stalls. */
+html.dcc-theme-switching,
+html.dcc-theme-switching *,
+html.dcc-theme-switching *::before,
+html.dcc-theme-switching *::after {
+  transition: none !important;
+  animation-duration: 0.001ms !important;
+}
 
 :root {
   color-scheme: dark;
@@ -228,20 +237,24 @@ select:focus-visible {
 
 @keyframes dcc-mascot-goodbye {
   0% {
-    opacity: 1;
-    transform: translateY(0) scale(1) rotate(0deg);
+    opacity: 0;
+    transform: translateY(6px) scale(0.95);
+    filter: blur(2px);
   }
   28% {
     opacity: 1;
-    transform: translateY(-5px) scale(1.06) rotate(-10deg);
+    transform: translateY(0px) scale(1);
+    filter: blur(0px);
   }
-  52% {
+  72% {
     opacity: 1;
-    transform: translateY(-6px) scale(1.04) rotate(10deg);
+    transform: translateY(-4px) scale(1.015);
+    filter: blur(0px);
   }
   100% {
     opacity: 0;
-    transform: translateY(16px) scale(0.65) rotate(0deg);
+    transform: translateY(-10px) scale(0.94);
+    filter: blur(3px);
   }
 }
 

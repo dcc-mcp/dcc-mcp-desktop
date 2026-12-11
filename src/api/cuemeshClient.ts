@@ -3,7 +3,13 @@ import {
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
-import { discoverHostModelsNative } from './workbenchCommands';
+import {
+  captureDccLiveFrameNative,
+  discoverHostModelsNative,
+  sendDccViewportInputNative,
+  snapDccWindowNative,
+  type DccRemoteInputEventNative,
+} from './workbenchCommands';
 import {
   FEED_CACHE_STORAGE_KEY,
   FEED_PREFS_STORAGE_KEY,
@@ -2248,31 +2254,84 @@ export class CueMeshClient {
   }
 
   async getDccLiveFrame(dcc: string): Promise<DccLiveFramePayload> {
-    const resp = await fetch(
-      `${this.studioBridgeUrl}/api/dcc/live-frame?dcc=${encodeURIComponent(dcc)}`,
-    );
-    if (!resp.ok) {
+    const native = await captureDccLiveFrameNative(dcc);
+    if (native && (native.liveWindowFound || native.ok)) {
+      return native;
+    }
+    try {
+      const resp = await fetch(
+        `${this.studioBridgeUrl}/api/dcc/live-frame?dcc=${encodeURIComponent(dcc)}`,
+      );
+      if (!resp.ok) {
+        return { ok: false, dcc, liveWindowFound: false, source: 'none' };
+      }
+      return (await resp.json()) as DccLiveFramePayload;
+    } catch {
       return { ok: false, dcc, liveWindowFound: false, source: 'none' };
     }
-    return (await resp.json()) as DccLiveFramePayload;
   }
 
   async snapDccWindow(
     dcc: string,
     mode: 'snap-side-by-side' | 'focus-dcc' = 'snap-side-by-side',
   ): Promise<{ ok: boolean; dcc: string; mode?: string; title?: string; reason?: string }> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/window-snap`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dcc, mode }),
-    });
-    return (await resp.json()) as {
-      ok: boolean;
-      dcc: string;
-      mode?: string;
-      title?: string;
-      reason?: string;
-    };
+    const native = await snapDccWindowNative(dcc, mode);
+    if (native) {
+      return native;
+    }
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/window-snap`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dcc, mode }),
+      });
+      return (await resp.json()) as {
+        ok: boolean;
+        dcc: string;
+        mode?: string;
+        title?: string;
+        reason?: string;
+      };
+    } catch (error) {
+      return {
+        ok: false,
+        dcc,
+        mode,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  /**
+   * Transport-neutral remote input pass-through for DCC Live Viewport.
+   * Uses native Rust Win32 SendInput inside Tauri Desktop and falls back to
+   * HTTP `/api/dcc/viewport-input` for Web / Mobile LAN remote control.
+   */
+  async sendDccViewportInput(
+    dcc: string,
+    event: DccRemoteInputEventNative,
+  ): Promise<{ ok: boolean; dcc: string; reason?: string }> {
+    const native = await sendDccViewportInputNative(dcc, event);
+    if (native) {
+      return native;
+    }
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/viewport-input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dcc, event }),
+      });
+      if (!resp.ok) {
+        return { ok: false, dcc, reason: `HTTP ${resp.status}` };
+      }
+      return (await resp.json()) as { ok: boolean; dcc: string; reason?: string };
+    } catch (error) {
+      return {
+        ok: false,
+        dcc,
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   async getPersonalMemory(agentId = 'voxy-lead'): Promise<PersonalMemoryOverview> {

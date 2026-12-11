@@ -6,6 +6,7 @@ mod browser_webview;
 mod commands;
 mod cuemesh;
 mod cuemesh_host;
+mod dcc_viewport;
 mod debug_bridge;
 mod debug_commands;
 mod desktop_lifecycle;
@@ -23,8 +24,38 @@ mod webview_permissions;
 mod window_frame;
 mod workbench_bridge;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent, Wry};
+
+#[derive(Default)]
+struct StartupRevealState {
+    revealed: Arc<AtomicBool>,
+}
+
+fn reveal_main_window_once(revealed: &AtomicBool, app: &AppHandle<Wry>) {
+    if revealed.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    if let Some(splash) = app.get_webview_window("splashscreen") {
+        let _ = splash.close();
+    }
+    let app_for_browser = app.clone();
+    tauri::async_runtime::spawn(async move {
+        browser_webview::warm_up_embedded_browser(app_for_browser).await;
+    });
+}
+
+#[tauri::command]
+fn complete_startup(app: AppHandle<Wry>, state: tauri::State<'_, StartupRevealState>) {
+    reveal_main_window_once(&state.revealed, &app);
+}
 
 fn start_gateway_in_background<R: tauri::Runtime>(
     manager: Arc<sidecar::SidecarManager<R>>,
@@ -88,6 +119,7 @@ fn run() {
     if start_portable_launcher().unwrap_or(false) {
         return;
     }
+    window_frame::configure_debug_cdp();
     let _ = window_frame::ensure_windows_headless_console();
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
         desktop_lifecycle::SingleInstanceBootstrap::Primary(state) => state,
@@ -96,28 +128,52 @@ fn run() {
 
     let builder = tauri::Builder::default();
 
+    let was_minimized = Arc::new(AtomicBool::new(false));
+    let was_minimized_for_events = Arc::clone(&was_minimized);
+
     let app = builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
             if window.label() == "main" {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    if desktop_lifecycle::is_exiting(window.app_handle()) {
-                        return;
+                match event {
+                    WindowEvent::Resized(size) => {
+                        if size.width == 0 || size.height == 0 {
+                            was_minimized_for_events.store(true, Ordering::SeqCst);
+                        } else if was_minimized_for_events.swap(false, Ordering::SeqCst) {
+                            if let Some(ww) = window.app_handle().get_webview_window("main") {
+                                window_frame::refresh_webview2_after_restore(&ww);
+                            }
+                        }
                     }
-                    api.prevent_close();
-                    window.state::<Arc<voice::VoiceManager>>().stop_all();
-                    // If the main window is visible, notify the frontend so the user's
-                    // close preference ('ask' | 'minimize_to_tray' | 'quit_app') is honored;
-                    // if already hidden or frontend is unreachable, hide to tray safely.
-                    if window.is_visible().unwrap_or(false) {
-                        if window.emit("desktop://close-requested", ()).is_err() {
+                    WindowEvent::Focused(true) => {
+                        if was_minimized_for_events.swap(false, Ordering::SeqCst)
+                            || !window.is_minimized().unwrap_or(true)
+                        {
+                            if let Some(ww) = window.app_handle().get_webview_window("main") {
+                                window_frame::refresh_webview2_after_restore(&ww);
+                            }
+                        }
+                    }
+                    WindowEvent::CloseRequested { api, .. } => {
+                        if desktop_lifecycle::is_exiting(window.app_handle()) {
+                            return;
+                        }
+                        api.prevent_close();
+                        window.state::<Arc<voice::VoiceManager>>().stop_all();
+                        // If the main window is visible, notify the frontend so the user's
+                        // close preference ('ask' | 'minimize_to_tray' | 'quit_app') is honored;
+                        // if already hidden or frontend is unreachable, hide to tray safely.
+                        if window.is_visible().unwrap_or(false) {
+                            if window.emit("desktop://close-requested", ()).is_err() {
+                                let _ = window.hide();
+                            }
+                        } else {
                             let _ = window.hide();
                         }
-                    } else {
-                        let _ = window.hide();
                     }
+                    _ => {}
                 }
             }
         })
@@ -148,6 +204,14 @@ fn run() {
             let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
             app.manage(browser_webview::EmbeddedBrowserState::default());
+            let startup_reveal = StartupRevealState::default();
+            let reveal_flag = Arc::clone(&startup_reveal.revealed);
+            let app_for_watchdog = app.handle().clone();
+            app.manage(startup_reveal);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(6000));
+                reveal_main_window_once(&reveal_flag, &app_for_watchdog);
+            });
             app.manage(Arc::new(voice::VoiceManager::default()));
             app.manage(live_call::LiveCallState::default());
             debug_bridge::ensure_development_default();
@@ -156,8 +220,6 @@ fn run() {
                 webview_permissions::install(&window);
                 window_frame::install_windows_maximize_fix(&window);
                 window_frame::fit_main_window_to_monitor(&window);
-                let _ = window.unminimize();
-                let _ = window.show();
             }
             if let Some(tray_win) = app.get_webview_window("tray") {
                 webview_permissions::install(&tray_win);
@@ -216,8 +278,13 @@ fn run() {
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,
             browser_webview::sync_embedded_browser,
+            browser_webview::prefetch_embedded_browser,
             browser_webview::embedded_browser_action,
             browser_webview::get_browser_auth_status,
+            dcc_viewport::capture_dcc_live_frame,
+            dcc_viewport::snap_dcc_window,
+            dcc_viewport::send_dcc_viewport_input,
+            complete_startup,
             browser_webview::launch_shared_cdp_browser,
             workbench_bridge::get_ecosystem_status,
             workbench_bridge::start_ecosystem_service,

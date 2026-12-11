@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   BarChart2,
   Bell,
@@ -563,6 +564,7 @@ function RedNoteGridCard({
 }
 
 export function FeedView() {
+  const { t } = useTranslation();
   const {
     theme,
     runtimeConfig,
@@ -624,6 +626,7 @@ export function FeedView() {
   useEffect(() => {
     if (
       activeTopic !== '全部' &&
+      activeTopic !== '__favorites__' &&
       !dynamicTags.some((t) => t.enabled && t.id === activeTopic)
     ) {
       setActiveTopic('全部');
@@ -636,18 +639,33 @@ export function FeedView() {
     }
   }, [feedItems.length, feedLoading, loadFeed]);
 
+  const favoriteCount = useMemo(
+    () => feedItems.filter((item) => item.liked).length,
+    [feedItems],
+  );
+
   const visibleTopicTabs = useMemo(
     () => [
       { id: '全部', label: '为你推荐' },
+      {
+        id: '__favorites__',
+        label:
+          favoriteCount > 0
+            ? `${t('feed.favoritesTab', 'Saved')} (${favoriteCount})`
+            : t('feed.favoritesTab', 'Saved'),
+      },
       ...dynamicTags
         .filter((t) => t.enabled)
         .map((t) => ({ id: t.id, label: t.label })),
     ],
-    [dynamicTags],
+    [dynamicTags, favoriteCount],
   );
 
   const filteredItems = useMemo(
-    () => filterFeedItemsByTopic(feedItems, activeTopic, dynamicTags),
+    () =>
+      activeTopic === '__favorites__'
+        ? feedItems.filter((item) => item.liked)
+        : filterFeedItemsByTopic(feedItems, activeTopic, dynamicTags),
     [feedItems, activeTopic, dynamicTags],
   );
 
@@ -1080,15 +1098,27 @@ export function FeedView() {
           </div>
         ) : filteredItems.length === 0 ? (
           <div className="space-y-3 py-16 text-center text-[13.5px] text-[var(--dcc-muted)]">
-            <div>当前标签暂无匹配动态，可点击刷新实时拉取或调整动态标签关键词。</div>
-            <button
-              type="button"
-              onClick={() => void loadFeed(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
-            >
-              <RefreshCw size={12.5} />
-              <span>立即实时拉取</span>
-            </button>
+            <div>
+              {activeTopic === '__favorites__'
+                ? t(
+                    'feed.emptyFavorites',
+                    'No saved items yet. Click the bookmark icon on any card to save it and sync to Agent memory.',
+                  )
+                : t(
+                    'feed.emptyTopic',
+                    'No matching items for this topic. Refresh to fetch live updates or adjust your topic tags.',
+                  )}
+            </div>
+            {activeTopic !== '__favorites__' && (
+              <button
+                type="button"
+                onClick={() => void loadFeed(true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+              >
+                <RefreshCw size={12.5} />
+                <span>{t('feed.fetchNow', 'Fetch Live Now')}</span>
+              </button>
+            )}
           </div>
         ) : isXLayout ? (
           <div className="pb-12">

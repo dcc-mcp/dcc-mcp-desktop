@@ -201,7 +201,28 @@
     "mentionHeaderFiles": "ワークスペース & DCC ファイル",
     "mentionHeaderDccs": "稼働中 DCC インスタンス",
     "mentionHeaderAgents": "専門 Agent に委譲",
-    "mentionHeaderSkills": "インストール済みスキル (~/.agents/skills)"
+    "mentionHeaderSkills": "インストール済みスキル (~/.agents/skills)",
+    "plusAddSection": "追加",
+    "plusFilesAndFolders": "ファイルとフォルダ",
+    "plusWorkspaceBadge": "ワークスペース",
+    "plusLocalFiles": "ローカルディスクからファイルを追加…",
+    "plusUploadImage": "参考スクリーンショット / 画像をアップロード…",
+    "plusGoals": "目標",
+    "plusGoalsHint": "継続的に追う目標を設定",
+    "planModeOnToast": "プラン承認モードを有効にしました（書き込み前に確認）",
+    "planModeOffToast": "自動実行モードに戻しました",
+    "plusPlanMode": "プランモード",
+    "plusPlanModeHint": "先に計画して段階承認",
+    "plusThreadsSection": "過去のスレッドを参照",
+    "attachedThreadToast": "スレッド「{{title}}」を参照しました",
+    "untitledThread": "無題のスレッド",
+    "threadAttachedBadge": "参照済み",
+    "threadBadge": "スレッド",
+    "plusTabsSection": "ブラウザタブ",
+    "attachedTabToast": "タブ「{{title}}」を参照しました",
+    "plusSkillsSection": "プラグインとスキル",
+    "boundSkillToast": "スキル ${{id}} を紐付けました",
+    "openPluginsCenter": "プラグイン＆スキルセンターを開く…"
   },
   "rightPane": {
     "diffTab": "変更",
@@ -459,7 +480,8 @@
     "startingSubtitle": "CueMesh コントロールプレーンと DCC-MCP ゲートウェイを起動しています…",
     "syncingBanner": "最新の会話とワークスペースを同期中…",
     "goodbyeTitle": "またね",
-    "goodbyeSubtitle": "Agent のメモリを保存してローカルサービスを終了しています…"
+    "goodbyeSubtitle": "Agent のメモリを保存してローカルサービスを終了しています…",
+    "goodbyeTitleOrb": "Orb はひと休みします、また次回"
   },
   "ringtone": {
     "title": "通話メロディ",
@@ -619,5 +641,38 @@
     "saving": "保存中…",
     "savedToast": "音声・実行モデル設定を保存しました",
     "saveError": "音声設定の保存に失敗しました"
+  },
+  "viewport": {
+    "capturedToChat": "{{dcc}} ビューポートフレームをチャット入力欄にキャプチャしました",
+    "remoteControlOnToast": "{{dcc}} リモート操作パススルーを有効にしました",
+    "remoteControlOffToast": "閲覧・ズームモードに戻しました",
+    "remoteControlTooltip": "クリック・ドラッグ・スクロール・ショートカットを対象 DCC ウィンドウに直接送信します",
+    "controlling": "操作中",
+    "remoteControl": "リモート操作",
+    "zoomOut": "縮小",
+    "resetZoom": "ズームとパンをリセット (100%)",
+    "zoomIn": "拡大",
+    "fitWindow": "ウィンドウに合わせる",
+    "pauseStream": "DWM ライブストリームを一時停止",
+    "resumeStream": "DWM ライブストリームを再開",
+    "paused": "一時停止",
+    "magneticSnapTooltip": "ネイティブ DCC ウィンドウを画面右 62% にスナップ分割します",
+    "magneticSnap": "スナップ分割",
+    "focusWindow": "対象 DCC ウィンドウを前面に表示",
+    "captureToChat": "キャプチャ",
+    "connecting": "非侵入 DWM ストリームで {{dcc}} ビューポートに接続中…",
+    "streamActive": "● DWM ライブストリーム · {{title}} (PID {{pid}})",
+    "snapshotFallback": "○ {{dcc}} 前面ウィンドウ未検出 · 最新スナップショット表示 ({{name}})",
+    "remoteActiveHint": "リモート操作有効 · クリック/ドラッグ/スクロール/ショートカット送信中 · Ctrl+ホイールでズーム",
+    "viewHint": "Ctrl+ホイールでズーム · 拡大時にドラッグ移動 · 「リモート操作」で入力パススルー",
+    "noWindowTitle": "{{dcc}} ウィンドウが見つかりません",
+    "noWindowDesc": "{{dcc}} を起動すると Windows DWM 経由でライブビューポートを自動表示します。"
+  },
+  "feed": {
+    "favoritesTab": "保存済み",
+    "emptyFavorites": "保存済みの項目はありません。カードのブックマークから保存しエージェント記憶に同期できます。",
+    "emptyTopic": "このトピックに一致する項目がありません。更新するかタグを調整してください。",
+    "fetchNow": "今すぐ取得",
+    "savedToMemoryToast": "保存してエージェント記憶に同期しました"
   }
 }

@@ -82,8 +82,8 @@ test('1-to-1 Tauri window, capability, and 4-sidecar packaging contract', async 
     );
     const htmlFile = String(win.url || 'index.html').split('?')[0];
     assert.ok(
-      existsSync(path.join(root, htmlFile)),
-      `window "${win.label}" entry HTML "${htmlFile}" must exist at repository root`,
+      existsSync(path.join(root, htmlFile)) || existsSync(path.join(root, 'public', htmlFile)),
+      `window "${win.label}" entry HTML "${htmlFile}" must exist at repository root or public/`,
     );
   }
 

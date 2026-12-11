@@ -527,10 +527,10 @@ export function PersonalAgentProfileModal() {
       </button>
 
       {/* Avatar + Name + Calm Muse Micro-Status Header */}
-      <div className="flex shrink-0 flex-col items-center px-5 pb-3.5 pt-6">
+      <div className="flex shrink-0 flex-col items-center px-5 pb-3 pt-5">
         <div className="relative">
-          <div className="grid h-[84px] w-[84px] place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
-            <VoxyAvatar skin={skin} size={58} animated active={isAgentBusy} />
+          <div className="grid h-[86px] w-[86px] place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
+            <VoxyAvatar skin={skin} size={76} animated active={isAgentBusy} />
           </div>
           <button
             type="button"
@@ -540,9 +540,9 @@ export function PersonalAgentProfileModal() {
               showToast(`✓ 已切换 ${agentName} 形象皮肤`);
             }}
             title={`切换 ${agentName} 形象皮肤`}
-            className="absolute bottom-0 right-0 grid h-[26px] w-[26px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            className="absolute bottom-0 right-0 grid h-[24px] w-[24px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
-            <Pencil size={12} />
+            <Pencil size={11.5} />
           </button>
         </div>
 
@@ -552,7 +552,7 @@ export function PersonalAgentProfileModal() {
               e.preventDefault();
               void handleSaveAgentName();
             }}
-            className="mt-2.5 flex items-center gap-1.5"
+            className="mt-2 flex items-center gap-1.5"
           >
             <input
               autoFocus
@@ -570,7 +570,7 @@ export function PersonalAgentProfileModal() {
               setRenaming(true);
             }}
             title="点击自定义 Personal Agent 名称"
-            className="mt-2.5 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[16px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+            className="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[15px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
           >
             <span>{agentName}</span>
           </button>

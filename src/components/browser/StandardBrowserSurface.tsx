@@ -144,10 +144,31 @@ export function StandardBrowserSurface({
       activeUrl,
   );
 
-  // Sync exact native child WebView2 bounds in Tauri Desktop
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+
+  // Hide native child WebView2 only when StandardBrowserSurface actually unmounts,
+  // never on in-place URL navigation or theme toggles (which caused flicker & multi-second stalls).
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    return () => {
+      void syncEmbeddedBrowser({
+        url: 'about:blank',
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        visible: false,
+        theme: themeRef.current,
+      });
+    };
+  }, []);
+
+  // Sync exact native child WebView2 bounds & URL in Tauri Desktop (rAF-throttled ResizeObserver)
   useEffect(() => {
     if (!isTauriRuntime()) return;
 
+    let rafId = 0;
     const syncBounds = () => {
       const el = containerRef.current;
       if (!el || !shouldMountNativeKernel) {
@@ -158,7 +179,7 @@ export function StandardBrowserSurface({
           width: 0,
           height: 0,
           visible: false,
-          theme,
+          theme: themeRef.current,
         });
         return;
       }
@@ -170,28 +191,28 @@ export function StandardBrowserSurface({
         width: Math.max(0, Math.round(rect.width)),
         height: Math.max(0, Math.round(rect.height)),
         visible: rect.width > 40 && rect.height > 40,
-        theme,
+        theme: themeRef.current,
+      });
+    };
+
+    const scheduleSync = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        syncBounds();
       });
     };
 
     syncBounds();
-    const ro = new ResizeObserver(() => syncBounds());
+    const ro = new ResizeObserver(scheduleSync);
     if (containerRef.current) ro.observe(containerRef.current);
-    window.addEventListener('resize', syncBounds);
+    window.addEventListener('resize', scheduleSync);
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       ro.disconnect();
-      window.removeEventListener('resize', syncBounds);
-      void syncEmbeddedBrowser({
-        url: activeUrl || 'about:blank',
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-        visible: false,
-        theme,
-      });
+      window.removeEventListener('resize', scheduleSync);
     };
-  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed, theme]);
+  }, [shouldMountNativeKernel, activeUrl, rightPaneCollapsed]);
 
   // Sync live color scheme immediately when the user toggles Light / Dark theme.
   useEffect(() => {
@@ -573,7 +594,7 @@ export function StandardBrowserSurface({
             />
           </div>
         ) : (
-          !shouldMountNativeKernel && (
+          !shouldMountNativeKernel && !isTauriRuntime() && (
             <iframe
               ref={iframeRef}
               key={`${activeUrl}-${reloadNonce}`}
