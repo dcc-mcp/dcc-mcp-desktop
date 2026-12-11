@@ -703,5 +703,24 @@
     "oneTimeBadge": "One-time · {{secs}}s",
     "cookieHint": "Scanning redeems the one-time ticket and issues a 12-hour HttpOnly session cookie — no manual token entry required.",
     "copyLink": "Copy Link"
+  },
+  "cloudRelay": {
+    "saveError": "Failed to save Cloud Relay configuration",
+    "title": "4G / 5G Cloud Relay Reverse Tunnel (Zero Public IP)",
+    "connected": "Connected",
+    "connecting": "Connecting",
+    "disabled": "Disabled",
+    "reconnect": "Reconnect",
+    "disableTunnel": "Disable Relay",
+    "enableTunnel": "Enable Reverse Tunnel",
+    "description": "Opens an outbound encrypted WebSocket from this workstation to CueMesh Cloud Relay (no router port forwarding required), securely mapping the single-port Web workbench, live SSE stream, and interactive artifacts to /r/{{nodeId}}/.",
+    "urlLabel": "Cloud Relay URL (HTTP / HTTPS / WSS)",
+    "tokenLabel": "Relay Auth Token",
+    "tokenSavedHint": "(saved, leave blank to keep)",
+    "tokenOptionalHint": "(optional / default HMAC)",
+    "nodeLabel": "Workstation Node Alias",
+    "nodePlaceholder": "Primary DCC Workstation",
+    "save": "Save",
+    "publicEntry": "Public Mobile Entry:"
   }
 }

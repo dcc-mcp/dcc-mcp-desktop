@@ -44,7 +44,7 @@ import type { DetectedDcc } from '../../../types/dcc';
 import type { SidecarLog } from '../../../types/gateway';
 
 /**
- * Unified DCC-MCP Gateway Center embedded inside the Plugins (`插件`) view.
+ * Unified DCC-MCP Gateway Center embedded inside the Plugins view.
  *
  * Consolidates Gateway Runtime lifecycle (start/stop/restart/profiles/logs),
  * parameterized live DCC instances & local bridge installation, backup-first

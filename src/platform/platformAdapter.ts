@@ -225,7 +225,7 @@ export function resolveWorkbenchEntrySurface(options?: {
     return 'personal';
   }
 
-  // Gateway Center is now unified inside MainWorkbench -> Plugins (`插件 > 网关中心`).
+  // Gateway Center is now unified inside MainWorkbench -> Plugins (Plugins > Gateway Center).
   // Always boot into DCC Buddy MainWorkbench (`'personal'`) even if older localStorage cached `'gateway'`.
   void isTauri;
   void pathname;

@@ -68,7 +68,7 @@ import { gatewayUrlMatchesLocalSidecar } from '../../api/gatewayRoute';
 import type { GatewayCallEvent, GatewayRuntimeStatus, SidecarLog, SidecarStatus } from '../../types/gateway';
 
 // ============================================================================
-// 1. 核心数据集：CLI + MCP 双通道 Agent / 原生协议 DCC 实例 / 五维插件与市场
+// 1. Core datasets: CLI + MCP dual-channel Agents / native-protocol DCC instances / plugins & marketplace
 // ============================================================================
 
 const INITIAL_AGENTS = [
@@ -180,7 +180,7 @@ const INITIAL_AGENTS = [
     descConnected: '已注入 CLI 技能目录 · 支持多窗口指定实例调用',
     descUnconnected: '未接入 · 使用 Gemini CLI 默认配置',
   },
-  // 未接入 Agents
+  // Unconnected Agents
   {
     id: 'claude-desktop',
     name: 'Claude Desktop',
@@ -238,7 +238,7 @@ const INITIAL_AGENTS = [
 ];
 
 // ============================================================================
-// 2. 极简原子 UI 组件 (Magpie 原生开关 / 徽标 / 工程视口线框)
+// 2. Minimal atomic UI primitives (native toggle switch / badges / viewport wireframe)
 // ============================================================================
 
 function MagpieToggle({ checked, onChange, disabled = false, size = 'md' }) {
@@ -271,7 +271,7 @@ function MagpieToggle({ checked, onChange, disabled = false, size = 'md' }) {
   );
 }
 
-// 极简飞鸟/节点几何标识 (致敬 Magpie 顶栏小图标但代表 dcc-mcp 汇聚网关)
+// Minimalist node/hub geometric emblem representing the dcc-mcp gateway
 function DccMcpGlyph({ size = 16 }) {
   return (
     <img
@@ -297,9 +297,9 @@ function StatusDot({ state = 'connected' }) {
   return <span className={`inline-block w-[7px] h-[7px] rounded-full shrink-0 ${cls}`} />;
 }
 
-// 中心圆环贝塞尔汇聚路由图 (同时用于托盘小窗口与主窗口路由页，1:1 复刻 Magpie 曲线拓扑)
+// Center hub Bezier routing topology (shared by tray popover and main window routing view)
 function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false, onSelectNode }) {
-  // SVG 坐标系：346 x 154 (紧凑托盘尺寸) 或 760 x 230 (主窗口展开尺寸)
+  // SVG coordinate space: 346x154 (compact tray) or 760x230 (expanded main window)
   const isRunning = lifecycleState === 'running';
   const isFailed = lifecycleState === 'failed';
   const isCompleted = lifecycleState === 'completed';
@@ -307,9 +307,9 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
   if (compact) {
     return (
       <div className="relative w-full h-[156px] bg-[#1c1c20] border border-[#28282d] rounded-[12px] overflow-hidden select-none">
-        {/* 底层贝塞尔曲线 SVG */}
+        {/* Background Bezier curves SVG */}
         <svg viewBox="0 0 350 156" className="absolute inset-0 w-full h-full pointer-events-none">
-          {/* 左侧 3 个 Agent 到中心圆环 (cx=175, cy=78, r=21) */}
+          {/* Left 3 Agents to center hub (cx=175, cy=78, r=21) */}
           <path
             d="M 134 36 C 150 36, 146 72, 154 76"
             fill="none"
@@ -329,8 +329,8 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
             strokeWidth={isFailed ? '1.5' : '1.2'}
           />
 
-          {/* 中心圆环到右侧 3 个目标 DCC 实例 */}
-          {/* 顶部目标: Blender 4.2 */}
+          {/* Center hub to right 3 target DCC instances */}
+          {/* Top target: Blender 4.2 */}
           <path
             d="M 196 75 C 208 75, 206 42, 220 42"
             fill="none"
@@ -341,7 +341,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
             <circle cx="209" cy="56" r="3.5" fill="#3b82f6" stroke="#1c1c20" strokeWidth="1.2" />
           )}
 
-          {/* 中部目标: dcc-cua · ZBrush */}
+          {/* Middle target: dcc-cua · ZBrush */}
           <path
             d="M 196 78 L 220 78"
             fill="none"
@@ -349,7 +349,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
             strokeWidth="1.2"
           />
 
-          {/* 底部目标: Unreal 5.4 (Failed 时复刻 × 红色异常连线) */}
+          {/* Bottom target: Unreal 5.4 (renders red error marker when failed) */}
           <path
             d="M 196 81 C 208 81, 206 114, 220 114"
             fill="none"
@@ -362,7 +362,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
           )}
         </svg>
 
-        {/* 左列：调用方 Agent 胶囊 */}
+        {/* Left column: caller Agent pills */}
         <div className="absolute left-3 top-0 bottom-0 flex flex-col justify-center gap-2.5 w-[122px]">
           <button
             onClick={() => onSelectNode && onSelectNode('codex')}
@@ -397,7 +397,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
           </button>
         </div>
 
-        {/* 中心圆环：DCCMCP 本地守护进程网关 */}
+        {/* Center hub: local DCCMCP daemon gateway */}
         <button
           title={`DCCMCP Server (127.0.0.1:${gatewayPort || '未配置'} · 统一汇聚 CLI Shim 与 MCP)`}
           onClick={() => onSelectNode && onSelectNode('server')}
@@ -406,7 +406,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
           <DccMcpGlyph size={17} />
         </button>
 
-        {/* 右列：非 MCP 软件原生实例胶囊 */}
+        {/* Right column: native non-MCP DCC instance pills */}
         <div className="absolute right-3 top-0 bottom-0 flex flex-col justify-center gap-2.5 w-[128px]">
           <button
             onClick={() => onSelectNode && onSelectNode('blender-01')}
@@ -455,11 +455,11 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
     );
   }
 
-  // 主窗口宽幅版：中心圆环汇聚路由图 (展示 CLI Shim vs MCP Shim -> DCCMCP Server -> Socket/RPC/CUA)
+  // Wide main-window hub routing graph (CLI Shim vs MCP Shim -> DCCMCP Server -> Socket/RPC/CUA)
   return (
     <div className="relative w-full h-[256px] bg-[#161619] border border-[#26262b] rounded-[12px] overflow-hidden select-none">
       <svg viewBox="0 0 820 256" className="absolute inset-0 w-full h-full pointer-events-none">
-        {/* 左 -> 中 4 条曲线 */}
+        {/* Left -> Center 4 curves */}
         {[46, 98, 154, 208].map((y, i) => {
           const activeBlue = i === 0 && isRunning;
           const activeRed = i === 2 && isFailed;
@@ -474,7 +474,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
           );
         })}
 
-        {/* 中 -> 右 4 条曲线 */}
+        {/* Center -> Right 4 curves */}
         {[46, 98, 154, 208].map((y, i) => {
           const activeBlue = i === 0 && isRunning;
           const activeGreen = i === 0 && isCompleted;
@@ -502,7 +502,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
         })}
       </svg>
 
-      {/* 左列：Agent + 接入通道标签 (CLI Shim vs MCP Bridge) */}
+      {/* Left column: Agent + channel badge (CLI Shim vs MCP Bridge) */}
       <div className="absolute left-5 top-0 bottom-0 w-[232px] flex flex-col justify-center gap-3">
         {[
           { id: 'codex', name: 'Codex', mode: 'CLI Shim · dccmcp exec', highlight: isRunning ? 'blue' : null },
@@ -529,7 +529,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
         ))}
       </div>
 
-      {/* 中心节点：DCCMCP Server 常驻守护进程 */}
+      {/* Center node: resident DCCMCP Server daemon */}
       <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center">
         <button
           onClick={() => onSelectNode && onSelectNode('server')}
@@ -541,7 +541,7 @@ function CircularHubRoutingGraph({ lifecycleState, gatewayPort, compact = false,
         <span className="mt-1.5 text-[11px] font-mono text-[#71717a]">DCCMCP Server</span>
       </div>
 
-      {/* 右列：目标软件实例及非 MCP 私有通信协议 */}
+      {/* Right column: target DCC instances and native protocols */}
       <div className="absolute right-5 top-0 bottom-0 w-[236px] flex flex-col justify-center gap-3">
         {[
           { id: 'blender-01', label: 'Blender 4.2 #1', proto: 'Python Socket :51231', state: isRunning ? 'running' : 'connected' },
@@ -584,7 +584,7 @@ function ViewportWireframePreview() {
 }
 
 // ============================================================================
-// 3. 托盘小窗口组件 (1:1 复刻 Magpie 托盘悬浮窗设计)
+// 3. System tray popover component
 // ============================================================================
 
 function TrayMiniWindow({
@@ -613,7 +613,7 @@ function TrayMiniWindow({
 
   return (
     <div className="w-[388px] h-[576px] bg-[#161618] border border-[#2b2b31] rounded-[16px] shadow-2xl flex flex-col overflow-hidden text-[#f4f4f5] select-none">
-      {/* 1. 顶栏: 品牌 + 刷新与设置图标 */}
+      {/* 1. Header: brand + refresh & settings icons */}
       <div className="h-[46px] px-4 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
           <DccMcpGlyph size={18} />
@@ -646,7 +646,7 @@ function TrayMiniWindow({
         </div>
       </div>
 
-      {/* 2. 四段式胶囊导航栏: Agent 6 | 实例 4 | 技能 144 | 路由 */}
+      {/* 2. Four-segment pill navigation: Agents | Instances | Skills | Routes */}
       <div className="px-4 pb-2.5 shrink-0">
         <div className="grid grid-cols-4 gap-1 bg-[#131315] p-1 rounded-[10px] border border-[#222227]">
           {[
@@ -673,9 +673,9 @@ function TrayMiniWindow({
         </div>
       </div>
 
-      {/* 3. 主体可切换内容区 */}
+      {/* 3. Switchable main content area */}
       <div className="flex-1 overflow-y-auto px-4 space-y-2.5 pb-2">
-        {/* === TAB: 路由 (默认核心视图，1:1 对齐截图) === */}
+        {/* === TAB: Routes (default view) === */}
         {miniTab === 'route' && (
           <>
             {/* Recent gateway events */}
@@ -694,7 +694,7 @@ function TrayMiniWindow({
               </button>
             </div>
 
-            {/* 中心圆环贝塞尔汇聚路由卡片 */}
+            {/* Center hub Bezier routing card */}
             <CircularHubRoutingGraph
               compact
               lifecycleState={lifecycleState}
@@ -702,7 +702,7 @@ function TrayMiniWindow({
               onSelectNode={() => onOpenMain('topology')}
             />
 
-            {/* 实时执行流滚动卡片 (双行结构，复刻截图样式) */}
+            {/* Live execution trace feed card (two-line rows) */}
             <div className="bg-[#1c1c20] border border-[#28282d] rounded-[12px] divide-y divide-[#25252a] overflow-hidden">
               {feedItems.length === 0 && <p className="px-3.5 py-3 text-[12px] text-[#8b8b93]">暂无网关事件</p>}
               {feedItems.map((item) => (
@@ -711,7 +711,7 @@ function TrayMiniWindow({
                   onClick={() => onSelectFeedItem(item)}
                   className="px-3.5 py-2.5 hover:bg-[#222227] transition-colors cursor-pointer space-y-1"
                 >
-                  {/* 第一行: Agent 图标 + 名称 + 暗色胶囊命令标签 + 右侧时间戳 */}
+                  {/* Row 1: Agent icon + name + dark command pill + timestamp */}
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">
                       <span
@@ -728,7 +728,7 @@ function TrayMiniWindow({
                     <span className="font-mono text-[11px] text-[#71717a] shrink-0">{item.time}</span>
                   </div>
 
-                  {/* 第二行: 箭头 + 目标软件执行描述 + 右侧耗时/重试 */}
+                  {/* Row 2: arrow + target execution summary + latency/retry */}
                   <div className="flex items-center justify-between gap-2 text-[12px] pl-0.5">
                     <div className="flex items-center gap-1.5 min-w-0 truncate">
                       <span
@@ -777,7 +777,7 @@ function TrayMiniWindow({
           </>
         )}
 
-        {/* === TAB: Agent 快捷开关列表 === */}
+        {/* === TAB: Agent quick-toggle list === */}
         {miniTab === 'agents' && (
           <div className="bg-[#1c1c20] border border-[#28282d] rounded-[12px] divide-y divide-[#25252a]">
             {agents.slice(0, 7).map((ag) => (
@@ -797,7 +797,7 @@ function TrayMiniWindow({
           </div>
         )}
 
-        {/* === TAB: 实例 (运行中 DCC 软件窗口与协议) === */}
+        {/* === TAB: Instances (running DCC windows and protocols) === */}
         {miniTab === 'instances' && (
           <div className="bg-[#1c1c20] border border-[#28282d] rounded-[12px] divide-y divide-[#25252a]">
             {dccInstances.length === 0 ? (
@@ -833,7 +833,7 @@ function TrayMiniWindow({
           </div>
         )}
 
-        {/* === TAB: 技能 144 (快捷检索按需 CLI Skills) === */}
+        {/* === TAB: Skills (on-demand CLI skill search) === */}
         {miniTab === 'skills' && (
           <div className="space-y-2">
             <div className="relative">
@@ -871,7 +871,7 @@ function TrayMiniWindow({
         )}
       </div>
 
-      {/* 4. 底部操作栏: 打开主窗口 | 退出 (1:1 复刻截图右下角) */}
+      {/* 4. Footer action bar: Open Main Window | Quit */}
       <div className="h-[40px] px-4 border-t border-[#232328] flex items-center justify-between text-[12.5px] shrink-0 bg-[#151517]">
         <span className="font-mono text-[11px] text-[#63636b]">127.0.0.1:{gatewayPort || '未配置'}</span>
         <div className="flex items-center gap-4">
@@ -894,7 +894,7 @@ function TrayMiniWindow({
 }
 
 // ============================================================================
-// 4. 顶层主应用 (支持「托盘小窗口模式」、「主窗口模式」及「主窗+右下角悬浮托盘双开」)
+// 4. Top-level Gateway Center app (supports tray, main window, and docked preview modes)
 // ============================================================================
 
 export default function App() {
@@ -953,12 +953,12 @@ export default function App() {
     return stopBuddy;
   }, [connectBuddy]);
 
-  // 窗口展示模式: 'main' (主窗口) | 'tray' (独立系统托盘模式)
+  // Window display mode: 'main' (main window) | 'tray' (standalone tray popover)
   const [windowMode, setWindowMode] = useState('main');
-  // 在主窗口右下角同时叠加悬浮小窗口预览，方便直观对照两套窗口实时同步
+  // Overlay a floating tray preview in the bottom-right corner to inspect live sync
   const [floatingTrayOpen] = useState(false);
 
-  // 主窗口左侧路由: 'agents' | 'dcc' | 'artifacts' | 'topology' | 'daemon' | 'plugins' | 'traces'
+  // Main window sidebar routes: 'agents' | 'dcc' | 'artifacts' | 'topology' | 'daemon' | 'plugins' | 'traces'
   const [navigation, setNavigation] = useState({ active: 'agents', visitedDcc: false });
   const { active: activeNav, visitedDcc } = navigation;
   const setActiveNav = useCallback((active: string) => {
@@ -1058,7 +1058,7 @@ export default function App() {
     }
   }, [buddySessions, gatewayEvents, gatewayRuntime]);
 
-  // 核心业务状态（实况实例与产物均来自网关实时状态，插件目录来自统一 DCC Catalog）
+  // Core state (live instances and artifacts from gateway; plugin catalog from unified DCC Catalog)
   const liveGatewayInstances = useGatewayStore((state) => state.instances);
   const [agents, setAgents] = useState(INITIAL_AGENTS);
   const [unconnectedFolded, setUnconnectedFolded] = useState(false);
@@ -1135,7 +1135,7 @@ export default function App() {
 
   const [pluginSearch, setPluginSearch] = useState('');
 
-  // 检视抽屉与安装引导弹窗
+  // Inspector drawer and install guide modal
   const [inspectedAgentId, setInspectedAgentId] = useState(null);
   const [inspectedLineage, setInspectedLineage] = useState(null);
   const [selectedTopologyNode, setSelectedTopologyNode] = useState(null);
@@ -1222,7 +1222,7 @@ export default function App() {
          ==================================================================== */}
       {windowMode === 'tray' ? (
         <div className="flex-1 relative bg-[#0d0d0f] flex flex-col justify-between overflow-hidden">
-          {/* 右下角悬浮托盘小窗口主体 */}
+          {/* Bottom-right floating tray popover */}
           <div className="flex-1 flex items-center justify-center sm:items-end sm:justify-end sm:pr-6 sm:pb-3">
             <TrayMiniWindow
               lifecycleState={lifecycleState}
@@ -1241,7 +1241,7 @@ export default function App() {
             />
           </div>
 
-          {/* 拟真极简系统托盘任务栏 (复刻截图底部任务栏) */}
+          {/* Simulated minimal system tray taskbar */}
           <div className="h-[42px] px-5 bg-[#121215] border-t border-[#222227] flex items-center justify-between text-[12px] text-[#a1a1aa] shrink-0">
             <div className="flex items-center gap-3 text-[11.5px] text-[#71717a]">
               <span>Blender 4.2 [char_rig.blend]</span>
@@ -1274,12 +1274,12 @@ export default function App() {
         <div className="flex-1 flex min-h-0 bg-[#1b1b1e] relative">
           <aside aria-label="DCC-MCP 导航" className="flex w-14 shrink-0 select-none flex-col justify-between border-r border-[#29292e] bg-[#171719]">
             <div className="overflow-y-auto">
-              {/* 顶部客户端标识 + 最小化至托盘按钮 */}
+              {/* Header brand identity + minimize-to-tray button */}
               <div className="flex h-[46px] items-center justify-center">
                 <DccMcpGlyph size={17} />
               </div>
 
-              {/* 侧边栏分组菜单 */}
+              {/* Grouped sidebar navigation */}
               <div className="space-y-0.5 px-2.5 py-2">
                       {[
                         { id: 'agents', label: 'Agent 接入', icon: Cpu },
@@ -1310,7 +1310,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* 侧边栏底部：常驻 Server + CLI Shim 就绪状态 */}
+            {/* Sidebar footer: resident Server + CLI Shim readiness */}
             <div className="p-2.5 border-t border-[#222227] space-y-1">
               <button
                 onClick={() => setActiveNav('daemon')}
@@ -1325,9 +1325,9 @@ export default function App() {
             </div>
           </aside>
 
-          {/* 右侧主内容区 */}
+          {/* Right primary content area */}
           <div className="flex-1 flex flex-col min-w-0 bg-[#1b1b1e]">
-            {/* 主窗口顶部面包屑栏 */}
+            {/* Main window top breadcrumb bar */}
             {activeNav !== 'agents' && activeNav !== 'teams' && <header className="h-[46px] px-7 border-b border-[#232328] flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 text-[12.5px]">
                 <span className="text-[#71717a]">{navTitleMap[activeNav]?.[0]}</span>
@@ -1354,7 +1354,7 @@ export default function App() {
               </button>)}
             </nav>}
 
-            {/* 主内容滚动区 */}
+            {/* Main scrollable content area */}
             <main className={isWorkspace ? 'flex min-h-0 flex-1 overflow-hidden' : 'flex-1 overflow-y-auto'}>
               <div className={isWorkspace ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'max-w-[940px] mx-auto px-8 py-6 pb-24'}>
                 {/* ==========================================================
@@ -1400,7 +1400,7 @@ export default function App() {
                       </button>
                     </div>
 
-                    {/* 已接入列表 */}
+                    {/* Connected list */}
                     <div className="border-t border-[#242429] divide-y divide-[#242429]">
                       {connectedAgents.map((ag) => (
                         <div
@@ -1438,7 +1438,7 @@ export default function App() {
                             </div>
                           </div>
 
-                          {/* 右侧：接入通道下拉 + 暴露能力集下拉 + Magpie 拨动开关 */}
+                          {/* Right: channel selector + capability scope selector + toggle switch */}
                           <div className="flex items-center gap-2.5 shrink-0" onClick={(e) => e.stopPropagation()}>
                             <div className="relative">
                               <select
@@ -1472,7 +1472,7 @@ export default function App() {
                       ))}
                     </div>
 
-                    {/* 中间收起分割条 */}
+                    {/* Collapsible section divider */}
                     <div className="py-3 flex items-center justify-center">
                       <button
                         onClick={() => setUnconnectedFolded(!unconnectedFolded)}
@@ -1483,7 +1483,7 @@ export default function App() {
                       </button>
                     </div>
 
-                    {/* 未接入列表 */}
+                    {/* Unconnected list */}
                     {!unconnectedFolded && availableAgents.length > 0 && (
                       <div>
                         <div className="text-[11.5px] text-[#63636b] mb-2">未接入</div>
@@ -1598,7 +1598,7 @@ export default function App() {
                       </div>
                     </section>
 
-                    {/* 三段连接机制对照说明卡片 */}
+                    {/* Three-column connection mechanism comparison cards */}
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12px]">
                       <div className="p-3.5 rounded-[8px] bg-[#1a1a1e] border border-[#26262c] space-y-1">
                         <div className="font-medium text-[#f4f4f5]">1. Agent 侧调用入口</div>
@@ -1946,7 +1946,7 @@ export default function App() {
             </main>
           </div>
 
-          {/* 右下角实时联动悬浮小窗口预览 (可在主窗口内直观看到托盘小窗同步跳动) */}
+          {/* Bottom-right live-synced floating tray preview */}
           {floatingTrayOpen && (
             <div className="hidden xl:block fixed right-5 bottom-4 z-30">
               <TrayMiniWindow

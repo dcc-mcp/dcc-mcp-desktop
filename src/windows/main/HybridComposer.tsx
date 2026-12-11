@@ -340,7 +340,7 @@ export function HybridComposer() {
     el.style.height = `${Math.min(nextScrollHeight, 180)}px`;
   }, [composerText]);
 
-  // Searchable 43-DCC Catalog + Live Running Instances list inside `+` -> `DCC 环境`
+  // Searchable 43-DCC Catalog + Live Running Instances list inside `+` -> DCC Environment
   const filteredDccPicker = useMemo(() => {
     const q = dccFilterQuery.trim().toLowerCase();
     const live = instances.filter(
@@ -831,7 +831,7 @@ export function HybridComposer() {
           </div>
         )}
 
-        {/* Codex + Dots Signature Docked `◎ 进行中的目标` Bar attached seamlessly above Composer */}
+        {/* Docked active goals bar attached above the composer */}
         {showDockedOngoingGoal && primaryOngoingGoal && (
           <div
             data-testid="codex-ongoing-goal-bar"

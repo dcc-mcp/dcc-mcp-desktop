@@ -53,7 +53,7 @@ function inferDocBadgeMeta(nameOrExt: string): {
 }
 
 /**
- * Visual Document & Attachment Preview Card (Matches 图三 `Hermes 智能体同事培训大纲 · DOCX`
+ * Visual Document & Attachment Preview Card (matches document attachment preview layout
  * and Codex Screenshot 5 `public-repos-20261207.csv`!)
  */
 export function DocumentPreviewCard({
@@ -137,7 +137,7 @@ export function DocumentPreviewCard({
       title={`点击在右侧内置容器中展开阅读 ${name}`}
       className="group/doc my-2 flex w-[264px] max-w-full flex-col overflow-hidden rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-left transition-all hover:border-[var(--dcc-border-strong)]"
     >
-      {/* Miniature Paper / Document Thumbnail Window (Matches 图三) */}
+      {/* Miniature Paper / Document Thumbnail Window */}
       <div className="flex h-[116px] w-full flex-col justify-between overflow-hidden border-b border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] p-3">
         <div className="space-y-1.5">
           <div className="truncate text-[12px] font-bold tracking-[-0.01em] text-[var(--dcc-text)]">
@@ -247,9 +247,9 @@ export interface AgUiBlockPayload {
 
 /**
  * Declarative AG-UI / A2UI Interactive Widget Renderer:
- * Supports `choices` (tactile full-width decision rows matching 图二 & Codex Screenshot 6),
+ * Supports `choices` (tactile full-width decision rows),
  * `form` (interactive DCC/automation parameter controls),
- * `changed-files` (Codex Screenshot 4 `已编辑 N 个文件 +X -Y · 查看变更`),
+ * `changed-files` ("Edited N files +X -Y · View changes"),
  * and `link-card` (Codex PR / Repo / Cross-Activity link card).
  */
 export function AgUiInteractiveCard({

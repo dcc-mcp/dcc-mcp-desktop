@@ -39,9 +39,9 @@ const SCAN_ERROR_LABELS: Record<string, string> = {
 
 /**
  * Multica-inspired Enterprise WeChat (`WeCom`) Integration Panel:
- * 1. `扫码快捷绑定` (`scan`): Polled QR session (`/wecom/install/begin` -> `/wecom/install/:id`)
+ * 1. QR Quick Bind (`scan`): Polled QR session (`/wecom/install/begin` -> `/wecom/install/:id`)
  *    with crisp white-plate QR code, expiry countdown, and 1-click companion confirmation.
- * 2. `绑定已有企微` (`existing`):
+ * 2. Bind Existing WeCom (`existing`):
  *    - Auto-discovers existing WeCom bots across CueMesh / `~/.workbuddy/channels.json` for 1-click reuse;
  *    - Supports Multica BYO Smart Bot (`Bot ID` + `Secret` WebSocket long-connection — zero public callback IP!)
  *      as well as existing WeCom Group Webhook bots.
