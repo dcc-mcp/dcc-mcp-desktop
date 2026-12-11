@@ -1071,6 +1071,18 @@ function applyLiveCueMeshEventsToTurn(
     thoughtDurationSec: elapsedSec ?? tr.thoughtDurationSec,
   };
 }
+const approvalSessionEpochs = new Map<string, number>();
+
+function getApprovalSessionEpoch(sessionId: string): number {
+  return approvalSessionEpochs.get(sessionId) ?? 0;
+}
+
+function bumpApprovalSessionEpoch(sessionId: string): number {
+  const next = getApprovalSessionEpoch(sessionId) + 1;
+  approvalSessionEpochs.set(sessionId, next);
+  return next;
+}
+
 function applyApprovalEventsToMap(
   current: Record<string, CueMeshPendingApproval[]>,
   sessionId: string,
@@ -1118,6 +1130,9 @@ function applyApprovalEventsToMap(
     }
   }
 
+  if (nextMap) {
+    bumpApprovalSessionEpoch(sessionId);
+  }
   return nextMap ?? current;
 }
 
@@ -1130,6 +1145,7 @@ function clearApprovalsForRun(
   if (!existing || !existing.some((a) => a.run_id === runId)) {
     return current;
   }
+  bumpApprovalSessionEpoch(sessionId);
   return {
     ...current,
     [sessionId]: existing.filter((a) => a.run_id !== runId),
@@ -2375,8 +2391,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   refreshSessionApprovals: async (sessionId) => {
     const clean = sessionId.trim();
     if (!clean || isDraftThreadId(clean)) return;
+    // Track per-session epoch so stale GET snapshots never overwrite newer live events or decisions.
+    const requestEpoch = bumpApprovalSessionEpoch(clean);
     try {
       const approvals = await cuemeshClient.listSessionApprovals(clean);
+      if (getApprovalSessionEpoch(clean) !== requestEpoch) return;
       set((s) => ({
         pendingApprovalsBySession: {
           ...s.pendingApprovalsBySession,
@@ -2392,6 +2411,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const sessionId = approval.session_id?.trim();
     const approvalId = approval.approval_id?.trim();
     if (!sessionId || !approvalId) return;
+    bumpApprovalSessionEpoch(sessionId);
     set((s) => {
       const existing = s.pendingApprovalsBySession[sessionId] ?? [];
       const filtered = existing.filter((a) => a.approval_id !== approvalId);
@@ -2408,6 +2428,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const cleanSession = sessionId.trim();
     const cleanId = approvalId.trim();
     if (!cleanSession || !cleanId) return;
+    bumpApprovalSessionEpoch(cleanSession);
     set((s) => {
       const existing = s.pendingApprovalsBySession[cleanSession];
       if (!existing || !existing.some((a) => a.approval_id === cleanId)) return s;
@@ -2422,11 +2443,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   resolvePendingApproval: async (sessionId, runId, approvalId, optionId) => {
     if (get().resolvingApprovalIds[approvalId]) return;
+    bumpApprovalSessionEpoch(sessionId);
     set((s) => ({
       resolvingApprovalIds: { ...s.resolvingApprovalIds, [approvalId]: true },
     }));
     try {
       await cuemeshClient.decideRunApproval(runId, approvalId, optionId);
+      bumpApprovalSessionEpoch(sessionId);
       set((s) => {
         const nextResolving = { ...s.resolvingApprovalIds };
         delete nextResolving[approvalId];
@@ -5683,4 +5706,72 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     await get().refreshTraceLogs(get().traceLogCategory);
     get().showToast('已清空调试追溯日志');
   },
-}));
+}));
+
+// Long-lived store-level ingestion for live voice approval events so approval cards
+// are never missed while CenterChatPane is unmounted (e.g. while Settings is open).
+if (typeof window !== 'undefined') {
+  const globalKey = '__dccWorkbenchApprovalBridgeBound';
+  const win = window as unknown as Record<string, unknown>;
+  if (!win[globalKey]) {
+    win[globalKey] = true;
+    window.addEventListener('dcc:live-approval-requested', (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          sessionId?: string | null;
+          approval?: Record<string, unknown>;
+        }>
+      ).detail;
+      const store = useWorkbenchStore.getState();
+      const activeThread = store.threads.find((t) => t.id === store.activeThreadId);
+      const targetSession = (detail?.sessionId || activeThread?.cuemeshSessionId || '').trim();
+      const raw = detail?.approval;
+      if (
+        targetSession &&
+        raw &&
+        typeof raw.approval_id === 'string' &&
+        typeof raw.run_id === 'string'
+      ) {
+        const parsed: CueMeshPendingApproval = {
+          approval_id: raw.approval_id,
+          session_id:
+            typeof raw.session_id === 'string' && raw.session_id.trim()
+              ? raw.session_id.trim()
+              : targetSession,
+          run_id: raw.run_id,
+          title: typeof raw.title === 'string' ? raw.title : 'Permission required',
+          detail: typeof raw.detail === 'string' ? raw.detail : '',
+          expires_at: typeof raw.expires_at === 'string' ? raw.expires_at : undefined,
+          options: Array.isArray(raw.options)
+            ? raw.options.filter(
+                (opt): opt is { id: string; label: string; kind?: string | null } =>
+                  Boolean(
+                    opt &&
+                      typeof (opt as { id?: unknown }).id === 'string' &&
+                      typeof (opt as { label?: unknown }).label === 'string',
+                  ),
+              )
+            : [],
+        };
+        store.upsertPendingApproval(parsed);
+      }
+      if (targetSession) {
+        void store.refreshSessionApprovals(targetSession);
+      }
+    });
+
+    window.addEventListener('dcc:live-approval-resolved', (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ sessionId?: string | null; approvalId?: string }>
+      ).detail;
+      const store = useWorkbenchStore.getState();
+      const activeThread = store.threads.find((t) => t.id === store.activeThreadId);
+      const targetSession = (detail?.sessionId || activeThread?.cuemeshSessionId || '').trim();
+      if (targetSession && detail?.approvalId) {
+        store.removePendingApproval(targetSession, detail.approvalId);
+      } else if (targetSession) {
+        void store.refreshSessionApprovals(targetSession);
+      }
+    });
+  }
+}

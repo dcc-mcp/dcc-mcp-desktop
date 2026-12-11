@@ -114,6 +114,7 @@ export function VoiceModelsConfigCard() {
         {loading && <Loader2 size={14} className="shrink-0 animate-spin text-[var(--dcc-muted)]" />}
       </div>
 
+      <fieldset disabled={loading || saving} className="space-y-4 disabled:opacity-75">
       {/* 1. Realtime Speech Model (Audio Transport) */}
       <div className="space-y-2 border-t border-[var(--dcc-divider)] pt-3">
         <label className="block space-y-1 text-[12px]">
@@ -299,7 +300,7 @@ export function VoiceModelsConfigCard() {
       <div className="flex justify-end pt-1">
         <button
           type="button"
-          disabled={saving}
+          disabled={loading || saving}
           data-testid="save-voice-models-btn"
           onClick={() => void handleSave()}
           className="inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-4 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
@@ -312,6 +313,7 @@ export function VoiceModelsConfigCard() {
           </span>
         </button>
       </div>
+      </fieldset>
     </section>
   );
 }

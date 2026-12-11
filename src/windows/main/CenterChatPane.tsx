@@ -32,7 +32,6 @@ import { AttachedFileCardList } from '../../components/AgUiWidgets';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
 import { InlineApprovalCard } from '../../components/chat/InlineApprovalCard';
-import type { CueMeshPendingApproval } from '../../api/cuemeshClient';
 import {
   DCC_ECOSYSTEM_CATALOG,
   DCC_OFFICIAL_LOGO_MAP,
@@ -695,8 +694,6 @@ export function CenterChatPane() {
     pendingApprovalsBySession,
     resolvingApprovalIds,
     refreshSessionApprovals,
-    upsertPendingApproval,
-    removePendingApproval,
     resolvePendingApproval,
   } = useWorkbenchStore();
 
@@ -766,73 +763,15 @@ export function CenterChatPane() {
     return () => window.clearInterval(timer);
   }, [syncPersonalTimeline]);
 
-  // Keep inline permission cards synchronized with real-time voice approval SSE events.
+  // Hydrate pending approvals whenever chat mounts or switches to an active session.
   useEffect(() => {
-    const onApprovalRequested = (ev: Event) => {
-      const detail = (
-        ev as CustomEvent<{
-          sessionId?: string | null;
-          approval?: Record<string, unknown>;
-        }>
-      ).detail;
-      const targetSession = (detail?.sessionId || activeSessionId || '').trim();
-      const raw = detail?.approval;
-      if (
-        targetSession &&
-        raw &&
-        typeof raw.approval_id === 'string' &&
-        typeof raw.run_id === 'string'
-      ) {
-        const parsed: CueMeshPendingApproval = {
-          approval_id: raw.approval_id,
-          session_id:
-            typeof raw.session_id === 'string' && raw.session_id.trim()
-              ? raw.session_id.trim()
-              : targetSession,
-          run_id: raw.run_id,
-          title: typeof raw.title === 'string' ? raw.title : 'Permission required',
-          detail: typeof raw.detail === 'string' ? raw.detail : '',
-          expires_at: typeof raw.expires_at === 'string' ? raw.expires_at : undefined,
-          options: Array.isArray(raw.options)
-            ? raw.options.filter(
-                (opt): opt is { id: string; label: string; kind?: string | null } =>
-                  Boolean(
-                    opt &&
-                      typeof (opt as { id?: unknown }).id === 'string' &&
-                      typeof (opt as { label?: unknown }).label === 'string',
-                  ),
-              )
-            : [],
-        };
-        upsertPendingApproval(parsed);
-      }
-      if (targetSession) {
-        void refreshSessionApprovals(targetSession);
-      }
-    };
-
-    const onApprovalResolved = (ev: Event) => {
-      const detail = (
-        ev as CustomEvent<{ sessionId?: string | null; approvalId?: string }>
-      ).detail;
-      const targetSession = (detail?.sessionId || activeSessionId || '').trim();
-      if (targetSession && detail?.approvalId) {
-        removePendingApproval(targetSession, detail.approvalId);
-      } else if (targetSession) {
-        void refreshSessionApprovals(targetSession);
-      }
-    };
-
-    window.addEventListener('dcc:live-approval-requested', onApprovalRequested);
-    window.addEventListener('dcc:live-approval-resolved', onApprovalResolved);
-    return () => {
-      window.removeEventListener('dcc:live-approval-requested', onApprovalRequested);
-      window.removeEventListener('dcc:live-approval-resolved', onApprovalResolved);
-    };
-  }, [activeSessionId, refreshSessionApprovals, removePendingApproval, upsertPendingApproval]);
+    if (!activeSessionId) return;
+    void refreshSessionApprovals(activeSessionId);
+  }, [activeSessionId, refreshSessionApprovals]);
 
   const lastTurnReplyLen = turns[turns.length - 1]?.replyMarkdown.length ?? 0;
   const prevTurnCountRef = useRef(turns.length);
+  const prevApprovalCountRef = useRef(pendingApprovals.length);
   const prevThreadIdRef = useRef(activeThread?.id ?? null);
   const pinnedToBottomRef = useRef(true);
 
@@ -867,9 +806,12 @@ export function CenterChatPane() {
     const currentThreadId = activeThread?.id ?? null;
     const switchedThread = currentThreadId !== prevThreadIdRef.current;
     const addedTurn = !switchedThread && turns.length > prevTurnCountRef.current;
+    const addedApproval =
+      !switchedThread && pendingApprovals.length > prevApprovalCountRef.current;
     prevThreadIdRef.current = currentThreadId;
     prevTurnCountRef.current = turns.length;
-    if (switchedThread || addedTurn || pendingApprovals.length > 0 || pinnedToBottomRef.current) {
+    prevApprovalCountRef.current = pendingApprovals.length;
+    if (switchedThread || addedTurn || addedApproval || pinnedToBottomRef.current) {
       el.scrollTop = el.scrollHeight;
       pinnedToBottomRef.current = true;
     }

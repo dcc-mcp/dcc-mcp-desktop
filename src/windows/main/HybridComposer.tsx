@@ -236,6 +236,7 @@ export function HybridComposer() {
     speakerMuted: liveSpeakerMuted,
     expanded: liveExpanded,
     provider: liveProvider,
+    activeSessionId: liveActiveSessionId,
     voiceModel: liveVoiceModel,
     activeModelLabel: liveActiveModelLabel,
     heard: liveHeard,
@@ -613,9 +614,25 @@ export function HybridComposer() {
   ]);
 
   // Hot-swap execution brain model, effort, and permission mode during an active call
-  // whenever the user changes them in the composer footer.
+  // ONLY when the user explicitly changes them in the composer footer (never on phase
+  // transitions alone, so saved Voice & Execution settings stay intact on call start).
+  const prevComposerRunOptsRef = useRef({
+    model: modelCatalog.currentModel,
+    effort: modelCatalog.currentEffort,
+    permissionMode,
+  });
   useEffect(() => {
-    if (!isLiveCallActive(livePhase)) return;
+    const prev = prevComposerRunOptsRef.current;
+    const changed =
+      prev.model !== modelCatalog.currentModel ||
+      prev.effort !== modelCatalog.currentEffort ||
+      prev.permissionMode !== permissionMode;
+    prevComposerRunOptsRef.current = {
+      model: modelCatalog.currentModel,
+      effort: modelCatalog.currentEffort,
+      permissionMode,
+    };
+    if (!changed || !isLiveCallActive(livePhase)) return;
     void syncLiveRunOptions({
       model: modelCatalog.currentModel,
       modelLabel: currentModelObj?.label ?? modelCatalog.currentModel,
@@ -872,15 +889,24 @@ export function HybridComposer() {
             liveActiveModelLabel ||
             (modelCatalog.currentModel !== 'default' ? currentModelObj?.label ?? modelCatalog.currentModel : null)
           }
-          pendingApprovalCount={
-            activeThread?.cuemeshSessionId
-              ? (pendingApprovalsBySession[activeThread.cuemeshSessionId]?.length ?? 0)
-              : 0
-          }
+          pendingApprovalCount={(() => {
+            const targetSession = liveActiveSessionId || activeThread?.cuemeshSessionId || '';
+            return targetSession ? (pendingApprovalsBySession[targetSession]?.length ?? 0) : 0;
+          })()}
           onFocusApprovals={() => {
-            document
-              .getElementById('pending-approvals-anchor')
-              ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            const targetSession = liveActiveSessionId || activeThread?.cuemeshSessionId || '';
+            const focusCard = () => {
+              document
+                .getElementById('pending-approvals-anchor')
+                ?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            };
+            if (targetSession && activeThread?.cuemeshSessionId !== targetSession) {
+              void selectThread(targetSession).then(() => {
+                window.requestAnimationFrame(focusCard);
+              });
+            } else {
+              focusCard();
+            }
           }}
           agentName={agentDisplayName}
           heard={liveHeard}

@@ -653,8 +653,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         } else if (ev.event === 'live.run.milestone') {
           const milestone = typeof ev.data.text === 'string' ? ev.data.text.trim() : '';
           if (milestone) {
-            captionBuffer = milestone.slice(-240);
-            set({ phase: 'thinking', progressLabel: milestone, caption: captionBuffer });
+            // Keep milestone text out of `captionBuffer` so reply deltas never concatenate onto it.
+            set({ phase: 'thinking', progressLabel: milestone, caption: milestone.slice(-240) });
             pushOpenAiRealtimeUpdate(`[CueMesh Live Progress] ${milestone}`, false);
           }
         } else if (ev.event === 'live.approval.requested') {
