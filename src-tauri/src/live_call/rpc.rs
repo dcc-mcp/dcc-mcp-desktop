@@ -92,6 +92,7 @@ pub fn resolve_program(program: &Path) -> Option<PathBuf> {
 pub struct RpcClient {
     stdin: Mutex<Option<ChildStdin>>,
     child: Mutex<Option<Child>>,
+    tree_guard: Mutex<Option<sidecarkit::ProcessTreeGuard>>,
     pending: Arc<Mutex<HashMap<u64, Sender<Value>>>>,
     notifications: Mutex<Receiver<Value>>,
     next_id: AtomicU64,
@@ -107,6 +108,12 @@ impl RpcClient {
     ) -> Result<Arc<Self>, RpcError> {
         let resolved = resolve_program(program);
         let mut command = Command::new(resolved.as_deref().unwrap_or(program));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         command
             .args(args)
             .stdin(Stdio::piped())
@@ -125,6 +132,11 @@ impl RpcClient {
         let mut child = command
             .spawn()
             .map_err(|error| RpcError::Io(format!("failed to start voice process: {error}")))?;
+
+        let tree_guard = sidecarkit::ProcessTreeGuard::new().ok().and_then(|guard| {
+            guard.attach_verified(child.id(), None).ok()?;
+            Some(guard)
+        });
 
         let stdin = child
             .stdin
@@ -169,6 +181,7 @@ impl RpcClient {
         Ok(Arc::new(Self {
             stdin: Mutex::new(Some(stdin)),
             child: Mutex::new(Some(child)),
+            tree_guard: Mutex::new(tree_guard),
             pending,
             notifications: Mutex::new(notify_rx),
             next_id: AtomicU64::new(1),
@@ -256,6 +269,48 @@ impl RpcClient {
         }
     }
 
+    /// Gracefully close stdin, wait briefly for polite exit, then terminate the entire OS
+    /// process tree. Safe and idempotent to call before `Drop` (e.g., when a pump thread still
+    /// holds an `Arc<RpcClient>`).
+    pub fn shutdown(&self, grace: Duration) {
+        self.closed.store(true, Ordering::SeqCst);
+        if let Ok(mut guard) = self.stdin.lock() {
+            guard.take();
+        }
+
+        let mut exited = false;
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut child) = guard.take() {
+                let deadline = std::time::Instant::now() + grace;
+                loop {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        exited = true;
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                if !exited {
+                    if let Ok(mut tree) = self.tree_guard.lock() {
+                        if let Some(tree_guard) = tree.take() {
+                            let _ = tree_guard.terminate();
+                        }
+                    }
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+            }
+        }
+        if let Ok(mut tree) = self.tree_guard.lock() {
+            // Always terminate any lingering grandchildren (e.g. `.cmd -> node -> codex`).
+            if let Some(tree_guard) = tree.take() {
+                let _ = tree_guard.terminate();
+            }
+        }
+    }
+
     fn write_line(&self, payload: &Value) -> Result<(), RpcError> {
         let encoded = serde_json::to_string(payload)
             .map_err(|error| RpcError::Protocol(format!("failed to encode request: {error}")))?;
@@ -273,22 +328,7 @@ impl Drop for RpcClient {
         // Closing stdin is the polite hangup: an app-server with no input exits
         // on its own, which also covers the `.cmd` shim case where the real
         // process is a grandchild of the one we spawned.
-        if let Ok(mut guard) = self.stdin.lock() {
-            guard.take();
-        }
-
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(mut child) = guard.take() {
-                for _ in 0..10 {
-                    if matches!(child.try_wait(), Ok(Some(_))) {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(60));
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
+        self.shutdown(Duration::from_millis(600));
     }
 }
 

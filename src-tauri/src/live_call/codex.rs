@@ -139,16 +139,31 @@ impl CodexSession {
             .map_err(LiveCallError::from_rpc)
     }
 
-    /// End the live call and let the process wind down.
+    /// End the live call and terminate the backing process tree even if a pump thread still
+    /// holds a clone of `Arc<RpcClient>`.
     pub fn stop(&self) -> Result<(), LiveCallError> {
-        self.client
+        let result = self
+            .client
             .request(
                 "thread/realtime/stop",
                 json!({ "threadId": self.call.thread_id }),
                 REQUEST_TIMEOUT,
             )
             .map(|_| ())
-            .map_err(LiveCallError::from_rpc)
+            .map_err(LiveCallError::from_rpc);
+        self.client.shutdown(Duration::from_millis(600));
+        result
+    }
+
+    /// Bounded shutdown path used when the desktop app is exiting so a stuck child can never
+    /// delay teardown for `REQUEST_TIMEOUT` (20s).
+    pub fn force_stop(&self) {
+        let _ = self.client.request(
+            "thread/realtime/stop",
+            json!({ "threadId": self.call.thread_id }),
+            Duration::from_millis(400),
+        );
+        self.client.shutdown(Duration::from_millis(300));
     }
 
     pub fn client(&self) -> &Arc<RpcClient> {

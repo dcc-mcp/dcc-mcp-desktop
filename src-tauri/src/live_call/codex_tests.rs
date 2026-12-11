@@ -411,6 +411,50 @@ fn delegation_forwards_speech_and_speaks_the_reply() {
     );
 }
 
+#[test]
+fn state_stop_all_terminates_active_session_and_rejects_late_insert() {
+    let journal = journal_path("stop-all");
+    let launch = stub_launch("happy", &journal, Duration::from_secs(10));
+    let codex_session = start_call(&launch, OFFER, "juniper", "s-stop-all").expect("call starts");
+    let session = std::sync::Arc::new(crate::live_call::LiveCallSession::new(
+        "s-stop-all".to_string(),
+        std::sync::Arc::new(codex_session),
+    ));
+
+    // Keep a pump thread holding an extra Arc<LiveCallSession> to prove stop_all terminates
+    // the backing process tree without waiting for Drop.
+    crate::live_call::pump_session(std::sync::Arc::clone(&session), None, |_| {});
+
+    let state = crate::live_call::LiveCallState::default();
+    state.insert(std::sync::Arc::clone(&session));
+    assert_eq!(state.active_count(), 1);
+
+    state.stop_all();
+    assert_eq!(state.active_count(), 0);
+    assert!(session.client().is_closed());
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut exited = false;
+    while Instant::now() < deadline {
+        if read_journal(&journal)
+            .iter()
+            .any(|entry| entry["kind"] == "exit")
+        {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        exited,
+        "stop_all must terminate the live-call child even while pump_session holds an Arc"
+    );
+
+    // Late inserts after stop_all must be dropped instead of retained.
+    state.insert(session);
+    assert_eq!(state.active_count(), 0);
+}
+
 /// Real-codex smoke test. Run with:
 /// `cargo test --manifest-path src-tauri/Cargo.toml live_smoke -- --ignored --nocapture`
 ///

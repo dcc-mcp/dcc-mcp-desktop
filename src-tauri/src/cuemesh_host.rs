@@ -260,7 +260,9 @@ impl<R: Runtime> CueMeshHostManager<R> {
             .unwrap_or_else(|err| err.into_inner())
             .take();
         if let Some(srv) = previous {
-            srv.drain_or_abort(Duration::from_millis(1500));
+            // Allow embedded CueMesh enough budget to stop scheduler lanes, live calls,
+            // and warm `codex app-server` process trees cleanly before process exit.
+            srv.drain_or_abort(Duration::from_millis(3500));
         }
         let mut status = self
             .status_cache
