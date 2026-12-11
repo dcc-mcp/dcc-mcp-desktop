@@ -420,11 +420,11 @@ export function AgentSlideOutlineCard({
           const active = slide.index === activeSlideIndex;
           const badge =
             slide.status === "modified"
-              ? "已修改"
+              ? "Modified"
               : slide.status === "added"
-              ? "新增"
+              ? "Added"
               : slide.status === "review"
-              ? "待确认"
+              ? "Review"
               : null;
           return (
             <button
@@ -532,7 +532,7 @@ export function AgentDocumentPatchCard({
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         <span style={{ fontWeight: 600, color: "var(--av-agent-text, #ececef)" }}>{targetLabel}</span>
         <span style={{ fontFamily: "var(--dcc-mono, ui-monospace, monospace)", fontSize: 10, color: "var(--av-agent-muted, #8e8e93)" }}>
-          {status === "accepted" ? "已应用" : status === "rejected" ? "已忽略" : "待审阅"}
+          {status === "accepted" ? "Applied" : status === "rejected" ? "Dismissed" : "Pending"}
         </span>
       </div>
 
@@ -584,7 +584,7 @@ export function AgentDocumentPatchCard({
                 cursor: "pointer",
               }}
             >
-              忽略
+              Dismiss
             </button>
           )}
           {onAccept && (
@@ -602,7 +602,7 @@ export function AgentDocumentPatchCard({
                 cursor: "pointer",
               }}
             >
-              应用修改
+              Apply Changes
             </button>
           )}
         </div>

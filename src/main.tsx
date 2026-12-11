@@ -22,7 +22,7 @@ const emitStartupProgress = (stage: string, label: string, progress: number) => 
 
 const revealMainWindow = async () => {
   if (!isTauri()) return;
-  emitStartupProgress('ready', '工作区数据已就绪', 100);
+  emitStartupProgress('ready', 'Workspace ready', 100);
   await waitForNextPaint();
   void invoke('complete_startup').catch(() => {});
 };
@@ -41,7 +41,7 @@ if (container) {
       ReactDOM.createRoot(container).render(React.createElement(PetApp));
     });
   } else if (entrySurface === 'personal') {
-    emitStartupProgress('modules', '加载核心模块与工作区状态...', 38);
+    emitStartupProgress('modules', 'Loading core modules and workspace state...', 38);
     void Promise.all([
       import('./styles/tokens.css'),
       import('./i18n'),
@@ -51,7 +51,7 @@ if (container) {
       import('./windows/main/MainWorkbench'),
     ])
       .then(async ([, , React, ReactDOM, { useWorkbenchStore }, { default: MainWorkbench }]) => {
-        emitStartupProgress('workspace', '正在同步工作区记录、会话与 DCC 状态...', 68);
+        emitStartupProgress('workspace', 'Syncing workspace threads, DCC instances, and memory...', 68);
         try {
           await Promise.race([
             useWorkbenchStore.getState().bootstrapEcosystem(),
@@ -76,7 +76,7 @@ if (container) {
       .catch(async (error: unknown) => {
         console.error('Desktop startup failed', error);
         const message = document.getElementById('desktop-startup');
-        if (message) message.textContent = '启动失败，请重新打开 DCC Buddy。';
+        if (message) message.textContent = 'Startup failed. Please reopen DCC Buddy.';
         await revealMainWindow();
       });
   }

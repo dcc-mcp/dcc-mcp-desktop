@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   BarChart2,
   Bell,
@@ -563,6 +564,7 @@ function RedNoteGridCard({
 }
 
 export function FeedView() {
+  const { t } = useTranslation();
   const {
     theme,
     runtimeConfig,
@@ -647,7 +649,10 @@ export function FeedView() {
       { id: '全部', label: '为你推荐' },
       {
         id: '__favorites__',
-        label: favoriteCount > 0 ? `收藏 (${favoriteCount})` : '收藏',
+        label:
+          favoriteCount > 0
+            ? `${t('feed.favoritesTab', 'Saved')} (${favoriteCount})`
+            : t('feed.favoritesTab', 'Saved'),
       },
       ...dynamicTags
         .filter((t) => t.enabled)
@@ -1095,8 +1100,14 @@ export function FeedView() {
           <div className="space-y-3 py-16 text-center text-[13.5px] text-[var(--dcc-muted)]">
             <div>
               {activeTopic === '__favorites__'
-                ? '暂无收藏内容，点击动态卡片上的书签图标即可长期收藏并同步至智能体记忆。'
-                : '当前标签暂无匹配动态，可点击刷新实时拉取或调整动态标签关键词。'}
+                ? t(
+                    'feed.emptyFavorites',
+                    'No saved items yet. Click the bookmark icon on any card to save it and sync to Agent memory.',
+                  )
+                : t(
+                    'feed.emptyTopic',
+                    'No matching items for this topic. Refresh to fetch live updates or adjust your topic tags.',
+                  )}
             </div>
             {activeTopic !== '__favorites__' && (
               <button
@@ -1105,7 +1116,7 @@ export function FeedView() {
                 className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
               >
                 <RefreshCw size={12.5} />
-                <span>立即实时拉取</span>
+                <span>{t('feed.fetchNow', 'Fetch Live Now')}</span>
               </button>
             )}
           </div>

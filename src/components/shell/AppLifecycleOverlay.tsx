@@ -57,7 +57,7 @@ export const AppLifecycleOverlay = memo(function AppLifecycleOverlay() {
           </div>
           <div className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
             {skin === 'fold'
-              ? t('lifecycle.goodbyeTitleOrb', '小圆球先休息啦，下次见')
+              ? t('lifecycle.goodbyeTitleOrb', 'Orb is taking a break — see you next time')
               : t('lifecycle.goodbyeTitle', 'See you next time', { agent: agentName })}
           </div>
           <div className="text-[12px] text-[var(--dcc-muted)]">

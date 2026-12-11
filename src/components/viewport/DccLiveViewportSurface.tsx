@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   Camera,
   Columns2,
@@ -20,6 +21,7 @@ const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3.0;
 
 export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
+  const { t } = useTranslation();
   const {
     instances,
     openDccLiveViewportTab,
@@ -258,7 +260,11 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       ],
       railView: 'home',
     }));
-    showToast(`已截取 ${targetDcc.toUpperCase()} 当前视口画面到输入框`);
+    showToast(
+      t('viewport.capturedToChat', 'Captured {{dcc}} viewport frame to chat composer', {
+        dcc: targetDcc.toUpperCase(),
+      }),
+    );
   };
 
   return (
@@ -296,13 +302,20 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                 const next = !prev;
                 showToast(
                   next
-                    ? `已开启 ${targetDcc.toUpperCase()} 远程操控透传（点击/拖拽/滚轮/快捷键直达目标软件）`
-                    : '已切回浏览缩放模式',
+                    ? t(
+                        'viewport.remoteControlOnToast',
+                        '{{dcc}} remote pass-through enabled (clicks, drags, scroll, and shortcuts forward directly)',
+                        { dcc: targetDcc.toUpperCase() },
+                      )
+                    : t('viewport.remoteControlOffToast', 'Switched back to view & zoom mode'),
                 );
                 return next;
               });
             }}
-            title="开启后可在画面上直接点击、拖拽、滚轮及键入快捷键透传操控目标 DCC 软件"
+            title={t(
+              'viewport.remoteControlTooltip',
+              'Forward clicks, drags, scroll, and keyboard shortcuts directly to the target DCC window',
+            )}
             className={`inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[7px] border px-2 text-[10.5px] whitespace-nowrap ${
               remoteControl
                 ? 'border-[#3b82f6]/60 bg-[#3b82f6]/15 font-medium text-[#93c5fd]'
@@ -310,7 +323,11 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             }`}
           >
             {remoteControl ? <MousePointerClick size={11} /> : <Hand size={11} />}
-            <span>{remoteControl ? '操控中' : '远程操控'}</span>
+            <span>
+              {remoteControl
+                ? t('viewport.controlling', 'Controlling')
+                : t('viewport.remoteControl', 'Remote Control')}
+            </span>
           </button>
 
           {/* Zoom Controls */}
@@ -318,7 +335,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             <button
               type="button"
               onClick={() => setZoom((z) => clampZoom(z - 0.25))}
-              title="缩小画面"
+              title={t('viewport.zoomOut', 'Zoom out')}
               className="grid h-[20px] w-[20px] place-items-center rounded text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
             >
               <ZoomOut size={11} />
@@ -326,7 +343,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             <button
               type="button"
               onClick={resetView}
-              title="重置缩放与平移 (100%)"
+              title={t('viewport.resetZoom', 'Reset zoom and pan (100%)')}
               className="px-1.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
             >
               {Math.round(zoom * 100)}%
@@ -334,7 +351,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             <button
               type="button"
               onClick={() => setZoom((z) => clampZoom(z + 0.25))}
-              title="放大画面"
+              title={t('viewport.zoomIn', 'Zoom in')}
               className="grid h-[20px] w-[20px] place-items-center rounded text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
             >
               <ZoomIn size={11} />
@@ -343,7 +360,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
               <button
                 type="button"
                 onClick={resetView}
-                title="适应窗口"
+                title={t('viewport.fitWindow', 'Fit to window')}
                 className="grid h-[20px] w-[20px] place-items-center rounded text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
               >
                 <Maximize2 size={10} />
@@ -354,7 +371,11 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
           <button
             type="button"
             onClick={() => setStreaming((v) => !v)}
-            title={streaming ? '暂停 DWM 实时画面流' : '开启 DWM 实时画面流'}
+            title={
+              streaming
+                ? t('viewport.pauseStream', 'Pause DWM live viewport stream')
+                : t('viewport.resumeStream', 'Resume DWM live viewport stream')
+            }
             className={`inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[7px] border px-2 text-[10.5px] whitespace-nowrap ${
               streaming
                 ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#22c55e]'
@@ -362,23 +383,26 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             }`}
           >
             {streaming ? <Pause size={10.5} /> : <Play size={10.5} />}
-            <span>{streaming ? 'LIVE' : '已暂停'}</span>
+            <span>{streaming ? 'LIVE' : t('viewport.paused', 'Paused')}</span>
           </button>
 
           <button
             type="button"
             onClick={() => void snapLocalDccWindow(targetDcc, 'snap-side-by-side')}
-            title="将本机 DCC 原生窗口磁吸分屏至屏幕右侧 62%，享受 0.0ms 原生键鼠与压感手感"
+            title={t(
+              'viewport.magneticSnapTooltip',
+              'Snap native DCC window side-by-side to the right 62% of the screen for zero-latency native input',
+            )}
             className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 text-[11px] font-medium whitespace-nowrap text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
           >
             <Columns2 size={11.5} />
-            <span className="hidden lg:inline">磁吸分屏</span>
+            <span className="hidden lg:inline">{t('viewport.magneticSnap', 'Snap Split')}</span>
           </button>
 
           <button
             type="button"
             onClick={() => void snapLocalDccWindow(targetDcc, 'focus-dcc')}
-            title="唤起目标 DCC 原生窗口至前台"
+            title={t('viewport.focusWindow', 'Bring target DCC window to foreground')}
             className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
           >
             <ExternalLink size={11.5} />
@@ -391,7 +415,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
               className="inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[7px] bg-[var(--dcc-send-bg)] px-2 text-[11px] font-medium whitespace-nowrap text-[var(--dcc-send-fg)]"
             >
               <Camera size={11.5} />
-              <span className="hidden xl:inline">截帧对话</span>
+              <span className="hidden xl:inline">{t('viewport.captureToChat', 'Capture')}</span>
             </button>
           )}
         </div>
@@ -418,7 +442,9 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       >
         {loading && !frame ? (
           <div className="text-[12.5px] text-white/70">
-            正在通过非侵入 DWM 通道连接 {targetDcc.toUpperCase()} 窗口视口…
+            {t('viewport.connecting', 'Connecting to {{dcc}} viewport via non-invasive DWM stream...', {
+              dcc: targetDcc.toUpperCase(),
+            })}
           </div>
         ) : frame?.frameUrl ? (
           <>
@@ -450,21 +476,42 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             <div className="mt-2.5 flex w-full flex-wrap items-center justify-between gap-2 text-[11px] text-white/65">
               <span className="min-w-0 truncate font-mono-tabular">
                 {frame.source === 'win32_dwm'
-                  ? `● DWM 实时流 · ${frame.windowTitle} (PID ${frame.pid})`
-                  : `○ 当前本机未打开 ${targetDcc.toUpperCase()} 前台窗口 · 展示最近视口快照 (${frame.snapshotName || 'latest'})`}
+                  ? t('viewport.streamActive', '● DWM Live Stream · {{title}} (PID {{pid}})', {
+                      title: frame.windowTitle,
+                      pid: frame.pid,
+                    })
+                  : t(
+                      'viewport.snapshotFallback',
+                      '○ No foreground {{dcc}} window detected · Showing latest snapshot ({{name}})',
+                      { dcc: targetDcc.toUpperCase(), name: frame.snapshotName || 'latest' },
+                    )}
               </span>
               <span className="shrink-0 text-white/45">
                 {remoteControl
-                  ? '远程操控已激活 · 左/右键点击、拖拽、滚轮与快捷键直达目标窗口 · Ctrl+滚轮缩放'
-                  : 'Ctrl+滚轮缩放 · 放大后可拖拽平移 · 点击「远程操控」可透传键鼠操作'}
+                  ? t(
+                      'viewport.remoteActiveHint',
+                      'Remote control active · Click, drag, scroll, and shortcuts forward to window · Ctrl+Wheel to zoom',
+                    )
+                  : t(
+                      'viewport.viewHint',
+                      'Ctrl+Wheel to zoom · Drag to pan when zoomed · Enable Remote Control for input pass-through',
+                    )}
               </span>
             </div>
           </>
         ) : (
           <div className="max-w-[380px] space-y-2 rounded-[13px] border border-white/10 bg-[#181920] p-5 text-center text-[12.5px] text-white/80">
-            <div className="font-semibold">{targetDcc.toUpperCase()} 尚未启动前台窗口</div>
+            <div className="font-semibold">
+              {t('viewport.noWindowTitle', '{{dcc}} window not detected', {
+                dcc: targetDcc.toUpperCase(),
+              })}
+            </div>
             <div className="text-[11.5px] text-white/55">
-              启动 {targetDcc.toUpperCase()} 后，此处将自动通过 Windows DWM 非侵入采集实时视口画面，并支持缩放平移、远程操控透传与「磁吸分屏」。
+              {t(
+                'viewport.noWindowDesc',
+                'Launch {{dcc}} to stream its live viewport via Windows DWM with zoom/pan, remote input pass-through, and side-by-side snap.',
+                { dcc: targetDcc.toUpperCase() },
+              )}
             </div>
           </div>
         )}

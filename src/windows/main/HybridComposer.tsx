@@ -1223,7 +1223,7 @@ export function HybridComposer() {
                     {plusSubView === 'root' ? (
                       <>
                         <div className="px-2.5 pb-1 pt-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                          添加
+                          {t('composer.plusAddSection', 'Add')}
                         </div>
 
                         <button
@@ -1235,8 +1235,12 @@ export function HybridComposer() {
                           className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <FolderOpen size={14} className="shrink-0" />
-                          <span className="min-w-0 flex-1 truncate">文件和文件夹</span>
-                          <span className="shrink-0 text-[10.5px] text-[var(--dcc-muted)]">工作区</span>
+                          <span className="min-w-0 flex-1 truncate">
+                            {t('composer.plusFilesAndFolders', 'Files and folders')}
+                          </span>
+                          <span className="shrink-0 text-[10.5px] text-[var(--dcc-muted)]">
+                            {t('composer.plusWorkspaceBadge', 'Workspace')}
+                          </span>
                         </button>
 
                         <button
@@ -1248,7 +1252,9 @@ export function HybridComposer() {
                           className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <HardDrive size={14} className="shrink-0" />
-                          <span className="min-w-0 flex-1 truncate">从本机磁盘添加文件…</span>
+                          <span className="min-w-0 flex-1 truncate">
+                            {t('composer.plusLocalFiles', 'Add files from local disk...')}
+                          </span>
                         </button>
 
                         <button
@@ -1260,7 +1266,9 @@ export function HybridComposer() {
                           className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <ImagePlus size={14} className="shrink-0" />
-                          <span className="min-w-0 flex-1 truncate">上传参考截图 / 图像…</span>
+                          <span className="min-w-0 flex-1 truncate">
+                            {t('composer.plusUploadImage', 'Upload reference screenshot / image...')}
+                          </span>
                         </button>
 
                         <button
@@ -1273,7 +1281,10 @@ export function HybridComposer() {
                         >
                           <Target size={14} className="shrink-0" />
                           <span className="min-w-0 flex-1 truncate">
-                            目标 <span className="ml-1 text-[11px] text-[var(--dcc-muted)]">设置要持续追求的目标</span>
+                            {t('composer.plusGoals', 'Goals')}{' '}
+                            <span className="ml-1 text-[11px] text-[var(--dcc-muted)]">
+                              {t('composer.plusGoalsHint', 'Set ongoing goals to pursue')}
+                            </span>
                           </span>
                         </button>
 
@@ -1285,8 +1296,11 @@ export function HybridComposer() {
                             setPlusMenuOpen(false);
                             showToast(
                               nextMode === 'approval'
-                                ? '已开启计划审批模式（写操作先规划并确认）'
-                                : '已切回自动执行模式',
+                                ? t(
+                                    'composer.planModeOnToast',
+                                    'Plan & approval mode enabled (writes require confirmation)',
+                                  )
+                                : t('composer.planModeOffToast', 'Switched back to auto-execute mode'),
                             );
                           }}
                           className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
@@ -1294,7 +1308,10 @@ export function HybridComposer() {
                           <span className="flex min-w-0 items-center gap-2.5">
                             <Lightbulb size={14} className="shrink-0" />
                             <span className="truncate">
-                              计划模式 <span className="ml-1 text-[11px] text-[var(--dcc-muted)]">先规划并逐步审批</span>
+                              {t('composer.plusPlanMode', 'Plan mode')}{' '}
+                              <span className="ml-1 text-[11px] text-[var(--dcc-muted)]">
+                                {t('composer.plusPlanModeHint', 'Plan first and approve steps')}
+                              </span>
                             </span>
                           </span>
                           {permissionMode === 'approval' && (
@@ -1323,7 +1340,7 @@ export function HybridComposer() {
                           <>
                             <div className="my-1.5 h-[1px] bg-[var(--dcc-divider)]" />
                             <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                              引用历史对话
+                              {t('composer.plusThreadsSection', 'Reference past threads')}
                             </div>
                             {threads
                               .filter((t) => t.id !== activeThreadId)
@@ -1339,16 +1356,24 @@ export function HybridComposer() {
                                     onClick={() => {
                                       void attachThreadRef(th.id, th.title);
                                       setPlusMenuOpen(false);
-                                      showToast(`已引用对话「${th.title || th.id}」`);
+                                      showToast(
+                                        t('composer.attachedThreadToast', 'Referenced thread "{{title}}"', {
+                                          title: th.title || th.id,
+                                        }),
+                                      );
                                     }}
                                     className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                                   >
                                     <span className="flex min-w-0 items-center gap-2">
                                       <MessageSquare size={13} className="shrink-0 text-[var(--dcc-muted)]" />
-                                      <span className="truncate">{th.title || '未命名对话'}</span>
+                                      <span className="truncate">
+                                        {th.title || t('composer.untitledThread', 'Untitled thread')}
+                                      </span>
                                     </span>
                                     <span className="shrink-0 text-[10.5px] text-[var(--dcc-muted)]">
-                                      {attached ? '已引用' : '对话'}
+                                      {attached
+                                        ? t('composer.threadAttachedBadge', 'Attached')
+                                        : t('composer.threadBadge', 'Thread')}
                                     </span>
                                   </button>
                                 );
@@ -1361,7 +1386,7 @@ export function HybridComposer() {
                           <>
                             <div className="my-1.5 h-[1px] bg-[var(--dcc-divider)]" />
                             <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                              标签页
+                              {t('composer.plusTabsSection', 'Browser tabs')}
                             </div>
                             {rightTabs
                               .filter((t) => t.kind === 'browser' && Boolean(t.url))
@@ -1376,10 +1401,14 @@ export function HybridComposer() {
                                     type="button"
                                     onClick={() => {
                                       setQuotedSelection(
-                                        `[网页上下文: ${bt.title || host} (${bt.url})]`,
+                                        `[Web context: ${bt.title || host} (${bt.url})]`,
                                       );
                                       setPlusMenuOpen(false);
-                                      showToast(`已引用标签页「${bt.title || host}」`);
+                                      showToast(
+                                        t('composer.attachedTabToast', 'Referenced tab "{{title}}"', {
+                                          title: bt.title || host,
+                                        }),
+                                      );
                                     }}
                                     className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                                   >
@@ -1399,7 +1428,7 @@ export function HybridComposer() {
                         {/* Skills & Plugins Section */}
                         <div className="my-1.5 h-[1px] bg-[var(--dcc-divider)]" />
                         <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                          插件与技能
+                          {t('composer.plusSkillsSection', 'Plugins & skills')}
                         </div>
                         {skills.slice(0, 4).map((sk) => {
                           const selected = pendingSkillIds.includes(sk.id);
@@ -1410,7 +1439,9 @@ export function HybridComposer() {
                               onClick={() => {
                                 togglePendingSkill(sk.id);
                                 setPlusMenuOpen(false);
-                                showToast(`已绑定技能 $${sk.id}`);
+                                showToast(
+                                  t('composer.boundSkillToast', 'Bound skill ${{id}}', { id: sk.id }),
+                                );
                               }}
                               className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                             >
@@ -1438,7 +1469,7 @@ export function HybridComposer() {
                           className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <Blocks size={14} className="shrink-0" />
-                          <span>打开插件与技能中心…</span>
+                          <span>{t('composer.openPluginsCenter', 'Open Plugins & Skills Center...')}</span>
                         </button>
                       </>
                     ) : (

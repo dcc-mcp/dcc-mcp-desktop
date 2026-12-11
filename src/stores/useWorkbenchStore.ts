@@ -261,7 +261,7 @@ function recordBrowsedPageInAgentMemory(
       action: 'remember',
       topic: 'browsed-web',
       source: 'embedded-browser',
-      content: `浏览网页记录: ${cleanTitle} (${trimmed})`,
+      content: `Browsed page: ${cleanTitle} (${trimmed})`,
     })
     .catch(() => {
       // Best-effort Muse-style browsing memory; never block navigation.
@@ -5512,13 +5512,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             action: 'remember',
             topic: 'feed-favorites',
             source: 'feed-favorite',
-            content: `收藏动态 [${item.topicTag || 'Feed'}]: ${snippet}`,
+            content: `Saved feed item [${item.topicTag || 'Feed'}]: ${snippet}`,
           })
           .then(() => get().refreshPersonalMemory())
           .catch(() => {
             void get().refreshPersonalMemory();
           });
-        get().showToast('已收藏并同步至智能体记忆');
+        get().showToast(
+          i18n.t('feed.savedToMemoryToast', 'Saved and synced to Agent memory'),
+        );
       }
     } catch {
       // Keep optimistic toggle
