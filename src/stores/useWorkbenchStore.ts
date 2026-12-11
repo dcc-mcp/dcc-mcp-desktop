@@ -239,11 +239,45 @@ export function applyDocumentAppearance(
   workspaceMode: WorkspaceModeId = DEFAULT_WORKSPACE_MODE,
 ): void {
   if (typeof document === 'undefined') return;
-  document.documentElement.setAttribute('data-theme', theme);
-  document.documentElement.setAttribute('data-chat-skin', chatSkin);
-  document.documentElement.setAttribute('data-chat-font', chatFont);
-  document.documentElement.setAttribute('data-workspace-mode', workspaceMode);
-  document.documentElement.style.setProperty('--dcc-bright', brightness.toFixed(2));
+  const root = document.documentElement;
+  const themeChanged =
+    root.getAttribute('data-theme') !== theme ||
+    root.getAttribute('data-chat-skin') !== chatSkin ||
+    root.getAttribute('data-workspace-mode') !== workspaceMode;
+
+  if (themeChanged) {
+    root.classList.add('dcc-theme-switching');
+  }
+
+  if (root.getAttribute('data-theme') !== theme) {
+    root.setAttribute('data-theme', theme);
+  }
+  if (root.getAttribute('data-chat-skin') !== chatSkin) {
+    root.setAttribute('data-chat-skin', chatSkin);
+  }
+  if (root.getAttribute('data-chat-font') !== chatFont) {
+    root.setAttribute('data-chat-font', chatFont);
+  }
+  if (root.getAttribute('data-workspace-mode') !== workspaceMode) {
+    root.setAttribute('data-workspace-mode', workspaceMode);
+  }
+  const nextBright = brightness.toFixed(2);
+  if (root.style.getPropertyValue('--dcc-bright') !== nextBright) {
+    root.style.setProperty('--dcc-bright', nextBright);
+  }
+
+  if (themeChanged) {
+    // Force a single synchronous style flush while transitions are disabled so
+    // the entire palette flips in one frame (<16ms) without repaint storms.
+    void root.offsetHeight;
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => {
+        root.classList.remove('dcc-theme-switching');
+      });
+    } else {
+      root.classList.remove('dcc-theme-switching');
+    }
+  }
 }
 
 function formatClock(iso?: string): string {
@@ -1606,7 +1640,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().chatFont,
       get().workspaceMode,
     );
-    set({ theme });
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => set({ theme }));
+    } else {
+      set({ theme });
+    }
   },
 
   setBrightness: (brightness) => {
@@ -1631,7 +1669,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().chatFont,
       get().workspaceMode,
     );
-    set({ chatSkin });
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => set({ chatSkin }));
+    } else {
+      set({ chatSkin });
+    }
   },
 
   setChatFont: (chatFont) => {

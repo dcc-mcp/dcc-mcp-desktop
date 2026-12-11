@@ -57,6 +57,7 @@ pub struct EmbeddedBrowserState {
     sync_gate: tokio::sync::Mutex<()>,
     last_url: Mutex<String>,
     last_theme: Mutex<String>,
+    last_bounds: Mutex<Option<(i32, i32, i32, i32)>>,
 }
 
 #[cfg(target_os = "windows")]
@@ -670,6 +671,9 @@ pub async fn sync_embedded_browser(
             let _ = existing.hide();
             let _ = existing.set_position(LogicalPosition::new(-10_000.0, -10_000.0));
             let _ = existing.set_size(LogicalSize::new(1.0, 1.0));
+            if let Ok(mut bounds_guard) = state.last_bounds.lock() {
+                *bounds_guard = None;
+            }
         }
         return Ok(());
     }
@@ -688,8 +692,28 @@ pub async fn sync_embedded_browser(
         .map_err(|error| format!("invalid browser url: {error}"))?;
 
     if let Some(existing) = app.get_webview(EMBEDDED_BROWSER_LABEL) {
-        let _ = existing.set_position(LogicalPosition::new(x, y));
-        let _ = existing.set_size(LogicalSize::new(width, height));
+        let next_bounds = (
+            x.round() as i32,
+            y.round() as i32,
+            width.round() as i32,
+            height.round() as i32,
+        );
+        let bounds_changed = {
+            let mut bounds_guard = state
+                .last_bounds
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if *bounds_guard != Some(next_bounds) {
+                *bounds_guard = Some(next_bounds);
+                true
+            } else {
+                false
+            }
+        };
+        if bounds_changed {
+            let _ = existing.set_position(LogicalPosition::new(x, y));
+            let _ = existing.set_size(LogicalSize::new(width, height));
+        }
         let _ = existing.show();
 
         let theme_changed = {
@@ -744,9 +768,16 @@ pub async fn sync_embedded_browser(
         Color(255, 255, 255, 255)
     };
     let child = tauri::async_runtime::spawn_blocking(move || {
-        let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
-            .data_directory(profile_dir)
-            .background_color(bg_color);
+        let mut builder =
+            WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
+                .data_directory(profile_dir)
+                .background_color(bg_color);
+        #[cfg(target_os = "windows")]
+        {
+            builder = builder.additional_browser_args(
+                "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
+            );
+        }
         main_win.add_child(
             builder,
             LogicalPosition::new(x, y),
@@ -768,6 +799,116 @@ pub async fn sync_embedded_browser(
         .last_theme
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = theme_key.to_string();
+    *state
+        .last_bounds
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some((
+        x.round() as i32,
+        y.round() as i32,
+        width.round() as i32,
+        height.round() as i32,
+    ));
+    Ok(())
+}
+
+/// Pre-warms the hidden embedded child WebView2/WKWebView right after startup so
+/// the first user link click skips process spawn and persistent profile cold-start.
+pub async fn warm_up_embedded_browser(app: AppHandle<Wry>) {
+    let state = app.state::<EmbeddedBrowserState>();
+    let _serial = state.sync_gate.lock().await;
+    if app.get_webview(EMBEDDED_BROWSER_LABEL).is_some() {
+        return;
+    }
+
+    let Some(main_win) = app.get_window("main").or_else(|| {
+        app.get_webview_window("main")
+            .map(|ww| ww.as_ref().window().clone())
+    }) else {
+        return;
+    };
+
+    let Ok(blank_url) = Url::parse("about:blank") else {
+        return;
+    };
+    let profile_dir = persistent_browser_profile_dir();
+    let child_res = tauri::async_runtime::spawn_blocking(move || {
+        let mut builder =
+            WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(blank_url))
+                .data_directory(profile_dir)
+                .background_color(Color(15, 16, 18, 255));
+        #[cfg(target_os = "windows")]
+        {
+            builder = builder.additional_browser_args(
+                "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
+            );
+        }
+        main_win.add_child(
+            builder,
+            LogicalPosition::new(-10_000.0, -10_000.0),
+            LogicalSize::new(1.0, 1.0),
+        )
+    })
+    .await;
+
+    if let Ok(Ok(child)) = child_res {
+        let _ = child.hide();
+        apply_webview2_color_scheme(&child, true);
+        attach_comment_bridge(&child, app.clone());
+        *state
+            .last_url
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = "about:blank".to_string();
+        *state
+            .last_theme
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = "dark".to_string();
+    }
+}
+
+/// Speculatively navigates the pre-warmed hidden embedded browser (e.g. on link hover)
+/// without hijacking an actively visible page.
+#[tauri::command]
+pub async fn prefetch_embedded_browser(app: AppHandle<Wry>, url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.starts_with("aurora://") {
+        return Ok(());
+    }
+    let normalized = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let Ok(parsed_url) = Url::parse(&normalized) else {
+        return Ok(());
+    };
+    let state = app.state::<EmbeddedBrowserState>();
+    let _serial = state.sync_gate.lock().await;
+    let Some(existing) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
+        return Ok(());
+    };
+    let is_hidden = state
+        .last_bounds
+        .lock()
+        .map(|guard| guard.is_none())
+        .unwrap_or(false);
+    if !is_hidden {
+        return Ok(());
+    }
+    let should_navigate = {
+        let mut guard = state
+            .last_url
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if *guard != normalized {
+            *guard = normalized;
+            true
+        } else {
+            false
+        }
+    };
+    if should_navigate {
+        let _ = existing.navigate(parsed_url);
+    }
     Ok(())
 }
 

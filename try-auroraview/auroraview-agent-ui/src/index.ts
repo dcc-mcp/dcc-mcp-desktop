@@ -115,3 +115,17 @@ export {
   type AgentResourceCardProps,
   type AgentResourceItem,
 } from "./interactive-cards.js";
+export {
+  AgentDocumentPatchCard,
+  AgentNumberScrubber,
+  AgentSceneOutliner,
+  AgentSlideOutlineCard,
+  AgentVectorInput,
+  type AgentDocumentPatchCardProps,
+  type AgentNumberScrubberProps,
+  type AgentSceneNode,
+  type AgentSceneOutlinerProps,
+  type AgentSlideOutlineCardProps,
+  type AgentSlideOutlineItem,
+  type AgentVectorInputProps,
+} from "./dcc-office-primitives.js";

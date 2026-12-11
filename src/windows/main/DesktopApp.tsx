@@ -32,16 +32,6 @@ function DesktopApp() {
     };
   }, [nativeTauri]);
 
-  useEffect(() => {
-    const fonts = document.createElement('link');
-    fonts.rel = 'stylesheet';
-    fonts.media = 'print';
-    fonts.href = 'https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Next:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&family=Instrument+Sans:wght@400;500;600;700&display=swap';
-    fonts.addEventListener('load', () => { fonts.media = 'all'; }, { once: true });
-    document.head.append(fonts);
-    return () => { fonts.remove(); };
-  }, []);
-
   return <ConfigProvider motion={motion} locale="zh-CN" enableCustomFonts={false}>
     <div className="flex h-full w-full flex-col overflow-hidden">
       {nativeTauri && (

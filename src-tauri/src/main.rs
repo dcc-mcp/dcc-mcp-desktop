@@ -23,8 +23,38 @@ mod webview_permissions;
 mod window_frame;
 mod workbench_bridge;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{Emitter, Manager, RunEvent, WindowEvent};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent, Wry};
+
+#[derive(Default)]
+struct StartupRevealState {
+    revealed: Arc<AtomicBool>,
+}
+
+fn reveal_main_window_once(revealed: &AtomicBool, app: &AppHandle<Wry>) {
+    if revealed.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    if let Some(splash) = app.get_webview_window("splashscreen") {
+        let _ = splash.close();
+    }
+    let app_for_browser = app.clone();
+    tauri::async_runtime::spawn(async move {
+        browser_webview::warm_up_embedded_browser(app_for_browser).await;
+    });
+}
+
+#[tauri::command]
+fn complete_startup(app: AppHandle<Wry>, state: tauri::State<'_, StartupRevealState>) {
+    reveal_main_window_once(&state.revealed, &app);
+}
 
 fn start_gateway_in_background<R: tauri::Runtime>(
     manager: Arc<sidecar::SidecarManager<R>>,
@@ -148,6 +178,14 @@ fn run() {
             let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
             app.manage(browser_webview::EmbeddedBrowserState::default());
+            let startup_reveal = StartupRevealState::default();
+            let reveal_flag = Arc::clone(&startup_reveal.revealed);
+            let app_for_watchdog = app.handle().clone();
+            app.manage(startup_reveal);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(6000));
+                reveal_main_window_once(&reveal_flag, &app_for_watchdog);
+            });
             app.manage(Arc::new(voice::VoiceManager::default()));
             app.manage(live_call::LiveCallState::default());
             debug_bridge::ensure_development_default();
@@ -156,8 +194,6 @@ fn run() {
                 webview_permissions::install(&window);
                 window_frame::install_windows_maximize_fix(&window);
                 window_frame::fit_main_window_to_monitor(&window);
-                let _ = window.unminimize();
-                let _ = window.show();
             }
             if let Some(tray_win) = app.get_webview_window("tray") {
                 webview_permissions::install(&tray_win);
@@ -216,8 +252,10 @@ fn run() {
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,
             browser_webview::sync_embedded_browser,
+            browser_webview::prefetch_embedded_browser,
             browser_webview::embedded_browser_action,
             browser_webview::get_browser_auth_status,
+            complete_startup,
             browser_webview::launch_shared_cdp_browser,
             workbench_bridge::get_ecosystem_status,
             workbench_bridge::start_ecosystem_service,

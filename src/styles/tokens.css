@@ -1,8 +1,17 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 @import '@auroraview/agent-ui/styles.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+/* Suppress transitions across the DOM tree during the single paint frame of a
+   theme/skin switch to eliminate multi-second style recalculation stalls. */
+html.dcc-theme-switching,
+html.dcc-theme-switching *,
+html.dcc-theme-switching *::before,
+html.dcc-theme-switching *::after {
+  transition: none !important;
+  animation-duration: 0.001ms !important;
+}
 
 :root {
   color-scheme: dark;
