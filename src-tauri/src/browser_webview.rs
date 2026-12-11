@@ -768,16 +768,13 @@ pub async fn sync_embedded_browser(
         Color(255, 255, 255, 255)
     };
     let child = tauri::async_runtime::spawn_blocking(move || {
-        let mut builder =
-            WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
-                .data_directory(profile_dir)
-                .background_color(bg_color);
+        let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
+            .data_directory(profile_dir)
+            .background_color(bg_color);
         #[cfg(target_os = "windows")]
-        {
-            builder = builder.additional_browser_args(
-                "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
-            );
-        }
+        let builder = builder.additional_browser_args(
+            "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
+        );
         main_win.add_child(
             builder,
             LogicalPosition::new(x, y),
@@ -832,16 +829,13 @@ pub async fn warm_up_embedded_browser(app: AppHandle<Wry>) {
     };
     let profile_dir = persistent_browser_profile_dir();
     let child_res = tauri::async_runtime::spawn_blocking(move || {
-        let mut builder =
-            WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(blank_url))
-                .data_directory(profile_dir)
-                .background_color(Color(15, 16, 18, 255));
+        let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(blank_url))
+            .data_directory(profile_dir)
+            .background_color(Color(15, 16, 18, 255));
         #[cfg(target_os = "windows")]
-        {
-            builder = builder.additional_browser_args(
-                "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
-            );
-        }
+        let builder = builder.additional_browser_args(
+            "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
+        );
         main_win.add_child(
             builder,
             LogicalPosition::new(-10_000.0, -10_000.0),

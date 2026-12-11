@@ -10,6 +10,7 @@ use tauri::{AppHandle, Wry};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub struct DccRemoteInputEvent {
     pub kind: String,
     #[serde(default)]
