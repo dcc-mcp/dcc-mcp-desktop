@@ -268,7 +268,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#111216]">
+    <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-viewport-bg)]">
       <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 text-[11.5px] select-none">
         <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto">
           {dccChoices.map((dccKey) => {
@@ -287,7 +287,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
               >
                 <DccBrandLogo dccApp={dccKey} size={12} />
                 <span className="capitalize">{dccKey}</span>
-                {online && <span className="h-1.5 w-1.5 rounded-full bg-[#22c55e]" />}
+                {online && <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />}
               </button>
             );
           })}
@@ -318,7 +318,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             )}
             className={`inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[7px] border px-2 text-[10.5px] whitespace-nowrap ${
               remoteControl
-                ? 'border-[#3b82f6]/60 bg-[#3b82f6]/15 font-medium text-[#93c5fd]'
+                ? 'border-[color-mix(in_srgb,var(--dcc-running)_60%,transparent)] bg-[color-mix(in_srgb,var(--dcc-running)_15%,transparent)] font-medium text-[var(--dcc-running)]'
                 : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
             }`}
           >
@@ -378,7 +378,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             }
             className={`inline-flex h-[26px] shrink-0 items-center gap-1 rounded-[7px] border px-2 text-[10.5px] whitespace-nowrap ${
               streaming
-                ? 'border-[#22c55e]/40 bg-[#22c55e]/10 text-[#22c55e]'
+                ? 'border-[color-mix(in_srgb,var(--dcc-connected)_40%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_10%,transparent)] text-[var(--dcc-connected)]'
                 : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)]'
             }`}
           >
@@ -460,15 +460,15 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                 src={frame.frameUrl}
                 alt={frame.windowTitle || targetDcc}
                 draggable={false}
-                className={`max-h-[calc(100vh-190px)] max-w-full rounded-[11px] border bg-[#181920] object-contain shadow-2xl select-none ${
-                  remoteControl ? 'border-[#3b82f6]/60' : 'border-white/10'
+                className={`max-h-[calc(100vh-190px)] max-w-full rounded-[11px] border bg-[var(--dcc-viewport-panel)] object-contain shadow-2xl select-none ${
+                  remoteControl ? 'border-[color-mix(in_srgb,var(--dcc-running)_60%,transparent)]' : 'border-white/10'
                 }`}
               />
               {clickRipple && (
                 <span
                   key={clickRipple.id}
                   style={{ left: `${clickRipple.x}%`, top: `${clickRipple.y}%` }}
-                  className="pointer-events-none absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#60a5fa] bg-[#3b82f6]/25 animate-ping"
+                  className="pointer-events-none absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--dcc-running)] bg-[color-mix(in_srgb,var(--dcc-running)_25%,transparent)] animate-ping"
                 />
               )}
             </div>
@@ -500,7 +500,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             </div>
           </>
         ) : (
-          <div className="max-w-[380px] space-y-2 rounded-[13px] border border-white/10 bg-[#181920] p-5 text-center text-[12.5px] text-white/80">
+          <div className="max-w-[380px] space-y-2 rounded-[13px] border border-white/10 bg-[var(--dcc-viewport-panel)] p-5 text-center text-[12.5px] text-white/80">
             <div className="font-semibold">
               {t('viewport.noWindowTitle', '{{dcc}} window not detected', {
                 dcc: targetDcc.toUpperCase(),

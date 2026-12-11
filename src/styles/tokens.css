@@ -36,6 +36,8 @@ html.dcc-theme-switching *::after {
   --dcc-completed: #a1a1aa;
   --dcc-brand-navy: #0b1f45;
   --dcc-brand-blue: #0a74da;
+  --dcc-viewport-bg: #111216;
+  --dcc-viewport-panel: #181920;
   --dcc-brand-cyan: #16b9e6;
   --dcc-brand-teal: #149c9c;
   --av-agent-canvas: var(--dcc-canvas);

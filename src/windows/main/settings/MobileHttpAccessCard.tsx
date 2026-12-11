@@ -266,7 +266,7 @@ export function MobileHttpAccessCard() {
               {t('mobileAccess.bindAddress', 'Listen Address / Mode')}
             </div>
             <div className="mt-0.5 flex items-center gap-1.5 font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
-              <Wifi size={12} className="shrink-0 text-emerald-400" />
+              <Wifi size={12} className="shrink-0 text-[var(--dcc-connected)]" />
               <span className="truncate">{network.bind}</span>
               <span className="shrink-0 text-[10.5px] text-[var(--dcc-muted)]">
                 ({network.mode})
@@ -298,9 +298,9 @@ export function MobileHttpAccessCard() {
       )}
 
       {network?.loopback_only && !network?.relay_connected && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-amber-500/25 bg-amber-500/10 px-3 py-2.5 text-[11.5px] text-[var(--dcc-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-[color-mix(in_srgb,var(--dcc-warning)_25%,transparent)] bg-[color-mix(in_srgb,var(--dcc-warning)_10%,transparent)] px-3 py-2.5 text-[11.5px] text-[var(--dcc-secondary)]">
           <div className="flex min-w-0 flex-1 items-start gap-2">
-            <ShieldAlert size={14} className="mt-0.5 shrink-0 text-amber-400" />
+            <ShieldAlert size={14} className="mt-0.5 shrink-0 text-[var(--dcc-warning)]" />
             <div>
               {t(
                 'mobileAccess.loopbackNotice',
@@ -330,9 +330,9 @@ export function MobileHttpAccessCard() {
       )}
 
       {network && !network.loopback_only && isTauriRuntime() && lanManagedByDesktop && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-[11.5px] text-[var(--dcc-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-[color-mix(in_srgb,var(--dcc-connected)_25%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_10%,transparent)] px-3 py-2 text-[11.5px] text-[var(--dcc-secondary)]">
           <div className="flex min-w-0 items-center gap-2">
-            <Wifi size={13.5} className="shrink-0 text-emerald-400" />
+            <Wifi size={13.5} className="shrink-0 text-[var(--dcc-connected)]" />
             <span className="min-w-0">
               {t(
                 'mobileAccess.lanEnabledBanner',
@@ -359,9 +359,9 @@ export function MobileHttpAccessCard() {
         !network.loopback_only &&
         diagnostics?.firewallRulePresent === false &&
         diagnostics.firewallFixCommand && (
-          <div className="space-y-2 rounded-[11px] border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-[11.5px] text-[var(--dcc-secondary)]">
+          <div className="space-y-2 rounded-[11px] border border-[color-mix(in_srgb,var(--dcc-warning)_30%,transparent)] bg-[color-mix(in_srgb,var(--dcc-warning)_10%,transparent)] px-3 py-2.5 text-[11.5px] text-[var(--dcc-secondary)]">
             <div className="flex items-start gap-2">
-              <ShieldAlert size={14} className="mt-0.5 shrink-0 text-amber-400" />
+              <ShieldAlert size={14} className="mt-0.5 shrink-0 text-[var(--dcc-warning)]" />
               <div className="min-w-0 flex-1">
                 <div className="font-medium text-[var(--dcc-text)]">
                   {t(
@@ -413,7 +413,7 @@ export function MobileHttpAccessCard() {
       )}
 
       {actionError && (
-        <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-1.5 font-mono-tabular text-[11px] text-amber-300">
+        <div className="rounded-lg border border-[color-mix(in_srgb,var(--dcc-warning)_25%,transparent)] bg-[color-mix(in_srgb,var(--dcc-warning)_10%,transparent)] px-3 py-1.5 font-mono-tabular text-[11px] text-[var(--dcc-warning)]">
           {actionError}
         </div>
       )}
@@ -427,7 +427,7 @@ export function MobileHttpAccessCard() {
           </div>
           <div className="min-w-0 flex-1 space-y-2">
             {/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(activeQrUrl) && (
-              <div className="rounded-[9px] border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-[var(--dcc-secondary)]">
+              <div className="rounded-[9px] border border-[color-mix(in_srgb,var(--dcc-warning)_30%,transparent)] bg-[color-mix(in_srgb,var(--dcc-warning)_10%,transparent)] px-2.5 py-1.5 text-[11px] text-[var(--dcc-secondary)]">
                 {t(
                   'mobileAccess.loopbackQrWarning',
                   'This QR code points to loopback (127.0.0.1), which phones cannot reach. Enable LAN Wi-Fi listening or configure Cloud Relay above, then refresh the QR code.',

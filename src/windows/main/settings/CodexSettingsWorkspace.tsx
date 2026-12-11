@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AppWindow,
@@ -8,6 +8,7 @@ import {
   Globe,
   LayoutTemplate,
   MessageSquareShare,
+  MonitorCog,
   Mic,
   Palette,
   Plug,
@@ -41,6 +42,10 @@ import { RingtoneCard } from './RingtoneCard';
 import { VoiceModelsConfigCard } from './VoiceModelsConfigCard';
 import { WorkspaceModeSettingsCard } from './WorkspaceModeSettingsCard';
 
+const ComputerControlPage = lazy(() =>
+  import('./ComputerControlSettings').then((m) => ({ default: m.ComputerControlPage })),
+);
+
 export type CodexSettingsTabId =
   | 'general'
   | 'appearance'
@@ -49,6 +54,7 @@ export type CodexSettingsTabId =
   | 'mobile'
   | 'channels'
   | 'mcp'
+  | 'computer'
   | 'updates'
   | 'window'
   | 'debug';
@@ -126,6 +132,13 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         desc: 'DCC-MCP 网关绑定策略、Magpie Artifact MCP 与本地插件生态',
         keywords: 'mcp gateway dcc maya blender houdini unreal magpie plugin',
         icon: Plug,
+      },
+      {
+        id: 'computer',
+        label: '电脑操控',
+        desc: '管理 Agent 可操作的桌面应用、浏览器扩展通道与始终允许的应用',
+        keywords: 'computer use control apps allowed browser extension chrome edge cua native messaging',
+        icon: MonitorCog,
       },
     ],
   },
@@ -674,6 +687,12 @@ export function CodexSettingsWorkspace() {
           )}
 
           {activeTab === 'window' && <DesktopCloseBehaviorCard />}
+
+          {activeTab === 'computer' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <ComputerControlPage />
+            </Suspense>
+          )}
 
           {activeTab === 'debug' && <DevBridgeCard />}
         </div>

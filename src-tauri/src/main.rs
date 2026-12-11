@@ -4,6 +4,7 @@ mod agent_workspace;
 mod app_updater;
 mod browser_webview;
 mod commands;
+mod computer_control;
 mod cuemesh;
 mod cuemesh_host;
 mod dcc_viewport;
@@ -273,6 +274,11 @@ fn run() {
             cuemesh::workbuddy_http_auth_action_status,
             cuemesh::open_workbuddy_http_auth_action,
             skill_exports::export_agent_skill,
+            computer_control::computer_control_get_settings,
+            computer_control::computer_control_save_settings,
+            computer_control::computer_control_list_apps,
+            computer_control::computer_control_browser_status,
+            computer_control::computer_control_install_browser_host,
             commands::check_dcc_cua_update,
             commands::update_dcc_cua,
             commands::get_component_versions,
