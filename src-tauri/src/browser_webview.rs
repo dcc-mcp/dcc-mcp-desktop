@@ -976,3 +976,16 @@ pub fn destroy_embedded_browser<R: tauri::Runtime>(app: &AppHandle<R>) {
         let _ = webview.close();
     }
 }
+
+/// Clears cookies, cache and site storage of the embedded browser webview.
+/// Returns `false` when the browser surface is not open (nothing to clear yet).
+#[tauri::command]
+pub async fn clear_embedded_browser_data(app: AppHandle<Wry>) -> Result<bool, String> {
+    let Some(webview) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
+        return Ok(false);
+    };
+    webview
+        .clear_all_browsing_data()
+        .map_err(|error| format!("failed to clear browsing data: {error}"))?;
+    Ok(true)
+}
