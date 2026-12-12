@@ -1,3 +1,4 @@
+import { isVoxySkin } from '../../types/workbench';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import {
@@ -539,7 +540,7 @@ export default function MainWorkbench() {
     window.addEventListener('keydown', onGlobalKeyDown);
 
     const unlistenBuddyPromise = subscribeBuddyEvents((ev) => {
-      if (ev.type === 'skin_changed' && (ev.skin === 'classic' || ev.skin === 'fold')) {
+      if (ev.type === 'skin_changed' && isVoxySkin(ev.skin)) {
         if (useWorkbenchStore.getState().skin !== ev.skin) {
           setSkin(ev.skin);
         }

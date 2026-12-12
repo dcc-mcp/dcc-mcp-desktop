@@ -1,3 +1,5 @@
+import { ConversationGallery } from '../../components/ConversationGallery';
+import '../../vendor/conversation/conversation.css';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -235,7 +237,7 @@ const TurnItem = memo(function TurnItem({
       )}
 
       {/* 1. User Message Card (Skin-aware tail geometry + clean RichMarkdown + Antigravity side quick-actions) */}
-      {cleanUserText && (
+      {(cleanUserText || turn.imageRefs.length > 0) && (
         <div className="group/user flex flex-col items-end gap-1.5">
           {sourceBadge && (
             <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[var(--dcc-secondary)]">
@@ -251,8 +253,15 @@ const TurnItem = memo(function TurnItem({
             </div>
           )}
 
-          {(turn.imageRefs.length > 0 ||
-            (turn.feedRefs && turn.feedRefs.length > 0) ||
+          {turn.imageRefs.length > 0 && (
+            <div className="w-full max-w-[min(86%,32rem)]">
+              <ConversationGallery pictures={turn.imageRefs.map(image => ({ src: image.dataUrl, alt: image.name }))}
+                actions={({ src, alt }) => <button type="button"
+                  onClick={() => openMediaInRightPane(src, alt, 'image')}>右侧对比</button>} />
+            </div>
+          )}
+
+          {((turn.feedRefs && turn.feedRefs.length > 0) ||
             turn.dccRefs.length > 0 ||
             turn.fileRefs.length > 0 ||
             turn.skillChips.length > 0) && (
@@ -295,17 +304,6 @@ const TurnItem = memo(function TurnItem({
                   </button>
                 );
               })}
-              {turn.imageRefs.map((img) => (
-                <button
-                  key={img.id}
-                  type="button"
-                  onClick={() => openMediaInRightPane(img.dataUrl, img.name, 'image')}
-                  className="h-[56px] w-[56px] overflow-hidden rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]"
-                  title={`${img.name}（点击在右侧容器查看）`}
-                >
-                  <img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover" />
-                </button>
-              ))}
               {turn.skillChips.map((sk) => (
                 <span
                   key={sk}
@@ -325,7 +323,7 @@ const TurnItem = memo(function TurnItem({
             />
           )}
 
-          <div className="flex max-w-[92%] items-center justify-end gap-1.5 sm:max-w-[84%]">
+          {cleanUserText && <div className="flex max-w-[92%] items-center justify-end gap-1.5 sm:max-w-[84%]">
             <div className="hidden shrink-0 items-center gap-0.5 text-[var(--dcc-muted)] opacity-0 transition-opacity group-hover/user:opacity-100 sm:flex">
               <button
                 type="button"
@@ -364,7 +362,7 @@ const TurnItem = memo(function TurnItem({
                 onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
               />
             </div>
-          </div>
+          </div>}
 
           {reasoningDisplayMode === 'hidden' && (
             <div role="status" aria-live="polite" className="min-h-0">
@@ -498,7 +496,7 @@ const TurnItem = memo(function TurnItem({
               <div
                 data-testid="failed-turn-recovery-card"
                 role="alert"
-                className="mt-2 rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-pane)] px-3.5 py-2.5 text-[12.5px] text-[var(--dcc-text)]"
+                className="mt-2 rounded-[11px] border border-[var(--dcc-border-strong)] border-l-[3px] border-l-[var(--dcc-failed)] bg-[var(--dcc-pane)] px-3.5 py-2.5 text-[12.5px] text-[var(--dcc-text)]"
               >
                 <div className="flex items-start gap-2.5">
                   <AlertCircle size={15} className="mt-0.5 shrink-0 text-[#ef4444]" />

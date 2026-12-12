@@ -1,3 +1,4 @@
+import { isVoxySkin, VOXY_SKINS, type VoxySkin } from '../../types/workbench';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -40,6 +41,7 @@ export function PlatformPill({ platform }: { platform: ImBotPlatform }) {
 }
 
 export function CreateSpecialistAgentModal() {
+  const { t } = useTranslation();
   const {
     specialistModalOpen,
     setSpecialistModalOpen,
@@ -50,7 +52,7 @@ export function CreateSpecialistAgentModal() {
   const [description, setDescription] = useState('');
   const [instructions, setInstructions] = useState('');
   const [templateId, setTemplateId] = useState('dcc-main');
-  const [avatar, setAvatar] = useState<'classic' | 'fold'>('classic');
+  const [avatar, setAvatar] = useState<VoxySkin>('classic');
   const [bindPlatform, setBindPlatform] = useState<ImBotPlatform | 'none'>('none');
   const [botName, setBotName] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
@@ -170,11 +172,10 @@ export function CreateSpecialistAgentModal() {
               <span className="text-[11.5px] font-medium text-[var(--dcc-secondary)]">默认形象</span>
               <select
                 value={avatar}
-                onChange={(e) => setAvatar(e.target.value as 'classic' | 'fold')}
+                onChange={(e) => isVoxySkin(e.target.value) && setAvatar(e.target.value)}
                 className="h-[34px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[var(--dcc-text)]"
               >
-                <option value="classic">Classic Voxy</option>
-                <option value="fold">Fold Companion</option>
+                {VOXY_SKINS.map(id => <option key={id} value={id}>{t('personas.' + id)}</option>)}
               </select>
             </label>
 

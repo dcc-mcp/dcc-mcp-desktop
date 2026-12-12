@@ -8,7 +8,7 @@ export default function DccMcpBrand({ size = 20, className = '', showLabel = tru
   return (
     <span className={`flex items-center gap-2 ${className}`}>
       <img
-        src="/branding/dcc-mcp-desktop-mark-transparent.svg"
+        src="/branding/dcc-mcp-desktop-mark.svg"
         alt=""
         aria-hidden="true"
         width={size}

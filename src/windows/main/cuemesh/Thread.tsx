@@ -3,6 +3,7 @@ import { useAui } from '@assistant-ui/react';
 import { AgentThread, type AgentComposerSkills, type AgentComposerTargets, type AgentPendingTurn } from '@auroraview/agent-ui';
 import type { Message } from './client';
 import type { ChatDraft } from './chatRequests';
+import { ConversationReply, ComposerHint } from '../../../vendor/conversation/Reply';
 import VoiceInput from './VoiceInput';
 
 export type PendingTurn = AgentPendingTurn;
@@ -26,7 +27,7 @@ function ComposerDraft({ draft, onApplied }: { draft: ChatDraft; onApplied: (dra
 }
 
 export default function CueMeshThread({ messages, pending, enabled, inputEnabled, canCancel, onSend, onCancel, controls, targets, skills, draft, onDraftApplied,
-  emptyLabel, emptyAvatar, agentActionMessageId, subagentMessageIds, generatedSkillIds, renderAssistantExtension, activity }: {
+  emptyLabel, emptyAvatar, agentActionMessageId, subagentMessageIds, generatedSkillIds, renderReference, renderAssistantExtension, activity }: {
   messages: Message[];
   pending?: PendingTurn;
   enabled: boolean;
@@ -44,6 +45,7 @@ export default function CueMeshThread({ messages, pending, enabled, inputEnabled
   agentActionMessageId?: string;
   subagentMessageIds?: ReadonlySet<string>;
   generatedSkillIds: ReadonlyMap<string, unknown>;
+  renderReference?: (id: string) => ReactNode;
   renderAssistantExtension?: (messageId: string) => ReactNode;
   activity?: ReactNode;
 }) {
@@ -59,6 +61,14 @@ export default function CueMeshThread({ messages, pending, enabled, inputEnabled
   const placeholder = targets && skills ? '描述任务，输入 @ 选择实例或 $ 选择 Skill…'
     : targets ? '描述任务，或输入 @ 选择 DCC 实例…'
       : skills ? '描述任务，或输入 $ 选择 Skill…' : '描述任务…';
+  const references = useMemo(() => {
+    const byMessage = new Map<string, string>();
+    for (const message of messages) {
+      const id = message.context?.attrs?.reference_image_id;
+      if (message.role === 'user' && typeof id === 'string' && id) byMessage.set(message.id, id);
+    }
+    return byMessage;
+  }, [messages]);
   const display = useMemo(() => messages.map((message) => ({
     ...message,
     source: message.context?.kind === 'dcc' && typeof message.context.attrs?.display_id === 'string'
@@ -67,11 +77,15 @@ export default function CueMeshThread({ messages, pending, enabled, inputEnabled
       ? visibleReply(message.content, message.id === agentActionMessageId, generatedSkillIds.has(message.id), subagentMessageIds?.has(message.id)) : message.content,
   })), [messages, agentActionMessageId, generatedSkillIds, subagentMessageIds]);
 
-  return <AgentThread messages={display} pending={pending && { ...pending, text: visibleReply(pending.text) }}
+  return <AgentThread Reply={ConversationReply} messages={display} pending={pending && { ...pending, text: visibleReply(pending.text) }}
     enabled={enabled} inputEnabled={inputEnabled} onSend={onSend} onCancel={canCancel ? onCancel : undefined}
-    controls={<>{draft && <ComposerDraft draft={draft} onApplied={onDraftApplied} />}{controls}<VoiceInput disabled={!enabled || !!pending} /></>}
+    controls={<>{draft && <ComposerDraft draft={draft} onApplied={onDraftApplied} />}{!controls && <ComposerHint />}{controls}<VoiceInput disabled={!enabled || !!pending} /></>}
     targets={targets} skills={skills} labels={{ ...labels, placeholder,
-      waiting: waitingLong ? '暂未收到回复，Agent 可能仍在执行；可随时停止。' : labels.waiting }}
+      waiting: hasReply ? '正在回复' : waitingLong ? '暂未收到回复，Agent 可能仍在执行；可随时停止。' : labels.waiting }}
+    renderUserExtension={messageId => {
+      const id = references.get(messageId);
+      return id && renderReference?.(id);
+    }}
     renderAssistantExtension={renderAssistantExtension} status={activity}
     emptyState={<div className="cm-empty">
       <div className="cm-empty-icon" aria-hidden>{emptyAvatar}</div>

@@ -1,4 +1,15 @@
-export type VoxySkin = 'classic' | 'fold';
+export const VOXY_SKINS = [
+  'classic', 'fold', 'chick', 'model', 'rig', 'skin', 'anim', 'param', 'lookdev', 'code',
+] as const;
+export type VoxySkin = (typeof VOXY_SKINS)[number];
+
+export function isVoxySkin(value: unknown): value is VoxySkin {
+  return VOXY_SKINS.some((id) => id === value);
+}
+
+export function nextVoxySkin(skin: VoxySkin): VoxySkin {
+  return VOXY_SKINS[(VOXY_SKINS.indexOf(skin) + 1) % VOXY_SKINS.length];
+}
 
 export type ChatSkinId =
   | 'muse-calm'

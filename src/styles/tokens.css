@@ -755,12 +755,12 @@ button:focus-visible {
 
 @keyframes dcc-voxy-bob {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-0.032px); }
+  50% { transform: translateY(-1.6%); }
 }
 
 @keyframes dcc-voxy-active {
-  0%, 100% { transform: translateY(0.01px); }
-  50% { transform: translateY(-0.055px); }
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3%); }
 }
 
 @keyframes dcc-voxy-blink {

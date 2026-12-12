@@ -47,6 +47,13 @@ const fixtures = {
   },
 };
 
+async function loadAgentCanvas() {
+  const result = await build({ entryPoints: ['src/windows/main/AgentCanvasView.tsx'], bundle: true,
+    platform: 'node', format: 'esm', write: false, plugins: [fixtures], logLevel: 'silent' });
+  const url = 'data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64');
+  return (await import(url)).default;
+}
+
 test('config-only WorkBuddy and CodeBuddy do not create fake connections', async () => {
   const oldAct = globalThis.IS_REACT_ACT_ENVIRONMENT;
   const oldStorage = globalThis.localStorage;
@@ -69,9 +76,7 @@ test('config-only WorkBuddy and CodeBuddy do not create fake connections', async
   };
   let renderer;
   try {
-    const result = await build({ entryPoints: ['src/windows/main/AgentCanvasView.tsx'], bundle: true,
-      platform: 'node', format: 'esm', write: false, plugins: [fixtures], logLevel: 'silent' });
-    const component = (await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}`)).default;
+    const component = await loadAgentCanvas();
     await act(async () => { renderer = create(React.createElement(component, { visible: true, gatewayUrl: 'http://127.0.0.1:9765', gatewayReachable: true })); });
     await act(async () => { renderer.root.findByType('test-cuemesh').props.onManageLocal('connectors'); });
     const card = (name) => renderer.root.findAllByType('button').find((button) =>
@@ -95,5 +100,37 @@ test('config-only WorkBuddy and CodeBuddy do not create fake connections', async
     globalThis.IS_REACT_ACT_ENVIRONMENT = oldAct;
     globalThis.localStorage = oldStorage;
     globalThis.__discoveryApi = oldApi;
+  }
+});
+
+test('local agent restoration keeps partial output copyable and drops empty pending rows', async () => {
+  const { localStorage, IS_REACT_ACT_ENVIRONMENT, __discoveryApi } = globalThis;
+  const session = JSON.stringify([
+    { id: 'u', role: 'user', text: 'Inspect', status: 'complete' },
+    { id: 'a', role: 'assistant', text: 'Partial result', status: 'streaming' },
+    { id: 'b', role: 'assistant', text: '', status: 'pending' },
+  ]);
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  globalThis.localStorage = {
+    getItem: key => key === 'dcc-mcp.agent-session.v2.local' ? session : null,
+    setItem() {}, removeItem() {},
+  };
+  globalThis.__discoveryApi = {
+    listAgentProfiles: async () => [{ id: 'local', name: 'Local', transport: 'stream', skills: [] }],
+    listAgentSkills: async () => [], scanLocalAgents: async () => [],
+  };
+  let renderer;
+  try {
+    const component = await loadAgentCanvas();
+    await act(async () => { renderer = create(React.createElement(component, { visible: true })); });
+    await act(async () => renderer.root.findByType('test-cuemesh').props.onManageLocal('agents'));
+    assert.equal(renderer.root.findAllByProps({ className: 'av-run-status' }).length, 0);
+    assert.equal(renderer.root.findAllByProps({ className: 'dc-reply' }).length, 1);
+    assert.equal(renderer.root.findAllByProps({ 'aria-label': '复制回复' }).length, 1);
+    assert.ok(renderer.root.findAll(node => node.children.includes('Partial result')).length);
+    assert.deepEqual(renderer.root.findByProps({ className: 'dc-system' }).children, ['回复已中断']);
+  } finally {
+    if (renderer) await act(async () => renderer.unmount());
+    Object.assign(globalThis, { localStorage, IS_REACT_ACT_ENVIRONMENT, __discoveryApi });
   }
 });
