@@ -599,12 +599,18 @@ fn parse_output_document(stdout: &str) -> Option<Value> {
     })
 }
 
-/// Parses the structured stdout protocol. Empty output and `no_change` mean silence.
-/// A JSON object with `events` carries the events; a bare JSON array is accepted too.
-/// Every recognized non-`events` status (`no_change`, `ok`, `needs_verification`,
-/// `error`) wins over a stray `events` array so a no-op, incomplete or failed run
-/// can never wake a downstream consumer.
-pub fn parse_script_output(stdout: &str, stderr: &str) -> (Vec<Value>, String) {
+/// Test-only convenience wrapper around [`parse_script_output_inner`] that parses
+/// stdout first. Production code parses the document once in `classify_run` and
+/// reuses it for both event extraction and error classification, so this wrapper
+/// is only needed by the unit tests.
+///
+/// Empty output and `no_change` mean silence. A JSON object with `events` carries
+/// the events; a bare JSON array is accepted too. Every recognized non-`events`
+/// status (`no_change`, `ok`, `needs_verification`, `error`) wins over a stray
+/// `events` array so a no-op, incomplete or failed run can never wake a
+/// downstream consumer.
+#[cfg(test)]
+fn parse_script_output(stdout: &str, stderr: &str) -> (Vec<Value>, String) {
     let parsed = parse_output_document(stdout);
     parse_script_output_inner(stdout, stderr, parsed.as_ref())
 }
@@ -1301,7 +1307,7 @@ impl ScriptAutomationRuntime {
         // Ensure the reservation is released on every exit path (including ?-free
         // early returns) exactly once.
         let release = ActiveRunGuard {
-            runtime: Arc::clone(&self),
+            runtime: Arc::clone(self),
             task_id: id.clone(),
             run_id,
         };
