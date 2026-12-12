@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 
+function isNearBottom(el: HTMLElement) {
+  return el.scrollHeight - el.clientHeight - el.scrollTop <= 88;
+}
+
 function visibleAnchor(scroller: HTMLElement) {
   const top = scroller.getBoundingClientRect().top;
   const rows = scroller.querySelectorAll<HTMLElement>('[data-turn-anchor]');
@@ -46,7 +50,7 @@ export function useConversationScroll(
         pending.current.scrollTop = el.scrollTop;
         pending.current.height = el.scrollHeight;
       } else {
-        pinned.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 88;
+        pinned.current = isNearBottom(el);
       }
     };
     el.addEventListener('scroll', onScroll, { passive: true });
@@ -78,6 +82,7 @@ export function useConversationScroll(
       } else if (saved.firstId !== firstId) {
         el.scrollTop = saved.scrollTop + el.scrollHeight - saved.height;
       }
+      pinned.current = isNearBottom(el);
     } else if (pinned.current) {
       el.scrollTop = el.scrollHeight;
     }

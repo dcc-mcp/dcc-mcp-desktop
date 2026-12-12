@@ -58,6 +58,8 @@ export function useMarkdownSnapshot(input: string, streaming: boolean): string {
 
   const pending = active && !short && visible !== input;
   const interval = input.length < 8192 ? 80 : input.length < 32768 ? 160 : 240;
+  // A flush can commit alongside the next append, leaving pending true.
+  // Re-arm on visible progress, not on each incoming token.
   useEffect(() => {
     if (!pending) return;
     // A continuous stream must not postpone the trailing update indefinitely.
@@ -66,7 +68,7 @@ export function useMarkdownSnapshot(input: string, streaming: boolean): string {
       setFrame(latest => ({ ...latest, visible: latest.input }));
     }, interval);
     return () => window.clearTimeout(timer);
-  }, [pending, interval]);
+  }, [pending, interval, visible]);
 
   return visible;
 }

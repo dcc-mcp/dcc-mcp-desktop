@@ -6,7 +6,7 @@ import { createInstance } from 'i18next';
 import { I18nextProvider, initReactI18next } from 'react-i18next';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RichMarkdown, type RichMarkdownProps } from './RichMarkdown';
-import { markdownParts } from './richMarkdownStream';
+import * as stream from './richMarkdownStream';
 
 const parses = vi.hoisted(() => [] as string[]);
 vi.mock('react-markdown', async (original) => {
@@ -70,8 +70,14 @@ function sample(block: string, size: number) {
 }
 
 function html(content: string, streaming: boolean) {
-  return renderToStaticMarkup(createElement(RichMarkdown, { content, streaming, onZoomImage: () => {} }))
-    .replace(/aria-busy="(true|false)"/, '');
+  // Keep an independent single-document oracle now that completion also uses parts.
+  const whole = streaming ? null : vi.spyOn(stream, 'markdownParts').mockImplementation(text => [text]);
+  try {
+    return renderToStaticMarkup(createElement(RichMarkdown, { content, streaming, onZoomImage: () => {} }))
+      .replace(/aria-busy="(true|false)"/, '');
+  } finally {
+    whole?.mockRestore();
+  }
 }
 
 const prefix = '章节 ' + '正文 '.repeat(720) + '\n\n';
@@ -95,6 +101,45 @@ describe('RichMarkdown stream', () => {
     expect(parses).toHaveLength(2);
   });
 
+  it('keeps the code card, wrap setting and copy feedback when streaming ends', async () => {
+    const code = 'const answer = 42;';
+    const content = prefix + '```ts\n' + code + '\n```';
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+    render(content);
+    const [wrap, copy] = tree.root.findAllByType('button');
+    act(() => { wrap.props.onClick(); });
+    await act(async () => { copy.props.onClick(); });
+    expect(writeText).toHaveBeenCalledWith(code);
+    expect(output()).toContain('已复制');
+    parses.length = 0;
+    render(content, { streaming: false });
+    expect(tree.root.findByType('pre').props.className.split(' ')).toContain('whitespace-pre');
+    expect(output()).toContain('已复制');
+    expect(tree.root.findAllByType('button')[0]).toBe(wrap);
+    expect(tree.root.findAllByType('button')[1]).toBe(copy);
+    expect(parses).toEqual([]);
+    tick(1500);
+    expect(output()).not.toContain('已复制');
+  });
+
+  it('re-arms after a timeout and the next append commit together', () => {
+    const base = 'x'.repeat(2100);
+    render(base);
+    render(base + 'A');
+    act(() => {
+      vi.advanceTimersByTime(80);
+      render(base + 'AB');
+    });
+    expect(output()).toContain(base + 'A');
+    expect(vi.getTimerCount()).toBe(1);
+    tick(79);
+    expect(output()).not.toContain(base + 'AB');
+    tick(1);
+    expect(output()).toContain(base + 'AB');
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('flushes pending edits on replacement, cancellation, restart and unmount', () => {
     render(prefix + 'shared');
     render(prefix + 'shared old');
@@ -103,7 +148,7 @@ describe('RichMarkdown stream', () => {
     render(prefix + 'shared new suffix');
     render(prefix + 'shared new suffix', { streaming: false });
     expect(output()).toContain('shared new suffix');
-    expect(parses.at(-1)).toBe((prefix + 'shared new suffix').trim());
+    expect(parses.at(-1)).toBe('shared new suffix');
     expect(vi.getTimerCount()).toBe(0);
     render(prefix + 'restart');
     render(prefix + 'restart queued');
@@ -223,11 +268,11 @@ describe('RichMarkdown stream', () => {
       '$$', '```js', '~~~js', '[link]', '---', '  # nested heading',
     ]) {
       const tail = lead + '\n\n' + end;
-      expect(markdownParts(prefix + tail)).toEqual([prefix, tail]);
+      expect(stream.markdownParts(prefix + tail)).toEqual([prefix, tail]);
     }
     for (const suffix of ['[doc]: /x', '[^note]', '\r\nx', '\uFEFFx', ' ']) {
       const source = prefix + suffix;
-      expect(markdownParts(source)).toEqual([source]);
+      expect(stream.markdownParts(source)).toEqual([source]);
     }
   });
 

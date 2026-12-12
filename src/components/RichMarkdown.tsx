@@ -762,10 +762,8 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
     [renderContent],
   );
 
-  const parts = useMemo(
-    () => streaming ? markdownParts(normalizedContent) : [normalizedContent],
-    [normalizedContent, streaming],
-  );
+  // Completion flushes the text, but must not move cards to a different React parent.
+  const parts = useMemo(() => markdownParts(normalizedContent), [normalizedContent]);
 
   const components = useMemo<Components>(
     () => ({

@@ -205,6 +205,18 @@ export default function MainWorkbench() {
     setRailView('home');
   }, [setAgentProfileOpen, setRailView]);
 
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+
+  const platformCaps = useMemo(
+    () => detectPlatformCapabilities(viewportWidth),
+    [viewportWidth],
+  );
+  const isMobileHttpLayout = platformCaps.isMobileWeb;
+  const mobileConversation = isMobileHttpLayout && mobileTab === 'chat' && railView !== 'memory' && railView !== 'automations';
+  const surfaceSidebarCollapsed = isMobileHttpLayout ? !(mobileConversation && mobileThreads) : sidebarCollapsed;
+
   const surfaceSnapshotPayload = useMemo<ClientSurfaceSnapshotPayload>(
     () => ({
       clientId: 'dcc-mcp-desktop',
@@ -214,7 +226,7 @@ export default function MainWorkbench() {
       activeView: railView,
       activeSessionId: activeThreadId || null,
       activeAgentId: activeAgentId || leadAgentId || null,
-      sidebarCollapsed,
+      sidebarCollapsed: surfaceSidebarCollapsed,
       rightPaneCollapsed,
       openTabs: rightTabs.slice(0, 20).map((tab) => ({
         id: tab.id,
@@ -264,7 +276,7 @@ export default function MainWorkbench() {
       activeThreadId,
       activeAgentId,
       leadAgentId,
-      sidebarCollapsed,
+      surfaceSidebarCollapsed,
       rightPaneCollapsed,
       rightTabs,
       instances,
@@ -494,10 +506,6 @@ export default function MainWorkbench() {
     [workspaceMode, layoutOverrides],
   );
   const exitModalOpen = useDesktopExitModalOpen();
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1440,
-  );
-
   useEffect(() => startDesktopAutoUpdateDaemon(), []);
 
   useEffect(() => {
@@ -683,12 +691,6 @@ export default function MainWorkbench() {
     Math.min(Math.round(viewportWidth * rightSplitRatio), maxAllowedDockedRightPx),
   );
 
-  const platformCaps = useMemo(
-    () => detectPlatformCapabilities(viewportWidth),
-    [viewportWidth],
-  );
-  const isMobileHttpLayout = platformCaps.isMobileWeb;
-  const mobileConversation = isMobileHttpLayout && mobileTab === 'chat' && railView !== 'memory' && railView !== 'automations';
   useEffect(() => {
     if (!mobileConversation) setMobileThreads(false);
   }, [mobileConversation]);

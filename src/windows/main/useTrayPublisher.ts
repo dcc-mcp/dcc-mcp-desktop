@@ -11,34 +11,53 @@ interface TrayProjection {
   headlines: { id: string; title: string; source?: string; topic?: string; url?: string }[];
 }
 
-function publish({ snapshot, headlines }: TrayProjection) {
-  void emitTo('tray', QUICK_PANEL_SNAPSHOT_EVENT, snapshot).catch(() => undefined);
-  void emitTo('tray', 'tray://feed-headlines', headlines).catch(() => undefined);
+type Delivery = {
+  key: string;
+  snapshot?: 'pending' | 'sent';
+  headlines?: 'pending' | 'sent';
+};
+
+// Attempts only mutate the delivery they started on. A newer projection or an
+// explicit tray request owns a separate object, even when the key repeats.
+function publish({ snapshot, headlines }: TrayProjection, delivery: Delivery) {
+  async function send(channel: 'snapshot' | 'headlines', event: string) {
+    if (delivery[channel]) return;
+    delivery[channel] = 'pending';
+    try {
+      await emitTo('tray', event, channel === 'snapshot' ? snapshot : headlines);
+      delivery[channel] = 'sent';
+    } catch {
+      delete delivery[channel];
+    }
+  }
+  void send('snapshot', QUICK_PANEL_SNAPSHOT_EVENT);
+  void send('headlines', 'tray://feed-headlines');
 }
 
 /** Stream text is not part of the tray contract. Compare only the bounded, sanitized projection. */
 export function useTrayPublisher(enabled: boolean, snapshot: TrayProjection['snapshot'], headlines: TrayProjection['headlines']) {
   const latest = useRef({ snapshot, headlines });
-  const published = useRef('');
+  const delivery = useRef<Delivery>({ key: '' });
   useEffect(() => {
     if (!enabled) return;
     latest.current = { snapshot, headlines };
     const { context, main_agent, recent_sessions } = snapshot;
     const key = JSON.stringify([context, main_agent, recent_sessions, headlines]);
-    if (published.current === key) return;
-    published.current = key;
-    publish(latest.current);
+    if (delivery.current.key !== key) delivery.current = { key };
+    publish(latest.current, delivery.current);
   }, [enabled, snapshot, headlines]);
 
   useEffect(() => {
     if (!enabled) return;
     let active = true;
     const subscription = listen(QUICK_PANEL_SNAPSHOT_REQUEST_EVENT, () => {
-      if (active) publish(latest.current);
+      if (!active) return;
+      delivery.current = { key: delivery.current.key };
+      publish(latest.current, delivery.current);
     });
     return () => {
       active = false;
-      published.current = '';
+      delivery.current = { key: '' };
       void subscription.then(unlisten => unlisten()).catch(() => undefined);
     };
   }, [enabled]);

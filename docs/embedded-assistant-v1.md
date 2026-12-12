@@ -197,6 +197,6 @@ archive. The native preview serves only the pinned local entries, with no
 additional navigation or invoke permission.
 
 Set `DCC_BUDDY_ASSISTANT_PREVIEW_ZIP` to the verified ZIP path when running
-`cargo test --locked --lib embedded_assistant` on Windows to exercise the
+`cargo test --manifest-path src-tauri/Cargo.toml --locked --lib embedded_assistant` on Windows to exercise the
 packaged routes with a local fixture. The separate ignored provider test
 requires an isolated registered editor and an explicitly configured runtime.

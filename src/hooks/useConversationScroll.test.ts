@@ -54,6 +54,27 @@ it('keeps the visible turn anchored through a prepend, simultaneous stream growt
     scroll.scrollHeight += 100;
     resize();
     expect(scroll.scrollTop).toBe(scroll.scrollHeight);
+    // An empty page or a failed fetch leaves first/count unchanged.
+    for (const atBottom of [false, true]) {
+      scroll.scrollTop = 100;
+      scroll.dispatchEvent(new Event('scroll'));
+      act(() => tree.root.findByType('button').props.onClick());
+      props.loading = true;
+      act(() => tree.update(render()));
+      const position = atBottom ? scroll.scrollHeight - scroll.clientHeight : 200;
+      scroll.scrollTop = position;
+      scroll.dispatchEvent(new Event('scroll'));
+      props.loading = false;
+      act(() => tree.update(render()));
+      props.length++;
+      props.approvals++;
+      scroll.scrollHeight += 150;
+      act(() => tree.update(render()));
+      expect(scroll.scrollTop).toBe(atBottom ? scroll.scrollHeight : position);
+      scroll.scrollHeight += 100;
+      resize();
+      expect(scroll.scrollTop).toBe(atBottom ? scroll.scrollHeight : position);
+    }
     scroll.scrollTop = 10;
     scroll.dispatchEvent(new Event('scroll'));
     props.id = 'another';
