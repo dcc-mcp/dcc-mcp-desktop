@@ -44,7 +44,7 @@ test('a slow run stays cancellable and reports waiting without claiming failure'
     assert.equal(view().props.onCancel, cancel);
     await act(async () => renderer.update(React.createElement(Component,
       { ...props, pending: { ...props.pending, text: 'partial response' } })));
-    assert.equal(view().props.labels.waiting, '等待首段回复');
+    assert.equal(view().props.labels.waiting, '正在回复');
     assert.equal(timers.size, 0);
   } finally {
     if (renderer) await act(async () => renderer.unmount());

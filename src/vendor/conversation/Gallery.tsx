@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useContext, useState, type ComponentType, type ReactNode } from 'react';
+import { createContext, lazy, Suspense, useContext, useLayoutEffect, useState, type ComponentType, type ReactNode } from 'react';
 import { galleryColumns, imageShape, type Picture } from './images.js';
 
 const Preview = lazy(() => import('./Preview.js'));
@@ -29,7 +29,16 @@ export function Gallery({ pictures, compact = false, actions }: {
   compact?: boolean;
   actions?: (picture: Picture) => ReactNode;
 }) {
-  const [index, select] = useState<number | null>(null);
+  // Streams rebuild picture objects and can reorder, replace or clear the list.
+  const [selection, setSelection] = useState<{ src: string; index: number } | null>(null);
+  const index = !selection ? -1 : pictures[selection.index]?.src === selection.src
+    ? selection.index : pictures.findIndex(picture => picture.src === selection.src);
+  useLayoutEffect(() => {
+    if (selection && index < 0) setSelection(null);
+  }, [selection, index]);
+  function select(next: number | null) {
+    setSelection(next === null ? null : { src: pictures[next].src, index: next });
+  }
   const Guard = useContext(PreviewGuard);
   if (!pictures.length) return null;
   return <span className="dc-gallery" data-columns={galleryColumns(pictures.length)} data-compact={compact}
@@ -40,7 +49,7 @@ export function Gallery({ pictures, compact = false, actions }: {
         <span title={picture.alt}>{picture.alt}</span>{actions?.(picture)}
       </span>}
     </span>)}
-    {index !== null && pictures[index] && <>
+    {index >= 0 && <>
       {Guard && <Guard />}
       <Suspense fallback={<span role="status">正在打开预览…</span>}>
         <Preview pictures={pictures} index={index} select={select} />

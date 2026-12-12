@@ -61,13 +61,37 @@ test('preview uses a modal, wraps with arrows, resets zoom and restores focus on
     assert.ok(opened);
     const dialog = () => view.root.findByType('dialog');
     const press = key => act(async () => dialog().props.onKeyDown({ key, nativeEvent:{}, stopPropagation(){}, preventDefault(){} }));
+    const stage = dialog().findByProps({ className: 'dc-stage' });
     await press('1');
+    assert.equal(dialog().findByProps({ className: 'dc-stage' }), stage);
     assert.equal(dialog().findByProps({className:'dc-stage'}).props['data-zoom'], true);
     await press('ArrowLeft');
     assert.equal(dialog().findByType('img').props.alt, 'b');
     assert.equal(dialog().findByProps({className:'dc-stage'}).props['data-zoom'], false);
+    assert.equal(dialog().findByProps({ className: 'dc-stage' }), stage);
     await press('Escape');
     assert.ok(restored && !opened);
+
+    const update = names => act(async () => view.update(h(Gallery, {
+      pictures: names.map(alt => ({ alt, src: 'blob:' + alt })),
+    })));
+    const openB = () => act(async () => view.root.findByProps({ 'aria-label': '预览 b' }).props.onClick());
+    await openB();
+    await update(['b','a']);
+    assert.equal(dialog().findByType('img').props.alt, 'b');
+    await update(['a','c']);
+    assert.equal(opened, false, 'replacing the selected item closes the dialog');
+    await update(['a','b']);
+    assert.equal(opened, false, 'reintroducing an image cannot reopen it');
+    await openB();
+    await update(['a']);
+    await update(['a','c']);
+    assert.equal(opened, false);
+    await update(['a','b']);
+    await openB();
+    await update([]);
+    await update(['c','d']);
+    assert.equal(opened, false, 'an empty streaming frame clears selection');
   } finally {
     if (view) await act(async () => view.unmount());
     globalThis.HTMLElement = original;

@@ -81,7 +81,7 @@ export default function CueMeshThread({ messages, pending, enabled, inputEnabled
     enabled={enabled} inputEnabled={inputEnabled} onSend={onSend} onCancel={canCancel ? onCancel : undefined}
     controls={<>{draft && <ComposerDraft draft={draft} onApplied={onDraftApplied} />}{!controls && <ComposerHint />}{controls}<VoiceInput disabled={!enabled || !!pending} /></>}
     targets={targets} skills={skills} labels={{ ...labels, placeholder,
-      waiting: waitingLong ? '暂未收到回复，Agent 可能仍在执行；可随时停止。' : labels.waiting }}
+      waiting: hasReply ? '正在回复' : waitingLong ? '暂未收到回复，Agent 可能仍在执行；可随时停止。' : labels.waiting }}
     renderUserExtension={messageId => {
       const id = references.get(messageId);
       return id && renderReference?.(id);

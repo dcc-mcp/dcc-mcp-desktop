@@ -5,8 +5,12 @@ export default function Preview({ pictures, index, select }: {
   pictures: readonly Picture[]; index: number; select: (index: number | null) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const stage = useRef<HTMLSpanElement>(null);
   const [zoom, setZoom] = useState(false);
   const current = pictures[index];
+  useLayoutEffect(() => {
+    stage.current?.scrollTo(0, 0);
+  }, [current.src, zoom]);
   function move(delta: number) {
     setZoom(false);
     select(nextPicture(index, pictures.length, delta));
@@ -42,7 +46,7 @@ export default function Preview({ pictures, index, select }: {
       <button type="button" aria-pressed={zoom} aria-keyshortcuts="0 1" onClick={() => setZoom(!zoom)}>{zoom ? '适应' : '1:1'}</button>
       <button type="button" aria-label="关闭预览" aria-keyshortcuts="Escape" onClick={() => select(null)}>×</button>
     </span>
-    <span key={index + '-' + zoom} className="dc-stage" data-zoom={zoom} tabIndex={0}
+    <span ref={stage} className="dc-stage" data-zoom={zoom} tabIndex={0}
       onClick={event => { if (event.target === event.currentTarget) select(null); }}>
       <img alt={current.alt} src={current.src} referrerPolicy="no-referrer" onClick={() => setZoom(!zoom)} />
     </span>

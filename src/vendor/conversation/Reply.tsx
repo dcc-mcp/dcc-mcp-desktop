@@ -33,7 +33,7 @@ export function ConversationReply({ text, running, waiting, copy, pictures, acti
       </Suspense>
     </div>}
     {pictures && <Gallery pictures={pictures} />}
-    {running ? <StreamStatus label={text ? '正在回复' : waiting} />
+    {running ? <StreamStatus label={waiting} />
       : text.trim() && <CopyButton value={text} label={copy} />}
   </div>;
 }

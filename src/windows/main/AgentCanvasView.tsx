@@ -20,7 +20,7 @@ interface AgentCanvasViewProps {
   onDesktopNavigate?: (route: 'dcc' | 'plugins' | 'artifacts' | 'daemon') => void;
 }
 type ChatRole = 'user' | 'assistant' | 'system';
-type MessageStatus = 'pending' | 'streaming' | 'complete' | 'error';
+type MessageStatus = 'pending' | 'streaming' | 'complete' | 'interrupted' | 'error';
 type WorkspaceTab = 'overview' | 'agents' | 'connectors' | 'skills' | 'cuemesh';
 type OnboardingStepId = 'runtime' | 'agent' | 'context';
 interface ChatMessage { id: string; role: ChatRole; text: string; created_at: string; status?: MessageStatus }
@@ -31,6 +31,24 @@ const now = () => new Date().toISOString();
 const storageGet = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const storageSet = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* best effort */ } };
 const storageRemove = (key: string) => { try { localStorage.removeItem(key); } catch { /* best effort */ } };
+
+function restoreMessages(saved: string | null): ChatMessage[] {
+  if (!saved) return [];
+  try {
+    const rows = JSON.parse(saved);
+    if (!Array.isArray(rows)) return [];
+    return rows.flatMap((row: ChatMessage): ChatMessage[] => {
+      if (!row || typeof row.text !== 'string' || typeof row.id !== 'string') return [];
+      // Local requests cannot resume. Keep partial output available for copying.
+      if (row.role === 'assistant' && (row.status === 'pending' || row.status === 'streaming')) {
+        return row.text.trim() ? [{ ...row, status: 'interrupted' }] : [];
+      }
+      return [row];
+    });
+  } catch {
+    return [];
+  }
+}
 
 const makeProfile = (seed?: Partial<AgentProfile>): AgentProfile => ({
   id: seed?.id ?? `agent-${Date.now()}`, name: seed?.name ?? 'New DCC Agent',
@@ -100,7 +118,9 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
   }, [visible, workspaceTab]);
   useEffect(() => { if (cueMeshRequest) setWorkspaceTab('cuemesh'); }, [cueMeshRequest]);
   useEffect(() => { if (quickPanelLocation) setWorkspaceTab('cuemesh'); }, [quickPanelLocation]);
-  useEffect(() => { if (!selectedId) { setMessages([]); return; } const saved = storageGet(`${SESSION_STORAGE_PREFIX}.${selectedId}`); try { setMessages(saved ? JSON.parse(saved) as ChatMessage[] : []); } catch { setMessages([]); } }, [selectedId]);
+  useEffect(() => {
+    setMessages(selectedId ? restoreMessages(storageGet(`${SESSION_STORAGE_PREFIX}.${selectedId}`)) : []);
+  }, [selectedId]);
   useEffect(() => { if (selectedId) storageSet(`${SESSION_STORAGE_PREFIX}.${selectedId}`, JSON.stringify(messages)); }, [messages, selectedId]);
 
   const selected = useMemo(() => profiles.find((profile) => profile.id === selectedId) ?? null, [profiles, selectedId]);
@@ -212,7 +232,8 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
             : message.role === 'user'
               ? <div className="dc-request">{message.text}</div>
               : <ConversationReply text={message.text} running={message.status === 'pending' || message.status === 'streaming'}
-                waiting="等待首段回复" copy="复制回复" />}
+                waiting={message.text ? '正在回复' : '等待首段回复'} copy="复制回复" />}
+          {message.status === 'interrupted' && <div className="dc-system">回复已中断</div>}
         </div>)}
       </div>
       {(notice || error) && <div className={`mx-4 mb-2 flex items-center justify-between gap-3 rounded-[7px] border px-3 py-2 text-[11px] ${error ? 'border-[#5b2d31] bg-[#2a191b] text-[#fca5a5]' : 'border-[#2b4d55] bg-[#162a31] text-[#b7e5ef]'}`}><span>{error ?? notice}</span><button type="button" onClick={() => { setError(null); setNotice(null); }}><X size={13} /></button></div>}
