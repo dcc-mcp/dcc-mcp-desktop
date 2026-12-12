@@ -125,6 +125,7 @@ export interface ModelOptionItem {
 }
 
 export interface SessionModelCatalog {
+  preferenceScope?: ModelPreferenceScope;
   source: 'acp_options' | 'run_options' | 'default';
   models: ModelOptionItem[];
   currentModel: string;
@@ -134,6 +135,21 @@ export interface SessionModelCatalog {
   currentTier: string;
   modelConfigId?: string;
   effortConfigId?: string;
+}
+
+export interface ModelPreferenceScope {
+  agentId?: string | null;
+  backend?: string | null;
+  sessionId?: string | null;
+  userId?: string | null;
+  endpoint?: string | null;
+}
+
+export interface ModelPreferenceValues {
+  model?: string;
+  effort?: string;
+  tier?: string;
+  savedAt: number;
 }
 
 export interface BotChannelBinding {

@@ -1,6 +1,11 @@
-# Cross-host Assistant tasks
+# DCC Buddy cross-host tasks
 
 Status: Proposed
+
+The proposal covers a shared task, per-step approvals, writes and recovery.
+The implemented v1 subset exchanges a read-only reference between two
+independently authorized instances. See the [operator guide](../embedded-assistant-handoffs.md)
+for deployment, the two Maya workflows and the GUI checks still due.
 
 ## Context
 
@@ -8,7 +13,110 @@ An artist should be able to start a task in Maya, carry a reference to Houdini o
 
 CueMesh already owns conversations, Agent profiles, runs, and workflow execution. Desktop already shows specialist handoffs, scoped DCC selection, and structured run approvals. The embedded preview revalidates the full instance UUID and PID with Core and supplies a per-run `dcc_lock`. Its grants are scoped to one registration and its runtime is currently isolated. Workflow submission currently binds one instance. Cross-host execution needs a contract for each step's context and target, plus an adapter receipt for the effect. [Agent-led DCC setup](0005-agent-led-dcc-setup.md) · [Personal Agent boundaries](0006-personal-agent-workspace.md) · [Embedded Assistant contract](../embedded-assistant-v1.md)
 
-## Decision
+## Implemented boundary on 2026-12-12
+
+An artist may compare two versions of Maya or compare Maya with an Unreal
+level without giving either editor control of the other. The broker keeps
+each conversation and its tools bound to the original process. Moving
+focus, selecting a label or receiving a packet grants no additional access.
+
+### Delivery and use are separate decisions
+
+1. The native client obtains a grant for its own Windows user, PID, DCC type
+   and full registered instance UUID. After negotiating `handoffVersion: 1`,
+   it requests that version in `getSnapshot`. Older clients can continue
+   using ordinary turns. The broker lists only recently advertised peers.
+   A target's random `id` selects one grant generation. Neither the PID,
+   the short display suffix nor the full instance UUID substitutes for it.
+2. The sender chooses `handoffTargetId` in an idle session. The broker
+   reads the **sender's** allowlisted scene or level summary at send time.
+   It records the explicit note, summary, capture time and both identities.
+   It rechecks the registrations and target grant before publishing a
+   locator. A rejected publication removes its newly indexed record on the
+   normal error path. The index and in-memory inbox have no shared crash
+   transaction.
+3. The recipient explicitly selects `handoffId` and sends a local turn.
+   The broker resolves the record and verifies its digest, both identities,
+   live registrations and grant lifetime. The runtime treats the snapshot
+   as untrusted reference data. Both `dcc_lock` and `gateway_session` remain
+   the recipient's full UUID. The next ordinary turn omits the reference
+   unless the recipient selects it again.
+
+The [composer](../../src-tauri/src/embedded_assistant/composer.rs) makes
+the two selection fields mutually exclusive. Outbound turns accept a
+nonempty note up to 2,048 UTF-8 bytes after trimming. They exclude Skills,
+conversation references, files and images. Inbound turns may add one local
+Skill and local text attachments. They exclude images and conversation
+references. The receiving runtime never writes those attachments back to
+the source record. The broker exposes no general tool call through `@`.
+
+### A locator carries no authority
+
+The [broker](../../src-tauri/src/embedded_assistant/handoff.rs) stores the
+full packet in the sender's partition of the local context index. Production
+uses `context/embedded-v1.sqlite3` under the broker's CueMesh home.
+The recipient inbox holds a locator, display fields, source and target
+identities and a SHA-256 digest. Polls return an empty `note`. The native
+`readContext` key has four fields.
+
+| Field | Meaning for a handoff |
+| --- | --- |
+| `clientId` | Full instance UUID of the sender |
+| `contextId` | Sender's conversation ID |
+| `recordId` | Handoff UUID, also returned as `handoffId` |
+| `kind` | Literal `handoff` |
+
+The [history layer](../../src-tauri/src/embedded_assistant/history.rs)
+derives the owner partition from the bound registration.
+`searchContexts` is owner-scoped. A cross-owner read requires the matching
+inbox entry for this particular recipient grant and the exact locator.
+The web turn supplies only the selected ID and its local composer fields.
+It cannot inject a snapshot, open the source conversation or search the
+sender's other records.
+
+An advertisement lasts 30 seconds. A grant lasts up to 30 minutes. A
+reference can be reused for up to 10 minutes, capped by both grants.
+The broker allows eight grants, up to seven targets, 16 active inbox entries
+per recipient and 128 delivery receipts per sender grant. Revoking either
+grant, losing its registration or restarting the broker prevents reuse.
+The mailbox does not migrate to a replacement grant, even for the same PID
+and UUID. Expiry limits future resolution. It does not erase an already
+submitted prompt or the sender's indexed record.
+
+### What the evidence establishes
+
+| Evidence | Interpretation |
+| --- | --- |
+| Source tool receipt | The Gateway verifies the full UUID. Only a basename, count, entity label, `request_id`, tool and validated optional revision, units or up axis enter the scene projection. An absent session count is `null`. The source scene can change after capture. |
+| Delivery receipt | `delivered`, `handoffId` and `sha256` identify the published packet. A retry with the same request ID, destination grant, source session and trimmed note returns the same receipt. Delivery does not create a recipient run. |
+| Recipient run receipt | The recipient's own `runKey` identifies a separate local run. Check terminal status and the local tool receipt before claiming a successful inspection. A digest cannot attest to asset transfer, a scene write or an undo transaction. |
+
+The [broker tests](../../src-tauri/src/embedded_assistant/handoff/tests.rs)
+exercise both sends, a local Core recorder, an in-memory index and a
+receiver-side HTTP recorder. Maya 2022 → Maya 2024 keeps the Maya 2024
+binding without an automatic pre-read. Maya 2022 → Unreal pre-reads the
+target level only when the local level Skill is selected. The tests also
+cover replay against a different grant, revocation, stale registration,
+attachment conflicts and an ordinary follow-up turn.
+
+The offline run passed six broker tests and seven [Gateway](../../src-tauri/src/embedded_assistant/gateway.rs)
+and [projection](../../src-tauri/src/embedded_assistant/gateway/handoff_projection.rs)
+tests using a local CueMesh persistence override. It bypassed the native
+TCP peer check and stopped before provider execution. This result does
+not certify a release kit, a later dependency lock, live DCCs, model
+responses or the two-panel GUI. The [host acceptance record](../embedded-assistant-host-acceptance.md)
+tracks separate host observations.
+
+File export, transfer, import, unit conversion and recovery remain manual
+studio procedures. A local text excerpt is input to a single turn. A plan
+described in chat carries no execution approval. Cancelling a local run
+cannot recall a delivery or undo an edit.
+
+## Proposed extension beyond the read-only protocol
+
+The diagram and remaining sections describe a future design. Shared task
+history, cross-host execution, plan approval and recovery each require
+their own implementation and acceptance evidence.
 
 ```mermaid
 flowchart LR
@@ -26,7 +134,7 @@ flowchart LR
 
 Keep one task conversation in CueMesh. Each step gets its own run and resolves one exact host registration. The user may open the task from another panel, choose a destination explicitly, and continue from its results. Existing runs keep their original target. Display the source and destination before a handoff and record them in the receipt.
 
-| Context | What travels |
+| Context | Proposed transfer, subject to approval |
 | --- | --- |
 | Conversation | Task goal, selected messages, earlier step receipts, and links to the original conversation. |
 | Scene | Host type, full instance ID, scene identity, selected native object IDs, and a snapshot or revision when the adapter can provide one. These references retain their source host and scene. |
@@ -55,23 +163,29 @@ Record a receipt per write with its instance and scene, the applied effect, rele
 
 Cancellation stops queued work and requests interruption of active work. Completed steps remain visible. Recovery across hosts follows dependency order in reverse and reports each step separately. A disconnected request uses its existing request ID to reconcile with the host before a retry. Manual edits, a new scene revision, or an uncertain effect can block recovery of one step while leaving the other receipts intact.
 
-### Example
+### Future example requiring a write-capable adapter
 
 1. In Maya A, inspect the selected mesh and identify the scene in the returned receipt.
 2. In Desktop or the Maya panel, attach that receipt and a versioned interchange artifact to the task, then choose the Houdini instance.
 3. Review a plan to inspect the import settings and build a test node network. Review the target and change before executing the write.
 4. Open the task in Houdini. The panel shows the new receipt and its recovery action. Switch to Maya B; the Maya A and Houdini receipts retain their original targets.
 
-## Delivery and acceptance
+## Proposed delivery and acceptance
+
+First verify both current read-only routes in licensed editors using the
+[deployment checklist](../embedded-assistant-handoffs.md). Check the original
+and receiving UUIDs across a focus change. Revoke a grant and confirm a
+fresh grant cannot replay the old locator. Record these results separately
+from the following milestones.
 
 1. Verify one read-only scene or level call in each licensed host. Share the same verified UI bundle. Record the exact target, actual tool receipt, supported UI route, and missing Agent, Skill or adapter capability.
 2. Prove one read-only handoff from Maya to Houdini and repeat the Maya A/B focus-switch check. Preserve the original receipt and verify the destination separately.
 3. Add preview, approval and a single reversible write for a supported adapter. A/B isolation, changed scenes, cancellation, duplicate requests, and manual edits after the write need separate checks.
 4. Extend the capability matrix to 3ds Max and Unreal writes and add cross-host recovery only for steps with proven recovery contracts. Validate the plan card, chat controls and receipt at narrow and wide sizes under the workstation's DPI settings.
 
-The shared UI can open one task across surfaces, while each run keeps a verifiable host and permission scope. Extending the existing workflow contract requires per-step target validation and durable receipts. Native transactions can group local calls; multi-host recovery needs each host to independently validate and report its result.
+Opening one task across surfaces would require per-step target validation and durable receipts. Each host would have to validate and report its own recovery result.
 
-## Host interaction
+## Proposed host interaction
 
 Package one composer, transcript, plan card and receipt layout. Let the owning native host select a presentation from the shared package. Apply the host's palette and context terminology with design tokens. Receive available actions from the same capability contract that authorizes execution. Keep the layout responsive to logical panel width. In the narrow layout, keep the current target, primary action and input visible, with secondary actions grouped under the menu.
 

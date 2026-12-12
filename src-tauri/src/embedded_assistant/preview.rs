@@ -22,12 +22,14 @@ use tauri::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use super::{Assistant, Envelope, Failure, Instance, Operation, AGENT_ID, VERSION};
+use super::{
+    Assistant, Envelope, Failure, Instance, Operation, AGENT_ID, HANDOFF_VERSION, VERSION,
+};
 
 const LABEL: &str = "assistant-preview";
 const SCHEME: &str = "dcc-assistant-preview";
 const ORIGIN: &str = "https://dcc-assistant-preview.localhost";
-const BUNDLE_SHA256: &str = "11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2";
+const BUNDLE_SHA256: &str = "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f";
 const ZIP_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_ZIP";
 const TYPE_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_DCC_TYPE";
 const INSTANCE_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_INSTANCE_ID";
@@ -35,13 +37,13 @@ const PID_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_PID";
 const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ASSET_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_RPC_BYTES: usize = super::composer::MAX_COMPOSER_REQUEST;
-const CSS_PATH: &str = "assets/index-DG2wwwpw.css";
+const CSS_PATH: &str = "assets/index-sJDSvy8F.css";
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const ASSETS: &[&str] = &[
     "host.js",
-    "assets/host-DLWrA0wM.js",
-    "assets/Markdown-DFW2187q.js",
-    "assets/index-D19MB-wU.js",
+    "assets/host-Bg6o8Svi.js",
+    "assets/Markdown-B2PsSf7o.js",
+    "assets/index-BYPNnRIL.js",
     CSS_PATH,
 ];
 
@@ -385,7 +387,7 @@ impl Preview {
             .call(
                 session,
                 Operation::GetSnapshot,
-                json!({"sessionId": session.selected}),
+                json!({"sessionId": session.selected, "handoffVersion": HANDOFF_VERSION}),
             )
             .await?;
         let run = &snapshot["runs"][0];
@@ -484,6 +486,10 @@ impl Preview {
                         }),
                     )
                     .await?;
+                if reply["status"] == "delivered" && reply["handoffId"].is_string() {
+                    session.pending = None;
+                    return Ok(Value::Null);
+                }
                 let key = reply["runKey"]
                     .as_str()
                     .ok_or(Failure::RuntimeIncompatible)?;
@@ -687,6 +693,17 @@ mod tests {
     #[test]
     fn preview_rejects_wrong_origins_unpinned_zip_and_unscoped_intents() {
         assert!(load_assets(&b"not the pinned bundle"[..]).is_err());
+        // Exercise the reviewed web archive without starting the broker or a WebView.
+        if let Some(path) = std::env::var_os(ZIP_ENV) {
+            let assets = load_assets(File::open(path).unwrap()).unwrap();
+            assert_eq!(assets.len(), ASSETS.len());
+            assert!(assets.values().all(|asset| !asset.is_empty()));
+            let entry = std::str::from_utf8(&assets["/host.js"]).unwrap();
+            assert!(entry.contains("mountHostAssistant"));
+            assert!(assets
+                .keys()
+                .any(|path| path.starts_with("/assets/host-") && entry.contains(path)));
+        }
         let mut request = local_request(Method::POST, "/dispatch", json!({}));
         assert!(preview_uri(request.uri()));
         assert!(valid_rpc(&request));
@@ -761,8 +778,10 @@ mod tests {
             );
             let _fixture =
                 tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let grants = Grants::default();
             let scope = Scope {
                 gateway: gateway.clone(),
+                archive: grants.archive.clone(),
                 instance: instance.clone(),
                 registration,
                 expiry: Instant::now() + Duration::from_secs(60),
@@ -775,9 +794,11 @@ mod tests {
                 host: String::new(),
                 gateway,
                 pairing: Mutex::new(()),
-                grants: Grants::default(),
+                grants,
             });
             let grant = Arc::new(Grant {
+                peer: Default::default(),
+                progress: Default::default(),
                 scope,
                 runtime: Mutex::new(runtime),
                 expires_at: String::new(),

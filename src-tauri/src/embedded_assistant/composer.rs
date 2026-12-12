@@ -10,12 +10,43 @@ pub(super) const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_TEXT_BYTES: usize = 4096;
 const MAX_ITEMS: usize = 8;
 
-#[derive(Deserialize, Serialize)]
+fn selected_uuid<'de, D>(deserializer: D) -> Result<Option<uuid::Uuid>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let input = String::deserialize(deserializer)?;
+    let parsed = input
+        .parse::<uuid::Uuid>()
+        .map_err(serde::de::Error::custom)?;
+    if parsed.is_nil() || input != parsed.to_string() {
+        return Err(serde::de::Error::custom(
+            "expected a complete selection UUID",
+        ));
+    }
+    Ok(Some(parsed))
+}
+
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct TurnContext {
     pub reference_session_ids: Vec<String>,
     pub skill_ids: Vec<String>,
     pub attachments: Vec<Attachment>,
+    #[serde(
+        default,
+        deserialize_with = "selected_uuid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub handoff_target_id: Option<uuid::Uuid>,
+    #[serde(
+        default,
+        deserialize_with = "selected_uuid",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub handoff_id: Option<uuid::Uuid>,
+    // Only the broker can supply the verified snapshot. Fingerprint the wire selection.
+    #[serde(skip)]
+    pub reference: Option<Value>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -53,7 +84,12 @@ impl TurnContext {
         let skill = host_profile::for_host(&instance.dcc_type)
             .ok_or(Failure::UnsupportedHost)?
             .skill;
-        if self.reference_session_ids.len() > MAX_ITEMS
+        let shares = self.handoff_target_id.is_some();
+        let receives = self.handoff_id.is_some();
+        if (shares && (receives || !self.skill_ids.is_empty() || !self.attachments.is_empty()))
+            || ((shares || receives) && !self.reference_session_ids.is_empty())
+            || (receives && self.image().is_some())
+            || self.reference_session_ids.len() > MAX_ITEMS
             || self.attachments.len() > MAX_ITEMS
             || self.skill_ids.len() > 1
             || self.skill_ids.iter().any(|id| id != skill)

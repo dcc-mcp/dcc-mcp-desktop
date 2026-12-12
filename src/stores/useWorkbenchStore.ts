@@ -636,6 +636,7 @@ export interface WorkbenchState {
   leadAgentId: string;
   activeAgentId: string;
   modelCatalog: SessionModelCatalog;
+  modelCatalogRequestId: number;
   permissionMode: 'auto' | 'approval';
 
   // Specialist Agent Creator & IM Bot Bindings (Feishu / DingTalk / WeCom)
@@ -1351,6 +1352,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     tiers: ['standard'],
     currentTier: 'standard',
   },
+  modelCatalogRequestId: 0,
   permissionMode: initialPrefs.permissionMode ?? 'auto',
 
   specialistModalOpen: false,
@@ -1891,8 +1893,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         threads: hydratedThreads.slice(0, 16).map(({ turns: _turns, running: _running, ...rest }) => rest),
       });
 
+      const bootstrapCatalogRequestId = get().modelCatalogRequestId + 1;
+      set({modelCatalogRequestId: bootstrapCatalogRequestId});
       const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, personalSessionId);
-      set({ modelCatalog: catalog, bootstrapPhase: 'ready' });
+      if (get().modelCatalogRequestId === bootstrapCatalogRequestId) set({ modelCatalog: catalog });
+      set({ bootstrapPhase: 'ready' });
       void get().refreshSessionApprovals(personalSessionId);
     } catch (err) {
       set({
@@ -1924,11 +1929,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     ]);
 
     const configuredBackend = get().runtimeConfig?.backend;
-    if (configuredBackend) {
+    if (configuredBackend && get().activeAgentId === 'voxy-lead') {
+      const backendCatalogRequestId = get().modelCatalogRequestId + 1;
+      set({ modelCatalogRequestId: backendCatalogRequestId });
       const refreshedCatalog = await cuemeshClient
         .discoverModelCatalog('voxy-lead', 'personal_voxy-lead', configuredBackend)
         .catch(() => null);
-      if (refreshedCatalog) {
+      if (refreshedCatalog && get().modelCatalogRequestId === backendCatalogRequestId) {
         set({ modelCatalog: refreshedCatalog });
       }
     }
@@ -2017,8 +2024,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           }));
         }
       }
+      const catalogRequestId = get().modelCatalogRequestId + 1;
+      set({ modelCatalogRequestId: catalogRequestId });
       const catalog = await cuemeshClient.discoverModelCatalog(agentId, existing.cuemeshSessionId);
-      set({ modelCatalog: catalog });
+      if (get().modelCatalogRequestId === catalogRequestId) set({ modelCatalog: catalog });
     } else {
       await get().createNewThread(agentId);
     }
@@ -2032,17 +2041,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   selectModelOption: async (modelValue) => {
-    const { modelCatalog, activeThreadId, threads, runtimeConfig } = get();
-    set({ modelCatalog: { ...modelCatalog, currentModel: modelValue } });
-    if (typeof window !== 'undefined') {
-      try {
-        const bk = runtimeConfig?.backend || 'codex';
-        window.localStorage.setItem(`dcc_selected_model_${bk}`, modelValue);
-      } catch {
-        // Ignore storage errors.
-      }
-    }
+    const { modelCatalog, activeThreadId, threads } = get();
     const activeThread = threads.find((t) => t.id === activeThreadId);
+    const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
+    if (modelCatalog.preferenceScope && (!agentId ||
+        !cuemeshClient.isCurrentModelCatalog(modelCatalog, agentId, activeThread?.cuemeshSessionId))) return;
+    const updated = { ...modelCatalog, currentModel: modelValue };
+    set({ modelCatalog: updated, modelCatalogRequestId: get().modelCatalogRequestId + 1 });
+    if (agentId) cuemeshClient.rememberModelSelection(updated, agentId, activeThread?.cuemeshSessionId);
     if (
       modelCatalog.source === 'acp_options' &&
       activeThread?.cuemeshSessionId &&
@@ -2056,16 +2062,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // Keep the agent's own default model in step: otherwise this session runs
     // the picked model while the next session falls back to the old one, which
     // is what made the two sides look out of sync.
-    const agentId = get().activeAgentId || get().leadAgentId;
-    if (agentId) {
+    if (agentId && get().modelCatalog.currentModel === modelValue &&
+        (!updated.preferenceScope || cuemeshClient.isCurrentModelCatalog(
+          updated, agentId, activeThread?.cuemeshSessionId,
+        ))) {
       await cuemeshClient.setAgentModel(agentId, modelValue).catch(() => undefined);
     }
   },
 
   selectEffortOption: async (effortValue) => {
     const { modelCatalog, activeThreadId, threads } = get();
-    set({ modelCatalog: { ...modelCatalog, currentEffort: effortValue } });
     const activeThread = threads.find((t) => t.id === activeThreadId);
+    const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
+    if (modelCatalog.preferenceScope && (!agentId ||
+        !cuemeshClient.isCurrentModelCatalog(modelCatalog, agentId, activeThread?.cuemeshSessionId))) return;
+    const updated = { ...modelCatalog, currentEffort: effortValue };
+    set({ modelCatalog: updated, modelCatalogRequestId: get().modelCatalogRequestId + 1 });
+    if (agentId) cuemeshClient.rememberModelSelection(updated, agentId, activeThread?.cuemeshSessionId);
     if (
       modelCatalog.source === 'acp_options' &&
       activeThread?.cuemeshSessionId &&
@@ -2280,10 +2293,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             railView: isStillSelected ? 'home' : s.railView,
           };
         });
+        const draftCatalogRequestId = get().modelCatalogRequestId + 1;
+        set({ modelCatalogRequestId: draftCatalogRequestId });
         void cuemeshClient
           .discoverModelCatalog(agentId, sess.id, get().runtimeConfig?.backend)
           .then((catalog) => {
-            if (get().activeThreadId === sess.id) {
+            if (get().activeThreadId === sess.id && get().modelCatalogRequestId === draftCatalogRequestId) {
               set({ modelCatalog: catalog });
             }
           })
@@ -2460,11 +2475,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ),
       }));
     }
+    const threadCatalogRequestId = get().modelCatalogRequestId + 1;
+    set({ modelCatalogRequestId: threadCatalogRequestId });
     const catalog = await cuemeshClient.discoverModelCatalog(
       thread.agentId,
       thread.cuemeshSessionId,
     );
-    set({ modelCatalog: catalog });
+    if (get().modelCatalogRequestId === threadCatalogRequestId) set({ modelCatalog: catalog });
     void get().refreshSessionApprovals(thread.cuemeshSessionId);
   },
 
@@ -5598,13 +5615,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set({ runtimeConfig: updatedConfig });
       // Give CueMesh manifest file watcher ~350ms to pick up the rewritten runtime type
       await new Promise((resolve) => window.setTimeout(resolve, 380));
+      const backendCatalogRequestId = get().modelCatalogRequestId + 1;
+      set({ modelCatalogRequestId: backendCatalogRequestId });
       const [agents, catalog] = await Promise.all([
         cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
         cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', backend),
       ]);
       set({
         cuemeshAgents: agents,
-        modelCatalog: catalog,
+        modelCatalog: get().modelCatalogRequestId === backendCatalogRequestId ? catalog : get().modelCatalog,
       });
       await get().refreshTraceLogs(get().traceLogCategory);
       get().showToast(
@@ -5917,4 +5936,4 @@ if (typeof window !== 'undefined') {
       }
     });
   }
-}
+}
