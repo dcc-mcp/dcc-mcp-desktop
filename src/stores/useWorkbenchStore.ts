@@ -1,3 +1,6 @@
+import {
+  appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix, updateLiveHistory,
+} from '../lib/personalTimeline';
 import { sessionImageIds } from '../lib/conversationMedia';
 import { publishedPictures } from '../vendor/conversation/images';
 import { hostPolicy } from '../vendor/conversation/HostTheme';
@@ -502,6 +505,7 @@ export function parsePersistedMessagesToTurns(
         timestamp: formatClock(msg.created_at),
       };
       const idx = turns.length;
+      recordPrompt(newTurn);
       turns.push(newTurn);
       if (resolvedRunId) {
         turnIdxByRunId.set(resolvedRunId, idx);
@@ -514,6 +518,9 @@ export function parsePersistedMessagesToTurns(
         ? turnIdxByRunId.get(resolvedRunId) ?? (fallback?.runId ? null : fallbackUnpairedIdx)
         : fallbackUnpairedIdx;
 
+      const reply = {
+        id: msg.id, seq: msg.seq, content: msg.content, pictures: publishedPictures(msg.images),
+      };
       if (targetIdx === null || targetIdx === undefined || !turns[targetIdx]) {
         if (resolvedRunId) turnIdxByRunId.set(resolvedRunId, turns.length);
         turns.push({
@@ -532,20 +539,14 @@ export function parsePersistedMessagesToTurns(
           thoughtDurationSec: cached?.thoughtDurationSec || '0.0',
           steps: cached?.steps || [],
           steeredNotes: [],
-          replyMarkdown: msg.content,
-          replyPictures: publishedPictures(msg.images),
+          replyMarkdown: '',
           streaming: false,
           timestamp: formatClock(msg.created_at),
         });
+        appendReply(turns[turns.length - 1], reply);
       } else {
         const matchedTurn = turns[targetIdx];
-        if (msg.images?.length) {
-          matchedTurn.replyPictures = [...(matchedTurn.replyPictures ?? []), ...publishedPictures(msg.images)].slice(0, 12);
-        }
-        matchedTurn.replyMarkdown = matchedTurn.replyMarkdown
-          ? `${matchedTurn.replyMarkdown}\n\n${msg.content}`
-          : msg.content;
-        matchedTurn.seq = msg.seq ?? matchedTurn.seq;
+        appendReply(matchedTurn, reply);
         if (!matchedTurn.runId && resolvedRunId) {
           turnIdxByRunId.set(resolvedRunId, targetIdx);
           matchedTurn.runId = resolvedRunId;
@@ -600,6 +601,60 @@ export function resolveAgentDisplayName(state: {
 }
 
 const activeRunControllers = new Map<string, AbortController>();
+const pendingStops = new Set<string>();
+const readError = Symbol('watcher read error');
+type ProjectedTurn = ChatTurn & { [readError]?: boolean };
+const hasReadError = (turn: ProjectedTurn) => Boolean(turn[readError]);
+// A delayed lanes snapshot must not reattach an already stopped/settled watcher.
+const retiredPersonalRuns = new Set<string>();
+function isSuppressed(runId: string) {
+  return pendingStops.has(runId) || retiredPersonalRuns.has(runId);
+}
+
+function retirePersonalRun(runId: string) {
+  retiredPersonalRuns.add(runId);
+  if (retiredPersonalRuns.size > 256) retiredPersonalRuns.delete(retiredPersonalRuns.values().next().value!);
+}
+
+// The pet window also displays the last ORAV phase when its avatar is idle.
+// Publish the transition once, including when an aborted watcher no longer owns it.
+function settleOraPhase() {
+  const state = useWorkbenchStore.getState();
+  if (activeRunControllers.size || state.oraPhase === 'idle' ||
+      state.threads.some(thread => thread.turns.some(turn => turn.streaming && !turn.runId))) return;
+  useWorkbenchStore.setState({ oraPhase: 'idle' });
+  void emitBuddyEvent({ type: 'orav', phase: 'idle' });
+}
+
+// Cancel and preempt share the same immediate, run-scoped local cleanup.
+// An aborted watcher returns a synthetic cancellation, never a server receipt.
+function suspendRun(runId: string, sessionId: string) {
+  pendingStops.add(runId);
+  bumpApprovalSessionEpoch(sessionId);
+  const controller = activeRunControllers.get(runId);
+  activeRunControllers.delete(runId);
+  controller?.abort();
+  useWorkbenchStore.setState(s => ({
+    activeLanes: s.activeLanes.filter(lane => lane.run_id !== runId),
+    runActivity: new Map([...s.runActivity].filter(([key]) => key !== runId)),
+    lastResult: s.lastResult?.runId === runId ? undefined : s.lastResult,
+    pendingApprovalsBySession: clearApprovalsForRun(s.pendingApprovalsBySession, sessionId, runId),
+    threads: s.threads.map(thread => thread.cuemeshSessionId !== sessionId ? thread :
+      updateThreadTurns(thread, thread.turns.map(turn => turn.runId === runId
+        ? { ...turn, streaming: false } : turn))),
+  }));
+  settleOraPhase();
+}
+
+async function confirmPersonalStop(runId: string) {
+  // A successful POST only acknowledges the request. If confirmation is
+  // unavailable, let the next authoritative poll reattach a still-live lane.
+  const run = await cuemeshClient.getRun(runId).catch(() => null);
+  if (run?.id === runId && run.session_id === 'personal_voxy-lead' &&
+      ['completed', 'failed', 'cancelled'].includes(run.status)) {
+    retirePersonalRun(runId);
+  }
+}
 
 // All local, steered, remote, and scheduled runs share one owner and cleanup path.
 // The live projection is deliberately separate from persisted steps and messages.
@@ -612,7 +667,12 @@ async function watchWorkbenchRun(
   activeRunControllers.set(runId, controller);
   const ownsRun = () => activeRunControllers.get(runId) === controller;
   const finish = (status: string) => {
-    if (!ownsRun() || (status !== 'completed' && status !== 'failed')) return;
+    if (!ownsRun() || controller.signal.aborted) return;
+    bumpApprovalSessionEpoch(sessionId);
+    if (sessionId === 'personal_voxy-lead' && ['completed', 'failed', 'cancelled'].includes(status)) {
+      retirePersonalRun(runId);
+    }
+    if (status !== 'completed' && status !== 'failed') return;
     const store = useWorkbenchStore.getState();
     const active = store.threads.find((thread) => thread.id === store.activeThreadId);
     if (active?.cuemeshSessionId !== sessionId || active.turns.at(-1)?.runId !== runId) return;
@@ -628,33 +688,47 @@ async function watchWorkbenchRun(
   try {
     const result = await cuemeshClient.watchSessionRun({
       ...params,
+      onEvents: (events, cursor) => {
+        if (ownsRun() && !controller.signal.aborted) params.onEvents(events, cursor);
+      },
       signal: controller.signal,
       onActivity: (state) => {
-        if (!ownsRun()) return;
+        if (!ownsRun() || controller.signal.aborted) return;
         useWorkbenchStore.setState((current) => {
           const runActivity = new Map(current.runActivity);
-          if (state === 'idle') runActivity.delete(runId);
-          else runActivity.set(runId, { sessionId, state });
+          // An explicit idle while draining terminal pages suppresses the optimistic
+          // thinking fallback. Remove the entry only when the watcher relinquishes it.
+          runActivity.set(runId, { sessionId, state });
           return { runActivity };
         });
       },
     });
+    if (!ownsRun() || controller.signal.aborted) return;
     finish(result.status);
     return result;
   } catch (error) {
-    if (ownsRun() && !controller.signal.aborted) {
-      finish('failed');
-      useWorkbenchStore.setState((state) => ({
-        pendingApprovalsBySession: clearApprovalsForRun(state.pendingApprovalsBySession, sessionId, runId),
-        threads: state.threads.map((thread) => thread.cuemeshSessionId !== sessionId ? thread
-          : updateThreadTurns(thread, thread.turns.map((turn) => turn.runId !== runId ? turn : {
-            ...turn, streaming: false, errorText: error instanceof Error ? error.message : String(error),
-          }))),
-      }));
-    }
+    if (!ownsRun() || controller.signal.aborted) return;
+    // A failed read ends the local projection, not necessarily the server run.
+    bumpApprovalSessionEpoch(sessionId);
+    useWorkbenchStore.setState((state) => ({
+      pendingApprovalsBySession: clearApprovalsForRun(state.pendingApprovalsBySession, sessionId, runId),
+      threads: state.threads.map((thread) => thread.cuemeshSessionId !== sessionId ? thread
+        : updateThreadTurns(thread, thread.turns.map((turn) => turn.runId !== runId ? turn : {
+          ...turn, [readError]: true, streaming: false, errorText: error instanceof Error ? error.message : String(error),
+        }))),
+    }));
     throw error;
   } finally {
-    if (ownsRun()) activeRunControllers.delete(runId);
+    if (ownsRun()) {
+      activeRunControllers.delete(runId);
+      useWorkbenchStore.setState(current => {
+        if (!current.runActivity.has(runId)) return current;
+        const runActivity = new Map(current.runActivity);
+        runActivity.delete(runId);
+        return { runActivity };
+      });
+      settleOraPhase();
+    }
   }
 }
 
@@ -797,6 +871,7 @@ export interface WorkbenchState {
 
   // Personal Agent Infinite Timeline, Shared Memory & Prompt-Curated Feed
   personalHasMore: boolean;
+  personalHistoryLoading: boolean;
   personalEarliestSeq: number | null;
   personalTotalMessages: number;
   personalEpisodes: PersonalEpisodeSummary[];
@@ -1240,7 +1315,7 @@ function applyApprovalEventsToMap(
     if (ev.event_type === 'prompt.approval.requested') {
       const approvalId = ev.data.approval_id?.trim();
       const runId = ev.data.run_id?.trim();
-      if (!approvalId || !runId) continue;
+      if (!approvalId || !runId || isSuppressed(runId)) continue;
       const options = Array.isArray(ev.data.options)
         ? ev.data.options.filter(
             (opt): opt is { id: string; label: string; kind?: string | null } =>
@@ -1543,6 +1618,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   runtimeConfig: null,
 
   personalHasMore: false,
+  personalHistoryLoading: false,
   personalEarliestSeq: null,
   personalTotalMessages: 0,
   personalEpisodes: [],
@@ -2523,7 +2599,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
     if (thread.isDraft) return;
     const prefetched = sessionPrefetcher.consume(thread.cuemeshSessionId);
-    const hist =
+    const personal = thread.id === 'personal_voxy-lead' && get().personalEarliestSeq != null;
+    if (personal) await get().syncPersonalTimeline();
+    const hist = personal ? null :
       prefetched ??
       (await cuemeshClient.getSessionMessages(thread.cuemeshSessionId).catch(() => null));
     if (hist) {
@@ -2572,7 +2650,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set((s) => ({
         pendingApprovalsBySession: {
           ...s.pendingApprovalsBySession,
-          [clean]: approvals,
+          [clean]: approvals.filter(approval => !isSuppressed(approval.run_id)),
         },
       }));
     } catch {
@@ -2583,7 +2661,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   upsertPendingApproval: (approval) => {
     const sessionId = approval.session_id?.trim();
     const approvalId = approval.approval_id?.trim();
-    if (!sessionId || !approvalId) return;
+    if (!sessionId || !approvalId || isSuppressed(approval.run_id)) return;
     bumpApprovalSessionEpoch(sessionId);
     set((s) => {
       const existing = s.pendingApprovalsBySession[sessionId] ?? [];
@@ -3057,6 +3135,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           }));
         },
       });
+      if (!finalRun) return;
 
       set((s) => ({
         pendingApprovalsBySession: clearApprovalsForRun(
@@ -3678,11 +3757,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         },
       });
 
+      if (!finalRun) return;
       const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
       let completedReplyText = finalRun.output || '';
 
       set((s) => ({
-        oraPhase: activeRunControllers.size > 0 ? s.oraPhase : 'idle',
         pendingApprovalsBySession: clearApprovalsForRun(
           s.pendingApprovalsBySession,
           sessionId,
@@ -3753,7 +3832,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }),
       }));
       void get().refreshActiveLanes();
-      void emitBuddyEvent({ type: 'orav', phase: 'idle' });
 
       if (get().autoSpeakReplies && completedReplyText) {
         speakCompanionReply(completedReplyText.slice(0, 220), get().locale);
@@ -3795,11 +3873,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
     } catch (err) {
       set((s) => ({
-        oraPhase: activeRunControllers.size > 0 ? s.oraPhase : 'idle',
         threads: s.threads.map((t) =>
           t.id === thread!.id
             ? updateThreadTurns(t, t.turns.map((tr) =>
-              tr.id === turnId
+              tr.id === turnId && !hasReadError(tr)
                 ? {
                     ...tr,
                     streaming: false,
@@ -3811,7 +3888,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             : t,
         ),
       }));
-      void emitBuddyEvent({ type: 'orav', phase: 'idle' });
+      settleOraPhase();
     }
   },
 
@@ -3823,29 +3900,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   cancelLaneRun: async (runId) => {
-    activeRunControllers.get(runId)?.abort();
-    activeRunControllers.delete(runId);
-    const cancellation = cuemeshClient.cancelRun(runId).catch(() => undefined);
-    set((s) => ({
-      oraPhase: activeRunControllers.size > 0 ? s.oraPhase : 'idle',
-      activeLanes: s.activeLanes.filter((l) => l.run_id !== runId),
-      pendingApprovalsBySession: s.threads.reduce((pending, thread) =>
-        clearApprovalsForRun(pending, thread.cuemeshSessionId, runId), s.pendingApprovalsBySession),
-      threads: s.threads.map((t) => {
-        const updatedTurns = t.turns.map((tr) =>
-          tr.runId === runId ? { ...tr, streaming: false } : tr,
-        );
-        return updateThreadTurns(t, updatedTurns);
-      }),
-    }));
-    await cancellation;
+    if (isSuppressed(runId)) return;
+    const owner = get().threads.find(thread => thread.turns.some(turn => turn.runId === runId));
+    const sessionId = owner?.cuemeshSessionId ?? 'personal_voxy-lead';
+    suspendRun(runId, sessionId);
+    try {
+      await cuemeshClient.cancelRun(runId);
+      if (sessionId === 'personal_voxy-lead') await confirmPersonalStop(runId);
+    } catch {
+      get().showToast(i18n.t('conversationNav.cancelUnconfirmed'));
+    } finally {
+      pendingStops.delete(runId);
+    }
     void get().refreshActiveLanes();
   },
 
   refreshActiveLanes: async () => {
     try {
       const res = await cuemeshClient.listPersonalLanes('voxy-lead');
-      set({ activeLanes: res.active });
+      set({ activeLanes: res.active.filter(lane => !isSuppressed(lane.run_id)) });
     } catch {
       // Ignore offline CueMesh
     }
@@ -3856,6 +3929,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!text) return;
     const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
     const targetRunId = activeThread?.activeRunId || get().activeLanes[0]?.run_id;
+    if (targetRunId && isSuppressed(targetRunId)) return;
     if (!note) set({ composerText: '' });
     if (!targetRunId || activeThread?.cuemeshSessionId !== 'personal_voxy-lead') {
       await get().cancelActiveRun();
@@ -3863,10 +3937,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
 
-    if (mode === 'preempt') {
-      activeRunControllers.get(targetRunId)?.abort();
-      activeRunControllers.delete(targetRunId);
-    }
+    if (mode === 'preempt') suspendRun(targetRunId, 'personal_voxy-lead');
 
     const turnId = `turn_steer_${Date.now()}`;
     const startedAtMs = performance.now();
@@ -3892,22 +3963,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((s) => ({
       threads: s.threads.map((t) =>
         t.id === 'personal_voxy-lead'
-          ? {
-              ...t,
-              running: true,
-              turns: [
-                ...t.turns.map((tr) =>
-                  mode === 'preempt' && tr.runId === targetRunId
-                    ? { ...tr, streaming: false }
-                    : tr,
-                ),
-                optimisticTurn,
-              ],
-            }
+          ? updateThreadTurns(t, [...t.turns, optimisticTurn])
           : t,
       ),
     }));
 
+    let accepted = false;
     try {
       const currentCatalog = get().modelCatalog;
       const runOptions = buildRunOptions({
@@ -3921,6 +3982,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         source: 'desktop',
         options: runOptions,
       });
+      accepted = true;
+      if (mode === 'preempt') {
+        void confirmPersonalStop(targetRunId).finally(() => pendingStops.delete(targetRunId));
+      }
       void get().refreshActiveLanes();
 
       set((s) => ({
@@ -3965,6 +4030,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           }));
         },
       });
+      if (!finalRun) return;
       const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
       set((s) => ({
         pendingApprovalsBySession: clearApprovalsForRun(
@@ -3981,6 +4047,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   streaming: false,
                   thoughtDurationSec: totalSec,
                   replyMarkdown: (finalRun.output || '').trim() || tr.replyMarkdown,
+                  errorText: finalRun.status === 'failed' ? finalRun.error || 'Task execution failed' : undefined,
                 }
               : tr,
           );
@@ -3996,6 +4063,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       void get().refreshActiveLanes();
       void get().syncPersonalTimeline();
     } catch (err) {
+      if (!accepted) {
+        if (mode === 'preempt') pendingStops.delete(targetRunId);
+        set(s => ({
+          threads: s.threads.map(t => t.id !== 'personal_voxy-lead' ? t
+            : updateThreadTurns(t, t.turns.filter(turn => turn !== optimisticTurn))),
+          composerText: !note && !s.composerText && s.activeThreadId === activeThread.id ? text : s.composerText,
+        }));
+        settleOraPhase();
+      }
       get().showToast(err instanceof Error ? err.message : String(err));
     }
   },
@@ -4984,15 +5060,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       const stateSnap = get();
       const prevLaneKey = stateSnap.activeLanes.map((l) => `${l.run_id}:${l.status}`).join('|');
-      const nextLaneKey = lanesRes.active.map((l) => `${l.run_id}:${l.status}`).join('|');
+      const active = stateSnap.threads.find(t => t.id === 'personal_voxy-lead');
+      if (!active || (tl.session?.id && tl.session.id !== active.cuemeshSessionId) ||
+          tl.event_cursor < active.eventCursor) return;
+      const currentLanes = lanesRes.active.filter(lane => !isSuppressed(lane.run_id) &&
+        ['running', 'queued', 'retry_wait'].includes(lane.status));
+      const nextLaneKey = currentLanes.map((l) => `${l.run_id}:${l.status}`).join('|');
       if (prevLaneKey !== nextLaneKey) {
-        set({ activeLanes: lanesRes.active });
+        set({ activeLanes: currentLanes });
       }
-      const activeLaneRunIds = new Set(lanesRes.active
-        .filter(lane => ['running', 'queued', 'retry_wait'].includes(lane.status))
-        .map(lane => lane.run_id));
-
-      const active = get().threads.find((t) => t.id === 'personal_voxy-lead');
+      const activeLaneRunIds = new Set(currentLanes.map(lane => lane.run_id));
       const latestRawLast = tl.messages[tl.messages.length - 1];
       const existingTurns = active?.turns ?? [];
       const existingLast = existingTurns[existingTurns.length - 1];
@@ -5005,6 +5082,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         prevLaneKey === nextLaneKey &&
         activeLaneRunIds.size === 0 &&
         !active.running &&
+        !existingTurns.some(hasReadError) &&
         tl.total_messages === stateSnap.personalTotalMessages &&
         tl.event_cursor <= active.eventCursor &&
         tl.episodes.length === stateSnap.personalEpisodes.length &&
@@ -5017,12 +5095,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
-      const latestTurns = parsePersistedMessagesToTurns(tl.messages, 'voxy-lead');
+      const latestTurns = retainTimelinePrefix(
+        existingTurns, parsePersistedMessagesToTurns(tl.messages, 'voxy-lead'), tl.earliest_seq,
+      );
+      // The run POST can precede persistence of its prompt. A poll during
+      // cancellation must not discard the only row we can reattach to.
+      const persistedRunIds = new Set(latestTurns.map(turn => turn.runId));
+      for (const turn of existingTurns) {
+        if (turn.runId && !persistedRunIds.has(turn.runId) &&
+            (pendingStops.has(turn.runId) || activeLaneRunIds.has(turn.runId))) {
+          latestTurns.push(turn);
+          persistedRunIds.add(turn.runId);
+        }
+      }
       const remoteInFlightRunIds: string[] = [];
+      let refreshApprovals = false;
 
       set((s) => ({
-        personalHasMore: tl.has_more,
-        personalEarliestSeq: tl.earliest_seq,
+        ...(s.personalEarliestSeq != null && tl.earliest_seq != null && s.personalEarliestSeq < tl.earliest_seq
+          ? {} : { personalHasMore: tl.has_more, personalEarliestSeq: tl.earliest_seq }),
         personalTotalMessages: tl.total_messages,
         personalEpisodes: Array.isArray(tl.episodes) ? tl.episodes : [],
         personalMemoryGauge: tl.memory_gauge,
@@ -5032,33 +5123,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           const byRun = new Map(
             th.turns.filter((tr) => tr.runId).map((tr) => [tr.runId!, tr]),
           );
-          const persistedRunIds = new Set(
-            latestTurns.map((lt) => lt.runId).filter((rid): rid is string => Boolean(rid)),
-          );
-
           const mergedTurns = latestTurns.map((lt) => {
-            const isLaneActive = Boolean(lt.runId && activeLaneRunIds.has(lt.runId) && !lt.replyMarkdown);
+            const isLaneActive = Boolean(lt.runId && activeLaneRunIds.has(lt.runId));
             const isLocallyWatched = Boolean(lt.runId && activeRunControllers.has(lt.runId));
 
             if (lt.runId && isLaneActive && !isLocallyWatched) {
               remoteInFlightRunIds.push(lt.runId);
+              if (byRun.get(lt.runId)?.streaming === false) refreshApprovals = true;
             }
 
             // If a run is currently watched via live SSE (either local or remote), keep its live streaming state!
             if (lt.runId && isLocallyWatched) {
               const liveExisting = byRun.get(lt.runId);
               if (liveExisting && liveExisting.streaming) {
-                return {
-                  ...liveExisting,
-                  seq: lt.seq ?? liveExisting.seq,
-                  source: lt.source || liveExisting.source,
-                };
+                return updateLiveHistory(liveExisting, lt);
               }
             }
 
             const exactPrev = byId.get(lt.id);
             if (
               exactPrev &&
+              !hasReadError(exactPrev) &&
               !exactPrev.streaming &&
               !isLaneActive &&
               exactPrev.seq === lt.seq &&
@@ -5075,9 +5160,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             if (!existing) {
               return isLaneActive ? { ...lt, streaming: true } : lt;
             }
+            const recovered = hasReadError(existing) && (isLaneActive || hasPersistedReply(lt));
             return {
               ...lt,
+              [readError]: hasReadError(existing) && !recovered,
               imageRefs: existing.imageRefs,
+              errorText: isLaneActive || recovered ? undefined : lt.errorText ?? existing.errorText,
+              ...(lt.userText || !existing.userText ? {} : {
+                id: existing.id, userText: existing.userText, source: existing.source,
+                userPictures: existing.userPictures, referenceImageIds: existing.referenceImageIds,
+                dccRefs: existing.dccRefs, feedRefs: existing.feedRefs, skillChips: existing.skillChips,
+              }),
               streaming: isLaneActive,
               replyMarkdown: lt.replyMarkdown || existing.replyMarkdown,
               thoughtText: lt.thoughtText || existing.thoughtText,
@@ -5097,26 +5190,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           );
           const allTurns = mergeFreshDividers(
             'personal_voxy-lead',
-            pendingOptimistic.length > 0 ? [...mergedTurns, ...pendingOptimistic] : mergedTurns,
+            [...mergedTurns, ...pendingOptimistic],
           );
-          const anyStreaming = allTurns.find((tr) => tr.streaming);
-
           return {
-            ...th,
+            ...updateThreadTurns(th, allTurns),
             historyLoaded: true,
-            running: Boolean(anyStreaming),
-            activeRunId: anyStreaming?.runId,
-            turns: allTurns,
             eventCursor: Math.max(th.eventCursor, tl.event_cursor),
             updatedAt: tl.session?.updated_at || th.updatedAt,
           };
         }),
       }));
 
+      if (refreshApprovals) void get().refreshSessionApprovals('personal_voxy-lead');
       // Automatically attach live token/thought stream followers for remote runs initiated inside Maya or Blender!
       for (const remoteRunId of remoteInFlightRunIds) {
-        if (activeRunControllers.has(remoteRunId)) continue;
+        if (activeRunControllers.has(remoteRunId) || isSuppressed(remoteRunId)) continue;
         const startedAtMs = performance.now();
+        // Cursor -1 replays the full run. Build deltas from an empty buffer,
+        // keeping already visible text while the replay catches up.
+        let replay = { replyMarkdown: '', thoughtText: '' };
         void watchWorkbenchRun({
           sessionId: 'personal_voxy-lead',
           runId: remoteRunId,
@@ -5134,11 +5226,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   ? {
                       ...t,
                       eventCursor: Math.max(t.eventCursor, nextCursor),
-                      turns: t.turns.map((tr) =>
-                        tr.runId === remoteRunId
-                          ? applyLiveCueMeshEventsToTurn(tr, events, elapsedSec)
-                          : tr,
-                      ),
+                      turns: t.turns.map((tr) => {
+                        if (tr.runId !== remoteRunId) return tr;
+                        const next = applyLiveCueMeshEventsToTurn({ ...tr, ...replay }, events, elapsedSec);
+                        replay = { replyMarkdown: next.replyMarkdown, thoughtText: next.thoughtText };
+                        if (tr.replyMarkdown.startsWith(next.replyMarkdown) &&
+                            !events.some(event => event.event_type === 'prompt.reply.promote_to_thought')) {
+                          next.replyMarkdown = tr.replyMarkdown;
+                        }
+                        if (tr.thoughtText.startsWith(next.thoughtText)) next.thoughtText = tr.thoughtText;
+                        return next;
+                      }),
                     }
                   : t,
               ),
@@ -5146,6 +5244,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           },
         })
           .then((finalRun) => {
+            if (!finalRun) return;
             const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
             set((s) => ({
               pendingApprovalsBySession: clearApprovalsForRun(
@@ -5172,7 +5271,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     replyMarkdown: resolvedReply,
                     errorText:
                       tr.errorText ||
-                      (finalRun.status === 'failed' && !resolvedReply
+                      (finalRun.status === 'failed'
                         ? finalRun.error || 'Task execution failed'
                         : undefined),
                     thoughtDurationSec: totalSec,
@@ -5218,31 +5317,32 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   loadOlderPersonalTurns: async () => {
-    const { personalHasMore, personalEarliestSeq } = get();
-    if (!personalHasMore || personalEarliestSeq === null) return;
+    const { personalHasMore, personalEarliestSeq, personalHistoryLoading } = get();
+    if (!personalHasMore || personalEarliestSeq === null || personalHistoryLoading) return;
+    set({ personalHistoryLoading: true });
     try {
       const older = await cuemeshClient.getPersonalTimeline('voxy-lead', {
         limit: 50,
         beforeSeq: personalEarliestSeq,
       });
+      if (get().personalEarliestSeq !== personalEarliestSeq ||
+          (older.session?.id && older.session.id !== 'personal_voxy-lead')) return;
+      const next = older.earliest_seq;
+      if (next == null || next >= personalEarliestSeq || !older.messages.length) {
+        set({ personalHasMore: false });
+        return;
+      }
       const olderTurns = parsePersistedMessagesToTurns(older.messages, 'voxy-lead');
       set((s) => ({
         personalHasMore: older.has_more,
-        personalEarliestSeq: older.earliest_seq,
-        threads: s.threads.map((th) =>
-          th.id === 'personal_voxy-lead'
-            ? {
-                ...th,
-                turns: [
-                  ...olderTurns.filter((ot) => !th.turns.some((et) => et.id === ot.id)),
-                  ...th.turns,
-                ],
-              }
-            : th,
-        ),
+        personalEarliestSeq: next,
+        threads: s.threads.map((th) => th.id === 'personal_voxy-lead'
+          ? { ...th, turns: mergeTimelinePages(olderTurns, th.turns) } : th),
       }));
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      set({ personalHistoryLoading: false });
     }
   },
 
@@ -5764,6 +5864,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             }));
           },
         });
+        if (!finalRun) return;
         set((s) => ({
           pendingApprovalsBySession: clearApprovalsForRun(
             s.pendingApprovalsBySession,

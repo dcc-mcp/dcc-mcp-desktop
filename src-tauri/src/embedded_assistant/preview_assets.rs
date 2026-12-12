@@ -1,0 +1,217 @@
+//! Exact release allowlist. ZIP metadata is consulted only after verification.
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fs::File,
+    io::{Cursor, Read},
+    path::Path,
+};
+
+const LEGACY_HASH: &str = "11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2";
+const LEGACY_LIMIT: u64 = 2 * 1024 * 1024;
+const LEGACY_CSS: &str = "assets/index-DG2wwwpw.css";
+const LEGACY_FILES: &[&str] = &[
+    "host.js",
+    "assets/host-DLWrA0wM.js",
+    "assets/Markdown-DFW2187q.js",
+    "assets/index-D19MB-wU.js",
+    LEGACY_CSS,
+];
+const ASSET_LIMIT: u64 = 4 * 1024 * 1024;
+const EXPANDED_LIMIT: usize = 32 * 1024 * 1024;
+const PIN: &str = include_str!("preview-motion.json");
+const HANDOFF: &str = include_str!("preview-handoff.json");
+const STREAM: &str = include_str!("preview-stream.json");
+type Checked<T> = Result<T, &'static str>;
+
+#[derive(Deserialize)]
+struct MotionPin {
+    bytes: u64,
+    sha256: String,
+    entries: usize,
+    css: String,
+    assets: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+pub(super) struct PreviewAssets {
+    pub(super) css: String,
+    pub(super) files: HashMap<String, Vec<u8>>,
+}
+
+pub(super) fn mime(path: &str) -> Option<&'static str> {
+    match path.rsplit_once('.')?.1 {
+        "js" => Some("text/javascript"),
+        "css" => Some("text/css"),
+        "webp" => Some("image/webp"),
+        "png" => Some("image/png"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+fn exposed(path: &str) -> bool {
+    path == "host.js"
+        || path.strip_prefix("assets/").is_some_and(|name| {
+            !name.starts_with('.')
+                && !name.contains("..")
+                && mime(path).is_some()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        })
+}
+
+fn read_limited(input: impl Read, limit: u64) -> Checked<Vec<u8>> {
+    let mut bytes = Vec::new();
+    input
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "Could not read the preview bundle")?;
+    if bytes.len() as u64 > limit {
+        return Err("Preview data exceeds its size limit");
+    }
+    Ok(bytes)
+}
+
+impl PreviewAssets {
+    pub(super) fn open(path: &Path) -> Checked<Self> {
+        let file = File::open(path).map_err(|_| "Could not open the preview ZIP")?;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "Could not inspect the preview ZIP")?;
+        if !metadata.is_file() {
+            return Err("Expected a regular preview ZIP");
+        }
+        Self::verify(file, metadata.len())
+    }
+
+    fn verify(source: impl Read, len: u64) -> Checked<Self> {
+        let mut reviewed = None;
+        for contents in [STREAM, HANDOFF, PIN] {
+            let pin: MotionPin =
+                serde_json::from_str(contents).map_err(|_| "Invalid preview pin")?;
+            if pin.bytes == len && pin.bytes <= EXPANDED_LIMIT as u64 {
+                reviewed = Some(pin);
+                break;
+            }
+        }
+        let expected = match reviewed.as_ref() {
+            Some(pin) => pin.sha256.as_str(),
+            None if len <= LEGACY_LIMIT => LEGACY_HASH,
+            None => return Err("Unrecognized preview ZIP length"),
+        };
+        let bytes = read_limited(source, len)?;
+        if bytes.len() as u64 != len || format!("{:x}", Sha256::digest(&bytes)) != expected {
+            return Err("The preview ZIP does not match the pinned SHA-256");
+        }
+        let mut archive =
+            zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "Invalid preview ZIP")?;
+        let hashed = reviewed.is_some();
+        let (css, allowed) = if let Some(pin) = reviewed {
+            if archive.len() != pin.entries || pin.entries > 512 || pin.assets.len() > pin.entries {
+                return Err("Unexpected preview ZIP contents");
+            }
+            (pin.css, pin.assets)
+        } else {
+            (
+                LEGACY_CSS.into(),
+                LEGACY_FILES
+                    .iter()
+                    .map(|path| (path.to_string(), String::new()))
+                    .collect(),
+            )
+        };
+        if !allowed.contains_key("host.js") || !css.ends_with(".css") || !allowed.contains_key(&css)
+        {
+            return Err("Missing preview entry point");
+        }
+        let mut files = HashMap::new();
+        let mut used = 0;
+        for (path, hash) in allowed {
+            if !exposed(&path) {
+                return Err("Unrecognized preview asset");
+            }
+            let file = archive.by_name(&path).map_err(|_| "Missing pinned asset")?;
+            let payload = read_limited(file, ASSET_LIMIT)?;
+            used += payload.len();
+            if used > EXPANDED_LIMIT {
+                return Err("Preview assets exceed the expanded limit");
+            }
+            if hashed && format!("{:x}", Sha256::digest(&payload)) != hash {
+                return Err("Mismatched preview asset");
+            }
+            files.insert(format!("/{path}"), payload);
+        }
+        Ok(Self { css, files })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_release_pins_are_distinct_and_match_their_public_assets() {
+        let mut lengths = std::collections::BTreeSet::new();
+        for contents in [PIN, HANDOFF, STREAM] {
+            let pin: MotionPin = serde_json::from_str(contents).unwrap();
+            assert!(lengths.insert(pin.bytes));
+            assert!(pin.assets.keys().all(|p| exposed(p)));
+            assert!(pin.assets.contains_key(&pin.css));
+            assert!(pin.assets.contains_key("host.js"));
+        }
+        let release: MotionPin = serde_json::from_str(STREAM).unwrap();
+        assert_eq!(
+            release.sha256,
+            crate::embedded_assistant::preview::BUNDLE_SHA256
+        );
+    }
+
+    #[test]
+    fn only_the_pinned_length_can_cross_the_legacy_limit() {
+        let pin: MotionPin = serde_json::from_str(PIN).unwrap();
+        assert!(pin.bytes > LEGACY_LIMIT && pin.bytes < EXPANDED_LIMIT as u64);
+        for len in [
+            0,
+            LEGACY_LIMIT,
+            LEGACY_LIMIT + 1,
+            pin.bytes - 1,
+            pin.bytes + 1,
+            u64::MAX,
+        ] {
+            assert!(PreviewAssets::verify(&b"invalid"[..], len).is_err());
+        }
+        let fake = vec![0u8; pin.bytes as usize];
+        assert!(PreviewAssets::verify(&fake[..], pin.bytes).is_err());
+    }
+
+    #[test]
+    fn assets_have_exact_types_and_exclude_unrelated_zip_entries() {
+        let pin: MotionPin = serde_json::from_str(PIN).unwrap();
+        assert!(pin.assets.contains_key(&pin.css) && pin.assets.contains_key("host.js"));
+        assert_eq!(pin.assets.keys().filter(|p| p.ends_with(".css")).count(), 1);
+        assert!(pin.assets.keys().all(|path| exposed(path)));
+        assert!(LEGACY_FILES.iter().all(|path| exposed(path)));
+        for path in [
+            "index.html",
+            "legal/license",
+            "../host.js",
+            "assets/../host.js",
+            "assets/a/b.js",
+            "assets/a.js.map",
+            "assets/x.css?test",
+            "assets/abc\".css",
+        ] {
+            assert!(!exposed(path), "{path}");
+        }
+        for (extension, expected) in [
+            ("png", "image/png"),
+            ("webp", "image/webp"),
+            ("svg", "image/svg+xml"),
+        ] {
+            assert_eq!(mime(&format!("/assets/art.{extension}")), Some(expected));
+        }
+    }
+}

@@ -1,0 +1,31 @@
+/* Keep the adjacent label still and inherit the host's semantic colour. */
+.dc-activity-dots {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  block-size: 8px;
+  --dc-dot-size: 4px;
+  vertical-align: middle;
+  pointer-events: none;
+}
+.dc-activity-dots[data-size="compact"] { --dc-dot-size: 3px; gap: 2px; }
+.dc-activity-dots[data-size="typing"] { --dc-dot-size: 6px; gap: 6px; }
+.dc-activity-dots > span {
+  inline-size: var(--dc-dot-size);
+  block-size: var(--dc-dot-size);
+  background: currentColor;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+  .dc-activity-dots > span { animation: dc-activity-wave 1200ms ease-in-out infinite; }
+  .dc-activity-dots > span:first-child { animation-delay: -300ms; }
+  .dc-activity-dots > span:nth-child(2) { animation-delay: -150ms; }
+}
+@media (forced-colors: active) {
+  .dc-activity-dots > span { background: CanvasText; forced-color-adjust: none; }
+}
+@keyframes dc-activity-wave {
+  0%, 100% { opacity: .48; transform: translateY(0) scale(.88); }
+  37.5% { opacity: 1; transform: translateY(-25%) scale(1); }
+}

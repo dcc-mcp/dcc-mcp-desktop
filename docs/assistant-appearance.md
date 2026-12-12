@@ -101,3 +101,35 @@ vx node node_modules/vitest/vitest.mjs run src/lib/assistantExecution.test.ts sr
 ```
 
 The offline checks cover file integrity, state transitions and server-rendered markup. Native host layout, DPI, pointer input and final visual approval require separate review.
+
+## Live conversation surfaces
+
+The latest active reply, mobile header and companion window all use the
+shared conversation player. Switching the mobile conversation drawer pauses
+its covered header. Closing the drawer restores the active thread. The
+preview action navigates to the mobile artifacts tab without changing the
+desktop split. On completion a 36 px author slot keeps its position when
+the portrait becomes static.
+
+The shared activity indicator in dcc-assistant uses three decorative dots
+beside a single readable label. Its 1.2 second cycle uses opacity and
+transform with 150 ms phase offsets. The host supplies its semantic colour.
+Reduced motion and forced colours show a static mark. Waiting for approval,
+failure and cancellation stop the busy cue. Ordinary typing and search
+never send dispatch events.
+
+Earlier messages retain a scroll anchor while new output grows below the
+reader. Streaming long Markdown coalesces appends at 80–240 ms intervals
+and reuses completed prose where it is safe. Ambiguous blocks keep their
+original parser. A replacement or the end of streaming always renders the
+full current message. Tray publishing compares only its bounded public
+snapshot, independently of reply text.
+
+## Verification
+
+Use the unit tests for synthetic refresh intervals, pagination, approval,
+retry, mobile navigation and stream replacement. Inspect the actual host
+before reporting display throughput. The 60 Hz timeline describes the
+authored source. In the [isolated WebView2 benchmark](https://github.com/dcc-mcp/artwork/blob/93d5f7b55ddb6877c1e3857d3e64252e6b17d667/studio/portraits/benchmark.json)
+the remote, non-foreground window received about 32 callbacks per second.
+The renderer skips missed frames and never changes OS preferences.

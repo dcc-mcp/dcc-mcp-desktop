@@ -15,6 +15,7 @@ use tokio::{net::TcpListener, sync::oneshot};
 use super::{
     composer::{Encoding, TurnContext},
     gateway::{Scope, ScopedListener},
+    presentation::{attempt, EventProjection},
     secret, Failure, AGENT_ID,
 };
 
@@ -35,6 +36,7 @@ pub(super) struct Runtime {
 #[derive(Default)]
 struct Conversation {
     model: Option<String>,
+    presentation: EventProjection,
     runs: BTreeMap<String, String>,
     /// Client-input fingerprint bound to each request UUID for the lifetime of
     /// the conversation. A reused UUID with different input is rejected.
@@ -276,7 +278,7 @@ impl Runtime {
             .as_array()
             .ok_or(Failure::RuntimeIncompatible)?;
         let mut snapshot = json!({
-            "agent": {"id": AGENT_ID, "name": "DCC Assistant"},
+            "agent": {"id": AGENT_ID, "name": "DCC Buddy"},
             "sessions": sessions.iter().filter_map(|row| {
                 let id = row["id"].as_str()?;
                 let session = self.sessions.get(id)?;
@@ -314,7 +316,7 @@ impl Runtime {
     }
 
     pub async fn events(&self, id: &str, after: i64) -> Result<Value, Failure> {
-        self.session(id)?;
+        let session = self.session(id)?;
         if after < -1 {
             return Err(Failure::InvalidRequest);
         }
@@ -331,7 +333,9 @@ impl Runtime {
             .ok_or(Failure::RuntimeIncompatible)?;
         Ok(json!({
             "sessionId": id, "after": page["next_after"],
-            "events": rows.iter().filter_map(|row| self.event(row)).collect::<Vec<_>>(),
+            "events": rows.iter().filter_map(|row| {
+                session.presentation.project(id, session.latest_run.as_deref(), row, |s| self.public_text(s))
+            }).collect::<Vec<_>>(),
         }))
     }
 
@@ -589,26 +593,6 @@ impl Runtime {
             })
         })
     }
-
-    fn event(&self, row: &Value) -> Option<Value> {
-        let event_type = row["event_type"].as_str()?;
-        let data = &row["data"];
-        let projected = match event_type {
-            "message.created" => {
-                json!({"messageId": data["message_id"], "role": data["role"], "runKey": data["run_id"]})
-            }
-            "prompt.delta" => {
-                json!({"runKey": data["run_id"], "delta": self.public_text(data["delta"].as_str()?)})
-            }
-            "session.created" | "prompt.queued" | "prompt.started" | "prompt.completed"
-            | "prompt.failed" | "prompt.cancelled" => json!({
-                "runKey": data["run_id"], "status": data["status"],
-            }),
-            "dcc.mcp.tool" => super::history::logical_tool(data),
-            _ => return None,
-        };
-        Some(json!({"seq": row["seq"], "type": event_type, "data": projected}))
-    }
 }
 
 async fn app_state(
@@ -647,7 +631,7 @@ fn manifest(gateway: &str, workspace: &Path) -> Result<TeamManifest, Failure> {
         "metadata": {"manifest": "desktop-embedded-assistant"},
         "agents": [
             {
-                "id": AGENT_ID, "type": "claude", "name": "DCC Assistant", "provider": "anthropic",
+                "id": AGENT_ID, "type": "claude", "name": "DCC Buddy", "provider": "anthropic",
                 "instructions": "Inspect the bound instance read-only. Embedded clients cannot approve scene changes.",
                 "entrypoints": {"acp": {
                     "command": command, "protocol": "claude-cli", "cwd": workspace, "discover_models": true,
@@ -739,7 +723,11 @@ fn identifier(value: &Value) -> Result<&str, Failure> {
 }
 
 fn run_receipt(value: &Value) -> Value {
-    json!({ "runKey": value["id"], "sessionId": value["session_id"], "status": value["status"] })
+    let mut receipt = json!({ "runKey": value["id"], "sessionId": value["session_id"], "status": value["status"] });
+    if let Some(number) = attempt(&value["attempts"]) {
+        receipt["attempt"] = json!(number);
+    }
+    receipt
 }
 
 #[cfg(test)]
@@ -748,6 +736,19 @@ mod tests {
     use crate::embedded_assistant::{gateway::Gateway, Instance};
     use std::sync::atomic::AtomicBool;
     use std::time::Instant;
+
+    #[test]
+    fn receipts_expose_only_the_public_attempt_counter() {
+        let mut run = json!({"id":"run","session_id":"s","status":"running","attempts":2,"context":"private"});
+        assert_eq!(
+            run_receipt(&run),
+            json!({"runKey":"run","sessionId":"s","status":"running","attempt":2})
+        );
+        for invalid in [json!(null), json!(-1), json!(true), json!(1_u64 << 53)] {
+            run["attempts"] = invalid;
+            assert!(run_receipt(&run).get("attempt").is_none());
+        }
+    }
 
     #[test]
     #[ignore = "requires an isolated, registered DCC instance and the local Claude CLI"]

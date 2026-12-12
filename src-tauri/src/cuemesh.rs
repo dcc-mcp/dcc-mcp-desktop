@@ -979,6 +979,14 @@ pub struct Reply {
     revision: Option<i64>,
 }
 
+impl Reply {
+    /// Consume the reply and expose its payload to callers that dispatch CueMesh
+    /// operations on behalf of background subsystems (e.g. script automations).
+    pub fn into_data(self) -> Value {
+        self.data
+    }
+}
+
 #[derive(Deserialize)]
 struct EndpointRecord {
     product: String,

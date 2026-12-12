@@ -12,6 +12,8 @@ export interface ToolEventData {
   kind?: string;
   status?: string;
   approval_id?: string;
+  ended_at?: string | number | null;
+  endedAt?: string | number | null;
   delta?: string;
 }
 
@@ -45,15 +47,27 @@ export function isPersonaState(value: unknown): value is PersonaState {
   return personaPriority.includes(value as PersonaState);
 }
 
+/** Only active phases can advertise ongoing work. A waiting stream is still open. */
+export function isBusyActivity(state: PersonaState) {
+  return state === 'thinking' || state === 'searching' || state === 'executing' ||
+    state === 'speaking' || state === 'mcp' || state === 'cua';
+}
+
 export function preferActivity(a: PersonaState, b: PersonaState) {
   return personaPriority.indexOf(a) < personaPriority.indexOf(b) ? a : b;
 }
 
 /** A run watcher owns this model. Never reconstruct live activity from saved steps. */
 export class LiveRunActivity {
-  private readonly calls = new Map<string, { activity: ToolActivity; transport?: ToolEventData['tool_transport'] }>();
+  private readonly calls = new Map<string, {
+    activity: ToolActivity;
+    transport?: ToolEventData['tool_transport'];
+    suspended?: boolean;
+    confirmed?: boolean;
+  }>();
   private readonly approvals = new Set<string>();
   private cursor = -1;
+  private settled = false;
   private attempt = -1;
   private phase: PersonaState = 'thinking';
   private readonly runId: string;
@@ -75,7 +89,7 @@ export class LiveRunActivity {
     if (this.sessionId && data.session_id && data.session_id !== this.sessionId) return;
     this.cursor = seq;
     if (data.attempt != null) {
-      if (!Number.isSafeInteger(data.attempt) || data.attempt < this.attempt) return;
+      if (!Number.isSafeInteger(data.attempt) || data.attempt < 0 || data.attempt < this.attempt) return;
       if (data.attempt > this.attempt) {
         this.reset('thinking');
         this.attempt = data.attempt;
@@ -94,7 +108,9 @@ export class LiveRunActivity {
         return this.reset('idle');
       case 'prompt.approval.requested':
         this.approvals.add(data.approval_id ?? '');
-        this.calls.clear();
+        // Approval alone cannot prove that an interrupted call is still running.
+        // Keep its identity only so fresh running progress can confirm it again.
+        for (const call of this.calls.values()) call.suspended = true;
         this.phase = 'thinking';
         break;
       case 'prompt.approval.resolved':
@@ -113,30 +129,48 @@ export class LiveRunActivity {
       case 'prompt.tool.failed':
       case 'prompt.tool.cancelled': {
         const id = data.tool_id;
-        if (this.approvals.size || typeof id !== 'string' || !id.trim()) break;
+        if (typeof id !== 'string' || !id.trim()) break;
         const started = type === 'prompt.tool.started';
         const updated = type === 'prompt.tool.updated';
-        if ((!started && !updated) || (data.status && data.status !== 'running')) {
+        if ((!started && !updated) || data.ended_at != null || data.endedAt != null ||
+            (data.status != null && data.status !== 'running')) {
           if (this.calls.delete(id)) {
             this.phase = type === 'prompt.tool.failed' || data.status === 'failed' ? 'failed' : 'thinking';
           }
           break;
         }
+        if (this.approvals.size) break;
+        const current = updated ? this.calls.get(id) : undefined;
         if (updated) {
-          const current = this.calls.get(id);
           if (!current) break;
+          if (current.suspended) {
+            if (data.status !== 'running') break;
+            current.suspended = false;
+          }
           // Sparse progress labels cannot undo the producer's typed classification.
           if (!data.tool_transport && (current.transport || !data.kind)) break;
           if (data.tool_transport === 'mcp' && !data.kind && current.activity === 'cua') break;
         }
-        this.calls.set(id, { activity: toolActivity(data), transport: data.tool_transport });
+        // A legacy start is evidence of execution, but a work pet requires running status.
+        const unconfirmed = started && data.status !== 'running';
+        const activity = unconfirmed ? 'executing' : toolActivity(data);
+        this.calls.set(id, {
+          activity, transport: unconfirmed ? undefined : data.tool_transport,
+          confirmed: current?.confirmed && current.activity === activity,
+        });
         this.phase = 'thinking';
         break;
       }
     }
   }
 
-  update(events: readonly ToolEvent[], status: string): PersonaState {
+  update(events: readonly ToolEvent[], status: string, catchingUp = false): PersonaState {
+    if (this.settled) return 'idle';
+    if (status === 'completed' || status === 'cancelled' || status === 'failed' || status === 'cancel_requested') {
+      this.settled = true;
+      this.reset('idle');
+      return 'idle';
+    }
     for (const event of events) this.apply(event);
     if (status === 'disconnected') {
       this.reset('thinking');
@@ -148,7 +182,11 @@ export class LiveRunActivity {
     }
     if (this.approvals.size) return 'waiting';
     let activity = this.phase;
-    for (const call of this.calls.values()) activity = preferActivity(activity, call.activity);
+    for (const call of this.calls.values()) {
+      if (call.suspended) continue;
+      if (!catchingUp) call.confirmed = true;
+      if (call.confirmed) activity = preferActivity(activity, call.activity);
+    }
     return activity;
   }
 }
@@ -194,8 +232,11 @@ export async function withLiveExecution<T>(
   try {
     return await watch((events, status, catchingUp) => {
       if (signal.aborted) return;
-      const current = model.update(events, status);
-      publish(catchingUp ? 'idle' : current);
+      const current = model.update(events, status, catchingUp);
+      // Never announce starts from backlog. An unrelated full page must not
+      // unmount an already confirmed live portrait. Retire it on actual change.
+      if (!catchingUp || current === 'waiting' || current === 'idle') publish(current);
+      else if (current !== previous) publish('idle');
     });
   } finally {
     signal.removeEventListener('abort', reset);

@@ -12,6 +12,27 @@
     "on": "On",
     "off": "Off"
   },
+  "conversationNav": {
+    "open": "Open conversations",
+    "close": "Close conversations",
+    "heading": "Conversations",
+    "filter": "Filter conversations",
+    "personal": "Personal assistant",
+    "noMatch": "No matching conversations",
+    "goals": "Goals",
+    "memory": "Memory",
+    "scheduled": "Schedules",
+    "preview": "Open preview",
+    "back": "Back to chat",
+    "priority": "Priority",
+    "today": "Today",
+    "yesterday": "Yesterday",
+    "week": "This week",
+    "earlier": "Earlier",
+    "older": "Load earlier messages",
+    "loading": "Loading earlier messages",
+    "cancelUnconfirmed": "Stopped tracking locally. The server has not confirmed cancellation."
+  },
   "personaStatus": {
     "idle": "Ready",
     "thinking": "Thinking…",

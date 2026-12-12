@@ -1,6 +1,8 @@
 # DCC Buddy host acceptance
 
-The integration preview uses one shared Chromium 90-compatible [web source revision](https://github.com/dcc-mcp/dcc-assistant/commit/4ffb0219b993012e86cd180c9955167a1ae3ffde). Its `dcc-assistant-web-0.1.0.zip` has SHA-256 `11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2`. A clean build with Node 24.11.1, the committed lockfile and all license files reproduced all 11 archive entries and the same 313,689 bytes.
+The observations below apply to the earlier integration bundle only. Check the [motion preview contract](embedded-assistant-v1.md#local-preview-bundles) for the current candidate.
+
+The earlier integration preview used one shared Chromium 90-compatible [web source revision](https://github.com/dcc-mcp/dcc-assistant/commit/4ffb0219b993012e86cd180c9955167a1ae3ffde). Its `dcc-assistant-web-0.1.0.zip` has SHA-256 `11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2`. A clean build with Node 24.11.1, the committed lockfile and all license files reproduced all 11 archive entries and the same 313,689 bytes.
 
 ## Scope of these results
 

@@ -54,6 +54,7 @@ export default function PetApp() {
       })
       .catch(() => undefined);
 
+    let yieldTimer: number | undefined;
     let revision = -1;
     let disposed = false;
     const unlistenPromise = subscribeBuddyEvents((ev) => {
@@ -74,7 +75,8 @@ export default function PetApp() {
         setPhase(ev.phase);
       } else if (ev.type === 'yield_overlay') {
         setYieldHidden(true);
-        window.setTimeout(() => setYieldHidden(false), ev.ttl_ms ?? 600);
+        window.clearTimeout(yieldTimer);
+        yieldTimer = window.setTimeout(() => setYieldHidden(false), ev.ttl_ms ?? 600);
       } else if (ev.type === 'approval' && ev.command) {
         setApprovalCmd(ev.command);
       }
@@ -101,6 +103,7 @@ export default function PetApp() {
     window.addEventListener('keydown', onKeyDown);
     return () => {
       disposed = true;
+      window.clearTimeout(yieldTimer);
       window.removeEventListener('keydown', onKeyDown);
       void unlistenPromise.then((fn) => fn());
     };
@@ -316,6 +319,7 @@ export default function PetApp() {
 
         <div className="h-[124px] w-[228px] cursor-grab active:cursor-grabbing">
           <VoxyDeskScene
+            animate={!yieldHidden}
             appearance={approvalCmd ? { ...appearance, state: 'waiting' } : appearance}
             activeKeyIndex={activeKeyIdx}
             leftPawHit={leftHit}

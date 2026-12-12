@@ -1,4 +1,4 @@
-//! Native-only Desktop contract for an embedded DCC Assistant.
+//! Native-only Desktop contract for an embedded DCC Buddy panel.
 
 mod composer;
 mod discovery;
@@ -8,7 +8,10 @@ mod history;
 mod host_profile;
 mod lifetime;
 mod local_peer;
+mod presentation;
 pub mod preview;
+mod preview_activity;
+mod preview_assets;
 mod runtime;
 #[cfg(test)]
 mod tests;
@@ -563,7 +566,7 @@ pub fn start(app: &tauri::AppHandle, fit: fn(&tauri::WebviewWindow)) {
         .await
         {
             owner.shutdown();
-            eprintln!("Embedded DCC Assistant listener did not start: {error}");
+            eprintln!("Embedded DCC Buddy listener did not start: {error}");
         }
     });
 }

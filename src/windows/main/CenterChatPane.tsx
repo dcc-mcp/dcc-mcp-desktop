@@ -1,7 +1,10 @@
+import { isBusyActivity } from '../../lib/assistantExecution';
+import { useConversationScroll } from '../../hooks/useConversationScroll';
+import { ActivityDots } from '../../vendor/conversation/ActivityDots';
 import { ConversationGallery } from '../../components/ConversationGallery';
 import { SessionImageGallery } from '../../components/SessionImageGallery';
 import '../../vendor/conversation/conversation.css';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -119,15 +122,20 @@ const TurnItem = memo(function TurnItem({
   turn,
   sessionId,
   showTimestamp,
-  livePortrait,
+  latestPortrait,
+  outcome,
 }: {
-  livePortrait: boolean;
+  latestPortrait: boolean;
+  outcome?: 'success' | 'failed';
   turn: ChatTurn;
   sessionId: string;
   showTimestamp: boolean;
 }) {
   const { t } = useTranslation();
   const appearance = useWorkbenchStore(useShallow((state) => selectTurnAppearance(state, turn, sessionId)));
+  const phase = turn.errorText ? 'failed' : outcome ?? appearance.state;
+  const busy = turn.streaming && isBusyActivity(phase);
+  const livePortrait = latestPortrait && (turn.streaming || !!outcome);
   const agentName = useWorkbenchStore((state) => turn.agentId === state.leadAgentId
     ? resolveAgentDisplayName(state)
     : state.cuemeshAgents.find((agent) => agent.id === turn.agentId)?.name || turn.agentId);
@@ -241,7 +249,7 @@ const TurnItem = memo(function TurnItem({
   }
 
   return (
-    <article className={`group ${chatSkin === 'compact-td' ? 'space-y-2' : 'space-y-3'}`}>
+    <article data-turn-anchor={turn.runId || turn.id} className={`group ${chatSkin === 'compact-td' ? 'space-y-2' : 'space-y-3'}`}>
       {showTimestamp && turn.timestamp && (
         <div className="py-1 text-center font-mono-tabular text-[11px] text-[var(--dcc-muted)] select-none">
           {turn.timestamp}
@@ -397,32 +405,22 @@ const TurnItem = memo(function TurnItem({
       {/* 2. Assistant Turn — IM Typing Bubble (`hidden`) or Collapsible Activity Trace (`minimal`/`steps_only`/`expanded`) */}
       <div className="min-w-0 space-y-1.5">
         <div className="flex min-w-0 items-center gap-2 text-[12px] leading-4 text-[var(--dcc-secondary)]">
-          <AssistantAvatar {...appearance} size={livePortrait ? 36 : 28} animate={livePortrait} history={!turn.streaming} className="shrink-0 object-contain" />
+          <AssistantAvatar {...appearance} state={phase} size={latestPortrait ? 36 : 28} animate={livePortrait} history={!turn.streaming && !outcome} className="shrink-0 object-contain" />
           <span className="min-w-0 truncate font-medium">{agentName}</span>
-          {turn.streaming && appearance.state !== 'idle' && (
-            <span className="shrink-0 whitespace-nowrap">{t(`personaStatus.${appearance.state}`)}</span>
+          {(turn.streaming || outcome) && phase !== 'idle' && (!busy || reasoningDisplayMode === 'hidden') && (
+            <span role="status" data-turn-status={phase} className="min-w-0 truncate">{t(`personaStatus.${phase}`)}</span>
           )}
         </div>
         {reasoningDisplayMode === 'hidden' ? (
-          turn.streaming && !turn.replyMarkdown && !turn.errorText ? (
+          busy && !turn.replyMarkdown && !turn.replyPictures?.length ? (
             <div
-              role="status"
-              aria-live="polite"
-              aria-label={t('chat.typingLabel', '对方正在输入…')}
+              aria-hidden="true"
               data-testid="muse-typing-indicator"
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5 select-none"
+              className="inline-flex items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[var(--dcc-muted)] select-none"
             >
-              <span className="h-[6px] w-[6px] animate-pulse rounded-full bg-[var(--dcc-muted)]" />
-              <span
-                className="h-[6px] w-[6px] animate-pulse rounded-full bg-[var(--dcc-muted)]"
-                style={{ animationDelay: '180ms' }}
-              />
-              <span
-                className="h-[6px] w-[6px] animate-pulse rounded-full bg-[var(--dcc-muted)]"
-                style={{ animationDelay: '360ms' }}
-              />
+              <ActivityDots size="typing" />
             </div>
-          ) : !turn.streaming &&
+          ) : !turn.streaming && !outcome &&
             !turn.replyMarkdown &&
             !turn.errorText &&
             turn.steps.some((st) => st.status === 'failed') ? (
@@ -437,9 +435,12 @@ const TurnItem = memo(function TurnItem({
           ) : null
         ) : (
           <ActivityTraceDisclosure
+            sessionId={sessionId}
+            runKey={turn.runId || turn.id}
             thoughtText={turn.thoughtText}
             thoughtDurationSec={turn.thoughtDurationSec}
             steps={turn.steps}
+            activity={phase}
             streaming={turn.streaming}
             hasReplyText={Boolean(turn.replyMarkdown || turn.replyPictures?.length)}
             displayMode={reasoningDisplayMode}
@@ -675,7 +676,8 @@ const TurnItem = memo(function TurnItem({
   );
 });
 
-export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
+export function CenterChatPane({ embedded = false, mobile = false, submitMode, bottomDock }: {
+  mobile?: boolean;
   embedded?: boolean;
   submitMode?: SubmitMode;
   bottomDock?: boolean;
@@ -685,7 +687,6 @@ export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
     workspaceMode,
     layoutOverrides,
     chatSkin,
-    oraPhase,
     threads,
     activeThreadId,
     instances,
@@ -697,7 +698,9 @@ export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
     leadAgentId,
     activeAgentId,
     agentProfileOpen,
+    lastResult,
     personalHasMore,
+    personalHistoryLoading,
     personalEpisodes,
     personalMemoryGauge,
     activeLanes,
@@ -721,8 +724,6 @@ export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
     resolvePendingApproval,
   } = useWorkbenchStore();
 
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
     [workspaceMode, layoutOverrides],
@@ -753,10 +754,8 @@ export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
     [activeSessionId, pendingApprovalsBySession],
   );
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
-  const isAgentActive = Boolean(
-    activeThread?.running || latestTurn?.streaming || oraPhase !== 'idle' || activeLanes.length > 0,
-  );
   const appearance = useWorkbenchAppearance(chatAgentId);
+  const isAgentActive = isBusyActivity(appearance.state);
   const museStatus = resolveMuseMicroStatus(appearance.state, isSideChat ? 0 : activeLanes.length);
   const agentDisplayName = resolveAgentDisplayName({
     runtimeConfig,
@@ -786,53 +785,10 @@ export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
     void refreshSessionApprovals(activeSessionId);
   }, [activeSessionId, refreshSessionApprovals]);
 
-  const lastTurnReplyLen = turns[turns.length - 1]?.replyMarkdown.length ?? 0;
-  const prevTurnCountRef = useRef(turns.length);
-  const prevApprovalCountRef = useRef(pendingApprovals.length);
-  const prevThreadIdRef = useRef(activeThread?.id ?? null);
-  const pinnedToBottomRef = useRef(true);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return undefined;
-    const onScroll = () => {
-      const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
-      pinnedToBottomRef.current = distanceFromBottom <= 88;
-    };
-    el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
-  }, []);
-
-  // Keep pinned scrolling synchronized with delayed smooth-reveal height growth.
-  useEffect(() => {
-    const contentEl = contentRef.current;
-    if (!contentEl || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(() => {
-      const scrollEl = scrollRef.current;
-      if (scrollEl && pinnedToBottomRef.current) {
-        scrollEl.scrollTop = scrollEl.scrollHeight;
-      }
-    });
-    observer.observe(contentEl);
-    return () => observer.disconnect();
-  }, [activeThread?.id]);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const currentThreadId = activeThread?.id ?? null;
-    const switchedThread = currentThreadId !== prevThreadIdRef.current;
-    const addedTurn = !switchedThread && turns.length > prevTurnCountRef.current;
-    const addedApproval =
-      !switchedThread && pendingApprovals.length > prevApprovalCountRef.current;
-    prevThreadIdRef.current = currentThreadId;
-    prevTurnCountRef.current = turns.length;
-    prevApprovalCountRef.current = pendingApprovals.length;
-    if (switchedThread || addedTurn || addedApproval || pinnedToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      pinnedToBottomRef.current = true;
-    }
-  }, [activeThread?.id, turns.length, lastTurnReplyLen, pendingApprovals.length]);
+  const { scrollRef, contentRef, beforePrepend } = useConversationScroll(
+    activeThread?.id, turns[0]?.id, turns.length, latestTurn?.replyMarkdown.length ?? 0,
+    pendingApprovals.length, personalHistoryLoading,
+  );
 
   const starters = useMemo(
     () =>
@@ -881,7 +837,7 @@ export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
   return (
     <main className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
-      {embedded ? null : effectiveLayout.minimalPersonalHeader ? (
+      {embedded || mobile ? null : effectiveLayout.minimalPersonalHeader ? (
         <header className="grid h-[58px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           {/* Left: Clean Sidebar Toggle + Back to Main Chat when inside a Side Chat */}
           <div className="flex min-w-0 items-center gap-1.5">
@@ -929,7 +885,7 @@ export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
               </span>
               <span
                 className={`absolute bottom-0 right-0 h-2 w-2 rounded-full border-[1.5px] border-[var(--dcc-canvas)] ${
-                  museStatus ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
+                  isAgentActive ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
                 }`}
               />
             </span>
@@ -1238,7 +1194,7 @@ export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
               </span>
               <span
                 className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--dcc-canvas)] ${
-                  museStatus ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
+                  isAgentActive ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
                 }`}
               />
             </span>
@@ -1316,16 +1272,18 @@ export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
             chatSkin === 'compact-td' ? 'space-y-3.5' : 'space-y-5'
           }`}
         >
-          {(personalHasMore || (personalEpisodes?.length ?? 0) > 0) && (
+          {activeThread?.cuemeshSessionId === 'personal_voxy-lead' && (personalHasMore || (personalEpisodes?.length ?? 0) > 0) && (
             <div className="flex flex-col items-center gap-2 pb-1">
               {personalHasMore && (
                 <button
                   type="button"
-                  onClick={() => void loadOlderPersonalTurns()}
+                  disabled={personalHistoryLoading}
+                  aria-busy={personalHistoryLoading}
+                  onClick={() => { beforePrepend(); void loadOlderPersonalTurns(); }}
                   className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
                 >
                   <ChevronUp size={13} />
-                  <span>加载更早历史消息</span>
+                  <span>{personalHistoryLoading ? t('conversationNav.loading') : t('conversationNav.older')}</span>
                 </button>
               )}
 
@@ -1391,7 +1349,9 @@ export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
             const prevTs = idx > 0 ? turns[idx - 1]?.timestamp : '';
             const showTimestamp = idx === 0 || (Boolean(turn.timestamp) && turn.timestamp !== prevTs);
             return <TurnItem key={turn.id} turn={turn} sessionId={activeSessionId} showTimestamp={showTimestamp}
-              livePortrait={turn === latestTurn && turn.streaming && turn.agentId === leadAgentId} />;
+              latestPortrait={turn === latestTurn && turn.agentId === leadAgentId}
+              outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&
+                lastResult.sessionId === activeSessionId ? lastResult.state : undefined} />;
           })}
 
           {pendingApprovals.length > 0 && activeSessionId && (

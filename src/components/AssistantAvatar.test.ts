@@ -32,7 +32,7 @@ describe('DCC Buddy assistant surfaces', () => {
       ]) {
         const markup = renderToStaticMarkup(node);
         expect(markup).toContain('src="' + source + '"');
-        expect(markup).not.toContain('<canvas');
+        expect(markup.includes('<canvas')).toBe(node.type === VoxyDeskScene);
         expect(markup.includes('/branding/voxy/')).toBe(pet);
       }
     }

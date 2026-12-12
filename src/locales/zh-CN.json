@@ -12,6 +12,27 @@
     "on": "开启",
     "off": "关闭"
   },
+  "conversationNav": {
+    "open": "打开会话列表",
+    "close": "关闭会话列表",
+    "heading": "会话",
+    "filter": "筛选会话",
+    "personal": "个人助理",
+    "noMatch": "没有匹配的会话",
+    "goals": "目标",
+    "memory": "记忆",
+    "scheduled": "定时",
+    "preview": "打开预览",
+    "back": "返回对话",
+    "priority": "优先事项",
+    "today": "今天",
+    "yesterday": "昨天",
+    "week": "本周",
+    "earlier": "更早",
+    "older": "加载更早的消息",
+    "loading": "正在加载历史消息",
+    "cancelUnconfirmed": "已停止本地跟踪，服务端未确认取消。"
+  },
   "personaStatus": {
     "idle": "在线待命",
     "thinking": "思考中…",
