@@ -2,6 +2,28 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.6](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.5...v0.1.6) (2026-12-12)
+
+
+### Features
+
+* add Browser settings page with show-full-URL and clear browsing data ([896a27c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/896a27c61316da3fe1ffdda85299eb31430675df))
+* add zero-token script automations with event routing ([#62](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/62)) ([8e40736](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8e40736481248e27960120ff87ca66b41a156873))
+* integrate DCC Buddy conversation motion and host profiles ([853cb24](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/853cb24c34e6099ce8c5f5af9b418567ebbd2ffe))
+* integrate DCC Buddy conversation motion and host profiles ([6edfc25](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6edfc2508f67b7665481cfb58034ef12ba799828))
+* unify live DCC Buddy conversations across windows and hosts ([1e2e14b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/1e2e14bc158685437354e0b6937ce1bcefd72597))
+* unify live DCC Buddy conversations across windows and hosts ([ed7a78f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ed7a78ff3ac43975ad00199e4828b40292d13b92))
+* unify shared conversation rendering, image preview, and ten Voxy studio companions while preserving DCC Buddy package identity ([b77b62a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b77b62abb0190dbbbd5b1274cce69d368cd31585))
+* unify studio companions and conversation rendering ([#61](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/61)) ([b77b62a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b77b62abb0190dbbbd5b1274cce69d368cd31585))
+
+
+### Bug Fixes
+
+* preserve stream ownership, history order and tray delivery ([673dc23](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/673dc2341c185a299d1148a0a86d4639e11917eb))
+* store the artwork pin under desktop documentation ([9e8799c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9e8799cf6c9b8808caf1b81f9438bf53adf634d5))
+* wait for native browsing-data clear and isolate browser storage ([7a8265a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7a8265abdef979d3c575f12e77097a91ccb92546))
+* wait for native browsing-data clear on macOS and Linux ([a9c1227](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a9c1227ba40cb2957ba4bc099f32e7dfdf7b66c8))
+
 ## [0.1.5](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.4...v0.1.5) (2026-12-11)
 
 
