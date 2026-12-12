@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -28,7 +29,7 @@ import {
   FloatingLinkContextMenu,
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
-import { VoxyAvatar } from '../../components/VoxyMascot';
+import { WorkbenchAvatar } from '../../components/WorkbenchAvatar';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { FeedCuratedItem, FeedTopicTag } from '../../types/workbench';
 import {
@@ -159,7 +160,6 @@ function XTimelinePost({
   onOpenContainer: (url: string, title: string) => void;
   onContextLink: (e: React.MouseEvent, url: string, label: string) => void;
 }) {
-  const { skin } = useWorkbenchStore();
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
   const [coverLoaded, setCoverLoaded] = useState(false);
@@ -196,7 +196,7 @@ function XTimelinePost({
         className="mt-0.5 flex h-[40px] w-[40px] shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-opacity hover:opacity-90"
       >
         {author.isVoxy ? (
-          <VoxyAvatar skin={skin} size={27} />
+          <WorkbenchAvatar size={27} live={false} />
         ) : author.avatarUrl && !avatarFailed ? (
           <img
             src={author.avatarUrl}
@@ -470,7 +470,6 @@ function RedNoteGridCard({
   onOpenExternal: (url: string, title: string) => void;
   onContextLink: (e: React.MouseEvent, url: string, label: string) => void;
 }) {
-  const { skin } = useWorkbenchStore();
   const [imgFailed, setImgFailed] = useState(false);
   const palette = useMemo(() => resolveFeedThemePalette(theme), [theme]);
 
@@ -532,7 +531,7 @@ function RedNoteGridCard({
 
         <div className="flex items-center justify-between gap-2 pt-1 text-[11.5px] text-[var(--dcc-muted)]">
           <div className="flex min-w-0 items-center gap-1.5">
-            <VoxyAvatar skin={skin} size={15} />
+            <WorkbenchAvatar size={15} live={false} />
             <span className="truncate">
               {(item.metrics.source || agentName).replace(/^Voxy\b/i, agentName)}
             </span>
@@ -606,7 +605,7 @@ export function FeedView() {
   const [activeTopic, setActiveTopic] = useState('全部');
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
   const isXLayout = feedPreferences.layout !== 'xiaohongshu';
 
   const handleContextLink = (e: React.MouseEvent, url: string, label: string) => {

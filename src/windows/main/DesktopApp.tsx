@@ -8,6 +8,7 @@ import '@lobehub/ui/theme.css';
 import '@lobehub/ui/css/Button.css';
 import '@lobehub/ui/css/Segmented.css';
 import '../../styles/tokens.css';
+import '../../i18n';
 import {
   subscribeWindowMaximized,
   windowClose,
@@ -52,7 +53,7 @@ function DesktopApp() {
               type="button"
               onClick={() => switchWorkbenchMode('personal')}
               className="mr-1 flex h-[22px] items-center gap-1 rounded border border-[#2d2d34] bg-[#1b1b1f] px-2 text-[11px] text-[#b4b4bc] hover:bg-[#26262c] hover:text-[#f0f0f2]"
-              title="返回光仔 DCC Buddy 主工作台"
+              title="返回 DCC Buddy 主工作台"
             >
               <MessageCircle size={11.5} />
               <span>返回 DCC Buddy 工作台</span>

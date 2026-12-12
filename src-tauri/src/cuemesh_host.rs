@@ -644,7 +644,7 @@ fn build_voxy_lead_manifest(gateway_url: &str) -> String {
         "agents:".to_string(),
         "  - id: voxy-lead".to_string(),
         format!("    type: {agent_type}"),
-        "    name: Voxy".to_string(),
+        "    name: DCC Buddy".to_string(),
         format!("    provider: {provider}"),
         "    description: DCC Buddy 个人工作室主智能体（支持无限时间线、长期记忆与 DCC/CUA 协同）".to_string(),
         "    instructions: |".to_string(),
@@ -845,6 +845,14 @@ fn load_or_fallback_manifests(
     }
 }
 
+// Vite fingerprints its chunks even for two builds of the same Desktop version.
+// Use the sorted file inventory so a new embedded client replaces the old mobile UI.
+fn web_asset_stamp(keys: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(keys.join("\0").as_bytes());
+    format!("dcc-buddy-{}-{digest:x}", env!("CARGO_PKG_VERSION"))
+}
+
 fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("CUEMESH_WEB_DIR") {
         let p = PathBuf::from(explicit.trim());
@@ -857,7 +865,10 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
     // and 4G/5G Cloud Relay serve the exact packaged DCC Buddy responsive Web UI.
     let target_dir = home.join("web-ui");
     let stamp_file = target_dir.join(".desktop-web-stamp");
-    let expected_stamp = format!("dcc-buddy-{}-decompressed", env!("CARGO_PKG_VERSION"));
+    let resolver = app.asset_resolver();
+    let mut asset_keys: Vec<String> = resolver.iter().map(|(name, _)| name.into_owned()).collect();
+    asset_keys.sort_unstable();
+    let expected_stamp = web_asset_stamp(&asset_keys);
     if target_dir.join("index.html").is_file()
         && fs::read_to_string(&stamp_file)
             .ok()
@@ -866,8 +877,7 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
         return Some(target_dir);
     }
 
-    let resolver = app.asset_resolver();
-    let asset_keys: Vec<String> = resolver.iter().map(|(name, _)| name.into_owned()).collect();
+    let expected_count = asset_keys.len();
     let mut extracted_count = 0usize;
     for raw_name in asset_keys {
         let rel = raw_name.trim_start_matches('/');
@@ -899,7 +909,10 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
         }
     }
 
-    if extracted_count > 0 && target_dir.join("index.html").is_file() {
+    if extracted_count > 0
+        && extracted_count == expected_count
+        && target_dir.join("index.html").is_file()
+    {
         let _ = fs::write(&stamp_file, expected_stamp);
         return Some(target_dir);
     }
@@ -1100,6 +1113,13 @@ mod tests {
     }
 
     #[test]
+    fn changed_web_chunks_invalidate_the_same_version_mobile_cache() {
+        let first = vec!["assets/old.js".to_string(), "index.html".to_string()];
+        let second = vec!["assets/new.js".to_string(), "index.html".to_string()];
+        assert_ne!(web_asset_stamp(&first), web_asset_stamp(&second));
+    }
+
+    #[test]
     fn boots_embedded_cuemesh_serves_qr_wecom_relay_artifacts_and_toggles_lan_cleanly() {
         let _lock = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let reserve = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1157,7 +1177,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a["id"] == "voxy-lead"));
+                .any(|a| a["id"] == "voxy-lead" && a["can_chat"] == true));
 
             // Mobile Network & QR Pairing
             let net: Value = client

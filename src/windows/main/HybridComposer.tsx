@@ -20,6 +20,7 @@ import {
   ListPlus,
   MessageSquare,
   Mic,
+  MoreHorizontal,
   Palette,
   Pencil,
   Play,
@@ -55,6 +56,7 @@ import { ModelProviderLogo } from '../../components/ModelProviderLogo';
 import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
 import { formatCompactTokens } from '../../api/contextBudgetClient';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
+import { submitAction, submitShortcut, type SubmitMode } from '../../platform/dockTheme';
 import { playUiSound } from '../../lib/uiSounds';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
@@ -149,7 +151,11 @@ function EffortSignalBars({ level }: { level: number }) {
   );
 }
 
-export function HybridComposer() {
+export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
+  embedded?: boolean;
+  submitMode?: SubmitMode;
+  bottomDock?: boolean;
+} = {}) {
   const { t } = useTranslation();
   const {
     workspaceMode,
@@ -227,6 +233,8 @@ export function HybridComposer() {
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [effortPopoverOpen, setEffortPopoverOpen] = useState(false);
   const [skinPopoverOpen, setSkinPopoverOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [acIndex, setAcIndex] = useState(0);
@@ -285,7 +293,7 @@ export function HybridComposer() {
     threads.find((th) => th.id === 'personal_voxy-lead') ??
     null;
   const isRunning = Boolean(activeThread?.running);
-  useOverlayOcclusion(plusMenuOpen || modelPopoverOpen || effortPopoverOpen || skinPopoverOpen);
+  useOverlayOcclusion(plusMenuOpen || modelPopoverOpen || effortPopoverOpen || skinPopoverOpen || moreOpen);
 
   // Keep the main chat timeline & sidebar synced whenever a live voice reply finishes.
   useEffect(() => {
@@ -305,8 +313,9 @@ export function HybridComposer() {
 
   // Dismiss any open popover cleanly on outside pointerdown or Escape key
   useEffect(() => {
-    if (!plusMenuOpen && !modelPopoverOpen && !effortPopoverOpen && !skinPopoverOpen) return;
+    if (!plusMenuOpen && !modelPopoverOpen && !effortPopoverOpen && !skinPopoverOpen && !moreOpen) return;
     const onPointerDown = (ev: MouseEvent) => {
+      if (moreOpen && !(ev.target as Element)?.closest('.dcc-composer-more, .dcc-composer-extra')) setMoreOpen(false);
       if (rootContainerRef.current && !rootContainerRef.current.contains(ev.target as Node)) {
         setPlusMenuOpen(false);
         setPlusSubView('root');
@@ -317,6 +326,8 @@ export function HybridComposer() {
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
+        if (moreOpen) moreRef.current?.focus();
+        setMoreOpen(false);
         setPlusMenuOpen(false);
         setPlusSubView('root');
         setModelPopoverOpen(false);
@@ -330,16 +341,17 @@ export function HybridComposer() {
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [plusMenuOpen, modelPopoverOpen, effortPopoverOpen, skinPopoverOpen]);
+  }, [plusMenuOpen, modelPopoverOpen, effortPopoverOpen, skinPopoverOpen, moreOpen]);
 
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
     const nextScrollHeight = el.scrollHeight;
-    el.style.overflowY = nextScrollHeight > 180 ? 'auto' : 'hidden';
-    el.style.height = `${Math.min(nextScrollHeight, 180)}px`;
-  }, [composerText]);
+    const limit = bottomDock ? 96 : 180;
+    el.style.overflowY = nextScrollHeight > limit ? 'auto' : 'hidden';
+    el.style.height = `${Math.min(nextScrollHeight, limit)}px`;
+  }, [composerText, bottomDock]);
 
   // Searchable 43-DCC Catalog + Live Running Instances list inside `+` -> DCC Environment
   const filteredDccPicker = useMemo(() => {
@@ -372,7 +384,7 @@ export function HybridComposer() {
     if (trigger === '$' || trigger === '/') {
       const setupCommands = DCC_ECOSYSTEM_CATALOG.filter((c) => {
         if (!q) return ['maya', 'blender', 'houdini', 'unreal', 'krita', '3dsmax'].includes(c.id);
-        const stripped = q.replace(/^setup[-:\s]*/i, '');
+        const stripped = q.replace(/^setup(?:-|:|\s)*/i, '');
         return (
           'setup'.includes(q) ||
           c.id.toLowerCase().includes(stripped) ||
@@ -478,11 +490,13 @@ export function HybridComposer() {
     setAcIndex(0);
   };
 
-  const canSend =
+  const chatUnsupported = cuemeshAgents.find(agent => agent.id === (activeThread?.agentId || leadAgentId))?.can_chat === false;
+  const canSend = !chatUnsupported && (
     composerText.trim().length > 0 ||
     pendingFiles.length > 0 ||
     pendingImages.length > 0 ||
-    pendingFeedRefs.length > 0;
+    pendingFeedRefs.length > 0
+  );
 
   useEffect(() => {
     if (pendingFeedRefs.length > 0) {
@@ -493,7 +507,7 @@ export function HybridComposer() {
   }, [pendingFeedRefs.length]);
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
+    if (ev.defaultPrevented || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
     if (inlineMenu && inlineMenu.length > 0) {
       if (ev.key === 'ArrowDown') {
         ev.preventDefault();
@@ -517,7 +531,7 @@ export function HybridComposer() {
       }
     }
 
-    if (ev.key === 'Enter' && ev.altKey) {
+    if (!embedded && ev.key === 'Enter' && ev.altKey) {
       ev.preventDefault();
       if (canSend) {
         enqueueComposerPrompt();
@@ -525,9 +539,11 @@ export function HybridComposer() {
       return;
     }
 
-    if (ev.key === 'Enter' && !ev.shiftKey) {
+    const action = submitAction(ev.nativeEvent, submitMode);
+    if (action) {
       ev.preventDefault();
-      if (canSend) {
+      if (embedded) ev.stopPropagation();
+      if (action === 'send' && canSend) {
         void sendPrompt();
       }
     }
@@ -658,7 +674,7 @@ export function HybridComposer() {
   // Ctrl/⌘+Shift+M mutes, Ctrl/⌘+Shift+H hangs up — the same bindings
   // OpenMausBot uses, so the gesture carries over between tools.
   useEffect(() => {
-    if (!isLiveCallActive(livePhase)) return undefined;
+    if (embedded || !isLiveCallActive(livePhase)) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       const action = resolveCallShortcut(event);
       if (!action) return;
@@ -668,7 +684,7 @@ export function HybridComposer() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [livePhase, toggleLiveCall, toggleLiveMute]);
+  }, [embedded, livePhase, toggleLiveCall, toggleLiveMute]);
 
   const activeBackend = runtimeConfig?.backend || 'claude-code';
   const groupedModels = useMemo(() => {
@@ -709,11 +725,14 @@ export function HybridComposer() {
     currentEffortObj?.label ||
     modelCatalog.currentEffort.charAt(0).toUpperCase() + modelCatalog.currentEffort.slice(1);
   const activeEffortMeta = getEffortMeta(modelCatalog.currentEffort);
+  const sendTitle = submitMode
+    ? `${t(isRunning ? 'composer.parallel' : 'composer.send')} (${submitShortcut(submitMode)})`
+    : isRunning ? t('composer.parallel') : t('composer.sendTooltip');
   const activeSkinPreset =
     CHAT_SKIN_PRESETS.find((s) => s.id === chatSkin) ?? CHAT_SKIN_PRESETS[0];
 
   return (
-    <div ref={rootContainerRef} className="shrink-0 px-3 pb-4 pt-1 sm:px-5 lg:px-6">
+    <div ref={rootContainerRef} className="dcc-composer shrink-0 px-3 pb-4 pt-1 sm:px-5 lg:px-6">
       <div className="relative mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px]">
         {/* Queued Messages Card */}
         {queuedPrompts.length > 0 && (
@@ -943,7 +962,8 @@ export function HybridComposer() {
                 }
               : { borderRadius: 'var(--dcc-composer-radius, 20px)' }
           }
-          className="relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
+          data-dcc-slot="composer"
+          className="dcc-composer-box relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
         >
           {quotedSelection && (() => {
             const urlMatch = quotedSelection.match(/\((https?:\/\/[^\s)]+)\)/);
@@ -1153,14 +1173,20 @@ export function HybridComposer() {
             </div>
           )}
 
+          {chatUnsupported && (
+            <p role="status" className="text-xs text-[var(--dcc-secondary)]">{t('composer.chatUnsupported')}</p>
+          )}
           <textarea
+            readOnly={chatUnsupported}
             ref={textareaRef}
-            rows={1}
+            aria-label={t('composer.messageTo', { agent: agentDisplayName })}
+            enterKeyHint={submitMode === 'ctrlEnter' ? 'enter' : 'send'}
+            rows={submitMode && !bottomDock ? 2 : 1}
             value={composerText}
             onChange={(ev) => setComposerText(ev.target.value)}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder={`发消息给 ${agentDisplayName}，输入 @ 引用文件或 DCC 软件，输入 $ 调用技能…`}
+            placeholder={chatUnsupported ? undefined : `发消息给 ${agentDisplayName}，输入 @ 引用文件或 DCC 软件，输入 $ 调用技能…`}
             style={{ fontWeight: 'var(--dcc-chat-weight, 440)' }}
             className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14.25px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0"
           />
@@ -1191,7 +1217,7 @@ export function HybridComposer() {
             }}
           />
 
-          <div className="mt-2 flex min-w-0 items-center justify-between gap-1.5 select-none">
+          <div data-dcc-slot="toolbar" className="dcc-composer-toolbar mt-2 flex min-w-0 items-center justify-between gap-1.5 select-none">
             <div className="flex min-w-0 flex-1 items-center gap-1 overflow-visible">
               <div className="relative shrink-0">
                 <button
@@ -1216,7 +1242,7 @@ export function HybridComposer() {
 
                 {plusMenuOpen && (
                   <div
-                    className="absolute bottom-[36px] left-0 z-40 max-h-[420px] w-[320px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
+                    className="dcc-composer-popover absolute bottom-[36px] left-0 z-40 max-h-[420px] w-[320px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
                     style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
                   >
                     {plusSubView === 'root' ? (
@@ -1603,7 +1629,7 @@ export function HybridComposer() {
 
                 {modelPopoverOpen && (
                   <div
-                    className="absolute bottom-[36px] left-0 z-40 w-[min(312px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                    className="dcc-composer-popover absolute bottom-[36px] left-0 z-40 w-[min(312px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                     style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
                   >
                     {/* Inline Personal Agent Backend Switcher (`Claude Code` vs `Codex`) */}
@@ -1773,7 +1799,7 @@ export function HybridComposer() {
 
                 {effortPopoverOpen && (
                   <div
-                    className="absolute bottom-[36px] left-0 z-40 w-[216px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
+                    className="dcc-composer-popover absolute bottom-[36px] left-0 z-40 w-[216px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
                     style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
                   >
                     <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
@@ -1836,7 +1862,7 @@ export function HybridComposer() {
 
                 {skinPopoverOpen && (
                   <div
-                    className="absolute bottom-[36px] left-0 z-40 w-[min(296px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                    className="dcc-composer-popover absolute bottom-[36px] left-0 z-40 w-[min(296px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                     style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
                   >
                     <div className="flex items-center justify-between px-2 py-1">
@@ -1925,96 +1951,110 @@ export function HybridComposer() {
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1">
-              {/* Verre-inspired Context Window Occupancy Gauge + One-Click Compaction & Quota Popover */}
-              {effectiveLayout.showComposerContextGauge && (
-                <ContextBudgetPopover
-                  sessionId={activeThread?.cuemeshSessionId ?? null}
-                  memoryLines={personalMemoryGauge?.lines ?? 0}
-                  memoryPct={personalMemoryGauge?.pct ?? 8}
-                  isRunning={isRunning}
-                  onOpenMemory={() => setRailView('memory')}
-                  onCompacted={(saved) =>
-                    showToast(
-                      t('contextBudget.compactedToast', {
-                        saved: formatCompactTokens(saved),
-                        defaultValue: `Compacted · saved ${formatCompactTokens(saved)} tokens`,
-                      }),
-                    )
-                  }
-                />
-              )}
-
-              <button
-                type="button"
-                onClick={() =>
-                  setPermissionMode(permissionMode === 'auto' ? 'approval' : 'auto')
-                }
-                className="grid h-[28px] w-[28px] place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                title={
-                  permissionMode === 'auto' ? t('composer.permAuto') : t('composer.permApproval')
-                }
-              >
-                {permissionMode === 'auto' ? (
-                  <Shield size={14} />
-                ) : (
-                  <ShieldAlert size={14} className="text-[var(--dcc-warning)]" />
-                )}
+            <div className="dcc-composer-actions flex shrink-0 items-center gap-1">
+              <button ref={moreRef} type="button" aria-expanded={moreOpen}
+                aria-label={t('composer.moreActions')} title={t('composer.moreActions')}
+                className="dcc-composer-more hidden h-7 w-7 shrink-0 place-items-center rounded-full text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]"
+                onClick={() => {
+                  setPlusMenuOpen(false);
+                  setModelPopoverOpen(false);
+                  setEffortPopoverOpen(false);
+                  setSkinPopoverOpen(false);
+                  setMoreOpen((open) => !open);
+                }}>
+                <MoreHorizontal size={16} />
               </button>
+              <div className="dcc-composer-extra flex items-center gap-1" data-open={moreOpen || undefined}>
+                {effectiveLayout.showComposerContextGauge && (
+                  <ContextBudgetPopover
+                    sessionId={activeThread?.cuemeshSessionId ?? null}
+                    memoryLines={personalMemoryGauge?.lines ?? 0}
+                    memoryPct={personalMemoryGauge?.pct ?? 8}
+                    isRunning={isRunning}
+                    onOpenMemory={() => setRailView('memory')}
+                    onCompacted={(saved) =>
+                      showToast(
+                        t('contextBudget.compactedToast', {
+                          saved: formatCompactTokens(saved),
+                          defaultValue: `Compacted · saved ${formatCompactTokens(saved)} tokens`,
+                        }),
+                      )
+                    }
+                  />
+                )}
 
-              {canSend && (
                 <button
                   type="button"
-                  onClick={enqueueComposerPrompt}
+                  onClick={() =>
+                    setPermissionMode(permissionMode === 'auto' ? 'approval' : 'auto')
+                  }
                   className="grid h-[28px] w-[28px] place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                  title="加入排队消息 (Alt+Enter)"
+                  title={
+                    permissionMode === 'auto' ? t('composer.permAuto') : t('composer.permApproval')
+                  }
                 >
-                  <ListPlus size={14} />
+                  {permissionMode === 'auto' ? (
+                    <Shield size={14} />
+                  ) : (
+                    <ShieldAlert size={14} className="text-[var(--dcc-warning)]" />
+                  )}
                 </button>
-              )}
 
-              <button
-                type="button"
-                onClick={() => void toggleVoice()}
-                className={`grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
-                  voiceListening
-                    ? 'bg-[color-mix(in_srgb,var(--dcc-failed)_15%,transparent)] text-[var(--dcc-failed)]'
-                    : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                }`}
-                title={t('composer.micTooltip')}
-              >
-                <Mic size={14} />
-              </button>
-
-              {/* Live call: CueMesh owns the upstream realtime session and
-                  delegates every spoken utterance into the active thread. */}
-              <button
-                type="button"
-                onClick={() => void toggleLiveCall()}
-                className={`relative grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
-                  livePhase === 'connecting'
-                    ? 'bg-[color-mix(in_srgb,var(--dcc-warning)_12%,transparent)] text-[var(--dcc-warning)]'
-                    : isLiveCallActive(livePhase)
-                      ? 'bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] text-[var(--dcc-connected)] hover:bg-[color-mix(in_srgb,var(--dcc-connected)_20%,transparent)]'
-                      : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                }`}
-                title={isLiveCallActive(livePhase) ? t('liveCall.hangUpHint') : t('liveCall.startHint')}
-              >
-                {livePhase === 'connecting' && (
-                  <span className="pointer-events-none absolute inset-0 animate-ping rounded-full border border-[color-mix(in_srgb,var(--dcc-warning)_40%,transparent)]" />
+                {canSend && (
+                  <button
+                    type="button"
+                    onClick={enqueueComposerPrompt}
+                    className="grid h-[28px] w-[28px] place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                    title="加入排队消息 (Alt+Enter)"
+                  >
+                    <ListPlus size={14} />
+                  </button>
                 )}
-                {isLiveCallActive(livePhase) ? <AudioLines size={14} /> : <PhoneCall size={14} />}
-              </button>
+
+                <button
+                  type="button"
+                  onClick={() => void toggleVoice()}
+                  className={`grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
+                    voiceListening
+                      ? 'bg-[color-mix(in_srgb,var(--dcc-failed)_15%,transparent)] text-[var(--dcc-failed)]'
+                      : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                  title={t('composer.micTooltip')}
+                >
+                  <Mic size={14} />
+                </button>
+
+                {/* Live call: CueMesh owns the upstream realtime session and
+                    delegates every spoken utterance into the active thread. */}
+                <button
+                  type="button"
+                  onClick={() => void toggleLiveCall()}
+                  className={`relative grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
+                    livePhase === 'connecting'
+                      ? 'bg-[color-mix(in_srgb,var(--dcc-warning)_12%,transparent)] text-[var(--dcc-warning)]'
+                      : isLiveCallActive(livePhase)
+                        ? 'bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] text-[var(--dcc-connected)] hover:bg-[color-mix(in_srgb,var(--dcc-connected)_20%,transparent)]'
+                        : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                  title={isLiveCallActive(livePhase) ? t('liveCall.hangUpHint') : t('liveCall.startHint')}
+                >
+                  {livePhase === 'connecting' && (
+                    <span className="pointer-events-none absolute inset-0 animate-ping rounded-full border border-[color-mix(in_srgb,var(--dcc-warning)_40%,transparent)]" />
+                  )}
+                  {isLiveCallActive(livePhase) ? <AudioLines size={14} /> : <PhoneCall size={14} />}
+                </button>
+              </div>
 
               {isRunning && canSend && (
                 <button
                   type="button"
                   onClick={() => void steerActiveTurn(undefined, 'preempt')}
-                  className="inline-flex h-[30px] items-center gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
+                  aria-label={t('composer.steer')}
+                  className="dcc-steer inline-flex h-[30px] shrink-0 items-center whitespace-nowrap gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
                   title="实时打断当前任务并按最新输入调整方向"
                 >
                   <Zap size={11.5} className="text-[var(--dcc-warning)]" />
-                  <span>打断纠偏</span>
+                  <span>{t('composer.steer')}</span>
                 </button>
               )}
 
@@ -2022,7 +2062,9 @@ export function HybridComposer() {
                 <button
                   type="button"
                   onClick={() => void cancelActiveRun()}
-                  className="grid h-[30px] w-[30px] place-items-center rounded-full bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-85"
+                  data-dcc-slot="stop"
+                  aria-label={t('composer.stopTooltip')}
+                  className="dcc-stop grid h-[30px] w-[30px] place-items-center rounded-full bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-85"
                   title={t('composer.stopTooltip')}
                 >
                   <Square size={10.5} fill="currentColor" />
@@ -2032,7 +2074,9 @@ export function HybridComposer() {
                   type="button"
                   disabled={!canSend}
                   onClick={() => void sendPrompt()}
-                  className={`inline-flex h-[30px] items-center justify-center rounded-full transition-all ${
+                  data-dcc-slot="send"
+                  aria-label={sendTitle}
+                  className={`dcc-send inline-flex h-[30px] shrink-0 items-center whitespace-nowrap justify-center rounded-full transition-all ${
                     chatSkin === 'antigravity-studio' || (isRunning && canSend)
                       ? 'gap-1 px-3'
                       : 'w-[30px]'
@@ -2041,20 +2085,16 @@ export function HybridComposer() {
                       ? 'bg-[var(--dcc-send-bg)] text-[var(--dcc-send-fg)] hover:opacity-90'
                       : 'bg-[var(--dcc-hover)] text-[var(--dcc-subtle)]'
                   }`}
-                  title={
-                    isRunning
-                      ? '不打断正在运行的任务，立即并行对话或派发新任务 (Enter)'
-                      : t('composer.sendTooltip')
-                  }
+                  title={sendTitle}
                 >
                   {isRunning && canSend ? (
                     <>
-                      <span className="text-[11px] font-semibold">并行发送</span>
+                      <span className="text-[11px] font-semibold">{t('composer.parallel')}</span>
                       <ArrowUp size={13.5} strokeWidth={2.3} />
                     </>
                   ) : chatSkin === 'antigravity-studio' ? (
                     <>
-                      <span className="hidden text-[11.5px] font-semibold sm:inline">发送</span>
+                      <span className="hidden text-[11.5px] font-semibold sm:inline">{t('composer.send')}</span>
                       <ArrowRight size={14.5} strokeWidth={2.3} />
                     </>
                   ) : (
@@ -2065,6 +2105,14 @@ export function HybridComposer() {
             </div>
           </div>
         </div>
+        {submitMode && (
+          <div className="dc-host-hint mt-1">
+            <span><kbd>{submitShortcut(submitMode)}</kbd> {t('composer.send')}</span>
+            <span className="dc-host-newline">
+              <kbd>{submitMode === 'ctrlEnter' ? 'Enter' : 'Shift + Enter'}</kbd> {t('composer.newline')}
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );

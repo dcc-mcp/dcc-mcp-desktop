@@ -170,7 +170,7 @@ export async function fetchEcosystemComponents(): Promise<EcosystemComponentsSna
           ...(isBuddy
             ? {
                 id: 'agent-buddy',
-                name: 'Agent Buddy Daemon',
+                name: 'DCC Buddy Daemon',
                 repo: 'dcc-mcp/agent-buddy',
               }
             : {}),

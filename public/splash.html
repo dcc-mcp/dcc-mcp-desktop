@@ -252,6 +252,9 @@
           transform: scale(1.03);
         }
       }
+      @media (prefers-reduced-motion: reduce) {
+        *, *::before, *::after { animation: none !important; transition: none !important; }
+      }
     </style>
   </head>
   <body>
@@ -269,7 +272,7 @@
         <div class="hero-copy">
           <div class="title-row">
             <span id="brand-title" class="title">DCC Buddy</span>
-            <span id="skin-pill" class="skin-pill">Voxy</span>
+            <span id="skin-pill" class="skin-pill">L</span>
           </div>
           <div id="hero-subtitle" class="subtitle">Waking up your workspace and local services...</div>
         </div>
@@ -296,18 +299,29 @@
         var PREFS_KEY = 'dcc_buddy_workbench_prefs_v2';
         var LOCALE_KEY = 'dcc_buddy_locale_v1';
         var skin = 'classic';
+        var customImage;
+        var supported = ['classic','fold','chick','model','rig','skin','anim','param','lookdev','code'];
         var theme = 'dark';
         var locale = 'en';
         try {
-          var raw = localStorage.getItem(PREFS_KEY);
-          if (raw) {
-            var parsed = JSON.parse(raw);
-            if (parsed && ["classic","fold","chick","model","rig","skin","anim","param","lookdev","code"].includes(parsed.skin)) skin = parsed.skin;
-            if (parsed && parsed.theme === 'light') theme = 'light';
-          }
+          var parsed = JSON.parse(localStorage.getItem(PREFS_KEY) || '{}') || {};
+          var previous = supported.includes(parsed.skin) ? parsed
+            : JSON.parse(localStorage.getItem('dcc_buddy_workbench_prefs_v1') || '{}');
+          if (previous && supported.includes(previous.skin)) skin = previous.skin;
+          if (parsed.theme === 'light') theme = 'light';
           var savedLocale = (localStorage.getItem(LOCALE_KEY) || navigator.language || 'en').toLowerCase();
           if (savedLocale.indexOf('zh') === 0) locale = 'zh';
           else if (savedLocale.indexOf('ja') === 0) locale = 'ja';
+        } catch (e) {}
+
+        try {
+          var cache = JSON.parse(localStorage.getItem('dcc_buddy_bootstrap_cache_v1') || '{}');
+          var lead = cache.agents && cache.agents.find(function (item) {
+            return item.id === (parsed.leadAgentId || cache.leadAgentId || 'voxy-lead');
+          });
+          if (lead && typeof lead.avatar === 'string' && /^https?:\/\//i.test(lead.avatar.trim())) {
+            customImage = lead.avatar.trim();
+          }
         } catch (e) {}
 
         var COPY = {
@@ -346,9 +360,15 @@
         if (mascotSlot) {
           var icon = new Image(52, 52);
           icon.alt = '';
-          icon.src = '/branding/voxy/' + skin + '/idle.svg';
+          icon.referrerPolicy = 'no-referrer';
+          var fallback = ['classic', 'fold', 'chick'].includes(skin)
+            ? '/branding/portraits/' + skin + '.webp'
+            : '/branding/voxy/' + skin + '/idle.svg';
+          if (customImage) icon.onerror = function () { icon.onerror = null; icon.src = fallback; };
+          icon.src = customImage || fallback;
           mascotSlot.replaceChildren(icon);
         }
+        if (skinPill && customImage) skinPill.hidden = true;
         if (skinPill) skinPill.textContent = skin === 'chick' ? 'C' : skin === 'fold' ? 'X' : skin === 'classic' ? 'L' : skin;
         if (heroSubtitle) heroSubtitle.textContent = activeCopy.stages[0];
 

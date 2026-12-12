@@ -782,7 +782,7 @@ function HdrExrPreviewSurface({
 
 export function UniversalAssetViewport({
   file,
-  agentName = '光仔',
+  agentName = 'DCC Buddy',
   onOpenFile,
   onAskAgentToGenerate,
   onCaptureToChat,

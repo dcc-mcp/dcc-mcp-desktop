@@ -13,6 +13,7 @@ async function importBundle(entryPoint, plugins = []) {
   const result = await build({
     entryPoints: [entryPoint],
     bundle: true,
+    loader: { '.css': 'empty' },
     platform: 'node',
     format: 'esm',
     write: false,
@@ -41,6 +42,18 @@ test('quick-panel snapshots reject cross-Agent data and discard late lower revis
   const contract = await importBundle('src/windows/tray/quickPanelContract.ts');
   const valid = snapshot({ private_debug_value: 'must not be copied' });
   assert.doesNotMatch(JSON.stringify(contract.parseQuickPanelSnapshot(valid)), /private_debug_value|must not be copied/);
+
+  const active = snapshot();
+  Object.assign(active.main_agent, { avatar: 'https://example.invalid/lead.png', skin: 'fold', activity: 'mcp' });
+  const parsed = contract.parseQuickPanelSnapshot(active);
+  assert.equal(parsed.main_agent.avatar, active.main_agent.avatar);
+  assert.equal(parsed.main_agent.skin, 'fold');
+  assert.equal(parsed.main_agent.activity, 'mcp');
+  active.main_agent.activity = 'tool title';
+  assert.equal(contract.parseQuickPanelSnapshot(active), null);
+  active.main_agent.activity = 'idle';
+  active.main_agent.skin = '../oops';
+  assert.equal(contract.parseQuickPanelSnapshot(active), null);
 
   const crossAgent = snapshot();
   crossAgent.recent_sessions[1].agent_id = 'specialist';
@@ -73,12 +86,9 @@ function recentAgentsFixture() {
         external: true,
       }));
       builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'icons', namespace: 'recent-agents' }));
-      builder.onResolve({ filter: /^..\/..\/components\/IntegrationIcon$/ }, () => ({ path: 'integration-icon', namespace: 'recent-agents' }));
-      builder.onLoad({ filter: /.*/, namespace: 'recent-agents' }, ({ path }) => ({
+      builder.onLoad({ filter: /.*/, namespace: 'recent-agents' }, () => ({
         loader: 'js',
-        contents: path === 'icons'
-          ? `const Icon=()=>null; export {Icon as ChevronRight, Icon as CircleAlert, Icon as RefreshCw, Icon as UsersRound};`
-          : `import React from 'react'; export default function Icon(props){return React.createElement('test-agent-icon', props)}`,
+        contents: `const Icon=()=>null; export {Icon as ChevronRight, Icon as CircleAlert, Icon as RefreshCw, Icon as UsersRound};`,
       }));
     },
   };
@@ -112,7 +122,8 @@ test('recent Agent view keeps one main context and opens exact session rows', as
 
     assert.equal(renderer.root.findAll((node) => node.props.className === 'tray-agent-row').length, 1);
     assert.equal(renderer.root.findAll((node) => node.props.className === 'tray-session-row').length, 2);
-    assert.equal(renderer.root.findAllByType('test-agent-icon').length, 1);
+    assert.equal(renderer.root.findByProps({ className: 'dc-persona-frame' }).props.src,
+      '/branding/portraits/classic-thinking.webp');
     assert.match(textContent(renderer.root.findByProps({ 'aria-label': '最近的 Agent' })), /Personal Agent/);
 
     const main = renderer.root.findByProps({ className: 'tray-agent-row' });

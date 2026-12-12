@@ -45,6 +45,8 @@ import {
   X,
 } from 'lucide-react';
 import AgentCanvasView from './AgentCanvasView';
+import { NativePreviewGuard } from '../../components/ConversationGallery';
+import { PreviewGuard } from '../../vendor/conversation/Gallery';
 import { CueMeshKitWorkbench } from '../../cuemesh-ui';
 import RuntimeUpdateCard from './RuntimeUpdateCard';
 import ComponentVersionsCard from './ComponentVersionsCard';
@@ -61,6 +63,7 @@ import OpenApiExplorerView from './OpenApiExplorerView';
 import ObservabilityView from './ObservabilityView';
 import IntegrationIcon from '../../components/IntegrationIcon';
 import { DCC_CATALOG, resolveDccCatalogEntry } from '../../config/dccCatalog';
+import DccMcpBrand from '../../components/DccMcpBrand';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import { useGatewayStore } from '../../stores/useGatewayStore';
 import { BUDDY_ROLE_COLORS, BUDDY_ROLE_LABELS } from '../../types/buddy';
@@ -616,8 +619,8 @@ function TrayMiniWindow({
       {/* 1. Header: brand + refresh & settings icons */}
       <div className="h-[46px] px-4 flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
-          <DccMcpGlyph size={18} />
-          <span className="text-[15px] font-semibold tracking-tight text-[#f4f4f5]">dcc-mcp</span>
+          <DccMcpBrand size={18} showLabel={false} />
+          <span className="text-[15px] font-semibold tracking-tight text-[#f4f4f5]">DCC Buddy</span>
         </div>
         <div className="flex items-center gap-2.5 text-[#a1a1aa]">
           <button
@@ -1255,8 +1258,8 @@ export default function App() {
                 title="点击打开主窗口"
                 className="px-2 py-0.5 rounded bg-[#24242a] border border-[#363640] text-[#f4f4f5] flex items-center gap-1.5 text-[11px] cursor-pointer"
               >
-                <DccMcpGlyph size={12} />
-                <span>dcc-mcp</span>
+                <DccMcpBrand size={12} showLabel={false} />
+                <span>DCC Buddy</span>
               </button>
               <Wifi className="w-3.5 h-3.5 text-[#a1a1aa]" />
               <Volume2 className="w-3.5 h-3.5 text-[#a1a1aa]" />
@@ -1272,11 +1275,11 @@ export default function App() {
             MODE B: Magpie 风格完整主窗口控制台 (含可选右下角托盘悬浮小窗)
            ==================================================================== */
         <div className="flex-1 flex min-h-0 bg-[#1b1b1e] relative">
-          <aside aria-label="DCC-MCP 导航" className="flex w-14 shrink-0 select-none flex-col justify-between border-r border-[#29292e] bg-[#171719]">
+          <aside aria-label="DCC Buddy 导航" className="flex w-14 shrink-0 select-none flex-col justify-between border-r border-[#29292e] bg-[#171719]">
             <div className="overflow-y-auto">
               {/* Header brand identity + minimize-to-tray button */}
               <div className="flex h-[46px] items-center justify-center">
-                <DccMcpGlyph size={17} />
+                <DccMcpBrand size={17} showLabel={false} />
               </div>
 
               {/* Grouped sidebar navigation */}
@@ -1361,16 +1364,18 @@ export default function App() {
                     VIEW 1: Agent 接入 (解决 CLI vs MCP 双通道表述与自动注入检视)
                    ========================================================== */}
                 <div className={activeNav === 'agents' ? 'flex min-h-0 min-w-0 flex-1' : 'hidden'}>
-                  <AgentCanvasView
-                    gatewayUrl={gatewayUrl}
-                    gatewayReachable={gatewayRuntime.health.reachable}
-                    gatewayVerified={gatewayRuntime.health.verified}
-                    visible={activeNav === 'agents'}
-                    cueMeshRequest={cueMeshRequest}
-                    quickPanelLocation={quickPanelLocation}
-                    onQuickPanelLocationHandled={handleQuickPanelLocationHandled}
-                    onDesktopNavigate={setActiveNav}
-                  />
+                  <PreviewGuard.Provider value={NativePreviewGuard}>
+                    <AgentCanvasView
+                      gatewayUrl={gatewayUrl}
+                      gatewayReachable={gatewayRuntime.health.reachable}
+                      gatewayVerified={gatewayRuntime.health.verified}
+                      visible={activeNav === 'agents'}
+                      cueMeshRequest={cueMeshRequest}
+                      quickPanelLocation={quickPanelLocation}
+                      onQuickPanelLocationHandled={handleQuickPanelLocationHandled}
+                      onDesktopNavigate={setActiveNav}
+                    />
+                  </PreviewGuard.Provider>
                 </div>
                 {activeNav === 'teams' && <div className="flex min-h-0 min-w-0 flex-1">
                   <CueMeshKitWorkbench />
@@ -1819,7 +1824,7 @@ export default function App() {
                     <section className="rounded-[8px] border border-[#2b2b31] bg-[#18181b] p-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <div className="text-[12px] font-medium text-[#f4f4f5]">Agent Buddy 状态守护 (agent-buddy-daemon)</div>
+                          <div className="text-[12px] font-medium text-[#f4f4f5]">DCC Buddy 状态守护 (agent-buddy-daemon)</div>
                           <div className="mt-0.5 font-mono text-[10px] text-[#8e8e93]">
                             {buddySidecar.state} · mode={buddySidecar.mode} · stream={buddyTransport}
                             {buddySidecar.pid ? ` · PID ${buddySidecar.pid}` : ''}

@@ -35,6 +35,7 @@ async function bundleVirtualEntry(stdinContents) {
       loader: 'tsx',
     },
     bundle: true,
+    loader: { '.css': 'empty' },
     jsx: 'automatic',
     format: 'esm',
     platform: 'node',

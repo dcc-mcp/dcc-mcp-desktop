@@ -18,7 +18,7 @@ export interface BotSectionGroup {
 }
 
 export interface WorkspaceLayoutConfig {
-  /** Show the leftmost slim monochrome icon rail (Codex+Dots: true; Muse & Grok Bots: false by default). */
+  /** Show the leftmost slim monochrome icon rail (engineering: true; Muse & Grok Bots: false by default). */
   showIconRail: boolean;
   /** Expand the primary workspace sidebar on desktop viewports by default. */
   defaultSidebarOpen: boolean;
@@ -30,7 +30,7 @@ export interface WorkspaceLayoutConfig {
   showSpacesShelf: boolean;
   /** Render the Muse-style Side Chats breakout threads section. */
   showSideChats: boolean;
-  /** Render the Codex+Dots docked Ongoing Goal bar directly above the composer. */
+  /** Render the engineering docked Ongoing Goal bar directly above the composer. */
   showOngoingGoalBar: boolean;
   /** Render the Codex-style circular context/memory gauge ring in the composer footer. */
   showComposerContextGauge: boolean;
@@ -140,22 +140,22 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
   },
   'codex-dots': {
     id: 'codex-dots',
-    name: 'Codex + Dots 研发工作台',
-    shortName: 'Codex + Dots',
-    badge: '多会话 + 伴随体',
-    referenceLabel: 'Codex & Dots 交互范式',
-    tagline: '极细图标轨、新聊天 + Dots 入口、优先事项与底部进行中目标条',
+    name: 'DCC Buddy 研发工作台',
+    shortName: '研发工作台',
+    badge: '个人助理与多会话',
+    referenceLabel: 'DCC Buddy',
+    tagline: '随时回到个人助理，跟进任务并对照结果',
     description:
-      '复刻 Codex 带 Dots 伴随智能体的三栏工程工作台：最左极细图标轨 + 侧边会话树（顶部「新聊天」与「Dots 个人伴随体」入口 + 优先事项运行环 + 按时间分组会话）+ 输入框顶部吸附「进行中的目标」条与右侧多标签 Diff/预览分栏。',
+      '左侧固定个人助理和任务状态。新聊天独立保存，置顶或运行中的会话列入优先事项。输入框上方显示当前目标，右侧可对照代码改动与预览。',
     highlights: [
-      '极细左侧图标轨 + 264px 会话侧栏（筛选胶囊、检索、新聊天、Dots 伴随体）',
+      '固定个人助理入口，支持会话检索和筛选',
       '优先事项（带实时旋转进度环）与按今天/昨天/本周/更早分组的历史线程',
       '输入框上方吸附「进行中的目标」进度条 + 右下角环形上下文用量表',
       '默认展开右侧多标签容器（Git Diff / Artifacts / 代码 / 浏览器 / DCC 视口）',
     ],
     cuemeshCapabilities: [
       '/api/v1/sessions (Multi-Thread)',
-      '/api/v1/personal/lanes (Dots Companion)',
+      '/api/v1/personal/lanes (Personal Assistant)',
       '/api/v1/personal/autonomy/tasks (Ongoing Goals)',
       '/api/workspace/git-diff (Split Review)',
     ],

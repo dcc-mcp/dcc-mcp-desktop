@@ -5,7 +5,7 @@ metadata:
 agents:
   - id: voxy-lead
     type: generic
-    name: Voxy
+    name: DCC Buddy
     provider: openai
     description: DCC Buddy 个人工作室主智能体（支持无限时间线、长期记忆与 DCC/CUA 协同）
     instructions: |
