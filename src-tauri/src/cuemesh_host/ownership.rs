@@ -58,8 +58,14 @@ impl Drop for Lease {
 
 async fn external(bind: SocketAddr, entry: Option<&EndpointRecord>) -> Option<CueMeshHostStatus> {
     let probe = probe_service(bind, entry).await?;
+    // Adoption requires a verified CueMesh runtime. A bare 401 (token-required
+    // probe with no runtime) can come from any foreign listener on the port;
+    // it is surfaced by discovery for the UI, never adopted as a local service.
+    let runtime = probe.runtime?;
     let locked = probe.endpoint.token_required;
-    let runtime = probe.runtime.unwrap_or(Value::Null);
+    // For a wildcard bind the runtime reports its actual bind (e.g.
+    // 0.0.0.0:<port>); the port must still match the published endpoint. The
+    // probe returns a loopback URL, so Desktop never caches a wildcard address.
     let actual = runtime["bind"]
         .as_str()
         .and_then(|s| s.parse::<SocketAddr>().ok())
@@ -91,6 +97,8 @@ async fn published() -> Option<CueMeshHostStatus> {
     if !cuemesh_lifecycle::is_alive(entry.pid) {
         return None;
     }
+    // `probe_service` now verifies PID/instance before accepting a 401, so an
+    // unauthenticated foreign listener can never be adopted here.
     external(entry.bind, Some(&entry)).await
 }
 
@@ -100,15 +108,21 @@ pub(super) async fn acquire(port: u16) -> Result<Service, String> {
         return Ok(Service::Adopt(status));
     }
     let path = run.join("cuemesh.service.lock");
-    // InstanceLock handles short-lived CLI status probes with a bounded retry.
-    let lock = tokio::task::spawn_blocking(move || InstanceLock::acquire(&path))
-        .await
-        .map_err(|error| error.to_string())?;
-    match lock {
-        Err(LockError::Held) => {
-            // The winner may still be migrating SQLite or publishing its port.
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            loop {
+    // Take the lock ourselves. A previous owner may have released it between
+    // the endpoint probe and here (e.g. its CLI failed to start), so we retry
+    // acquisition — not just endpoint polling — within a bounded window. A
+    // concurrent winner may still be migrating SQLite or publishing its port.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let lock = loop {
+        let attempt_path = path.clone();
+        let attempt = tokio::task::spawn_blocking(move || InstanceLock::acquire(&attempt_path))
+            .await
+            .map_err(|error| error.to_string())?;
+        match attempt {
+            Ok(lock) => break lock,
+            Err(LockError::Held) => {
+                // The winner may publish its endpoint slightly after taking
+                // the lock; adopt it rather than waiting for a release.
                 if let Some(status) = published().await {
                     return Ok(Service::Adopt(status));
                 }
@@ -120,24 +134,22 @@ pub(super) async fn acquire(port: u16) -> Result<Service, String> {
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
+            Err(error) => return Err(format!("Cannot acquire the CueMesh service lock: {error}")),
         }
-        Err(error) => Err(format!("Cannot acquire the CueMesh service lock: {error}")),
-        Ok(lock) => {
-            // Older embedded hosts did not hold a lock. Explicit homes must
-            // never attach to an unrelated service on the default port.
-            if let Some(status) = published().await {
-                return Ok(Service::Adopt(status));
-            }
-            if port != 0 && std::env::var_os("CUEMESH_HOME").is_none_or(|v| v.is_empty()) {
-                if let Some(status) = external(([127, 0, 0, 1], port).into(), None).await {
-                    return Ok(Service::Adopt(status));
-                }
-            }
-            Ok(Service::Start(Lease {
-                _lock: lock,
-                endpoint: run.join("cuemesh.endpoint.json"),
-                published: None,
-            }))
+    };
+    // We own the lock. Re-check for a service published by the previous owner
+    // before booting our own embedded server.
+    if let Some(status) = published().await {
+        return Ok(Service::Adopt(status));
+    }
+    if port != 0 && std::env::var_os("CUEMESH_HOME").is_none_or(|v| v.is_empty()) {
+        if let Some(status) = external(([127, 0, 0, 1], port).into(), None).await {
+            return Ok(Service::Adopt(status));
         }
     }
+    Ok(Service::Start(Lease {
+        _lock: lock,
+        endpoint: run.join("cuemesh.endpoint.json"),
+        published: None,
+    }))
 }

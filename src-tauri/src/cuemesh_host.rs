@@ -257,6 +257,12 @@ impl<R: Runtime> CueMeshHostManager<R> {
         }
         let home = resolve_cuemesh_home();
 
+        // Persist the desired mode BEFORE touching any listener: a disk failure
+        // must not leave an active LAN listener paired with a failed UI status.
+        let previous_mode = load_desired_lan_mode(&home);
+        save_desired_lan_mode(&home, lan_enabled)
+            .map_err(|err| format!("Failed to persist CueMesh network settings: {err}"))?;
+
         let current_needs_rebind = {
             let owned_guard = self.owned.lock().unwrap_or_else(|err| err.into_inner());
             owned_guard
@@ -274,9 +280,13 @@ impl<R: Runtime> CueMeshHostManager<R> {
                 srv.stop().await;
             }
         }
-        let status = self.ensure_running_locked(&home, lan_enabled, true).await?;
-        save_desired_lan_mode(&home, lan_enabled)?;
-        Ok(status)
+        let result = self.ensure_running_locked(&home, lan_enabled, true).await;
+        if result.is_err() {
+            // Never leave disk state claiming a listener configuration that
+            // could not actually be applied (e.g. an externally managed port).
+            let _ = save_desired_lan_mode(&home, previous_mode);
+        }
+        result
     }
 
     pub fn shutdown(&self) {

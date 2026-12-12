@@ -25,13 +25,27 @@ export interface PlatformCapabilities {
 
 const DEV_PREVIEW_PORTS = new Set(['1420', '4173', '5173']);
 const DEFAULT_CUEMESH_ORIGIN = 'http://127.0.0.1:7474';
+// Both IPv4 and IPv6 loopback are valid local origins. A shared CueMesh
+// service may publish a wildcard/IPv6 bind that is only reachable via [::1].
+const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})$/;
 let desktopCueMeshOrigin = DEFAULT_CUEMESH_ORIGIN;
 
+export function parseLoopbackOriginPort(origin: string): number | null {
+  const match = LOOPBACK_ORIGIN_RE.exec(origin);
+  if (!match) return null;
+  const port = Number(match[1]);
+  return port >= 1 && port <= 65535 ? port : null;
+}
+
 export function setDesktopCueMeshOrigin(origin: string): boolean {
-  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(origin);
-  if (!match || Number(match[1]) > 65535) return false;
+  if (parseLoopbackOriginPort(origin) === null) return false;
   desktopCueMeshOrigin = origin;
   return true;
+}
+
+/** Whether `origin` is a loopback CueMesh origin on exactly `port`. */
+export function isLoopbackOriginForPort(origin: string, port: number): boolean {
+  return parseLoopbackOriginPort(origin) === port;
 }
 
 export function usesManagedCueMeshOrigin(origin: string): boolean {
