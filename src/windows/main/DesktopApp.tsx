@@ -18,6 +18,7 @@ import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanne
 import { isTauriShell, switchWorkbenchMode } from '../../platform/platformAdapter';
 import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
 import GatewayCenter from './GatewayCenterPrototype';
+import { StartupCommit } from './StartupCommit';
 
 function DesktopApp() {
   const nativeTauri = isTauriShell();
@@ -92,6 +93,10 @@ function DesktopApp() {
   </ConfigProvider>;
 }
 
-export function mountDesktop(container: HTMLElement) {
-  createRoot(container).render(<StrictMode><DesktopApp /></StrictMode>);
+export function mountDesktop(container: HTMLElement, onCommit: () => void) {
+  createRoot(container).render(
+    <StrictMode>
+      <StartupCommit onCommit={onCommit}><DesktopApp /></StartupCommit>
+    </StrictMode>,
+  );
 }

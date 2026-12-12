@@ -332,7 +332,9 @@ test('Windows frameless maximize fix and Tauri window capabilities contract are 
   const mainRs = fs.readFileSync(path.join(repoRoot, 'src-tauri/src/main.rs'), 'utf8');
   assert.match(mainRs, /mod window_frame;/);
   assert.match(mainRs, /window_frame::install_windows_maximize_fix\(&window\)/);
-  assert.match(mainRs, /window_frame::fit_main_window_to_monitor\(&window\)/);
+  assert.match(mainRs, /window_frame::fit_window_to_monitor\(&window\)/);
+  assert.match(mainRs, /embedded_assistant::start\(app\.handle\(\), window_frame::fit_window_to_monitor\)/);
+  assert.match(mainRs, /ScaleFactorChanged[\s\S]*?window_frame::fit_window_to_monitor\(&ww\)/);
 
   const caps = JSON.parse(
     fs.readFileSync(path.join(repoRoot, 'src-tauri/capabilities/default.json'), 'utf8'),

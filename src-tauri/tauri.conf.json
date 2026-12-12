@@ -46,6 +46,8 @@
       },
       {
         "label": "tray",
+        "create": false,
+        "focus": false,
         "title": "DCC Buddy Quick Panel",
         "width": 380,
         "height": 540,
@@ -58,6 +60,8 @@
       },
       {
         "label": "pet",
+        "create": false,
+        "focus": false,
         "title": "DCC Buddy Companion",
         "width": 272,
         "height": 216,

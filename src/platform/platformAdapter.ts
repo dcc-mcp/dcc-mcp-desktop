@@ -24,6 +24,27 @@ export interface PlatformCapabilities {
 }
 
 const DEV_PREVIEW_PORTS = new Set(['1420', '4173', '5173']);
+const DEFAULT_CUEMESH_ORIGIN = 'http://127.0.0.1:7474';
+let desktopCueMeshOrigin = DEFAULT_CUEMESH_ORIGIN;
+
+export function setDesktopCueMeshOrigin(origin: string): boolean {
+  const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(origin);
+  if (!match || Number(match[1]) > 65535) return false;
+  desktopCueMeshOrigin = origin;
+  return true;
+}
+
+export function usesManagedCueMeshOrigin(origin: string): boolean {
+  if (!isTauriShell() || origin !== desktopCueMeshOrigin) return false;
+  try {
+    // A user-selected connection remains pinned even when the two ports happen to match.
+    if (new URLSearchParams(window.location.search).get('cuemesh')) return false;
+    const saved = window.localStorage.getItem('cuemesh_base_url')?.trim().replace(/\/+$/, '');
+    return !saved || saved === DEFAULT_CUEMESH_ORIGIN;
+  } catch {
+    return true;
+  }
+}
 
 export function isTauriShell(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -52,11 +73,11 @@ export function extractCloudRelayNodePrefix(pathname: string): string | null {
  *    `window.location.origin` so single-port routing & `HttpOnly` session cookies work.
  * 3. When previewing via Vite dev/preview (`:1420` / `:4173`) over a LAN IP
  *    (e.g. `http://192.168.1.20:4173`), target `http://192.168.1.20:7474`.
- * 4. Desktop Tauri & local dev fallback: `http://127.0.0.1:7474`.
+ * 4. Desktop uses its configured native listener. Local development defaults to port 7474.
  */
 export function resolveCueMeshOrigin(): string {
   if (typeof window === 'undefined') {
-    return 'http://127.0.0.1:7474';
+    return DEFAULT_CUEMESH_ORIGIN;
   }
 
   try {
@@ -72,7 +93,8 @@ export function resolveCueMeshOrigin(): string {
   try {
     const saved = window.localStorage.getItem('cuemesh_base_url');
     if (saved && /^https?:\/\//i.test(saved)) {
-      return saved.trim().replace(/\/+$/, '');
+      const origin = saved.trim().replace(/\/+$/, '');
+      return isTauriShell() && origin === DEFAULT_CUEMESH_ORIGIN ? desktopCueMeshOrigin : origin;
     }
   } catch {
     // Storage unavailable in private sandbox
@@ -92,7 +114,7 @@ export function resolveCueMeshOrigin(): string {
     }
   }
 
-  return 'http://127.0.0.1:7474';
+  return isTauriShell() ? desktopCueMeshOrigin : DEFAULT_CUEMESH_ORIGIN;
 }
 
 /**

@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const mockFetch = vi.fn();
+const { status, startService } = vi.hoisted(() => ({ status: vi.fn(), startService: vi.fn() }));
+vi.mock('./workbenchCommands', async (load) => ({
+  ...await load<typeof import('./workbenchCommands')>(),
+  getCueMeshHostStatus: status,
+  startEcosystemService: startService,
+}));
 
 vi.mock('./tauriLoopbackFetch', () => ({
   loopbackAwareFetch: (...args: unknown[]) => mockFetch(...args),
 }));
 
+import { setDesktopCueMeshOrigin } from '../platform/platformAdapter';
 import { cuemeshClient } from './cuemeshClient';
 import {
   getCueMeshLiveConfig,
@@ -23,6 +30,113 @@ function jsonResponse(body: unknown, status = 200): Response {
 describe('Live voice config and inline approval API clients', () => {
   afterEach(() => {
     mockFetch.mockReset();
+    status.mockReset();
+    startService.mockReset();
+    vi.unstubAllGlobals();
+    setDesktopCueMeshOrigin('http://127.0.0.1:7474');
+  });
+
+  it('uses the Desktop listener when storage still contains the old loopback default', async () => {
+    vi.stubGlobal('window', {
+      __TAURI_INTERNALS__: {},
+      location: { search: '' },
+      localStorage: { getItem: (key: string) => key === 'cuemesh_base_url' ? 'http://127.0.0.1:7474' : null },
+    });
+    setDesktopCueMeshOrigin('http://127.0.0.1:19787');
+    mockFetch.mockResolvedValueOnce(jsonResponse({}));
+
+    await getCueMeshLiveConfig();
+
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:19787/api/v1/live/config');
+  });
+
+  function desktopWindow(search = '') {
+    vi.stubGlobal('window', {
+      __TAURI_INTERNALS__: {},
+      location: { search },
+      localStorage: { getItem: () => null },
+    });
+  }
+
+  it('waits for a cold Desktop listener and sends one offer to its actual port', async () => {
+    desktopWindow();
+    status.mockResolvedValueOnce({ online: false }).mockResolvedValueOnce({
+      online: true, port: 19787, loopback_url: 'http://127.0.0.1:19787',
+    });
+    mockFetch.mockResolvedValueOnce(jsonResponse({ callId: 'one' }));
+    await startCueMeshLiveSession({ sdp: 'offer' });
+    expect(startService).toHaveBeenCalledWith('cuemesh');
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('http://127.0.0.1:19787/api/v1/live/sessions');
+    mockFetch.mockResolvedValueOnce(jsonResponse({}));
+    await getCueMeshLiveConfig();
+    expect(mockFetch.mock.calls[1]?.[0]).toBe('http://127.0.0.1:19787/api/v1/live/config');
+  });
+
+  it('shares a pending service start without sharing independent SDP offers', async () => {
+    desktopWindow();
+    status.mockResolvedValueOnce({ online: false }).mockResolvedValueOnce({
+      online: true, port: 19787, loopback_url: 'http://127.0.0.1:19787',
+    });
+    let ready!: () => void;
+    startService.mockReturnValueOnce(new Promise<void>((resolve) => { ready = resolve; }));
+    mockFetch.mockResolvedValueOnce(jsonResponse({ callId: 'one' }));
+    mockFetch.mockResolvedValueOnce(jsonResponse({ callId: 'two' }));
+    const calls = ['offer-a', 'offer-b'].map((sdp) => startCueMeshLiveSession({ sdp }));
+    await vi.waitFor(() => expect(startService).toHaveBeenCalledTimes(1));
+    expect(mockFetch).not.toHaveBeenCalled();
+    ready();
+    await Promise.all(calls);
+    expect(mockFetch.mock.calls.map(([, init]) => JSON.parse(init.body).sdp)).toEqual([
+      'offer-a', 'offer-b',
+    ]);
+    expect(startService).toHaveBeenCalledTimes(1);
+  });
+
+  it('never replays a live session POST when the response is lost', async () => {
+    desktopWindow();
+    status.mockResolvedValue({ online: true, port: 7474, loopback_url: 'http://127.0.0.1:7474' });
+    mockFetch.mockRejectedValueOnce(new Error('lost response'));
+    await expect(startCueMeshLiveSession({ sdp: 'offer' })).rejects.toMatchObject({
+      code: 'runtime_unreachable',
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(startService).not.toHaveBeenCalled();
+  });
+
+  it('does not send credentials or an offer to a changed or unready service', async () => {
+    desktopWindow();
+    for (const host of [
+      { online: false, port: 7474, loopback_url: 'http://127.0.0.1:7474' },
+      { online: true, port: 7474, loopback_url: 'http://elsewhere.invalid:7474' },
+      { online: true, port: 99999, loopback_url: 'http://127.0.0.1:99999' },
+    ]) {
+      status.mockResolvedValue(host);
+      await expect(startCueMeshLiveSession({ sdp: 'offer' })).rejects.toMatchObject({
+        code: 'runtime_unreachable',
+      });
+    }
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('preserves a deliberately selected remote voice service', async () => {
+    desktopWindow('?cuemesh=https://voice.example.invalid');
+    mockFetch.mockResolvedValueOnce(jsonResponse({ callId: 'remote' }));
+    await startCueMeshLiveSession({ sdp: 'offer' });
+    expect(status).not.toHaveBeenCalled();
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('https://voice.example.invalid/api/v1/live/sessions');
+  });
+
+  it('cancels local launch when the selected connection changes in flight', async () => {
+    desktopWindow();
+    status.mockImplementationOnce(async () => {
+      desktopWindow('?cuemesh=https://other.example.invalid');
+      return { online: true, port: 7474, loopback_url: 'http://127.0.0.1:7474' };
+    });
+    await expect(startCueMeshLiveSession({ sdp: 'offer' })).rejects.toMatchObject({
+      code: 'runtime_changed',
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   it('reads and updates separate voice and execution models via /api/v1/live/config', async () => {

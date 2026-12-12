@@ -117,7 +117,13 @@ pub async fn get_ecosystem_status(
         tauri::async_runtime::spawn_blocking(move || {
             (gateway_manager.inspect(), buddy_manager.inspect())
         }),
-        cuemesh::cuemesh_discover(),
+        async {
+            if host_snapshot.online {
+                None
+            } else {
+                cuemesh::cuemesh_discover().await
+            }
+        },
     );
 
     let (gateway_inspection, buddy_status) =
@@ -371,8 +377,8 @@ pub fn trigger_p0_capture_gate<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn toggle_pet_window<R: Runtime>(app: AppHandle<R>, visible: Option<bool>) -> bool {
-    tray::toggle_pet_window(&app, visible)
+pub async fn toggle_pet_window<R: Runtime>(app: AppHandle<R>, visible: Option<bool>) -> bool {
+    tray::toggle_pet_window(&app, visible).await
 }
 
 fn format_dcc_display_name(dcc_app: &str, version: &str) -> String {
