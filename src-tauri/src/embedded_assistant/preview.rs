@@ -29,12 +29,15 @@ use super::{
 const LABEL: &str = "assistant-preview";
 const SCHEME: &str = "dcc-assistant-preview";
 const ORIGIN: &str = "https://dcc-assistant-preview.localhost";
-const BUNDLE_SHA256: &str = "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f";
+const BUNDLE_SHA256: &str = "0be873bd9c1d5becd4339439bac81d52848948811716697ebc82cb3dd665c58f";
+const LEGACY_SHA256: &str = "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f";
 const ZIP_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_ZIP";
 const TYPE_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_DCC_TYPE";
 const INSTANCE_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_INSTANCE_ID";
 const PID_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_PID";
-const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024;
+const STREAM_ZIP_BYTES: u64 = 19_050_347;
+const STREAM_EXPANDED_BYTES: u64 = 20_075_293;
+const STREAM_CSS: &str = "assets/style-rTrAz23G.css";
 const MAX_ASSET_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_RPC_BYTES: usize = super::composer::MAX_COMPOSER_REQUEST;
 const CSS_PATH: &str = "assets/index-sJDSvy8F.css";
@@ -177,24 +180,54 @@ fn preview_uri(uri: &axum::http::Uri) -> bool {
     ) && uri.query().is_none()
 }
 
+fn asset_mime(path: &str) -> Option<&'static str> {
+    match path.rsplit_once('.')?.1 {
+        "js" => Some("text/javascript"),
+        "css" => Some("text/css"),
+        "png" => Some("image/png"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
 fn load_assets(source: impl Read) -> Result<HashMap<String, Vec<u8>>, &'static str> {
     let mut bytes = Vec::new();
     source
-        .take(MAX_BUNDLE_BYTES + 1)
+        .take(STREAM_ZIP_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "Could not read the preview ZIP")?;
-    if bytes.len() as u64 > MAX_BUNDLE_BYTES
-        || format!("{:x}", Sha256::digest(&bytes)) != BUNDLE_SHA256
-    {
-        return Err("The preview ZIP does not match the pinned SHA-256");
-    }
+    let streaming = match format!("{:x}", Sha256::digest(&bytes)).as_str() {
+        BUNDLE_SHA256 if bytes.len() as u64 == STREAM_ZIP_BYTES => true,
+        LEGACY_SHA256 if bytes.len() <= 2 * 1024 * 1024 => false,
+        _ => return Err("The preview ZIP does not match the pinned SHA-256"),
+    };
     let mut archive =
         zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "Invalid preview ZIP")?;
     let mut assets = HashMap::new();
-    for &path in ASSETS {
+    let mut expanded = 0_u64;
+    for i in 0..archive.len() {
         let file = archive
-            .by_name(path)
+            .by_index(i)
             .map_err(|_| "A pinned preview asset is missing")?;
+        let path = file.name().to_owned();
+        expanded = expanded
+            .checked_add(file.size())
+            .ok_or("ZIP size overflow")?;
+        let selected = if streaming {
+            path == "host.js"
+                || path
+                    .strip_prefix("assets/")
+                    .is_some_and(|name| !name.contains(['/', '\\']) && asset_mime(name).is_some())
+        } else {
+            ASSETS.contains(&path.as_str())
+        };
+        if !selected {
+            continue;
+        }
+        if file.size() > MAX_ASSET_BYTES || expanded > STREAM_EXPANDED_BYTES {
+            return Err("A pinned preview asset exceeds its size limit");
+        }
         let mut bytes = Vec::new();
         file.take(MAX_ASSET_BYTES + 1)
             .read_to_end(&mut bytes)
@@ -202,7 +235,21 @@ fn load_assets(source: impl Read) -> Result<HashMap<String, Vec<u8>>, &'static s
         if bytes.len() as u64 > MAX_ASSET_BYTES {
             return Err("A pinned preview asset exceeds its size limit");
         }
-        assets.insert(format!("/{path}"), bytes);
+        if assets.insert(format!("/{path}"), bytes).is_some() {
+            return Err("Duplicate preview asset");
+        }
+    }
+    if streaming {
+        if archive.len() != 110
+            || expanded != STREAM_EXPANDED_BYTES
+            || assets.len() != 103
+            || !assets.contains_key("/host.js")
+            || !assets.contains_key(&format!("/{STREAM_CSS}"))
+        {
+            return Err("Incomplete streaming preview");
+        }
+    } else if assets.len() != ASSETS.len() {
+        return Err("Incomplete legacy preview");
     }
     Ok(assets)
 }
@@ -220,6 +267,14 @@ struct PreviewSession {
     authorization: Option<HeaderValue>,
     selected: Option<String>,
     pending: Option<PendingTurn>,
+    idle_cursor: Option<(String, i64)>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProgressRead {
+    session_id: String,
+    run_key: String,
 }
 
 struct PendingTurn {
@@ -278,13 +333,9 @@ impl Preview {
                 ),
                 path => self.assets.get(path).map_or_else(
                     || response(StatusCode::NOT_FOUND, "text/plain", Vec::new()),
-                    |asset| {
-                        let mime = if path.ends_with(".css") {
-                            "text/css"
-                        } else {
-                            "text/javascript"
-                        };
-                        response(StatusCode::OK, mime, asset.clone())
+                    |asset| match asset_mime(path) {
+                        Some(mime) => response(StatusCode::OK, mime, asset.clone()),
+                        None => response(StatusCode::NOT_FOUND, "text/plain", Vec::new()),
                     },
                 ),
             };
@@ -299,6 +350,10 @@ impl Preview {
         let result = match request.uri().path() {
             "/connect" => self.connect(&mut session).await,
             "/read" => self.read(&mut session).await,
+            "/progress" => match serde_json::from_slice(request.body()) {
+                Ok(query) => self.progress(&mut session, query).await,
+                Err(_) => Err(Failure::InvalidRequest),
+            },
             "/dispatch" => match serde_json::from_slice(request.body()) {
                 Ok(intent) => self.dispatch(&mut session, intent).await,
                 Err(_) => Err(Failure::InvalidRequest),
@@ -321,15 +376,20 @@ impl Preview {
 
     fn document(&self) -> Vec<u8> {
         // The UUID is normalized by the native parser before entering HTML.
+        let stylesheet = if self.assets.contains_key(&format!("/{STREAM_CSS}")) {
+            STREAM_CSS
+        } else {
+            CSS_PATH
+        };
         format!(
             r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DCC Assistant Preview</title><link rel="stylesheet" href="/{CSS_PATH}">
+<title>DCC Buddy</title><link rel="stylesheet" href="/{stylesheet}">
 <script type="module" src="/mount.js"></script></head>
 <body><header id="preview-connection"><button id="preview-connect" type="button">Connect</button>
 <span id="preview-status" role="status"></span></header>
-<main id="root" data-instance-id="{}"></main></body></html>"#,
-            self.instance.instance_id
+<main id="root" data-instance-id="{}" data-surface="{}"></main></body></html>"#,
+            self.instance.instance_id, self.instance.dcc_type
         )
         .into_bytes()
     }
@@ -408,13 +468,10 @@ impl Preview {
             "canCancel": active && run["status"] != "cancel_requested",
         });
         if !active {
-            // A successful terminal status guarantees the message read above
-            // includes the final answer; clear streamed text then. For failure
-            // or cancellation, keep the streaming text so the user's last
-            // visible output is not blanked before the error notice shows.
-            if run["status"] == "completed" || run["status"] == "failed" {
-                session.pending = None;
-            }
+            // Only an idle snapshot is a safe starting cursor for the next
+            // run. Starting at the first active snapshot can skip early text.
+            session.pending = None;
+            session.idle_cursor = session.selected.clone().zip(snapshot["after"].as_i64());
             if run["status"] == "failed" {
                 view["notice"] = json!({"kind": "error", "text": "The Assistant run failed. Check the local Claude Code runtime."});
             }
@@ -440,6 +497,33 @@ impl Preview {
         Ok(view)
     }
 
+    async fn progress(
+        &self,
+        session: &mut PreviewSession,
+        query: ProgressRead,
+    ) -> Result<Value, Failure> {
+        self.require_selected(session, &query.session_id)?;
+        let Some(turn) = session
+            .pending
+            .as_ref()
+            .filter(|turn| turn.key == query.run_key)
+        else {
+            return Ok(Value::Null);
+        };
+        let page = self
+            .call(
+                session,
+                Operation::Events,
+                json!({"sessionId": query.session_id, "after": turn.after}),
+            )
+            .await?;
+        let turn = session
+            .pending
+            .as_mut()
+            .ok_or(Failure::ConversationUnavailable)?;
+        progress_frame(self.instance.instance_id, &query.session_id, turn, &page)
+    }
+
     async fn dispatch(
         &self,
         session: &mut PreviewSession,
@@ -454,6 +538,7 @@ impl Preview {
                     .await?;
                 session.selected = Some(session_id);
                 session.pending = None;
+                session.idle_cursor = None;
             }
             Intent::CreateSession { agent_id } => {
                 if agent_id != AGENT_ID {
@@ -495,7 +580,11 @@ impl Preview {
                     .ok_or(Failure::RuntimeIncompatible)?;
                 session.pending = Some(PendingTurn {
                     key: key.into(),
-                    after: -1,
+                    after: session
+                        .idle_cursor
+                        .take()
+                        .filter(|(id, _)| *id == session_id)
+                        .map_or(-1, |(_, cursor)| cursor),
                     input: text,
                     text: String::new(),
                 });
@@ -523,6 +612,59 @@ impl Preview {
     }
 }
 
+fn append_page(turn: &mut PendingTurn, page: &Value) -> bool {
+    let mut changed = false;
+    for event in page["events"].as_array().into_iter().flatten() {
+        if event["type"] == "prompt.delta" && event["data"]["runKey"] == turn.key {
+            if let Some(delta) = event["data"]["delta"].as_str() {
+                turn.text.push_str(delta);
+                changed |= !delta.is_empty();
+            }
+        }
+    }
+    turn.after = page["after"].as_i64().unwrap_or(turn.after);
+    let overflow = turn.text.len().saturating_sub(32 * 1024);
+    let boundary = turn.text.ceil_char_boundary(overflow);
+    turn.text.drain(..boundary);
+    changed
+}
+
+fn progress_frame(
+    instance: Uuid,
+    session: &str,
+    turn: &mut PendingTurn,
+    page: &Value,
+) -> Result<Value, Failure> {
+    let after = page["after"].as_i64().ok_or(Failure::RuntimeIncompatible)?;
+    let rows = page["events"]
+        .as_array()
+        .ok_or(Failure::RuntimeIncompatible)?;
+    if page["sessionId"] != session || after < turn.after {
+        return Err(Failure::RuntimeIncompatible);
+    }
+    let mut previous = turn.after;
+    let mut refresh = false;
+    for event in rows {
+        let seq = event["seq"].as_i64().ok_or(Failure::RuntimeIncompatible)?;
+        if seq <= previous || seq > after {
+            return Err(Failure::RuntimeIncompatible);
+        }
+        previous = seq;
+        if event["data"]["runKey"] == turn.key {
+            refresh |= matches!(
+                event["type"].as_str(),
+                Some("prompt.completed" | "prompt.failed" | "prompt.cancelled")
+            );
+        }
+    }
+    let mut frame =
+        json!({"instanceId":instance,"sessionId":session,"runKey":turn.key,"refresh":refresh});
+    if append_page(turn, page) {
+        frame["text"] = json!(turn.text);
+    }
+    Ok(frame)
+}
+
 fn project_pending(
     pending: &mut Option<PendingTurn>,
     key: &str,
@@ -543,17 +685,7 @@ fn project_pending(
             text: String::new(),
         };
     }
-    for event in page["events"].as_array().into_iter().flatten() {
-        if event["type"] == "prompt.delta" && event["data"]["runKey"] == key {
-            if let Some(delta) = event["data"]["delta"].as_str() {
-                turn.text.push_str(delta);
-            }
-        }
-    }
-    turn.after = page["after"].as_i64().unwrap_or(turn.after);
-    let overflow = turn.text.len().saturating_sub(32 * 1024);
-    let boundary = turn.text.ceil_char_boundary(overflow);
-    turn.text.drain(..boundary);
+    append_page(turn, page);
     let user = user.filter(|message| message["content"].as_str() == Some(turn.input.as_str()));
     json!({"key": key, "input": turn.input, "text": turn.text,
         "userMessageId": user.map(|message| &message["id"])})
@@ -647,6 +779,7 @@ connect.addEventListener('click', connectLocal);
 void connectLocal();
 
 const dispose = mountHostAssistant(root, root.dataset.instanceId, {
+  readProgress: (sessionId, runKey) => request('/progress', {sessionId, runKey}),
   async read() {
     try {
       const view = await request('/read');
@@ -661,7 +794,7 @@ const dispose = mountHostAssistant(root, root.dataset.instanceId, {
   async dispatch(intent) {
     await request('/dispatch', intent);
   },
-});
+}, {surface: root.dataset.surface});
 window.addEventListener('pagehide', dispose, { once: true });
 "#;
 
@@ -696,13 +829,17 @@ mod tests {
         // Exercise the reviewed web archive without starting the broker or a WebView.
         if let Some(path) = std::env::var_os(ZIP_ENV) {
             let assets = load_assets(File::open(path).unwrap()).unwrap();
-            assert_eq!(assets.len(), ASSETS.len());
+            let streaming = assets.contains_key(&format!("/{STREAM_CSS}"));
+            assert_eq!(assets.len(), if streaming { 103 } else { ASSETS.len() });
+            assert!(assets.keys().all(|path| asset_mime(path).is_some()));
+            assert!(!assets.contains_key("/index.html"));
+            assert!(!assets.contains_key("/mount.js"));
             assert!(assets.values().all(|asset| !asset.is_empty()));
             let entry = std::str::from_utf8(&assets["/host.js"]).unwrap();
             assert!(entry.contains("mountHostAssistant"));
-            assert!(assets
-                .keys()
-                .any(|path| path.starts_with("/assets/host-") && entry.contains(path)));
+            assert!(assets.keys().any(|path| (path.starts_with("/assets/host-")
+                || path.starts_with("/assets/mount-"))
+                && entry.contains(path)));
         }
         let mut request = local_request(Method::POST, "/dispatch", json!({}));
         assert!(preview_uri(request.uri()));
@@ -722,6 +859,48 @@ mod tests {
         .is_err());
         assert!(serde_json::from_value::<Intent>(
             json!({"type": "invoke", "command": "restart_app"})
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn progress_excludes_other_runs_and_reconciles_only_after_a_matching_terminal_event() {
+        let instance = Uuid::new_v4();
+        let mut turn = PendingTurn {
+            key: "active".into(),
+            after: 8,
+            input: "local".into(),
+            text: "首".into(),
+        };
+        let page = json!({"sessionId":"a", "after":12, "events":[
+            {"seq":9,"type":"prompt.delta","data":{"runKey":"other","delta":"private"}},
+            {"seq":10,"type":"prompt.completed","data":{"runKey":"other"}},
+            {"seq":11,"type":"prompt.delta","data":{"runKey":"active","delta":"段"}},
+            {"seq":12,"type":"dcc.mcp.tool","data":{"runKey":"active","payload":"private"}}
+        ]});
+        assert!(progress_frame(instance, "b", &mut turn, &page).is_err());
+        assert_eq!(turn.after, 8);
+        let update = progress_frame(instance, "a", &mut turn, &page).unwrap();
+        assert_eq!(
+            update,
+            json!({"instanceId":instance,"sessionId":"a","runKey":"active","text":"首段","refresh":false})
+        );
+        assert!(progress_frame(instance, "a", &mut turn, &page).is_err());
+        assert_eq!(turn.text, "首段");
+        let empty = json!({"sessionId":"a","after":12,"events":[]});
+        assert!(progress_frame(instance, "a", &mut turn, &empty)
+            .unwrap()
+            .get("text")
+            .is_none());
+        let final_page = json!({"sessionId":"a","after":14,"events":[
+            {"seq":13,"type":"prompt.delta","data":{"runKey":"active","delta":"✅"}},
+            {"seq":14,"type":"prompt.completed","data":{"runKey":"active"}}
+        ]});
+        let done = progress_frame(instance, "a", &mut turn, &final_page).unwrap();
+        assert_eq!(done["text"], "首段✅");
+        assert_eq!(done["refresh"], true);
+        assert!(serde_json::from_value::<ProgressRead>(
+            json!({"sessionId":"a","runKey":"active","after":77})
         )
         .is_err());
     }
@@ -837,17 +1016,37 @@ mod tests {
                 StatusCode::NOT_FOUND
             );
             let mount = read(Method::GET, "/mount.js", Value::Null).await;
-            assert!(String::from_utf8(mount.into_body())
-                .unwrap()
-                .contains("mountHostAssistant"));
+            let mount = String::from_utf8(mount.into_body()).unwrap();
+            assert!(mount.contains("mountHostAssistant"));
+            assert!(
+                mount.contains("readProgress:") && mount.contains("surface: root.dataset.surface")
+            );
+            assert!(body.contains("data-surface=\"maya\""));
             if verify_archive {
-                for asset in ASSETS {
-                    let request = local_request(Method::GET, &format!("/{asset}"), Value::Null);
+                let css = if preview.assets.contains_key(&format!("/{STREAM_CSS}")) {
+                    STREAM_CSS
+                } else {
+                    CSS_PATH
+                };
+                assert!(body.contains(&format!("href=\"/{css}\"")));
+                for path in preview.assets.keys() {
+                    let request = local_request(Method::GET, path, Value::Null);
                     let asset = preview.handle(request).await;
                     assert_eq!(asset.status(), StatusCode::OK);
+                    assert_eq!(
+                        asset.headers()[header::CONTENT_TYPE],
+                        asset_mime(path).unwrap()
+                    );
                     assert!(!asset.body().is_empty());
                 }
             }
+            let wrong_session = read(
+                Method::POST,
+                "/progress",
+                json!({"sessionId":"stale","runKey":"stale"}),
+            )
+            .await;
+            assert_eq!(wrong_session.status(), StatusCode::BAD_REQUEST);
             let create = read(
                 Method::POST,
                 "/dispatch",
