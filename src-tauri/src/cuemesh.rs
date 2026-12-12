@@ -988,10 +988,12 @@ impl Reply {
 }
 
 #[derive(Deserialize)]
-struct EndpointRecord {
+pub(crate) struct EndpointRecord {
     product: String,
-    pid: u32,
-    bind: SocketAddr,
+    pub(crate) pid: u32,
+    #[serde(default)]
+    instance_id: Option<String>,
+    pub(crate) bind: SocketAddr,
     token_required: bool,
 }
 
@@ -1002,17 +1004,31 @@ pub struct DiscoveredEndpoint {
     pub(crate) managed_preview: bool,
 }
 
-fn read_endpoint() -> Option<EndpointRecord> {
-    let home = std::env::var_os("CUEMESH_HOME")
+/// Shared with the CLI. DCC Buddy keeps its manifests and SQLite data in its
+/// own application directory unless the caller specifies CUEMESH_HOME.
+pub(crate) fn service_run_dir() -> Option<PathBuf> {
+    std::env::var_os("CUEMESH_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-                .map(|value| PathBuf::from(value).join(".cuemesh"))
-        })?;
-    let file = home.join("run").join("cuemesh.endpoint.json");
+            let user = if cfg!(windows) {
+                std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+            } else {
+                std::env::var_os("HOME")
+            };
+            user.map(|path| PathBuf::from(path).join(".cuemesh"))
+        })
+        .map(|home| home.join("run"))
+}
+
+pub(crate) fn read_endpoint() -> Option<EndpointRecord> {
+    let file = service_run_dir()?.join("cuemesh.endpoint.json");
     let entry: EndpointRecord = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    (entry.product == "CueMesh" && entry.pid > 0 && entry.bind.ip().is_loopback()).then_some(entry)
+    (entry.product == "CueMesh"
+        && entry.pid > 0
+        && entry.bind.port() != 0
+        && entry.bind.ip().is_loopback())
+    .then_some(entry)
 }
 
 fn preview_token(base_url: &str, endpoint: Option<&EndpointRecord>) -> Option<String> {
@@ -1093,6 +1109,7 @@ mod preview_tests {
     #[test]
     fn a_preview_token_matches_only_the_private_loopback_endpoint() {
         let mut endpoint = EndpointRecord {
+            instance_id: None,
             product: "CueMesh".into(),
             pid: 1,
             bind: "127.0.0.1:17342".parse().unwrap(),
@@ -3090,74 +3107,111 @@ mod run_option_tests {
     }
 }
 
-#[tauri::command]
-pub async fn cuemesh_discover() -> Option<DiscoveredEndpoint> {
+pub(crate) struct ServiceProbe {
+    pub(crate) endpoint: DiscoveredEndpoint,
+    pub(crate) runtime: Option<Value>,
+    // Kept out of DiscoveredEndpoint and the discovery file.
+    pub(crate) sse_token: Option<String>,
+}
+
+/// The record is a hint. Confirm both the listener protocol and the service
+/// lifetime before adopting a dynamic port. A locked listener stays locked.
+pub(crate) async fn probe_service(
+    bind: SocketAddr,
+    entry: Option<&EndpointRecord>,
+) -> Option<ServiceProbe> {
+    if !bind.ip().is_loopback() || bind.port() == 0 || entry.is_some_and(|e| e.bind != bind) {
+        return None;
+    }
     let client = Client::builder()
         .no_proxy()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(2))
         .build()
         .ok()?;
-    let entry = read_endpoint();
-    let hosted = crate::cuemesh_host::hosted_loopback_endpoint()
-        .and_then(|(url, _, _)| Url::parse(&url).ok())
-        .and_then(|u| Some(SocketAddr::new(u.host_str()?.parse().ok()?, u.port()?)));
-    let default = "127.0.0.1:7474".parse::<SocketAddr>().ok()?;
-    let candidates = [
-        hosted.map(|addr| (addr, None)),
-        entry.as_ref().map(|value| (value.bind, Some(value))),
-        Some((default, None)),
-    ];
-    for (bind, entry) in candidates.into_iter().flatten() {
-        let base_url = format!("http://{bind}");
-        let credential = crate::cuemesh_host::hosted_bearer_for_loopback_url(&base_url)
-            .or_else(|| preview_token(&base_url, entry));
-        let request = |path: &str| {
-            let request = client.get(format!("{base_url}/api/v1/{path}"));
-            match credential.as_deref() {
-                Some(token) => request.bearer_auth(token),
-                None => request,
-            }
-        };
-        let Ok(response) = request("runtime").send().await else {
-            continue;
-        };
-        if response.status() == reqwest::StatusCode::UNAUTHORIZED
-            && entry.is_some_and(|value| value.token_required)
-        {
-            return Some(DiscoveredEndpoint {
+    let base_url = format!("http://{bind}");
+    let credential = crate::cuemesh_host::hosted_bearer_for_loopback_url(&base_url)
+        .or_else(|| preview_token(&base_url, entry));
+    let request = |path: &str| {
+        let request = client.get(format!("{base_url}/api/v1/{path}"));
+        match credential.as_deref() {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
+    };
+    let response = request("runtime").send().await.ok()?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED
+        && entry.is_none_or(|e| e.token_required)
+    {
+        return Some(ServiceProbe {
+            endpoint: DiscoveredEndpoint {
                 base_url,
                 token_required: true,
                 managed_preview: false,
-            });
+            },
+            runtime: None,
+            sse_token: None,
+        });
+    }
+    let runtime = response
+        .error_for_status()
+        .ok()?
+        .json::<Value>()
+        .await
+        .ok()?;
+    if runtime["product"] != "CueMesh" || runtime["api_version"] != "v1" {
+        return None;
+    }
+    if let Some(entry) = entry {
+        let status = request("daemon/status")
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .json::<Value>()
+            .await
+            .ok()?;
+        if status["pid"].as_u64() != Some(u64::from(entry.pid))
+            || entry.instance_id.as_ref().is_some_and(|id| {
+                id.is_empty()
+                    || status["instance_id"].as_str() != Some(id)
+                    || runtime
+                        .get("instance_id")
+                        .is_some_and(|actual| actual.as_str() != Some(id))
+            })
+        {
+            return None;
         }
-        let Ok(runtime) = response.error_for_status() else {
-            continue;
-        };
-        let Ok(runtime) = runtime.json::<Value>().await else {
-            continue;
-        };
-        if runtime["product"] != "CueMesh" || runtime["api_version"] != "v1" {
-            continue;
-        }
-        if let Some(entry) = entry {
-            let Ok(status) = request("daemon/status").send().await else {
-                continue;
-            };
-            let Ok(status) = status.json::<Value>().await else {
-                continue;
-            };
-            if status["pid"].as_u64() != Some(u64::from(entry.pid)) {
-                continue;
-            }
-        }
-        return Some(DiscoveredEndpoint {
+    }
+    Some(ServiceProbe {
+        endpoint: DiscoveredEndpoint {
             base_url,
             token_required: false,
             managed_preview: credential.is_some(),
-        });
+        },
+        runtime: Some(runtime),
+        sse_token: credential,
+    })
+}
+
+#[tauri::command]
+pub async fn cuemesh_discover() -> Option<DiscoveredEndpoint> {
+    if let Some((origin, _, _)) = crate::cuemesh_host::hosted_loopback_endpoint() {
+        let bind = origin.strip_prefix("http://")?.parse().ok()?;
+        return probe_service(bind, None).await.map(|probe| probe.endpoint);
     }
-    None
+    if let Some(entry) = read_endpoint() {
+        return probe_service(entry.bind, Some(&entry))
+            .await
+            .map(|probe| probe.endpoint);
+    }
+    if std::env::var_os("CUEMESH_HOME").is_some_and(|v| !v.is_empty()) {
+        return None;
+    }
+    probe_service("127.0.0.1:7474".parse().ok()?, None)
+        .await
+        .map(|probe| probe.endpoint)
 }
 
 #[tauri::command]
