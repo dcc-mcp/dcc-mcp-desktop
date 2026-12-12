@@ -4,6 +4,12 @@ version = "0.1.5"
 description = "Tauri shell for the dcc-mcp desktop gateway client"
 authors = ["DCC-MCP Team"]
 edition = "2021"
+default-run = "dcc-mcp-desktop"
+
+[[bin]]
+name = "dcc-buddy-service"
+path = "src/assistant_service.rs"
+required-features = ["assistant-service"]
 
 [build-dependencies]
 tauri-build = { version = "2.5.1", features = [] }
@@ -33,11 +39,15 @@ tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tempfile = "3"
 webview2-com = "0.39"
 windows-core = "0.62"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
 
 [features]
+assistant-service = []
 custom-protocol = ["tauri/custom-protocol"]
 default = ["custom-protocol"]
 

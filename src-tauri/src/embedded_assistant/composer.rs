@@ -1,0 +1,112 @@
+//! Validate portable composer input before a scoped conversation run.
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::{host_profile, Failure, Instance};
+
+pub(super) const MAX_COMPOSER_REQUEST: usize = 2 * 1024 * 1024;
+pub(super) const MAX_IMAGE_BYTES: usize = 1024 * 1024;
+pub(super) const MAX_TEXT_BYTES: usize = 4096;
+const MAX_ITEMS: usize = 8;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct TurnContext {
+    pub reference_session_ids: Vec<String>,
+    pub skill_ids: Vec<String>,
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Attachment {
+    pub name: String,
+    pub mime_type: String,
+    pub data: String,
+    pub encoding: Encoding,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum Encoding {
+    Text,
+    Base64,
+}
+
+pub(super) fn capabilities(instance: &Instance) -> Value {
+    let skills: Vec<_> = host_profile::for_host(&instance.dcc_type)
+        .into_iter()
+        .map(|profile| {
+            json!({
+                "id": profile.skill,
+                "label": profile.label,
+                "detail": "Inspect the bound scene or level"
+            })
+        })
+        .collect();
+    json!({"attachmentBytes": MAX_TEXT_BYTES, "imageBytes": MAX_IMAGE_BYTES, "skills": skills})
+}
+
+impl TurnContext {
+    pub fn validate(&self, instance: &Instance) -> Result<(), Failure> {
+        let skill = host_profile::for_host(&instance.dcc_type)
+            .ok_or(Failure::UnsupportedHost)?
+            .skill;
+        if self.reference_session_ids.len() > MAX_ITEMS
+            || self.attachments.len() > MAX_ITEMS
+            || self.skill_ids.len() > 1
+            || self.skill_ids.iter().any(|id| id != skill)
+            || self
+                .attachments
+                .iter()
+                .filter(|file| file.encoding == Encoding::Base64)
+                .count()
+                > 1
+        {
+            return Err(Failure::InvalidRequest);
+        }
+        self.attachments.iter().try_for_each(Attachment::validate)
+    }
+
+    pub fn image(&self) -> Option<&Attachment> {
+        self.attachments
+            .iter()
+            .find(|file| file.encoding == Encoding::Base64)
+    }
+}
+
+impl Attachment {
+    fn validate(&self) -> Result<(), Failure> {
+        if self.name.is_empty()
+            || self.name.len() > 255
+            || self.name.chars().any(char::is_control)
+            || self.name.contains(['/', '\\'])
+            || self.data.is_empty()
+        {
+            return Err(Failure::InvalidRequest);
+        }
+        match self.encoding {
+            Encoding::Text
+                if self.mime_type == "text/plain"
+                    && self.data.len() <= MAX_TEXT_BYTES
+                    && !self.data.contains('\0') =>
+            {
+                Ok(())
+            }
+            Encoding::Base64
+                if matches!(
+                    self.mime_type.as_str(),
+                    "image/png" | "image/jpeg" | "image/webp"
+                ) && self.data.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4 =>
+            {
+                Ok(())
+            }
+            _ => Err(Failure::InvalidRequest),
+        }
+    }
+
+    pub fn upload(&self) -> Value {
+        json!({"name": self.name, "mime_type": self.mime_type, "data": self.data})
+    }
+}

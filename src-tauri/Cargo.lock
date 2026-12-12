@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-desktop"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "agent-buddy-client",
  "agent-buddy-protocol",
@@ -1461,11 +1461,13 @@ dependencies = [
  "tauri-plugin-process",
  "tauri-plugin-shell",
  "tauri-plugin-updater",
+ "tempfile",
  "tokio",
  "uuid",
  "webview2-com",
  "windows-core",
  "windows-sys 0.61.2",
+ "zip 2.6.1",
 ]
 
 [[package]]

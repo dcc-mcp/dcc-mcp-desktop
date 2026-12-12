@@ -31,6 +31,13 @@ pub const CUEMESH_DEFAULT_PORT: u16 = 7474;
 pub const CUEMESH_PORT_ENV: &str = "DCC_BUDDY_CUEMESH_PORT";
 pub const CUEMESH_LAN_ENV: &str = "DCC_BUDDY_CUEMESH_LAN";
 pub const CUEMESH_EMBEDDED_VERSION: &str = "0.5.0";
+
+#[tauri::command]
+pub fn get_local_cuemesh_origin() -> String {
+    hosted_loopback_endpoint()
+        .map(|(origin, _, _)| origin)
+        .unwrap_or_else(|| format!("http://127.0.0.1:{}", configured_cuemesh_port()))
+}
 /// Matches `cuemesh_server::SHUTDOWN_DRAIN` (3s) when an SSE event stream stays open.
 const CUEMESH_REQUEST_DRAIN_BUDGET: Duration = Duration::from_secs(3);
 /// Dedicated post-drain budget reserved for scheduler lanes, live voice call teardown,
@@ -554,20 +561,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
     }
 }
 
-pub fn resolve_cuemesh_home() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("CUEMESH_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(explicit);
-    }
-    let home = if cfg!(windows) {
-        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
-    } else {
-        std::env::var_os("HOME")
-    };
-    home.map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join(".dcc-buddy")
-        .join("cuemesh")
-}
+pub use dcc_mcp_desktop::resolve_cuemesh_home;
 
 fn configured_cuemesh_port() -> u16 {
     for key in [CUEMESH_PORT_ENV, "CUEMESH_PORT"] {

@@ -3,7 +3,7 @@
 //! Zero iframe `X-Frame-Options` restrictions, shared persistent profile cookies, full WebGL/media.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use tauri::webview::{Color, WebviewBuilder};
@@ -54,6 +54,7 @@ pub struct BrowserElementCommentPayload {
 
 #[derive(Default)]
 pub struct EmbeddedBrowserState {
+    isolated_root: Option<PathBuf>,
     sync_gate: tokio::sync::Mutex<()>,
     last_url: Mutex<String>,
     last_theme: Mutex<String>,
@@ -436,26 +437,34 @@ pub struct BrowserAuthStatus {
     pub system_browsers: Vec<DetectedSystemBrowser>,
 }
 
-fn home_dcc_buddy_dir() -> PathBuf {
-    let dir = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join(".dcc-buddy");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
-}
+impl EmbeddedBrowserState {
+    pub fn new(isolated_root: Option<&Path>) -> Self {
+        Self {
+            isolated_root: isolated_root.map(Path::to_path_buf),
+            ..Self::default()
+        }
+    }
 
-fn persistent_browser_profile_dir() -> PathBuf {
-    let dir = home_dcc_buddy_dir().join("browser-profile");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
-}
+    fn profile_dir(&self, name: &str) -> PathBuf {
+        let root = self.isolated_root.clone().unwrap_or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir)
+                .join(".dcc-buddy")
+        });
+        let dir = root.join(name);
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    }
 
-fn persistent_cdp_profile_dir(browser_id: &str) -> PathBuf {
-    let dir = home_dcc_buddy_dir().join(format!("cdp-{browser_id}-profile"));
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    fn browser_profile_dir(&self) -> PathBuf {
+        self.profile_dir("browser-profile")
+    }
+
+    fn cdp_profile_dir(&self, browser_id: &str) -> PathBuf {
+        self.profile_dir(&format!("cdp-{browser_id}-profile"))
+    }
 }
 
 fn detect_system_browsers() -> Vec<DetectedSystemBrowser> {
@@ -548,8 +557,8 @@ fn detect_system_browsers() -> Vec<DetectedSystemBrowser> {
 }
 
 #[tauri::command]
-pub fn get_browser_auth_status() -> BrowserAuthStatus {
-    let profile_dir = persistent_browser_profile_dir();
+pub fn get_browser_auth_status(state: tauri::State<'_, EmbeddedBrowserState>) -> BrowserAuthStatus {
+    let profile_dir = state.browser_profile_dir();
     let cookie_candidates = [
         profile_dir
             .join("EBWebView")
@@ -584,7 +593,8 @@ pub fn get_browser_auth_status() -> BrowserAuthStatus {
         persistent_profile_dir: profile_dir.to_string_lossy().replace('\\', "/"),
         webview_cookies_present: cookies_present,
         webview_cookies_bytes: cookies_bytes,
-        cdp_shared_profile_dir: persistent_cdp_profile_dir("chrome")
+        cdp_shared_profile_dir: state
+            .cdp_profile_dir("chrome")
             .to_string_lossy()
             .replace('\\', "/"),
         system_browsers: detect_system_browsers(),
@@ -593,6 +603,7 @@ pub fn get_browser_auth_status() -> BrowserAuthStatus {
 
 #[tauri::command]
 pub fn launch_shared_cdp_browser(
+    state: tauri::State<'_, EmbeddedBrowserState>,
     browser_kind: Option<String>,
     port: Option<u16>,
     initial_url: Option<String>,
@@ -610,7 +621,7 @@ pub fn launch_shared_cdp_browser(
         .or_else(|| detected.first())
         .ok_or_else(|| "No local Chrome or Edge installation found".to_string())?;
 
-    let cdp_profile = persistent_cdp_profile_dir(&target.id);
+    let cdp_profile = state.cdp_profile_dir(&target.id);
     let mut cmd = Command::new(&target.executable);
     cmd.arg(format!("--remote-debugging-port={cdp_port}"))
         .arg(format!("--user-data-dir={}", cdp_profile.to_string_lossy()))
@@ -657,6 +668,9 @@ pub async fn sync_embedded_browser(
     let state = app.state::<EmbeddedBrowserState>();
     // Serialize concurrent ResizeObserver / mount calls so we never race child creation.
     let _serial = state.sync_gate.lock().await;
+    if crate::desktop_lifecycle::is_exiting(&app) {
+        return Ok(());
+    }
     let is_dark = theme
         .as_deref()
         .map(|t| !t.eq_ignore_ascii_case("light"))
@@ -750,10 +764,10 @@ pub async fn sync_embedded_browser(
         return Ok(());
     }
 
-    let Some(main_win) = app.get_window("main").or_else(|| {
-        app.get_webview_window("main")
-            .map(|ww| ww.as_ref().window().clone())
-    }) else {
+    let Some(_permit) = crate::DeferredWebviews::acquire(&app).await else {
+        return Ok(());
+    };
+    let Some(main_win) = app.get_window("main") else {
         return Ok(());
     };
 
@@ -761,7 +775,7 @@ pub async fn sync_embedded_browser(
     // `Window::add_child` dispatches `run_on_main_thread` and pumps COM callbacks for
     // `CreateCoreWebView2EnvironmentWithOptions`. Running it from an `async` command inside
     // `spawn_blocking` ensures `WebMessageReceived` returns cleanly first and never deadlocks.
-    let profile_dir = persistent_browser_profile_dir();
+    let profile_dir = state.browser_profile_dir();
     let bg_color = if is_dark {
         Color(15, 16, 18, 255)
     } else {
@@ -785,6 +799,10 @@ pub async fn sync_embedded_browser(
     .map_err(|error| format!("embedded browser task failed to join: {error}"))?
     .map_err(|error| format!("failed to mount standard native browser webview: {error}"))?;
 
+    if crate::desktop_lifecycle::is_exiting(&app) {
+        let _ = child.close();
+        return Ok(());
+    }
     apply_webview2_color_scheme(&child, is_dark);
     attach_comment_bridge(&child, app.clone());
     let _ = child.show();
@@ -808,28 +826,23 @@ pub async fn sync_embedded_browser(
     Ok(())
 }
 
-/// Pre-warms the hidden embedded child WebView2/WKWebView right after startup so
-/// the first user link click skips process spawn and persistent profile cold-start.
-pub async fn warm_up_embedded_browser(app: AppHandle<Wry>) {
-    let state = app.state::<EmbeddedBrowserState>();
-    let _serial = state.sync_gate.lock().await;
-    if app.get_webview(EMBEDDED_BROWSER_LABEL).is_some() {
+/// The first explicit prefetch may need a hidden child. The caller holds
+/// sync_gate, shared with normal mounts, for the entire creation and navigation.
+async fn warm_up_embedded_browser(app: &AppHandle<Wry>, state: &EmbeddedBrowserState) {
+    let Some(_permit) = crate::DeferredWebviews::acquire(app).await else {
         return;
-    }
-
-    let Some(main_win) = app.get_window("main").or_else(|| {
-        app.get_webview_window("main")
-            .map(|ww| ww.as_ref().window().clone())
-    }) else {
+    };
+    let Some(main_win) = app.get_window("main") else {
         return;
     };
 
     let Ok(blank_url) = Url::parse("about:blank") else {
         return;
     };
-    let profile_dir = persistent_browser_profile_dir();
+    let profile_dir = state.browser_profile_dir();
     let child_res = tauri::async_runtime::spawn_blocking(move || {
         let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(blank_url))
+            .focused(false)
             .data_directory(profile_dir)
             .background_color(Color(15, 16, 18, 255));
         #[cfg(target_os = "windows")]
@@ -845,6 +858,10 @@ pub async fn warm_up_embedded_browser(app: AppHandle<Wry>) {
     .await;
 
     if let Ok(Ok(child)) = child_res {
+        if crate::desktop_lifecycle::is_exiting(app) {
+            let _ = child.close();
+            return;
+        }
         let _ = child.hide();
         apply_webview2_color_scheme(&child, true);
         attach_comment_bridge(&child, app.clone());
@@ -877,6 +894,12 @@ pub async fn prefetch_embedded_browser(app: AppHandle<Wry>, url: String) -> Resu
     };
     let state = app.state::<EmbeddedBrowserState>();
     let _serial = state.sync_gate.lock().await;
+    if crate::desktop_lifecycle::is_exiting(&app) {
+        return Ok(());
+    }
+    if app.get_webview(EMBEDDED_BROWSER_LABEL).is_none() {
+        warm_up_embedded_browser(&app, &state).await;
+    }
     let Some(existing) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
         return Ok(());
     };
