@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
@@ -80,7 +81,7 @@ function localizedSummary(plugin: StudioPluginEntry, lang: string): string {
   return plugin.summaryZh;
 }
 
-function buildTryPromptsForPlugin(plugin: StudioPluginEntry, agentName = 'Voxy'): string[] {
+function buildTryPromptsForPlugin(plugin: StudioPluginEntry, agentName = BUDDY_NAME): string[] {
   if (plugin.id === 'dcc-mcp') {
     return [
       '帮我看看当前场景：巡检 DCC-MCP 网关中所有在线实例的网格数、顶点数与灯光状态，并用表格展示',
@@ -166,7 +167,7 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
     );
   }, [plugin.endpoint, plugin.id, runtimeConfig?.dccMcpGatewayUrl]);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
   const tryPrompts = useMemo(
     () => buildTryPromptsForPlugin(plugin, agentName),
     [plugin, agentName],
@@ -493,7 +494,7 @@ function McpAndGatewayConfigView() {
     showToast,
   } = useWorkbenchStore();
 
-  const [agentName, setAgentName] = useState(runtimeConfig?.agentName || 'Voxy');
+  const [agentName, setAgentName] = useState(runtimeConfig?.agentName || BUDDY_NAME);
   const [gatewayUrl, setGatewayUrl] = useState(
     runtimeConfig?.dccMcpGatewayUrl || 'http://127.0.0.1:9765',
   );
@@ -535,7 +536,7 @@ function McpAndGatewayConfigView() {
   const handleSaveGateway = async (e: React.FormEvent) => {
     e.preventDefault();
     await saveRuntimeConfig({
-      agentName: agentName.trim() || 'Voxy',
+      agentName: agentName.trim() || BUDDY_NAME,
       dccMcpGatewayUrl: gatewayUrl.trim() || 'http://127.0.0.1:9765',
       autoScanLocalPorts: autoScan,
       independentMcpServers: servers,
@@ -652,7 +653,7 @@ function McpAndGatewayConfigView() {
               <input
                 value={agentName}
                 onChange={(e) => setAgentName(e.target.value)}
-                placeholder="Voxy"
+                placeholder={BUDDY_NAME}
                 className="h-[36px] w-full rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12.5px] text-[var(--dcc-text)]"
               />
             </label>
@@ -1058,7 +1059,7 @@ export function PluginsMarketplaceView() {
               插件
             </h1>
             <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
-              连接插件，让 {runtimeConfig?.agentName || 'Voxy'} 在你的各类 DCC 与研发工具中协同工作
+              连接插件，让 {runtimeConfig?.agentName || BUDDY_NAME} 在你的各类 DCC 与研发工具中协同工作
             </p>
           </div>
 

@@ -1,3 +1,8 @@
+import { buddyName } from '../lib/buddyIdentity';
+import type { SessionImage } from '../lib/conversationMedia';
+import type { PublishedImage } from '../vendor/conversation/images';
+import { assertEventCursor, eventPageLimit } from '../lib/cueMeshCursor';
+import { assertRunOwner, belongsToRun, withLiveExecution, type LiveRunOptions, type ToolEventData } from '../lib/assistantExecution';
 import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
@@ -86,6 +91,7 @@ export interface CueMeshRawSession {
 
 export interface CueMeshRawMessage {
   id: string;
+  images?: readonly PublishedImage[];
   role: string;
   content: string;
   run_id?: string;
@@ -227,25 +233,17 @@ export interface CueMeshRunRecord {
 export interface CueMeshPromptEvent {
   seq: number;
   event_type: string;
-  data: {
-    run_id?: string;
-    session_id?: string;
-    delta?: string;
+  data: ToolEventData & {
     message_id?: string;
     role?: string;
     model?: string;
     effort?: string;
     provider?: string;
     error?: string | null;
-    status?: string;
     title?: string;
     detail?: string;
     summary?: string;
-    tool_id?: string;
-    tool_name?: string;
-    kind?: string;
     layers?: Record<string, unknown>;
-    approval_id?: string;
     option_id?: string;
     expires_at?: string;
     options?: CueMeshApprovalOption[];
@@ -383,13 +381,18 @@ export class CueMeshClient {
       return {
         id,
         type: typeof raw.type === 'string' ? raw.type : 'generic',
-        name: typeof raw.name === 'string' && raw.name.trim() ? raw.name : id,
+        name: id === 'voxy-lead' ? buddyName(typeof raw.name === 'string' ? raw.name : undefined)
+          : typeof raw.name === 'string' && raw.name.trim() ? raw.name : id,
+        profile: typeof raw.profile === 'string' ? raw.profile : undefined,
         provider: typeof raw.provider === 'string' ? raw.provider : null,
         avatar: typeof raw.avatar === 'string' ? raw.avatar : null,
         description: typeof raw.description === 'string' ? raw.description : '',
         instructions: typeof raw.instructions === 'string' ? raw.instructions : '',
         model: typeof raw.model === 'string' ? raw.model : null,
         isLead: id === 'voxy-lead' || id === 'claude-lead',
+        can_chat: typeof raw.can_chat === 'boolean' ? raw.can_chat : undefined,
+        available: typeof raw.available === 'boolean' ? raw.available : undefined,
+        available_pending: typeof raw.available_pending === 'boolean' ? raw.available_pending : undefined,
         capabilities: (raw.capabilities as CueMeshAgentProfile['capabilities']) ?? undefined,
       };
     });
@@ -986,6 +989,15 @@ export class CueMeshClient {
     });
   }
 
+  async getSessionImage(sessionId: string, id: string, signal: AbortSignal): Promise<SessionImage> {
+    const { data } = await this.requestJson<SessionImage>(
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/images/${encodeURIComponent(id)}`,
+      { signal },
+    );
+    if (data?.id !== id) throw new Error('CueMesh returned a different reference image');
+    return data;
+  }
+
   async uploadSessionImage(params: {
     sessionId: string;
     name: string;
@@ -1248,55 +1260,65 @@ export class CueMeshClient {
     };
   }
 
-  async watchSessionRun(params: {
+  watchSessionRun(params: LiveRunOptions & {
     sessionId: string;
-    runId: string;
     initialCursor: number;
-    signal: AbortSignal;
     onEvents: (events: CueMeshPromptEvent[], nextCursor: number) => void;
   }): Promise<CueMeshRunRecord> {
-    let cursor = params.initialCursor;
-    let terminalRun: CueMeshRunRecord | null = null;
-    let tick = 0;
-    let lastKnownRun: CueMeshRunRecord | null = null;
-    while (!params.signal.aborted) {
-      const sawTerminalBefore = terminalRun !== null;
-      const shouldCheckRun = tick % 3 === 0 || terminalRun !== null || !lastKnownRun;
-      const [run, page] = await Promise.all([
-        shouldCheckRun ? this.getRun(params.runId) : Promise.resolve(lastKnownRun!),
-        this.getSessionEvents(params.sessionId, cursor),
-      ]);
-      lastKnownRun = run;
-      tick += 1;
-      const matching = page.events.filter(
-        (ev) => !ev.data?.run_id || ev.data.run_id === params.runId,
-      );
-      cursor = page.next_after;
-      if (matching.length > 0) {
-        params.onEvents(matching, cursor);
-      }
-      if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
-        terminalRun = run;
-      }
-      if (terminalRun && sawTerminalBefore) {
-        return terminalRun;
-      }
-      if (terminalRun) {
-        continue;
-      }
-      await new Promise<void>((resolve) => {
-        const timer = window.setTimeout(resolve, 70);
-        params.signal.addEventListener(
-          'abort',
-          () => {
-            window.clearTimeout(timer);
-            resolve();
-          },
-          { once: true },
+    return withLiveExecution(params, async (report) => {
+      let cursor = params.initialCursor;
+      let terminalRun: CueMeshRunRecord | null = null;
+      let tick = 0;
+      let lastKnownRun: CueMeshRunRecord | null = null;
+      while (!params.signal.aborted) {
+        const sawTerminalBefore = terminalRun !== null;
+        const shouldCheckRun = tick % 3 === 0 || terminalRun !== null || lastKnownRun?.status !== 'running';
+        const [snapshot, page] = await Promise.all([
+          shouldCheckRun ? this.getRun(params.runId) : Promise.resolve(lastKnownRun!),
+          this.getSessionEvents(params.sessionId, cursor),
+        ]);
+        if (params.signal.aborted) break;
+        assertEventCursor(cursor, page);
+        const matching = page.events.filter(
+          (ev) => belongsToRun(ev, params.runId, params.sessionId),
         );
-      });
-    }
-    return this.getRun(params.runId);
+        // A cached running snapshot must not revive a late tool on a terminal run.
+        const needsConfirmation = !shouldCheckRun && matching.some(event =>
+          event.event_type === 'prompt.tool.started' || event.event_type === 'prompt.tool.updated');
+        const run = needsConfirmation ? await this.getRun(params.runId) : snapshot;
+        if (params.signal.aborted) break;
+        assertRunOwner(run, params.runId, params.sessionId);
+        lastKnownRun = run;
+        tick += 1;
+        cursor = page.next_after;
+        const catchingUp = page.events.length >= eventPageLimit;
+        report(matching, terminalRun?.status ?? run.status, catchingUp);
+        if (matching.length > 0) {
+          params.onEvents(matching, cursor);
+        }
+        if (run.status === 'completed' || run.status === 'failed' || run.status === 'cancelled') {
+          terminalRun = run;
+        }
+        if (catchingUp) continue;
+        if (terminalRun && sawTerminalBefore) {
+          return terminalRun;
+        }
+        if (terminalRun) {
+          continue;
+        }
+        if (params.signal.aborted) break;
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            window.clearTimeout(timer);
+            params.signal.removeEventListener('abort', done);
+            resolve();
+          };
+          const timer = window.setTimeout(done, 70);
+          params.signal.addEventListener('abort', done, { once: true });
+        });
+      }
+      return { id: params.runId, session_id: params.sessionId, status: 'cancelled' };
+    });
   }
 
   async assignSubagent(params: {
@@ -2721,7 +2743,7 @@ export class CueMeshClient {
     );
     const cmUrl = (patch?.cuemeshUrl ?? saved.cuemeshUrl ?? this.baseUrl).replace(/\/$/, '');
     const merged: StudioRuntimeConfig = {
-      agentName: patch?.agentName ?? saved.agentName ?? 'Voxy',
+      agentName: buddyName(patch?.agentName ?? saved.agentName),
       backend: patch?.backend ?? saved.backend ?? 'claude-code',
       replyLanguage: patch?.replyLanguage ?? saved.replyLanguage ?? 'zh-CN',
       studioWorkspaceDir: patch?.studioWorkspaceDir ?? saved.studioWorkspaceDir ?? '',
@@ -2772,7 +2794,7 @@ export class CueMeshClient {
       const resp = await fetch(`${this.studioBridgeUrl}/api/config`);
       if (resp.ok) {
         const body = (await resp.json()) as { config: StudioRuntimeConfig };
-        return body.config;
+        return { ...body.config, agentName: buddyName(body.config.agentName) };
       }
     } catch {
       // Fall back to embedded CueMesh runtime config
@@ -2789,7 +2811,7 @@ export class CueMeshClient {
       });
       if (resp.ok) {
         const body = (await resp.json()) as { config: StudioRuntimeConfig };
-        return body.config;
+        return { ...body.config, agentName: buddyName(body.config.agentName) };
       }
     } catch {
       // Fall back to embedded CueMesh identity + local config persistence

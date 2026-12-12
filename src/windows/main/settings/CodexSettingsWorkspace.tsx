@@ -1,3 +1,5 @@
+import { BUDDY_NAME } from '../../../lib/buddyIdentity';
+import { VOXY_SKINS } from '../../../types/workbench';
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -9,16 +11,18 @@ import {
   LayoutTemplate,
   MessageSquareShare,
   MonitorCog,
+  Compass,
   Mic,
   Palette,
   Plug,
   Search,
   Smartphone,
   Sparkles,
+  Timer,
   X,
 } from 'lucide-react';
 import { DesktopCloseBehaviorCard } from '../../../components/shell/DesktopExitPrompt';
-import { VoxyAvatar } from '../../../components/VoxyMascot';
+import { AssistantAvatar } from '../../../components/AssistantAvatar';
 import { getAvailableLocales } from '../../../i18n';
 import { detectPlatformCapabilities } from '../../../platform/platformAdapter';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
@@ -31,6 +35,7 @@ import {
   skinLabel,
 } from '../HybridComposer';
 import { DesktopUpdateCard } from '../DesktopUpdateCard';
+import { PortraitMotionControl } from './PortraitMotionControl';
 import { ConversationDisplayCard } from './ConversationDisplayCard';
 import { DccMcpBindingCard } from './DccMcpBindingCard';
 import { DevBridgeCard } from './DevBridgeCard';
@@ -45,6 +50,12 @@ import { WorkspaceModeSettingsCard } from './WorkspaceModeSettingsCard';
 const ComputerControlPage = lazy(() =>
   import('./ComputerControlSettings').then((m) => ({ default: m.ComputerControlPage })),
 );
+const BrowserSettingsPage = lazy(() =>
+  import('./BrowserSettings').then((m) => ({ default: m.BrowserSettingsPage })),
+);
+const ScriptAutomationSettingsPage = lazy(() =>
+  import('./ScriptAutomationSettings').then((m) => ({ default: m.ScriptAutomationSettings })),
+);
 
 export type CodexSettingsTabId =
   | 'general'
@@ -55,6 +66,8 @@ export type CodexSettingsTabId =
   | 'channels'
   | 'mcp'
   | 'computer'
+  | 'browser'
+  | 'automations'
   | 'updates'
   | 'window'
   | 'debug';
@@ -81,7 +94,7 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
       {
         id: 'general',
         label: '模式与布局',
-        desc: '切换 Codex + Dots / Muse / GrokBot 工作台布局与对话展示密度',
+        desc: '切换 研发工作台 / Muse / GrokBot 工作台布局与对话展示密度',
         keywords: 'mode layout codex muse grokbot sidebar reasoning display',
         icon: LayoutTemplate,
       },
@@ -89,7 +102,7 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         id: 'appearance',
         label: '外观与皮肤',
         desc: '深浅主题、画布亮度、对话皮肤、字体字重与官方桌面伴侣形象',
-        keywords: 'theme dark light brightness skin font typography voxy pet',
+        keywords: 'theme dark light brightness skin font typography voxy pet portrait motion animation 动效 アニメーション',
         icon: Palette,
       },
       {
@@ -139,6 +152,20 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         desc: '管理 Agent 可操作的桌面应用、浏览器扩展通道与始终允许的应用',
         keywords: 'computer use control apps allowed browser extension chrome edge cua native messaging',
         icon: MonitorCog,
+      },
+      {
+        id: 'browser',
+        label: '浏览器',
+        desc: '内置浏览器的地址栏显示、浏览数据与持久化配置文件',
+        keywords: 'browser url address bar cookies cache clear data profile webview',
+        icon: Compass,
+      },
+      {
+        id: 'automations',
+        label: '脚本自动化',
+        desc: '零 Token 脚本轮询任务、状态面板与事件路由（日志 / 通知 / Webhook / 唤醒 Agent）',
+        keywords: 'script automation watcher polling interval cron zero token webhook agent event',
+        icon: Timer,
       },
     ],
   },
@@ -388,7 +415,7 @@ export function CodexSettingsWorkspace() {
                     对话框自定义皮肤与排版字体
                   </h2>
                   <p className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
-                    融合 Antigravity 工坊卡片、Codex 极简无框流与 DCC 视口质感；也可在对话框左下角调色板一键切换。
+                    融合 Antigravity 工坊卡片、简洁的对话布局与 DCC 视口质感；也可在对话框左下角调色板一键切换。
                   </p>
                 </div>
 
@@ -466,8 +493,8 @@ export function CodexSettingsWorkspace() {
 
               {/* Official Companion Personas */}
               <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+                  <h2 className="min-w-0 truncate text-[14px] font-semibold text-[var(--dcc-text)]">
                     {t('views.officialPersonasHeader')}
                   </h2>
                   {detectPlatformCapabilities().canManageNativeTrayAndPet && (
@@ -482,19 +509,22 @@ export function CodexSettingsWorkspace() {
                   )}
                 </div>
 
+                <PortraitMotionControl />
+                <p className="text-[12px] text-[var(--dcc-secondary)]">{t('views.settingsDesc')}</p>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  {(['classic', 'fold'] as const).map((sk) => (
+                  {VOXY_SKINS.map((sk) => (
                     <button
                       key={sk}
+                      aria-pressed={skin === sk}
                       type="button"
                       onClick={() => setSkin(sk)}
-                      className={`flex items-center gap-3 rounded-[12px] border p-3 text-left transition-colors ${
+                      className={`flex min-h-[44px] min-w-0 items-center gap-3 rounded-[12px] border p-3 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-link)] ${
                         skin === sk
                           ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)]'
                           : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] hover:bg-[var(--dcc-hover)]'
                       }`}
                     >
-                      <VoxyAvatar skin={sk} size={32} />
+                      <AssistantAvatar skin={sk} size={40} />
                       <div className="min-w-0">
                         <div className="truncate text-[13px] font-semibold text-[var(--dcc-text)]">
                           {t(`personas.${sk}`)}
@@ -547,7 +577,7 @@ export function CodexSettingsWorkspace() {
                   </span>
                 </div>
                 <p className="text-[11.5px] text-[var(--dcc-muted)]">
-                  统一约束 {runtimeConfig?.agentName || 'Voxy'} 在思考推理回执与正式回复中的输出语言。
+                  统一约束 {runtimeConfig?.agentName || BUDDY_NAME} 在思考推理回执与正式回复中的输出语言。
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
                   {(
@@ -691,6 +721,18 @@ export function CodexSettingsWorkspace() {
           {activeTab === 'computer' && (
             <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
               <ComputerControlPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'browser' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <BrowserSettingsPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'automations' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <ScriptAutomationSettingsPage />
             </Suspense>
           )}
 

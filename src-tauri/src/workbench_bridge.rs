@@ -117,7 +117,13 @@ pub async fn get_ecosystem_status(
         tauri::async_runtime::spawn_blocking(move || {
             (gateway_manager.inspect(), buddy_manager.inspect())
         }),
-        cuemesh::cuemesh_discover(),
+        async {
+            if host_snapshot.online {
+                None
+            } else {
+                cuemesh::cuemesh_discover().await
+            }
+        },
     );
 
     let (gateway_inspection, buddy_status) =
@@ -245,7 +251,7 @@ pub async fn get_ecosystem_status(
         },
         buddy: ServiceProbe {
             id: "agent-buddy".to_string(),
-            name: "Agent Buddy".to_string(),
+            name: "DCC Buddy".to_string(),
             online: buddy_online,
             endpoint: buddy_endpoint,
             version: buddy_version,
@@ -292,7 +298,7 @@ pub async fn start_ecosystem_service(
                 .await
                 .map_err(|error| format!("Companion daemon startup failed to join: {error}"))??;
             Ok(format!(
-                "Agent Buddy daemon running ({})",
+                "DCC Buddy daemon running ({})",
                 status.http_addr.unwrap_or(status.endpoint)
             ))
         }
@@ -371,8 +377,8 @@ pub fn trigger_p0_capture_gate<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn toggle_pet_window<R: Runtime>(app: AppHandle<R>, visible: Option<bool>) -> bool {
-    tray::toggle_pet_window(&app, visible)
+pub async fn toggle_pet_window<R: Runtime>(app: AppHandle<R>, visible: Option<bool>) -> bool {
+    tray::toggle_pet_window(&app, visible).await
 }
 
 fn format_dcc_display_name(dcc_app: &str, version: &str) -> String {

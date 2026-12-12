@@ -1,30 +1,48 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
-import { resolveWorkbenchEntrySurface } from './platform/platformAdapter';
+import { resolveWorkbenchEntrySurface, setDesktopCueMeshOrigin } from './platform/platformAdapter';
+
+const navigationMs = () => Math.round(performance.now());
+const entryMs = navigationMs();
+let originMs: number;
+let renderMs: number;
 
 document.documentElement.dataset.theme = 'dark';
-
-const STARTUP_PRELOAD_BUDGET_MS = 3200;
-
 const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-
-const waitForNextPaint = () =>
-  new Promise<void>((resolve) => {
-    window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => resolve());
-    });
-  });
+const prepareLocalOrigin = async () => {
+  if (isTauri()) {
+    await invoke<string>('get_local_cuemesh_origin').then(setDesktopCueMeshOrigin).catch(() => {});
+  }
+  originMs = navigationMs();
+};
 
 const emitStartupProgress = (stage: string, label: string, progress: number) => {
   if (!isTauri()) return;
   void emit('startup-progress', { stage, label, progress }).catch(() => {});
 };
 
-const revealMainWindow = async () => {
-  if (!isTauri()) return;
-  emitStartupProgress('ready', 'Workspace ready', 100);
-  await waitForNextPaint();
-  void invoke('complete_startup').catch(() => {});
+let revealRequested = false;
+const revealMainWindow = (failed = false) => {
+  if (!isTauri() || revealRequested) return;
+  revealRequested = true;
+  const payload = failed
+    ? { failed: true }
+    : { timing: { entryMs, originMs, renderMs, commitMs: navigationMs() } };
+  void invoke('complete_startup', payload)
+    .then(() => {
+      if (!failed) emitStartupProgress('ready', 'Workspace opened', 100);
+    })
+    .catch(() => {
+      revealRequested = false;
+      console.error('Main window reveal request failed');
+    });
+};
+
+const reportStartupFailure = (error: unknown) => {
+  console.error('Desktop startup failed', error);
+  const message = document.getElementById('desktop-startup');
+  if (message) message.textContent = 'Startup failed. Please reopen DCC Buddy.';
+  revealMainWindow(true);
 };
 
 const container = document.getElementById('root');
@@ -42,42 +60,30 @@ if (container) {
     });
   } else if (entrySurface === 'personal') {
     emitStartupProgress('modules', 'Loading core modules and workspace state...', 38);
+    // Only the workbench and its client singletons need the native origin at import time.
     void Promise.all([
       import('./styles/tokens.css'),
       import('./i18n'),
       import('react'),
       import('react-dom/client'),
-      import('./stores/useWorkbenchStore'),
-      import('./windows/main/MainWorkbench'),
+      import('./windows/main/StartupCommit'),
+      prepareLocalOrigin().then(() => import('./windows/main/MainWorkbench')),
     ])
-      .then(async ([, , React, ReactDOM, { useWorkbenchStore }, { default: MainWorkbench }]) => {
-        emitStartupProgress('workspace', 'Syncing workspace threads, DCC instances, and memory...', 68);
-        try {
-          await Promise.race([
-            useWorkbenchStore.getState().bootstrapEcosystem(),
-            new Promise<void>((resolve) => window.setTimeout(resolve, STARTUP_PRELOAD_BUDGET_MS)),
-          ]);
-        } catch {
-          // Proceed with cached/default state so offline startup never stalls.
-        }
-        ReactDOM.createRoot(container).render(React.createElement(MainWorkbench));
-        await revealMainWindow();
+      .then(([, , React, ReactDOM, { StartupCommit }, { default: MainWorkbench }]) => {
+        emitStartupProgress('workspace', 'Opening workspace...', 85);
+        // MainWorkbench loads runtime data after mounting the cached shell.
+        renderMs = navigationMs();
+        ReactDOM.createRoot(container).render(
+          React.createElement(StartupCommit, { onCommit: revealMainWindow }, React.createElement(MainWorkbench)),
+        );
       })
-      .catch(async (error: unknown) => {
-        console.error('Personal workbench startup failed', error);
-        await revealMainWindow();
-      });
+      .catch(reportStartupFailure);
   } else {
-    void import('./windows/main/DesktopApp')
-      .then(async ({ mountDesktop }) => {
-        mountDesktop(container);
-        await revealMainWindow();
+    void prepareLocalOrigin().then(() => import('./windows/main/DesktopApp'))
+      .then(({ mountDesktop }) => {
+        renderMs = navigationMs();
+        mountDesktop(container, revealMainWindow);
       })
-      .catch(async (error: unknown) => {
-        console.error('Desktop startup failed', error);
-        const message = document.getElementById('desktop-startup');
-        if (message) message.textContent = 'Startup failed. Please reopen DCC Buddy.';
-        await revealMainWindow();
-      });
+      .catch(reportStartupFailure);
   }
 }

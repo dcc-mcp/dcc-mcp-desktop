@@ -30,6 +30,12 @@ import type {
  * - `cuemesh` (Personal Agent Multi-Lane Scheduler & Memory Kernel)
  * - `dcc-mcp-desktop` (Tauri v2 Desktop Control Plane)
  */
+function componentName({ id, name }: EcosystemComponentCard) {
+  if (id === 'dcc-mcp-desktop' || id === 'desktop') return 'DCC Buddy';
+  if (id === 'agent-buddy' || id === 'dcc-buddy') return 'DCC Buddy Daemon';
+  return name;
+}
+
 export function EcosystemVersionsCard() {
   const { t } = useTranslation();
   const { showToast } = useWorkbenchStore();
@@ -109,7 +115,7 @@ export function EcosystemVersionsCard() {
       const res = await upgradeEcosystemComponent(comp.id);
       setPolicy(res.policy);
       setComponents(res.components);
-      showToast(`${comp.name} 升级校验已完成`);
+      showToast(`${componentName(comp)} 升级校验已完成`);
     } catch {
       showToast(t('desktopUpdate.ecosystemError'));
     } finally {
@@ -209,7 +215,7 @@ export function EcosystemVersionsCard() {
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <strong className="text-[13px] text-[var(--dcc-text)]">{comp.name}</strong>
+                  <strong className="text-[13px] text-[var(--dcc-text)]">{componentName(comp)}</strong>
                   <code className="rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[11px] text-[var(--dcc-text)]">
                     {comp.installed_version ? `v${comp.installed_version}` : '未安装'}
                   </code>

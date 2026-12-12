@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -74,7 +75,7 @@ export function CustomTitlebar() {
         data-tauri-drag-region
       >
         <span className="truncate" data-tauri-drag-region>
-          {runtimeConfig?.agentName || 'Voxy'} · Personal Agent
+          {runtimeConfig?.agentName || BUDDY_NAME} · Personal Agent
         </span>
         <button
           type="button"

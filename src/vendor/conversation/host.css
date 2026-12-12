@@ -1,0 +1,361 @@
+/* DCC Buddy / embedded surfaces only. Import after the shared conversation stylesheet. */
+[data-theme="light"] [data-dcc-host]:not([data-dcc-theme]),
+[data-dcc-theme="light"] [data-dcc-host]:not([data-dcc-theme]),
+[data-dcc-host][data-dcc-theme="light"] {
+  --dh-scheme: light;
+  --dh-canvas: var(--dcc-host-light-canvas);
+  --dh-panel: var(--dcc-host-light-panel);
+  --dh-inset: var(--dcc-host-light-inset);
+  --dh-text: var(--dcc-host-light-text);
+  --dh-muted: var(--dcc-host-light-muted);
+  --dh-accent: var(--dcc-host-light-accent);
+  --dh-action: var(--dcc-host-light-action);
+  --dh-on-action: var(--dcc-host-light-on-action);
+  --dh-focus: var(--dcc-host-light-focus);
+  --dh-line: var(--dcc-host-light-line);
+  --dh-link: var(--dcc-host-light-link);
+  --dh-success: var(--dcc-host-light-success);
+  --dh-warning: var(--dcc-host-light-warning);
+  --dh-danger: var(--dcc-host-light-danger);
+}
+[data-theme="dark"] [data-dcc-host]:not([data-dcc-theme]),
+[data-dcc-theme="dark"] [data-dcc-host]:not([data-dcc-theme]),
+[data-dcc-host][data-dcc-theme="dark"] {
+  --dh-scheme: dark;
+  --dh-canvas: var(--dcc-host-dark-canvas);
+  --dh-panel: var(--dcc-host-dark-panel);
+  --dh-inset: var(--dcc-host-dark-inset);
+  --dh-text: var(--dcc-host-dark-text);
+  --dh-muted: var(--dcc-host-dark-muted);
+  --dh-accent: var(--dcc-host-dark-accent);
+  --dh-action: var(--dcc-host-dark-action);
+  --dh-on-action: var(--dcc-host-dark-on-action);
+  --dh-focus: var(--dcc-host-dark-focus);
+  --dh-line: var(--dcc-host-dark-line);
+  --dh-link: var(--dcc-host-dark-link);
+  --dh-success: var(--dcc-host-dark-success);
+  --dh-warning: var(--dcc-host-dark-warning);
+  --dh-danger: var(--dcc-host-dark-danger);
+}
+
+[data-dcc-host],
+[data-dcc-host] :is(.cm-workbench, .dc-transcript, .dc-prose, .dc-gallery, .dc-preview, .dcc-personal-workbench) {
+  --dc-canvas: var(--dcc-native-canvas, var(--dh-canvas, var(--dcc-host-canvas)));
+  --dc-panel: var(--dcc-native-panel, var(--dh-panel, var(--dcc-host-panel)));
+  --dc-inset: var(--dcc-native-inset, var(--dh-inset, var(--dcc-host-inset)));
+  --dc-text: var(--dcc-native-text, var(--dh-text, var(--dcc-host-text)));
+  --dc-muted: var(--dcc-native-muted, var(--dh-muted, var(--dcc-host-muted)));
+  --dc-accent: var(--dcc-native-accent, var(--dh-accent, var(--dcc-host-accent)));
+  --dc-action: var(--dcc-native-action, var(--dh-action, var(--dcc-host-action)));
+  --dc-on-action: var(--dcc-native-on-action, var(--dh-on-action, var(--dcc-host-on-action)));
+  --dc-focus: var(--dcc-native-focus, var(--dh-focus, var(--dcc-host-focus)));
+  --dc-line: var(--dcc-native-line, var(--dh-line, var(--dcc-host-line)));
+  --dc-link: var(--dcc-native-link, var(--dh-link, var(--dcc-host-link)));
+  --dc-success: var(--dcc-native-success, var(--dh-success, var(--dcc-host-success)));
+  --dc-warning: var(--dcc-native-warning, var(--dh-warning, var(--dcc-host-warning)));
+  --dc-danger: var(--dcc-native-danger, var(--dh-danger, var(--dcc-host-danger)));
+  --dc-hover: var(--dc-action);
+  --dc-pressed: var(--dc-accent);
+  --dcc-canvas: var(--dc-canvas);
+  --dcc-panel: var(--dc-panel);
+  --dcc-inset: var(--dc-inset);
+  --dcc-card: var(--dc-panel);
+  --dcc-pane: var(--dc-panel);
+  --dcc-sidebar: var(--dc-panel);
+  --dcc-elevated: var(--dc-inset);
+  --dcc-user: var(--dc-inset);
+  --dcc-divider: var(--dc-line);
+  --dcc-card-border: var(--dc-line);
+  --dcc-border-strong: var(--dc-line);
+  --dcc-focus-border: var(--dc-focus);
+  --dcc-text: var(--dc-text);
+  --dcc-muted: var(--dc-muted);
+  --dcc-secondary: var(--dc-muted);
+  --dcc-subtle: var(--dc-muted);
+  --dcc-link: var(--dc-link);
+  --dcc-connected: var(--dc-success);
+  --dcc-running: var(--dc-link);
+  --dcc-failed: var(--dc-danger);
+  --av-agent-canvas: var(--dc-canvas);
+  --av-agent-text: var(--dc-text);
+  --av-agent-muted: var(--dc-muted);
+  --av-agent-border: var(--dc-line);
+  --av-agent-accent: var(--dc-action);
+  --av-agent-accent-text: var(--dc-on-action);
+  --av-agent-composer-bg: var(--dc-inset);
+  --av-agent-user-bg: var(--dc-inset);
+  --av-agent-link: var(--dc-link);
+  --dh-font: var(--dcc-native-font, var(--dcc-host-font));
+  --dh-size: var(--dcc-native-type, var(--dcc-host-type));
+  --dh-radius: var(--dcc-host-radius);
+  --dh-gap: var(--dcc-host-gutter);
+  --dh-target: var(--dcc-host-target);
+  color-scheme: var(--dh-scheme, var(--dcc-host-scheme));
+}
+[data-dcc-host], [data-dcc-host].cm-workbench.av-agent-workspace,
+[data-dcc-host] :is(.cm-workbench.av-agent-workspace, .av-agent-thread, .dcc-personal-workbench) {
+  background: var(--dc-canvas);
+  color: var(--dc-text);
+  font-family: var(--dh-font);
+  font-size: var(--dh-size);
+  line-height: 1.55;
+}
+[data-dcc-host] :is(.av-workspace-toolbar, [data-dcc-slot="toolbar"], .cm-chat-header, [data-dcc-slot="header"]) {
+  background: var(--dc-panel);
+  color: var(--dc-text);
+  border-color: var(--dc-line);
+  padding: 0 var(--dh-gap);
+  min-height: var(--dh-target);
+  gap: calc(var(--dh-gap) / 2);
+}
+[data-dcc-host] :is(.cm-title-button, .cm-main-agent-copy strong, .cm-history-list button strong, .cm-mode-picker) {
+  color: var(--dc-text);
+  font-size: var(--dh-size);
+}
+[data-dcc-host] :is(.cm-history, .cm-history-search, .cm-history-list button, .av-agent-latest, .cm-mode-picker select) {
+  background: var(--dc-panel);
+  color: var(--dc-text);
+  border-color: var(--dc-line);
+  border-radius: var(--dh-radius);
+}
+[data-dcc-host] :is(.cm-history-list button[aria-current], .av-agent-navigation button[aria-pressed="true"]) {
+  color: var(--dc-text);
+  background: var(--dc-inset);
+  box-shadow: inset 0 -2px var(--dc-focus);
+}
+[data-dcc-host] :is(.cm-connection-status, .cm-identity-detail, .cm-history-list small, .cm-history-heading, .cm-main-agent-label, .av-agent-source, .dc-hint) { color: var(--dc-muted); }
+[data-dcc-host] :is(.cm-conversation, [data-dcc-slot="thread"]) { background: var(--dc-canvas); }
+[data-dcc-host] .av-agent-thread :is(.av-agent-messages, .av-agent-composer-wrap) {
+  padding-inline: var(--dh-gap);
+  gap: calc(var(--dh-gap) + 4px);
+}
+[data-dcc-host] :is(.dc-reply .av-agent-reply, .dc-prose.dcc-prose, .av-agent-user-text, .av-agent-composer textarea) {
+  font-family: var(--dh-font);
+  font-size: max(14px, var(--dh-size));
+  line-height: 1.6;
+  color: var(--dc-text);
+}
+[data-dcc-host] .av-agent-thread .av-agent-user {
+  background: var(--dc-inset);
+  border-radius: var(--dh-radius);
+  padding: 6px var(--dh-gap);
+}
+[data-dcc-host] .av-agent-thread .av-agent-composer,
+[data-dcc-host] :is(.av-agent-composer, [data-dcc-slot="composer"]) {
+  background: var(--dc-inset);
+  border: 1px solid var(--dc-line);
+  border-radius: var(--dh-radius);
+  box-shadow: none;
+  padding: var(--dh-gap);
+}
+[data-dcc-host] :is(.av-agent-composer textarea, .cm-history-search input)::placeholder { color: var(--dc-muted); }
+[data-dcc-host] :is(.av-agent-composer, [data-dcc-slot="composer"]):focus-within { outline: 2px solid var(--dc-focus); outline-offset: 2px; }
+[data-dcc-host] :is(.av-agent-send, .cm-icon, .av-agent-navigation button, .cm-mode-picker select, [data-dcc-slot="send"]) {
+  min-width: var(--dh-target);
+  min-height: var(--dh-target);
+  border-radius: var(--dh-radius);
+}
+[data-dcc-host] .av-agent-thread .av-agent-send,
+[data-dcc-host] [data-dcc-slot="send"] { background: var(--dc-action); color: var(--dc-on-action); }
+[data-dcc-host] .av-agent-thread .av-agent-send:hover:not(:disabled) {
+  background: var(--dc-action);
+  color: var(--dc-on-action);
+  box-shadow: inset 0 0 0 2px var(--dc-on-action);
+}
+[data-dcc-host] .av-agent-thread .av-agent-send:disabled { background: var(--dc-panel); color: var(--dc-muted); }
+[data-dcc-host] :is(.cm-icon, .cm-history-list button, .av-agent-navigation button):hover:not(:disabled) {
+  color: var(--dc-text); background: var(--dc-inset);
+}
+[data-dcc-host] :is(.dc-code, .dc-table, .av-agent-activity, .dc-thumb) { border-radius: var(--dh-radius); }
+[data-dcc-host] :is(.cm-chat-error, .cm-notice) { background: var(--dc-panel); color: var(--dc-text); border-color: var(--dc-warning); }
+[data-dcc-host] :is(.cm-error, [data-dcc-status="failed"]) { border-color: var(--dc-danger); }
+[data-dcc-host] :is(button, input, select, [tabindex]):focus-visible { outline: 2px solid var(--dc-focus); outline-offset: 2px; }
+[data-dcc-host] :is(.av-agent-viewport, [data-dcc-slot="thread"]) { overscroll-behavior: contain; scrollbar-color: var(--dc-line) transparent; }
+[data-dcc-host] :is(.dc-host-panel, [data-dcc-slot="panel"]) {
+  display: flex; gap: var(--dh-gap); align-items: center; min-width: 0;
+  padding-inline: var(--dh-gap); min-height: 28px; color: var(--dc-muted);
+  background: var(--dc-panel); border-bottom: 1px solid var(--dc-line);
+  font-size: var(--dh-size); line-height: 1.5;
+}
+[data-dcc-host] .dc-host-panel strong { color: var(--dc-text); font-weight: 600; }
+[data-dcc-host] .dc-host-panel > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+[data-dcc-host] .dc-host-panel > :first-child { flex: none; }
+[data-dcc-host] .dc-host-panel :is(code, output), [data-dcc-host] :is(time, kbd) { font-variant-numeric: tabular-nums; }
+[data-dcc-host] .dc-host-hint { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; color: var(--dc-muted); font-size: 12px; }
+[data-dcc-host] .dc-host-hint kbd { font: inherit; font-weight: 600; color: var(--dc-text); }
+[data-dcc-host] .dc-host-return { min-height: var(--dh-target); min-width: var(--dh-target); color: var(--dc-link); }
+[data-dcc-host] .av-agent-composer-wrap { padding-block: 4px max(var(--dh-gap), env(safe-area-inset-bottom)); }
+
+[data-dcc-host] .dc-host-return { margin-inline-start: auto; display: grid; place-items: center; flex: none; border-radius: var(--dh-radius); }
+[data-dcc-host] .dc-host-return:hover { background: var(--dc-inset); }
+[data-dcc-host] .dc-host-panel:has(.dc-host-return) { min-height: var(--dh-target); }
+[data-dcc-host] .av-workspace-toolbar .av-agent-navigation { gap: 2px; }
+[data-dcc-host] .cm-chat-header { padding-block: 4px; }
+[data-dcc-host] .cm-workbench .cm-mode-picker select,
+[data-dcc-host].cm-workbench .cm-mode-picker select { color-scheme: var(--dh-scheme, var(--dcc-host-scheme)); }
+[data-dcc-host] .av-agent-composer-wrap .av-agent-controls { min-width: 0; }
+[data-dcc-host] .cm-history-list button:hover:not(:disabled) { box-shadow: inset 3px 0 var(--dc-focus); }
+[data-dcc-host] .cm-chat-header .cm-conversation-identity { min-width: 0; }
+[data-dcc-host] .cm-chat-header .cm-connection-status { flex: none; }
+[data-dcc-host] .cm-history .cm-main-agent-copy strong { color: var(--dc-text); }
+[data-dcc-host] .av-agent-thread .av-agent-composer:focus-within { border-color: var(--dc-focus); }
+[data-dcc-host] .av-agent-thread .av-agent-send:active:not(:disabled) { background: var(--dc-action); color: var(--dc-on-action); }
+[data-dcc-host] .av-agent-thread .av-agent-send { border-radius: var(--dh-radius); }
+[data-dcc-host] .av-agent-thread .av-agent-viewport { min-height: 0; }
+[data-dcc-host] .av-agent-thread .av-agent-messages { gap: calc(var(--dh-gap) + 4px); }
+[data-dcc-host] .av-agent-thread .av-agent-composer-wrap { padding-inline: var(--dh-gap); }
+[data-dcc-host] .av-agent-thread .av-agent-messages { padding-inline: var(--dh-gap); }
+[data-dcc-host] .av-agent-thread .av-agent-composer textarea { caret-color: var(--dc-focus); }
+[data-dcc-host] .av-agent-thread .av-agent-reply .dc-code { border-color: var(--dc-line); }
+[data-dcc-host] :is(.dc-prose, .dc-reply) a { color: var(--dc-link); }
+[data-dcc-host] .av-agent-thread .dc-prose :is(code, pre, kbd) { font-variant-ligatures: none; }
+
+/* A local UXP panel can inherit these values directly. Premiere requires explicit appearance. */
+[data-dcc-host="photoshop"] {
+  --dcc-native-canvas: var(--uxp-host-background-color);
+  --dcc-native-panel: var(--uxp-host-background-color);
+  --dcc-native-text: var(--uxp-host-text-color);
+  --dcc-native-muted: var(--uxp-host-text-color-secondary);
+  --dcc-native-line: var(--uxp-host-border-color);
+  --dcc-native-link: var(--uxp-host-link-text-color);
+  --dcc-native-type: var(--uxp-host-font-size);
+}
+
+/* Channel strips align values. Rollouts and property editors group controls into bands. */
+:is([data-dcc-host="maya"]) :is(.dc-host-panel, [data-dcc-slot="panel"]), :is([data-dcc-host="c4d"], [data-dcc-host="clo3d"]) [data-dcc-slot="panel"] {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr) auto; border-inline-start: 3px solid var(--dc-accent);
+}
+:is([data-dcc-host="maya"]) .dc-host-panel > span, :is([data-dcc-host="c4d"], [data-dcc-host="clo3d"]) .dc-host-panel > span {
+  text-align: end; font-variant-numeric: tabular-nums;
+}
+:is([data-dcc-host="3dsmax"]) :is(.dc-host-panel, [data-dcc-slot="panel"]), :is([data-dcc-host="blender"], [data-dcc-host="speedtree"], [data-dcc-host="modo"], [data-dcc-host="marvelous"]) [data-dcc-slot="panel"] {
+  margin: 4px var(--dh-gap); padding-block: 3px; border: 1px solid var(--dc-line); border-radius: var(--dh-radius);
+}
+:is([data-dcc-host="3dsmax"]) .av-agent-thread .av-agent-messages { gap: 8px; }
+:is([data-dcc-host="3dsmax"]) .cm-history-list button:nth-child(odd) { background: var(--dc-canvas); }
+:is([data-dcc-host="blender"], [data-dcc-host="speedtree"], [data-dcc-host="modo"], [data-dcc-host="marvelous"]) :is(.av-agent-composer, [data-dcc-slot="composer"]) { border-top-width: 3px; }
+:is([data-dcc-host="openusd"], [data-dcc-host="freecad"], [data-dcc-host="roblox-studio"], [data-dcc-host="blockbench"], [data-dcc-host="clarisse"], [data-dcc-host="omniverse"]) :is(.dc-host-panel, [data-dcc-slot="panel"]), :is([data-dcc-host="unreal"]) [data-dcc-slot="panel"],
+:is([data-dcc-host="unity"], [data-dcc-host="godot"], [data-dcc-host="renderdoc"], [data-dcc-host="o3de"]) [data-dcc-slot="panel"], :is([data-dcc-host="sketchup"], [data-dcc-host="marmoset"]) [data-dcc-slot="panel"] {
+  border-inline-start: 3px solid var(--dc-focus); padding-inline-start: calc(var(--dh-gap) + 4px);
+}
+:is([data-dcc-host="openusd"], [data-dcc-host="freecad"], [data-dcc-host="roblox-studio"], [data-dcc-host="blockbench"], [data-dcc-host="clarisse"], [data-dcc-host="omniverse"]) .cm-history-list button { padding-inline-start: calc(var(--dh-gap) + 12px); }
+
+/* Network editors use a path strip. Transport surfaces leave review space above the playhead. */
+:is([data-dcc-host="nuke"], [data-dcc-host="gaea"], [data-dcc-host="material-maker"], [data-dcc-host="substance3d_designer"], [data-dcc-host="gaffer"]) [data-dcc-slot="panel"], :is([data-dcc-host="touchdesigner"], [data-dcc-host="comfyui"]) [data-dcc-slot="panel"],
+:is([data-dcc-host="houdini"], [data-dcc-host="katana"]) [data-dcc-slot="panel"], :is([data-dcc-host="liquigen"], [data-dcc-host="embergen"]) [data-dcc-slot="panel"] {
+  background: var(--dc-inset); border-bottom: 2px solid var(--dc-accent);
+}
+:is([data-dcc-host="nuke"], [data-dcc-host="gaea"], [data-dcc-host="material-maker"], [data-dcc-host="substance3d_designer"], [data-dcc-host="gaffer"]) .dc-host-panel > span, :is([data-dcc-host="houdini"], [data-dcc-host="katana"]) .dc-host-panel > span,
+:is([data-dcc-host="autocad"], [data-dcc-host="rhino"]) .dc-host-panel > span, :is([data-dcc-host="openscad"]) .dc-host-panel > span {
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+:is([data-dcc-host="autocad"], [data-dcc-host="rhino"]) :is(.av-agent-composer, [data-dcc-slot="composer"]), :is([data-dcc-host="openscad"]) [data-dcc-slot="composer"] {
+  border-inline-start: 3px solid var(--dc-accent); font-variant-ligatures: none;
+}
+:is([data-dcc-host="aftereffects"], [data-dcc-host="premiere"], [data-dcc-host="kdenlive"], [data-dcc-host="capcut"], [data-dcc-host="tracy"]) [data-dcc-slot="panel"], :is([data-dcc-host="davinci"]) [data-dcc-slot="panel"],
+:is([data-dcc-host="mobu"], [data-dcc-host="shogun"], [data-dcc-host="cascadeur"]) [data-dcc-slot="panel"], :is([data-dcc-host="obs"], [data-dcc-host="wwise"]) [data-dcc-slot="panel"] {
+  background: var(--dc-inset); justify-content: space-between; font-variant-numeric: tabular-nums;
+  border-top: 2px solid var(--dc-accent);
+}
+:is([data-dcc-host="davinci"]) .dc-reply .av-agent-reply { font-weight: 400; }
+:is([data-dcc-host="obs"], [data-dcc-host="wwise"]) .dc-host-panel > :first-child { border-inline-end: 2px solid var(--dc-focus); padding-inline-end: 8px; }
+
+/* Painting uses generous pen targets. Office surfaces follow task panes and document rhythm. */
+:is([data-dcc-host="zbrush"], [data-dcc-host="nomad"]) [data-dcc-slot="panel"], :is([data-dcc-host="krita"], [data-dcc-host="gimp"]) [data-dcc-slot="panel"], :is([data-dcc-host="photoshop"], [data-dcc-host="mari"], [data-dcc-host="substance3d_painter"], [data-dcc-host="illustrator"]) [data-dcc-slot="panel"] {
+  min-height: 36px; border-inline-end: 4px solid var(--dc-accent);
+}
+:is([data-dcc-host="zbrush"], [data-dcc-host="nomad"]) .av-agent-thread .av-agent-user { max-width: 96%; }
+:is([data-dcc-host="photoshop"], [data-dcc-host="mari"], [data-dcc-host="substance3d_painter"], [data-dcc-host="illustrator"]) .cm-history-list button, :is([data-dcc-host="krita"], [data-dcc-host="gimp"]) .cm-history-list button { min-height: var(--dh-target); }
+:is([data-dcc-host="tiled"], [data-dcc-host="excel"]) [data-dcc-slot="panel"] { font-variant-numeric: tabular-nums; border-block: 1px solid var(--dc-line); }
+:is([data-dcc-host="powerpoint"]) [data-dcc-slot="panel"], :is([data-dcc-host="word"]) [data-dcc-slot="panel"], :is([data-dcc-host="epic"]) [data-dcc-slot="panel"],
+:is([data-dcc-host="openscreen"], [data-dcc-host="photocraft"], [data-dcc-host="shotgrid"]) [data-dcc-slot="panel"] { justify-content: space-between; background: var(--dc-panel); border-block-end: 2px solid var(--dc-accent); }
+
+/* Optional, host-published display fields. Nothing here enables a scene edit. */
+[data-dcc-host] .dc-host-fields {
+  flex: none; max-height: min(22dvh, 132px); overflow: auto; scrollbar-gutter: stable;
+  padding: 4px var(--dh-gap); border-block-end: 1px solid var(--dc-line); background: var(--dc-panel);
+  font-size: var(--dh-size); color: var(--dc-text); font-variant-numeric: tabular-nums;
+}
+[data-dcc-host] .dc-host-fields dl { display: grid; margin: 0; gap: 2px; }
+[data-dcc-host] .dc-host-fields dl > div { display: flex; align-items: center; min-width: 0; gap: 8px; padding: 4px 6px; }
+[data-dcc-host] .dc-host-fields :is(dt, dd) { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-dcc-host] .dc-host-fields dt { color: var(--dc-muted); }
+[data-dcc-host] .dc-host-fields dd { margin-inline-start: auto; }
+[data-dcc-host] .dc-host-fields summary { cursor: pointer; line-height: 32px; color: var(--dc-text); }
+[data-dcc-host] .dc-host-fields summary:focus-visible { outline: 2px solid var(--dc-focus); outline-offset: -2px; }
+:is([data-dcc-host="maya"]) .dc-host-fields dl, :is([data-dcc-host="c4d"], [data-dcc-host="clo3d"]) .dc-host-fields dl,
+:is([data-dcc-host="tiled"], [data-dcc-host="excel"]) .dc-host-fields dl, :is([data-dcc-host="unity"], [data-dcc-host="godot"], [data-dcc-host="renderdoc"], [data-dcc-host="o3de"]) .dc-host-fields dl, :is([data-dcc-host="powerpoint"]) .dc-host-fields dl {
+  grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px;
+}
+:is([data-dcc-host="maya"]) .dc-host-fields dl > div, :is([data-dcc-host="c4d"], [data-dcc-host="clo3d"]) .dc-host-fields dl > div,
+:is([data-dcc-host="tiled"], [data-dcc-host="excel"]) .dc-host-fields dl > div, :is([data-dcc-host="unity"], [data-dcc-host="godot"], [data-dcc-host="renderdoc"], [data-dcc-host="o3de"]) .dc-host-fields dl > div, :is([data-dcc-host="powerpoint"]) .dc-host-fields dl > div {
+  background: var(--dc-inset); border-radius: var(--dh-radius);
+}
+:is([data-dcc-host="3dsmax"]) .dc-host-fields dl > div:nth-child(odd), :is([data-dcc-host="blender"], [data-dcc-host="speedtree"], [data-dcc-host="modo"], [data-dcc-host="marvelous"]) .dc-host-fields dl > div,
+:is([data-dcc-host="sketchup"], [data-dcc-host="marmoset"]) .dc-host-fields dl > div { background: var(--dc-canvas); border-radius: var(--dh-radius); }
+:is([data-dcc-host="3dsmax"]) .dc-host-fields summary { font-weight: 600; }
+:is([data-dcc-host="openusd"], [data-dcc-host="freecad"], [data-dcc-host="roblox-studio"], [data-dcc-host="blockbench"], [data-dcc-host="clarisse"], [data-dcc-host="omniverse"]) .dc-host-fields dl > div, :is([data-dcc-host="unreal"]) .dc-host-fields dl > div {
+  border-inline-start: 2px solid var(--dc-line); padding-inline-start: 10px;
+}
+:is([data-dcc-host="openusd"], [data-dcc-host="freecad"], [data-dcc-host="roblox-studio"], [data-dcc-host="blockbench"], [data-dcc-host="clarisse"], [data-dcc-host="omniverse"]) .dc-host-fields dl > div + div, :is([data-dcc-host="unreal"]) .dc-host-fields dl > div + div { margin-inline-start: 14px; }
+[data-dcc-host][data-dcc-input="node"] .dc-host-fields dl, [data-dcc-host][data-dcc-input="transport"] .dc-host-fields dl {
+  display: flex; align-items: center; gap: 6px;
+}
+[data-dcc-host][data-dcc-input="node"] .dc-host-fields dl > div, [data-dcc-host][data-dcc-input="transport"] .dc-host-fields dl > div {
+  display: grid; flex: 1; gap: 0; overflow: hidden;
+}
+[data-dcc-host][data-dcc-input="node"] .dc-host-fields dl > div + div { border-inline-start: 1px solid var(--dc-line); }
+[data-dcc-host][data-dcc-input="node"] .dc-host-fields dd, [data-dcc-host][data-dcc-input="transport"] .dc-host-fields dd {
+  color: var(--dc-link); font-family: "Cascadia Mono", Consolas, monospace; margin: 0;
+}
+[data-dcc-host][data-dcc-input="pen"] .dc-host-fields dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+[data-dcc-host][data-dcc-input="pen"] .dc-host-fields dl > div { border-block-end: 1px solid var(--dc-line); }
+:is([data-dcc-host="zbrush"], [data-dcc-host="nomad"]) .dc-host-fields dl > div { background: var(--dc-inset); border-radius: var(--dh-radius); padding-block: 8px; }
+@media (pointer: coarse) { [data-dcc-host] .dc-host-fields summary { line-height: 44px; } }
+@media (max-height: 480px) {
+  [data-dcc-host] .dc-host-fields { max-height: 56px; }
+  [data-dcc-host] .av-agent-thread .av-agent-composer textarea { max-height: 18dvh; }
+}
+@media (max-height: 380px) {
+  [data-dcc-host] .dc-host-fields, [data-dcc-host] .dc-host-panel:not(:has(.dc-host-return)) { display: none; }
+  [data-dcc-host] .cm-notice-region { max-height: 3rem; }
+  [data-dcc-host] .av-agent-thread .av-agent-composer { padding-block: 4px; }
+}
+
+/* A shallow timeline dock uses the available width instead of covering the playhead. */
+[data-dcc-host] .cm-conversation { container: dcc-buddy-pane / inline-size; }
+@container dcc-buddy-pane (min-width: 560px) {
+  [data-dcc-host][data-dcc-dock="bottom"] .av-agent-thread {
+    display: grid; grid-template-columns: minmax(0, 1fr) clamp(236px, 38%, 448px);
+    grid-template-rows: minmax(0, 1fr); align-items: stretch; min-height: 0;
+  }
+  [data-dcc-host][data-dcc-dock="bottom"] .av-agent-thread .av-agent-composer-wrap {
+    border-inline-start: 1px solid var(--dc-line); padding-block: var(--dh-gap);
+    display: flex; flex-direction: column; justify-content: end; overflow-y: auto;
+  }
+  [data-dcc-host][data-dcc-dock="bottom"] .av-agent-thread .av-agent-viewport { min-width: 0; }
+  [data-dcc-host][data-dcc-dock="bottom"] .dc-host-newline { display: none; }
+  [data-dcc-host][data-dcc-dock="bottom"] .av-agent-thread .av-agent-latest { position: static; transform: none; margin: 0 auto 4px; }
+}
+[data-dcc-host][data-dcc-input="pen"] .av-agent-send { touch-action: manipulation; }
+[data-dcc-host][data-dcc-input="sheet"] :is(.av-agent-composer textarea, .dc-table) { font-variant-numeric: tabular-nums; }
+[data-dcc-host][data-dcc-input="command"] .av-agent-composer textarea { font-family: "Cascadia Mono", Consolas, monospace; }
+[data-dcc-host][data-dcc-input="document"] .av-agent-thread .av-agent-reply { line-height: 1.75; }
+[data-dcc-host][data-dcc-input="review"] .dc-gallery { gap: 4px; }
+[data-dcc-host][data-dcc-input="node"] .dc-host-panel { font-variant-numeric: tabular-nums; }
+[data-dcc-host][data-dcc-input="transport"] .dc-host-panel > span { letter-spacing: .02em; }
+[data-dcc-host][data-dcc-input="viewport"] .av-agent-navigation button { border-radius: 0; }
+@container (max-width: 400px) {
+  [data-dcc-host] :is(.dc-host-hint .dc-host-newline, .cm-identity-detail) { display: none; }
+  [data-dcc-host] .av-agent-thread .av-agent-composer textarea { max-height: min(26dvh, 9em); }
+  [data-dcc-host] .cm-chat-header { padding-inline: 8px; }
+  [data-dcc-host] .cm-conversation-identity { overflow: hidden; }
+}
+@media (pointer: coarse) {
+  [data-dcc-host] :is(.cm-history-list button, .cm-history-search input, .av-agent-latest) { min-height: 48px; }
+  [data-dcc-host] { --dh-target: 48px; }
+}
+@media (forced-colors: active) {
+  [data-dcc-host] :focus-visible { outline-color: Highlight; }
+  [data-dcc-host] [data-dcc-slot="panel"] { border-color: CanvasText; }
+}
