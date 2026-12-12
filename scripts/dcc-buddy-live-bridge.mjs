@@ -191,7 +191,7 @@ function discoverHostBackendModels(backend = 'claude-code') {
 }
 
 const DEFAULT_RUNTIME_CONFIG = {
-  agentName: 'Voxy',
+  agentName: 'DCC Buddy',
   backend: 'claude-code',
   replyLanguage: 'zh-CN',
   studioWorkspaceDir: ARTIFACT_DIR.replace(/\\/g, '/'),
@@ -252,7 +252,7 @@ function loadRuntimeConfig() {
         ? parsed.replyLanguage
         : 'zh-CN';
       return {
-        agentName: String(parsed.agentName || 'Voxy').trim() || 'Voxy',
+        agentName: String(parsed.agentName || 'DCC Buddy').trim() || 'DCC Buddy',
         backend: parsed.backend === 'codex' ? 'codex' : 'claude-code',
         replyLanguage,
         studioWorkspaceDir:
@@ -307,7 +307,7 @@ async function saveRuntimeConfig(patch = {}) {
       ? { ...(prev.dccAppPaths || {}), ...patch.dccAppPaths }
       : prev.dccAppPaths || {};
   const next = {
-    agentName: String(patch.agentName ?? prev.agentName).trim() || 'Voxy',
+    agentName: String(patch.agentName ?? prev.agentName).trim() || 'DCC Buddy',
     backend: nextBackend,
     replyLanguage: nextReplyLanguage,
     studioWorkspaceDir:
@@ -395,7 +395,7 @@ function syncPersonalSoulLanguageBlock(cfg) {
   try {
     const soulDir = path.join(CUEMESH_DATA_DIR, 'personal', 'voxy-lead');
     fs.mkdirSync(soulDir, { recursive: true });
-    const displayName = String(cfg.agentName || 'Voxy').trim() || 'Voxy';
+    const displayName = String(cfg.agentName || 'DCC Buddy').trim() || 'DCC Buddy';
 
     // 1. Keep IDENTITY.md `- **Name**: <agentName>` synchronized whenever agentName is customized!
     const identityPath = path.join(soulDir, 'IDENTITY.md');
@@ -5688,6 +5688,7 @@ function resolveDccmcpBinary() {
   const candidates = [
     process.env.DCCMCP_BIN,
     path.join(localApp, 'dcc-mcp', 'bin', 'dccmcp.exe'),
+    path.join(localApp, 'DCC Buddy', 'dccmcp.exe'),
     path.join(localApp, 'dcc-mcp Desktop', 'dccmcp.exe'),
     path.join(WORKSPACE_ROOT, 'src-tauri', 'binaries', 'dccmcp-x86_64-pc-windows-msvc.exe'),
     path.join(home, '.local', 'bin', 'dccmcp.exe'),
@@ -6729,7 +6730,7 @@ async function curateRealFeedItems(prefs) {
         metrics: {
           stars,
           language: lang,
-          source: `${loadRuntimeConfig().agentName || 'Voxy'} Proposal`,
+          source: `${loadRuntimeConfig().agentName || 'DCC Buddy'} Proposal`,
         },
         actionKind: 'do_it',
         actionLabel: "Let's do it",
@@ -6834,7 +6835,7 @@ async function getLiveCuratedFeed({ force = false } = {}) {
         cached?.preferences?.prompt === prefs.prompt
       ) {
         const likedSet = new Set(prefs.likedIds || []);
-        const activeAgentName = loadRuntimeConfig().agentName || 'Voxy';
+        const activeAgentName = loadRuntimeConfig().agentName || 'DCC Buddy';
         return {
           ...cached,
           preferences: prefs,

@@ -1,4 +1,4 @@
-# Stage DCC Assistant in a portable Desktop preview
+# Stage DCC Buddy web files in a portable desktop preview
 
 This is an opt-in **build-time** consumer of a static ZIP from
 [dcc-mcp/dcc-assistant](https://github.com/dcc-mcp/dcc-assistant). It adds the

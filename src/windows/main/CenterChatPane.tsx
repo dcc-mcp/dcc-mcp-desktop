@@ -1,4 +1,5 @@
 import { ConversationGallery } from '../../components/ConversationGallery';
+import { SessionImageGallery } from '../../components/SessionImageGallery';
 import '../../vendor/conversation/conversation.css';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -25,7 +26,6 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
-  Terminal,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -46,11 +46,10 @@ import {
   RichMarkdown,
 } from '../../components/RichMarkdown';
 import { AgentPresenceStatus } from '@auroraview/agent-ui';
-import {
-  resolveMuseMicroStatus,
-  resolveMusePresencePhase,
-  VoxyAvatar,
-} from '../../components/VoxyMascot';
+import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
+import { AssistantAvatar } from '../../components/AssistantAvatar';
+import { selectTurnAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
+import { useShallow } from 'zustand/react/shallow';
 import {
   resolveBotEmblemStyle,
   resolveEffectiveLayoutConfig,
@@ -64,6 +63,7 @@ import {
 } from '../../stores/useWorkbenchStore';
 import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { HybridComposer } from './HybridComposer';
+import type { SubmitMode } from '../../platform/dockTheme';
 import { isProactiveTurn } from '../../lib/autonomy';
 import { classifyTurnFailure } from '../../lib/threadLifecycle';
 
@@ -98,24 +98,6 @@ function formatSourceBadge(
   return { label: source };
 }
 
-function resolveAssistantSurfaceClass(chatSkin: ChatSkinId): string {
-  switch (chatSkin) {
-    case 'muse-calm':
-      return 'border-0 bg-transparent px-1 py-1.5';
-    case 'codex-minimal':
-      return 'border-0 bg-transparent px-1 py-1';
-    case 'graphite-dcc':
-      return 'rounded-[10px] border border-[var(--dcc-card-border)] border-l-2 border-l-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-4 py-3';
-    case 'compact-td':
-      return 'rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5';
-    case 'warm-editorial':
-      return 'rounded-[16px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3.5 sm:px-5';
-    case 'antigravity-studio':
-    default:
-      return 'rounded-[16px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3.5 sm:px-5 sm:py-4';
-  }
-}
-
 function resolveUserBubbleClass(chatSkin: ChatSkinId): string {
   switch (chatSkin) {
     case 'muse-calm':
@@ -135,12 +117,20 @@ function resolveUserBubbleClass(chatSkin: ChatSkinId): string {
 
 const TurnItem = memo(function TurnItem({
   turn,
+  sessionId,
   showTimestamp,
+  livePortrait,
 }: {
+  livePortrait: boolean;
   turn: ChatTurn;
+  sessionId: string;
   showTimestamp: boolean;
 }) {
   const { t } = useTranslation();
+  const appearance = useWorkbenchStore(useShallow((state) => selectTurnAppearance(state, turn, sessionId)));
+  const agentName = useWorkbenchStore((state) => turn.agentId === state.leadAgentId
+    ? resolveAgentDisplayName(state)
+    : state.cuemeshAgents.find((agent) => agent.id === turn.agentId)?.name || turn.agentId);
   const {
     chatSkin,
     reasoningDisplayMode,
@@ -159,7 +149,25 @@ const TurnItem = memo(function TurnItem({
     retryFailedTurn,
     startFreshSession,
     showToast,
-  } = useWorkbenchStore();
+  } = useWorkbenchStore(useShallow((state) => ({
+    chatSkin: state.chatSkin,
+    reasoningDisplayMode: state.reasoningDisplayMode,
+    instances: state.instances,
+    setComposerText: state.setComposerText,
+    setQuotedSelection: state.setQuotedSelection,
+    openFileInRightPane: state.openFileInRightPane,
+    openMediaInRightPane: state.openMediaInRightPane,
+    openBrowserTab: state.openBrowserTab,
+    openReportTab: state.openReportTab,
+    openDccSetupDrawer: state.openDccSetupDrawer,
+    captureBrowserImageToChat: state.captureBrowserImageToChat,
+    setLightboxImageUrl: state.setLightboxImageUrl,
+    triggerDccDeepLink: state.triggerDccDeepLink,
+    sendPrompt: state.sendPrompt,
+    retryFailedTurn: state.retryFailedTurn,
+    startFreshSession: state.startFreshSession,
+    showToast: state.showToast,
+  })));
 
   const [copiedKind, setCopiedKind] = useState<'reply' | 'thought' | 'user' | null>(null);
   const classifiedFailure = useMemo(
@@ -174,6 +182,10 @@ const TurnItem = memo(function TurnItem({
     [turn.userText],
   );
 
+  const inlinePictures = useMemo(() => turn.imageRefs.length
+    ? turn.imageRefs.map((image) => ({ src: image.dataUrl, alt: image.name }))
+    : turn.userPictures ?? [], [turn.imageRefs, turn.userPictures]);
+  const referenceIds = turn.referenceImageIds ?? [];
   const [speakingReply, setSpeakingReply] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
@@ -237,7 +249,7 @@ const TurnItem = memo(function TurnItem({
       )}
 
       {/* 1. User Message Card (Skin-aware tail geometry + clean RichMarkdown + Antigravity side quick-actions) */}
-      {(cleanUserText || turn.imageRefs.length > 0) && (
+      {(cleanUserText || inlinePictures.length > 0 || referenceIds.length > 0) && (
         <div className="group/user flex flex-col items-end gap-1.5">
           {sourceBadge && (
             <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[var(--dcc-secondary)]">
@@ -253,11 +265,14 @@ const TurnItem = memo(function TurnItem({
             </div>
           )}
 
-          {turn.imageRefs.length > 0 && (
-            <div className="w-full max-w-[min(86%,32rem)]">
-              <ConversationGallery pictures={turn.imageRefs.map(image => ({ src: image.dataUrl, alt: image.name }))}
-                actions={({ src, alt }) => <button type="button"
-                  onClick={() => openMediaInRightPane(src, alt, 'image')}>右侧对比</button>} />
+          {(inlinePictures.length > 0 || referenceIds.length > 0) && (
+            <div className="dcc-user-images w-full min-w-0 max-w-[min(92%,40rem)]">
+              {inlinePictures.length > 0
+                ? <ConversationGallery pictures={inlinePictures}
+                    actions={({ src, alt }) => <button type="button"
+                      onClick={() => openMediaInRightPane(src, alt, 'image')}>{t('chat.compareImage')}</button>} />
+                : <SessionImageGallery key={JSON.stringify([sessionId, referenceIds])} sessionId={sessionId}
+                    ids={referenceIds} compare={(src, alt) => openMediaInRightPane(src, alt, 'image')} />}
             </div>
           )}
 
@@ -345,7 +360,7 @@ const TurnItem = memo(function TurnItem({
 
             <div
               style={{ borderRadius: 'var(--dcc-user-radius, 16px)' }}
-              className={`min-w-0 ${resolveUserBubbleClass(chatSkin)}`}
+              data-dcc-slot="message" className={`min-w-0 ${resolveUserBubbleClass(chatSkin)}`}
             >
               <RichMarkdown
                 content={cleanUserText}
@@ -380,7 +395,14 @@ const TurnItem = memo(function TurnItem({
       )}
 
       {/* 2. Assistant Turn — IM Typing Bubble (`hidden`) or Collapsible Activity Trace (`minimal`/`steps_only`/`expanded`) */}
-      <div className="space-y-1.5">
+      <div className="min-w-0 space-y-1.5">
+        <div className="flex min-w-0 items-center gap-2 text-[12px] leading-4 text-[var(--dcc-secondary)]">
+          <AssistantAvatar {...appearance} size={livePortrait ? 36 : 28} animate={livePortrait} history={!turn.streaming} className="shrink-0 object-contain" />
+          <span className="min-w-0 truncate font-medium">{agentName}</span>
+          {turn.streaming && appearance.state !== 'idle' && (
+            <span className="shrink-0 whitespace-nowrap">{t(`personaStatus.${appearance.state}`)}</span>
+          )}
+        </div>
         {reasoningDisplayMode === 'hidden' ? (
           turn.streaming && !turn.replyMarkdown && !turn.errorText ? (
             <div
@@ -419,18 +441,19 @@ const TurnItem = memo(function TurnItem({
             thoughtDurationSec={turn.thoughtDurationSec}
             steps={turn.steps}
             streaming={turn.streaming}
-            hasReplyText={Boolean(turn.replyMarkdown)}
+            hasReplyText={Boolean(turn.replyMarkdown || turn.replyPictures?.length)}
             displayMode={reasoningDisplayMode}
             onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
             onOpenWebLink={(url, label) => openBrowserTab(url, label)}
           />
         )}
 
-        {(Boolean(turn.replyMarkdown) || Boolean(turn.errorText)) && (
-          <div className={`min-w-0 ${resolveAssistantSurfaceClass(chatSkin)}`}>
-            {turn.replyMarkdown && (
+        {(Boolean(turn.replyMarkdown) || Boolean(turn.replyPictures?.length) || Boolean(turn.errorText)) && (
+          <div data-dcc-slot="reply" className="min-w-0 max-w-[76ch] py-1">
+            {Boolean(turn.replyMarkdown || turn.replyPictures?.length) && (
               <RichMarkdown
                 content={turn.replyMarkdown}
+                pictures={turn.replyPictures}
                 streaming={turn.streaming}
                 onOpenFile={async (filePath) => {
                   const media = resolvePreviewableMediaUrl(filePath);
@@ -652,12 +675,15 @@ const TurnItem = memo(function TurnItem({
   );
 });
 
-export function CenterChatPane() {
+export function CenterChatPane({ embedded = false, submitMode, bottomDock }: {
+  embedded?: boolean;
+  submitMode?: SubmitMode;
+  bottomDock?: boolean;
+} = {}) {
   const { t } = useTranslation();
   const {
     workspaceMode,
     layoutOverrides,
-    skin,
     chatSkin,
     oraPhase,
     threads,
@@ -716,6 +742,7 @@ export function CenterChatPane() {
     [cuemeshAgents, activeAgentId],
   );
   const isSpecialistActive = Boolean(activeAgentObj && activeAgentObj.id !== leadAgentId);
+  const chatAgentId = activeAgentObj?.id || activeThread?.agentId || leadAgentId;
   const turns = useMemo(
     () => (activeThread?.turns ?? []).filter((turn) => !isProactiveTurn(turn)),
     [activeThread?.turns],
@@ -729,16 +756,8 @@ export function CenterChatPane() {
   const isAgentActive = Boolean(
     activeThread?.running || latestTurn?.streaming || oraPhase !== 'idle' || activeLanes.length > 0,
   );
-  const museStatus = useMemo(
-    () =>
-      resolveMuseMicroStatus({
-        running: Boolean(activeThread?.running),
-        oraPhase,
-        latestTurn,
-        activeLanes,
-      }),
-    [activeThread?.running, oraPhase, latestTurn, activeLanes],
-  );
+  const appearance = useWorkbenchAppearance(chatAgentId);
+  const museStatus = resolveMuseMicroStatus(appearance.state, isSideChat ? 0 : activeLanes.length);
   const agentDisplayName = resolveAgentDisplayName({
     runtimeConfig,
     personalMemory,
@@ -860,9 +879,9 @@ export function CenterChatPane() {
   );
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
-      {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Codex + Dots Thread Bar */}
-      {effectiveLayout.minimalPersonalHeader ? (
+    <main className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
+      {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
+      {embedded ? null : effectiveLayout.minimalPersonalHeader ? (
         <header className="grid h-[58px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           {/* Left: Clean Sidebar Toggle + Back to Main Chat when inside a Side Chat */}
           <div className="flex min-w-0 items-center gap-1.5">
@@ -906,7 +925,7 @@ export function CenterChatPane() {
                       : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
                 }`}
               >
-                <VoxyAvatar skin={skin} size={26} animated active={isAgentActive} />
+                <AssistantAvatar {...appearance} size={34} animate={chatAgentId === leadAgentId} />
               </span>
               <span
                 className={`absolute bottom-0 right-0 h-2 w-2 rounded-full border-[1.5px] border-[var(--dcc-canvas)] ${
@@ -925,7 +944,7 @@ export function CenterChatPane() {
               {museStatus ? (
                 <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
                   <AgentPresenceStatus
-                    phase={resolveMusePresencePhase(museStatus)}
+                    phase={museStatus.phase}
                     detail={museStatus.label}
                     className="!px-2 !py-[1px] !text-[10px]"
                   />
@@ -1002,9 +1021,9 @@ export function CenterChatPane() {
               title="点击展开/收起 Bot 详情与系统指令 (Ctrl+Shift+I)"
               className="group flex min-w-0 items-center gap-2.5 rounded-[10px] px-2 py-1 text-left transition-colors hover:bg-[var(--dcc-hover)]"
             >
-              {!isSpecialistActive && !effectiveLayout.showBotGeometricAvatars ? (
+              {!isSpecialistActive || activeAgentObj?.avatar || !effectiveLayout.showBotGeometricAvatars ? (
                 <span className="grid h-[32px] w-[32px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                  <VoxyAvatar skin={skin} size={23} animated active={isAgentActive} />
+                  <AssistantAvatar {...appearance} size={30} />
                 </span>
               ) : (
                 <BotGeometricAvatar
@@ -1095,24 +1114,17 @@ export function CenterChatPane() {
               onClick={() => setAgentProfileOpen(!agentProfileOpen)}
               className="flex min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-1 text-left transition-colors hover:bg-[var(--dcc-hover)]"
             >
-              {isSideChat ? (
-                <Terminal size={14} className="shrink-0 text-[var(--dcc-muted)]" />
-              ) : (
-                <span className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                  <VoxyAvatar skin={skin} size={16} animated active={isAgentActive} />
+              <AssistantAvatar {...appearance} size={36}
+                animate={chatAgentId === leadAgentId && (sidebarCollapsed || isSideChat)} />
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate text-[14px] font-semibold leading-5 text-[var(--dcc-text)]">
+                  {isSideChat ? activeThread?.title || '会话线程' : agentDisplayName}
                 </span>
-              )}
-              <span className="truncate text-[13px] font-semibold text-[var(--dcc-text)]">
-                {isSideChat ? activeThread?.title || '会话线程' : `${agentDisplayName} · Dots`}
+                <span data-testid="voxy-muse-micro-status" data-dcc-status={appearance.state}
+                  className="truncate text-[12px] leading-4 text-[var(--dcc-secondary)]">
+                  {museStatus?.label ?? t('personaStatus.idle')}
+                </span>
               </span>
-              {museStatus && (
-                <span
-                  data-testid="voxy-muse-micro-status"
-                  className="hidden shrink-0 rounded-full bg-[var(--dcc-card)] px-2 py-0.5 text-[10.5px] text-[var(--dcc-secondary)] sm:inline"
-                >
-                  {museStatus.label}
-                </span>
-              )}
             </button>
 
             {isSideChat && activeThread && (
@@ -1157,14 +1169,14 @@ export function CenterChatPane() {
             <button
               type="button"
               onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-              title="打开 Dots 伴随体面板 (Ctrl+Shift+I)"
+              title="打开个人助理面板 (Ctrl+Shift+I)"
               className={`hidden h-[27px] items-center gap-1 rounded-full border px-2.5 text-[11px] transition-colors md:inline-flex ${
                 agentProfileOpen
                   ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                   : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              <span>Dots</span>
+              <span>个人助理</span>
             </button>
 
             <button
@@ -1222,7 +1234,7 @@ export function CenterChatPane() {
                       : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
                 }`}
               >
-                <VoxyAvatar skin={skin} size={31} animated active={isAgentActive} />
+                <AssistantAvatar {...appearance} size={40} animate={chatAgentId === leadAgentId} />
               </span>
               <span
                 className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--dcc-canvas)] ${
@@ -1239,7 +1251,7 @@ export function CenterChatPane() {
               {museStatus ? (
                 <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
                   <AgentPresenceStatus
-                    phase={resolveMusePresencePhase(museStatus)}
+                    phase={museStatus.phase}
                     detail={museStatus.label}
                     className="!px-2 !py-[1px] !text-[10.5px]"
                   />
@@ -1295,11 +1307,12 @@ export function CenterChatPane() {
       {/* Single Infinite Personal Conversation Stream (Fluid Responsive Widths + ZERO Horizontal Scrollbar!) */}
       <div
         ref={scrollRef}
-        className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 sm:px-5 sm:py-5 lg:px-7"
+        data-dcc-slot="thread"
+        className="dcc-chat-scroll flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 sm:px-5 sm:py-5 lg:px-7"
       >
         <div
           ref={contentRef}
-          className={`mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px] 2xl:max-w-[1000px] ${
+          className={`dcc-chat-turns mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px] 2xl:max-w-[1000px] ${
             chatSkin === 'compact-td' ? 'space-y-3.5' : 'space-y-5'
           }`}
         >
@@ -1343,18 +1356,18 @@ export function CenterChatPane() {
           )}
 
           {turns.length === 0 && (
-            <div className="flex flex-col items-center justify-center pt-10 pb-6 text-center">
+            <div className="dcc-chat-welcome flex flex-col items-center justify-center pt-10 pb-6 text-center">
               <div className="mb-3 grid h-[52px] w-[52px] place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                <VoxyAvatar skin={skin} size={32} />
+                <AssistantAvatar {...appearance} state="idle" size={50} />
               </div>
               <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
-                你好，我是 {agentDisplayName}
+                你好，我是 {isSpecialistActive ? activeAgentObj?.name : agentDisplayName}
               </h1>
               <p className="mt-1.5 max-w-[460px] text-[13.5px] leading-[1.6] text-[var(--dcc-secondary)]">
                 你的跨端个人 AI 助手。由 DCC-MCP 网关动态识别本机与局域网的 40+ 款创作软件，点击消息中的链接或报告将优先在右侧内置容器中对照展示。
               </p>
 
-              <div className="mt-6 grid w-full max-w-[660px] gap-2.5 sm:grid-cols-3">
+              <div className="dcc-chat-suggestions mt-6 grid w-full max-w-[660px] gap-2.5 sm:grid-cols-3">
                 {starters.map((item) => (
                   <button
                     key={item.title}
@@ -1377,7 +1390,8 @@ export function CenterChatPane() {
           {turns.map((turn, idx) => {
             const prevTs = idx > 0 ? turns[idx - 1]?.timestamp : '';
             const showTimestamp = idx === 0 || (Boolean(turn.timestamp) && turn.timestamp !== prevTs);
-            return <TurnItem key={turn.id} turn={turn} showTimestamp={showTimestamp} />;
+            return <TurnItem key={turn.id} turn={turn} sessionId={activeSessionId} showTimestamp={showTimestamp}
+              livePortrait={turn === latestTurn && turn.streaming && turn.agentId === leadAgentId} />;
           })}
 
           {pendingApprovals.length > 0 && activeSessionId && (
@@ -1398,7 +1412,7 @@ export function CenterChatPane() {
       </div>
 
       {/* Bottom Calm Composer */}
-      <HybridComposer />
+      <HybridComposer embedded={embedded} submitMode={submitMode} bottomDock={bottomDock} />
     </main>
   );
 }

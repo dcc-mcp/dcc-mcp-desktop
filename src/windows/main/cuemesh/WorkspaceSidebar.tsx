@@ -2,6 +2,7 @@ import { MessageSquare, Pin, Plus, Search, Send } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { pinMainAgentFirst } from './agentOrdering';
 import AgentAvatar from './Avatar';
+import type { PersonaState } from '../../../vendor/conversation/Persona';
 import { hasRuntimeProvider, supportsCueMeshConversation } from './chatRequests';
 import type { Agent, AgentRuntime, Session } from './client';
 
@@ -23,6 +24,7 @@ export interface WorkspaceSidebarProps {
   navigationLocked?: boolean;
   connected: boolean;
   workingAgentIds: ReadonlySet<string>;
+  activity?: PersonaState;
   tools: ReactNode;
   onDesktopNavigate?: (route: DesktopRoute) => void;
   onSelectMainAgent?: (agent: Agent) => void;
@@ -38,7 +40,7 @@ export interface WorkspaceSidebarProps {
 }
 
 export default function WorkspaceSidebar({ agents, runtimes, mainAgentId, agentId, sessions, sessionId, query, locked, navigationLocked = locked,
-  subagentSessionIds, workbuddyLocalAgentIds, connected, workingAgentIds, tools, onDesktopNavigate, onSelectMainAgent,
+  subagentSessionIds, workbuddyLocalAgentIds, connected, workingAgentIds, activity, tools, onDesktopNavigate, onSelectMainAgent,
   onForkAgent, forkAgentAvailability = 'unknown', forkAgentPending = false, forkAgentDisabled = false,
   forkAgentDisabledReason, onSearch, onAgent, onSession, onNew }: WorkspaceSidebarProps) {
   const [searchOpen, setSearchOpen] = useState(false);
@@ -87,7 +89,8 @@ export default function WorkspaceSidebar({ agents, runtimes, mainAgentId, agentI
             && workbuddyLocalAgentIds.has(mainAgent.id) ? 'true' : undefined}
           aria-current={mainAgent.id === agentId || undefined} disabled={navigationLocked} onClick={() => onAgent(mainAgent)}>
           <span className="cm-main-agent-avatar">
-            <AgentAvatar avatar={mainAgent.avatar} working={workingAgentIds.has(mainAgent.id)} />
+            <AgentAvatar animate identity={mainAgent} avatar={mainAgent.avatar} working={workingAgentIds.has(mainAgent.id)}
+              state={mainAgent.id === agentId ? activity : 'idle'} />
           </span>
           <span className="cm-main-agent-copy">
             <strong title={mainAgent.name || mainAgent.id}>{mainAgent.name || mainAgent.id}</strong>
@@ -136,7 +139,7 @@ export default function WorkspaceSidebar({ agents, runtimes, mainAgentId, agentI
             data-local-connector={isWorkBuddyLocal ? 'true' : undefined}
             aria-label={isWorkBuddyLocal ? `${agent.name || agent.id}，打开连接与文本提交面板` : undefined}
             aria-current={agent.id === agentId || undefined} disabled={locked} onClick={() => onAgent(agent)}>
-            <span className="cm-roster-avatar"><AgentAvatar avatar={agent.avatar} working={working} /></span>
+            <span className="cm-roster-avatar"><AgentAvatar identity={agent} avatar={agent.avatar} working={working} state={agent.id === agentId ? activity : 'idle'} /></span>
             <span className="cm-roster-identity">
               <strong title={agent.name || agent.id}>{agent.name || agent.id}</strong>
               <small className="cm-roster-meta">

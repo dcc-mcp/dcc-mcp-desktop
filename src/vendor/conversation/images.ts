@@ -12,9 +12,9 @@ export interface Picture {
 
 const prefixes = { 'image/png': 'iVBORw0KGgo', 'image/jpeg': '/9j/', 'image/webp': 'UklGR' };
 
-export function publishedPictures(value: unknown): Picture[] {
+export function publishedImages(value: unknown): PublishedImage[] {
   if (!Array.isArray(value)) return [];
-  const result: Picture[] = [];
+  const result: PublishedImage[] = [];
   let remaining = 8 * 1024 * 1024;
   for (const image of value.slice(0, 12)) {
     if (!image || typeof image !== 'object') continue;
@@ -24,10 +24,14 @@ export function publishedPictures(value: unknown): Picture[] {
         !data.startsWith(prefixes[mimeType as PublishedImage['mimeType']]) ||
         data.length % 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) continue;
     remaining -= data.length;
-    result.push({ src: 'data:' + mimeType + ';base64,' + data,
-      alt: typeof name === 'string' && name.trim() ? name.trim().slice(0, 180) : '图片 ' + (result.length + 1) });
+    result.push({ mimeType: mimeType as PublishedImage['mimeType'], data,
+      name: typeof name === 'string' && name.trim() ? name.trim().slice(0, 180) : '图片 ' + (result.length + 1) });
   }
   return result;
+}
+
+export function publishedPictures(value: unknown): Picture[] {
+  return publishedImages(value).map(({mimeType, data, name}) => ({src: 'data:' + mimeType + ';base64,' + data, alt: name}));
 }
 
 export function imageShape(width: number, height: number) {

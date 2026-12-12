@@ -57,7 +57,7 @@ test('en-US, zh-CN, and ja-JP locale catalogs share exact keys for managed names
     ]),
   );
 
-  const managedNamespaces = ['viewport', 'feed', 'composer', 'mobileAccess', 'cloudRelay'];
+  const managedNamespaces = ['portraitMotion', 'viewport', 'feed', 'composer', 'mobileAccess', 'cloudRelay'];
   for (const ns of managedNamespaces) {
     const enKeys = Object.keys(catalogs['en-US'][ns] ?? {}).sort();
     assert.ok(enKeys.length > 0, `en-US.json must define namespace "${ns}"`);

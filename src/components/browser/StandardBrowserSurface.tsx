@@ -18,10 +18,11 @@ import {
   formatBrowserAnnotationMessage,
   type BrowserElementAnnotation,
 } from '../../lib/richRefs';
-import { VoxyAvatar } from '../VoxyMascot';
+import { WorkbenchAvatar } from '../WorkbenchAvatar';
 import {
   type BrowserAuthLiveStatus,
   embeddedBrowserAction,
+  BROWSER_PROFILE_DISPLAY_PATH,
   fetchBrowserAuthLiveStatus,
   isTauriRuntime,
   launchSharedCdpBrowser,
@@ -71,7 +72,6 @@ export function StandardBrowserSurface({
   const { t } = useTranslation();
   const {
     theme,
-    skin,
     rightPaneCollapsed,
     runtimeConfig,
     composerText,
@@ -449,7 +449,7 @@ export function StandardBrowserSurface({
                   </span>
                 </div>
                 <div className="mt-0.5 truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                  {authStatus?.webviewProfileDir || '~/.dcc-buddy/browser-profile'}
+                  {BROWSER_PROFILE_DISPLAY_PATH}
                 </div>
               </div>
 
@@ -551,7 +551,7 @@ export function StandardBrowserSurface({
           >
             <div className="flex items-center gap-3">
               <div className="dcc-mascot-float grid h-9 w-9 shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                <VoxyAvatar skin={skin} size={22} animated active={pageLoading} />
+                <WorkbenchAvatar size={22} live={false} />
               </div>
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="truncate text-[12px] font-medium text-[var(--dcc-secondary)]">

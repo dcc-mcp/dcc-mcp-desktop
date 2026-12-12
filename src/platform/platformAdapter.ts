@@ -141,7 +141,7 @@ export function detectPlatformCapabilities(viewportWidth?: number): PlatformCapa
 
   if (typeof window !== 'undefined') {
     const qs = new URLSearchParams(window.location.search);
-    const surface = (qs.get('surface') || '').toLowerCase();
+    const surface = (qs.get('surface') || '').trim().toLowerCase();
     isAuroraDock =
       Boolean((qs.get('dccHost') || '').trim()) ||
       surface === 'auroraview' ||

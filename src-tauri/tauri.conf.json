@@ -80,8 +80,8 @@
     "targets": "all",
     "publisher": "DCC-MCP",
     "category": "DeveloperTool",
-    "shortDescription": "Local DCC-MCP gateway control plane",
-    "longDescription": "A local desktop control plane for routing AI agents to DCC applications through the dcc-mcp gateway.",
+    "shortDescription": "DCC Buddy for desktop",
+    "longDescription": "DCC Buddy connects personal assistants to DCC applications through the DCC-MCP gateway.",
     "copyright": "Copyright © 2026 DCC-MCP",
     "createUpdaterArtifacts": true,
     "icon": [

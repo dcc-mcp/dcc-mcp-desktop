@@ -4,6 +4,15 @@
  * and Start Fresh keyboard shortcut matching.
  */
 
+import type { ChatTurn, WorkbenchThread } from '../types/workbench';
+
+/** Retiring one lane must leave any other streaming turn active. */
+export function updateThreadTurns(thread: WorkbenchThread, turns: ChatTurn[]): WorkbenchThread {
+  const remaining = turns.find((turn) => turn.streaming && turn.runId === thread.activeRunId)
+    ?? turns.find((turn) => turn.streaming);
+  return { ...thread, turns, running: !!remaining, activeRunId: remaining?.runId };
+}
+
 export const DRAFT_THREAD_PREFIX = 'draft:';
 export const STOP_REPEAT_GUARD_MS = 1_000;
 

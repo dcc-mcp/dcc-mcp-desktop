@@ -1,7 +1,20 @@
+import type { Picture } from '../vendor/conversation/images';
+import type { PersonaState } from '../vendor/conversation/Persona';
+
 export const VOXY_SKINS = [
   'classic', 'fold', 'chick', 'model', 'rig', 'skin', 'anim', 'param', 'lookdev', 'code',
 ] as const;
 export type VoxySkin = (typeof VOXY_SKINS)[number];
+
+export interface AssistantAppearance {
+  skin: VoxySkin;
+  avatar?: string | null;
+  state: PersonaState;
+}
+
+export type CompanionIpcEvent = BuddyIpcEvent
+  | { type: 'assistant_requested' }
+  | { type: 'assistant_changed'; appearance: AssistantAppearance; revision: number };
 
 export function isVoxySkin(value: unknown): value is VoxySkin {
   return VOXY_SKINS.some((id) => id === value);
@@ -82,8 +95,16 @@ export interface CaptureGateAck {
   layers_cleared: boolean;
 }
 
-export interface CueMeshAgentProfile {
+/** CueMesh 0.8 separates admission from runtime discovery. Older servers omit these fields. */
+export interface CueMeshAgentAdmission {
+  can_chat?: boolean;
+  available?: boolean;
+  available_pending?: boolean;
+}
+
+export interface CueMeshAgentProfile extends CueMeshAgentAdmission {
   id: string;
+  profile?: string;
   type?: string;
   name: string;
   provider: string | null;
@@ -256,6 +277,9 @@ export interface ChatTurn {
   quotedText?: string;
   fileRefs: AttachedFileRef[];
   imageRefs: AttachedImageRef[];
+  referenceImageIds?: string[];
+  userPictures?: Picture[];
+  replyPictures?: Picture[];
   feedRefs?: AttachedFeedRef[];
   dccRefs: string[];
   skillChips: string[];

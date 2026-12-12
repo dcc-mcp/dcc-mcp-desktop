@@ -245,7 +245,7 @@ pub async fn get_ecosystem_status(
         },
         buddy: ServiceProbe {
             id: "agent-buddy".to_string(),
-            name: "Agent Buddy".to_string(),
+            name: "DCC Buddy".to_string(),
             online: buddy_online,
             endpoint: buddy_endpoint,
             version: buddy_version,
@@ -292,7 +292,7 @@ pub async fn start_ecosystem_service(
                 .await
                 .map_err(|error| format!("Companion daemon startup failed to join: {error}"))??;
             Ok(format!(
-                "Agent Buddy daemon running ({})",
+                "DCC Buddy daemon running ({})",
                 status.http_addr.unwrap_or(status.endpoint)
             ))
         }

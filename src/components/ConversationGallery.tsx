@@ -2,7 +2,7 @@ import type { ComponentProps } from 'react';
 import { useOverlayOcclusion } from '../lib/useOverlayOcclusion';
 import { Gallery, PreviewGuard } from '../vendor/conversation/Gallery';
 
-function NativePreviewGuard() {
+export function NativePreviewGuard() {
   useOverlayOcclusion(true);
   return null;
 }
