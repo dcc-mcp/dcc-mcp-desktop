@@ -33,7 +33,9 @@ mod workbench_bridge;
 use embedded_assistant::preview::restrict_invoke;
 
 #[cfg(not(windows))]
-fn restrict_invoke<F>(handler: F) -> F {
+fn restrict_invoke(
+    handler: impl Fn(tauri::ipc::Invoke<Wry>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<Wry>) -> bool + Send + Sync + 'static {
     handler
 }
 
