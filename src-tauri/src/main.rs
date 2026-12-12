@@ -64,10 +64,34 @@ struct StartupTiming {
 enum StartupSignal {
     Committed,
     LoadFailed,
+    Watchdog,
 }
 
 struct StartupRevealState {
     signal: mpsc::SyncSender<StartupSignal>,
+    fallback: std::sync::Mutex<StartupFallback>,
+}
+
+#[derive(Default)]
+struct StartupFallback {
+    document_loaded: bool,
+    expired: bool,
+}
+
+impl StartupRevealState {
+    // The watchdog may expose index.html's existing #desktop-startup, but
+    // never an empty WebView2 controller. Load and timeout can arrive in
+    // either order, including a load before Tauri calls setup.
+    fn update_fallback(&self, update: impl FnOnce(&mut StartupFallback)) {
+        let mut fallback = self
+            .fallback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        update(&mut fallback);
+        if fallback.document_loaded && fallback.expired {
+            let _ = self.signal.try_send(StartupSignal::Watchdog);
+        }
+    }
 }
 
 // WebView2 pumps native messages while creating a controller. Keep the
@@ -87,14 +111,16 @@ impl DeferredWebviews {
     }
 }
 
-// Tauri creates the configured WebViews before calling setup. WebView2 can
-// deliver main's IPC while it pumps messages to create the remaining windows.
+// Tauri creates main before setup, so register the IPC receiver at build time.
 fn register_startup_reveal<R: tauri::Runtime>(
     builder: tauri::Builder<R>,
 ) -> (tauri::Builder<R>, mpsc::Receiver<StartupSignal>) {
     let (signal, receiver) = mpsc::sync_channel(1);
     let builder = builder
-        .manage(StartupRevealState { signal })
+        .manage(StartupRevealState {
+            signal,
+            fallback: Default::default(),
+        })
         .manage(DeferredWebviews(tokio::sync::Semaphore::new(0)));
     (builder, receiver)
 }
@@ -121,27 +147,24 @@ fn complete_startup(
     let _ = state.signal.try_send(signal);
 }
 
-fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: Option<StartupSignal>) {
+fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSignal) {
     if desktop_lifecycle::is_exiting(app) {
         return;
     }
-    if let Some(window) = app.get_window("main") {
-        if window.is_minimized().unwrap_or(false) {
-            let _ = window.unminimize();
-        }
+    if let Some(window) = app
+        .get_window("main")
+        .filter(|w| !w.is_visible().unwrap_or(false))
+    {
         if window.show().is_ok() {
             startup_milestone(match signal {
-                Some(StartupSignal::Committed) => "main window revealed by frontend",
-                Some(StartupSignal::LoadFailed) => "main window revealed after frontend error",
-                None => "main window revealed by watchdog",
+                StartupSignal::Committed => "main window revealed by frontend",
+                StartupSignal::LoadFailed => "main window revealed after frontend error",
+                StartupSignal::Watchdog => "main window revealed by watchdog",
             });
+            let _ = window.set_focus();
         } else {
             startup_milestone("main window show failed");
         }
-        let _ = window.set_focus();
-    }
-    if let Some(splash) = app.get_webview_window("splashscreen") {
-        let _ = splash.close();
     }
     // The single startup receiver reaches this point once, including on error
     // or watchdog timeout. No auxiliary WebView is created just by releasing it.
@@ -155,16 +178,20 @@ fn await_startup_reveal<R: tauri::Runtime>(
     startup_milestone("main window setup ready");
     // A single receiver owns both the normal reveal and the watchdog fallback.
     if let Ok(signal) = receiver.try_recv() {
-        reveal_main_window(app, Some(signal));
+        reveal_main_window(app, signal);
         return;
     }
     let app = app.clone();
     std::thread::spawn(move || {
         let signal = match receiver.recv_timeout(Duration::from_secs(6)) {
-            Ok(signal) => Some(signal),
+            Ok(signal) => signal,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 startup_milestone("main window watchdog expired");
-                None
+                app.state::<StartupRevealState>()
+                    .update_fallback(|fallback| fallback.expired = true);
+                // A late frontend signal can still win before document load.
+                let Ok(signal) = receiver.recv() else { return };
+                signal
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         };
@@ -270,7 +297,6 @@ fn run() {
             tauri::plugin::Builder::<Wry>::new("startup-milestones")
                 .on_webview_ready(|webview| match webview.label() {
                     "main" => startup_milestone("main webview created"),
-                    "splashscreen" => startup_milestone("splashscreen webview created"),
                     "tray" => startup_milestone("tray webview created"),
                     "pet" => startup_milestone("pet webview created"),
                     _ => {}
@@ -295,6 +321,12 @@ fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_page_load(|webview, payload| {
             if webview.label() == "main" {
+                webview
+                    .state::<StartupRevealState>()
+                    .update_fallback(|fallback| {
+                        fallback.document_loaded =
+                            matches!(payload.event(), tauri::webview::PageLoadEvent::Finished);
+                    });
                 startup_milestone(match payload.event() {
                     tauri::webview::PageLoadEvent::Started => "main navigation started",
                     tauri::webview::PageLoadEvent::Finished => "main navigation finished",
@@ -523,13 +555,10 @@ fn run() {
     };
     #[cfg(windows)]
     if let Some(profile) = isolated_profile {
-        // App::run exits the process directly, skipping TempDir's destructor.
+        // App::run exits directly. Release this instance's profile only after
+        // the event loop has finished tearing down its WebView2 controllers.
         let code = app.run_return(on_event);
-        if let Err(error) = profile.close() {
-            startup_diagnostic(&format!(
-                "isolated WebView2 profile cleanup failed: {error}"
-            ));
-        }
+        drop(profile);
         std::process::exit(code);
     }
     app.run(on_event);
@@ -544,16 +573,73 @@ fn main() {
 }
 
 #[cfg(windows)]
+mod isolated_profile {
+    mod owned;
+    #[cfg(test)]
+    mod tests;
+    mod worker;
+
+    use owned::Directory;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    pub(super) struct Profile(Directory);
+
+    impl Profile {
+        pub(super) fn create() -> io::Result<Self> {
+            worker::run_if_requested();
+            Self::create_in(std::env::temp_dir())
+        }
+
+        fn create_in(parent: PathBuf) -> io::Result<Self> {
+            Directory::create_in(parent).map(Self)
+        }
+
+        pub(super) fn path(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    impl Drop for Profile {
+        fn drop(&mut self) {
+            // run_return is followed by process::exit. A detached thread
+            // would die before WebView2 releases its last profile locks.
+            let deadline = Instant::now() + Duration::from_millis(75);
+            match self.0.remove_once(deadline) {
+                Ok(()) => super::startup_diagnostic(
+                    "isolated WebView2 profile cleanup complete attempts=1",
+                ),
+                Err(error)
+                    if worker::transient(&error) || error.kind() == io::ErrorKind::TimedOut =>
+                {
+                    match worker::start(&self.0) {
+                        Ok(child) => super::startup_diagnostic(&format!(
+                            "isolated WebView2 profile cleanup deferred worker_pid={}",
+                            child.id()
+                        )),
+                        Err(error) => super::startup_diagnostic(&format!(
+                            "isolated WebView2 profile cleanup could not defer: {error}"
+                        )),
+                    }
+                }
+                Err(error) => super::startup_diagnostic(&format!(
+                    "isolated WebView2 profile cleanup failed: {error}"
+                )),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
 fn isolated_webview_profile<R: tauri::Runtime>(
     context: &mut tauri::Context<R>,
-) -> std::io::Result<Option<tempfile::TempDir>> {
+) -> std::io::Result<Option<isolated_profile::Profile>> {
     use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
     if !desktop_lifecycle::is_isolated_mode() {
         return Ok(None);
     }
-    let profile = tempfile::Builder::new()
-        .prefix("dcc-buddy-webview2-")
-        .tempdir()?;
+    let profile = isolated_profile::Profile::create()?;
     // An inherited process override can redirect every WebView2 environment
     // to the same profile, including the child with different browser flags.
     // Clear it before starting any threads. Tauri prepares app_local_data_dir
@@ -581,6 +667,41 @@ mod startup_lifecycle_tests {
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
     const INSTANCE_ID: &str = "desktop-startup-lifecycle-fixture";
+
+    #[test]
+    fn watchdog_requires_a_loaded_main_document_in_either_order() {
+        for timeout_first in [false, true] {
+            let (builder, receiver) = register_startup_reveal(tauri::test::mock_builder());
+            let app = builder
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .unwrap();
+            let state = app.state::<StartupRevealState>();
+            state.update_fallback(|fallback| {
+                fallback.document_loaded = !timeout_first;
+                fallback.expired = timeout_first;
+            });
+            assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+            state.update_fallback(|fallback| {
+                fallback.document_loaded = true;
+                fallback.expired = true;
+            });
+            assert_eq!(receiver.try_recv(), Ok(StartupSignal::Watchdog));
+        }
+    }
+
+    #[test]
+    fn watchdog_never_displaces_a_queued_frontend_commit() {
+        let (builder, receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<StartupRevealState>();
+        state.update_fallback(|fallback| fallback.expired = true);
+        complete_startup(app.state(), None, None);
+        state.update_fallback(|fallback| fallback.document_loaded = true);
+        assert_eq!(receiver.try_recv(), Ok(StartupSignal::Committed));
+        assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
 
     #[test]
     fn auxiliary_builders_wait_for_reveal_and_exclude_one_another() {

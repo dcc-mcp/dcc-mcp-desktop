@@ -12,11 +12,16 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use cuemesh_persist::context_index::ContextIndex;
 use reqwest::{Client, Method};
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, task::JoinHandle};
+use uuid::Uuid;
 
 use super::{host_profile, loopback_host, secret, Failure, Instance};
+
+mod handoff_projection;
+mod receipt;
 
 const INSPECT_INSTANCE: &str = "dcc_diagnostics__get_instance_info";
 
@@ -40,6 +45,7 @@ impl Gateway {
         method: Method,
         path: &str,
         body: Option<Value>,
+        dispatch: Option<Uuid>,
     ) -> Result<(StatusCode, Value), Failure> {
         let mut request = self
             .client
@@ -48,10 +54,16 @@ impl Gateway {
         if let Some(body) = body {
             request = request.json(&body);
         }
+        if let Some(id) = dispatch {
+            request = request.header("x-request-id", id.to_string());
+        }
         let response = request
             .send()
             .await
             .map_err(|_| Failure::GatewayUnavailable)?;
+        if let Some(id) = dispatch {
+            receipt::check_request_id(response.headers(), id)?;
+        }
         let status = response.status();
         let payload = response
             .json()
@@ -61,7 +73,9 @@ impl Gateway {
     }
 
     pub async fn resolve(&self, instance: &Instance) -> Result<Value, Failure> {
-        let (status, payload) = self.request(Method::GET, "/v1/instances", None).await?;
+        let (status, payload) = self
+            .request(Method::GET, "/v1/instances", None, None)
+            .await?;
         let rows = payload["instances"]
             .as_array()
             .filter(|_| status.is_success())
@@ -70,21 +84,25 @@ impl Gateway {
     }
 }
 
+fn registered_pid(row: &Value) -> Option<u32> {
+    row["host_pid"]
+        .as_u64()
+        .or_else(|| row.pointer("/lifecycle/host_pid")?.as_u64())
+        .or_else(|| row["pid"].as_u64())
+        .and_then(|pid| u32::try_from(pid).ok())
+}
+
 fn select_instance(rows: &[Value], instance: &Instance) -> Result<Value, Failure> {
     let id = instance.instance_id.to_string();
     let mut matches = rows.iter().filter(|row| row["instance_id"] == id);
     let row = matches.next().ok_or(Failure::InstanceUnavailable)?;
     let host = row["host"].as_str().unwrap_or_default();
-    let pid = row["host_pid"]
-        .as_u64()
-        .or_else(|| row.pointer("/lifecycle/host_pid")?.as_u64())
-        .or_else(|| row["pid"].as_u64());
     if matches.next().is_some()
         || row["dcc_type"] != instance.dcc_type
         || row["stale"] != false
         || !matches!(row["status"].as_str(), Some("available" | "busy"))
         || !loopback_host(host)
-        || pid != Some(u64::from(instance.pid))
+        || registered_pid(row) != Some(instance.pid)
     {
         return Err(Failure::InstanceUnavailable);
     }
@@ -98,6 +116,7 @@ fn select_instance(rows: &[Value], instance: &Instance) -> Result<Value, Failure
 #[derive(Clone)]
 pub(super) struct Scope {
     pub gateway: Gateway,
+    pub archive: ContextIndex,
     pub instance: Instance,
     pub registration: Value,
     pub expiry: Instant,
@@ -197,6 +216,7 @@ impl Scope {
                 Some(json!({
                     "instance_id": id, "dcc_type": app, "skill_name": skill, "response_format": "json"
                 })),
+                None,
             )
             .await?;
         // The Core action may already have run, but an expired/revoked grant
@@ -226,6 +246,7 @@ impl Scope {
         arguments: Value,
     ) -> Result<(StatusCode, Value), Failure> {
         self.authorize()?;
+        let request_id = Uuid::new_v4();
         let (status, mut value) = self
             .gateway
             .request(
@@ -234,19 +255,15 @@ impl Scope {
                 Some(
                     json!({ "tool_slug": slug, "arguments": arguments, "response_format": "json" }),
                 ),
+                Some(request_id),
             )
             .await?;
-        if status.is_success()
-            && value.pointer("/_meta/dcc/instance_id") != Some(&json!(self.instance.instance_id))
-        {
-            return Err(Failure::GatewayUnavailable);
-        }
         self.authorize()?;
-        if status.is_success() && project_studio_output(&mut value) {
-            crate::startup_diagnostic(&format!(
-                "assistant tool receipt: pid={} instance={} tool={slug}",
-                self.instance.pid, self.instance.instance_id
-            ));
+        if status.is_success() {
+            // Recheck the exact launch after the call before indexing its receipt.
+            let registration = self.resolve().await?;
+            self.confirm_call(&registration, request_id, slug, &mut value)
+                .await?;
         }
         Ok((status, value))
     }
@@ -260,6 +277,25 @@ impl Scope {
             return Err(Failure::InstanceUnavailable);
         }
         project_scene_summary(profile, &reply)
+    }
+
+    pub(super) fn handoff_label(&self) -> (String, String) {
+        handoff_projection::label(&self.instance, &self.registration)
+    }
+
+    pub(super) async fn handoff_snapshot(&self) -> Result<Value, Failure> {
+        // Only the sending scope chooses the read. call_scene_info resolves
+        // again after loading the skill, then call_exact checks the full UUID
+        // receipt and projects the Studio envelope before we see the reply.
+        self.resolve().await?;
+        let (status, reply) = self.call_scene_info().await?;
+        if !status.is_success() {
+            return Err(Failure::InstanceUnavailable);
+        }
+        let summary = handoff_projection::snapshot(&self.instance, &reply)?;
+        // Discard a late result if the process, launch or grant has changed.
+        self.resolve().await?;
+        Ok(summary)
     }
 }
 
@@ -324,6 +360,7 @@ async fn skills(State(scope): State<Scope>, headers: HeaderMap) -> Reply {
             Method::POST,
             "/v1/search",
             Some(scene_search(&scope.instance)?),
+            None,
         )
         .await?;
     scope.authorize()?;
@@ -422,6 +459,104 @@ mod tests {
     use super::*;
 
     #[test]
+    fn handoff_reads_only_the_bound_tool_and_requires_a_live_full_uuid_receipt() {
+        use std::sync::Mutex;
+        use std::time::Duration;
+
+        const ID: &str = "142aeb98-1111-4111-8111-111111111111";
+        const OTHER: &str = "142aeb98-2222-4222-8222-222222222222";
+
+        // Isolated Core double. No host, runtime, broker or discovery service.
+        #[derive(Default)]
+        struct Fixture {
+            calls: Mutex<Vec<Value>>,
+            wrong_receipt: AtomicBool,
+            replace_after_read: AtomicBool,
+            replaced: AtomicBool,
+        }
+
+        let row = || {
+            json!({
+                "instance_id": ID, "instance_short": "142aeb98", "host_pid": 123, "pid": 999,
+                "host": "127.0.0.1", "status": "available", "stale": false, "dcc_type": "maya",
+                "version": "2022", "scene": "D:/private/Scene.ma", "launch_id": "original"
+            })
+        };
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let fixture = Arc::new(Fixture::default());
+                let router = Router::new()
+                    .route("/v1/instances", get(move |State(core): State<Arc<Fixture>>| async move {
+                        let mut current = row();
+                        if core.replaced.load(Ordering::Acquire) {
+                            current["launch_id"] = json!("replacement");
+                        }
+                        let mut other = row();
+                        other["instance_id"] = json!(OTHER);
+                        other["host_pid"] = json!(456);
+                        Json(json!({"instances": [other, current]}))
+                    }))
+                    .route("/v1/load_skill", post(|State(core): State<Arc<Fixture>>, Json(body): Json<Value>| async move {
+                        core.calls.lock().unwrap().push(body);
+                        Json(json!({"instance_id": ID, "loaded": true}))
+                    }))
+                    .route("/v1/call", post(|State(core): State<Arc<Fixture>>, Json(body): Json<Value>| async move {
+                        core.calls.lock().unwrap().push(body);
+                        let receipt = if core.wrong_receipt.load(Ordering::Acquire) { OTHER } else { ID };
+                        if core.replace_after_read.load(Ordering::Acquire) {
+                            core.replaced.store(true, Ordering::Release);
+                        }
+                        Json(json!({
+                            "_meta": {"dcc": {"instance_id": receipt, "dcc_type": "maya"}},
+                            "request_id": "test-read", "structuredContent": {
+                                "success": true, "context": {"scene_file": "D:/private/Changed.ma"}
+                            }
+                        }))
+                    }))
+                    .with_state(Arc::clone(&fixture));
+                let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let base = format!("http://{}", listener.local_addr().unwrap());
+                let _listener = ScopedListener(tokio::spawn(async move {
+                    axum::serve(listener, router).await.unwrap();
+                }));
+                let scope = Scope {
+                    archive: ContextIndex::open_memory().unwrap(),
+                    gateway: Gateway {
+                        base,
+                        client: Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap(),
+                    },
+                    instance: Instance { dcc_type: "maya".into(), instance_id: ID.parse().unwrap(), pid: 123 },
+                    registration: row(),
+                    expiry: Instant::now() + Duration::from_secs(30),
+                    revoked: Arc::new(AtomicBool::new(false)),
+                };
+                assert_eq!(scope.handoff_label(), ("Maya 2022 · PID 123".into(), "Scene.ma · 142aeb98".into()));
+                assert!(fixture.calls.lock().unwrap().is_empty());
+                let result = scope.handoff_snapshot().await.unwrap();
+                assert_eq!(result["name"], "Changed.ma");
+                assert_eq!(result.get("count"), Some(&Value::Null));
+                assert_eq!(*fixture.calls.lock().unwrap(), [
+                    json!({"instance_id": ID, "dcc_type": "maya", "skill_name": "maya-scene", "response_format": "json"}),
+                    json!({"tool_slug": format!("maya.{ID}.maya_scene__get_session_info"), "arguments": {}, "response_format": "json"})
+                ]);
+
+                fixture.wrong_receipt.store(true, Ordering::Release);
+                assert_eq!(scope.handoff_snapshot().await, Err(Failure::GatewayUnavailable));
+                fixture.wrong_receipt.store(false, Ordering::Release);
+                fixture.replace_after_read.store(true, Ordering::Release);
+                assert_eq!(scope.handoff_snapshot().await, Err(Failure::InstanceUnavailable));
+                fixture.calls.lock().unwrap().clear();
+                assert_eq!(scope.handoff_snapshot().await, Err(Failure::InstanceUnavailable));
+                scope.revoked.store(true, Ordering::Release);
+                assert_eq!(scope.handoff_snapshot().await, Err(Failure::Unauthorized));
+                assert!(fixture.calls.lock().unwrap().is_empty());
+            });
+    }
+
+    #[test]
     fn scene_search_is_narrowed_before_the_gateway_page_limit() {
         for (app, skill) in [
             ("3dsmax", "3dsmax-scene"),
@@ -511,6 +646,7 @@ mod tests {
             Err(Failure::InstanceUnavailable)
         ));
         let scope = Scope {
+            archive: ContextIndex::open_memory().unwrap(),
             gateway: Gateway {
                 client: Client::new(),
                 base: String::new(),

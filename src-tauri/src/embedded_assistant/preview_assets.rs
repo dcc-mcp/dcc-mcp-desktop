@@ -1,5 +1,4 @@
-//! The opt-in preview accepts exactly the released bundle or one reviewed
-//! motion build. ZIP metadata is consulted only after verifying the archive.
+//! Exact release allowlist. ZIP metadata is consulted only after verification.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,6 +21,8 @@ const LEGACY_FILES: &[&str] = &[
 const ASSET_LIMIT: u64 = 4 * 1024 * 1024;
 const EXPANDED_LIMIT: usize = 32 * 1024 * 1024;
 const PIN: &str = include_str!("preview-motion.json");
+const HANDOFF: &str = include_str!("preview-handoff.json");
+const STREAM: &str = include_str!("preview-stream.json");
 type Checked<T> = Result<T, &'static str>;
 
 #[derive(Deserialize)]
@@ -87,14 +88,19 @@ impl PreviewAssets {
     }
 
     fn verify(source: impl Read, len: u64) -> Checked<Self> {
-        let pin: MotionPin = serde_json::from_str(PIN).map_err(|_| "Invalid preview pin")?;
-        let motion = len == pin.bytes;
-        let expected = if motion {
-            pin.sha256.as_str()
-        } else if len <= LEGACY_LIMIT {
-            LEGACY_HASH
-        } else {
-            return Err("Unrecognized preview ZIP length");
+        let mut reviewed = None;
+        for contents in [STREAM, HANDOFF, PIN] {
+            let pin: MotionPin =
+                serde_json::from_str(contents).map_err(|_| "Invalid preview pin")?;
+            if pin.bytes == len && pin.bytes <= EXPANDED_LIMIT as u64 {
+                reviewed = Some(pin);
+                break;
+            }
+        }
+        let expected = match reviewed.as_ref() {
+            Some(pin) => pin.sha256.as_str(),
+            None if len <= LEGACY_LIMIT => LEGACY_HASH,
+            None => return Err("Unrecognized preview ZIP length"),
         };
         let bytes = read_limited(source, len)?;
         if bytes.len() as u64 != len || format!("{:x}", Sha256::digest(&bytes)) != expected {
@@ -102,7 +108,8 @@ impl PreviewAssets {
         }
         let mut archive =
             zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "Invalid preview ZIP")?;
-        let (css, allowed) = if motion {
+        let hashed = reviewed.is_some();
+        let (css, allowed) = if let Some(pin) = reviewed {
             if archive.len() != pin.entries || pin.entries > 512 || pin.assets.len() > pin.entries {
                 return Err("Unexpected preview ZIP contents");
             }
@@ -132,8 +139,8 @@ impl PreviewAssets {
             if used > EXPANDED_LIMIT {
                 return Err("Preview assets exceed the expanded limit");
             }
-            if motion && format!("{:x}", Sha256::digest(&payload)) != hash {
-                return Err("Mismatched motion asset");
+            if hashed && format!("{:x}", Sha256::digest(&payload)) != hash {
+                return Err("Mismatched preview asset");
             }
             files.insert(format!("/{path}"), payload);
         }
@@ -144,6 +151,23 @@ impl PreviewAssets {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn all_release_pins_are_distinct_and_match_their_public_assets() {
+        let mut lengths = std::collections::BTreeSet::new();
+        for contents in [PIN, HANDOFF, STREAM] {
+            let pin: MotionPin = serde_json::from_str(contents).unwrap();
+            assert!(lengths.insert(pin.bytes));
+            assert!(pin.assets.keys().all(|p| exposed(p)));
+            assert!(pin.assets.contains_key(&pin.css));
+            assert!(pin.assets.contains_key("host.js"));
+        }
+        let release: MotionPin = serde_json::from_str(STREAM).unwrap();
+        assert_eq!(
+            release.sha256,
+            crate::embedded_assistant::preview::BUNDLE_SHA256
+        );
+    }
 
     #[test]
     fn only_the_pinned_length_can_cross_the_legacy_limit() {

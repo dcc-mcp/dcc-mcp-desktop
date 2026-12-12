@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "focus": false,
         "title": "DCC Buddy",
         "theme": "Dark",
         "backgroundColor": "#18181b",
@@ -31,6 +32,8 @@
       },
       {
         "label": "splashscreen",
+        "create": false,
+        "focus": false,
         "title": "DCC Buddy · Starting",
         "theme": "Dark",
         "backgroundColor": "#18181b",
@@ -41,7 +44,7 @@
         "center": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "visible": true,
+        "visible": false,
         "url": "splash.html"
       },
       {

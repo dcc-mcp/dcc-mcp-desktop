@@ -20,8 +20,12 @@ use tauri::{
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use super::{Assistant, Envelope, Failure, Instance, Operation, AGENT_ID, VERSION};
+use super::{
+    Assistant, Envelope, Failure, Instance, Operation, AGENT_ID, HANDOFF_VERSION, VERSION,
+};
 
+pub(super) const BUNDLE_SHA256: &str =
+    "0be873bd9c1d5becd4339439bac81d52848948811716697ebc82cb3dd665c58f";
 const LABEL: &str = "assistant-preview";
 const SCHEME: &str = "dcc-assistant-preview";
 const ORIGIN: &str = "https://dcc-assistant-preview.localhost";
@@ -174,6 +178,16 @@ struct PreviewSession {
     authorization: Option<HeaderValue>,
     selected: Option<String>,
     pending: Option<PendingTurn>,
+    idle_cursor: Option<(String, i64)>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProgressRead {
+    session_id: String,
+    run_key: String,
+    #[serde(default)]
+    attempt: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -244,6 +258,10 @@ impl Preview {
         let result = match request.uri().path() {
             "/connect" => self.connect(&mut session).await,
             "/read" => self.read(&mut session).await,
+            "/progress" => match serde_json::from_slice(request.body()) {
+                Ok(query) => self.progress(&mut session, query).await,
+                Err(_) => Err(Failure::InvalidRequest),
+            },
             "/dispatch" => match serde_json::from_slice(request.body()) {
                 Ok(intent) => self.dispatch(&mut session, intent).await,
                 Err(_) => Err(Failure::InvalidRequest),
@@ -334,7 +352,7 @@ impl Preview {
             .call(
                 session,
                 Operation::GetSnapshot,
-                json!({"sessionId": session.selected}),
+                json!({"sessionId": session.selected, "handoffVersion": HANDOFF_VERSION}),
             )
             .await?;
         let run = &snapshot["runs"][0];
@@ -358,6 +376,7 @@ impl Preview {
             "canCancel": active && run["status"] != "cancel_requested",
         });
         if !active {
+            session.idle_cursor = session.selected.clone().zip(snapshot["after"].as_i64());
             let previous = session.pending.take();
             if previous
                 .as_ref()
@@ -400,6 +419,38 @@ impl Preview {
         Ok(view)
     }
 
+    async fn progress(
+        &self,
+        session: &mut PreviewSession,
+        query: ProgressRead,
+    ) -> Result<Value, Failure> {
+        self.require_selected(session, &query.session_id)?;
+        let Some(turn) = session
+            .pending
+            .as_ref()
+            .filter(|turn| turn.key == query.run_key)
+        else {
+            return Ok(Value::Null);
+        };
+        let page = self
+            .call(
+                session,
+                Operation::Events,
+                json!({"sessionId": query.session_id, "after": turn.after}),
+            )
+            .await?;
+        let turn = session
+            .pending
+            .as_mut()
+            .ok_or(Failure::ConversationUnavailable)?;
+        turn.progress(
+            self.instance.instance_id,
+            &query.session_id,
+            query.attempt,
+            &page,
+        )
+    }
+
     async fn dispatch(
         &self,
         session: &mut PreviewSession,
@@ -414,6 +465,7 @@ impl Preview {
                     .await?;
                 session.selected = Some(session_id);
                 session.pending = None;
+                session.idle_cursor = None;
             }
             Intent::CreateSession { agent_id } => {
                 if agent_id != AGENT_ID {
@@ -446,10 +498,20 @@ impl Preview {
                         }),
                     )
                     .await?;
+                if reply["status"] == "delivered" && reply["handoffId"].is_string() {
+                    session.pending = None;
+                    return Ok(Value::Null);
+                }
                 let key = reply["runKey"]
                     .as_str()
                     .ok_or(Failure::RuntimeIncompatible)?;
-                session.pending = Some(PendingTurn::new(key, text));
+                let mut next = PendingTurn::new(key, text);
+                next.after = session
+                    .idle_cursor
+                    .take()
+                    .filter(|(id, _)| *id == session_id)
+                    .map_or(-1, |(_, after)| after);
+                session.pending = Some(next);
             }
             Intent::Cancel {
                 session_id,
@@ -572,6 +634,7 @@ connect.addEventListener('click', connectLocal);
 void connectLocal();
 
 const dispose = mountHostAssistant(root, root.dataset.instanceId, {
+  readProgress: (sessionId, runKey, attempt) => request('/progress', {sessionId, runKey, attempt}),
   async read() {
     try {
       const view = await request('/read');
@@ -640,6 +703,49 @@ mod tests {
     }
 
     #[test]
+    fn progress_excludes_other_runs_and_reconciles_only_after_a_matching_terminal_event() {
+        let instance = Uuid::new_v4();
+        let mut turn = PendingTurn::new("active", "local".into());
+        turn.after = 7;
+        let first = json!({"sessionId":"a","after":8,"events":[
+            {"seq":8,"type":"prompt.delta","data":{"runKey":"active","delta":"首"}}
+        ]});
+        turn.progress(instance, "a", None, &first).unwrap();
+        let page = json!({"sessionId":"a", "after":12, "events":[
+            {"seq":9,"type":"prompt.delta","data":{"runKey":"other","delta":"private"}},
+            {"seq":10,"type":"prompt.completed","data":{"runKey":"other"}},
+            {"seq":11,"type":"prompt.delta","data":{"runKey":"active","delta":"段"}},
+            {"seq":12,"type":"dcc.mcp.tool","data":{"runKey":"active","payload":"private"}}
+        ]});
+        assert!(turn.progress(instance, "b", None, &page).is_err());
+        assert_eq!(turn.after, 8);
+        let update = turn.progress(instance, "a", None, &page).unwrap();
+        assert_eq!(
+            update,
+            json!({"instanceId":instance,"sessionId":"a","runKey":"active","text":"首段","refresh":false})
+        );
+        assert!(turn.progress(instance, "a", None, &page).is_err());
+        assert_eq!(turn.after, 12);
+        let empty = json!({"sessionId":"a","after":12,"events":[]});
+        assert!(turn
+            .progress(instance, "a", None, &empty)
+            .unwrap()
+            .get("text")
+            .is_none());
+        let final_page = json!({"sessionId":"a","after":14,"events":[
+            {"seq":13,"type":"prompt.delta","data":{"runKey":"active","delta":"✅"}},
+            {"seq":14,"type":"prompt.completed","data":{"runKey":"active"}}
+        ]});
+        let done = turn.progress(instance, "a", None, &final_page).unwrap();
+        assert_eq!(done["text"], "首段✅");
+        assert_eq!(done["refresh"], true);
+        assert!(serde_json::from_value::<ProgressRead>(
+            json!({"sessionId":"a","runKey":"active","after":77})
+        )
+        .is_err());
+    }
+
+    #[test]
     fn preview_streams_only_the_selected_run() {
         let mut first = PendingTurn::new("run-a", "Inspect".into());
         let mut second = PendingTurn::new("run-b", String::new());
@@ -688,8 +794,10 @@ mod tests {
             );
             let _fixture =
                 tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+            let grants = Grants::default();
             let scope = Scope {
                 gateway: gateway.clone(),
+                archive: grants.archive.clone(),
                 instance: instance.clone(),
                 registration,
                 expiry: Instant::now() + Duration::from_secs(60),
@@ -702,9 +810,11 @@ mod tests {
                 host: String::new(),
                 gateway,
                 pairing: Mutex::new(()),
-                grants: Grants::default(),
+                grants,
             });
             let grant = Arc::new(Grant {
+                peer: Default::default(),
+                progress: Default::default(),
                 scope,
                 runtime: Mutex::new(runtime),
                 expires_at: String::new(),
@@ -755,13 +865,21 @@ mod tests {
                     .assets
                     .files
                     .contains_key(&format!("/{}", preview.assets.css)));
-                for asset in preview.assets.files.keys() {
-                    let request = local_request(Method::GET, asset, Value::Null);
+                for path in preview.assets.files.keys() {
+                    let request = local_request(Method::GET, path, Value::Null);
                     let asset = preview.handle(request).await;
                     assert_eq!(asset.status(), StatusCode::OK);
+                    assert_eq!(asset.headers()[header::CONTENT_TYPE], mime(path).unwrap());
                     assert!(!asset.body().is_empty());
                 }
             }
+            let wrong_session = read(
+                Method::POST,
+                "/progress",
+                json!({"sessionId":"stale","runKey":"stale"}),
+            )
+            .await;
+            assert_eq!(wrong_session.status(), StatusCode::BAD_REQUEST);
             let create = read(
                 Method::POST,
                 "/dispatch",

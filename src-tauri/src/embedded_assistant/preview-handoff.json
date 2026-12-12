@@ -1,0 +1,13 @@
+{
+  "assets": {
+    "assets/Markdown-B2PsSf7o.js": "fd1d4eef0c5e3840bda281d7406687de2fee4b38a1236b816dd102e2d327907a",
+    "assets/host-Bg6o8Svi.js": "2a0159ab6adbb20ee84b8369fbd997e5c66e7a8416e0309204ee18237aea6307",
+    "assets/index-BYPNnRIL.js": "f1ab1c4c3c990e090810bcd161affc2dc4197cc6a40b57b862263839533508e0",
+    "assets/index-sJDSvy8F.css": "b5c1b4b6ef010355e3e805126264edacd7055c7d666209432ad50b83a87b7f1c",
+    "host.js": "27a8aaf8678a6ec478705812662fadb551fd661f6f66c179253bdc5c16dd4798"
+  },
+  "bytes": 317084,
+  "css": "assets/index-sJDSvy8F.css",
+  "entries": 11,
+  "sha256": "1bf9693a9fd971499b52313561ef4fd1358c7122b7d63d7e6197fe7e024b7a2f"
+}

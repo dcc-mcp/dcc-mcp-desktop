@@ -52,9 +52,7 @@ impl EventProjection {
             | "prompt.retry_wait" => json!({
                 "runKey": data["run_id"], "status": data["status"],
             }),
-            "dcc.mcp.tool" => json!({
-                "runKey": data["run_id"], "tool": data["tool"], "success": data["success"],
-            }),
+            "dcc.mcp.tool" => super::history::logical_tool(data),
             "prompt.tool.started"
             | "prompt.tool.updated"
             | "prompt.tool.completed"

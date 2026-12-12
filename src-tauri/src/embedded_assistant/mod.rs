@@ -3,6 +3,8 @@
 mod composer;
 mod discovery;
 mod gateway;
+mod handoff;
+mod history;
 mod host_profile;
 mod lifetime;
 mod local_peer;
@@ -30,6 +32,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use cuemesh_persist::context_index::ContextIndex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -42,6 +45,7 @@ use self::{
 
 const AGENT_ID: &str = "dcc-assistant";
 const VERSION: u32 = 1;
+const HANDOFF_VERSION: u8 = 1;
 const ROUTE: &str = "/assistant/v1";
 const GRANT_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_GRANTS: usize = 8;
@@ -81,6 +85,8 @@ enum Operation {
     Bootstrap,
     Status,
     GetSnapshot,
+    SearchContexts,
+    ReadContext,
     Events,
     Open,
     Create,
@@ -95,14 +101,9 @@ struct Empty {}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Session {
-    session_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Selection {
     session_id: Option<String>,
+    handoff_version: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -235,17 +236,34 @@ fn payload<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
 
 struct Grant {
     scope: Scope,
+    peer: handoff::Peer,
+    progress: history::Progress,
     runtime: tokio::sync::Mutex<Runtime>,
     expires_at: String,
 }
 
-#[derive(Default)]
 struct Grants {
+    archive: ContextIndex,
     entries: Mutex<HashMap<String, Arc<Grant>>>,
     closed: AtomicBool,
 }
 
+#[cfg(test)]
+impl Default for Grants {
+    fn default() -> Self {
+        Self::new(ContextIndex::open_memory().unwrap())
+    }
+}
+
 impl Grants {
+    fn new(archive: ContextIndex) -> Self {
+        Self {
+            archive,
+            entries: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
+        }
+    }
+
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
         let mut grants = self
@@ -306,6 +324,7 @@ impl Assistant {
         let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(30)).to_rfc3339();
         let scope = Scope {
             gateway: self.gateway.clone(),
+            archive: self.grants.archive.clone(),
             instance,
             registration,
             expiry: expiries,
@@ -315,6 +334,8 @@ impl Assistant {
         let runtime = Runtime::start(self.gateway.client.clone(), &scope).await?;
         scope.resolve().await?;
         let grant = Arc::new(Grant {
+            peer: handoff::Peer::default(),
+            progress: history::Progress::default(),
             scope,
             runtime: tokio::sync::Mutex::new(runtime),
             expires_at: expires_at.clone(),
@@ -340,7 +361,7 @@ impl Assistant {
                 }
             }
         });
-        Ok(json!({"grant": token, "expiresAt": expires_at}))
+        Ok(json!({"grant": token, "expiresAt": expires_at, "handoffVersion": HANDOFF_VERSION}))
     }
 
     async fn dispatch(
@@ -388,19 +409,37 @@ impl Assistant {
                     "state": "ready", "agentId": AGENT_ID, "expiresAt": grant.expires_at
                 }))
             }
-            Operation::GetSnapshot => {
+            Operation::GetSnapshot | Operation::Open => {
                 let selection: Selection = payload(request.payload)?;
-                Ok(snapshot_view(&runtime, &grant.scope, selection.session_id.as_deref()).await?)
+                if request.operation == Operation::Open && selection.session_id.is_none() {
+                    return Err(Failure::InvalidRequest);
+                }
+                self.snapshot_view(&runtime, &grant, selection).await
             }
-            Operation::Open => {
-                let session: Session = payload(request.payload)?;
-                Ok(snapshot_view(&runtime, &grant.scope, Some(&session.session_id)).await?)
+            Operation::SearchContexts => {
+                self.grants
+                    .search_history(&grant.scope, payload(request.payload)?)
+                    .await
+            }
+            Operation::ReadContext => {
+                self.grants
+                    .read_history(&grant, payload(request.payload)?)
+                    .await
             }
             Operation::Events => {
                 let page: EventPage = payload(request.payload)?;
-                runtime
+                let events = runtime
                     .events(&page.session_id, page.after.unwrap_or(-1))
+                    .await?;
+                if grant
+                    .progress
+                    .archive_events(&grant.scope, &page.session_id, &events)
                     .await
+                    .is_err()
+                {
+                    crate::startup_diagnostic("assistant tool indexing unavailable");
+                }
+                Ok(events)
             }
             Operation::Create => {
                 let create: Create = payload(request.payload)?;
@@ -408,15 +447,7 @@ impl Assistant {
             }
             Operation::Send => {
                 let message: SendMessage = payload(request.payload)?;
-                runtime
-                    .send_with_context(
-                        &grant.scope,
-                        &message.session_id,
-                        &message.text,
-                        &message.request_id,
-                        message.context.as_ref(),
-                    )
-                    .await
+                self.grants.send(&grant, &mut runtime, message).await
             }
             Operation::Cancel => {
                 let cancel: Cancel = payload(request.payload)?;
@@ -427,18 +458,34 @@ impl Assistant {
         grant.scope.authorize()?;
         Ok(result)
     }
-}
 
-/// Build the selected-session snapshot shared by `getSnapshot` and `open`, so
-/// both operations expose the same composer limits and Skill catalog.
-async fn snapshot_view(
-    runtime: &Runtime,
-    scope: &Scope,
-    session_id: Option<&str>,
-) -> Result<Value, Failure> {
-    let mut snapshot = runtime.snapshot(session_id).await?;
-    snapshot["composer"] = composer::capabilities(&scope.instance);
-    Ok(snapshot)
+    /// Both snapshot operations share the same composer and history projection.
+    /// Only a client requesting handoffs advertises its grant to other instances.
+    async fn snapshot_view(
+        &self,
+        runtime: &Runtime,
+        grant: &Grant,
+        selection: Selection,
+    ) -> Result<Value, Failure> {
+        let session_id = selection.session_id.as_deref();
+        let mut snapshot = runtime.snapshot(session_id).await?;
+        if let Some(session) = session_id {
+            if grant
+                .progress
+                .archive_messages(&grant.scope, session, &snapshot)
+                .await
+                .is_err()
+            {
+                crate::startup_diagnostic("assistant history indexing unavailable");
+            }
+        }
+        snapshot["composer"] = composer::capabilities(&grant.scope.instance);
+        if selection.handoff_version == Some(HANDOFF_VERSION) {
+            self.grants
+                .decorate(grant, session_id, &mut snapshot["composer"])?;
+        }
+        Ok(snapshot)
+    }
 }
 
 async fn handle(
@@ -549,6 +596,11 @@ pub async fn serve_standalone(owner: Option<u32>) -> Result<(), String> {
 /// withdrawn before this wait, so a replacement broker can publish at once.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
+async fn drain_deadline(retired: tokio::sync::oneshot::Receiver<()>, limit: Duration) {
+    let _ = retired.await;
+    tokio::time::sleep(limit).await;
+}
+
 async fn listen(
     open_preview: impl FnOnce(Arc<Assistant>),
     lifetime: Option<(sidecarkit::IdleReaper, sidecarkit::ShutdownSignal)>,
@@ -569,6 +621,15 @@ async fn listen(
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
+    let archive = tokio::task::spawn_blocking(|| {
+        let path = crate::resolve_cuemesh_home()
+            .join("context")
+            .join("embedded-v1.sqlite3");
+        ContextIndex::open(&path)
+    })
+    .await
+    .map_err(|_| "Assistant index worker failed".to_owned())?
+    .map_err(|_| "Unable to open the private Assistant context index".to_owned())?;
     let assistant = Arc::new(Assistant {
         host: host.clone(),
         gateway: Gateway {
@@ -576,7 +637,7 @@ async fn listen(
             base: format!("http://127.0.0.1:{port}"),
         },
         pairing: tokio::sync::Mutex::new(()),
-        grants: Grants::default(),
+        grants: Grants::new(archive),
     });
     let mut router = Router::new()
         .route(ROUTE, post(handle))
@@ -625,6 +686,7 @@ async fn listen(
     // waits indefinitely on a Core call. Keep the drain time-bounded.
     let stop = owner.stop.clone();
     let retiring = Arc::clone(&owner);
+    let (retired, draining) = tokio::sync::oneshot::channel();
     let serve = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -638,12 +700,12 @@ async fn listen(
         }
         // Withdraw discovery and close grants before Axum drains.
         retiring.shutdown();
+        let _ = retired.send(());
     });
-    // Bound the drain separately: a request stuck in a Core call must not keep
-    // this process alive once it has already given up the discovery lock.
-    match tokio::time::timeout(DRAIN_TIMEOUT, serve).await {
-        Ok(result) => result.map_err(|e| e.to_string()),
-        Err(_) => {
+    // A healthy listener has no deadline. Only bound the final drain.
+    tokio::select! {
+        result = serve => result.map_err(|e| e.to_string()),
+        _ = drain_deadline(draining, DRAIN_TIMEOUT) => {
             crate::startup_diagnostic("assistant request drain timed out");
             Ok(())
         }
