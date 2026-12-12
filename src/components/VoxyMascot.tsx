@@ -34,12 +34,14 @@ export { AssistantAvatar as VoxyAvatar };
 
 export function VoxyDeskScene({
   appearance,
+  animate = true,
   activeKeyIndex = null,
   leftPawHit = false,
   rightPawHit = false,
   mousePressed = false,
 }: {
   appearance: AssistantAppearance;
+  animate?: boolean;
   activeKeyIndex?: number | null;
   leftPawHit?: boolean;
   rightPawHit?: boolean;
@@ -59,7 +61,7 @@ export function VoxyDeskScene({
   return (
     <div className="relative h-full w-full select-none">
       <div className="absolute inset-x-0 bottom-[32%] flex justify-center">
-        <AssistantAvatar {...appearance} size={82} />
+        <AssistantAvatar {...appearance} size={82} animate={animate} />
       </div>
       <svg viewBox="0 0 236 134" className="relative h-full w-full overflow-visible" aria-hidden="true">
 

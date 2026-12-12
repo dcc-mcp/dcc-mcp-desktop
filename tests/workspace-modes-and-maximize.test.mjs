@@ -157,8 +157,8 @@ test('BotGeometricAvatar renders deterministic matte SVG emblems and running ind
   }
 
   const dotsHtml = renderToStaticMarkup(React.createElement(BotActivityDots));
-  assert.match(dotsHtml, /dcc-bot-dot-1/);
-  assert.match(dotsHtml, /dcc-bot-dot-3/);
+  assert.match(dotsHtml, /role="img" aria-label="运行中"/);
+  assert.match(dotsHtml, /class="dc-activity-dots" data-size="regular" aria-hidden="true">(<span><\/span>){3}/);
 });
 
 test('WorkspaceModeSettingsCard renders all 3 modes and granular sidebar/layout switches', async () => {

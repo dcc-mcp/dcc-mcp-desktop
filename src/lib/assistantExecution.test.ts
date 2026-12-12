@@ -14,6 +14,18 @@ function start(seq: number, tool_id: string, tool_name: string, data: ToolEventD
 const mcp = 'mcp__dcc-mcp-gateway__inspect_scene';
 
 describe('live CueMesh persona model', () => {
+  it('requires a running start and rejects terminal timestamps or negative attempts', () => {
+    const model = new LiveRunActivity('r', 's');
+    const push = (seq: number, data: ToolEventData) => model.update([
+      start(seq, 'one', mcp, { tool_transport: 'mcp', ...data }),
+    ], 'running');
+    expect(push(1, { attempt: -1 })).toBe('thinking');
+    expect(push(2, { status: undefined })).toBe('executing');
+    expect(push(3, {})).toBe('mcp');
+    expect(push(4, { ended_at: 0 })).toBe('thinking');
+    expect(push(5, { endedAt: 'finished' })).toBe('thinking');
+  });
+
   it('uses structured tool fields, never labels, text, background activity or argument substrings', () => {
     const model = new LiveRunActivity('r', 's');
     expect(model.update([event(0, 'prompt.started')], 'running')).toBe('thinking');
@@ -120,6 +132,8 @@ describe('live CueMesh persona model', () => {
       const watcher = new LiveRunActivity('r');
       expect(watcher.update([start(1, 'A', mcp, { tool_transport: 'mcp' })], status)).toBe('idle');
       expect(watcher.update([start(2, 'B', mcp, { tool_transport: 'mcp' })], 'running')).toBe('idle');
+      expect(watcher.update([event(3, 'prompt.started', { attempt: 2 }),
+        start(4, 'late', mcp, { attempt: 2, kind: 'cua' })], 'running')).toBe('idle');
     }
   });
 
@@ -157,6 +171,54 @@ describe('live CueMesh persona model', () => {
       })).rejects.toThrow('different run or session');
       expect(emissions).toEqual([]);
     }
+  });
+
+  it('holds an existing tool across unrelated full pages but hides starts in backlog and exits immediately', async () => {
+    const states: PersonaState[] = [];
+    await withLiveExecution({
+      runId: 'r', sessionId: 's', signal: new AbortController().signal, onActivity: value => states.push(value),
+    }, async report => {
+      report([start(1, 't', 'inspect', { tool_transport: 'mcp' })], 'running', true);
+      expect(states).toEqual([]);
+      report([], 'running');
+      report([], 'running', true);
+      report([event(2, 'prompt.delta', { run_id: 'other', delta: 'other' })], 'running', true);
+      report([], 'running');
+      expect(states).toEqual(['mcp']);
+      report([event(3, 'prompt.tool.completed', { tool_id: 't' })], 'running', true);
+      expect(states).toEqual(['mcp', 'idle']);
+      report([start(4, 'u', 'call', { kind: 'cua' })], 'running');
+      report([], 'cancel_requested', true);
+      expect(states).toEqual(['mcp', 'idle', 'cua', 'idle']);
+    });
+  });
+
+  it('does not keep a pet alive for an unconfirmed replacement of the same kind', async () => {
+    const states: PersonaState[] = [];
+    await withLiveExecution({
+      runId: 'r', sessionId: 's', signal: new AbortController().signal, onActivity: state => states.push(state),
+    }, async report => {
+      report([start(1, 'A', 'inspect', { kind: 'mcp' })], 'running');
+      report([event(2, 'prompt.tool.completed', { tool_id: 'A' }),
+        start(3, 'B', 'inspect', { kind: 'mcp' })], 'running', true);
+      expect(states).toEqual(['mcp', 'idle']);
+      report([event(4, 'prompt.tool.completed', { tool_id: 'B' })], 'running');
+      expect(states).toEqual(['mcp', 'idle', 'thinking']);
+    });
+  });
+
+  it('requires live running evidence after approval and retires tools completed while waiting', () => {
+    const model = new LiveRunActivity('r', 's');
+    const push = (...items: ReturnType<typeof event>[]) => model.update(items, 'running');
+    expect(push(start(1, 't', 'call', { tool_transport: 'mcp', kind: 'cua' }))).toBe('cua');
+    expect(push(event(2, 'prompt.approval.requested', { approval_id: 'a' }))).toBe('waiting');
+    expect(push(event(3, 'prompt.approval.resolved', { approval_id: 'a' }))).toBe('thinking');
+    expect(push(event(4, 'prompt.tool.updated', { tool_id: 't', tool_name: 'mcp' }))).toBe('thinking');
+    expect(push(event(5, 'prompt.tool.updated', { tool_id: 't', status: 'running', kind: 'cua', tool_transport: 'mcp' }))).toBe('cua');
+    expect(push(event(6, 'prompt.approval.requested', { approval_id: 'b' }),
+      event(7, 'prompt.tool.completed', { tool_id: 't' }))).toBe('waiting');
+    expect(push(event(8, 'prompt.approval.resolved', { approval_id: 'b' }),
+      event(9, 'prompt.tool.updated', { tool_id: 't', status: 'running', kind: 'cua' }))).toBe('thinking');
   });
 
   it('uses the real secondary watcher and suppresses terminal pages and disconnect residue', async () => {

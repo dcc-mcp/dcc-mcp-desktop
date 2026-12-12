@@ -18,7 +18,10 @@ for (const entry of await readdir(resolve(root, 'src/conversation'), { withFileT
   files.set(entry.name, resolve(root, 'src/conversation', entry.name));
 }
 files.set('LICENSE', resolve(root, 'LICENSE'));
-for (const name of ['Reply.tsx', 'Gallery.tsx', 'conversation.css', 'Persona.tsx', 'persona-motion.ts', 'persona.css', 'HostTheme.ts', 'host.css']) {
+for (const name of [
+  'Reply.tsx', 'Gallery.tsx', 'conversation.css', 'Persona.tsx', 'persona-motion.ts', 'persona.css',
+  'ActivityDots.tsx', 'activity-dots.css', 'useActivityClock.ts', 'HostTheme.ts', 'host.css',
+]) {
   if (!files.has(name)) throw new Error('Incomplete source: ' + name);
 }
 if (!option) await mkdir(target, { recursive: true });

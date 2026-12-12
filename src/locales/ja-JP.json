@@ -12,6 +12,27 @@
     "on": "オン",
     "off": "オフ"
   },
+  "conversationNav": {
+    "open": "会話一覧を開く",
+    "close": "会話一覧を閉じる",
+    "heading": "会話",
+    "filter": "会話を絞り込む",
+    "personal": "パーソナルアシスタント",
+    "noMatch": "一致する会話がありません",
+    "goals": "目標",
+    "memory": "メモリ",
+    "scheduled": "予定",
+    "preview": "プレビューを開く",
+    "back": "会話に戻る",
+    "priority": "優先",
+    "today": "今日",
+    "yesterday": "昨日",
+    "week": "今週",
+    "earlier": "それ以前",
+    "older": "以前のメッセージを読み込む",
+    "loading": "以前のメッセージを読み込み中",
+    "cancelUnconfirmed": "ローカルでの追跡を停止しました。サーバー側のキャンセルは未確認です。"
+  },
   "personaStatus": {
     "idle": "待機中",
     "thinking": "考え中…",

@@ -1,9 +1,7 @@
 import { isVoxySkin } from '../../types/workbench';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { emitTo, listen } from '@tauri-apps/api/event';
+import { useTrayPublisher } from './useTrayPublisher';
 import {
-  QUICK_PANEL_SNAPSHOT_EVENT,
-  QUICK_PANEL_SNAPSHOT_REQUEST_EVENT,
   QUICK_PANEL_SNAPSHOT_VERSION,
   type QuickPanelSnapshotV1,
 } from '../tray/quickPanelContract';
@@ -42,6 +40,7 @@ import {
   MobileBottomNav,
   type MobilePrimaryTab,
 } from '../../components/mobile/MobileBottomNav';
+import { MobileConversationBar } from '../../components/mobile/MobileConversationBar';
 import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanner';
 import { WorkbenchAvatar, selectWorkbenchAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
@@ -169,7 +168,7 @@ export default function MainWorkbench() {
         id: t.id,
         agent_id: t.agentId,
         title: t.title || t.id,
-        updated_at: t.updatedAt || new Date().toISOString(),
+        updated_at: t.updatedAt || '1970-01-01T00:00:00.000Z',
         state: t.running ? 'running' : 'idle',
         subagent_count: 0,
       })),
@@ -188,26 +187,35 @@ export default function MainWorkbench() {
     [feedItems],
   );
 
-  // Publish sanitized Agent/Session snapshot & hot feed headlines to the tray Quick Panel.
-  useEffect(() => {
-    if (!isTauriRuntime()) return undefined;
-    const publish = () => {
-      void emitTo('tray', QUICK_PANEL_SNAPSHOT_EVENT, quickPanelSnapshot).catch(() => undefined);
-      void emitTo('tray', 'tray://feed-headlines', trayFeedHeadlines).catch(() => undefined);
-    };
-    publish();
-    const unlistenPromise = listen(QUICK_PANEL_SNAPSHOT_REQUEST_EVENT, () => {
-      publish();
-    });
-    return () => {
-      void unlistenPromise.then((fn) => fn());
-    };
-  }, [quickPanelSnapshot, trayFeedHeadlines]);
+  useTrayPublisher(isTauriRuntime(), quickPanelSnapshot, trayFeedHeadlines);
 
   // Responsive percentage split (0.28..0.62) + live viewport breakpoint observer across 360px..4K
   const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.46);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
+  const [mobileThreads, setMobileThreads] = useState(false);
+  const showMobilePreview = useCallback(() => {
+    setMobileThreads(false);
+    setAgentProfileOpen(false);
+    setMobileTab('artifacts');
+  }, [setAgentProfileOpen]);
+  const returnToChat = useCallback(() => {
+    setAgentProfileOpen(false);
+    setMobileTab('chat');
+    setRailView('home');
+  }, [setAgentProfileOpen, setRailView]);
+
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1440,
+  );
+
+  const platformCaps = useMemo(
+    () => detectPlatformCapabilities(viewportWidth),
+    [viewportWidth],
+  );
+  const isMobileHttpLayout = platformCaps.isMobileWeb;
+  const mobileConversation = isMobileHttpLayout && mobileTab === 'chat' && railView !== 'memory' && railView !== 'automations';
+  const surfaceSidebarCollapsed = isMobileHttpLayout ? !(mobileConversation && mobileThreads) : sidebarCollapsed;
 
   const surfaceSnapshotPayload = useMemo<ClientSurfaceSnapshotPayload>(
     () => ({
@@ -218,7 +226,7 @@ export default function MainWorkbench() {
       activeView: railView,
       activeSessionId: activeThreadId || null,
       activeAgentId: activeAgentId || leadAgentId || null,
-      sidebarCollapsed,
+      sidebarCollapsed: surfaceSidebarCollapsed,
       rightPaneCollapsed,
       openTabs: rightTabs.slice(0, 20).map((tab) => ({
         id: tab.id,
@@ -268,7 +276,7 @@ export default function MainWorkbench() {
       activeThreadId,
       activeAgentId,
       leadAgentId,
-      sidebarCollapsed,
+      surfaceSidebarCollapsed,
       rightPaneCollapsed,
       rightTabs,
       instances,
@@ -419,6 +427,10 @@ export default function MainWorkbench() {
             break;
           }
           case 'toggle_right_pane': {
+            if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
+              setMobileTab(tab => (params.open ?? (tab !== 'artifacts')) ? 'artifacts' : 'chat');
+              break;
+            }
             const wantOpen = typeof params.open === 'boolean' ? params.open : null;
             if (wantOpen === null) {
               st.toggleRightPane();
@@ -430,6 +442,11 @@ export default function MainWorkbench() {
             break;
           }
           case 'toggle_sidebar': {
+            if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
+              returnToChat();
+              setMobileThreads(open => typeof params.open === 'boolean' ? params.open : !open);
+              break;
+            }
             const wantOpen = typeof params.open === 'boolean' ? params.open : null;
             if (wantOpen === null) {
               st.toggleSidebar();
@@ -482,17 +499,13 @@ export default function MainWorkbench() {
       },
     );
     return () => stop();
-  }, [cuemeshOnline, flushSurfaceSnapshot]);
+  }, [cuemeshOnline, flushSurfaceSnapshot, returnToChat]);
 
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
     [workspaceMode, layoutOverrides],
   );
   const exitModalOpen = useDesktopExitModalOpen();
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1440,
-  );
-
   useEffect(() => startDesktopAutoUpdateDaemon(), []);
 
   useEffect(() => {
@@ -537,13 +550,18 @@ export default function MainWorkbench() {
         const tag = (ev.target as HTMLElement | null)?.tagName;
         if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
           ev.preventDefault();
-          useWorkbenchStore.getState().toggleSidebar();
+          if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
+            returnToChat();
+            setMobileThreads(open => !open);
+          } else useWorkbenchStore.getState().toggleSidebar();
           return;
         }
       }
       if (mod && ev.key === '\\') {
         ev.preventDefault();
-        useWorkbenchStore.getState().toggleRightPane();
+        if (detectPlatformCapabilities(window.innerWidth).isMobileWeb) {
+          setMobileTab(tab => tab === 'artifacts' ? 'chat' : 'artifacts');
+        } else useWorkbenchStore.getState().toggleRightPane();
         return;
       }
       if (ev.key === 'Escape') {
@@ -617,7 +635,7 @@ export default function MainWorkbench() {
       void unlistenRoutePromise.then((fn) => fn());
       void unlistenCloseRequestedPromise.then((fn) => fn());
     };
-  }, [bootstrapEcosystem, setSkin, setRailView, setFilePickerOpen, openArtifactTab, host.isEmbeddedDcc]);
+  }, [bootstrapEcosystem, setSkin, setRailView, setFilePickerOpen, openArtifactTab, host.isEmbeddedDcc, returnToChat]);
 
   useEffect(() => {
     if (!draggingSplit) return;
@@ -685,66 +703,68 @@ export default function MainWorkbench() {
     Math.min(Math.round(viewportWidth * rightSplitRatio), maxAllowedDockedRightPx),
   );
 
-  const platformCaps = useMemo(
-    () => detectPlatformCapabilities(viewportWidth),
-    [viewportWidth],
-  );
-  const isMobileHttpLayout = platformCaps.isMobileWeb;
+  useEffect(() => {
+    if (!mobileConversation) setMobileThreads(false);
+  }, [mobileConversation]);
 
   if (isMobileHttpLayout) {
     return (
       <div data-dcc-mobile className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
-        <header className="flex h-[46px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3.5 pt-[env(safe-area-inset-top)] select-none">
-          <button
-            type="button"
-            onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-            className="flex min-h-[44px] min-w-0 items-center gap-2 text-left"
-          >
-            <WorkbenchAvatar size={28} agentId={activeAgentId || leadAgentId} />
-            <span className="min-w-0 truncate text-[13.5px] font-semibold text-[var(--dcc-text)]">
-              {runtimeConfig?.agentName || 'DCC Buddy'}
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
-              <Smartphone size={10} />
-              <span>Mobile HTTP</span>
-            </span>
-          </button>
+        {mobileConversation ? (
+          <MobileConversationBar open={mobileThreads} setOpen={setMobileThreads} onPreview={showMobilePreview} />
+        ) : (
+          <header className="flex min-h-[46px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3.5 pt-[env(safe-area-inset-top)] select-none">
+            <button
+              type="button"
+              onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+              className="flex min-h-[44px] min-w-0 items-center gap-2 text-left"
+            >
+              <WorkbenchAvatar size={28} agentId={activeAgentId || leadAgentId} />
+              <span className="min-w-0 truncate text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                {runtimeConfig?.agentName || 'DCC Buddy'}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+                <Smartphone size={10} />
+                <span>Mobile HTTP</span>
+              </span>
+            </button>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setMobileTab('chat');
-                setRailView('memory');
-              }}
-              className={`rounded-lg px-2 py-1 text-[11px] ${
-                mobileTab === 'chat' && railView === 'memory'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-muted)]'
-              }`}
-            >
-              记忆
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMobileTab('chat');
-                setRailView('automations');
-              }}
-              className={`rounded-lg px-2 py-1 text-[11px] ${
-                mobileTab === 'chat' && railView === 'automations'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-muted)]'
-              }`}
-            >
-              定时
-            </button>
-          </div>
-        </header>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileTab('chat');
+                  setRailView('memory');
+                }}
+                className={`rounded-lg px-2 py-1 text-[11px] ${
+                  mobileTab === 'chat' && railView === 'memory'
+                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                    : 'text-[var(--dcc-muted)]'
+                }`}
+              >
+                记忆
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileTab('chat');
+                  setRailView('automations');
+                }}
+                className={`rounded-lg px-2 py-1 text-[11px] ${
+                  mobileTab === 'chat' && railView === 'automations'
+                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                    : 'text-[var(--dcc-muted)]'
+                }`}
+              >
+                定时
+              </button>
+            </div>
+          </header>
+        )}
 
         <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           {mobileTab === 'artifacts' ? (
-            <RightMultiTabPane fillOverlay />
+            <RightMultiTabPane fillOverlay onMobileClose={returnToChat} />
           ) : mobileTab === 'workstation' ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [&>aside]:!w-full [&>aside]:!max-w-none">
               <InstanceSidebar forceGatewayDrawer />
@@ -758,7 +778,7 @@ export default function MainWorkbench() {
           ) : railView === 'automations' ? (
             <RailSecondaryView />
           ) : (
-            <CenterChatPane />
+            <CenterChatPane mobile />
           )}
 
           {agentProfileOpen && (
@@ -780,6 +800,7 @@ export default function MainWorkbench() {
           activeTab={mobileTab}
           onlineDccCount={instances.filter((inst) => inst.online).length}
           onSelect={(tab, mappedRail) => {
+            setMobileThreads(false);
             setAgentProfileOpen(false);
             setMobileTab(tab);
             if (tab === 'artifacts') {

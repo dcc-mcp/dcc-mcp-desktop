@@ -23,7 +23,7 @@ Desktop 已包含此前的内置浏览器优化，已有隔离冷启动、热启
 | --- | --- |
 | DCC Buddy | DCC 内的助手面板、本进程实例和场景上下文、安装与诊断入口 |
 | DCC-MCP | Core、Gateway 和各宿主适配器提供的工具访问协议与实例注册 |
-| DCC-MCP Desktop | 会话与实例总览、跨软件任务、部署管理、浏览器与运行诊断 |
+| DCC Buddy Desktop | 会话与实例总览、跨软件任务、部署管理、浏览器与运行诊断 |
 | CueMesh 和 ACP | 会话、计划、模型交互与任务进度流 |
 | Action Buddy 和 DCC-CUA | 宿主操作执行。其中 DCC-CUA 按明确的窗口范围做 UI 操作 |
 
@@ -36,7 +36,7 @@ Windows 独立服务已进入集成预览。原生 Unreal 面板在测试 Deskto
 ```mermaid
 flowchart LR
   Panel["DCC Buddy 宿主面板"] --> Local["共享本机运行服务"]
-  Desktop["DCC-MCP Desktop"] --> Local
+  Desktop["DCC Buddy Desktop"] --> Local
   Local --> Agent["CueMesh 和现有模型连接"]
   Local --> Gateway["Core Gateway"]
   Gateway --> Adapter["DCC 适配器和当前场景"]

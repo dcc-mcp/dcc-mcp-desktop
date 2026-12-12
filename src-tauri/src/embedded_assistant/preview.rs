@@ -1,9 +1,6 @@
 //! Opt-in native WebView2 host for the reviewed portable Assistant.
 
 use std::{
-    collections::HashMap,
-    fs::File,
-    io::{Cursor, Read},
     path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -11,10 +8,11 @@ use std::{
     },
 };
 
+use super::preview_activity::PendingTurn;
+use super::preview_assets::{mime, PreviewAssets};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tauri::{
     ipc::Invoke, webview::NewWindowResponse, AppHandle, Builder, Manager, Url, WebviewUrl,
     WebviewWindowBuilder, WindowEvent, Wry,
@@ -27,24 +25,12 @@ use super::{Assistant, Envelope, Failure, Instance, Operation, AGENT_ID, VERSION
 const LABEL: &str = "assistant-preview";
 const SCHEME: &str = "dcc-assistant-preview";
 const ORIGIN: &str = "https://dcc-assistant-preview.localhost";
-const BUNDLE_SHA256: &str = "11b3018e1251218a355ab3ef6ded7e3ac9701762fc336c629fa2af58ee6892f2";
 const ZIP_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_ZIP";
 const TYPE_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_DCC_TYPE";
 const INSTANCE_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_INSTANCE_ID";
 const PID_ENV: &str = "DCC_BUDDY_ASSISTANT_PREVIEW_PID";
-const MAX_BUNDLE_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_ASSET_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_RPC_BYTES: usize = super::composer::MAX_COMPOSER_REQUEST;
-const CSS_PATH: &str = "assets/index-DG2wwwpw.css";
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const ASSETS: &[&str] = &[
-    "host.js",
-    "assets/host-DLWrA0wM.js",
-    "assets/Markdown-DFW2187q.js",
-    "assets/index-D19MB-wU.js",
-    CSS_PATH,
-];
-
 type ProtocolResponse = Response<Vec<u8>>;
 
 pub fn register(builder: Builder<Wry>) -> Builder<Wry> {
@@ -90,7 +76,7 @@ pub(super) fn start(app: AppHandle, assistant: Arc<Assistant>, fit: fn(&tauri::W
             Ok(()) => crate::startup_diagnostic("Assistant preview window ready"),
             Err(error) => {
                 crate::startup_diagnostic(&format!("Assistant preview failed: {error}"));
-                eprintln!("DCC Assistant preview: {error}");
+                eprintln!("DCC Buddy preview: {error}");
             }
         }
     });
@@ -110,7 +96,7 @@ fn open_window(
     instance
         .validate()
         .map_err(|_| "Invalid preview DCC identity".to_string())?;
-    let assets = load_assets(File::open(path).map_err(|_| "Could not open the preview ZIP")?)?;
+    let assets = PreviewAssets::open(path)?;
     let preview = Arc::new(Preview {
         instance,
         assistant,
@@ -125,7 +111,7 @@ fn open_window(
     let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::CustomProtocol(url))
         .use_https_scheme(true)
         .devtools(false)
-        .title("DCC Assistant Preview")
+        .title("DCC Buddy Preview")
         .inner_size(520.0, 720.0)
         .visible(false)
         .on_navigation(|url| {
@@ -175,40 +161,10 @@ fn preview_uri(uri: &axum::http::Uri) -> bool {
     ) && uri.query().is_none()
 }
 
-fn load_assets(source: impl Read) -> Result<HashMap<String, Vec<u8>>, &'static str> {
-    let mut bytes = Vec::new();
-    source
-        .take(MAX_BUNDLE_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "Could not read the preview ZIP")?;
-    if bytes.len() as u64 > MAX_BUNDLE_BYTES
-        || format!("{:x}", Sha256::digest(&bytes)) != BUNDLE_SHA256
-    {
-        return Err("The preview ZIP does not match the pinned SHA-256");
-    }
-    let mut archive =
-        zip::ZipArchive::new(Cursor::new(bytes)).map_err(|_| "Invalid preview ZIP")?;
-    let mut assets = HashMap::new();
-    for &path in ASSETS {
-        let file = archive
-            .by_name(path)
-            .map_err(|_| "A pinned preview asset is missing")?;
-        let mut bytes = Vec::new();
-        file.take(MAX_ASSET_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| "Could not read a pinned preview asset")?;
-        if bytes.len() as u64 > MAX_ASSET_BYTES {
-            return Err("A pinned preview asset exceeds its size limit");
-        }
-        assets.insert(format!("/{path}"), bytes);
-    }
-    Ok(assets)
-}
-
 struct Preview {
     instance: Instance,
     assistant: Arc<Assistant>,
-    assets: HashMap<String, Vec<u8>>,
+    assets: PreviewAssets,
     closed: AtomicBool,
     session: Mutex<PreviewSession>,
 }
@@ -218,13 +174,6 @@ struct PreviewSession {
     authorization: Option<HeaderValue>,
     selected: Option<String>,
     pending: Option<PendingTurn>,
-}
-
-struct PendingTurn {
-    key: String,
-    after: i64,
-    input: String,
-    text: String,
 }
 
 #[derive(Deserialize)]
@@ -274,13 +223,11 @@ impl Preview {
                     "text/javascript; charset=utf-8",
                     MOUNT.as_bytes().to_vec(),
                 ),
-                path => self.assets.get(path).map_or_else(
+                path => self.assets.files.get(path).map_or_else(
                     || response(StatusCode::NOT_FOUND, "text/plain", Vec::new()),
                     |asset| {
-                        let mime = if path.ends_with(".css") {
-                            "text/css"
-                        } else {
-                            "text/javascript"
+                        let Some(mime) = mime(path) else {
+                            return response(StatusCode::NOT_FOUND, "text/plain", Vec::new());
                         };
                         response(StatusCode::OK, mime, asset.clone())
                     },
@@ -318,16 +265,18 @@ impl Preview {
     }
 
     fn document(&self) -> Vec<u8> {
-        // The UUID is normalized by the native parser before entering HTML.
+        // Instance validation limits the surface to known DCCs. The CSS path comes
+        // from the compiled asset pin and is validated before serving any page.
+        let css = &self.assets.css;
         format!(
             r#"<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DCC Assistant Preview</title><link rel="stylesheet" href="/{CSS_PATH}">
+<title>DCC Buddy Preview</title><link rel="stylesheet" href="/{css}">
 <script type="module" src="/mount.js"></script></head>
 <body><header id="preview-connection"><button id="preview-connect" type="button">Connect</button>
 <span id="preview-status" role="status"></span></header>
-<main id="root" data-instance-id="{}"></main></body></html>"#,
-            self.instance.instance_id
+<main id="root" data-instance-id="{}" data-surface="{}"></main></body></html>"#,
+            self.instance.instance_id, self.instance.dcc_type
         )
         .into_bytes()
     }
@@ -389,6 +338,9 @@ impl Preview {
             )
             .await?;
         let run = &snapshot["runs"][0];
+        if !run.is_null() && run["sessionId"] != snapshot["sessionId"] {
+            return Err(Failure::ConversationUnavailable);
+        }
         let active = matches!(
             run["status"].as_str(),
             Some("queued" | "running" | "cancel_requested" | "retry_wait")
@@ -406,12 +358,12 @@ impl Preview {
             "canCancel": active && run["status"] != "cancel_requested",
         });
         if !active {
-            // A successful terminal status guarantees the message read above
-            // includes the final answer; clear streamed text then. For failure
-            // or cancellation, keep the streaming text so the user's last
-            // visible output is not blanked before the error notice shows.
-            if run["status"] == "completed" || run["status"] == "failed" {
-                session.pending = None;
+            let previous = session.pending.take();
+            if previous
+                .as_ref()
+                .is_some_and(|turn| turn.just_finished(run))
+            {
+                view["outcome"] = json!("success");
             }
             if run["status"] == "failed" {
                 view["notice"] = json!({"kind": "error", "text": "The Assistant run failed. Check the local Claude Code runtime."});
@@ -434,7 +386,17 @@ impl Preview {
         let user = snapshot["messages"]
             .as_array()
             .and_then(|rows| rows.iter().rev().find(|row| row["role"] == "user"));
-        view["pending"] = project_pending(&mut session.pending, key, &page, user);
+        if session.pending.as_ref().is_none_or(|turn| turn.key != key) {
+            session.pending = Some(PendingTurn::new(key, String::new()));
+        }
+        let watermark = snapshot["after"]
+            .as_i64()
+            .ok_or(Failure::RuntimeIncompatible)?;
+        view["pending"] = session
+            .pending
+            .as_mut()
+            .ok_or(Failure::RuntimeIncompatible)?
+            .read(run, &page, watermark, user)?;
         Ok(view)
     }
 
@@ -487,24 +449,29 @@ impl Preview {
                 let key = reply["runKey"]
                     .as_str()
                     .ok_or(Failure::RuntimeIncompatible)?;
-                session.pending = Some(PendingTurn {
-                    key: key.into(),
-                    after: -1,
-                    input: text,
-                    text: String::new(),
-                });
+                session.pending = Some(PendingTurn::new(key, text));
             }
             Intent::Cancel {
                 session_id,
                 run_key,
             } => {
                 self.require_selected(session, &session_id)?;
+                if session
+                    .pending
+                    .as_ref()
+                    .is_none_or(|turn| turn.key != run_key)
+                {
+                    return Err(Failure::ConversationUnavailable);
+                }
                 self.call(
                     session,
                     Operation::Cancel,
                     json!({"sessionId": session_id, "runKey": run_key}),
                 )
                 .await?;
+                if let Some(turn) = session.pending.as_mut() {
+                    turn.cancel();
+                }
             }
         }
         Ok(Value::Null)
@@ -515,42 +482,6 @@ impl Preview {
             .then_some(())
             .ok_or(Failure::ConversationUnavailable)
     }
-}
-
-fn project_pending(
-    pending: &mut Option<PendingTurn>,
-    key: &str,
-    page: &Value,
-    user: Option<&Value>,
-) -> Value {
-    let turn = pending.get_or_insert_with(|| PendingTurn {
-        key: String::new(),
-        after: -1,
-        input: String::new(),
-        text: String::new(),
-    });
-    if turn.key != key {
-        *turn = PendingTurn {
-            key: key.into(),
-            after: -1,
-            input: String::new(),
-            text: String::new(),
-        };
-    }
-    for event in page["events"].as_array().into_iter().flatten() {
-        if event["type"] == "prompt.delta" && event["data"]["runKey"] == key {
-            if let Some(delta) = event["data"]["delta"].as_str() {
-                turn.text.push_str(delta);
-            }
-        }
-    }
-    turn.after = page["after"].as_i64().unwrap_or(turn.after);
-    let overflow = turn.text.len().saturating_sub(32 * 1024);
-    let boundary = turn.text.ceil_char_boundary(overflow);
-    turn.text.drain(..boundary);
-    let user = user.filter(|message| message["content"].as_str() == Some(turn.input.as_str()));
-    json!({"key": key, "input": turn.input, "text": turn.text,
-        "userMessageId": user.map(|message| &message["id"])})
 }
 
 fn valid_rpc(request: &Request<Vec<u8>>) -> bool {
@@ -655,7 +586,7 @@ const dispose = mountHostAssistant(root, root.dataset.instanceId, {
   async dispatch(intent) {
     await request('/dispatch', intent);
   },
-});
+}, { surface: root.dataset.surface });
 window.addEventListener('pagehide', dispose, { once: true });
 "#;
 
@@ -685,8 +616,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_rejects_wrong_origins_unpinned_zip_and_unscoped_intents() {
-        assert!(load_assets(&b"not the pinned bundle"[..]).is_err());
+    fn preview_rejects_wrong_origins_and_unscoped_intents() {
         let mut request = local_request(Method::POST, "/dispatch", json!({}));
         assert!(preview_uri(request.uri()));
         assert!(valid_rpc(&request));
@@ -711,29 +641,26 @@ mod tests {
 
     #[test]
     fn preview_streams_only_the_selected_run() {
-        let mut pending = Some(PendingTurn {
-            key: "run-a".into(),
-            after: -1,
-            input: "Inspect".into(),
-            text: String::new(),
-        });
+        let mut first = PendingTurn::new("run-a", "Inspect".into());
+        let mut second = PendingTurn::new("run-b", String::new());
         let events = json!({
-            "after": 7, "events": [
-                {"type": "prompt.delta", "data": {"runKey": "run-b", "delta": "other"}},
-                {"type": "prompt.delta", "data": {"runKey": "run-a", "delta": "Maya"}},
+            "sessionId":"s","after":7, "events":[
+                {"seq":6,"type":"prompt.delta","data":{"runKey":"run-b","delta":"other"}},
+                {"seq":7,"type":"prompt.delta","data":{"runKey":"run-a","delta":"Maya"}},
             ]
         });
-        let user = json!({"id": "msg-a", "content": "Inspect"});
-        let projected = project_pending(&mut pending, "run-a", &events, Some(&user));
+        let run = |key: &str| json!({"sessionId":"s","runKey":key,"status":"running"});
+        let user = json!({"id":"msg-a","content":"Inspect"});
+        let projected = first.read(&run("run-a"), &events, 7, Some(&user)).unwrap();
         assert_eq!(
             projected,
             json!({
-                "key": "run-a", "input": "Inspect", "text": "Maya", "userMessageId": "msg-a"
+                "key":"run-a","input":"Inspect","text":"Maya","userMessageId":"msg-a"
             })
         );
-        assert_eq!(pending.as_ref().unwrap().after, 7);
+        assert_eq!(first.after, 7);
         assert_eq!(
-            project_pending(&mut pending, "run-b", &events, None)["text"],
+            second.read(&run("run-b"), &events, 7, None).unwrap()["text"],
             "other"
         );
     }
@@ -790,7 +717,7 @@ mod tests {
                 .unwrap()
                 .insert(credential.into(), Arc::clone(&grant));
             let assets = std::env::var_os(ZIP_ENV)
-                .map(|path| load_assets(File::open(path).unwrap()).unwrap());
+                .map(|path| PreviewAssets::open(Path::new(&path)).unwrap());
             let verify_archive = assets.is_some();
             let preview = Preview {
                 assistant,
@@ -819,9 +746,17 @@ mod tests {
             assert!(String::from_utf8(mount.into_body())
                 .unwrap()
                 .contains("mountHostAssistant"));
+            let document = String::from_utf8(preview.document()).unwrap();
+            assert!(document.contains("data-surface=\"maya\""));
+            assert!(MOUNT.contains("surface: root.dataset.surface"));
             if verify_archive {
-                for asset in ASSETS {
-                    let request = local_request(Method::GET, &format!("/{asset}"), Value::Null);
+                assert!(preview.assets.files.contains_key("/host.js"));
+                assert!(preview
+                    .assets
+                    .files
+                    .contains_key(&format!("/{}", preview.assets.css)));
+                for asset in preview.assets.files.keys() {
+                    let request = local_request(Method::GET, asset, Value::Null);
                     let asset = preview.handle(request).await;
                     assert_eq!(asset.status(), StatusCode::OK);
                     assert!(!asset.body().is_empty());
