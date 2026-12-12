@@ -1,15 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="400" viewBox="0 0 1360 400" role="img" aria-label="DCC Buddy">
-  <title>DCC Buddy</title>
-  <rect width="1360" height="400" rx="40" fill="#0E1116"/><rect x="40" y="300" width="320" height="8" rx="4" fill="#F5F7FA" fill-opacity=".9"/><rect x="69.4" y="54.2" width="261.1" height="245.8" rx="58.9" fill="#1366B1"/>
-    <rect x="116.0" y="55.0" width="225.5" height="245.0" rx="58.9" fill="#16B9E6"/>
-    <rect x="154.9" y="144.9" width="59.1" height="74.3" rx="20.1" fill="#E9F6FB"/>
-    <rect x="174.8" y="163.8" width="29.6" height="40.1" rx="11.2" fill="#0B1F45"/>
-    <circle cx="184.3" cy="175.1" r="8.3" fill="#FFFFFF" fill-opacity=".93"/>
-    <rect x="242.2" y="144.9" width="59.1" height="74.3" rx="20.1" fill="#E9F6FB"/>
-    <rect x="262.1" y="163.8" width="29.6" height="40.1" rx="11.2" fill="#0B1F45"/>
-    <circle cx="271.6" cy="175.1" r="8.3" fill="#FFFFFF" fill-opacity=".93"/>
-    <rect x="76.8" y="277.4" width="67.2" height="59.2" rx="19.8" fill="#081016" fill-opacity=".28"/>
-    <rect x="74.2" y="273.0" width="67.2" height="59.2" rx="19.8" fill="#32D5FF" stroke="#E9F6FB" stroke-width="4.5"/>
-    <rect x="261.1" y="277.4" width="67.2" height="59.2" rx="19.8" fill="#081016" fill-opacity=".28"/>
-    <rect x="258.6" y="273.0" width="67.2" height="59.2" rx="19.8" fill="#32D5FF" stroke="#E9F6FB" stroke-width="4.5"/><text x="400" y="246" font-family="Inter, Segoe UI, Helvetica Neue, Arial, sans-serif" font-size="150" font-weight="800" letter-spacing="-4" fill="#F5F7FA">DCC<tspan font-weight="500" dx="28">Buddy</tspan></text><text x="404" y="318" font-family="JetBrains Mono, Cascadia Code, Consolas, monospace" font-size="34" fill="#AEB4BF" letter-spacing="2">AI companion for creative apps</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="629" height="96" viewBox="0 0 629 96" role="img" stroke-linejoin="round" stroke-linecap="round">
+<title>DCC-MCP Desktop</title>
+<path d="M10 61V26Q10 13 23 13H73Q86 13 86 26V44L71 59V28H25V61Z" fill="#FFFEF8" stroke="none" stroke-width="0"/><path d="M10 68H44L61 51V69H86Q86 83 72 83H24Q10 83 10 68Z" fill="#16B9E6" stroke="none" stroke-width="0"/><path d="M38 35L57 43L38 56Z" fill="#FFFEF8" stroke="none" stroke-width="0"/><g fill="none" stroke="#FFFEF8" stroke-width="6.8" stroke-linecap="butt" stroke-linejoin="round"><g transform="translate(106 32) scale(1)"><path d="M2 0H11C33 0 33 32 11 32H2Z"/></g><g transform="translate(143 32) scale(1)"><path d="M26 5C21 -2 1 -4 1 16S21 34 26 27"/></g><g transform="translate(180 32) scale(1)"><path d="M26 5C21 -2 1 -4 1 16S21 34 26 27"/></g><g transform="translate(217 32) scale(1)"><path d="M0 16H14"/></g><g transform="translate(240 32) scale(1)"><path d="M2 32V0H4L18 21L32 0H34V32"/></g><g transform="translate(285 32) scale(1)"><path d="M26 5C21 -2 1 -4 1 16S21 34 26 27"/></g><g transform="translate(322 32) scale(1)"><path d="M2 32V0H14C29 0 29 19 14 19H2"/></g><g transform="translate(372 32) scale(1)"><path d="M2 0H11C33 0 33 32 11 32H2Z"/></g><g transform="translate(409 32) scale(1)"><path d="M23 0H2V32H23M2 15H19"/></g><g transform="translate(443 32) scale(1)"><path d="M24 4C18 -2 2 -2 2 7C2 18 24 12 24 24C24 34 7 34 1 28"/></g><g transform="translate(478 32) scale(1)"><path d="M2 0V32M25 0L3 20M12 13L26 32"/></g><g transform="translate(514 32) scale(1)"><path d="M0 0H27M13.5 0V32"/></g><g transform="translate(550 32) scale(1)"><path d="M16 0C-4 0 -4 32 16 32S36 0 16 0Z"/></g><g transform="translate(590 32) scale(1)"><path d="M2 32V0H14C29 0 29 19 14 19H2"/></g></g>
 </svg>

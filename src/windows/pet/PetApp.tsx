@@ -1,3 +1,4 @@
+import { isVoxySkin, nextVoxySkin } from '../../types/workbench';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -25,10 +26,10 @@ export default function PetApp() {
   const { t } = useTranslation();
   const [skin, setSkin] = useState<VoxySkin>(() => {
     try {
-      const raw = localStorage.getItem('dcc_buddy_workbench_prefs_v1');
+      const raw = localStorage.getItem('dcc_buddy_workbench_prefs_v2') ?? localStorage.getItem('dcc_buddy_workbench_prefs_v1');
       if (raw) {
         const parsed = JSON.parse(raw) as { skin?: VoxySkin };
-        if (parsed.skin === 'classic' || parsed.skin === 'fold') {
+        if (isVoxySkin(parsed.skin)) {
           return parsed.skin;
         }
       }
@@ -63,7 +64,7 @@ export default function PetApp() {
       .catch(() => undefined);
 
     const unlistenPromise = subscribeBuddyEvents((ev) => {
-      if (ev.type === 'skin_changed' && (ev.skin === 'classic' || ev.skin === 'fold')) {
+      if (ev.type === 'skin_changed' && isVoxySkin(ev.skin)) {
         setSkin(ev.skin);
       } else if (ev.type === 'agent_renamed' && ev.message) {
         setAgentName(ev.message);
@@ -114,7 +115,7 @@ export default function PetApp() {
   };
 
   const switchOfficialSkin = () => {
-    const next: VoxySkin = skin === 'classic' ? 'fold' : 'classic';
+    const next: VoxySkin = nextVoxySkin(skin);
     setSkin(next);
     void emitBuddyEvent({ type: 'skin_changed', skin: next });
     setContextMenuOpen(false);
@@ -212,7 +213,7 @@ export default function PetApp() {
           >
             <span>{t('pet.switchPersona')}</span>
             <span className="text-[#60a5fa]">
-              {skin === 'classic' ? t('personas.fold') : t('personas.classic')}
+              {t('personas.' + nextVoxySkin(skin))}
             </span>
           </button>
           <button

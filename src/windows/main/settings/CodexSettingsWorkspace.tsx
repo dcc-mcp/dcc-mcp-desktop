@@ -1,3 +1,4 @@
+import { VOXY_SKINS } from '../../../types/workbench';
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -483,9 +484,10 @@ export function CodexSettingsWorkspace() {
                 </div>
 
                 <div className="grid gap-3 sm:grid-cols-2">
-                  {(['classic', 'fold'] as const).map((sk) => (
+                  {VOXY_SKINS.map((sk) => (
                     <button
                       key={sk}
+                      aria-pressed={skin === sk}
                       type="button"
                       onClick={() => setSkin(sk)}
                       className={`flex items-center gap-3 rounded-[12px] border p-3 text-left transition-colors ${

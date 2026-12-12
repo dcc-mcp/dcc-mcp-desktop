@@ -1,3 +1,4 @@
+import { nextVoxySkin } from '../../types/workbench';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -535,7 +536,7 @@ export function PersonalAgentProfileModal() {
           <button
             type="button"
             onClick={() => {
-              const nextSkin = skin === 'classic' ? 'fold' : 'classic';
+              const nextSkin = nextVoxySkin(skin);
               setSkin(nextSkin);
               showToast(`✓ 已切换 ${agentName} 形象皮肤`);
             }}

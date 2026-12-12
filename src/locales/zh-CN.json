@@ -6,10 +6,26 @@
     "bcp47": "zh-CN"
   },
   "personas": {
-    "classic": "经典 Voxy",
-    "fold": "折角团",
-    "classicDesc": "青蓝双层体素皇冠 · 主控巡检款",
-    "foldDesc": "暖奶油折角糯团 · 治愈陪伴款",
+    "classic": "小L · 方糖",
+    "classicDesc": "写代码，查问题",
+    "fold": "小X · 折角团",
+    "foldDesc": "画草图，跟进度",
+    "chick": "小C",
+    "chickDesc": "侧耳听反馈",
+    "model": "拓扑方糖",
+    "modelDesc": "检查模型布线",
+    "rig": "关节豆",
+    "rigDesc": "调整绑定关节",
+    "skin": "笔尖团",
+    "skinDesc": "绘制蒙皮权重",
+    "anim": "帧章",
+    "animDesc": "对照动画关键帧",
+    "param": "刻度团",
+    "paramDesc": "微调参数",
+    "lookdev": "灯滴",
+    "lookdevDesc": "检查材质与灯光",
+    "code": "折页团",
+    "codeDesc": "整理代码和文档",
     "leadSuffix": "主控"
   },
   "titlebar": {
@@ -37,7 +53,7 @@
     "voiceAndTheme": "语音与主题亮度"
   },
   "sidebar": {
-    "switchPersonaHint": "点击切换官方双形象：经典 Voxy / 折角团",
+    "switchPersonaHint": "切换伙伴形象",
     "searchFilter": "搜索会话或专员",
     "searchPlaceholder": "搜索会话、专员或实例…",
     "newConversation": "新聊天",
@@ -481,7 +497,7 @@
     "syncingBanner": "正在同步最新会话与工作区…",
     "goodbyeTitle": "下次见",
     "goodbyeSubtitle": "正在安全保存 Agent 记忆并优雅关闭后台服务…",
-    "goodbyeTitleOrb": "小圆球先休息啦，下次见"
+    "goodbyeTitleOrb": "折角团先休息啦，下次见"
   },
   "ringtone": {
     "title": "通话彩铃",

@@ -53,6 +53,7 @@ import {
   DocumentPreviewCard,
   type AgUiBlockPayload,
 } from './AgUiWidgets';
+import { ConversationGallery } from './ConversationGallery';
 import { DccBrandLogo } from './DccBrandLogo';
 
 export interface RichMarkdownProps {
@@ -361,108 +362,20 @@ function preprocessMarkdownForAst(raw: string): string {
     .join('');
 }
 
-function InlineRenderEchoCard({
-  src,
-  caption,
-  onZoomImage,
-  onPinImageToBrowser,
-  onQuoteImageToChat,
-}: {
-  src: string;
-  caption?: string;
-  onZoomImage?: (url: string) => void;
-  onPinImageToBrowser?: (url: string, title?: string) => void;
-  onQuoteImageToChat?: (url: string, label?: string) => void;
-}) {
-  const [failed, setFailed] = useState(false);
-
-  const cleanName =
-    decodeURIComponent(src.split('?')[0].split('/').pop() || '') || caption || 'viewport_render.png';
-  const isGif = /\.gif(?:$|[?#])/i.test(src) || /\.gif$/i.test(cleanName);
-
-  if (failed) {
-    return (
-      <span className="my-2 inline-flex items-center gap-2 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 py-1.5 text-[12px] text-[var(--dcc-secondary)]">
-        <span className="truncate font-mono-tabular">{cleanName}</span>
-        {onPinImageToBrowser && (
-          <button
-            type="button"
-            onClick={() => onPinImageToBrowser(src, cleanName)}
-            className="text-[var(--dcc-link)] hover:underline"
-          >
-            在右侧打开
-          </button>
-        )}
-      </span>
-    );
-  }
-
-  return (
-    <span className="my-3 block overflow-hidden rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-      <span
-        onClick={() => {
-          if (onPinImageToBrowser) {
-            onPinImageToBrowser(src, cleanName);
-          } else {
-            onZoomImage?.(src);
-          }
-        }}
-        title="点击在右侧内置容器中打开高清视图"
-        className="group/img relative flex max-h-[360px] cursor-pointer items-center justify-center overflow-hidden bg-[#111114] p-2"
-      >
-        {isGif && (
-          <span className="pointer-events-none absolute left-3 top-3 z-10 rounded-full bg-black/70 px-2 py-0.5 font-mono-tabular text-[10px] font-semibold tracking-wider text-white">
-            GIF · ANIMATED
-          </span>
-        )}
-        <img
-          src={src}
-          alt={caption || cleanName}
-          onError={() => setFailed(true)}
-          className="max-h-[344px] w-auto max-w-full rounded-[9px] object-contain transition-transform duration-150 group-hover/img:scale-[1.008]"
-        />
-      </span>
-
-      <span className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--dcc-divider)] px-3.5 py-1.5 text-[11.5px] text-[var(--dcc-muted)]">
-        <span className="truncate font-mono-tabular text-[var(--dcc-secondary)]">
-          {caption && caption !== cleanName ? `${caption} · ${cleanName}` : cleanName}
-        </span>
-
-        <span className="flex shrink-0 items-center gap-1">
-          {onZoomImage && (
-            <button
-              type="button"
-              onClick={() => onZoomImage(src)}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            >
-              <Maximize2 size={11} />
-              <span>放大</span>
-            </button>
-          )}
-          {onPinImageToBrowser && (
-            <button
-              type="button"
-              onClick={() => onPinImageToBrowser(src, cleanName)}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            >
-              <PanelRightOpen size={11} />
-              <span>右侧对比</span>
-            </button>
-          )}
-          {onQuoteImageToChat && (
-            <button
-              type="button"
-              onClick={() => onQuoteImageToChat(src, cleanName)}
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-hover)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
-            >
-              <ImagePlus size={11} />
-              <span>引用微调</span>
-            </button>
-          )}
-        </span>
-      </span>
-    </span>
-  );
+function RenderGallery({ pictures, onZoomImage, onPinImageToBrowser, onQuoteImageToChat }: {
+  pictures: { src: string; alt: string }[];
+} & Pick<RichMarkdownProps, 'onZoomImage' | 'onPinImageToBrowser' | 'onQuoteImageToChat'>) {
+  return <ConversationGallery pictures={pictures} actions={({ src, alt }) => <>
+    {onZoomImage && !src.startsWith('data:') && <button type="button" onClick={() => onZoomImage(src)}>
+      <Maximize2 size={12} />全屏
+    </button>}
+    {onPinImageToBrowser && <button type="button" onClick={() => onPinImageToBrowser(src, alt)}>
+      <PanelRightOpen size={12} />右侧对比
+    </button>}
+    {onQuoteImageToChat && <button type="button" onClick={() => onQuoteImageToChat(src, alt)}>
+      <ImagePlus size={12} />引用微调
+    </button>}
+  </>} />;
 }
 
 function InlineVideoEchoCard({
@@ -1329,12 +1242,10 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         }
         const resolved = media?.url || src;
         return (
-          <InlineRenderEchoCard
-            src={resolved}
-            caption={alt}
-            onZoomImage={(u) => cbRef.current.onZoomImage?.(u)}
-            onPinImageToBrowser={(u, t) => cbRef.current.onPinImageToBrowser?.(u, t)}
-            onQuoteImageToChat={(u, l) => cbRef.current.onQuoteImageToChat?.(u, l)}
+          <RenderGallery pictures={[{ src: resolved, alt: alt || '视口截图' }]}
+            onZoomImage={cbRef.current.onZoomImage && (u => cbRef.current.onZoomImage?.(u))}
+            onPinImageToBrowser={cbRef.current.onPinImageToBrowser && ((u, t) => cbRef.current.onPinImageToBrowser?.(u, t))}
+            onQuoteImageToChat={cbRef.current.onQuoteImageToChat && ((u, l) => cbRef.current.onQuoteImageToChat?.(u, l))}
           />
         );
       },
@@ -1455,7 +1366,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   if (!content) return null;
 
   return (
-    <div className={`dcc-prose ${variant === 'user' ? 'dcc-prose-user' : ''}`}>
+    <div className={`dcc-prose ${variant === 'user' ? 'dcc-prose-user' : 'dc-prose'}`} aria-busy={streaming}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         urlTransform={safeUrlTransform}
@@ -1483,20 +1394,10 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         </div>
       )}
 
-      {autoEchoImages.length > 0 && (
-        <div className="mt-3 space-y-2">
-          {autoEchoImages.map((imgUrl) => (
-            <InlineRenderEchoCard
-              key={imgUrl}
-              src={imgUrl}
-              caption="视口截图回显"
-              onZoomImage={onZoomImage}
-              onPinImageToBrowser={onPinImageToBrowser}
-              onQuoteImageToChat={onQuoteImageToChat}
-            />
-          ))}
-        </div>
-      )}
+      {autoEchoImages.length > 0 && <RenderGallery
+        pictures={autoEchoImages.map((src, i) => ({ src, alt: '视口截图 ' + (i + 1) }))}
+        onZoomImage={onZoomImage} onPinImageToBrowser={onPinImageToBrowser}
+        onQuoteImageToChat={onQuoteImageToChat} />}
     </div>
   );
 });

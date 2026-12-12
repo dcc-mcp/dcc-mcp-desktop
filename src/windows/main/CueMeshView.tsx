@@ -44,6 +44,7 @@ import {
   type QuickPanelSnapshotV1,
 } from '../tray/quickPanelContract';
 import './cuemesh/workbench.css';
+import '../../vendor/conversation/conversation.css';
 
 type Tab = 'chat' | 'overview' | 'reports' | 'settings' | 'team' | 'skill-review';
 const settingsSections = [
@@ -2232,6 +2233,8 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
           </div>
         </div>}
         {tab === 'chat' && connection && !workbuddyLocal && (agent || sessionId) && <CueMeshThread key={`${scopeKey}:${agentId}:${conversationRevision}`} messages={displayedMessages} pending={pending ?? restoredPending}
+          renderReference={sessionId ? id => <ReferencePreview key={`${scopeKey}:${sessionId}:${id}`}
+            connection={connection} sessionId={sessionId} id={id} /> : undefined}
           enabled={!locked && !acpOptionsLoading && enterpriseReady && canContinueSession
             && (!supportsDcc || !instanceId || !!selectedInstance)
             && supportsCueMeshConversation(agent, agentRuntime)}
