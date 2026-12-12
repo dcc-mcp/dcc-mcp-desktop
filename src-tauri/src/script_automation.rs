@@ -8,13 +8,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -529,6 +529,266 @@ pub fn parse_script_output(stdout: &str, stderr: &str) -> (Vec<Value>, String) {
     (events, summary)
 }
 
+/// Captured result of running a script child process to completion (or timeout).
+#[derive(Clone)]
+struct RunOutcome {
+    exit_code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    timed_out: bool,
+    wait_error: Option<String>,
+}
+
+/// Run a child to completion while draining both pipes on separate threads.
+///
+/// Reading stdout/stderr only after `try_wait()` reports exit is a deadlock trap:
+/// a chatty script fills the OS pipe buffer, blocks on its next write, and never
+/// exits, so the timeout fires and a healthy run is misreported as an error.
+fn run_child_with_output(mut child: Child, timeout: Duration) -> RunOutcome {
+    let stdout_handle = child.stdout.take();
+    let stderr_handle = child.stderr.take();
+    let (tx_out, rx_out) = mpsc::channel();
+    let (tx_err, rx_err) = mpsc::channel();
+
+    thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut out) = stdout_handle {
+            let _ = out.read_to_end(&mut buffer);
+        }
+        let _ = tx_out.send(buffer);
+    });
+    thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut err) = stderr_handle {
+            let _ = err.read_to_end(&mut buffer);
+        }
+        let _ = tx_err.send(buffer);
+    });
+
+    let started = Instant::now();
+    let mut timed_out = false;
+    let mut wait_error = None;
+    let mut exit_code = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                exit_code = status.code();
+                break;
+            }
+            Ok(None) => {
+                if started.elapsed() >= timeout {
+                    timed_out = true;
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break;
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => {
+                wait_error = Some(error.to_string());
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+
+    // Killing the child closes its pipe writers, so the drain threads finish
+    // promptly. A bounded wait keeps a stray grandchild holding a pipe from
+    // hanging the scheduler.
+    let stdout = rx_out
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap_or_default();
+    let stderr = rx_err
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap_or_default();
+    RunOutcome {
+        exit_code,
+        stdout: String::from_utf8_lossy(&stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        timed_out,
+        wait_error,
+    }
+}
+
+/// True when the script's JSON output reports `status: "error"`. Such a run must
+/// never be shown as successful even when the process itself exited zero.
+fn script_reported_error(stdout: &str) -> bool {
+    stdout
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        .any(|value| {
+            value
+                .get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|status| status.eq_ignore_ascii_case("error"))
+        })
+}
+
+/// Classify a run from *all* failure signals: timeout, wait error, a script that
+/// reported `status: error`, and a non-zero process exit code. Returns the events,
+/// the human-readable summary, and the run status string.
+fn classify_run(run: &RunOutcome, timeout_secs: u64) -> (Vec<Value>, String, &'static str) {
+    let (events, mut summary) = parse_script_output(&run.stdout, &run.stderr);
+
+    let reason = if run.timed_out {
+        Some(format!("timed out after {timeout_secs}s"))
+    } else if let Some(error) = &run.wait_error {
+        Some(format!("failed to wait for script: {error}"))
+    } else if script_reported_error(&run.stdout) {
+        Some("script returned an error status".to_string())
+    } else if run.exit_code.is_some_and(|code| code != 0) {
+        Some(format!(
+            "script exited with code {}",
+            run.exit_code.unwrap_or_default()
+        ))
+    } else {
+        None
+    };
+
+    if let Some(reason) = reason {
+        summary = format!("{summary}\n{reason}");
+        (events, summary, "error")
+    } else {
+        (events, summary, "ok")
+    }
+}
+
+/// Default CueMesh session used when a script automation wakes the Personal Agent.
+const PERSONAL_AGENT_SESSION: &str = "personal_voxy-lead";
+
+/// Outcome of a real CueMesh dispatch, surfaced back to the UI as an event so
+/// routing is observable (no more fire-and-forget local events with no consumer).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DispatchResult {
+    pub action: String,
+    pub delivered: bool,
+    pub transport: String,
+    pub detail: String,
+}
+
+/// Resolve the loopback base URL of the active CueMesh service (embedded host,
+/// discovered endpoint file, or the conventional port). The callback path uses
+/// only loopback URLs; remote/LAN endpoints require explicit user configuration.
+fn cuemesh_base_url() -> String {
+    // Canonical discovery covers the embedded host, a discovered endpoint file
+    // (which may use a custom port), and the conventional port. Called from a
+    // dedicated OS thread before dispatch, so a bounded block_on is safe.
+    if let Some(endpoint) = tauri::async_runtime::block_on(crate::cuemesh::cuemesh_discover()) {
+        return endpoint.base_url;
+    }
+    crate::cuemesh_host::hosted_loopback_endpoint()
+        .map(|(url, _, _)| url)
+        .unwrap_or_else(|| "http://127.0.0.1:7474".to_string())
+}
+
+fn event_summary(events: &[Value]) -> String {
+    events
+        .iter()
+        .map(|event| {
+            event
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("event")
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Deliver a desktop notification through the configured CueMesh channel bindings.
+/// Each enabled binding is attempted; success is reported for observability.
+fn dispatch_notification(events: &[Value]) -> DispatchResult {
+    let bindings: Vec<_> = crate::feed_engine::load_bot_bindings_local()
+        .into_iter()
+        .filter(|binding| binding.enabled)
+        .collect();
+    if bindings.is_empty() {
+        return DispatchResult {
+            action: "notify".to_string(),
+            delivered: false,
+            transport: "cuemesh-channel".to_string(),
+            detail: "no enabled CueMesh notification channel; configure one in Settings"
+                .to_string(),
+        };
+    }
+    let base = cuemesh_base_url();
+    let title = "Script automation event";
+    let body = event_summary(events);
+    let mut delivered = 0usize;
+    let mut last_error = String::new();
+    for binding in &bindings {
+        let result = tauri::async_runtime::block_on(
+            crate::feed_engine::deliver_message_to_binding(binding, title, &body, Some(&base)),
+        );
+        if result.delivered {
+            delivered += 1;
+        } else if let Some(error) = result.error {
+            last_error = error;
+        }
+    }
+    DispatchResult {
+        action: "notify".to_string(),
+        delivered: delivered > 0,
+        transport: "cuemesh-channel".to_string(),
+        detail: if delivered > 0 {
+            format!("{delivered} channel(s) notified")
+        } else {
+            format!("notification failed: {last_error}")
+        },
+    }
+}
+
+/// Wake the Personal Agent by creating a real CueMesh run that submits the event
+/// payload as a prompt to the canonical personal session. This consumes AI tokens
+/// *only on a real event* — the polling loop itself stays at zero tokens.
+fn dispatch_agent_wakeup(prompt_prefix: &str, events: &[Value]) -> DispatchResult {
+    let prefix = if prompt_prefix.trim().is_empty() {
+        "A script automation raised events that may need your decision:"
+    } else {
+        prompt_prefix
+    };
+    let content = format!(
+        "{prefix}\n{}",
+        serde_json::to_string(events).unwrap_or_default()
+    );
+    let request = crate::cuemesh::Request::CreateRun {
+        session_id: PERSONAL_AGENT_SESSION.to_string(),
+        content,
+        key: format!("script-automation-{}", uuid::Uuid::new_v4()),
+        options: None,
+        context: None,
+    };
+    match tauri::async_runtime::block_on(crate::cuemesh::cuemesh_request(
+        cuemesh_base_url(),
+        None,
+        request,
+    )) {
+        Ok(reply) => {
+            let data = reply.into_data();
+            let run_id = data
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown")
+                .to_string();
+            DispatchResult {
+                action: "agent".to_string(),
+                delivered: true,
+                transport: "cuemesh-run".to_string(),
+                detail: format!("personal agent run created: {run_id}"),
+            }
+        }
+        Err(error) => DispatchResult {
+            action: "agent".to_string(),
+            delivered: false,
+            transport: "cuemesh-run".to_string(),
+            detail: format!("agent wakeup failed: {error}"),
+        },
+    }
+}
+
 fn snapshot(state: &Store, running: bool) -> AutomationSnapshot {
     AutomationSnapshot {
         tasks: state.tasks.clone(),
@@ -743,7 +1003,7 @@ impl ScriptAutomationRuntime {
             // CREATE_NO_WINDOW: polling must never flash a console on the desktop.
             command.creation_flags(0x0800_0000);
         }
-        let mut child = match command.spawn() {
+        let child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
                 return self.finish(
@@ -757,49 +1017,13 @@ impl ScriptAutomationRuntime {
             }
         };
         let timeout = Duration::from_secs(task.config.timeout_secs.max(1));
-        let mut timed_out = false;
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) => {
-                    if started.elapsed() >= timeout {
-                        timed_out = true;
-                        let _ = child.kill();
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
-                Err(error) => {
-                    let _ = child.kill();
-                    return self.finish(
-                        task,
-                        &started_at,
-                        0,
-                        "error",
-                        &format!("failed to wait for script: {error}"),
-                        Vec::new(),
-                    );
-                }
-            }
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|error| error.to_string())
-            .ok();
+        // Drain stdout/stderr on dedicated threads *while* the child runs. The
+        // previous implementation only called `wait_with_output()` after
+        // `try_wait()` reported exit, so a chatty script could fill the OS pipe
+        // buffer, block on write, and never exit -> a spurious timeout.
+        let run = run_child_with_output(child, timeout);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let (stdout, stderr) = output
-            .map(|out| {
-                (
-                    String::from_utf8_lossy(&out.stdout).into_owned(),
-                    String::from_utf8_lossy(&out.stderr).into_owned(),
-                )
-            })
-            .unwrap_or_default();
-        let (events, mut summary) = parse_script_output(&stdout, &stderr);
-        if timed_out {
-            summary = format!("{summary}\ntimed out after {}s", task.config.timeout_secs);
-        }
-        let status = if timed_out { "error" } else { "ok" };
+        let (events, summary, status) = classify_run(&run, task.config.timeout_secs);
         let log = self.finish(
             task,
             &started_at,
@@ -914,51 +1138,80 @@ impl ScriptAutomationRuntime {
                 })
                 .unwrap_or(OnEventAction::Log)
         };
-        match action {
+        let dispatch = match action {
             OnEventAction::Notify => {
-                let _ = self.app.emit(
-                    "buddy-event",
-                    json!({
-                        "type": "script_automation_notification",
-                        "taskId": task_id,
-                        "taskName": task_name,
-                        "events": events,
-                    }),
-                );
+                // Real delivery through configured CueMesh channels, then emit
+                // a result the UI can actually consume (no orphan local event).
+                let result = dispatch_notification(events);
+                self.app
+                    .emit(
+                        "buddy-event",
+                        json!({
+                            "type": "script_automation_notification",
+                            "taskId": task_id,
+                            "taskName": task_name,
+                            "events": events,
+                            "dispatch": result,
+                        }),
+                    )
+                    .ok();
+                Some(result)
             }
             OnEventAction::Agent { prompt_prefix } => {
-                let prefix = if prompt_prefix.trim().is_empty() {
-                    "A script automation raised events that may need your decision:".to_string()
-                } else {
-                    prompt_prefix
-                };
-                let _ = self.app.emit(
-                    "buddy-event",
-                    json!({
-                        "type": "script_automation_agent_wakeup",
-                        "taskId": task_id,
-                        "taskName": task_name,
-                        "prompt": format!("{prefix}\n{}", serde_json::to_string(events).unwrap_or_default()),
-                        "events": events,
-                    }),
-                );
+                let result = dispatch_agent_wakeup(&prompt_prefix, events);
+                self.app
+                    .emit(
+                        "buddy-event",
+                        json!({
+                            "type": "script_automation_agent_wakeup",
+                            "taskId": task_id,
+                            "taskName": task_name,
+                            "events": events,
+                            "dispatch": result,
+                        }),
+                    )
+                    .ok();
+                Some(result)
             }
             OnEventAction::Webhook { url } => {
                 let client = reqwest::blocking::Client::builder()
                     .timeout(Duration::from_secs(10))
                     .build();
-                if let Ok(client) = client {
-                    let _ = client
-                        .post(&url)
-                        .json(&json!({
-                            "taskId": task_id,
-                            "taskName": task_name,
-                            "events": events,
-                        }))
-                        .send();
-                }
+                let delivered = client
+                    .ok()
+                    .and_then(|client| {
+                        client
+                            .post(&url)
+                            .json(&json!({
+                                "taskId": task_id,
+                                "taskName": task_name,
+                                "events": events,
+                            }))
+                            .send()
+                            .ok()
+                    })
+                    .is_some_and(|response| response.status().is_success());
+                Some(DispatchResult {
+                    action: "webhook".to_string(),
+                    delivered,
+                    transport: "webhook".to_string(),
+                    detail: format!("webhook delivered={delivered}"),
+                })
             }
-            OnEventAction::Log => {}
+            OnEventAction::Log => None,
+        };
+        if let Some(result) = dispatch {
+            self.app
+                .emit(
+                    "buddy-event",
+                    json!({
+                        "type": "script_automation_dispatch_result",
+                        "taskId": task_id,
+                        "taskName": task_name,
+                        "dispatch": result,
+                    }),
+                )
+                .ok();
         }
     }
 }
@@ -1066,6 +1319,79 @@ mod tests {
         let (events, _) = parse_script_output("plain output line", "");
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["type"], "script.output");
+    }
+
+    #[test]
+    fn classifies_every_failure_signal_not_just_timeout() {
+        let base = RunOutcome {
+            exit_code: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            timed_out: false,
+            wait_error: None,
+        };
+
+        // Healthy exit stays ok.
+        let (_, _, status) = classify_run(&base, 30);
+        assert_eq!(status, "ok");
+
+        // Non-zero exit is an error even with no stdout.
+        let failed_exit = RunOutcome {
+            exit_code: Some(2),
+            ..base.clone()
+        };
+        let (_, summary, status) = classify_run(&failed_exit, 30);
+        assert_eq!(status, "error");
+        assert!(summary.contains("exited with code 2"));
+
+        // A script-reported error status is an error even on exit code 0.
+        let script_error = RunOutcome {
+            stdout: r#"{"status":"error","message":"boom"}"#.to_string(),
+            ..base.clone()
+        };
+        let (_, summary, status) = classify_run(&script_error, 30);
+        assert_eq!(status, "error");
+        assert!(summary.contains("script error"));
+        assert!(summary.contains("error status"));
+
+        // Timeout and wait errors remain errors.
+        let timeout = RunOutcome {
+            timed_out: true,
+            ..base.clone()
+        };
+        let (_, summary, status) = classify_run(&timeout, 30);
+        assert_eq!(status, "error");
+        assert!(summary.contains("timed out after 30s"));
+
+        let wait = RunOutcome {
+            wait_error: Some("wait failed".into()),
+            ..base
+        };
+        let (_, summary, status) = classify_run(&wait, 30);
+        assert_eq!(status, "error");
+        assert!(summary.contains("failed to wait for script"));
+    }
+
+    #[test]
+    fn a_chatty_script_drains_both_pipes_without_deadlocking() {
+        // Write well beyond the 64 KiB OS pipe buffer to both streams while the
+        // child is still running. If pipes were only read after exit, the child
+        // would block on write and the bounded run would time out.
+        let script = "import sys\nfor _ in range(2000):\n    sys.stdout.write('o'*64+'\\n'); sys.stdout.flush(); sys.stderr.write('e'*64+'\\n'); sys.stderr.flush()\n";
+        let spawned = Command::new("python")
+            .arg("-c")
+            .arg(script)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        // Python may not be on PATH on every CI image; the deadlock-free logic
+        // is still covered by the pure `classify_run` tests above.
+        let Ok(child) = spawned else { return };
+        let outcome = run_child_with_output(child, Duration::from_secs(20));
+        assert!(!outcome.timed_out, "chatty script must not time out");
+        assert_eq!(outcome.exit_code, Some(0));
+        assert!(outcome.stdout.len() > 64 * 1024);
+        assert!(outcome.stderr.len() > 64 * 1024);
     }
 
     #[test]

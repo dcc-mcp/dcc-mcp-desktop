@@ -53,6 +53,35 @@ test('watcher emits structured events only on CI failed / conflicting / merged t
   assert.deepEqual(merged.events.map((e) => e.type), ['pr.merged']);
 });
 
+test('watcher never reports pr.closed on the poll after a merge age-out', () => {
+  // Round N: a PR merges.
+  const known = { 'core#7': { signature: 'MERGEABLE|SUCCESS', title: 'PR 7', url: 'u', mergeable: 'MERGEABLE', ci: 'SUCCESS' } };
+  const merged = detectTransitions(known, [], [pr('core', 7, 'MERGED', 'SUCCESS')]);
+  assert.deepEqual(merged.events.map((e) => e.type), ['pr.merged']);
+  assert.equal(merged.next['core#7'].mergeable, 'MERGED');
+
+  // Round N+1: the merged PR is still within the merged-search window, so it is
+  // seen again as merged but must NOT become pr.closed.
+  const nextRound = detectTransitions(merged.next, [], [pr('core', 7, 'MERGED', 'SUCCESS')]);
+  assert.deepEqual(nextRound.events, []);
+
+  // Round N+2: the PR has aged out of the merged-search window entirely.
+  const agedOut = detectTransitions(merged.next, [], []);
+  assert.deepEqual(agedOut.events, []);
+});
+
+test('watcher GraphQL binds the search query as a variable, not an unused $org', () => {
+  // `$org` inside a quoted GraphQL string is a literal and leaves the declared
+  // variable unused, which GitHub rejects during validation.
+  assert.doesNotMatch(scriptSource, /search\(query: "org:\$org/);
+  assert.match(scriptSource, /search\(query: \$searchQuery/);
+  assert.match(scriptSource, /\$searchQuery: String!/);
+  assert.match(scriptSource, /org:\$\{org\}/);
+  // Variables must be sent typed via -F, and transient 502/429 must be retried.
+  assert.match(scriptSource, /'-F',\s*`searchQuery=\$\{searchQuery\}`/);
+  assert.match(scriptSource, /HTTP \(429\|5\\d\\d\)/);
+});
+
 test('watcher is silent on no change and never prints a token or secret', () => {
   const before = { 'core#1': { signature: 'MERGEABLE|SUCCESS', title: 'PR 1', url: 'u' } };
   const result = detectTransitions(before, [pr('core', 1, 'MERGEABLE', 'SUCCESS')], []);

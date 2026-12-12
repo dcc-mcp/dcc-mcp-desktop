@@ -28,9 +28,12 @@ const stateFile = arg(
 );
 const MAX_PR = 100;
 
+// `$org` cannot be interpolated inside a quoted GraphQL string: `$org` would be a
+// literal, leaving the declared variable unused (GitHub rejects unused variables).
+// Build the search expression in JS and bind it to `$searchQuery` instead.
 const QUERY = `
-query OrgPullRequests($org: String!, $cursor: String) {
-  search(query: "org:$org is:pr is:open", type: ISSUE, first: 50, after: $cursor) {
+query OrgPullRequests($searchQuery: String!, $cursor: String) {
+  search(query: $searchQuery, type: ISSUE, first: 50, after: $cursor) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
@@ -49,8 +52,8 @@ query OrgPullRequests($org: String!, $cursor: String) {
 }`;
 
 const MERGED_QUERY = `
-query RecentlyMerged($org: String!, $cursor: String) {
-  search(query: "org:$org is:pr is:merged merged:<=1h", type: ISSUE, first: 50, after: $cursor, sort: updated-desc) {
+query RecentlyMerged($searchQuery: String!, $cursor: String) {
+  search(query: $searchQuery, type: ISSUE, first: 50, after: $cursor, sort: updated-desc) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
@@ -63,23 +66,46 @@ query RecentlyMerged($org: String!, $cursor: String) {
   }
 }`;
 
-function graphql(query, orgValue, cursor) {
-  const variables = JSON.stringify({ org: orgValue, cursor });
-  const stdout = execFileSync(
-    'gh',
-    ['api', 'graphql', '-f', `query=${query}`, '-f', `variables=${variables}`],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 },
-  );
-  const payload = JSON.parse(stdout);
-  if (payload.errors?.length) throw new Error(payload.errors[0].message || 'GraphQL error');
-  return payload.data?.search;
+function sleepSync(ms) {
+  // execFileSync is synchronous, so use Atomics.wait for a bounded backoff.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function graphql(query, searchQuery, cursor) {
+  // `-F` sends typed variables; `-f` would send a JSON string that GitHub rejects
+  // for a `String!`. Omit `cursor` on the first page rather than sending null.
+  const args = ['api', 'graphql', '-f', `query=${query}`, '-F', `searchQuery=${searchQuery}`];
+  if (cursor) args.push('-F', `cursor=${cursor}`);
+  let lastError;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const stdout = execFileSync('gh', args, {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+        maxBuffer: 16 * 1024 * 1024,
+      });
+      const payload = JSON.parse(stdout);
+      if (payload.errors?.length) {
+        throw new Error(payload.errors[0].message || 'GraphQL error');
+      }
+      return payload.data?.search;
+    } catch (error) {
+      lastError = error;
+      const message = String(error?.message ?? error);
+      // Only retry transient server/rate-limit failures, not contract errors.
+      if (!/HTTP (429|5\d\d)|rate limit/i.test(message) || attempt === 2) break;
+      sleepSync(1000 * (attempt + 1));
+    }
+  }
+  throw lastError;
 }
 
 function fetchOpenPullRequests() {
   const prs = [];
   let cursor = null;
+  const searchQuery = `org:${org} is:pr is:open`;
   do {
-    const search = graphql(QUERY, org, cursor);
+    const search = graphql(QUERY, searchQuery, cursor);
     for (const node of search?.nodes ?? []) {
       if (!node || typeof node.number !== 'number') continue;
       const rollup = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? 'UNKNOWN';
@@ -100,7 +126,7 @@ function fetchOpenPullRequests() {
 
 function fetchRecentlyMerged() {
   try {
-    const search = graphql(MERGED_QUERY, org, null);
+    const search = graphql(MERGED_QUERY, `org:${org} is:pr is:merged merged:<=1h`, null);
     return (search?.nodes ?? [])
       .filter((node) => node && typeof node.number === 'number')
       .map((node) => ({
@@ -170,6 +196,11 @@ export function detectTransitions(previous, openPrs, mergedPrs) {
 
   for (const key of Object.keys(previous)) {
     if (!(key in next)) {
+      // A merged PR is a terminal *good* state, not a close alarm. It leaves the
+      // merged-search window after an hour, so skip it on every later poll —
+      // otherwise the poll right after `pr.merged` (and again on age-out) would
+      // misreport `pr.closed` for the very PR we just announced as merged.
+      if (previous[key].mergeable === 'MERGED') continue;
       events.push({
         type: 'pr.closed',
         pr: key,

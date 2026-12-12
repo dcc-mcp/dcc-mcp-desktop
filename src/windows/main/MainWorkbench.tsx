@@ -544,6 +544,18 @@ export default function MainWorkbench() {
         if (useWorkbenchStore.getState().skin !== ev.skin) {
           setSkin(ev.skin);
         }
+      } else if (ev.type === 'script_automation_dispatch_result' && ev.dispatch) {
+        // Consumer for the CueMesh dispatch outcome produced by script automations.
+        // Without this, notifications/wakeups would fire into an unobserved event.
+        const d = ev.dispatch;
+        const label = d.action === 'agent' ? 'Personal Agent' : d.action;
+        useWorkbenchStore
+          .getState()
+          .showToast(
+            d.delivered
+              ? `脚本自动化 · ${ev.taskName ?? ''} 已通过 ${label} 投递`
+              : `脚本自动化 · ${label} 投递失败：${d.detail}`,
+          );
       }
     });
 
