@@ -387,13 +387,11 @@ impl Assistant {
             }
             Operation::GetSnapshot => {
                 let selection: Selection = payload(request.payload)?;
-                let mut snapshot = runtime.snapshot(selection.session_id.as_deref()).await?;
-                snapshot["composer"] = composer::capabilities(&grant.scope.instance);
-                Ok(snapshot)
+                Ok(snapshot_view(&runtime, &grant.scope, selection.session_id.as_deref()).await?)
             }
             Operation::Open => {
                 let session: Session = payload(request.payload)?;
-                runtime.snapshot(Some(&session.session_id)).await
+                Ok(snapshot_view(&runtime, &grant.scope, Some(&session.session_id)).await?)
             }
             Operation::Events => {
                 let page: EventPage = payload(request.payload)?;
@@ -426,6 +424,18 @@ impl Assistant {
         grant.scope.authorize()?;
         Ok(result)
     }
+}
+
+/// Build the selected-session snapshot shared by `getSnapshot` and `open`, so
+/// both operations expose the same composer limits and Skill catalog.
+async fn snapshot_view(
+    runtime: &Runtime,
+    scope: &Scope,
+    session_id: Option<&str>,
+) -> Result<Value, Failure> {
+    let mut snapshot = runtime.snapshot(session_id).await?;
+    snapshot["composer"] = composer::capabilities(&scope.instance);
+    Ok(snapshot)
 }
 
 async fn handle(
@@ -497,10 +507,11 @@ pub fn start(app: &tauri::AppHandle, fit: fn(&tauri::WebviewWindow)) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
+        let running = Arc::clone(&owner);
         if let Err(error) = listen(
             move |assistant| preview::start(app, assistant, fit),
             None,
-            &owner,
+            running,
         )
         .await
         {
@@ -524,16 +535,21 @@ pub async fn serve_standalone(owner: Option<u32>) -> Result<(), String> {
     let shutdown = sidecarkit::ShutdownSignal::new();
     let _watchdog = owner.map(|pid| sidecarkit::OwnerWatchdog::watch_pid(pid, shutdown.clone()));
     let idle = sidecarkit::IdleReaper::start(Duration::from_secs(120), shutdown.clone());
-    let owner = lifetime::ListenerOwner::default();
-    let result = listen(|_| {}, Some((idle, shutdown)), &owner).await;
+    let owner = Arc::new(lifetime::ListenerOwner::default());
+    let running = Arc::clone(&owner);
+    let result = listen(|_| {}, Some((idle, shutdown)), running).await;
     owner.shutdown();
     result
 }
 
+/// Bound the time Axum is given to drain in-flight requests. Discovery is
+/// withdrawn before this wait, so a replacement broker can publish at once.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
 async fn listen(
     open_preview: impl FnOnce(Arc<Assistant>),
     lifetime: Option<(sidecarkit::IdleReaper, sidecarkit::ShutdownSignal)>,
-    owner: &lifetime::ListenerOwner,
+    owner: Arc<lifetime::ListenerOwner>,
 ) -> Result<(), String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -573,8 +589,17 @@ async fn listen(
         }));
     }
     let dir = crate::resolve_cuemesh_home().join("run");
-    let prepared = discovery::Prepared::new(&dir, &host)
-        .map_err(|error| format!("Cannot prepare local Assistant endpoint: {error}"))?;
+    let prepared = match discovery::Prepared::new(&dir, &host) {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            // A malformed descriptor must not prevent the native preview from
+            // starting: it dispatches directly to its own grant. Keep the bad
+            // descriptor untouched, report the failure, and start the preview.
+            crate::startup_diagnostic(&format!("Cannot prepare local Assistant endpoint: {error}"));
+            open_preview(assistant);
+            return Err(format!("Cannot prepare local Assistant endpoint: {error}"));
+        }
+    };
     let listening = prepared.is_some();
     if !owner
         .publish(prepared, &assistant)
@@ -591,8 +616,13 @@ async fn listen(
     }
     crate::startup_diagnostic("embedded assistant listener ready");
     open_preview(assistant);
+    // Retire discovery and grants as soon as the shutdown signal fires, before
+    // Axum waits for in-flight requests. Otherwise a replacement broker sees
+    // the old lock and exits without publishing its own endpoint while drain
+    // waits indefinitely on a Core call. Keep the drain time-bounded.
     let stop = owner.stop.clone();
-    axum::serve(
+    let retiring = Arc::clone(&owner);
+    let serve = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
@@ -603,7 +633,16 @@ async fn listen(
             }
             None => stop.notified().await,
         }
-    })
-    .await
-    .map_err(|e| e.to_string())
+        // Withdraw discovery and close grants before Axum drains.
+        retiring.shutdown();
+    });
+    // Bound the drain separately: a request stuck in a Core call must not keep
+    // this process alive once it has already given up the discovery lock.
+    match tokio::time::timeout(DRAIN_TIMEOUT, serve).await {
+        Ok(result) => result.map_err(|e| e.to_string()),
+        Err(_) => {
+            crate::startup_diagnostic("assistant request drain timed out");
+            Ok(())
+        }
+    }
 }

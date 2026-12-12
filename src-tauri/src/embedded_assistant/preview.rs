@@ -356,7 +356,12 @@ impl Preview {
     }
 
     async fn connect(&self, session: &mut PreviewSession) -> Result<Value, Failure> {
-        if session.authorization.is_none() {
+        if session.authorization.is_some() {
+            // Validate the retained grant before reporting success. A stale
+            // grant must not clear a visible read failure; preserve it so a
+            // temporary registration outage can recover.
+            self.call(session, Operation::Status, json!({})).await?;
+        } else {
             let reply = self.call(session, Operation::Bootstrap, json!({})).await?;
             let grant = reply["grant"]
                 .as_str()
@@ -386,7 +391,7 @@ impl Preview {
         let run = &snapshot["runs"][0];
         let active = matches!(
             run["status"].as_str(),
-            Some("queued" | "running" | "cancel_requested")
+            Some("queued" | "running" | "cancel_requested" | "retry_wait")
         );
         let mut view = json!({
             "instanceId": instance_id,
@@ -401,7 +406,13 @@ impl Preview {
             "canCancel": active && run["status"] != "cancel_requested",
         });
         if !active {
-            session.pending = None;
+            // A successful terminal status guarantees the message read above
+            // includes the final answer; clear streamed text then. For failure
+            // or cancellation, keep the streaming text so the user's last
+            // visible output is not blanked before the error notice shows.
+            if run["status"] == "completed" || run["status"] == "failed" {
+                session.pending = None;
+            }
             if run["status"] == "failed" {
                 view["notice"] = json!({"kind": "error", "text": "The Assistant run failed. Check the local Claude Code runtime."});
             }

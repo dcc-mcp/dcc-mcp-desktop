@@ -93,8 +93,14 @@ fn exact_routes_remain_scoped_through_expiry_revocation_and_staleness() {
                 .send()
         };
         let (a_response, b_response) = tokio::join!(call(&a_url), call(&b_url));
-        assert!(a_response.unwrap().status().is_success());
-        assert!(b_response.unwrap().status().is_success());
+        let a_response = a_response.unwrap();
+        let b_response = b_response.unwrap();
+        assert!(a_response.status().is_success());
+        assert!(b_response.status().is_success());
+        let a_body: Value = a_response.json().await.unwrap();
+        let b_body: Value = b_response.json().await.unwrap();
+        assert_eq!(a_body["_meta"]["dcc"]["instance_id"], json!(A));
+        assert_eq!(b_body["_meta"]["dcc"]["instance_id"], json!(B));
         core.a_stale.store(true, Ordering::Release);
         assert_eq!(call(&a_url).await.unwrap().status(), StatusCode::CONFLICT);
         assert!(call(&b_url).await.unwrap().status().is_success());
@@ -237,6 +243,7 @@ fn host_tokens_and_conversations_are_isolated_and_native_only() {
         .await
         .unwrap();
         assert_eq!(opened["data"]["sessionId"], id);
+        assert!(opened["data"]["composer"]["skills"].is_array());
         let events = send(
             Some("token-a"),
             A,

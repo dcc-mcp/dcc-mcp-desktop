@@ -199,6 +199,9 @@ impl Scope {
                 })),
             )
             .await?;
+        // The Core action may already have run, but an expired/revoked grant
+        // must not receive a successful response.
+        self.authorize()?;
         if status.is_success() && value["instance_id"] != id {
             return Err(Failure::GatewayUnavailable);
         }
@@ -323,6 +326,7 @@ async fn skills(State(scope): State<Scope>, headers: HeaderMap) -> Reply {
             Some(scene_search(&scope.instance)?),
         )
         .await?;
+    scope.authorize()?;
     let rows = payload["hits"]
         .as_array()
         .filter(|_| status.is_success())

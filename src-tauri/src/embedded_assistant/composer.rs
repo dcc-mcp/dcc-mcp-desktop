@@ -1,6 +1,6 @@
 //! Validate portable composer input before a scoped conversation run.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{host_profile, Failure, Instance};
@@ -10,7 +10,7 @@ pub(super) const MAX_IMAGE_BYTES: usize = 1024 * 1024;
 pub(super) const MAX_TEXT_BYTES: usize = 4096;
 const MAX_ITEMS: usize = 8;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct TurnContext {
     pub reference_session_ids: Vec<String>,
@@ -18,7 +18,7 @@ pub(super) struct TurnContext {
     pub attachments: Vec<Attachment>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Attachment {
     pub name: String,
@@ -27,7 +27,7 @@ pub(super) struct Attachment {
     pub encoding: Encoding,
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum Encoding {
     Text,
@@ -100,7 +100,14 @@ impl Attachment {
                     "image/png" | "image/jpeg" | "image/webp"
                 ) && self.data.len() <= MAX_IMAGE_BYTES.div_ceil(3) * 4 =>
             {
-                Ok(())
+                // The encoded-length guard bounds work before decoding; decode
+                // to reject invalid data and oversized images before the broker
+                // reads the scene or uploads to CueMesh.
+                use base64::Engine;
+                match base64::engine::general_purpose::STANDARD.decode(&self.data) {
+                    Ok(bytes) if bytes.len() <= MAX_IMAGE_BYTES => Ok(()),
+                    _ => Err(Failure::InvalidRequest),
+                }
             }
             _ => Err(Failure::InvalidRequest),
         }

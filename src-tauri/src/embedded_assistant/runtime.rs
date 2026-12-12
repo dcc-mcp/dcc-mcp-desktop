@@ -32,20 +32,29 @@ pub(super) struct Runtime {
 #[derive(Default)]
 struct Conversation {
     runs: BTreeMap<String, String>,
+    /// Client-input fingerprint bound to each request UUID for the lifetime of
+    /// the conversation. A reused UUID with different input is rejected.
+    fingerprints: BTreeMap<String, String>,
+    /// Composed request body retained by request UUID before an ambiguous POST.
+    /// Reusing it on an identical retry avoids re-uploading an image and so
+    /// preserves CueMesh's idempotency fingerprint.
+    pending: BTreeMap<String, ComposedTurn>,
     latest_run: Option<String>,
     title: Option<String>,
 }
 
+/// A composed turn plus a fingerprint of the client input that produced it.
+struct ComposedTurn {
+    content: String,
+    attrs: Value,
+}
+
 impl Runtime {
     pub async fn start(client: Client, scope: &Scope) -> Result<Self, Failure> {
-        let runtime = Self::start_private(client, scope).await?;
-        runtime.wait_until_ready().await?;
-        Ok(runtime)
-    }
-
-    pub(super) async fn start_private(client: Client, scope: &Scope) -> Result<Self, Failure> {
         // The preview has its own ephemeral database and must not join a
-        // configured CueMesh sync or relay deployment.
+        // configured CueMesh sync or relay deployment. Keep environment checks
+        // in the production entry point so fixtures using start_private are
+        // independent of the developer's preview configuration.
         for key in [
             "CUEMESH_SYNC_NODES_FILE",
             "CUEMESH_SYNC_HUB_URL",
@@ -58,6 +67,12 @@ impl Runtime {
                 return Err(Failure::RuntimeIncompatible);
             }
         }
+        let runtime = Self::start_private(client, scope).await?;
+        runtime.wait_until_ready().await?;
+        Ok(runtime)
+    }
+
+    pub(super) async fn start_private(client: Client, scope: &Scope) -> Result<Self, Failure> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|_| Failure::Unavailable)?;
@@ -194,6 +209,17 @@ impl Runtime {
         });
         if let Some(id) = id {
             let session = self.session(id)?;
+            // Read run status BEFORE messages. CueMesh stores the final answer
+            // before reporting a terminal status, so a terminal status here
+            // guarantees the subsequent messages read includes the answer.
+            // Reversing the order could show a stale terminal snapshot whose
+            // message list has not caught up, hiding the answer for one read.
+            if let Some(run_key) = &session.latest_run {
+                let run = self
+                    .request(Method::GET, &format!("/runs/{run_key}"), None, None)
+                    .await?;
+                snapshot["runs"] = json!([run_receipt(&run)]);
+            }
             let value = self
                 .request(Method::GET, &format!("/sessions/{id}/messages"), None, None)
                 .await?;
@@ -205,12 +231,6 @@ impl Runtime {
                 .filter_map(|row| self.message(row))
                 .collect::<Vec<_>>());
             snapshot["after"] = value["event_cursor"].clone();
-            if let Some(run_key) = &session.latest_run {
-                let run = self
-                    .request(Method::GET, &format!("/runs/{run_key}"), None, None)
-                    .await?;
-                snapshot["runs"] = json!([run_receipt(&run)]);
-            }
         }
         Ok(snapshot)
     }
@@ -268,22 +288,53 @@ impl Runtime {
             return Err(Failure::Capacity);
         }
         scope.authorize()?;
-        if turn.is_some() || super::host_profile::scene_summary(&scope.instance.dcc_type).is_some()
-        {
-            if let Some(run) = session.runs.get(&key) {
-                let existing = self
-                    .request(Method::GET, &format!("/runs/{run}"), None, None)
-                    .await?;
-                return Ok(run_receipt(&existing));
+        // A fingerprint of the raw client input. Reusing a UUID with different
+        // input must never return the earlier run's receipt, even after the
+        // run completed and its composed body was cleared.
+        let fingerprint = turn_fingerprint(id, text, turn);
+        if let Some(bound) = session.fingerprints.get(&key) {
+            if bound != &fingerprint {
+                return Err(Failure::Conflict);
             }
         }
-        let (content, attrs) = self.compose_turn(scope, id, text, turn).await?;
+        if let Some(run) = session.runs.get(&key) {
+            let existing = self
+                .request(Method::GET, &format!("/runs/{run}"), None, None)
+                .await?;
+            return Ok(run_receipt(&existing));
+        }
+        // Reuse a composed body retained from an earlier ambiguous attempt so
+        // an identical retry never uploads the image a second time.
+        let composed = match session.pending.get(&key) {
+            Some(pending) => (pending.content.clone(), pending.attrs.clone()),
+            None => self.compose_turn(scope, id, text, turn).await?,
+        };
         scope.authorize()?;
+        // Retain the body before posting: the response may be lost after
+        // CueMesh has already admitted the run. Bind the UUID to this input now
+        // so a conflicting retry during the ambiguous window is also rejected.
+        {
+            let session = self
+                .sessions
+                .get_mut(id)
+                .ok_or(Failure::ConversationUnavailable)?;
+            session
+                .fingerprints
+                .entry(key.clone())
+                .or_insert_with(|| fingerprint.clone());
+            session
+                .pending
+                .entry(key.clone())
+                .or_insert_with(|| ComposedTurn {
+                    content: composed.0.clone(),
+                    attrs: composed.1.clone(),
+                });
+        }
         let receipt = self.request(Method::POST, &format!("/sessions/{id}/runs"), Some(json!({
-            "content": content,
+            "content": composed.0,
             "context": {
                 "kind": "dcc", "app": scope.instance.dcc_type, "source": "embedded-assistant",
-                "attrs": attrs,
+                "attrs": composed.1,
             }
         })), Some(&key)).await?;
         let run = identifier(&receipt["id"])?;
@@ -298,6 +349,7 @@ impl Runtime {
             .sessions
             .get_mut(id)
             .ok_or(Failure::ConversationUnavailable)?;
+        session.pending.remove(&key);
         if session.runs.insert(key, run.to_owned()).is_none() {
             session.latest_run = Some(run.to_owned());
             // Name a new conversation from its visible draft only. Never
@@ -548,6 +600,23 @@ fn claude_command() -> Result<Vec<std::path::PathBuf>, Failure> {
     Ok(vec![program])
 }
 
+/// Fingerprint the client-controlled send input. Base64 image data is included
+/// by hash so identical retries match without retaining another full copy.
+fn turn_fingerprint(id: &str, text: &str, turn: Option<&TurnContext>) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hash = Sha256::new();
+    hash.update(id.as_bytes());
+    hash.update(b"\0");
+    hash.update(text.as_bytes());
+    if let Some(turn) = turn {
+        if let Ok(value) = serde_json::to_value(turn) {
+            hash.update(value.to_string().as_bytes());
+        }
+    }
+    format!("{:x}", hash.finalize())
+}
+
 fn identifier(value: &Value) -> Result<&str, Failure> {
     value
         .as_str()
@@ -745,6 +814,30 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn request_fingerprint_binds_text_and_context_to_one_uuid() {
+        let id = "session-a";
+        let base: TurnContext = serde_json::from_value(json!({
+            "referenceSessionIds": [], "skillIds": [], "attachments": []
+        }))
+        .unwrap();
+        let first = turn_fingerprint(id, "Inspect cameras", Some(&base));
+        assert_eq!(first, turn_fingerprint(id, "Inspect cameras", Some(&base)));
+        assert_ne!(first, turn_fingerprint(id, "Inspect lights", Some(&base)));
+        assert_ne!(
+            first,
+            turn_fingerprint("session-b", "Inspect cameras", Some(&base))
+        );
+        let image: TurnContext = serde_json::from_value(json!({
+            "referenceSessionIds": [], "skillIds": [],
+            "attachments": [{"name": "shot.png", "mimeType": "image/png",
+                "encoding": "base64", "data": "AAAA"}]
+        }))
+        .unwrap();
+        assert_ne!(first, turn_fingerprint(id, "Inspect cameras", Some(&image)));
+        assert_ne!(first, turn_fingerprint(id, "Inspect cameras", None));
     }
 
     #[test]
