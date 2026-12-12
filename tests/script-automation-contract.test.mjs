@@ -97,6 +97,30 @@ test('watcher prints the structured stdout protocol document', () => {
   assert.match(scriptSource, /status: 'error'/);
 });
 
+test('watcher merged query uses a valid sort and absolute time range', () => {
+  // GitHub rejects `sort: updated-desc` as a GraphQL argument with
+  // `malformed: "-desc"` (the search field has no sort argument). Sorting must
+  // live inside the search query string, and `merged:<=1h` is not a valid
+  // qualifier (it silently matches nothing), so an absolute ISO range is used.
+  assert.doesNotMatch(scriptSource, /after: \$cursor, sort:/);
+  assert.match(scriptSource, /sort:updated-desc/);
+  assert.match(scriptSource, /merged:>=\$\{since\}/);
+  assert.match(scriptSource, /toISOString\(\)/);
+});
+
+test('watcher never treats a failed or truncated merged lookup as no merges', () => {
+  // A swallowed merged-query error or a truncated result set would hide new
+  // merges; on the next poll the vanished open PR misreports `pr.closed`.
+  assert.doesNotMatch(scriptSource, /catch \{\s*return \[\];/);
+  assert.match(scriptSource, /verified:\s*'error'/);
+  assert.match(scriptSource, /verified:\s*truncated/);
+  assert.match(scriptSource, /status: 'needs_verification'/);
+  // State must not be mutated when verification is incomplete.
+  assert.ok(
+    scriptSource.indexOf("status: 'needs_verification'") < scriptSource.indexOf('saveState(next)'),
+  );
+});
+
 test('Rust scheduler and IPC commands are registered for script automations', () => {
   const main = readFileSync(path.join(root, 'src-tauri/src/main.rs'), 'utf8');
   assert.match(main, /mod script_automation;/);
@@ -139,4 +163,23 @@ test('silent child process and single-flight are enforced in the Rust runtime', 
   assert.match(rust, /MAX_LOGS_PER_TASK/);
   assert.match(rust, /token_cost_per_poll|TOKEN_COST_PER_POLL/);
   assert.match(rust, /OnEventAction::Agent|script_automation_agent_wakeup/);
+});
+
+test('notify action is local-only by default and external delivery is an explicit allow-list', () => {
+  const rust = readFileSync(path.join(root, 'src-tauri/src/script_automation.rs'), 'utf8');
+  // The variant carries an optional channel allow-list; no broadcast over all bindings.
+  assert.match(rust, /Notify\s*\{[^}]*channel_ids/);
+  assert.match(rust, /rename_all_fields = "camelCase"/);
+  assert.match(rust, /channel_ids\.is_empty\(\)/);
+  assert.match(rust, /binding\.enabled && channel_ids\.contains\(&binding\.id\)/);
+  assert.doesNotMatch(rust, /filter\(\|binding\| binding\.enabled\)\s*\.collect/);
+
+  const client = readFileSync(path.join(root, 'src/api/scriptAutomationClient.ts'), 'utf8');
+  assert.match(client, /kind: 'notify'; channelIds\?: string\[\]/);
+  const panel = readFileSync(
+    path.join(root, 'src/windows/main/settings/ScriptAutomationSettings.tsx'),
+    'utf8',
+  );
+  assert.match(panel, /Desktop notification \(local by default\)/);
+  assert.match(panel, /channelIds: next/);
 });

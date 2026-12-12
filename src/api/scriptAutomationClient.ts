@@ -8,7 +8,8 @@ export type ScriptSchedule =
 
 export type OnEventAction =
   | { kind: 'log' }
-  | { kind: 'notify' }
+  /** Local desktop notification by default; external channels only when selected. */
+  | { kind: 'notify'; channelIds?: string[] }
   | { kind: 'webhook'; url: string }
   | { kind: 'agent'; promptPrefix: string };
 
@@ -108,7 +109,9 @@ export function scheduleLabel(schedule: ScriptSchedule): string {
 export function actionLabel(action: OnEventAction): string {
   switch (action.kind) {
     case 'notify':
-      return 'Desktop notification';
+      return action.channelIds?.length
+        ? `Desktop + ${action.channelIds.length} external channel(s)`
+        : 'Desktop notification (local only)';
     case 'webhook':
       return `Webhook: ${action.url}`;
     case 'agent':

@@ -38,11 +38,20 @@ pub enum Schedule {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum OnEventAction {
     #[default]
     Log,
-    Notify,
+    /// Local desktop notification by default. External channels are used only
+    /// when the user explicitly selects their binding ids; never broadcast.
+    Notify {
+        #[serde(default)]
+        channel_ids: Vec<String>,
+    },
     Webhook {
         url: String,
     },
@@ -501,6 +510,12 @@ pub fn parse_script_output(stdout: &str, stderr: &str) -> (Vec<Value>, String) {
                         events.extend(items.iter().cloned());
                     } else if status == "no_change" || status == "ok" {
                         events.clear();
+                    } else if status == "needs_verification" {
+                        // The watcher could not fully verify merges this poll. Keep it
+                        // silent: no downstream notification/Agent wakeup on an
+                        // incomplete result, but surface why in the run summary.
+                        events.clear();
+                        summary = format!("verification incomplete: {value}");
                     } else if status == "error" {
                         summary = format!("script error: {value}");
                     } else {
@@ -698,30 +713,46 @@ fn event_summary(events: &[Value]) -> String {
         .join(", ")
 }
 
-/// Deliver a desktop notification through the configured CueMesh channel bindings.
-/// Each enabled binding is attempted; success is reported for observability.
-fn dispatch_notification(events: &[Value]) -> DispatchResult {
-    let bindings: Vec<_> = crate::feed_engine::load_bot_bindings_local()
+/// A `Notify` action is local-only by default. External delivery (IM bot / webhook
+/// bindings) happens only when the user explicitly selects binding ids, so a
+/// polling event can never leak to an external channel the user did not choose.
+///
+/// The local desktop notification is always emitted to the UI as an in-app event;
+/// `channel_ids` is the explicit allow-list of bot bindings for external delivery.
+fn dispatch_notification(events: &[Value], channel_ids: &[String]) -> DispatchResult {
+    let summary = event_summary(events);
+    if channel_ids.is_empty() {
+        // Local-only: the caller always emits the `script_automation_notification`
+        // event to the desktop UI. No CueMesh calls and no external delivery.
+        return DispatchResult {
+            action: "notify".to_string(),
+            delivered: true,
+            transport: "desktop-local".to_string(),
+            detail: format!("local notification only: {summary}"),
+        };
+    }
+
+    // External delivery is opt-in per selected binding. Bindings that no longer
+    // exist or are disabled are skipped rather than silently fanning out to all.
+    let selected: Vec<_> = crate::feed_engine::load_bot_bindings_local()
         .into_iter()
-        .filter(|binding| binding.enabled)
+        .filter(|binding| binding.enabled && channel_ids.contains(&binding.id))
         .collect();
-    if bindings.is_empty() {
+    if selected.is_empty() {
         return DispatchResult {
             action: "notify".to_string(),
             delivered: false,
             transport: "cuemesh-channel".to_string(),
-            detail: "no enabled CueMesh notification channel; configure one in Settings"
-                .to_string(),
+            detail: "no selected CueMesh notification channel is available or enabled".to_string(),
         };
     }
     let base = cuemesh_base_url();
     let title = "Script automation event";
-    let body = event_summary(events);
     let mut delivered = 0usize;
     let mut last_error = String::new();
-    for binding in &bindings {
+    for binding in &selected {
         let result = tauri::async_runtime::block_on(
-            crate::feed_engine::deliver_message_to_binding(binding, title, &body, Some(&base)),
+            crate::feed_engine::deliver_message_to_binding(binding, title, &summary, Some(&base)),
         );
         if result.delivered {
             delivered += 1;
@@ -734,7 +765,7 @@ fn dispatch_notification(events: &[Value]) -> DispatchResult {
         delivered: delivered > 0,
         transport: "cuemesh-channel".to_string(),
         detail: if delivered > 0 {
-            format!("{delivered} channel(s) notified")
+            format!("{delivered} selected channel(s) notified")
         } else {
             format!("notification failed: {last_error}")
         },
@@ -1139,10 +1170,10 @@ impl ScriptAutomationRuntime {
                 .unwrap_or(OnEventAction::Log)
         };
         let dispatch = match action {
-            OnEventAction::Notify => {
-                // Real delivery through configured CueMesh channels, then emit
-                // a result the UI can actually consume (no orphan local event).
-                let result = dispatch_notification(events);
+            OnEventAction::Notify { ref channel_ids } => {
+                // Local desktop notification by default; external channels only
+                // for explicitly selected bindings. Emit a result the UI consumes.
+                let result = dispatch_notification(events, channel_ids);
                 self.app
                     .emit(
                         "buddy-event",
@@ -1322,6 +1353,16 @@ mod tests {
     }
 
     #[test]
+    fn needs_verification_output_never_routes_downstream_events() {
+        // An incomplete merged-PR lookup must not fan out to notifications or an
+        // Agent wakeup; it is a verification hold, not a detected change.
+        let (events, summary) =
+            parse_script_output(r#"{"status":"needs_verification","reason":"error"}"#, "");
+        assert!(events.is_empty());
+        assert!(summary.contains("verification incomplete"));
+    }
+
+    #[test]
     fn classifies_every_failure_signal_not_just_timeout() {
         let base = RunOutcome {
             exit_code: Some(0),
@@ -1430,6 +1471,50 @@ mod tests {
             url: "file:///etc/passwd".to_string(),
         };
         assert!(validate_task(&bad).is_err());
+    }
+
+    #[test]
+    fn notify_is_local_only_without_explicit_channels() {
+        // No CueMesh call and no external delivery when no binding is selected:
+        // the desktop UI event is the only recipient.
+        let result = dispatch_notification(&[json!({ "type": "ci.failed" })], &[]);
+        assert!(result.delivered);
+        assert_eq!(result.transport, "desktop-local");
+        assert!(result.detail.contains("local notification only"));
+        assert!(result.detail.contains("ci.failed"));
+    }
+
+    #[test]
+    fn notify_external_delivery_is_an_explicit_allow_list() {
+        // The allow-list is honoured verbatim: an unknown/disabled id must never
+        // fan out to the other enabled bindings.
+        let action: OnEventAction = serde_json::from_value(json!({
+            "kind": "notify",
+            "channelIds": ["chosen-binding"]
+        }))
+        .expect("notify with channelIds must deserialize");
+        match action {
+            OnEventAction::Notify { channel_ids } => {
+                assert_eq!(channel_ids, vec!["chosen-binding".to_string()]);
+            }
+            other => panic!("expected notify action, got {other:?}"),
+        }
+        // A bare notify action defaults to local-only (no external channels).
+        let bare: OnEventAction =
+            serde_json::from_value(json!({ "kind": "notify" })).expect("bare notify must parse");
+        assert!(
+            matches!(bare, OnEventAction::Notify { ref channel_ids } if channel_ids.is_empty())
+        );
+        // Variant fields use camelCase end-to-end (frontend sends promptPrefix).
+        let agent: OnEventAction = serde_json::from_value(json!({
+            "kind": "agent",
+            "promptPrefix": "inspect this"
+        }))
+        .expect("agent with promptPrefix must deserialize");
+        assert!(matches!(
+            agent,
+            OnEventAction::Agent { ref prompt_prefix } if prompt_prefix == "inspect this"
+        ));
     }
 
     #[test]

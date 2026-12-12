@@ -33,6 +33,7 @@ import {
   type ScriptTaskConfig,
   type StoredTask,
 } from '../../../api/scriptAutomationClient';
+import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 
 const CARD = 'rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]';
 const MUTED = 'text-[var(--dcc-muted)]';
@@ -159,6 +160,7 @@ function durationLabel(ms: number): string {
  */
 export function ScriptAutomationSettings() {
   const available = isScriptAutomationAvailable();
+  const botBindings = useWorkbenchStore((s) => s.botBindings);
   const [snapshot, setSnapshot] = useState<AutomationSnapshot>({
     tasks: [],
     events: [],
@@ -426,11 +428,49 @@ export function ScriptAutomationSettings() {
                 }}
               >
                 <option value="log">Log only (still 0 Token)</option>
-                <option value="notify">Desktop notification</option>
+                <option value="notify">Desktop notification (local by default)</option>
                 <option value="webhook">Webhook</option>
                 <option value="agent">Wake Personal Agent</option>
               </select>
             </label>
+            {draft.onEvent.kind === 'notify' && (
+              <div className="col-span-2 flex flex-col gap-1 text-[11px]">
+                <span className={MUTED}>
+                  默认仅本机通知。仅在下方显式选择通道后才向外部发送（不会广播给全部机器人）。
+                </span>
+                {botBindings.length === 0 ? (
+                  <span className={MUTED}>未配置外部通道，将只在本机通知。</span>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {botBindings.map((binding) => {
+                      const channelIds = draft.onEvent.kind === 'notify' ? draft.onEvent.channelIds ?? [] : [];
+                      const selected = channelIds.includes(binding.id);
+                      return (
+                        <button
+                          key={binding.id}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() => {
+                            if (draft.onEvent.kind !== 'notify') return;
+                            const next = selected
+                              ? channelIds.filter((id) => id !== binding.id)
+                              : [...channelIds, binding.id];
+                            setDraft({ ...draft, onEvent: { kind: 'notify', channelIds: next } });
+                          }}
+                          className={`rounded-full border px-2.5 py-1 text-[11px] ${
+                            selected
+                              ? 'border-[var(--dcc-link)] bg-[var(--dcc-link)] text-[var(--dcc-canvas)]'
+                              : 'border-[var(--dcc-border-strong)] text-[var(--dcc-text)]'
+                          }`}
+                        >
+                          {binding.botName || binding.platform}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
             {draft.onEvent.kind === 'webhook' && (
               <label className="flex flex-col gap-1 text-[11px]">
                 Webhook URL

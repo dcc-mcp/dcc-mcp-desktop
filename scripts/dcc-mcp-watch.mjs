@@ -51,9 +51,12 @@ query OrgPullRequests($searchQuery: String!, $cursor: String) {
   }
 }`;
 
+// GitHub's `search` field has no `sort` argument (the GraphQL `sort:` argument
+// a generic connection expects is a number). `updated-desc` there is rejected with
+// `malformed: "-desc"`. Sorting belongs inside the search query string instead.
 const MERGED_QUERY = `
 query RecentlyMerged($searchQuery: String!, $cursor: String) {
-  search(query: $searchQuery, type: ISSUE, first: 50, after: $cursor, sort: updated-desc) {
+  search(query: $searchQuery, type: ISSUE, first: 50, after: $cursor) {
     pageInfo { hasNextPage endCursor }
     nodes {
       ... on PullRequest {
@@ -124,19 +127,36 @@ function fetchOpenPullRequests() {
   return prs;
 }
 
+// A failed merged-PR lookup must never be treated as "no merges": silently
+// returning [] can make every previously open PR look closed on the next poll.
+// Return an explicit verification status the caller can carry into its output.
 function fetchRecentlyMerged() {
+  // `merged:<=1h` is not a valid GitHub search qualifier and silently matches
+  // nothing; use an absolute ISO timestamp instead. Sort inside the query string.
+  const since = new Date(Date.now() - 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const searchQuery = `org:${org} is:pr is:merged merged:>=${since} sort:updated-desc`;
   try {
-    const search = graphql(MERGED_QUERY, `org:${org} is:pr is:merged merged:<=1h`, null);
-    return (search?.nodes ?? [])
-      .filter((node) => node && typeof node.number === 'number')
-      .map((node) => ({
-        repo: node.repository?.name ?? '',
-        number: node.number,
-        title: node.title ?? '',
-        url: node.url ?? '',
-      }));
-  } catch {
-    return [];
+    const prs = [];
+    let cursor = null;
+    let truncated = false;
+    do {
+      const search = graphql(MERGED_QUERY, searchQuery, cursor);
+      for (const node of search?.nodes ?? []) {
+        if (!node || typeof node.number !== 'number') continue;
+        prs.push({
+          repo: node.repository?.name ?? '',
+          number: node.number,
+          title: node.title ?? '',
+          url: node.url ?? '',
+        });
+        if (prs.length >= MAX_PR) break;
+      }
+      cursor = search?.pageInfo?.hasNextPage ? search.pageInfo.endCursor : null;
+      if (prs.length >= MAX_PR && cursor) truncated = true;
+    } while (cursor && prs.length < MAX_PR);
+    return { prs, verified: truncated ? 'truncated' : 'ok' };
+  } catch (error) {
+    return { prs: [], verified: 'error', error: String(error?.message ?? error) };
   }
 }
 
@@ -227,17 +247,28 @@ function saveState(state) {
 
 function main() {
   let prs;
-  let merged;
   try {
     prs = fetchOpenPullRequests();
-    merged = fetchRecentlyMerged();
   } catch (error) {
     console.log(JSON.stringify({ status: 'error', message: String(error?.message ?? error) }));
     return;
   }
+  const merged = fetchRecentlyMerged();
+  if (merged.verified !== 'ok') {
+    // A failed or truncated merged-PR lookup is not evidence that nothing merged.
+    // Treating it as such would emit a false `pr.closed` for a just-merged PR (it
+    // vanishes from the open list but is missing from the incomplete merged list).
+    // Keep the last known-good state and ask for re-verification on the next poll.
+    console.log(JSON.stringify({
+      status: 'needs_verification',
+      reason: merged.verified,
+      ...(merged.error ? { message: merged.error } : {}),
+    }));
+    return;
+  }
   const previous = loadState();
   const hadState = existsSync(stateFile);
-  const { next, events } = detectTransitions(previous, prs, merged);
+  const { next, events } = detectTransitions(previous, prs, merged.prs);
   saveState(next);
   if (!hadState || events.length === 0) {
     console.log(JSON.stringify({ status: 'no_change', scanned: Object.keys(next).length }));
