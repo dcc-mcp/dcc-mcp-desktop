@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "focus": false,
         "title": "DCC Buddy",
         "theme": "Dark",
         "backgroundColor": "#18181b",
@@ -31,6 +32,8 @@
       },
       {
         "label": "splashscreen",
+        "create": false,
+        "focus": false,
         "title": "DCC Buddy · Starting",
         "theme": "Dark",
         "backgroundColor": "#18181b",
@@ -41,11 +44,13 @@
         "center": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "visible": true,
+        "visible": false,
         "url": "splash.html"
       },
       {
         "label": "tray",
+        "create": false,
+        "focus": false,
         "title": "DCC Buddy Quick Panel",
         "width": 380,
         "height": 540,
@@ -58,6 +63,8 @@
       },
       {
         "label": "pet",
+        "create": false,
+        "focus": false,
         "title": "DCC Buddy Companion",
         "width": 272,
         "height": 216,
@@ -80,8 +87,8 @@
     "targets": "all",
     "publisher": "DCC-MCP",
     "category": "DeveloperTool",
-    "shortDescription": "Local DCC-MCP gateway control plane",
-    "longDescription": "A local desktop control plane for routing AI agents to DCC applications through the dcc-mcp gateway.",
+    "shortDescription": "DCC Buddy for desktop",
+    "longDescription": "DCC Buddy connects personal assistants to DCC applications through the DCC-MCP gateway.",
     "copyright": "Copyright © 2026 DCC-MCP",
     "createUpdaterArtifacts": true,
     "icon": [

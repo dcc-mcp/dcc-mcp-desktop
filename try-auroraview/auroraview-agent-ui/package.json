@@ -7,6 +7,7 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
+    "./composer-controls": "./src/composer-controls.tsx",
     "./mcp-app": "./src/mcp-app.tsx",
     "./styles.css": "./src/styles.css"
   },

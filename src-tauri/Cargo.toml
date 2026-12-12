@@ -1,9 +1,15 @@
 [package]
 name = "dcc-mcp-desktop"
 version = "0.1.5"
-description = "Tauri shell for the dcc-mcp desktop gateway client"
+description = "DCC Buddy desktop client for the DCC-MCP gateway"
 authors = ["DCC-MCP Team"]
 edition = "2021"
+default-run = "dcc-mcp-desktop"
+
+[[bin]]
+name = "dcc-buddy-service"
+path = "src/assistant_service.rs"
+required-features = ["assistant-service"]
 
 [build-dependencies]
 tauri-build = { version = "2.5.1", features = [] }
@@ -11,15 +17,16 @@ tauri-build = { version = "2.5.1", features = [] }
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "2e9bbe29589e6f02203545a2a9e8e5a2f2e6b704" }
-cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "2e9bbe29589e6f02203545a2a9e8e5a2f2e6b704" }
-cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "2e9bbe29589e6f02203545a2a9e8e5a2f2e6b704" }
-cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "2e9bbe29589e6f02203545a2a9e8e5a2f2e6b704" }
+cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "258a23f2e4b9bfcc08015fb2b1d04d3bc3a4c254" }
+cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "258a23f2e4b9bfcc08015fb2b1d04d3bc3a4c254" }
+cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "258a23f2e4b9bfcc08015fb2b1d04d3bc3a4c254" }
+cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "258a23f2e4b9bfcc08015fb2b1d04d3bc3a4c254" }
 agent-buddy-client = "0.3.0"
 agent-buddy-protocol = "0.3.0"
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["admin-persist-sqlite"] }
 dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
 hmac = "0.12"
+image = { version = "0.25", default-features = false, features = ["png"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -33,11 +40,26 @@ tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+tempfile = "3"
 webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 windows-core = "0.62"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", features = ["NSDate"] }
+objc2-web-kit = { version = "0.3.2", features = ["WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "block2"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "2", features = ["v2_16"] }
 
 [features]
+assistant-service = []
 custom-protocol = ["tauri/custom-protocol"]
 default = ["custom-protocol"]
 

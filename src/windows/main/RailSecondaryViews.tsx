@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -217,7 +218,7 @@ export function RailSecondaryView() {
                 <span>定时触发与自动化编排</span>
               </h1>
               <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
-                按标准 5 段 Cron 周期自动触发 {runtimeConfig?.agentName || 'Voxy'} 执行跨 DCC 场景巡检、夜间资产烘焙或飞书/钉钉群同步。
+                按标准 5 段 Cron 周期自动触发 {runtimeConfig?.agentName || BUDDY_NAME} 执行跨 DCC 场景巡检、夜间资产烘焙或飞书/钉钉群同步。
               </p>
             </div>
 
@@ -352,7 +353,7 @@ export function RailSecondaryView() {
                             <span>{job.scheduleExpr}</span>
                           </span>
                           <span className="text-[11.5px] text-[var(--dcc-muted)]">
-                            → {ag?.name || runtimeConfig?.agentName || 'Voxy'}
+                            → {ag?.name || runtimeConfig?.agentName || BUDDY_NAME}
                           </span>
                           {job.targetDcc && (
                             <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)]">
@@ -446,7 +447,7 @@ export function RailSecondaryView() {
                       <PlatformPill platform={b.platform} />
                       <strong className="text-[13.5px] text-[var(--dcc-text)]">{b.botName}</strong>
                       <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                        → {runtimeConfig?.agentName || 'Voxy'}
+                        → {runtimeConfig?.agentName || BUDDY_NAME}
                       </span>
                     </div>
                     <div className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">

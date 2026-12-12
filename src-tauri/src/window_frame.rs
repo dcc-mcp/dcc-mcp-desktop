@@ -14,7 +14,9 @@
 //! (with a 2px escape inset when the Windows taskbar is set to auto-hide) and
 //! provides pure geometry helpers for startup monitor fitting.
 
-use tauri::{PhysicalPosition, PhysicalSize, Runtime, Size, WebviewWindow};
+use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalSize, Runtime, Size, WebviewWindow};
+
+const WORK_AREA_MARGIN_PX: u32 = 48;
 
 /// Pure geometry result for fitting a window cleanly inside a monitor work area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,9 +131,8 @@ pub fn clamp_maximized_client_rect(
     clamped
 }
 
-/// Fit the main window cleanly inside its current monitor work area at startup,
-/// accounting for non-client frame delta so high-DPI displays never clip the right edge.
-pub fn fit_main_window_to_monitor<R: Runtime>(window: &WebviewWindow<R>) {
+/// Fit a window to its current monitor's work area, accounting for its native frame.
+pub fn fit_window_to_monitor<R: Runtime>(window: &WebviewWindow<R>) {
     let Ok(Some(monitor)) = window.current_monitor() else {
         return;
     };
@@ -141,12 +142,48 @@ pub fn fit_main_window_to_monitor<R: Runtime>(window: &WebviewWindow<R>) {
     };
     let inner_size = window.inner_size().unwrap_or(outer_size);
 
+    // Configured minimums are logical. Clamp them before resizing on a monitor
+    // whose available logical area is smaller than the desktop default.
+    if let Some(config) = window
+        .app_handle()
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|config| config.label == window.label())
+    {
+        if let (Some(min_width), Some(min_height)) = (config.min_width, config.min_height) {
+            let frame_width = outer_size.width.saturating_sub(inner_size.width);
+            let frame_height = outer_size.height.saturating_sub(inner_size.height);
+            let available = PhysicalSize::new(
+                work_area
+                    .size
+                    .width
+                    .saturating_sub(frame_width + WORK_AREA_MARGIN_PX)
+                    .max(1),
+                work_area
+                    .size
+                    .height
+                    .saturating_sub(frame_height + WORK_AREA_MARGIN_PX)
+                    .max(1),
+            )
+            .to_logical::<f64>(monitor.scale_factor());
+            let _ = window.set_min_size(Some(LogicalSize::new(
+                min_width.min(available.width),
+                min_height.min(available.height),
+            )));
+        }
+    }
+    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+
     let Some(fitted) = compute_fitted_window_geometry(
         (outer_size.width, outer_size.height),
         (inner_size.width, inner_size.height),
         (work_area.position.x, work_area.position.y),
         (work_area.size.width, work_area.size.height),
-        48,
+        WORK_AREA_MARGIN_PX,
     ) else {
         return;
     };

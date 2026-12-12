@@ -1,4 +1,28 @@
-export type VoxySkin = 'classic' | 'fold';
+import type { Picture } from '../vendor/conversation/images';
+import type { PersonaState } from '../vendor/conversation/Persona';
+
+export const VOXY_SKINS = [
+  'classic', 'fold', 'chick', 'model', 'rig', 'skin', 'anim', 'param', 'lookdev', 'code',
+] as const;
+export type VoxySkin = (typeof VOXY_SKINS)[number];
+
+export interface AssistantAppearance {
+  skin: VoxySkin;
+  avatar?: string | null;
+  state: PersonaState;
+}
+
+export type CompanionIpcEvent = BuddyIpcEvent
+  | { type: 'assistant_requested' }
+  | { type: 'assistant_changed'; appearance: AssistantAppearance; revision: number };
+
+export function isVoxySkin(value: unknown): value is VoxySkin {
+  return VOXY_SKINS.some((id) => id === value);
+}
+
+export function nextVoxySkin(skin: VoxySkin): VoxySkin {
+  return VOXY_SKINS[(VOXY_SKINS.indexOf(skin) + 1) % VOXY_SKINS.length];
+}
 
 export type ChatSkinId =
   | 'muse-calm'
@@ -71,8 +95,16 @@ export interface CaptureGateAck {
   layers_cleared: boolean;
 }
 
-export interface CueMeshAgentProfile {
+/** CueMesh 0.8 separates admission from runtime discovery. Older servers omit these fields. */
+export interface CueMeshAgentAdmission {
+  can_chat?: boolean;
+  available?: boolean;
+  available_pending?: boolean;
+}
+
+export interface CueMeshAgentProfile extends CueMeshAgentAdmission {
   id: string;
+  profile?: string;
   type?: string;
   name: string;
   provider: string | null;
@@ -114,6 +146,7 @@ export interface ModelOptionItem {
 }
 
 export interface SessionModelCatalog {
+  preferenceScope?: ModelPreferenceScope;
   source: 'acp_options' | 'run_options' | 'default';
   models: ModelOptionItem[];
   currentModel: string;
@@ -123,6 +156,21 @@ export interface SessionModelCatalog {
   currentTier: string;
   modelConfigId?: string;
   effortConfigId?: string;
+}
+
+export interface ModelPreferenceScope {
+  agentId?: string | null;
+  backend?: string | null;
+  sessionId?: string | null;
+  userId?: string | null;
+  endpoint?: string | null;
+}
+
+export interface ModelPreferenceValues {
+  model?: string;
+  effort?: string;
+  tier?: string;
+  savedAt: number;
 }
 
 export interface BotChannelBinding {
@@ -245,6 +293,9 @@ export interface ChatTurn {
   quotedText?: string;
   fileRefs: AttachedFileRef[];
   imageRefs: AttachedImageRef[];
+  referenceImageIds?: string[];
+  userPictures?: Picture[];
+  replyPictures?: Picture[];
   feedRefs?: AttachedFeedRef[];
   dccRefs: string[];
   skillChips: string[];
@@ -706,6 +757,13 @@ export interface SnapshotGateCheck {
   detail: string;
 }
 
+export interface ScriptDispatchResult {
+  action: 'notify' | 'agent' | 'webhook' | string;
+  delivered: boolean;
+  transport: string;
+  detail: string;
+}
+
 export interface BuddyIpcEvent {
   type:
     | 'orav'
@@ -715,7 +773,11 @@ export interface BuddyIpcEvent {
     | 'typing'
     | 'skin_changed'
     | 'locale_changed'
-    | 'agent_renamed';
+    | 'agent_renamed'
+    | 'script_automation_event'
+    | 'script_automation_notification'
+    | 'script_automation_agent_wakeup'
+    | 'script_automation_dispatch_result';
   phase?: OraPhase;
   skin?: VoxySkin;
   locale?: string;
@@ -724,6 +786,11 @@ export interface BuddyIpcEvent {
   command?: string;
   agent?: string;
   message?: string;
+  taskId?: string;
+  taskName?: string;
+  events?: Array<Record<string, unknown>>;
+  prompt?: string;
+  dispatch?: ScriptDispatchResult;
 }
 
 export interface PersonalEpisodeSummary {

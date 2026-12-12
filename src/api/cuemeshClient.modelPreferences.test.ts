@@ -1,0 +1,238 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const mockFetch = vi.fn();
+const store = new Map<string, string>();
+const localStorageStub = {
+  getItem: (key: string) => store.get(key) ?? null,
+  setItem: (key: string, value: string) => { store.set(key, value); },
+  removeItem: (key: string) => { store.delete(key); },
+};
+const { discoverHostModelsNative } = vi.hoisted(() => ({
+  discoverHostModelsNative: vi.fn(),
+}));
+
+vi.mock('./tauriLoopbackFetch', () => ({
+  loopbackAwareFetch: (...args: unknown[]) => mockFetch(...args),
+}));
+
+vi.mock('./workbenchCommands', async (load) => ({
+  ...await load<typeof import('./workbenchCommands')>(),
+  discoverHostModelsNative,
+}));
+
+import { CueMeshClient } from './cuemeshClient';
+
+function jsonResponse(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function prefKey(scope: string[]): string {
+  return ['dcc_buddy_model_pref_v1', ...scope].join('::');
+}
+
+function sessionPref(model: string): string {
+  return prefKey([
+    'local',
+    'http://127.0.0.1:7474',
+    'claude-code',
+    'agent-a',
+    'ses-a',
+  ]);
+}
+
+describe('CueMeshClient model catalog recovery', () => {
+  it('ignores an old catalog after switching away and back to the same endpoint', async () => {
+    const url = 'http://127.0.0.1:7474';
+    const client = new CueMeshClient(url, url);
+    discoverHostModelsNative.mockResolvedValue({
+      backend: 'claude-code', models: [{value: 'sonnet', label: 'Sonnet'}], efforts: [],
+    });
+    const old = await client.discoverModelCatalog('dcc-main', 'one', 'claude-code');
+    expect(old.preferenceScope).toBeDefined();
+    client.rememberModelSelection(old, 'dcc-main', 'two');
+    expect(store.size).toBe(0);
+    client.setEndpoint('http://127.0.0.1:19787');
+    client.setEndpoint(url);
+    client.rememberModelSelection(old, 'dcc-main', 'one');
+    expect(store.size).toBe(0);
+    const fresh = await client.discoverModelCatalog('dcc-main', 'one', 'claude-code');
+    client.rememberModelSelection(fresh, 'dcc-main', 'one');
+    expect(store.size).toBeGreaterThan(0);
+  });
+
+  it('keeps credentials only when a status refresh confirms the same endpoint', async () => {
+    const origin = 'http://127.0.0.1:7474';
+    const client = new CueMeshClient(origin, origin, 'fixture-token-a');
+    client.setEndpoint(origin + '/');
+    mockFetch.mockResolvedValueOnce(jsonResponse({agents: []}));
+    await client.listAgents();
+    expect(new Headers(mockFetch.mock.calls[0][1].headers).get('authorization')).toBe('Bearer fixture-token-a');
+    client.setEndpoint('http://127.0.0.1:17999');
+    mockFetch.mockResolvedValueOnce(jsonResponse({agents: []}));
+    await client.listAgents();
+    expect(new Headers(mockFetch.mock.calls[1][1].headers).has('authorization')).toBe(false);
+  });
+
+  beforeEach(() => {
+    store.clear();
+    vi.stubGlobal('window', { localStorage: localStorageStub });
+    mockFetch.mockReset();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('uses the saved agent profile when a new device has no browser preference', async () => {
+    const c = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    mockFetch.mockResolvedValueOnce(jsonResponse({agents: [{id: 'dcc-main', model: 'hy-eval/hy4-flash'}]}));
+    await c.listAgents();
+    discoverHostModelsNative.mockResolvedValueOnce({
+      backend: 'claude-code', defaultModel: 'sonnet',
+      models: [{value: 'sonnet', label: 'Sonnet'}, {value: 'hy-eval/hy4-flash', label: 'Flash'}],
+    });
+    const catalog = await c.discoverModelCatalog('dcc-main', 'new', 'claude-code');
+    expect(catalog.currentModel).toBe('hy-eval/hy4-flash');
+  });
+
+  it('does not copy choices or credential material between accounts on one endpoint', async () => {
+    const url = 'https://example.invalid';
+    const client = new CueMeshClient(url, url, 'first-private-test-credential');
+    const options = { backend: 'claude-code', defaultModel: 'sonnet',
+      models: [{value: 'sonnet', label: 'Sonnet'}, {value: 'hy-eval/hy4-flash', label: 'Flash'}] };
+    discoverHostModelsNative.mockResolvedValue(options);
+    mockFetch.mockResolvedValueOnce(jsonResponse({account_id:'alice'}));
+    const first = await client.discoverModelCatalog('dcc-main','s1','claude-code');
+    client.rememberModelSelection({...first,currentModel:'hy-eval/hy4-flash'}, 'dcc-main','s1');
+    client.setEndpoint(url,'second-private-test-credential');
+    mockFetch.mockResolvedValueOnce(jsonResponse({account_id:'bob'}));
+    const second = await client.discoverModelCatalog('dcc-main','s1','claude-code');
+    expect(second.currentModel).toBe('sonnet');
+    expect(JSON.stringify([...store])).not.toContain('private-test-credential');
+    expect(store.size).toBeGreaterThan(0);
+  });
+
+  it('uses the current session ACP value before a stale local preference', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    store.set(
+      sessionPref('stale'),
+      JSON.stringify({ model: 'retired', effort: 'extreme', tier: 'turbo', savedAt: Date.now() }),
+    );
+    discoverHostModelsNative.mockResolvedValueOnce(null);
+    mockFetch.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/acp-options')) {
+        return jsonResponse({
+          configOptions: [
+            {
+              id: 'model',
+              category: 'model',
+              currentValue: 'hy-eval/hy4-flash',
+              options: [{ value: 'hy-eval/hy4-flash', name: 'HY4 Flash' }],
+            },
+            {
+              id: 'thought_level',
+              category: 'thought_level',
+              currentValue: 'high',
+              options: [{ value: 'high', name: 'High' }],
+            },
+          ],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch);
+
+    const catalog = await client.discoverModelCatalog('agent-a', 'ses-a', 'claude-code');
+    expect(mockFetch.mock.calls.some(([url]) => String(url).includes('/acp-options'))).toBe(true);
+    expect(catalog.source).toBe('acp_options');
+    expect(catalog.currentModel).toBe('hy-eval/hy4-flash');
+    expect(catalog.currentEffort).toBe('high');
+  });
+
+  it('rejects invalid old values and keeps a different agent preference separate', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    store.set(
+      prefKey(['local', 'http://127.0.0.1:7474', 'codex', 'agent-a', 'ses-a']),
+      JSON.stringify({ model: 'retired', effort: 'extreme', tier: 'turbo', savedAt: Date.now() }),
+    );
+    store.set(
+      prefKey(['local', 'http://127.0.0.1:7474', 'codex', 'agent-b', 'ses-a']),
+      JSON.stringify({ model: 'hy-eval/hy4-flash', effort: 'high', tier: 'standard', savedAt: Date.now() }),
+    );
+    discoverHostModelsNative.mockResolvedValueOnce({
+      backend: 'codex',
+      models: [{ value: 'gpt-5', label: 'GPT-5' }, { value: 'hy-eval/hy4-flash', label: 'HY4 Flash' }],
+      efforts: [{ value: 'high', label: 'High' }],
+    });
+    const stale = await client.discoverModelCatalog('agent-a', 'ses-a', 'codex');
+    expect(stale.currentModel).toBe('gpt-5');
+    expect(stale.currentEffort).toBe('high');
+
+    discoverHostModelsNative.mockResolvedValueOnce({
+      backend: 'codex',
+      models: [{ value: 'gpt-5', label: 'GPT-5' }, { value: 'hy-eval/hy4-flash', label: 'HY4 Flash' }],
+      efforts: [{ value: 'high', label: 'High' }],
+    });
+    const fresh = await client.discoverModelCatalog('agent-b', 'ses-a', 'codex');
+    expect(fresh.currentModel).toBe('hy-eval/hy4-flash');
+  });
+
+  it('restores a valid saved choice from native discovery without starting a CLI', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    store.set(
+      prefKey(['local', 'http://127.0.0.1:7474', 'codex', 'agent-a', 'ses-a']),
+      JSON.stringify({
+        model: 'hy-eval/hy4-flash',
+        effort: 'high',
+        tier: 'standard',
+        savedAt: Date.now(),
+      }),
+    );
+    store.set('dcc_selected_model_codex', 'old-codex-model');
+    discoverHostModelsNative.mockResolvedValueOnce({
+      backend: 'codex',
+      defaultModel: 'gpt-5',
+      models: [{ value: 'gpt-5', label: 'GPT-5' }, { value: 'hy-eval/hy4-flash', label: 'HY4 Flash' }],
+      efforts: [{ value: 'high', label: 'High' }],
+    });
+
+    const catalog = await client.discoverModelCatalog('agent-a', 'ses-a', 'codex');
+    expect(catalog.currentModel).toBe('hy-eval/hy4-flash');
+    expect(catalog.currentEffort).toBe('high');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('restores model, effort, and tier from the bridge catalog', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    store.set(
+      prefKey(['local', 'http://127.0.0.1:7474', 'codex', 'agent-a', 'ses-a']),
+      JSON.stringify({
+        model: 'hy-eval/hy4-flash',
+        effort: 'high',
+        tier: 'standard',
+        savedAt: Date.now(),
+      }),
+    );
+    discoverHostModelsNative.mockResolvedValueOnce(null);
+    mockFetch.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/models/catalog')) {
+        return jsonResponse({
+          backend: 'codex',
+          defaultModel: 'gpt-5',
+          models: [{ value: 'gpt-5', label: 'GPT-5' }, { value: 'hy-eval/hy4-flash', label: 'HY4 Flash' }],
+          efforts: [{ value: 'high', label: 'High' }],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch);
+
+    const catalog = await client.discoverModelCatalog('agent-a', 'ses-a', 'codex');
+    expect(catalog.currentModel).toBe('hy-eval/hy4-flash');
+    expect(catalog.currentEffort).toBe('high');
+  });
+});

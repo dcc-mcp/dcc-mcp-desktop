@@ -7,7 +7,12 @@
  * voice provider and delegates every utterance into the existing session.
  */
 
-import { resolveCueMeshOrigin } from '../platform/platformAdapter';
+import {
+  resolveCueMeshOrigin,
+  setDesktopCueMeshOrigin,
+  usesManagedCueMeshOrigin,
+} from '../platform/platformAdapter';
+import { getCueMeshHostStatus, startEcosystemService } from './workbenchCommands';
 import { resolveScopedCueMeshSseHeaders } from './surfaceBridgeClient';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 
@@ -100,6 +105,41 @@ async function parseError(response: Response): Promise<CueMeshLiveError> {
   }
 }
 
+let preparingLocalVoice: Promise<string> | undefined;
+
+function runtimeUnavailable(): CueMeshLiveError {
+  return new CueMeshLiveError('runtime_unreachable', '当前 CueMesh 地址不可用。请等本地服务就绪后重试。', 0);
+}
+
+async function liveStartOrigin(): Promise<string> {
+  const selected = resolveCueMeshOrigin();
+  if (!usesManagedCueMeshOrigin(selected)) return selected;
+
+  // Share only listener preparation. Never retry or coalesce an SDP POST.
+  if (!preparingLocalVoice) {
+    preparingLocalVoice = (async () => {
+      let host = await getCueMeshHostStatus();
+      if (!host?.online) {
+        await startEcosystemService('cuemesh');
+        host = await getCueMeshHostStatus();
+      }
+      if (!host?.online || host.loopback_url !== `http://127.0.0.1:${host.port}`) {
+        throw runtimeUnavailable();
+      }
+      return host.loopback_url;
+    })().finally(() => {
+      preparingLocalVoice = undefined;
+    });
+  }
+  const actual = await preparingLocalVoice.catch(() => { throw runtimeUnavailable(); });
+  const current = resolveCueMeshOrigin();
+  if (!usesManagedCueMeshOrigin(current) || (current !== selected && current !== actual)) {
+    throw new CueMeshLiveError('runtime_changed', 'CueMesh 连接已切换，请重新发起通话。', 0);
+  }
+  if (!setDesktopCueMeshOrigin(actual)) throw runtimeUnavailable();
+  return actual;
+}
+
 export async function startCueMeshLiveSession(params: {
   sdp: string;
   sessionId?: string | null;
@@ -114,7 +154,7 @@ export async function startCueMeshLiveSession(params: {
   effort?: string | null;
   permissionMode?: string | null;
 }): Promise<CueMeshLiveSessionResponse> {
-  const origin = resolveCueMeshOrigin();
+  const origin = await liveStartOrigin();
   const cleanModel =
     params.model && params.model.trim() && params.model.trim().toLowerCase() !== 'default'
       ? params.model.trim()
@@ -142,6 +182,8 @@ export async function startCueMeshLiveSession(params: {
       effort: params.effort?.trim() || undefined,
       permissionMode: params.permissionMode?.trim() || undefined,
     }),
+  }).catch(() => {
+    throw runtimeUnavailable();
   });
   if (!response.ok) {
     throw await parseError(response);
@@ -221,7 +263,7 @@ export async function postCueMeshLiveUtterance(
     permissionMode?: string | null;
   },
 ): Promise<CueMeshLiveUtteranceResponse> {
-  const origin = resolveCueMeshOrigin();
+  const origin = await liveStartOrigin();
   const cleanModel =
     params.model && params.model.trim() && params.model.trim().toLowerCase() !== 'default'
       ? params.model.trim()

@@ -18,10 +18,11 @@ import {
   formatBrowserAnnotationMessage,
   type BrowserElementAnnotation,
 } from '../../lib/richRefs';
-import { VoxyAvatar } from '../VoxyMascot';
+import { WorkbenchAvatar } from '../WorkbenchAvatar';
 import {
   type BrowserAuthLiveStatus,
   embeddedBrowserAction,
+  BROWSER_PROFILE_DISPLAY_PATH,
   fetchBrowserAuthLiveStatus,
   isTauriRuntime,
   launchSharedCdpBrowser,
@@ -30,6 +31,8 @@ import {
   syncEmbeddedBrowser,
 } from '../../api/workbenchCommands';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { useBrowserSettingsStore } from '../../stores/useBrowserSettingsStore';
+import { formatOmniboxUrl } from '../../lib/omnibox';
 import type { RightTab } from '../../types/workbench';
 
 function normalizeNavigationInput(raw: string): string {
@@ -69,7 +72,6 @@ export function StandardBrowserSurface({
   const { t } = useTranslation();
   const {
     theme,
-    skin,
     rightPaneCollapsed,
     runtimeConfig,
     composerText,
@@ -82,6 +84,7 @@ export function StandardBrowserSurface({
   const activeUrl = tab.url || 'https://github.com/dcc-mcp/dcc-mcp-desktop';
   const [addressInput, setAddressInput] = useState(activeUrl);
   const [addressFocused, setAddressFocused] = useState(false);
+  const showFullUrl = useBrowserSettingsStore((state) => state.showFullUrl);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [historyStack, setHistoryStack] = useState<string[]>([activeUrl]);
   const [historyIdx, setHistoryIdx] = useState(0);
@@ -330,9 +333,7 @@ export function StandardBrowserSurface({
     setReloadNonce((n) => n + 1);
   };
 
-  const displayOmnibox = addressFocused
-    ? addressInput
-    : addressInput.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+  const displayOmnibox = formatOmniboxUrl(addressInput, addressFocused, showFullUrl);
 
   const isHttps = /^https:\/\//i.test(activeUrl);
 
@@ -448,7 +449,7 @@ export function StandardBrowserSurface({
                   </span>
                 </div>
                 <div className="mt-0.5 truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                  {authStatus?.webviewProfileDir || '~/.dcc-buddy/browser-profile'}
+                  {BROWSER_PROFILE_DISPLAY_PATH}
                 </div>
               </div>
 
@@ -550,7 +551,7 @@ export function StandardBrowserSurface({
           >
             <div className="flex items-center gap-3">
               <div className="dcc-mascot-float grid h-9 w-9 shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                <VoxyAvatar skin={skin} size={22} animated active={pageLoading} />
+                <WorkbenchAvatar size={22} live={false} />
               </div>
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="truncate text-[12px] font-medium text-[var(--dcc-secondary)]">

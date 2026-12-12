@@ -19,7 +19,7 @@ const LAYOUT_TOGGLE_ITEMS: ReadonlyArray<{
   {
     key: 'showIconRail',
     label: '左侧极细图标轨 (Icon Rail)',
-    desc: '在最左侧固定 48px 单色快捷导航轨（Codex + Dots 默认开启）',
+    desc: '在最左侧固定 48px 单色快捷导航轨（研发工作台 默认开启）',
   },
   {
     key: 'defaultSidebarOpen',
@@ -48,7 +48,7 @@ const LAYOUT_TOGGLE_ITEMS: ReadonlyArray<{
   },
   {
     key: 'showOngoingGoalBar',
-    label: 'Codex 输入框上方「进行中的目标」条',
+    label: '研发工作台输入框上方「进行中的目标」条',
     desc: '将 CueMesh 自主推进目标无缝吸附在输入框正上方，随时推进或停止',
   },
   {
@@ -160,7 +160,7 @@ function ModeLayoutPreview({ mode, active }: { mode: WorkspaceModeId; active: bo
     );
   }
 
-  // `codex-dots`: Slim Icon Rail + Threads/Dots Sidebar + Stream w/ Ongoing Goal Bar + Open Right Split
+  // `codex-dots`: Slim Icon Rail + Personal Sidebar + Stream w/ Ongoing Goal Bar + Open Right Split
   return (
     <div
       aria-hidden="true"
@@ -175,7 +175,7 @@ function ModeLayoutPreview({ mode, active }: { mode: WorkspaceModeId; active: bo
         </div>
         <span className={`block h-1.5 w-1.5 rounded-full ${softLine}`} />
       </div>
-      {/* Codex + Dots Thread Tree */}
+      {/* Engineering thread tree */}
       <div className="flex w-[28%] flex-col gap-1 border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] p-1.5">
         <div className={`h-1.5 w-3/4 rounded ${accentLine}`} />
         <div className="flex items-center gap-1 rounded bg-[var(--dcc-active)] px-1 py-0.5">
@@ -233,7 +233,7 @@ export function WorkspaceModeSettingsCard() {
             <span>工作台交互模式与侧边栏布局 (Workspace Modes)</span>
           </h2>
           <p className="mt-1 text-[12px] leading-[1.55] text-[var(--dcc-muted)]">
-            在 Muse（默认极简个人助理）、Grok Bots（多智能体名册）与 Codex + Dots（三栏研发工作台）之间一键切换。桌面客户端与本地/远程 Web 端共享同一套 CueMesh 底层能力与布局偏好。
+            在 Muse（默认极简个人助理）、Grok Bots（多智能体名册）与 研发工作台（三栏布局）之间一键切换。桌面客户端与本地/远程 Web 端共享同一套 CueMesh 底层能力与布局偏好。
           </p>
         </div>
 
