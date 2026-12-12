@@ -52,12 +52,14 @@ export function RightMultiTabPane({
   widthPx,
   maxWidthPx,
   fillOverlay = false,
+  onMobileClose,
   overlayOccluding = false,
 }: {
   widthRatio?: number;
   widthPx?: number;
   maxWidthPx?: number;
   fillOverlay?: boolean;
+  onMobileClose?: () => void;
   overlayOccluding?: boolean;
 }) {
   const { t } = useTranslation();
@@ -147,7 +149,7 @@ export function RightMultiTabPane({
       overlayOccluding,
   );
 
-  if (rightPaneCollapsed || !activeTab) {
+  if ((rightPaneCollapsed && !onMobileClose) || !activeTab) {
     return null;
   }
 
@@ -325,16 +327,17 @@ export function RightMultiTabPane({
           <button
             type="button"
             onClick={() => setExpandedWide((v) => !v)}
-            className="grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            className={onMobileClose ? 'hidden' : 'grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'}
             title={expandedWide ? '恢复标准宽度' : '拓宽右侧内置容器'}
           >
             {expandedWide ? <Minimize2 size={12.5} /> : <Maximize2 size={12.5} />}
           </button>
           <button
             type="button"
-            onClick={toggleRightPane}
-            className="grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            title={t('rightPane.collapseTitle')}
+            onClick={onMobileClose ?? toggleRightPane}
+            className={onMobileClose ? 'grid h-11 w-11 shrink-0 place-items-center rounded-md' : 'grid h-[26px] w-[26px] place-items-center rounded-md hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'}
+            aria-label={onMobileClose ? t('conversationNav.back') : undefined}
+            title={onMobileClose ? t('conversationNav.back') : t('rightPane.collapseTitle')}
           >
             <PanelRightClose size={13.5} />
           </button>

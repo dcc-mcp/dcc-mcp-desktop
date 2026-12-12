@@ -113,10 +113,8 @@
 .dc-reply > .dc-copy { justify-self: start; margin-inline-start: -8px; }
 :is(.dc-copy,.dc-caption button,.dc-preview button):hover { background: var(--dc-inset); color: var(--dc-action); }
 :is(.dc-transcript,.cm-workbench) .av-run-status { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--dc-muted); margin: 4px 0; }
-:is(.dc-transcript,.cm-workbench) .av-run-pulse { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dc-action); }
+:is(.dc-transcript,.cm-workbench) .av-run-status > .dc-activity-dots { color: var(--dc-action); }
 @media (prefers-reduced-motion: no-preference) {
-  :is(.dc-transcript,.cm-workbench) .av-run-pulse { animation: dc-pulse 1s steps(16) infinite alternate; }
-  @keyframes dc-pulse { from { opacity: .4; } to { opacity: 1; } }
   .dc-thumb, .cm-workbench .av-agent-send { transition: background-color 100ms cubic-bezier(.23,1,.32,1); }
 }
 .cm-workbench .dc-reply .av-agent-activity-card { border-color: var(--dc-line); background: var(--dc-panel); box-shadow: none; }

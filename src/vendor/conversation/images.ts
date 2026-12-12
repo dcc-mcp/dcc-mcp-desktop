@@ -10,6 +10,15 @@ export interface Picture {
   alt: string;
 }
 
+/** Only an omitted list can inherit media from this exact persisted assistant reply. */
+export function replyImagesFor(
+  pending: {assistantMessageId?: string; images?: readonly PublishedImage[]},
+  messages: readonly {id: string; role: string; images?: readonly PublishedImage[]}[],
+) {
+  if (pending.images !== undefined || !pending.assistantMessageId) return pending.images;
+  return messages.find(message => message.role === 'assistant' && message.id === pending.assistantMessageId)?.images;
+}
+
 const prefixes = { 'image/png': 'iVBORw0KGgo', 'image/jpeg': '/9j/', 'image/webp': 'UklGR' };
 
 export function publishedImages(value: unknown): PublishedImage[] {

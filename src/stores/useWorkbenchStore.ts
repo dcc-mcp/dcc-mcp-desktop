@@ -1,3 +1,4 @@
+import { mergeTimelinePages, retainTimelinePrefix } from '../lib/personalTimeline';
 import { sessionImageIds } from '../lib/conversationMedia';
 import { publishedPictures } from '../vendor/conversation/images';
 import { hostPolicy } from '../vendor/conversation/HostTheme';
@@ -600,6 +601,12 @@ export function resolveAgentDisplayName(state: {
 }
 
 const activeRunControllers = new Map<string, AbortController>();
+// A delayed lanes snapshot must not reattach an already stopped/settled watcher.
+const retiredPersonalRuns = new Set<string>();
+function retirePersonalRun(runId: string) {
+  retiredPersonalRuns.add(runId);
+  if (retiredPersonalRuns.size > 256) retiredPersonalRuns.delete(retiredPersonalRuns.values().next().value!);
+}
 
 // All local, steered, remote, and scheduled runs share one owner and cleanup path.
 // The live projection is deliberately separate from persisted steps and messages.
@@ -611,8 +618,11 @@ async function watchWorkbenchRun(
   const controller = new AbortController();
   activeRunControllers.set(runId, controller);
   const ownsRun = () => activeRunControllers.get(runId) === controller;
-  const finish = (status: string) => {
-    if (!ownsRun() || (status !== 'completed' && status !== 'failed')) return;
+  const finish = (status: string, terminal = true) => {
+    if (!ownsRun() || controller.signal.aborted) return;
+    bumpApprovalSessionEpoch(sessionId);
+    if (terminal && sessionId === 'personal_voxy-lead') retirePersonalRun(runId);
+    if (status !== 'completed' && status !== 'failed') return;
     const store = useWorkbenchStore.getState();
     const active = store.threads.find((thread) => thread.id === store.activeThreadId);
     if (active?.cuemeshSessionId !== sessionId || active.turns.at(-1)?.runId !== runId) return;
@@ -628,13 +638,17 @@ async function watchWorkbenchRun(
   try {
     const result = await cuemeshClient.watchSessionRun({
       ...params,
+      onEvents: (events, cursor) => {
+        if (ownsRun() && !controller.signal.aborted) params.onEvents(events, cursor);
+      },
       signal: controller.signal,
       onActivity: (state) => {
         if (!ownsRun()) return;
         useWorkbenchStore.setState((current) => {
           const runActivity = new Map(current.runActivity);
-          if (state === 'idle') runActivity.delete(runId);
-          else runActivity.set(runId, { sessionId, state });
+          // An explicit idle while draining terminal pages suppresses the optimistic
+          // thinking fallback. Remove the entry only when the watcher relinquishes it.
+          runActivity.set(runId, { sessionId, state });
           return { runActivity };
         });
       },
@@ -643,7 +657,8 @@ async function watchWorkbenchRun(
     return result;
   } catch (error) {
     if (ownsRun() && !controller.signal.aborted) {
-      finish('failed');
+      // A failed read ends the local projection, not necessarily the server run.
+      finish('failed', false);
       useWorkbenchStore.setState((state) => ({
         pendingApprovalsBySession: clearApprovalsForRun(state.pendingApprovalsBySession, sessionId, runId),
         threads: state.threads.map((thread) => thread.cuemeshSessionId !== sessionId ? thread
@@ -654,7 +669,15 @@ async function watchWorkbenchRun(
     }
     throw error;
   } finally {
-    if (ownsRun()) activeRunControllers.delete(runId);
+    if (ownsRun()) {
+      activeRunControllers.delete(runId);
+      useWorkbenchStore.setState(current => {
+        if (!current.runActivity.has(runId)) return current;
+        const runActivity = new Map(current.runActivity);
+        runActivity.delete(runId);
+        return { runActivity };
+      });
+    }
   }
 }
 
@@ -796,6 +819,7 @@ export interface WorkbenchState {
 
   // Personal Agent Infinite Timeline, Shared Memory & Prompt-Curated Feed
   personalHasMore: boolean;
+  personalHistoryLoading: boolean;
   personalEarliestSeq: number | null;
   personalTotalMessages: number;
   personalEpisodes: PersonalEpisodeSummary[];
@@ -1541,6 +1565,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   runtimeConfig: null,
 
   personalHasMore: false,
+  personalHistoryLoading: false,
   personalEarliestSeq: null,
   personalTotalMessages: 0,
   personalEpisodes: [],
@@ -2508,7 +2533,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
     if (thread.isDraft) return;
     const prefetched = sessionPrefetcher.consume(thread.cuemeshSessionId);
-    const hist =
+    const personal = thread.id === 'personal_voxy-lead' && get().personalEarliestSeq != null;
+    if (personal) await get().syncPersonalTimeline();
+    const hist = personal ? null :
       prefetched ??
       (await cuemeshClient.getSessionMessages(thread.cuemeshSessionId).catch(() => null));
     if (hist) {
@@ -3808,10 +3835,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   cancelLaneRun: async (runId) => {
     activeRunControllers.get(runId)?.abort();
     activeRunControllers.delete(runId);
-    const cancellation = cuemeshClient.cancelRun(runId).catch(() => undefined);
+    const owner = get().threads.find(thread => thread.turns.some(turn => turn.runId === runId));
+    if (owner) {
+      bumpApprovalSessionEpoch(owner.cuemeshSessionId);
+      if (owner.cuemeshSessionId === 'personal_voxy-lead') retirePersonalRun(runId);
+    }
+    const cancellation = cuemeshClient.cancelRun(runId).catch(() => {
+      get().showToast(i18n.t('conversationNav.cancelUnconfirmed'));
+    });
     set((s) => ({
       oraPhase: activeRunControllers.size > 0 ? s.oraPhase : 'idle',
       activeLanes: s.activeLanes.filter((l) => l.run_id !== runId),
+      runActivity: new Map([...s.runActivity].filter(([key]) => key !== runId)),
+      lastResult: s.lastResult?.runId === runId ? undefined : s.lastResult,
       pendingApprovalsBySession: s.threads.reduce((pending, thread) =>
         clearApprovalsForRun(pending, thread.cuemeshSessionId, runId), s.pendingApprovalsBySession),
       threads: s.threads.map((t) => {
@@ -3828,7 +3864,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   refreshActiveLanes: async () => {
     try {
       const res = await cuemeshClient.listPersonalLanes('voxy-lead');
-      set({ activeLanes: res.active });
+      set({ activeLanes: res.active.filter(lane => !retiredPersonalRuns.has(lane.run_id)) });
     } catch {
       // Ignore offline CueMesh
     }
@@ -3847,6 +3883,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
 
     if (mode === 'preempt') {
+      retirePersonalRun(targetRunId);
+      bumpApprovalSessionEpoch('personal_voxy-lead');
       activeRunControllers.get(targetRunId)?.abort();
       activeRunControllers.delete(targetRunId);
     }
@@ -3873,6 +3911,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
 
     set((s) => ({
+      pendingApprovalsBySession: mode === 'preempt'
+        ? clearApprovalsForRun(s.pendingApprovalsBySession, 'personal_voxy-lead', targetRunId)
+        : s.pendingApprovalsBySession,
       threads: s.threads.map((t) =>
         t.id === 'personal_voxy-lead'
           ? {
@@ -4967,15 +5008,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       const stateSnap = get();
       const prevLaneKey = stateSnap.activeLanes.map((l) => `${l.run_id}:${l.status}`).join('|');
-      const nextLaneKey = lanesRes.active.map((l) => `${l.run_id}:${l.status}`).join('|');
+      const active = stateSnap.threads.find(t => t.id === 'personal_voxy-lead');
+      if (!active || (tl.session?.id && tl.session.id !== active.cuemeshSessionId) ||
+          tl.event_cursor < active.eventCursor) return;
+      const currentLanes = lanesRes.active.filter(lane => !retiredPersonalRuns.has(lane.run_id) &&
+        ['running', 'queued', 'retry_wait'].includes(lane.status));
+      const nextLaneKey = currentLanes.map((l) => `${l.run_id}:${l.status}`).join('|');
       if (prevLaneKey !== nextLaneKey) {
-        set({ activeLanes: lanesRes.active });
+        set({ activeLanes: currentLanes });
       }
-      const activeLaneRunIds = new Set(lanesRes.active
-        .filter(lane => ['running', 'queued', 'retry_wait'].includes(lane.status))
-        .map(lane => lane.run_id));
-
-      const active = get().threads.find((t) => t.id === 'personal_voxy-lead');
+      const activeLaneRunIds = new Set(currentLanes.map(lane => lane.run_id));
       const latestRawLast = tl.messages[tl.messages.length - 1];
       const existingTurns = active?.turns ?? [];
       const existingLast = existingTurns[existingTurns.length - 1];
@@ -5004,8 +5046,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const remoteInFlightRunIds: string[] = [];
 
       set((s) => ({
-        personalHasMore: tl.has_more,
-        personalEarliestSeq: tl.earliest_seq,
+        ...(s.personalEarliestSeq != null && tl.earliest_seq != null && s.personalEarliestSeq < tl.earliest_seq
+          ? {} : { personalHasMore: tl.has_more, personalEarliestSeq: tl.earliest_seq }),
         personalTotalMessages: tl.total_messages,
         personalEpisodes: Array.isArray(tl.episodes) ? tl.episodes : [],
         personalMemoryGauge: tl.memory_gauge,
@@ -5061,6 +5103,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             return {
               ...lt,
               imageRefs: existing.imageRefs,
+              errorText: isLaneActive ? undefined : lt.errorText ?? existing.errorText,
+              ...(lt.userText || !existing.userText ? {} : {
+                id: existing.id, userText: existing.userText, source: existing.source,
+                userPictures: existing.userPictures, referenceImageIds: existing.referenceImageIds,
+                dccRefs: existing.dccRefs, feedRefs: existing.feedRefs, skillChips: existing.skillChips,
+              }),
               streaming: isLaneActive,
               replyMarkdown: lt.replyMarkdown || existing.replyMarkdown,
               thoughtText: lt.thoughtText || existing.thoughtText,
@@ -5080,16 +5128,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           );
           const allTurns = mergeFreshDividers(
             'personal_voxy-lead',
-            pendingOptimistic.length > 0 ? [...mergedTurns, ...pendingOptimistic] : mergedTurns,
+            retainTimelinePrefix(th.turns, [...mergedTurns, ...pendingOptimistic], tl.earliest_seq),
           );
-          const anyStreaming = allTurns.find((tr) => tr.streaming);
-
           return {
-            ...th,
+            ...updateThreadTurns(th, allTurns),
             historyLoaded: true,
-            running: Boolean(anyStreaming),
-            activeRunId: anyStreaming?.runId,
-            turns: allTurns,
             eventCursor: Math.max(th.eventCursor, tl.event_cursor),
             updatedAt: tl.session?.updated_at || th.updatedAt,
           };
@@ -5201,31 +5244,32 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   loadOlderPersonalTurns: async () => {
-    const { personalHasMore, personalEarliestSeq } = get();
-    if (!personalHasMore || personalEarliestSeq === null) return;
+    const { personalHasMore, personalEarliestSeq, personalHistoryLoading } = get();
+    if (!personalHasMore || personalEarliestSeq === null || personalHistoryLoading) return;
+    set({ personalHistoryLoading: true });
     try {
       const older = await cuemeshClient.getPersonalTimeline('voxy-lead', {
         limit: 50,
         beforeSeq: personalEarliestSeq,
       });
+      if (get().personalEarliestSeq !== personalEarliestSeq ||
+          (older.session?.id && older.session.id !== 'personal_voxy-lead')) return;
+      const next = older.earliest_seq;
+      if (next == null || next >= personalEarliestSeq || !older.messages.length) {
+        set({ personalHasMore: false });
+        return;
+      }
       const olderTurns = parsePersistedMessagesToTurns(older.messages, 'voxy-lead');
       set((s) => ({
         personalHasMore: older.has_more,
-        personalEarliestSeq: older.earliest_seq,
-        threads: s.threads.map((th) =>
-          th.id === 'personal_voxy-lead'
-            ? {
-                ...th,
-                turns: [
-                  ...olderTurns.filter((ot) => !th.turns.some((et) => et.id === ot.id)),
-                  ...th.turns,
-                ],
-              }
-            : th,
-        ),
+        personalEarliestSeq: next,
+        threads: s.threads.map((th) => th.id === 'personal_voxy-lead'
+          ? { ...th, turns: mergeTimelinePages(olderTurns, th.turns) } : th),
       }));
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
+    } finally {
+      set({ personalHistoryLoading: false });
     }
   },
 
@@ -5930,4 +5974,4 @@ if (typeof window !== 'undefined') {
       }
     });
   }
-}
+}

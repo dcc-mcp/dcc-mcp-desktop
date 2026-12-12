@@ -75,6 +75,7 @@ test('ActivityTraceDisclosure stays collapsed by default in minimal mode even wh
     }),
   );
   assert.match(streamingHtml, /正在运行 blender_execute_python/);
+  assert.match(streamingHtml, /class="dc-activity-dots" data-size="compact" aria-hidden="true"/);
   assert.doesNotMatch(streamingHtml, /Internal secret chain-of-thought/);
   assert.doesNotMatch(streamingHtml, /#1/);
 
@@ -90,6 +91,7 @@ test('ActivityTraceDisclosure stays collapsed by default in minimal mode even wh
     }),
   );
   assert.match(doneHtml, /已执行 2 项操作/);
+  assert.doesNotMatch(doneHtml, /dc-activity-dots/);
   assert.doesNotMatch(doneHtml, /Internal secret chain-of-thought/);
 
   // 3. `expanded` debug mode -> auto-expands steps and reasoning without `#1` card clutter

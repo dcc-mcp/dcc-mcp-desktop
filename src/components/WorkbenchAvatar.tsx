@@ -48,7 +48,7 @@ function threadAppearance(state: WorkbenchState, thread: WorkbenchState['threads
     for (const [runId, run] of state.runActivity) {
       if (run.sessionId !== session) continue;
       const owner = last?.runId === runId ? last : thread.turns.find((turn) => turn.runId === runId);
-      if (owner?.streaming && owner.source?.toLowerCase() !== 'proactive') {
+      if (owner?.streaming && !owner.errorText && owner.source?.toLowerCase() !== 'proactive') {
         activity = preferActivity(activity, run.state);
       }
     }
@@ -59,21 +59,28 @@ function threadAppearance(state: WorkbenchState, thread: WorkbenchState['threads
   if (result && result.sessionId === session && result.runId === last?.runId) {
     return { ...identity, state: result.state };
   }
-  if (!last?.runId && last?.errorText) return { ...identity, state: 'failed' };
+  if (last?.errorText && (!last.runId || last.streaming)) return { ...identity, state: 'failed' };
   if (thread.running && last?.streaming) {
+    const run = last.runId && state.runActivity.get(last.runId);
+    if (run && run.sessionId === session && run.state === 'idle') return identity;
     return { ...identity, state: last.replyMarkdown ? 'speaking' : 'thinking' };
   }
   return identity;
 }
 
+/** Row indicators share the exact same session, approval and live ownership checks as the avatar. */
+export function selectThreadActivity(state: WorkbenchState, thread: WorkbenchState['threads'][number]) {
+  return threadAppearance(state, thread, { skin: state.skin, state: 'idle' }).state;
+}
+
 /** A message can only reflect its own run, never another lane's tool or approval. */
 export function selectTurnAppearance(state: WorkbenchState, turn: ChatTurn, sessionId: string): AssistantAppearance {
   const appearance = selectWorkbenchAppearance(state, turn.agentId, false);
-  if (!turn.streaming || turn.source?.toLowerCase() === 'proactive') {
+  if (!turn.streaming || turn.errorText || turn.source?.toLowerCase() === 'proactive') {
     return { ...appearance, state: turn.errorText ? 'failed' : 'idle' };
   }
   const active = state.threads.find(thread => thread.id === state.activeThreadId);
-  const run = turn.runId && active?.running && active.cuemeshSessionId === sessionId && active.agentId === turn.agentId
+  const run = turn.runId && state.activeAgentId === turn.agentId && active?.running && active.cuemeshSessionId === sessionId && active.agentId === turn.agentId
     ? state.runActivity.get(turn.runId) : undefined;
   const waiting = turn.runId && state.pendingApprovalsBySession[sessionId]?.some((item) => item.run_id === turn.runId);
   const phase = waiting ? 'waiting' : run && run.sessionId === sessionId

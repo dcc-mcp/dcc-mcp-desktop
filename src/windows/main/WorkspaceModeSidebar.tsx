@@ -46,7 +46,9 @@ import {
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
 import i18n from '../../i18n';
-import { WorkbenchAvatar, selectPersonalAppearance } from '../../components/WorkbenchAvatar';
+import { useShallow } from 'zustand/react/shallow';
+import { isBusyActivity } from '../../lib/assistantExecution';
+import { WorkbenchAvatar, selectPersonalAppearance, selectThreadActivity } from '../../components/WorkbenchAvatar';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
@@ -67,6 +69,12 @@ import { isProactiveThread } from '../../lib/autonomy';
 import { isOrphanEmptySideThread } from '../../lib/threadLifecycle';
 import { useTimelineSynchronizedAnimations } from '../../lib/animationTimelineSync';
 import type { CueMeshAgentProfile } from '../../types/workbench';
+
+function useBusyThreads() {
+  return useWorkbenchStore(useShallow(state => new Set(state.threads
+    .filter(thread => thread.running && isBusyActivity(selectThreadActivity(state, thread)))
+    .map(thread => thread.id))));
+}
 
 /** Synchronized running spinner so all active sidebar rows step in phase. */
 function SyncedSpinner({ size, className }: { size: number; className: string }) {
@@ -231,7 +239,7 @@ function MuseSidebar({
     () => resolvePersonalSessionId(threads, leadAgentId),
     [threads, leadAgentId],
   );
-  const personalThread = threads.find((t) => t.id === personalSessionId) ?? null;
+  const busyThreads = useBusyThreads();
   const isPersonalSelected =
     railView === 'home' && (!activeThreadId || activeThreadId === personalSessionId);
 
@@ -312,7 +320,7 @@ function MuseSidebar({
               <MessageCircle size={15} strokeWidth={1.75} />
               <span>主对话</span>
             </span>
-            {personalThread?.running && (
+            {busyThreads.has(personalSessionId) && (
               <span className="dcc-pulse h-1.5 w-1.5 rounded-full bg-[#3b82f6]" />
             )}
           </button>
@@ -537,7 +545,7 @@ function MuseSidebar({
                         onBlur={() => cancelPrefetchThread(th.id)}
                         className="flex min-w-0 flex-1 items-center gap-2 text-left"
                       >
-                        {th.running ? (
+                        {busyThreads.has(th.id) ? (
                           <SyncedSpinner size={12} className="shrink-0 animate-spin text-[#3b82f6]" />
                         ) : isLiveNow ? (
                           <AudioLines size={12.5} className="shrink-0 animate-pulse text-[#22c55e]" />
@@ -716,13 +724,14 @@ function GrokBotsSidebar({
   const hiddenSet = useMemo(() => new Set(hiddenBotIds), [hiddenBotIds]);
   const pinnedSet = useMemo(() => new Set(pinnedBotIds), [pinnedBotIds]);
 
+  const busyThreads = useBusyThreads();
   const runningByAgent = useMemo(() => {
     const map = new Set<string>();
     for (const th of threads) {
-      if (th.running && th.agentId) map.add(th.agentId);
+      if (busyThreads.has(th.id) && th.agentId) map.add(th.agentId);
     }
     return map;
-  }, [threads]);
+  }, [threads, busyThreads]);
 
   const filteredVisible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -1316,13 +1325,14 @@ function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
   } = useWorkbenchStore();
 
   const hiddenSet = useMemo(() => new Set(hiddenBotIds), [hiddenBotIds]);
+  const busyThreads = useBusyThreads();
   const runningByAgent = useMemo(() => {
     const map = new Set<string>();
     for (const th of threads) {
-      if (th.running && th.agentId) map.add(th.agentId);
+      if (busyThreads.has(th.id) && th.agentId) map.add(th.agentId);
     }
     return map;
-  }, [threads]);
+  }, [threads, busyThreads]);
 
   const visibleBots = useMemo(() => {
     if (cuemeshAgents.length > 0) {
@@ -1438,6 +1448,7 @@ function EngineeringSidebar({
   onOpenSettings: () => void;
 }) {
   const workbench = useWorkbenchStore();
+  const busyThreads = useBusyThreads();
   const {
     railView,
     runtimeConfig,
@@ -2058,7 +2069,7 @@ function EngineeringSidebar({
                           onBlur={() => cancelPrefetchThread(th.id)}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
-                          {th.running ? (
+                          {busyThreads.has(th.id) ? (
                             <SyncedSpinner
                               size={12.5}
                               className="shrink-0 animate-spin text-[#3b82f6]"

@@ -1,4 +1,4 @@
-# Embedded DCC Assistant v1
+# DCC Buddy embedded assistant v1
 
 This Windows preview exposes a Personal Agent conversation for one registered DCC
 process. Register the host with a running local DCC-MCP Gateway and set
@@ -160,3 +160,43 @@ Native panel and focus checks have their own evidence.
 
 See the [host acceptance record](embedded-assistant-host-acceptance.md) for the
 last observed results and remaining checks.
+
+## Optional activity metadata
+
+The receiver can render live tool state through the existing version 1 read
+and event operations. A run receipt includes `attempt` when the server
+reports a nonnegative safe counter. The cursor advances even across filtered
+events. Accumulate only the selected session, latest run and current attempt.
+Wait until the cursor reaches the snapshot watermark before presenting calls.
+A new attempt clears previous text, approvals and live operations.
+
+| Event | Public presentation |
+| --- | --- |
+| `prompt.tool.started` | Require `status=running`. Use `toolId` to track a single call. |
+| `prompt.tool.updated` | Update an already open call. Sparse progress preserves its classification. |
+| `prompt.tool.completed`, `.failed` or `.cancelled` | Retire only the matching call, including completions with a failed status. |
+| `prompt.approval.requested` or `.resolved` | Track `approvalId`. Stop showing work during approval. Resolution alone cannot start a call. |
+| `prompt.retry_wait` or `prompt.cancel_requested` | Stop displaying active tools. A cancelled run cannot celebrate. |
+
+Tool classification is limited to `toolTransport=mcp` with `kind=mcp` or
+`cua`, and `toolTransport=native` with `kind=webSearch`, `fileChange` or
+`commandExecution`. Missing or inconsistent pairs cannot display a working
+pet. The new correlation IDs are opaque and scoped to the conversation,
+run and attempt. Raw provider IDs, names, titles, arguments, results and
+approval options stay outside these new events. They carry no capabilities.
+The existing verified `dcc.mcp.tool` receipt is a separate result record.
+
+## Local preview bundles
+
+The optional preview keeps its original pinned 2 MiB path. It also accepts
+exactly the reviewed [motion bundle](../src-tauri/src/embedded_assistant/preview-motion.json).
+The embedded manifest identifies the source revision, archive length and
+SHA-256, the stylesheet and every served file. A different ZIP of the same
+name, length or version is rejected. Verification runs before opening the
+archive. The native preview serves only the pinned local entries, with no
+additional navigation or invoke permission.
+
+Set `DCC_BUDDY_ASSISTANT_PREVIEW_ZIP` to the verified ZIP path when running
+`cargo test --locked --lib embedded_assistant` on Windows to exercise the
+packaged routes with a local fixture. The separate ignored provider test
+requires an isolated registered editor and an explicitly configured runtime.

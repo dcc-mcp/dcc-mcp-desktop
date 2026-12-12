@@ -1,10 +1,10 @@
 # DCC Buddy · Windows x64 集成预览
 
-DCC Buddy 可在 DCC 软件里独立使用，也能连接已启动的 DCC-MCP Desktop。两种部署方式共用同一个前端 ZIP 和同一套宿主 SDK。独立版额外提供本机服务。两者都需要匹配的 DCC-MCP 适配器、Gateway、AuroraView 运行时和已配置的 Claude Code。安装器不会启动另一份 DCC。
+DCC Buddy 可在 DCC 软件里独立使用，也能连接已启动的 DCC Buddy Desktop。两种部署方式共用同一个前端 ZIP 和同一套宿主 SDK。独立版额外提供本机服务。两者都需要匹配的 DCC-MCP 适配器、Gateway、AuroraView 运行时和已配置的 Claude Code。安装器不会启动另一份 DCC。
 
 ## 安装
 
-参考 [DCC Assistant Host 安装说明](https://github.com/dcc-mcp/dcc-assistant-host/blob/main/docs/quickstart.md)。使用受信的发行记录核对 ZIP、安装器、清单的 SHA-256，再执行以下命令。将 `$kit` 指向解压后的 DCC-Buddy 目录，`$pin` 使用发行记录中的 manifest_sha256。
+参考 [DCC Buddy 宿主安装说明](https://github.com/dcc-mcp/dcc-assistant-host/blob/main/docs/quickstart.md)。使用受信的发行记录核对 ZIP、安装器、清单的 SHA-256，再执行以下命令。将 `$kit` 指向解压后的 DCC-Buddy 目录，`$pin` 使用发行记录中的 manifest_sha256。
 
 ```powershell
 $prefix = Join-Path $env:LOCALAPPDATA "DCC-Buddy"
@@ -46,3 +46,21 @@ python scripts/packaging/build_buddy_preview.py @inputs
 构建工具会校验 Desktop 和宿主 SDK 的前端摘要是否一致。使用只读场景操作核对回执，再测试切换焦点、断开、重连和退出。安装诊断只验证文件，不能代替实机操作。每轮最多选一项 Skill、八条会话引用和一张参考图，文本附件提供有限的 UTF-8 摘录。
 
 升级前关闭面板。保留安装器以便执行 `rollback --prefix` 或 `uninstall --prefix`。遇到未知文件或用户改动时安装器会拒绝覆盖。卸载不会删除用户场景、共享 Gateway 或其他插件。
+
+## 本地动效评审
+
+新增的动效包使用 Desktop 模式。五宿主离线候选不含独立服务，选
+`-Mode Desktop`，让宿主连接已配置的 DCC Buddy。完整发行包中带服务的
+Standalone 选项不适用于这份候选。请分别核对 [前端锁](../src-tauri/src/embedded_assistant/preview-motion.json)
+和配套 SDK 的 `motion-candidate.lock.json`。两个锁应指向相同的前端 ZIP 摘要。
+
+独立预览窗口只在显式配置时启动。在已注册的测试实例上，把
+`DCC_BUDDY_ASSISTANT_PREVIEW_ZIP` 指向核验过的 Web ZIP，并按实际注册信息
+设置 `DCC_BUDDY_ASSISTANT_PREVIEW_DCC_TYPE`、`DCC_BUDDY_ASSISTANT_PREVIEW_INSTANCE_ID`
+和 `DCC_BUDDY_ASSISTANT_PREVIEW_PID`。窗口按真实宿主选择回退主题。
+若需要核对 Qt 调色板或原生按钮焦点，请从相应宿主进入。单独的预览窗口
+无法证明原生面板的实际显示和输入行为。
+
+验证时先看等待和搜索是否保留人物。正式开始 MCP 或 CUA 调用才显示工作桌宠。
+两个调用并行时，结束其中一个不应打断另一个。进入审批或取消时停止忙碌提示。
+切换会话、断开和重试后核对旧调用是否已清除。

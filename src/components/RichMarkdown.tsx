@@ -1,9 +1,10 @@
 import {
   Children,
+  Fragment,
   isValidElement,
   memo,
-  useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -45,8 +46,7 @@ import {
   openExternalUrl,
 } from '../api/workbenchCommands';
 import { parseRichRefUri } from '../lib/richRefs';
-import { useSmoothStreamedText } from '../hooks/useSmoothStreamedText';
-import { useThrottledStreamingValue } from '../hooks/useThrottledStreamingValue';
+import { markdownParts, useMarkdownSnapshot } from './richMarkdownStream';
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
 import {
   AgUiInteractiveCard,
@@ -222,12 +222,17 @@ export function resolvePreviewableImageUrl(rawSrc: string): string | null {
   return media?.kind === 'image' ? media.url : null;
 }
 
-function parseDccUriMeta(uri: string): { dcc: string; target: string } {
+function parseDccUriMeta(uri: string): { dcc: string; target: string | null } {
   const body = uri.replace(/^dcc:\/\//i, '').split('?')[0];
   const segs = body.split('/').filter(Boolean);
   const dcc = segs[0] || 'maya';
-  const target = decodeURIComponent(segs.slice(2).join('/') || segs[1] || '');
-  return { dcc, target };
+  try {
+    const target = decodeURIComponent(segs.slice(2).join('/') || segs[1] || '');
+    return { dcc, target };
+  } catch {
+    // A stream can stop in the middle of an encoded character.
+    return { dcc, target: null };
+  }
 }
 
 function stripLeadingSlopEmoji(label: string): string {
@@ -532,14 +537,12 @@ function DccObjectToken({
 function CodeBlockCard({
   lang,
   code,
-  streaming = false,
   onSelectAgUiChoice,
   onOpenFile,
   onOpenWebLink,
 }: {
   lang: string;
   code: string;
-  streaming?: boolean;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
   onOpenFile?: (filePath: string) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
@@ -547,8 +550,7 @@ function CodeBlockCard({
   const [copied, setCopied] = useState(false);
   const [wrapLines, setWrapLines] = useState(true);
   const lowLang = lang.toLowerCase();
-  const displayCode = useThrottledStreamingValue(code, streaming, 160);
-  const lines = useMemo(() => displayCode.split('\n'), [displayCode]);
+  const lines = useMemo(() => code.split('\n'), [code]);
   const showLineNumbers = lines.length >= 4;
 
   if (lowLang.startsWith('gfm-callout-')) {
@@ -713,47 +715,39 @@ function flattenChildrenText(children: ReactNode): string {
   return parts.join('');
 }
 
+// Keep the parser behind a memo boundary. Parent updates (including new callback
+// identities) must not parse an unchanged snapshot or an already sealed part.
+const MarkdownPart = memo(function MarkdownPart({ text, components }: {
+  text: string;
+  components: Components;
+}) {
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={safeUrlTransform} components={components}>
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps) {
   const {
     content,
     variant = 'assistant',
     streaming = false,
     pictures,
-    onOpenFile,
     onOpenWebLink,
-    onDccDeepLink,
     onZoomImage,
     onPinImageToBrowser,
     onQuoteImageToChat,
-    onSelectAgUiChoice,
   } = props;
 
   const { t } = useTranslation();
-  const smoothContent = useSmoothStreamedText(content || '', streaming);
-  const deferredContent = useDeferredValue(smoothContent);
-  const renderContent = streaming ? deferredContent : content;
-  const streamingRef = useRef(streaming);
-  streamingRef.current = streaming;
+  const openImageLabel = t('chat.openImage');
+  const canOpenImage = Boolean(onZoomImage || onPinImageToBrowser);
+  const renderContent = useMarkdownSnapshot(content || '', streaming);
 
   // Keep renderers stable across token updates so media and focus survive streaming.
-  const cbRef = useRef({
-    onOpenFile,
-    onOpenWebLink,
-    onDccDeepLink,
-    onZoomImage,
-    onPinImageToBrowser,
-    onQuoteImageToChat,
-    onSelectAgUiChoice,
-  });
-  cbRef.current = {
-    onOpenFile,
-    onOpenWebLink,
-    onDccDeepLink,
-    onZoomImage,
-    onPinImageToBrowser,
-    onQuoteImageToChat,
-    onSelectAgUiChoice,
-  };
+  const cbRef = useRef(props);
+  useLayoutEffect(() => { cbRef.current = props; }, [props]);
 
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
 
@@ -766,6 +760,11 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           .trim(),
       ),
     [renderContent],
+  );
+
+  const parts = useMemo(
+    () => streaming ? markdownParts(normalizedContent) : [normalizedContent],
+    [normalizedContent, streaming],
   );
 
   const components = useMemo<Components>(
@@ -783,7 +782,6 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             <CodeBlockCard
               lang={lang}
               code={rawCode}
-              streaming={streamingRef.current}
               onSelectAgUiChoice={(v, m) => cbRef.current.onSelectAgUiChoice?.(v, m)}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}
@@ -915,6 +913,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               />
             );
           }
+          if (target === null) return <span>{children}</span>;
         }
 
         // Canonical Rich Reference deep-link pills (`web-el://`, `region://`, `skill://`, `mcp-app://`, `plugin://`, `thread://`)
@@ -1191,12 +1190,11 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         }
         // An image path in Markdown is a link, never permission to read a file.
         // Keep explicit navigation separate from the host's published gallery.
-        const label = alt || t('chat.openImage');
+        const label = alt || openImageLabel;
         if (!media || /^data:/i.test(src) || /\.svg(?:[?#]|$)/i.test(src)) return <span>{label}</span>;
-        const { onZoomImage, onPinImageToBrowser } = cbRef.current;
-        if (!onZoomImage && !onPinImageToBrowser) return <span>{label}</span>;
+        if (!canOpenImage) return <span>{label}</span>;
         return <button type="button" className="inline-flex max-w-full items-center gap-1 text-[var(--dcc-link)] hover:underline"
-          title={t('chat.openImage')} onClick={() => {
+          title={openImageLabel} onClick={() => {
             if (cbRef.current.onZoomImage) cbRef.current.onZoomImage(media.url);
             else cbRef.current.onPinImageToBrowser?.(media.url, label);
           }}>
@@ -1314,20 +1312,19 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [t],
+    [openImageLabel, canOpenImage],
   );
 
   if (!content && !pictures?.length) return null;
 
   return (
     <div className={`dcc-prose ${variant === 'user' ? 'dcc-prose-user' : 'dc-prose'}`} aria-busy={streaming}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        urlTransform={safeUrlTransform}
-        components={components}
-      >
-        {normalizedContent}
-      </ReactMarkdown>
+      {parts.map((text, index) => (
+        <Fragment key={index}>
+          {index > 0 && '\n'}
+          <MarkdownPart text={text} components={components} />
+        </Fragment>
+      ))}
 
       <FloatingLinkContextMenu
         menu={ctxMenu}
