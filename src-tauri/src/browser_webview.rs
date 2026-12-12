@@ -99,10 +99,10 @@ fn apply_webview2_color_scheme(_webview: &tauri::Webview<Wry>, _dark: bool) {}
 #[cfg(target_os = "windows")]
 fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
     use webview2_com::{
-        NavigationCompletedEventHandler, NavigationStartingEventHandler,
-        WebMessageReceivedEventHandler,
+        take_pwstr, HistoryChangedEventHandler, NavigationCompletedEventHandler,
+        NavigationStartingEventHandler, WebMessageReceivedEventHandler,
     };
-    use windows_core::PWSTR;
+    use windows_core::{BOOL, PWSTR};
 
     let _ = webview.with_webview(move |platform| unsafe {
         let Ok(core) = platform.controller().CoreWebView2() else {
@@ -116,14 +116,11 @@ fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
             };
             let mut raw = PWSTR::null();
             if args.TryGetWebMessageAsString(&mut raw).is_ok() && !raw.is_null() {
-                if let Ok(text) = raw.to_string() {
-                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                        if val.get("type").and_then(|v| v.as_str()) == Some("dcc-browser-comment") {
-                            if let Ok(payload) =
-                                serde_json::from_value::<BrowserElementCommentPayload>(val)
-                            {
-                                let _ = app_msg.emit(BROWSER_ELEMENT_COMMENT_EVENT, payload);
-                            }
+                let text = take_pwstr(raw);
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if val.get("type").and_then(|v| v.as_str()) == Some("dcc-browser-comment") {
+                        if let Ok(payload) = serde_json::from_value::<BrowserElementCommentPayload>(val) {
+                            let _ = app_msg.emit(BROWSER_ELEMENT_COMMENT_EVENT, payload);
                         }
                     }
                 }
@@ -131,6 +128,36 @@ fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
             Ok(())
         }));
         let _ = core.add_WebMessageReceived(&handler, &mut msg_token);
+
+        // Observe the actual native history. Changing the requested tab URL
+        // here would ask the bounds synchronizer to navigate a second time.
+        let mut history_token = 0i64;
+        let app_history = app.clone();
+        let history = HistoryChangedEventHandler::create(Box::new(move |sender, _| {
+            let Some(browser) = sender else { return Ok(()) };
+            let mut source = PWSTR::null();
+            browser.Source(&mut source)?;
+            let address = take_pwstr(source);
+            let Ok(url) = Url::parse(&address) else { return Ok(()) };
+            if !matches!(url.scheme(), "http" | "https")
+                || !url.username().is_empty() || url.password().is_some()
+            {
+                return Ok(());
+            }
+            let mut back = BOOL::default();
+            let mut forward = BOOL::default();
+            browser.CanGoBack(&mut back)?;
+            browser.CanGoForward(&mut forward)?;
+            let _ = app_history.emit_to(
+                "main",
+                BROWSER_NAV_STATE_EVENT,
+                serde_json::json!({
+                    "location": url.as_str(), "canGoBack": back.as_bool(), "canGoForward": forward.as_bool()
+                }),
+            );
+            Ok(())
+        }));
+        let _ = core.add_HistoryChanged(&history, &mut history_token);
 
         let mut start_token = 0i64;
         let app_start = app.clone();

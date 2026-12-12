@@ -1,5 +1,7 @@
 # DCC Buddy embedded assistant v1
 
+See [web 0.1.6](embedded-assistant-0.1.6.md) for the shared preferences, native broker handoff and verification steps.
+
 This Windows preview exposes a Personal Agent conversation for one registered DCC
 process. Register the host with a running local DCC-MCP Gateway and set
 `DCC_MCP_GATEWAY_PORT` to its port (default 9765). Install and sign in to Claude
@@ -7,7 +9,9 @@ Code for the preview's read-only CueMesh Studio runner.
 
 ## Choose the broker owner
 
-Desktop can host the broker with `DCC_BUDDY_EMBEDDED_ASSISTANT=1`. A standalone
+The Windows client starts the local native broker automatically. Use
+`DCC_BUDDY_EMBEDDED_ASSISTANT=0` to opt out. An isolated Desktop test process
+must set `DCC_BUDDY_EMBEDDED_ASSISTANT=1` explicitly. A standalone
 DCC installation can run the same broker without opening the Desktop UI.
 Build the Windows service from the Desktop checkout.
 
@@ -22,8 +26,11 @@ also supply `--watch-pid PID` to end the service when that owner exits. Use the
 default idle lifetime when several DCCs share a profile.
 
 Both owners hold an exclusive file lock in the profile's `run` directory.
-An additional launch yields to the current owner, including an older Desktop
-listener already bound at the published address. On shutdown the owner removes
+An additional standalone launch yields to the current owner, including an older Desktop
+listener already bound at the published address. A running Desktop keeps its
+preview and checks for an ownership handoff every two seconds. If a standalone
+service exits or idles out, Desktop publishes its own endpoint. Waiting never
+launches a DCC or submits a pending tool call. On shutdown the owner removes
 only its own descriptor. A stale closed endpoint can be replaced. Changing
 the owner requires a fresh native grant for the original DCC registration.
 Conversation data in this preview lives inside its grant. A broker restart

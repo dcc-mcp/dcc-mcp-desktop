@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use super::{host_profile, loopback_host, secret, Failure, Instance};
 
+mod agent_projection;
 mod handoff_projection;
 mod receipt;
 
@@ -413,7 +414,10 @@ type Reply = Result<(StatusCode, Json<Value>), Failure>;
 
 async fn instances(State(scope): State<Scope>, headers: HeaderMap) -> Reply {
     let row = check(&scope, &headers).await?;
-    Ok((StatusCode::OK, Json(json!({ "instances": [row] }))))
+    Ok((
+        StatusCode::OK,
+        Json(json!({ "instances": [agent_projection::instance(&row)] })),
+    ))
 }
 
 fn scene_search(instance: &Instance) -> Result<Value, Failure> {
@@ -468,7 +472,12 @@ async fn load(State(scope): State<Scope>, headers: HeaderMap, Json(body): Json<V
         return Err(Failure::Unauthorized);
     }
     let (status, value) = scope.load_scene_skill().await?;
-    Ok((status, Json(value)))
+    Ok((
+        status,
+        Json(json!({
+            "instance_id": id, "skill_name": skill, "loaded": value["loaded"] == true
+        })),
+    ))
 }
 
 async fn call(State(scope): State<Scope>, headers: HeaderMap, Json(body): Json<Value>) -> Reply {
@@ -486,7 +495,7 @@ async fn call(State(scope): State<Scope>, headers: HeaderMap, Json(body): Json<V
         // A sidecar may list the diagnostics action without a host-side
         // handler. Inspect the verified process using its real scene tool.
         let (status, value) = scope.call_scene_info().await?;
-        return Ok((status, Json(value)));
+        return Ok((status, Json(agent_projection::receipt(value))));
     }
     let arguments = body
         .get("arguments")
@@ -494,7 +503,7 @@ async fn call(State(scope): State<Scope>, headers: HeaderMap, Json(body): Json<V
         .cloned()
         .unwrap_or_else(|| json!({}));
     let (status, value) = scope.call_exact(&slug, arguments).await?;
-    Ok((status, Json(value)))
+    Ok((status, Json(agent_projection::receipt(value))))
 }
 
 /// CueMesh Studio reads REST tool output. Recent Core versions wrap the same

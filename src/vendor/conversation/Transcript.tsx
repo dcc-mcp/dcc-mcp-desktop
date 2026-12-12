@@ -1,12 +1,15 @@
-import { memo, Suspense, useDeferredValue, useId, useMemo, useState, type ComponentType, type ReactNode } from 'react';
+import { memo, Suspense, useEffect, useId, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { ChevronDown, FileDiff, Images, SquareTerminal, Wrench } from 'lucide-react';
 import { Gallery, ReplyPictures } from './Gallery.js';
 import { publishedPictures, type Picture, type PublishedImage } from './images.js';
 import type { PublicDetail, TranscriptBlock } from './transcript-types.js';
+import { useSmoothStreamedText } from './useSmoothStreamedText.js';
+import { useThrottledStreamingValue } from './useThrottledStreamingValue.js';
 
 export type { TranscriptBlock } from './transcript-types.js';
 
 type Prose = ComponentType<{content: string}>;
+const emptyMedia: readonly Picture[] = [];
 type Diff = Extract<PublicDetail, {kind:'diff'}>;
 export interface TranscriptProps {
   /** A public projection, never the transport event objects. */
@@ -19,12 +22,23 @@ export interface TranscriptProps {
   renderDiff?: (detail: Diff) => ReactNode;
 }
 
-// Completed blocks remain memoized while the last block grows. Simple live
-// paragraphs do not need a Markdown parse on every token.
+// Completed blocks remain memoized while the last block grows. Smoothing and
+// throttling live here so plain-text and ordered-block streams share one path.
 const Paragraph = memo(function Paragraph({text, live, Markdown}: {text: string; live: boolean; Markdown: Prose}) {
-  const deferred = useDeferredValue(text);
-  const plain = live && !/[\x60*_~<>\[\]\\|&]|(?:^|\n)(?:\s{2}|#{1,6}\s|[-+>]|[0-9]+[.)]\s)|https?:|www\./i.test(text);
-  const visible = live && !plain && deferred && text.startsWith(deferred) ? deferred : text;
+  const previous = useRef(text);
+  const progressive = live && text.length > 24 && !!previous.current && text.startsWith(previous.current);
+  useEffect(() => { previous.current = text; }, [text]);
+  const smooth = useSmoothStreamedText(text, progressive);
+  const long = progressive && smooth.length > 2000;
+  const throttled = useThrottledStreamingValue(
+    smooth, long, smooth.length > 6000 ? 80 : 48,
+  );
+  const visible = progressive
+    ? (long && throttled && smooth.startsWith(throttled) ? throttled : smooth)
+    : text;
+  const plain = useMemo(() => live &&
+    !/[\x60*_~<>\[\]\\|&]|(?:^|\n)(?:\s{2}|#{1,6}\s|[-+>]|[0-9]+[.)]\s)|https?:|www\./i.test(visible),
+    [live, visible]);
   const fallback = <div className="dc-live-text">{visible}</div>;
   return <div className="av-agent-reply dc-prose" aria-busy={live}>
     {plain ? fallback : <Suspense fallback={fallback}><Markdown content={visible} /></Suspense>}
@@ -87,8 +101,8 @@ export function Transcript({blocks, text, pictures, streaming = false, showDetai
   const ordinal = {text:0, viewed:0, images:0, tool:0, command:0, diff:0, summary:0};
   // Skip the extra media projection entirely on the ordinary text stream.
   const media = useMemo(() => {
-    if (!blocks) return pictures ?? [];
-    if (!blocks.some(block => block.kind === 'text' && block.text.includes('#image-'))) return [];
+    if (!blocks) return pictures?.length ? pictures : emptyMedia;
+    if (!blocks.some(block => block.kind === 'text' && block.text.includes('#image-'))) return emptyMedia;
     return blocks.flatMap(block => block.kind === 'viewed' || block.kind === 'images'
       ? publishedPictures(block.images) : []);
   }, [blocks, pictures]);

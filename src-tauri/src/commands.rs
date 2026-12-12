@@ -12,6 +12,27 @@ use crate::sidecar::{
 };
 use crate::tray;
 
+/// Only the main workbench can publish display defaults. Native Assistant
+/// panels cannot invoke this command or modify their execution permissions.
+#[tauri::command]
+pub async fn sync_assistant_preferences(
+    webview: tauri::Webview,
+    preferences: serde_json::Value,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Assistant defaults belong to the main workbench".into());
+    }
+    #[cfg(windows)]
+    {
+        dcc_mcp_desktop::embedded_assistant::preferences::publish(preferences).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = preferences;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GatewayRuntimeStatus {
     pub sidecar: SidecarStatus,

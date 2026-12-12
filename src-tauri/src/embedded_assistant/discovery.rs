@@ -51,6 +51,40 @@ impl Publication {
 /// the port cannot impersonate a broker by merely accepting a connection.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// The legacy probe can block for seconds. Never run it on the editor,
+/// WebView or Tokio worker threads. Only the publisher can replace the file.
+pub(super) async fn prepare(dir: &Path, host: &str) -> io::Result<Option<Prepared>> {
+    let dir = dir.to_owned();
+    let host = host.to_owned();
+    tokio::task::spawn_blocking(move || Prepared::new(&dir, &host))
+        .await
+        .map_err(io::Error::other)?
+}
+
+/// Desktop stays alive when an independent service owns the profile. It must
+/// reclaim discovery after that service idles out, without launching another
+/// executable or moving an existing grant to a different broker.
+pub(super) async fn wait_for_turn(
+    dir: &Path,
+    host: &str,
+    stop: &tokio::sync::Notify,
+    retry: Duration,
+) -> io::Result<Option<Prepared>> {
+    let acquire = async {
+        loop {
+            tokio::time::sleep(retry).await;
+            if let Some(prepared) = prepare(dir, host).await? {
+                return Ok(Some(prepared));
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = stop.notified() => Ok(None),
+        result = acquire => result,
+    }
+}
+
 impl Prepared {
     /// `Ok(None)` means a confirmed legacy broker owns discovery. An
     /// unrecognized listener is an error so callers never treat it as a
@@ -232,6 +266,66 @@ mod tests {
     fn write_descriptor(path: &Path, address: SocketAddr) {
         let record = json!({"version": 1, "endpoint": format!("http://{address}{ROUTE}")});
         fs::write(path, record.to_string()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn desktop_waits_for_the_real_owner_and_takes_over_without_a_relaunch() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("assistant-v1.json");
+        let service = Publication::claim(root.path(), "127.0.0.1:12341")
+            .unwrap()
+            .unwrap();
+        let stop = tokio::sync::Notify::new();
+        let host = "127.0.0.1:12342";
+        assert!(prepare(root.path(), host).await.unwrap().is_none());
+        let pending = wait_for_turn(root.path(), host, &stop, Duration::from_millis(5));
+        tokio::pin!(pending);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(22), &mut pending)
+                .await
+                .is_err()
+        );
+        assert_eq!(published_address(&path).unwrap().unwrap().port(), 12341);
+        drop(service);
+        let prepared = tokio::time::timeout(Duration::from_secs(3), pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!path.exists());
+        let desktop = prepared.publish().unwrap();
+        assert_eq!(published_address(&path).unwrap().unwrap().port(), 12342);
+        assert!(prepare(root.path(), "127.0.0.1:12343")
+            .await
+            .unwrap()
+            .is_none());
+        drop(desktop);
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
+    async fn quitting_a_waiting_desktop_leaves_the_other_owner_untouched() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("assistant-v1.json");
+        let service = Publication::claim(root.path(), "127.0.0.1:12341")
+            .unwrap()
+            .unwrap();
+        let stop = tokio::sync::Notify::new();
+        stop.notify_one();
+        let pending = wait_for_turn(
+            root.path(),
+            "127.0.0.1:12342",
+            &stop,
+            Duration::from_secs(30),
+        );
+        assert!(tokio::time::timeout(Duration::from_secs(2), pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_none());
+        assert_eq!(published_address(&path).unwrap().unwrap().port(), 12341);
+        drop(service);
+        assert!(!path.exists());
     }
 
     #[test]

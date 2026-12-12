@@ -428,6 +428,7 @@ fn run() {
             Ok(())
         })
         .invoke_handler(restrict_invoke(tauri::generate_handler![
+            commands::sync_assistant_preferences,
             commands::get_gateway_status,
             commands::get_gateway_logs,
             commands::get_buddy_status,
