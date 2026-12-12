@@ -51,6 +51,9 @@ pub(super) fn instance(value: &Value) -> Value {
     for field in [
         "instance_id",
         "instance_short",
+        // Required by CueMesh Studio. select_instance already verified that
+        // this is the registered editor's loopback host. Never expose mcp_url.
+        "host",
         "dcc_type",
         "pid",
         "host_pid",
