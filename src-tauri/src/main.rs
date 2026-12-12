@@ -17,6 +17,7 @@ mod live_call;
 mod live_call_commands;
 mod provisioner;
 mod runtime_update;
+mod script_automation;
 mod sidecar;
 mod skill_exports;
 mod skills;
@@ -183,6 +184,11 @@ fn run() {
             app.manage(Arc::clone(&lifecycle_state));
             desktop_lifecycle::attach_app_handle(app.handle(), &lifecycle_state);
 
+            let script_runtime =
+                script_automation::ScriptAutomationRuntime::new(app.handle().clone());
+            app.manage(Arc::clone(&script_runtime));
+            let _script_scheduler = script_runtime.start_scheduler();
+
             let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&manager));
             manager.ensure_guardian();
@@ -327,12 +333,23 @@ fn run() {
             feed_engine::save_bot_binding,
             feed_engine::delete_bot_binding,
             feed_engine::dispatch_feed_to_channels,
+            script_automation::script_automation_list,
+            script_automation::script_automation_upsert,
+            script_automation::script_automation_delete,
+            script_automation::script_automation_set_enabled,
+            script_automation::script_automation_run_now,
+            script_automation::script_automation_logs,
         ])
         .build(tauri::generate_context!())
         .expect("error while building dcc-mcp-desktop");
 
     app.run(|app, event| {
         if matches!(event, RunEvent::Exit) {
+            if let Some(runtime) =
+                app.try_state::<Arc<script_automation::ScriptAutomationRuntime>>()
+            {
+                runtime.shutdown();
+            }
             desktop_lifecycle::shutdown_all_subsystems(app, sidecarkit::ShutdownReason::AdminStop);
         }
     });

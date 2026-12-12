@@ -17,6 +17,7 @@ import {
   Search,
   Smartphone,
   Sparkles,
+  Timer,
   X,
 } from 'lucide-react';
 import { DesktopCloseBehaviorCard } from '../../../components/shell/DesktopExitPrompt';
@@ -50,6 +51,9 @@ const ComputerControlPage = lazy(() =>
 const BrowserSettingsPage = lazy(() =>
   import('./BrowserSettings').then((m) => ({ default: m.BrowserSettingsPage })),
 );
+const ScriptAutomationSettingsPage = lazy(() =>
+  import('./ScriptAutomationSettings').then((m) => ({ default: m.ScriptAutomationSettings })),
+);
 
 export type CodexSettingsTabId =
   | 'general'
@@ -61,6 +65,7 @@ export type CodexSettingsTabId =
   | 'mcp'
   | 'computer'
   | 'browser'
+  | 'automations'
   | 'updates'
   | 'window'
   | 'debug';
@@ -152,6 +157,13 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         desc: '内置浏览器的地址栏显示、浏览数据与持久化配置文件',
         keywords: 'browser url address bar cookies cache clear data profile webview',
         icon: Compass,
+      },
+      {
+        id: 'automations',
+        label: '脚本自动化',
+        desc: '零 Token 脚本轮询任务、状态面板与事件路由（日志 / 通知 / Webhook / 唤醒 Agent）',
+        keywords: 'script automation watcher polling interval cron zero token webhook agent event',
+        icon: Timer,
       },
     ],
   },
@@ -711,6 +723,12 @@ export function CodexSettingsWorkspace() {
           {activeTab === 'browser' && (
             <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
               <BrowserSettingsPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'automations' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <ScriptAutomationSettingsPage />
             </Suspense>
           )}
 

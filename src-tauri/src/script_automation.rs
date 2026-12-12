@@ -1,0 +1,1132 @@
+//! Zero-token script automations: deterministic scripts run on a local interval or
+//! cron schedule, emit structured JSON events, and only wake an Agent (or a webhook)
+//! when something actually changed. No LLM call is made by the polling loop.
+//!
+//! Config, run logs and recent events persist under the shared DCC-Buddy data dir.
+//! Child processes are created without a console window on Windows so polling never
+//! flashes a terminal at the user.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::Write;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use chrono::{Datelike, Timelike, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Wry};
+
+const STORE_FILE: &str = "script-automations.json";
+const MAX_LOGS_PER_TASK: usize = 50;
+const MAX_EVENTS: usize = 200;
+const MAX_OUTPUT_CHARS: usize = 2_000;
+const TICK_MS: u64 = 1_000;
+pub const TOKEN_COST_PER_POLL: u64 = 0;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum Schedule {
+    Interval { interval_secs: u64 },
+    Cron { expr: String },
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum OnEventAction {
+    #[default]
+    Log,
+    Notify,
+    Webhook {
+        url: String,
+    },
+    Agent {
+        prompt_prefix: String,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptTaskConfig {
+    pub id: String,
+    pub name: String,
+    /// Tokenized program and arguments; no shell is involved.
+    pub command: String,
+    pub schedule: Schedule,
+    #[serde(default = "default_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_true")]
+    pub single_flight: bool,
+    #[serde(default)]
+    pub on_event: OnEventAction,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub working_dir: Option<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_timeout_secs() -> u64 {
+    120
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskRuntimeState {
+    #[serde(default = "default_idle_state")]
+    pub state: String,
+    #[serde(default)]
+    pub last_run_at: Option<String>,
+    #[serde(default)]
+    pub last_due_key: Option<String>,
+    #[serde(default)]
+    pub last_duration_ms: u64,
+    #[serde(default)]
+    pub last_output_summary: String,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub total_runs: u64,
+    #[serde(default)]
+    pub total_events: u64,
+}
+
+fn default_idle_state() -> String {
+    "idle".to_string()
+}
+
+impl Default for TaskRuntimeState {
+    fn default() -> Self {
+        Self {
+            state: default_idle_state(),
+            last_run_at: None,
+            last_due_key: None,
+            last_duration_ms: 0,
+            last_output_summary: String::new(),
+            last_error: None,
+            total_runs: 0,
+            total_events: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredTask {
+    #[serde(flatten)]
+    pub config: ScriptTaskConfig,
+    #[serde(default)]
+    pub runtime: TaskRuntimeState,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunLog {
+    pub task_id: String,
+    pub task_name: String,
+    pub started_at: String,
+    pub duration_ms: u64,
+    pub status: String,
+    pub summary: String,
+    #[serde(default)]
+    pub events: Vec<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EventRecord {
+    pub task_id: String,
+    pub task_name: String,
+    pub received_at: String,
+    pub event: Value,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Store {
+    #[serde(default)]
+    tasks: Vec<StoredTask>,
+    #[serde(default)]
+    logs: HashMap<String, Vec<RunLog>>,
+    #[serde(default)]
+    events: Vec<EventRecord>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutomationSnapshot {
+    pub tasks: Vec<StoredTask>,
+    pub events: Vec<EventRecord>,
+    pub scheduler_running: bool,
+    pub token_cost_per_poll: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskLogs {
+    pub task_id: String,
+    pub logs: Vec<RunLog>,
+}
+
+pub struct ScriptAutomationRuntime {
+    state: Arc<Mutex<Store>>,
+    app: AppHandle<Wry>,
+    stop: Arc<AtomicBool>,
+}
+
+fn data_dir() -> PathBuf {
+    if let Some(explicit) = std::env::var_os("DCC_BUDDY_DATA_DIR") {
+        let dir = PathBuf::from(explicit);
+        let _ = fs::create_dir_all(&dir);
+        return dir;
+    }
+    let dir = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".dcc-buddy");
+    let _ = fs::create_dir_all(&dir);
+    dir
+}
+
+fn store_path() -> PathBuf {
+    data_dir().join(STORE_FILE)
+}
+
+fn load_store() -> Store {
+    let mut store = fs::read_to_string(store_path())
+        .ok()
+        .and_then(|text| serde_json::from_str::<Store>(&text).ok())
+        .unwrap_or_default();
+    // A crash while a child was running leaves a stale "running" flag. Reset it so
+    // single-flight protection never deadlocks the schedule after a restart.
+    for task in &mut store.tasks {
+        if task.runtime.state == "running" {
+            task.runtime.state = if task.config.enabled {
+                "idle".to_string()
+            } else {
+                "paused".to_string()
+            };
+        }
+    }
+    store
+}
+
+fn persist(store: &Store) -> Result<(), String> {
+    let path = store_path();
+    let text = serde_json::to_string_pretty(store).map_err(|error| error.to_string())?;
+    let temp = path.with_extension("json.tmp");
+    let mut file = fs::File::create(&temp)
+        .map_err(|error| format!("cannot write automation store: {error}"))?;
+    file.write_all(text.as_bytes())
+        .map_err(|error| format!("cannot write automation store: {error}"))?;
+    fs::rename(&temp, &path).map_err(|error| format!("cannot commit automation store: {error}"))
+}
+
+fn valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Rejects control characters and NUL while allowing ordinary Unicode text.
+fn clean_text(value: &str, max_len: usize) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.len() > max_len {
+        return Err(format!("text must be 1..{max_len} characters"));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("text must not contain control characters".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Splits a command line into a program and arguments, honoring double quotes.
+/// No shell is invoked, so metacharacters stay inert data.
+pub fn split_command(command: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut has_token = false;
+    for ch in command.chars() {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                has_token = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if has_token {
+                    parts.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            c => {
+                current.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        parts.push(current);
+    }
+    parts
+}
+
+fn resolve_program(config: &ScriptTaskConfig) -> Result<(String, Vec<String>), String> {
+    let parts = split_command(&config.command);
+    let (program, args) = parts
+        .split_first()
+        .ok_or_else(|| "command must not be empty".to_string())?;
+    let lower = program.to_ascii_lowercase();
+    if lower.ends_with(".ps1") && cfg!(windows) {
+        let mut full = vec![
+            "powershell.exe".to_string(),
+            "-NoLogo".to_string(),
+            "-NoProfile".to_string(),
+            "-ExecutionPolicy".to_string(),
+            "Bypass".to_string(),
+            "-File".to_string(),
+            program.clone(),
+        ];
+        full.extend(args.iter().cloned());
+        return Ok((full.remove(0), full));
+    }
+    if lower.ends_with(".sh") && cfg!(unix) {
+        let mut full = vec!["sh".to_string(), program.clone()];
+        full.extend(args.iter().cloned());
+        return Ok((full.remove(0), full));
+    }
+    Ok((program.clone(), args.to_vec()))
+}
+
+#[derive(Debug, Clone)]
+struct CronExpr {
+    minutes: Vec<bool>,
+    hours: Vec<bool>,
+    days: Vec<bool>,
+    months: Vec<bool>,
+    weekdays: Vec<bool>,
+    days_restricted: bool,
+    weekdays_restricted: bool,
+}
+
+fn parse_field(field: &str, min: usize, max: usize) -> Result<(Vec<bool>, bool), String> {
+    let mut values = vec![false; max + 1];
+    let restricted = field != "*";
+    for chunk in field.split(',') {
+        let (range, step_text) = chunk
+            .split_once('/')
+            .map(|(a, b)| (a, Some(b)))
+            .unwrap_or((chunk, None));
+        let step: usize = match step_text {
+            Some(step) => step
+                .parse()
+                .map_err(|_| format!("invalid cron step: {field}"))?,
+            None => 1,
+        };
+        if step == 0 {
+            return Err(format!("cron step must be positive: {field}"));
+        }
+        let (start, end) = if range == "*" {
+            (min, max)
+        } else if let Some((a, b)) = range.split_once('-') {
+            (
+                a.parse::<usize>()
+                    .map_err(|_| format!("invalid cron range: {field}"))?,
+                b.parse::<usize>()
+                    .map_err(|_| format!("invalid cron range: {field}"))?,
+            )
+        } else {
+            let value = range
+                .parse::<usize>()
+                .map_err(|_| format!("invalid cron value: {field}"))?;
+            (value, value)
+        };
+        if start < min || end > max || start > end {
+            return Err(format!("cron field out of range: {field}"));
+        }
+        for value in (start..=end).step_by(step) {
+            values[value] = true;
+        }
+    }
+    Ok((values, restricted))
+}
+
+impl CronExpr {
+    pub fn parse(expr: &str) -> Result<Self, String> {
+        let fields: Vec<&str> = expr.split_whitespace().collect();
+        if fields.len() != 5 {
+            return Err("cron expression must have 5 fields".to_string());
+        }
+        let (minutes, _) = parse_field(fields[0], 0, 59)?;
+        let (hours, _) = parse_field(fields[1], 0, 23)?;
+        let (days, days_restricted) = parse_field(fields[2], 1, 31)?;
+        let (months, _) = parse_field(fields[3], 1, 12)?;
+        let mut weekdays = vec![false; 8];
+        let raw_weekdays = fields[4].replace('7', "0");
+        let (parsed, weekdays_restricted) = parse_field(&raw_weekdays, 0, 7)?;
+        for (idx, enabled) in parsed.iter().enumerate() {
+            weekdays[idx.min(7)] |= *enabled;
+        }
+        Ok(Self {
+            minutes,
+            hours,
+            days,
+            months,
+            weekdays,
+            days_restricted,
+            weekdays_restricted,
+        })
+    }
+
+    pub fn matches(&self, at: &chrono::DateTime<Utc>) -> bool {
+        let minute = at.minute() as usize;
+        let hour = at.hour() as usize;
+        let day = at.day() as usize;
+        let month = at.month() as usize;
+        let weekday = at.weekday().num_days_from_sunday() as usize;
+        let day_match = self.days.get(day).copied().unwrap_or(false);
+        let weekday_match = self.weekdays.get(weekday).copied().unwrap_or(false);
+        let day_ok = if self.days_restricted && self.weekdays_restricted {
+            day_match || weekday_match
+        } else if self.days_restricted {
+            day_match
+        } else if self.weekdays_restricted {
+            weekday_match
+        } else {
+            true
+        };
+        self.minutes[minute] && self.hours[hour] && self.months[month] && day_ok
+    }
+}
+
+pub fn validate_task(config: &ScriptTaskConfig) -> Result<(), String> {
+    if !valid_identifier(&config.id) {
+        return Err("id must use 1..64 letters, digits, '-' or '_'".to_string());
+    }
+    clean_text(&config.name, 120)?;
+    clean_text(&config.command, 2_048)?;
+    let parts = split_command(&config.command);
+    if parts.is_empty() || parts[0].is_empty() {
+        return Err("command must name a program".to_string());
+    }
+    match &config.schedule {
+        Schedule::Interval { interval_secs } => {
+            if !(10..=86_400).contains(interval_secs) {
+                return Err("interval must be between 10 and 86400 seconds".to_string());
+            }
+        }
+        Schedule::Cron { expr } => {
+            CronExpr::parse(expr)?;
+        }
+    }
+    if !(1..=3_600).contains(&config.timeout_secs) {
+        return Err("timeout must be between 1 and 3600 seconds".to_string());
+    }
+    if let Some(dir) = config.working_dir.as_deref() {
+        if !dir.trim().is_empty() {
+            let path = Path::new(dir);
+            if !path.is_dir() {
+                return Err("working directory does not exist".to_string());
+            }
+        }
+    }
+    for (key, value) in &config.env {
+        if key.is_empty()
+            || key.contains('=')
+            || key.chars().any(char::is_control)
+            || key.contains('\0')
+        {
+            return Err(format!("invalid environment variable name: {key}"));
+        }
+        if value.contains('\0') {
+            return Err("environment values must not contain NUL".to_string());
+        }
+    }
+    match &config.on_event {
+        OnEventAction::Webhook { url } => {
+            let lower = url.to_ascii_lowercase();
+            if !lower.starts_with("https://") && !lower.starts_with("http://") {
+                return Err("webhook URL must use http or https".to_string());
+            }
+        }
+        OnEventAction::Agent { prompt_prefix } if prompt_prefix.len() > 500 => {
+            return Err("agent prompt prefix is too long".to_string());
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Parses the structured stdout protocol. Empty output and `no_change` mean silence.
+/// A JSON object with `events` carries the events; a bare JSON array is accepted too.
+pub fn parse_script_output(stdout: &str, stderr: &str) -> (Vec<Value>, String) {
+    let trimmed = stdout.trim();
+    let mut events = Vec::new();
+    let mut summary = trimmed.to_string();
+    if !trimmed.is_empty() {
+        let parsed = serde_json::from_str::<Value>(trimmed).ok().or_else(|| {
+            trimmed
+                .lines()
+                .rev()
+                .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+        });
+        if let Some(value) = parsed {
+            match &value {
+                Value::Array(items) => events.extend(items.iter().cloned()),
+                Value::Object(map) => {
+                    let status = map
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if status == "events" {
+                        if let Some(items) = map.get("events").and_then(Value::as_array) {
+                            events.extend(items.iter().cloned());
+                        }
+                    } else if let Some(items) = map.get("events").and_then(Value::as_array) {
+                        events.extend(items.iter().cloned());
+                    } else if status == "no_change" || status == "ok" {
+                        events.clear();
+                    } else if status == "error" {
+                        summary = format!("script error: {value}");
+                    } else {
+                        events.push(json!({ "type": "script.output", "payload": value }));
+                    }
+                }
+                Value::Null => {}
+                other => events.push(json!({ "type": "script.output", "payload": other })),
+            }
+        } else {
+            events.push(json!({ "type": "script.output", "message": trimmed }));
+        }
+    }
+    let err = stderr.trim();
+    if !err.is_empty() {
+        summary = if summary.is_empty() {
+            err.to_string()
+        } else {
+            format!("{summary}\n{err}")
+        };
+    }
+    if summary.chars().count() > MAX_OUTPUT_CHARS {
+        summary = summary.chars().take(MAX_OUTPUT_CHARS).collect();
+        summary.push_str("\n... truncated");
+    }
+    (events, summary)
+}
+
+fn snapshot(state: &Store, running: bool) -> AutomationSnapshot {
+    AutomationSnapshot {
+        tasks: state.tasks.clone(),
+        events: state.events.clone(),
+        scheduler_running: running,
+        token_cost_per_poll: TOKEN_COST_PER_POLL,
+    }
+}
+
+impl ScriptAutomationRuntime {
+    pub fn new(app: AppHandle<Wry>) -> Arc<Self> {
+        Arc::new(Self {
+            state: Arc::new(Mutex::new(load_store())),
+            app,
+            stop: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub fn start_scheduler(self: &Arc<Self>) -> JoinHandle<()> {
+        let runtime = Arc::clone(self);
+        thread::spawn(move || {
+            while !runtime.stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(TICK_MS));
+                let due = {
+                    let state = match runtime.state.lock() {
+                        Ok(state) => state,
+                        Err(_) => continue,
+                    };
+                    let now = Utc::now();
+                    let minute_key = now.format("%Y-%m-%dT%H:%M").to_string();
+                    let mut due = Vec::new();
+                    for task in state.tasks.iter().filter(|task| task.config.enabled) {
+                        if task.runtime.state == "running" && task.config.single_flight {
+                            continue;
+                        }
+                        let ready = match &task.config.schedule {
+                            Schedule::Interval { interval_secs } => task
+                                .runtime
+                                .last_run_at
+                                .as_deref()
+                                .and_then(parse_timestamp)
+                                .map(|last| {
+                                    now.signed_duration_since(last).num_milliseconds()
+                                        >= *interval_secs as i64 * 1_000
+                                })
+                                .unwrap_or(true),
+                            Schedule::Cron { expr } => CronExpr::parse(expr)
+                                .map(|cron| {
+                                    cron.matches(&now)
+                                        && task.runtime.last_due_key.as_deref() != Some(&minute_key)
+                                })
+                                .unwrap_or(false),
+                        };
+                        if ready {
+                            due.push(task.clone());
+                        }
+                    }
+                    for task in &due {
+                        if let Ok(mut state) = runtime.state.lock() {
+                            if let Some(stored) = state
+                                .tasks
+                                .iter_mut()
+                                .find(|item| item.config.id == task.config.id)
+                            {
+                                stored.runtime.state = "running".to_string();
+                                stored.runtime.last_due_key = Some(minute_key.clone());
+                            }
+                        }
+                    }
+                    due
+                };
+                for task in due {
+                    let runtime = Arc::clone(&runtime);
+                    thread::spawn(move || runtime.execute(task));
+                }
+            }
+        })
+    }
+
+    pub fn shutdown(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn list(&self) -> AutomationSnapshot {
+        let state = self
+            .state
+            .lock()
+            .map(|state| state.clone())
+            .unwrap_or_default();
+        snapshot(&state, !self.stop.load(Ordering::Relaxed))
+    }
+
+    pub fn upsert(&self, config: ScriptTaskConfig) -> Result<AutomationSnapshot, String> {
+        validate_task(&config)?;
+        let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        if let Some(existing) = state
+            .tasks
+            .iter_mut()
+            .find(|task| task.config.id == config.id)
+        {
+            let previous = existing.clone();
+            existing.config = config;
+            existing.runtime.total_runs = previous.runtime.total_runs;
+            existing.runtime.total_events = previous.runtime.total_events;
+            if !existing.config.enabled {
+                existing.runtime.state = "paused".to_string();
+            }
+        } else {
+            state.tasks.push(StoredTask {
+                config,
+                runtime: TaskRuntimeState::default(),
+            });
+        }
+        persist(&state)?;
+        Ok(snapshot(&state, !self.stop.load(Ordering::Relaxed)))
+    }
+
+    pub fn remove(&self, id: &str) -> Result<AutomationSnapshot, String> {
+        let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        state.tasks.retain(|task| task.config.id != id);
+        state.logs.remove(id);
+        state.events.retain(|event| event.task_id != id);
+        persist(&state)?;
+        Ok(snapshot(&state, !self.stop.load(Ordering::Relaxed)))
+    }
+
+    pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<AutomationSnapshot, String> {
+        let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        let task = state
+            .tasks
+            .iter_mut()
+            .find(|task| task.config.id == id)
+            .ok_or_else(|| format!("unknown automation: {id}"))?;
+        task.config.enabled = enabled;
+        if !enabled {
+            task.runtime.state = "paused".to_string();
+        } else if task.runtime.state == "paused" {
+            task.runtime.state = "idle".to_string();
+            task.runtime.last_run_at = None;
+        }
+        persist(&state)?;
+        Ok(snapshot(&state, !self.stop.load(Ordering::Relaxed)))
+    }
+
+    pub fn task(&self, id: &str) -> Result<StoredTask, String> {
+        self.state
+            .lock()
+            .map_err(|error| error.to_string())?
+            .tasks
+            .iter()
+            .find(|task| task.config.id == id)
+            .cloned()
+            .ok_or_else(|| format!("unknown automation: {id}"))
+    }
+
+    pub fn logs(&self, id: &str, limit: usize) -> TaskLogs {
+        let state = self
+            .state
+            .lock()
+            .map(|state| state.clone())
+            .unwrap_or_default();
+        let mut logs = state.logs.get(id).cloned().unwrap_or_default();
+        let keep = limit.clamp(1, MAX_LOGS_PER_TASK);
+        logs.reverse();
+        logs.truncate(keep);
+        TaskLogs {
+            task_id: id.to_string(),
+            logs,
+        }
+    }
+
+    pub fn run_now(self: &Arc<Self>, id: String) -> Result<RunLog, String> {
+        let task = self.task(&id)?;
+        if task.runtime.state == "running" {
+            return Err("automation is already running".to_string());
+        }
+        {
+            let mut state = self.state.lock().map_err(|error| error.to_string())?;
+            if let Some(stored) = state
+                .tasks
+                .iter_mut()
+                .find(|item| item.config.id == task.config.id)
+            {
+                stored.runtime.state = "running".to_string();
+            }
+        }
+        Ok(self.execute(task))
+    }
+
+    fn execute(self: &Arc<Self>, task: StoredTask) -> RunLog {
+        let started = Instant::now();
+        let started_at = Utc::now().to_rfc3339();
+        let id = task.config.id.clone();
+        let name = task.config.name.clone();
+        let (program, args) = match resolve_program(&task.config) {
+            Ok(parts) => parts,
+            Err(error) => return self.finish(task, &started_at, 0, "error", &error, Vec::new()),
+        };
+        let mut command = Command::new(&program);
+        command
+            .args(&args)
+            .envs(&task.config.env)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(dir) = task.config.working_dir.as_deref() {
+            if !dir.trim().is_empty() {
+                command.current_dir(dir);
+            }
+        }
+        #[cfg(windows)]
+        {
+            // CREATE_NO_WINDOW: polling must never flash a console on the desktop.
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                return self.finish(
+                    task,
+                    &started_at,
+                    0,
+                    "error",
+                    &format!("cannot start {program}: {error}"),
+                    Vec::new(),
+                )
+            }
+        };
+        let timeout = Duration::from_secs(task.config.timeout_secs.max(1));
+        let mut timed_out = false;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => {
+                    if started.elapsed() >= timeout {
+                        timed_out = true;
+                        let _ = child.kill();
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => {
+                    let _ = child.kill();
+                    return self.finish(
+                        task,
+                        &started_at,
+                        0,
+                        "error",
+                        &format!("failed to wait for script: {error}"),
+                        Vec::new(),
+                    );
+                }
+            }
+        }
+        let output = child
+            .wait_with_output()
+            .map_err(|error| error.to_string())
+            .ok();
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let (stdout, stderr) = output
+            .map(|out| {
+                (
+                    String::from_utf8_lossy(&out.stdout).into_owned(),
+                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                )
+            })
+            .unwrap_or_default();
+        let (events, mut summary) = parse_script_output(&stdout, &stderr);
+        if timed_out {
+            summary = format!("{summary}\ntimed out after {}s", task.config.timeout_secs);
+        }
+        let status = if timed_out { "error" } else { "ok" };
+        let log = self.finish(
+            task,
+            &started_at,
+            duration_ms,
+            status,
+            &summary,
+            events.clone(),
+        );
+        if !events.is_empty() {
+            self.route_events(&id, &name, &events);
+        }
+        log
+    }
+
+    fn finish(
+        self: &Arc<Self>,
+        task: StoredTask,
+        started_at: &str,
+        duration_ms: u64,
+        status: &str,
+        summary: &str,
+        events: Vec<Value>,
+    ) -> RunLog {
+        let log = RunLog {
+            task_id: task.config.id.clone(),
+            task_name: task.config.name.clone(),
+            started_at: started_at.to_string(),
+            duration_ms,
+            status: status.to_string(),
+            summary: summary.to_string(),
+            events,
+        };
+        if let Ok(mut state) = self.state.lock() {
+            if let Some(stored) = state
+                .tasks
+                .iter_mut()
+                .find(|item| item.config.id == task.config.id)
+            {
+                stored.runtime.state = if stored.config.enabled {
+                    if status == "ok" {
+                        "idle"
+                    } else {
+                        "error"
+                    }
+                } else {
+                    "paused"
+                }
+                .to_string();
+                stored.runtime.last_run_at = Some(started_at.to_string());
+                stored.runtime.last_duration_ms = duration_ms;
+                stored.runtime.last_output_summary = summary.chars().take(400).collect();
+                stored.runtime.last_error = if status == "ok" {
+                    None
+                } else {
+                    Some(summary.chars().take(400).collect())
+                };
+                stored.runtime.total_runs += 1;
+                stored.runtime.total_events += log.events.len() as u64;
+            }
+            let logs = state.logs.entry(task.config.id.clone()).or_default();
+            logs.push(log.clone());
+            if logs.len() > MAX_LOGS_PER_TASK {
+                logs.drain(..logs.len() - MAX_LOGS_PER_TASK);
+            }
+            let _ = persist(&state);
+        }
+        log
+    }
+
+    fn route_events(&self, task_id: &str, task_name: &str, events: &[Value]) {
+        let received_at = Utc::now().to_rfc3339();
+        let records: Vec<EventRecord> = events
+            .iter()
+            .map(|event| EventRecord {
+                task_id: task_id.to_string(),
+                task_name: task_name.to_string(),
+                received_at: received_at.clone(),
+                event: event.clone(),
+            })
+            .collect();
+        self.app
+            .emit(
+                "buddy-event",
+                json!({
+                    "type": "script_automation_event",
+                    "taskId": task_id,
+                    "taskName": task_name,
+                    "events": events,
+                }),
+            )
+            .ok();
+        {
+            if let Ok(mut state) = self.state.lock() {
+                state.events.extend(records);
+                let overflow = state.events.len().saturating_sub(MAX_EVENTS);
+                if overflow > 0 {
+                    state.events.drain(..overflow);
+                }
+                let _ = persist(&state);
+            }
+        }
+        let action = {
+            self.state
+                .lock()
+                .ok()
+                .and_then(|state| {
+                    state
+                        .tasks
+                        .iter()
+                        .find(|task| task.config.id == task_id)
+                        .map(|task| task.config.on_event.clone())
+                })
+                .unwrap_or(OnEventAction::Log)
+        };
+        match action {
+            OnEventAction::Notify => {
+                let _ = self.app.emit(
+                    "buddy-event",
+                    json!({
+                        "type": "script_automation_notification",
+                        "taskId": task_id,
+                        "taskName": task_name,
+                        "events": events,
+                    }),
+                );
+            }
+            OnEventAction::Agent { prompt_prefix } => {
+                let prefix = if prompt_prefix.trim().is_empty() {
+                    "A script automation raised events that may need your decision:".to_string()
+                } else {
+                    prompt_prefix
+                };
+                let _ = self.app.emit(
+                    "buddy-event",
+                    json!({
+                        "type": "script_automation_agent_wakeup",
+                        "taskId": task_id,
+                        "taskName": task_name,
+                        "prompt": format!("{prefix}\n{}", serde_json::to_string(events).unwrap_or_default()),
+                        "events": events,
+                    }),
+                );
+            }
+            OnEventAction::Webhook { url } => {
+                let client = reqwest::blocking::Client::builder()
+                    .timeout(Duration::from_secs(10))
+                    .build();
+                if let Ok(client) = client {
+                    let _ = client
+                        .post(&url)
+                        .json(&json!({
+                            "taskId": task_id,
+                            "taskName": task_name,
+                            "events": events,
+                        }))
+                        .send();
+                }
+            }
+            OnEventAction::Log => {}
+        }
+    }
+}
+
+fn parse_timestamp(value: &str) -> Option<chrono::DateTime<Utc>> {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|date| date.with_timezone(&Utc))
+}
+
+/// Tauri commands -----------------------------------------------------------
+
+#[tauri::command]
+pub fn script_automation_list(
+    runtime: tauri::State<'_, Arc<ScriptAutomationRuntime>>,
+) -> AutomationSnapshot {
+    runtime.list()
+}
+
+#[tauri::command]
+pub fn script_automation_upsert(
+    task: ScriptTaskConfig,
+    runtime: tauri::State<'_, Arc<ScriptAutomationRuntime>>,
+) -> Result<AutomationSnapshot, String> {
+    runtime.upsert(task)
+}
+
+#[tauri::command]
+pub fn script_automation_delete(
+    id: String,
+    runtime: tauri::State<'_, Arc<ScriptAutomationRuntime>>,
+) -> Result<AutomationSnapshot, String> {
+    runtime.remove(&id)
+}
+
+#[tauri::command]
+pub fn script_automation_set_enabled(
+    id: String,
+    enabled: bool,
+    runtime: tauri::State<'_, Arc<ScriptAutomationRuntime>>,
+) -> Result<AutomationSnapshot, String> {
+    runtime.set_enabled(&id, enabled)
+}
+
+#[tauri::command]
+pub async fn script_automation_run_now(
+    id: String,
+    runtime: tauri::State<'_, Arc<ScriptAutomationRuntime>>,
+) -> Result<RunLog, String> {
+    let runtime = Arc::clone(runtime.inner());
+    tauri::async_runtime::spawn_blocking(move || runtime.run_now(id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn script_automation_logs(
+    id: String,
+    limit: Option<usize>,
+    runtime: tauri::State<'_, Arc<ScriptAutomationRuntime>>,
+) -> TaskLogs {
+    runtime.logs(&id, limit.unwrap_or(20))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(command: &str, schedule: Schedule) -> ScriptTaskConfig {
+        ScriptTaskConfig {
+            id: "watch".to_string(),
+            name: "Watcher".to_string(),
+            command: command.to_string(),
+            schedule,
+            timeout_secs: 30,
+            single_flight: true,
+            on_event: OnEventAction::Log,
+            enabled: true,
+            working_dir: None,
+            env: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn splits_quoted_commands_without_a_shell() {
+        assert_eq!(
+            split_command(r#"vx python "some path/watch.py" --org dcc-mcp"#),
+            vec!["vx", "python", "some path/watch.py", "--org", "dcc-mcp"]
+        );
+        assert!(split_command("   ").is_empty());
+    }
+
+    #[test]
+    fn parses_the_structured_output_protocol() {
+        let (events, _) = parse_script_output("", "");
+        assert!(events.is_empty());
+        let (events, _) = parse_script_output(r#"{"status":"no_change"}"#, "");
+        assert!(events.is_empty());
+        let (events, _) = parse_script_output(
+            r#"{"status":"events","events":[{"type":"ci.failed"},{"type":"pr.merged"}]}"#,
+            "",
+        );
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0]["type"], "ci.failed");
+        let (events, _) = parse_script_output("plain output line", "");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["type"], "script.output");
+    }
+
+    #[test]
+    fn cron_matches_intervals_lists_and_ranges() {
+        let every_five = CronExpr::parse("*/5 * * * *").unwrap();
+        let at = Utc::now();
+        if at.minute().is_multiple_of(5) {
+            assert!(every_five.matches(&at));
+        }
+        assert!(CronExpr::parse("0 9 * * 1-5").is_ok());
+        assert!(CronExpr::parse("15,45 8-10 * * 0,7").is_ok());
+        assert!(CronExpr::parse("bad expr").is_err());
+        assert!(CronExpr::parse("* * * *").is_err());
+    }
+
+    #[test]
+    fn validates_command_schedule_env_and_webhook() {
+        let ok = task("node watch.mjs", Schedule::Interval { interval_secs: 60 });
+        assert!(validate_task(&ok).is_ok());
+        let mut bad = ok.clone();
+        bad.command = "   ".to_string();
+        assert!(validate_task(&bad).is_err());
+        bad = ok.clone();
+        bad.schedule = Schedule::Interval { interval_secs: 1 };
+        assert!(validate_task(&bad).is_err());
+        bad = ok.clone();
+        bad.schedule = Schedule::Cron {
+            expr: "nope".to_string(),
+        };
+        assert!(validate_task(&bad).is_err());
+        bad = ok.clone();
+        bad.env.insert("BAD=KEY".to_string(), "1".to_string());
+        assert!(validate_task(&bad).is_err());
+        bad = ok.clone();
+        bad.on_event = OnEventAction::Webhook {
+            url: "file:///etc/passwd".to_string(),
+        };
+        assert!(validate_task(&bad).is_err());
+    }
+
+    #[test]
+    fn runtime_state_defaults_to_idle() {
+        let state = TaskRuntimeState::default();
+        assert_eq!(state.state, "idle");
+        assert_eq!(state.total_events, 0);
+    }
+
+    #[test]
+    fn resolve_program_routes_ps1_through_powershell_without_a_shell() {
+        let mut config = task(
+            "scripts/watch.ps1 --org dcc-mcp",
+            Schedule::Interval { interval_secs: 60 },
+        );
+        config.command = "scripts/watch.ps1 --org dcc-mcp".to_string();
+        let (program, args) = resolve_program(&config).expect("powershell form must resolve");
+        if cfg!(windows) {
+            assert_eq!(program, "powershell.exe");
+            assert!(args.iter().any(|arg| arg == "-File"));
+            assert!(args.iter().any(|arg| arg == "scripts/watch.ps1"));
+        } else {
+            assert_eq!(program, "scripts/watch.ps1");
+        }
+    }
+}

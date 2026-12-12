@@ -1,0 +1,221 @@
+#!/usr/bin/env node
+// Zero-token DCC-MCP PR/CI watcher for Script Automations.
+// Polls open PRs in a GitHub organization with `gh api` (no LLM call) and prints a
+// structured JSON document on stdout. With no state change it prints
+// {"status":"no_change"}; on transitions it prints {"status":"events","events":[...]}.
+// Previous state is cached on disk under DCC_BUDDY_DATA_DIR (or a --state-file override).
+//
+// Usage:
+//   node scripts/dcc-mcp-watch.mjs --org dcc-mcp --interval-note 60s
+// Environment:
+//   GITHUB_TOKEN / GH_TOKEN are read by `gh` itself; this script never logs tokens.
+
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { fileURLToPath } from 'node:url';
+
+function arg(name, fallback) {
+  const idx = process.argv.indexOf(`--${name}`);
+  return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : fallback;
+}
+
+const org = arg('org', 'dcc-mcp');
+const stateFile = arg(
+  'state-file',
+  path.join(os.homedir(), '.dcc-buddy', `dcc-mcp-watch-${org}.json`),
+);
+const MAX_PR = 100;
+
+const QUERY = `
+query OrgPullRequests($org: String!, $cursor: String) {
+  search(query: "org:$org is:pr is:open", type: ISSUE, first: 50, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
+        number
+        title
+        url
+        repository { name }
+        mergeable
+        mergeStateStatus
+        commits(last: 1) {
+          nodes { commit { statusCheckRollup { state } } }
+        }
+      }
+    }
+  }
+}`;
+
+const MERGED_QUERY = `
+query RecentlyMerged($org: String!, $cursor: String) {
+  search(query: "org:$org is:pr is:merged merged:<=1h", type: ISSUE, first: 50, after: $cursor, sort: updated-desc) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on PullRequest {
+        number
+        title
+        url
+        repository { name }
+      }
+    }
+  }
+}`;
+
+function graphql(query, orgValue, cursor) {
+  const variables = JSON.stringify({ org: orgValue, cursor });
+  const stdout = execFileSync(
+    'gh',
+    ['api', 'graphql', '-f', `query=${query}`, '-f', `variables=${variables}`],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 },
+  );
+  const payload = JSON.parse(stdout);
+  if (payload.errors?.length) throw new Error(payload.errors[0].message || 'GraphQL error');
+  return payload.data?.search;
+}
+
+function fetchOpenPullRequests() {
+  const prs = [];
+  let cursor = null;
+  do {
+    const search = graphql(QUERY, org, cursor);
+    for (const node of search?.nodes ?? []) {
+      if (!node || typeof node.number !== 'number') continue;
+      const rollup = node.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? 'UNKNOWN';
+      prs.push({
+        repo: node.repository?.name ?? '',
+        number: node.number,
+        title: node.title ?? '',
+        url: node.url ?? '',
+        mergeable: node.mergeable ?? 'UNKNOWN',
+        ci: rollup,
+      });
+      if (prs.length >= MAX_PR) break;
+    }
+    cursor = search?.pageInfo?.hasNextPage ? search.pageInfo.endCursor : null;
+  } while (cursor && prs.length < MAX_PR);
+  return prs;
+}
+
+function fetchRecentlyMerged() {
+  try {
+    const search = graphql(MERGED_QUERY, org, null);
+    return (search?.nodes ?? [])
+      .filter((node) => node && typeof node.number === 'number')
+      .map((node) => ({
+        repo: node.repository?.name ?? '',
+        number: node.number,
+        title: node.title ?? '',
+        url: node.url ?? '',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+// Exported for the unit test so transitions can be checked without `gh`.
+export function detectTransitions(previous, openPrs, mergedPrs) {
+  const next = {};
+  const events = [];
+  const signature = (pr) => `${pr.mergeable}|${pr.ci}`;
+
+  for (const pr of openPrs) {
+    const key = `${pr.repo}#${pr.number}`;
+    next[key] = {
+      signature: signature(pr),
+      title: pr.title,
+      url: pr.url,
+      ci: pr.ci,
+      mergeable: pr.mergeable,
+    };
+    const before = previous[key];
+    if (!before) {
+      // On first sighting, only surface actionable states (avoid boot-time noise).
+      if (pr.mergeable === 'CONFLICTING') {
+        events.push({ type: 'pr.conflicting', pr: key, title: pr.title, url: pr.url });
+      } else if (['FAILURE', 'ERROR', 'TIMED_OUT'].includes(pr.ci)) {
+        events.push({ type: 'ci.failed', pr: key, title: pr.title, url: pr.url });
+      }
+      continue;
+    }
+    if (before.signature === signature(pr)) continue;
+    const beforeFailed = ['FAILURE', 'ERROR', 'TIMED_OUT'].includes(before.ci);
+    const afterFailed = ['FAILURE', 'ERROR', 'TIMED_OUT'].includes(pr.ci);
+    if (pr.mergeable === 'CONFLICTING' && before.mergeable !== 'CONFLICTING') {
+      events.push({ type: 'pr.conflicting', pr: key, title: pr.title, url: pr.url });
+    }
+    if (afterFailed && !beforeFailed) {
+      events.push({ type: 'ci.failed', pr: key, title: pr.title, url: pr.url });
+    }
+    if (!afterFailed && beforeFailed) {
+      events.push({ type: 'ci.recovered', pr: key, title: pr.title, url: pr.url });
+    }
+  }
+
+  for (const pr of mergedPrs) {
+    const key = `${pr.repo}#${pr.number}`;
+    const known = previous[key] ?? next[key];
+    if (known?.mergeable === 'MERGED') continue;
+    if (!known) continue; // First sighting may be an already-merged PR; avoid a false alarm.
+    events.push({ type: 'pr.merged', pr: key, title: pr.title, url: pr.url });
+    next[key] = {
+      signature: 'MERGED|UNKNOWN',
+      title: pr.title,
+      url: pr.url,
+      ci: 'UNKNOWN',
+      mergeable: 'MERGED',
+    };
+  }
+
+  for (const key of Object.keys(previous)) {
+    if (!(key in next)) {
+      events.push({
+        type: 'pr.closed',
+        pr: key,
+        title: previous[key].title,
+        url: previous[key].url,
+      });
+    }
+  }
+  return { next, events };
+}
+
+function loadState() {
+  try {
+    return JSON.parse(readFileSync(stateFile, 'utf8'));
+  } catch {
+    return {};
+  }
+}
+
+function saveState(state) {
+  mkdirSync(path.dirname(stateFile), { recursive: true });
+  writeFileSync(stateFile, JSON.stringify(state), 'utf8');
+}
+
+function main() {
+  let prs;
+  let merged;
+  try {
+    prs = fetchOpenPullRequests();
+    merged = fetchRecentlyMerged();
+  } catch (error) {
+    console.log(JSON.stringify({ status: 'error', message: String(error?.message ?? error) }));
+    return;
+  }
+  const previous = loadState();
+  const hadState = existsSync(stateFile);
+  const { next, events } = detectTransitions(previous, prs, merged);
+  saveState(next);
+  if (!hadState || events.length === 0) {
+    console.log(JSON.stringify({ status: 'no_change', scanned: Object.keys(next).length }));
+    return;
+  }
+  console.log(JSON.stringify({ status: 'events', scanned: Object.keys(next).length, events }));
+}
+
+// Run only as a script, never on import (the contract test imports detectTransitions).
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
+}
