@@ -21,11 +21,19 @@ function arg(name, fallback) {
   return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : fallback;
 }
 
+// The Rust runtime stores its data under DCC_BUDDY_DATA_DIR when set. Honor the
+// same directory here so separate configurations do not share a watcher baseline;
+// fall back to ~/.dcc-buddy only when the variable is absent.
+export function resolveDataDir(env) {
+  return env.DCC_BUDDY_DATA_DIR || path.join(os.homedir(), '.dcc-buddy');
+}
+
+export function stateFileFor(dataDir, orgName) {
+  return path.join(dataDir, `dcc-mcp-watch-${orgName}.json`);
+}
+
 const org = arg('org', 'dcc-mcp');
-const stateFile = arg(
-  'state-file',
-  path.join(os.homedir(), '.dcc-buddy', `dcc-mcp-watch-${org}.json`),
-);
+const stateFile = arg('state-file', stateFileFor(resolveDataDir(process.env), org));
 const MAX_PR = 100;
 
 // `$org` cannot be interpolated inside a quoted GraphQL string: `$org` would be a

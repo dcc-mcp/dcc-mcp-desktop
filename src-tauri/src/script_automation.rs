@@ -457,10 +457,18 @@ impl CronExpr {
         let (days, days_restricted) = parse_field(fields[2], 1, 31)?;
         let (months, _) = parse_field(fields[3], 1, 12)?;
         let mut weekdays = vec![false; 8];
-        let raw_weekdays = fields[4].replace('7', "0");
-        let (parsed, weekdays_restricted) = parse_field(&raw_weekdays, 0, 7)?;
+        // Parse the raw 0..=7 field first. Replacing every '7' with '0' before
+        // parsing corrupts valid expressions such as `5-7` (becomes `5-0`) and
+        // `*/7` (becomes `*/0`). Cron accepts both 0 and 7 for Sunday, so merge
+        // a parsed 7 onto Sunday only after the field has been parsed.
+        let (parsed, weekdays_restricted) = parse_field(fields[4], 0, 7)?;
         for (idx, enabled) in parsed.iter().enumerate() {
-            weekdays[idx.min(7)] |= *enabled;
+            if *enabled {
+                weekdays[idx] = true;
+                if idx == 7 {
+                    weekdays[0] = true;
+                }
+            }
         }
         Ok(Self {
             minutes,
@@ -573,21 +581,66 @@ fn bound_events(events: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+/// Parse stdout as one structured JSON document. A pretty-printed object is
+/// handled by parsing the whole trimmed string first; the line-by-line reverse
+/// fallback supports a stream whose last JSON line is the result document.
+/// Both event extraction and error classification use this same parse so they
+/// can never disagree about the reported status (e.g. a multi-line `status:error`).
+fn parse_output_document(stdout: &str) -> Option<Value> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    serde_json::from_str::<Value>(trimmed).ok().or_else(|| {
+        trimmed
+            .lines()
+            .rev()
+            .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+    })
+}
+
 /// Parses the structured stdout protocol. Empty output and `no_change` mean silence.
 /// A JSON object with `events` carries the events; a bare JSON array is accepted too.
-/// Silent statuses (`no_change`, `ok`, `needs_verification`) always win over a
-/// stray `events` array so an incomplete run can never wake a downstream consumer.
+/// Every recognized non-`events` status (`no_change`, `ok`, `needs_verification`,
+/// `error`) wins over a stray `events` array so a no-op, incomplete or failed run
+/// can never wake a downstream consumer.
 pub fn parse_script_output(stdout: &str, stderr: &str) -> (Vec<Value>, String) {
+    let parsed = parse_output_document(stdout);
+    parse_script_output_inner(stdout, stderr, parsed.as_ref())
+}
+
+/// True when a parsed stdout document reports `status: "error"`. Reading the
+/// status from the already-parsed document keeps error classification in sync
+/// with event extraction, including pretty-printed multi-line JSON.
+fn document_reports_error(document: Option<&Value>) -> bool {
+    document
+        .and_then(|value| value.get("status"))
+        .and_then(Value::as_str)
+        .is_some_and(|status| status.eq_ignore_ascii_case("error"))
+}
+
+/// An error anywhere in stdout blocks routing. The shared document check covers
+/// a pretty-printed multi-line object; scanning individual lines additionally
+/// preserves the original behavior for streams of several JSON documents where
+/// an earlier error line must not be masked by a later benign one.
+fn stdout_reports_error(stdout: &str, document: Option<&Value>) -> bool {
+    document_reports_error(document)
+        || stdout
+            .lines()
+            .rev()
+            .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
+            .any(|value| document_reports_error(Some(&value)))
+}
+
+fn parse_script_output_inner(
+    stdout: &str,
+    stderr: &str,
+    parsed: Option<&Value>,
+) -> (Vec<Value>, String) {
     let trimmed = stdout.trim();
     let mut events = Vec::new();
     let mut summary = trimmed.to_string();
     if !trimmed.is_empty() {
-        let parsed = serde_json::from_str::<Value>(trimmed).ok().or_else(|| {
-            trimmed
-                .lines()
-                .rev()
-                .find_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
-        });
         if let Some(value) = parsed {
             match &value {
                 Value::Array(items) => events.extend(items.iter().cloned()),
@@ -822,26 +875,16 @@ fn run_child_with_output(child: Arc<Mutex<Option<Child>>>, timeout: Duration) ->
     }
 }
 
-/// True when the script's JSON output reports `status: "error"`. Such a run must
-/// never be shown as successful even when the process itself exited zero.
-fn script_reported_error(stdout: &str) -> bool {
-    stdout
-        .lines()
-        .rev()
-        .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
-        .any(|value| {
-            value
-                .get("status")
-                .and_then(Value::as_str)
-                .is_some_and(|status| status.eq_ignore_ascii_case("error"))
-        })
-}
-
 /// Classify a run from *all* failure signals: timeout, wait error, a script that
 /// reported `status: error`, and a non-zero process exit code. Returns the events,
 /// the human-readable summary, and the run status string.
 fn classify_run(run: &RunOutcome, timeout_secs: u64) -> (Vec<Value>, String, &'static str) {
-    let (events, mut summary) = parse_script_output(&run.stdout, &run.stderr);
+    // Parse stdout once and reuse the document for both event extraction and the
+    // error check. A pretty-printed `status: "error"` object is now recognized,
+    // so it cannot slip through as `ok` and route its residual events.
+    let document = parse_output_document(&run.stdout);
+    let (events, mut summary) =
+        parse_script_output_inner(&run.stdout, &run.stderr, document.as_ref());
 
     let reason = if run.timed_out {
         Some(format!("timed out after {timeout_secs}s"))
@@ -850,7 +893,7 @@ fn classify_run(run: &RunOutcome, timeout_secs: u64) -> (Vec<Value>, String, &'s
     } else if run.capture_incomplete {
         // Missing output means we cannot trust the run's events. Do not route them.
         Some("child output capture was incomplete".to_string())
-    } else if script_reported_error(&run.stdout) {
+    } else if stdout_reports_error(&run.stdout, document.as_ref()) {
         Some("script returned an error status".to_string())
     } else if run.exit_code.is_some_and(|code| code != 0) {
         Some(format!(
@@ -1751,6 +1794,21 @@ mod tests {
     }
 
     #[test]
+    fn cron_accepts_sunday_seven_in_ranges_steps_and_lists() {
+        // A pre-parse `replace('7', "0")` corrupts these into `5-0` / `*/0` /
+        // `0`; they must all parse, and a literal 7 must also enable Sunday.
+        for expr in ["0 9 * * 5-7", "0 9 * * */7", "0 9 * * 7"] {
+            let cron = CronExpr::parse(expr).expect(expr);
+            assert!(cron.weekdays[7], "{expr} must enable weekday 7");
+            assert!(cron.weekdays[0], "{expr} must merge weekday 7 onto Sunday");
+        }
+        // `5-7` keeps its ordinary members and does not corrupt the range.
+        let range = CronExpr::parse("0 9 * * 5-7").unwrap();
+        assert!(range.weekdays[5] && range.weekdays[6]);
+        assert!(!range.weekdays[1], "Monday must stay disabled in 5-7");
+    }
+
+    #[test]
     fn validates_command_schedule_env_and_webhook() {
         let ok = task("node watch.mjs", Schedule::Interval { interval_secs: 60 });
         assert!(validate_task(&ok).is_ok());
@@ -1876,13 +1934,58 @@ mod tests {
 
     #[test]
     fn silent_status_wins_over_a_stray_events_array() {
-        for status in ["no_change", "ok", "needs_verification"] {
+        // Every recognized non-events status suppresses residual events; an error
+        // is classified as a failure, never routed as a detected change.
+        for status in ["no_change", "ok", "needs_verification", "error"] {
             let (events, _) = parse_script_output(
                 &format!("{{\"status\":\"{status}\",\"events\":[{{\"type\":\"ci.failed\"}}]}}"),
                 "",
             );
             assert!(events.is_empty(), "status {status} must stay silent");
         }
+    }
+
+    #[test]
+    fn pretty_printed_error_status_is_not_routed_as_ok() {
+        // The error check must read the same parsed document as event extraction.
+        // A multi-line `status: "error"` object used to evade the line-by-line
+        // detector, leaving status `ok` and dispatching its residual events.
+        let pretty = "{\n  \"status\": \"error\",\n  \"message\": \"boom\",\n  \"events\": [{ \"type\": \"ci.failed\" }]\n}";
+        let base = RunOutcome {
+            exit_code: Some(0),
+            stdout: pretty.to_string(),
+            stderr: String::new(),
+            timed_out: false,
+            wait_error: None,
+            capture_incomplete: false,
+            output_truncated: false,
+        };
+        let (events, summary, status) = classify_run(&base, 30);
+        assert_eq!(status, "error");
+        assert!(summary.contains("error status"));
+        assert!(
+            events.is_empty(),
+            "a failed run must not carry routable events"
+        );
+    }
+
+    #[test]
+    fn an_error_earlier_in_a_json_stream_still_blocks_routing() {
+        // Error detection must not regress for a stream of several documents:
+        // an error line followed by a benign one stays a failure so residual
+        // events from either line can never be dispatched.
+        let streamed = "{\"status\":\"error\",\"message\":\"boom\"}\n{\"status\":\"no_change\"}";
+        let base = RunOutcome {
+            exit_code: Some(0),
+            stdout: streamed.to_string(),
+            stderr: String::new(),
+            timed_out: false,
+            wait_error: None,
+            capture_incomplete: false,
+            output_truncated: false,
+        };
+        let (_, _, status) = classify_run(&base, 30);
+        assert_eq!(status, "error");
     }
 
     #[test]

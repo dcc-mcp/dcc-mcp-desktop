@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 const root = process.cwd();
 const scriptSource = readFileSync(path.join(root, 'scripts/dcc-mcp-watch.mjs'), 'utf8');
 
-// Import the pure transition detector without running main().
-const { detectTransitions } = await import('../scripts/dcc-mcp-watch.mjs');
+// Import the pure helpers without running main().
+const { detectTransitions, resolveDataDir, stateFileFor } = await import('../scripts/dcc-mcp-watch.mjs');
 
 const pr = (repo, number, mergeable, ci) => ({
   repo,
@@ -16,6 +17,19 @@ const pr = (repo, number, mergeable, ci) => ({
   url: `https://github.com/${repo}/pull/${number}`,
   mergeable,
   ci,
+});
+
+test('watcher state file honors DCC_BUDDY_DATA_DIR when no override is given', () => {
+  // The Rust runtime stores data under DCC_BUDDY_DATA_DIR; the watcher must use
+  // the same directory so separate configurations do not share a baseline.
+  assert.equal(resolveDataDir({ DCC_BUDDY_DATA_DIR: '/custom/dcc-buddy' }), '/custom/dcc-buddy');
+  assert.equal(resolveDataDir({}), path.join(os.homedir(), '.dcc-buddy'));
+  assert.equal(
+    stateFileFor('/custom/dcc-buddy', 'dcc-mcp'),
+    path.join('/custom/dcc-buddy', 'dcc-mcp-watch-dcc-mcp.json'),
+  );
+  // Behavior lives in shared helpers; --state-file still overrides explicitly.
+  assert.match(scriptSource, /arg\('state-file',\s*stateFileFor\(resolveDataDir\(process\.env\),\s*org\)\)/);
 });
 
 test('watcher emits structured events only on CI failed / conflicting / merged transitions', () => {
