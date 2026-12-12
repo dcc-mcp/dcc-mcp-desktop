@@ -881,6 +881,12 @@ export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
   return [];
 }
 
+/** Clears the embedded browser's cookies, cache and site data. alse = browser not open. */
+export async function clearEmbeddedBrowserData(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>('clear_embedded_browser_data');
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   if (isTauriRuntime()) {
     return invoke<void>('open_external_url', { url });

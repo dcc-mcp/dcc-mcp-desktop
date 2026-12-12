@@ -12,6 +12,12 @@ use tauri::Emitter;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, Wry};
 
 const EMBEDDED_BROWSER_LABEL: &str = "embedded_standard_browser";
+/// Fixed UUID (`dcc-embed-browser-store`) identifying the embedded browser's own
+/// `WKWebsiteDataStore`, so clearing it can never touch the main window's data.
+#[cfg(target_os = "macos")]
+const EMBEDDED_BROWSER_DATA_STORE_ID: [u8; 16] = [
+    0xdc, 0xc0, 0x00, 0x00, 0x65, 0x6d, 0x62, 0x65, 0x64, 0x64, 0x65, 0x64, 0x73, 0x74, 0x6f, 0x72,
+];
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const BROWSER_ELEMENT_COMMENT_EVENT: &str = "embedded-browser://element-comment";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -771,6 +777,10 @@ pub async fn sync_embedded_browser(
         let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
             .data_directory(profile_dir)
             .background_color(bg_color);
+        // macOS: WKWebView ignores `data_directory`; a dedicated data store keeps
+        // "clear browsing data" from wiping the main window's WKWebsiteDataStore.
+        #[cfg(target_os = "macos")]
+        let builder = builder.data_store_identifier(EMBEDDED_BROWSER_DATA_STORE_ID);
         #[cfg(target_os = "windows")]
         let builder = builder.additional_browser_args(
             "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
@@ -832,6 +842,10 @@ pub async fn warm_up_embedded_browser(app: AppHandle<Wry>) {
         let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(blank_url))
             .data_directory(profile_dir)
             .background_color(Color(15, 16, 18, 255));
+        // Same dedicated store as the visible path so pre-warmed and shown
+        // webviews share one isolated, clearable data store on macOS.
+        #[cfg(target_os = "macos")]
+        let builder = builder.data_store_identifier(EMBEDDED_BROWSER_DATA_STORE_ID);
         #[cfg(target_os = "windows")]
         let builder = builder.additional_browser_args(
             "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
@@ -974,5 +988,321 @@ pub fn destroy_embedded_browser<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(webview) = app.get_webview(EMBEDDED_BROWSER_LABEL) {
         let _ = webview.hide();
         let _ = webview.close();
+    }
+}
+
+/// Returns whether a macOS marketing version string supports custom
+/// `WKWebsiteDataStore` identifiers (introduced in macOS 14).
+#[cfg(any(target_os = "macos", test))]
+fn macos_version_supports_isolated_store(version: &str) -> bool {
+    version
+        .trim()
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 14)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_supports_isolated_data_store() -> bool {
+    let Ok(output) = Command::new("sw_vers").arg("-productVersion").output() else {
+        return false;
+    };
+    let Ok(version) = String::from_utf8(output.stdout) else {
+        return false;
+    };
+    macos_version_supports_isolated_store(&version)
+}
+
+/// How long to wait for a native clear-browsing-data completion callback before
+/// treating the outcome as unknown. Keeping this shared across platforms makes
+/// the "success is reported only after native completion" contract identical on
+/// Windows, macOS and Linux.
+const CLEAR_DATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Turns a timed-out native clear into an explicit "result unknown" error so the
+/// UI never shows a success confirmation while data may still be present. Shared
+/// by all platforms; platform-specific tests below verify the timeout path.
+fn clear_data_recv_result(
+    received: Result<Result<(), String>, std::sync::mpsc::RecvTimeoutError>,
+) -> Result<(), String> {
+    match received {
+        Ok(result) => result,
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            Err("browsing data clear timed out; result is unknown".to_string())
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            Err("browsing data clear callback was lost; result is unknown".to_string())
+        }
+    }
+}
+
+/// Clears cookies, cache and site storage of the embedded browser webview.
+/// Returns `false` when the browser surface is not open (nothing was cleared).
+#[tauri::command]
+pub async fn clear_embedded_browser_data(app: AppHandle<Wry>) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    if !macos_supports_isolated_data_store() {
+        return Err(
+            "clearing browsing data requires macOS 14 or newer to keep app data isolated"
+                .to_string(),
+        );
+    }
+
+    let Some(webview) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
+        return Ok(false);
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        use webview2_com::{
+            ClearBrowsingDataCompletedHandler,
+            Microsoft::Web::WebView2::Win32::{ICoreWebView2Profile2, ICoreWebView2_13},
+        };
+        use windows_core::Interface;
+
+        // `Webview::clear_all_browsing_data` only reports that the native call was
+        // dispatched; its completion handler discards errors. Drive the COM operation
+        // directly so success is reported only after the native clear actually finishes,
+        // and dispatch failures or HRESULT errors reach the user.
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let dispatch = webview.with_webview(move |platform| unsafe {
+            let outcome = (|| -> Result<(), String> {
+                let core = platform
+                    .controller()
+                    .CoreWebView2()
+                    .map_err(|error| format!("failed to access WebView2 core: {error}"))?;
+                let profile = core
+                    .cast::<ICoreWebView2_13>()
+                    .and_then(|core13| core13.Profile())
+                    .and_then(|profile| profile.cast::<ICoreWebView2Profile2>())
+                    .map_err(|error| format!("failed to access WebView2 profile: {error}"))?;
+                let completed_tx = tx.clone();
+                let handler = ClearBrowsingDataCompletedHandler::create(Box::new(
+                    move |result: windows_core::Result<()>| {
+                        let _ = completed_tx
+                            .send(result.map_err(|error| {
+                                format!("failed to clear browsing data: {error}")
+                            }));
+                        Ok(())
+                    },
+                ));
+                profile
+                    .ClearBrowsingDataAll(&handler)
+                    .map_err(|error| format!("failed to clear browsing data: {error}"))
+            })();
+            if let Err(error) = outcome {
+                let _ = tx.send(Err(error));
+            }
+        });
+        dispatch.map_err(|error| format!("failed to dispatch browsing data clear: {error}"))?;
+        // The main thread keeps pumping the event loop, so the WebView2 completion
+        // callback can fire while this blocking receive waits for its result.
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT))
+        })
+        .await
+        .map_err(|error| format!("browsing data clear task failed: {error}"))?;
+        result?;
+        Ok(true)
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use block2::RcBlock;
+        use objc2::MainThreadMarker;
+        use objc2_foundation::NSDate;
+        use objc2_web_kit::{WKWebView, WKWebsiteDataStore};
+
+        // Wry's `clear_all_browsing_data` passes an empty completion block and
+        // discards the outcome, so success would be reported before data is gone.
+        // Drive WKWebsiteDataStore directly and wait for its completion block.
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let dispatch = webview.with_webview(move |platform| {
+            let outcome = (|| -> Result<(), String> {
+                let mtm = MainThreadMarker::new()
+                    .ok_or_else(|| "browsing data clear requires the main thread".to_string())?;
+                let webview = unsafe { &*platform.inner().cast::<WKWebView>() };
+                let store = unsafe { webview.configuration().websiteDataStore() };
+
+                // Only clear a store we can confirm is the embedded browser's own
+                // isolated store. A missing/mismatched identifier means we cannot
+                // prove main-window data is safe, so refuse and report the unknown
+                // instead of silently clearing (or claiming success).
+                let actual = unsafe { store.identifier() }.map(|id| id.as_bytes());
+                if actual.as_ref() != Some(&EMBEDDED_BROWSER_DATA_STORE_ID) {
+                    return Err(
+                        "embedded browser data store is not isolated; result is unknown"
+                            .to_string(),
+                    );
+                }
+
+                let types = unsafe { WKWebsiteDataStore::allWebsiteDataTypes(mtm) };
+                let date = NSDate::dateWithTimeIntervalSince1970(0.0);
+                let completed_tx = tx.clone();
+                let handler = RcBlock::new(move || {
+                    let _ = completed_tx.send(Ok(()));
+                });
+                unsafe {
+                    store
+                        .removeDataOfTypes_modifiedSince_completionHandler(&types, &date, &handler);
+                }
+                Ok(())
+            })();
+            if let Err(error) = outcome {
+                let _ = tx.send(Err(error));
+            }
+        });
+        dispatch.map_err(|error| format!("failed to dispatch browsing data clear: {error}"))?;
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT))
+        })
+        .await
+        .map_err(|error| format!("browsing data clear task failed: {error}"))?;
+        result?;
+        Ok(true)
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::{WebContextExt, WebViewExt, WebsiteDataManagerExtManual};
+
+        // Wry's `clear_all_browsing_data` passes an empty callback and ignores
+        // both errors and a missing data manager. Drive WebKitGTK directly and
+        // wait for the async completion so success means the data is gone.
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let dispatch = webview.with_webview(move |platform| {
+            let outcome = (|| -> Result<(), String> {
+                let webview = platform.inner();
+                let context = webview.context().ok_or_else(|| {
+                    "failed to access WebKit context; result is unknown".to_string()
+                })?;
+                let manager = context.website_data_manager().ok_or_else(|| {
+                    "failed to access WebKit website data manager; result is unknown".to_string()
+                })?;
+                let completed_tx = tx.clone();
+                manager.clear(
+                    webkit2gtk::WebsiteDataTypes::ALL,
+                    webkit2gtk::glib::TimeSpan::from_seconds(0),
+                    None::<&webkit2gtk::gio::Cancellable>,
+                    move |result| {
+                        let _ = completed_tx
+                            .send(result.map_err(|error| {
+                                format!("failed to clear browsing data: {error}")
+                            }));
+                    },
+                );
+                Ok(())
+            })();
+            if let Err(error) = outcome {
+                let _ = tx.send(Err(error));
+            }
+        });
+        dispatch.map_err(|error| format!("failed to dispatch browsing data clear: {error}"))?;
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT))
+        })
+        .await
+        .map_err(|error| format!("browsing data clear task failed: {error}"))?;
+        result?;
+        Ok(true)
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        // The clear command is only wired for desktop platforms with a verified
+        // native completion signal. On any other platform we cannot confirm the
+        // outcome, so report it explicitly instead of claiming success.
+        let _ = &webview;
+        Err(
+            "clearing browsing data is not supported on this platform; result is unknown"
+                .to_string(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        clear_data_recv_result, macos_version_supports_isolated_store, CLEAR_DATA_TIMEOUT,
+    };
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn isolated_store_requires_macos_14_or_newer() {
+        assert!(macos_version_supports_isolated_store("14.0"));
+        assert!(macos_version_supports_isolated_store("15.2.1"));
+        assert!(macos_version_supports_isolated_store("26.1"));
+    }
+
+    #[test]
+    fn isolated_store_rejects_older_or_unparseable_versions() {
+        assert!(!macos_version_supports_isolated_store("13.6.1"));
+        assert!(!macos_version_supports_isolated_store("10.15.7"));
+        assert!(!macos_version_supports_isolated_store(""));
+        assert!(!macos_version_supports_isolated_store("unknown"));
+    }
+
+    // The native branches all send their completion through an mpsc channel and
+    // resolve it through `clear_data_recv_result`. These tests exercise that
+    // contract on every platform (no macOS/Linux toolchain required to run them).
+
+    #[test]
+    fn delayed_native_completion_is_reported_after_it_arrives() {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        let start = Instant::now();
+        let producer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            let _ = tx.send(Ok(()));
+        });
+        let result = clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT));
+        producer.join().unwrap();
+        assert!(result.is_ok(), "delayed success must be reported");
+        assert!(
+            start.elapsed() >= Duration::from_millis(20),
+            "caller must wait for the native completion"
+        );
+    }
+
+    #[test]
+    fn native_failure_is_propagated_for_retry() {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        tx.send(Err(
+            "failed to clear browsing data: native error".to_string()
+        ))
+        .unwrap();
+        let error = clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT)).unwrap_err();
+        assert!(error.contains("native error"));
+    }
+
+    #[test]
+    fn missing_data_manager_error_is_propagated() {
+        // Mirrors the error a missing WebKit data manager / non-isolated store sends.
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        tx.send(Err(
+            "failed to access WebKit website data manager; result is unknown".to_string(),
+        ))
+        .unwrap();
+        let error = clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT)).unwrap_err();
+        assert!(error.contains("result is unknown"));
+    }
+
+    #[test]
+    fn timeout_is_reported_as_unknown_not_success() {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        let held = tx; // keep sender alive so the channel is not disconnected
+        let received = rx.recv_timeout(Duration::from_millis(10));
+        let error = clear_data_recv_result(received).unwrap_err();
+        assert!(error.contains("unknown"), "timeout must not claim success");
+        drop(held);
+    }
+
+    #[test]
+    fn disconnected_callback_is_reported_as_unknown() {
+        let (tx, rx) = mpsc::channel::<Result<(), String>>();
+        drop(tx);
+        let error = clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT)).unwrap_err();
+        assert!(error.contains("unknown"));
     }
 }

@@ -10,6 +10,7 @@ import {
   LayoutTemplate,
   MessageSquareShare,
   MonitorCog,
+  Compass,
   Mic,
   Palette,
   Plug,
@@ -46,6 +47,9 @@ import { WorkspaceModeSettingsCard } from './WorkspaceModeSettingsCard';
 const ComputerControlPage = lazy(() =>
   import('./ComputerControlSettings').then((m) => ({ default: m.ComputerControlPage })),
 );
+const BrowserSettingsPage = lazy(() =>
+  import('./BrowserSettings').then((m) => ({ default: m.BrowserSettingsPage })),
+);
 
 export type CodexSettingsTabId =
   | 'general'
@@ -56,6 +60,7 @@ export type CodexSettingsTabId =
   | 'channels'
   | 'mcp'
   | 'computer'
+  | 'browser'
   | 'updates'
   | 'window'
   | 'debug';
@@ -140,6 +145,13 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         desc: '管理 Agent 可操作的桌面应用、浏览器扩展通道与始终允许的应用',
         keywords: 'computer use control apps allowed browser extension chrome edge cua native messaging',
         icon: MonitorCog,
+      },
+      {
+        id: 'browser',
+        label: '浏览器',
+        desc: '内置浏览器的地址栏显示、浏览数据与持久化配置文件',
+        keywords: 'browser url address bar cookies cache clear data profile webview',
+        icon: Compass,
       },
     ],
   },
@@ -693,6 +705,12 @@ export function CodexSettingsWorkspace() {
           {activeTab === 'computer' && (
             <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
               <ComputerControlPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'browser' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <BrowserSettingsPage />
             </Suspense>
           )}
 

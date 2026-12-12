@@ -30,6 +30,8 @@ import {
   syncEmbeddedBrowser,
 } from '../../api/workbenchCommands';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { useBrowserSettingsStore } from '../../stores/useBrowserSettingsStore';
+import { formatOmniboxUrl } from '../../lib/omnibox';
 import type { RightTab } from '../../types/workbench';
 
 function normalizeNavigationInput(raw: string): string {
@@ -82,6 +84,7 @@ export function StandardBrowserSurface({
   const activeUrl = tab.url || 'https://github.com/dcc-mcp/dcc-mcp-desktop';
   const [addressInput, setAddressInput] = useState(activeUrl);
   const [addressFocused, setAddressFocused] = useState(false);
+  const showFullUrl = useBrowserSettingsStore((state) => state.showFullUrl);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [historyStack, setHistoryStack] = useState<string[]>([activeUrl]);
   const [historyIdx, setHistoryIdx] = useState(0);
@@ -330,9 +333,7 @@ export function StandardBrowserSurface({
     setReloadNonce((n) => n + 1);
   };
 
-  const displayOmnibox = addressFocused
-    ? addressInput
-    : addressInput.replace(/^https?:\/\//i, '').replace(/\/$/, '');
+  const displayOmnibox = formatOmniboxUrl(addressInput, addressFocused, showFullUrl);
 
   const isHttps = /^https:\/\//i.test(activeUrl);
 
