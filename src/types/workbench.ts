@@ -741,6 +741,13 @@ export interface SnapshotGateCheck {
   detail: string;
 }
 
+export interface ScriptDispatchResult {
+  action: 'notify' | 'agent' | 'webhook' | string;
+  delivered: boolean;
+  transport: string;
+  detail: string;
+}
+
 export interface BuddyIpcEvent {
   type:
     | 'orav'
@@ -750,7 +757,11 @@ export interface BuddyIpcEvent {
     | 'typing'
     | 'skin_changed'
     | 'locale_changed'
-    | 'agent_renamed';
+    | 'agent_renamed'
+    | 'script_automation_event'
+    | 'script_automation_notification'
+    | 'script_automation_agent_wakeup'
+    | 'script_automation_dispatch_result';
   phase?: OraPhase;
   skin?: VoxySkin;
   locale?: string;
@@ -759,6 +770,11 @@ export interface BuddyIpcEvent {
   command?: string;
   agent?: string;
   message?: string;
+  taskId?: string;
+  taskName?: string;
+  events?: Array<Record<string, unknown>>;
+  prompt?: string;
+  dispatch?: ScriptDispatchResult;
 }
 
 export interface PersonalEpisodeSummary {
