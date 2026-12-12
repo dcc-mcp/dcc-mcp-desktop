@@ -1,3 +1,4 @@
+import { isVoxySkin } from '../types/workbench';
 import { create } from 'zustand';
 import { resolveAgentHostSurface } from '@auroraview/agent-ui';
 import {
@@ -213,7 +214,7 @@ function loadPrefs(): PersistedPrefs {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as PersistedPrefs;
-    if (parsed.skin !== 'classic' && parsed.skin !== 'fold') {
+    if (!isVoxySkin(parsed.skin)) {
       delete parsed.skin;
     }
     return parsed;

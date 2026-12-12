@@ -1,3 +1,4 @@
+import { SettingsSwitch } from '../../../components/settings/SettingsSwitch';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppWindow, Globe, Compass, MonitorCog, RefreshCw, Trash2 } from 'lucide-react';
 import {
@@ -27,38 +28,6 @@ const ROW = 'flex items-center gap-3 px-4 py-3';
 
 function errorText(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
-}
-
-function Switch({
-  checked,
-  onChange,
-  label,
-  disabled,
-}: {
-  checked: boolean;
-  onChange: (next: boolean) => void;
-  label: string;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={`relative h-[20px] w-[34px] shrink-0 rounded-full transition-colors disabled:opacity-40 ${
-        checked ? 'bg-[var(--dcc-text)]' : 'bg-[var(--dcc-border-strong)]'
-      }`}
-    >
-      <span
-        className={`absolute top-[2px] h-[16px] w-[16px] rounded-full bg-[var(--dcc-canvas)] transition-all ${
-          checked ? 'left-[16px]' : 'left-[2px]'
-        }`}
-      />
-    </button>
-  );
 }
 
 /**
@@ -171,7 +140,7 @@ export function ComputerControlPage() {
               允许 Agent 查看并操作已授权的桌面应用。默认关闭,首次操作未授权应用时会先询问。
             </p>
           </div>
-          <Switch
+          <SettingsSwitch
             label="通用电脑操控"
             checked={settings.general_enabled}
             onChange={(next) => void persist({ ...settings, general_enabled: next })}
@@ -246,7 +215,7 @@ export function ComputerControlPage() {
                     </button>
                   </>
                 )}
-                <Switch
+                <SettingsSwitch
                   label={`${label} 控制`}
                   checked={settings[id].enabled}
                   disabled={!registered}

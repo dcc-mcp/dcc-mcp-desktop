@@ -1,3 +1,4 @@
+import { ConversationGallery } from '../../components/ConversationGallery';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -492,6 +493,7 @@ export function HybridComposer() {
   }, [pendingFeedRefs.length]);
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
     if (inlineMenu && inlineMenu.length > 0) {
       if (ev.key === 'ArrowDown') {
         ev.preventDefault();
@@ -1062,13 +1064,10 @@ export function HybridComposer() {
                   key={img.id}
                   className="relative h-[50px] w-[50px] shrink-0 rounded-[9px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)]"
                 >
-                  <img
-                    src={img.dataUrl}
-                    alt={img.name}
-                    className="h-full w-full rounded-[8px] object-cover"
-                  />
+                  <ConversationGallery compact pictures={[{ src: img.dataUrl, alt: img.name }]} />
                   <button
                     type="button"
+                    aria-label={'移除 ' + img.name}
                     onClick={() => removePendingImage(img.id)}
                     className="absolute -right-1.5 -top-1.5 grid h-[18px] w-[18px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)] hover:bg-[var(--dcc-failed)] hover:text-white"
                   >

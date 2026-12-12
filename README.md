@@ -1,12 +1,15 @@
 # DCC Buddy
 
-![DCC Buddy](public/branding/dcc-buddy-lockup-dark.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="public/branding/dcc-buddy-lockup-dark.svg">
+  <img alt="DCC Buddy" src="public/branding/dcc-buddy-lockup-light.svg" width="360">
+</picture>
 
 Cross-platform desktop client for the `dcc-mcp` ecosystem (repository: `dcc-mcp-desktop`). Built with Tauri v2, React, TypeScript, and a Rust shell for tray behavior, local gateway lifecycle, and companion status integration with [`agent-buddy`](https://github.com/dcc-mcp/agent-buddy).
 
 ## Brand assets
 
-Canonical Voxy logo sources are maintained in [`dcc-mcp/agent-buddy/brand`](https://github.com/dcc-mcp/agent-buddy/tree/main/brand) and mirrored here for desktop packaging:
+The [DCC-MCP artwork studio](https://github.com/dcc-mcp/artwork) supplies the Desktop symbol, the DCC Buddy edition lockup and ten local companion profiles. Builds use the checked-in Studio 0.2.0-rc.1 assets and never contact the artwork repository. Select a companion in Settings. The choice changes presentation only.
 
 - [DCC Buddy mark](public/branding/dcc-buddy-mark.svg) and [app icon](public/branding/dcc-buddy-app-icon.svg) for desktop, tray, favicon, README, and avatar surfaces.
 - [Light web lockup](public/branding/dcc-buddy-lockup-light.svg) and [dark web lockup](public/branding/dcc-buddy-lockup-dark.svg) for product headers.

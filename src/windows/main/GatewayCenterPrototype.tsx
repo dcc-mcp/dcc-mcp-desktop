@@ -275,7 +275,7 @@ function MagpieToggle({ checked, onChange, disabled = false, size = 'md' }) {
 function DccMcpGlyph({ size = 16 }) {
   return (
     <img
-      src="/branding/dcc-mcp-desktop-mark-transparent.svg"
+      src="/branding/dcc-mcp-desktop-mark.svg"
       alt=""
       aria-hidden="true"
       width={size}

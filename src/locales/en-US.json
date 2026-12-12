@@ -6,10 +6,26 @@
     "bcp47": "en-US"
   },
   "personas": {
-    "classic": "Classic Voxy",
-    "fold": "Fold Mochi",
-    "classicDesc": "Cyan voxel crown · Lead studio inspector",
-    "foldDesc": "Warm cream folded ears · Calm companion",
+    "classic": "L · Sugar Cube",
+    "classicDesc": "Code and debug",
+    "fold": "X · Fold",
+    "foldDesc": "Sketch and plan",
+    "chick": "C · Duck",
+    "chickDesc": "Listen for feedback",
+    "model": "Topology Cube",
+    "modelDesc": "Model topology",
+    "rig": "Joint Bean",
+    "rigDesc": "Rig joints",
+    "skin": "Brush Drop",
+    "skinDesc": "Paint skin weights",
+    "anim": "Frame Diamond",
+    "animDesc": "Time keyframes",
+    "param": "Dial",
+    "paramDesc": "Tune parameters",
+    "lookdev": "Light Drop",
+    "lookdevDesc": "Review shading and lighting",
+    "code": "Folded Strip",
+    "codeDesc": "Organize code and docs",
     "leadSuffix": "Lead"
   },
   "titlebar": {
@@ -37,7 +53,7 @@
     "voiceAndTheme": "Voice & Theme Brightness"
   },
   "sidebar": {
-    "switchPersonaHint": "Switch between official personas: Classic Voxy / Fold Mochi",
+    "switchPersonaHint": "Switch companion",
     "searchFilter": "Search sessions or agents",
     "searchPlaceholder": "Filter sessions, agents, or DCCs…",
     "newConversation": "New chat",
@@ -481,7 +497,7 @@
     "syncingBanner": "Syncing latest sessions & workspace…",
     "goodbyeTitle": "See you next time",
     "goodbyeSubtitle": "Saving Agent memory and shutting down local services…",
-    "goodbyeTitleOrb": "Orb is taking a break — see you next time"
+    "goodbyeTitleOrb": "Fold is taking a break. See you next time!"
   },
   "ringtone": {
     "title": "Call ringtone",
