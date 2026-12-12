@@ -106,6 +106,7 @@ function graphql(query, searchQuery, cursor) {
 function fetchOpenPullRequests() {
   const prs = [];
   let cursor = null;
+  let truncated = false;
   const searchQuery = `org:${org} is:pr is:open`;
   do {
     const search = graphql(QUERY, searchQuery, cursor);
@@ -123,17 +124,24 @@ function fetchOpenPullRequests() {
       if (prs.length >= MAX_PR) break;
     }
     cursor = search?.pageInfo?.hasNextPage ? search.pageInfo.endCursor : null;
+    if (prs.length >= MAX_PR && cursor) truncated = true;
   } while (cursor && prs.length < MAX_PR);
-  return prs;
+  // A truncated list cannot be used for closure detection: a tracked PR may have
+  // fallen past the cap rather than actually closed.
+  return { prs, verified: truncated ? 'truncated' : 'ok' };
 }
 
 // A failed merged-PR lookup must never be treated as "no merges": silently
 // returning [] can make every previously open PR look closed on the next poll.
 // Return an explicit verification status the caller can carry into its output.
-function fetchRecentlyMerged() {
+//
+// `since` is the last *successful* poll boundary persisted in state, not a fixed
+// one-hour window. If polling pauses for longer than an hour, a merge in that gap
+// is still inside the query range and is reported as `pr.merged` instead of being
+// misclassified as `pr.closed` after the fixed window ages out.
+function fetchRecentlyMerged(since) {
   // `merged:<=1h` is not a valid GitHub search qualifier and silently matches
   // nothing; use an absolute ISO timestamp instead. Sort inside the query string.
-  const since = new Date(Date.now() - 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
   const searchQuery = `org:${org} is:pr is:merged merged:>=${since} sort:updated-desc`;
   try {
     const prs = [];
@@ -161,7 +169,10 @@ function fetchRecentlyMerged() {
 }
 
 // Exported for the unit test so transitions can be checked without `gh`.
-export function detectTransitions(previous, openPrs, mergedPrs) {
+// `openComplete=false` means the open-PR page was truncated: skip closure
+// detection for that round and carry unseen entries forward unchanged, so a
+// tracked PR that merely fell past the cap is not misreported as closed.
+export function detectTransitions(previous, openPrs, mergedPrs, openComplete = true) {
   const next = {};
   const events = [];
   const signature = (pr) => `${pr.mergeable}|${pr.ci}`;
@@ -215,12 +226,17 @@ export function detectTransitions(previous, openPrs, mergedPrs) {
   }
 
   for (const key of Object.keys(previous)) {
+    if (key === '__meta') continue; // bookkeeping, not a PR
     if (!(key in next)) {
-      // A merged PR is a terminal *good* state, not a close alarm. It leaves the
-      // merged-search window after an hour, so skip it on every later poll —
-      // otherwise the poll right after `pr.merged` (and again on age-out) would
-      // misreport `pr.closed` for the very PR we just announced as merged.
+      // A merged PR is a terminal good state, not a close alarm; it ages out of
+      // the merged search window on later polls, so never re-report it as closed.
       if (previous[key].mergeable === 'MERGED') continue;
+      // When the open list was truncated we cannot know whether this PR closed or
+      // simply fell past the cap. Carry it forward silently and try again later.
+      if (!openComplete) {
+        next[key] = previous[key];
+        continue;
+      }
       events.push({
         type: 'pr.closed',
         pr: key,
@@ -246,35 +262,45 @@ function saveState(state) {
 }
 
 function main() {
-  let prs;
+  const previous = loadState();
+  let open;
   try {
-    prs = fetchOpenPullRequests();
+    open = fetchOpenPullRequests();
   } catch (error) {
     console.log(JSON.stringify({ status: 'error', message: String(error?.message ?? error) }));
     return;
   }
-  const merged = fetchRecentlyMerged();
-  if (merged.verified !== 'ok') {
-    // A failed or truncated merged-PR lookup is not evidence that nothing merged.
-    // Treating it as such would emit a false `pr.closed` for a just-merged PR (it
-    // vanishes from the open list but is missing from the incomplete merged list).
+  // Query merges since the last successful poll (not a fixed one-hour window) so a
+  // paused/truncated scheduler cannot let a merge age out unnoticed. On the very
+  // first run, fall back to a conservative one-hour window.
+  const fallbackSince = new Date(Date.now() - 60 * 60 * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const since = previous.__meta?.lastSuccessfulPoll || fallbackSince;
+  const merged = fetchRecentlyMerged(since);
+  if (merged.verified !== 'ok' || open.verified !== 'ok') {
+    // An incomplete open or merged lookup is not evidence that nothing changed.
     // Keep the last known-good state and ask for re-verification on the next poll.
+    const reason = merged.verified !== 'ok' ? merged.verified : open.verified;
     console.log(JSON.stringify({
       status: 'needs_verification',
-      reason: merged.verified,
+      reason,
       ...(merged.error ? { message: merged.error } : {}),
     }));
     return;
   }
-  const previous = loadState();
   const hadState = existsSync(stateFile);
-  const { next, events } = detectTransitions(previous, prs, merged.prs);
+  const { next, events } = detectTransitions(previous, open.prs, merged.prs, true);
+  // Advance the poll boundary only after a fully verified round.
+  next.__meta = { lastSuccessfulPoll: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') };
   saveState(next);
   if (!hadState || events.length === 0) {
-    console.log(JSON.stringify({ status: 'no_change', scanned: Object.keys(next).length }));
+    console.log(JSON.stringify({ status: 'no_change', scanned: Object.keys(next).length - 1 }));
     return;
   }
-  console.log(JSON.stringify({ status: 'events', scanned: Object.keys(next).length, events }));
+  console.log(JSON.stringify({
+    status: 'events',
+    scanned: Object.keys(next).length - 1,
+    events,
+  }));
 }
 
 // Run only as a script, never on import (the contract test imports detectTransitions).

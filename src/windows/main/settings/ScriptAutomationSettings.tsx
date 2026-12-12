@@ -19,6 +19,7 @@ import {
   getAutomationLogs,
   isScriptAutomationAvailable,
   listAutomations,
+  listDeliverableChannels,
   makeId,
   runAutomationNow,
   scheduleLabel,
@@ -27,13 +28,13 @@ import {
   upsertAutomation,
   ZERO_TOKEN_COST,
   type AutomationSnapshot,
+  type DeliverableChannel,
   type OnEventAction,
   type RunLog,
   type ScriptSchedule,
   type ScriptTaskConfig,
   type StoredTask,
 } from '../../../api/scriptAutomationClient';
-import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 
 const CARD = 'rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]';
 const MUTED = 'text-[var(--dcc-muted)]';
@@ -160,7 +161,10 @@ function durationLabel(ms: number): string {
  */
 export function ScriptAutomationSettings() {
   const available = isScriptAutomationAvailable();
-  const botBindings = useWorkbenchStore((s) => s.botBindings);
+  // Only channels the native dispatcher can resolve are offered. The workbench
+  // store includes synthetic CueMesh channels with no local binding record, which
+  // can never receive a delivery and would silently fail if selected.
+  const [channels, setChannels] = useState<DeliverableChannel[]>([]);
   const [snapshot, setSnapshot] = useState<AutomationSnapshot>({
     tasks: [],
     events: [],
@@ -178,7 +182,12 @@ export function ScriptAutomationSettings() {
   const refresh = useCallback(async () => {
     if (!available) return;
     try {
-      setSnapshot(await listAutomations());
+      const [snapshotData, channelData] = await Promise.all([
+        listAutomations(),
+        listDeliverableChannels(),
+      ]);
+      setSnapshot(snapshotData);
+      setChannels(channelData);
       setError(null);
     } catch (cause) {
       setError(errorText(cause));
@@ -438,23 +447,23 @@ export function ScriptAutomationSettings() {
                 <span className={MUTED}>
                   默认仅本机通知。仅在下方显式选择通道后才向外部发送（不会广播给全部机器人）。
                 </span>
-                {botBindings.length === 0 ? (
-                  <span className={MUTED}>未配置外部通道，将只在本机通知。</span>
+                {channels.length === 0 ? (
+                  <span className={MUTED}>未配置可投递的外部通道，将只在本机通知。</span>
                 ) : (
                   <div className="flex flex-wrap gap-2">
-                    {botBindings.map((binding) => {
+                    {channels.map((channel) => {
                       const channelIds = draft.onEvent.kind === 'notify' ? draft.onEvent.channelIds ?? [] : [];
-                      const selected = channelIds.includes(binding.id);
+                      const selected = channelIds.includes(channel.id);
                       return (
                         <button
-                          key={binding.id}
+                          key={channel.id}
                           type="button"
                           aria-pressed={selected}
                           onClick={() => {
                             if (draft.onEvent.kind !== 'notify') return;
                             const next = selected
-                              ? channelIds.filter((id) => id !== binding.id)
-                              : [...channelIds, binding.id];
+                              ? channelIds.filter((id) => id !== channel.id)
+                              : [...channelIds, channel.id];
                             setDraft({ ...draft, onEvent: { kind: 'notify', channelIds: next } });
                           }}
                           className={`rounded-full border px-2.5 py-1 text-[11px] ${
@@ -463,7 +472,7 @@ export function ScriptAutomationSettings() {
                               : 'border-[var(--dcc-border-strong)] text-[var(--dcc-text)]'
                           }`}
                         >
-                          {binding.botName || binding.platform}
+                          {channel.label}
                         </button>
                       );
                     })}

@@ -86,6 +86,12 @@ export interface ScriptEvent {
   [key: string]: unknown;
 }
 
+/** A channel the native runtime can resolve for external delivery. */
+export interface DeliverableChannel {
+  id: string;
+  label: string;
+}
+
 export const ZERO_TOKEN_COST = 0;
 
 export function isScriptAutomationAvailable(): boolean {
@@ -146,4 +152,10 @@ export function runAutomationNow(id: string): Promise<RunLog> {
 
 export function getAutomationLogs(id: string, limit = 20): Promise<TaskLogs> {
   return invoke<TaskLogs>('script_automation_logs', { id, limit });
+}
+
+/** Channels that external notification delivery can actually resolve at runtime. */
+export function listDeliverableChannels(): Promise<DeliverableChannel[]> {
+  if (!isScriptAutomationAvailable()) return Promise.resolve([]);
+  return invoke<DeliverableChannel[]>('script_automation_channels');
 }

@@ -27,11 +27,22 @@ const STORE_FILE: &str = "script-automations.json";
 const MAX_LOGS_PER_TASK: usize = 50;
 const MAX_EVENTS: usize = 200;
 const MAX_OUTPUT_CHARS: usize = 2_000;
+/// Hard cap on raw stdout/stderr retained per stream. Drain threads keep reading
+/// past this point (so a chatty child never blocks on a full pipe) but discard the
+/// excess, bounding memory even for verbose or runaway scripts.
+const MAX_CAPTURE_BYTES: usize = 512 * 1024;
+const MAX_EVENTS_PER_RUN: usize = 50;
+const MAX_EVENT_PAYLOAD_CHARS: usize = 2_000;
+const CAPTURE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const TICK_MS: u64 = 1_000;
 pub const TOKEN_COST_PER_POLL: u64 = 0;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "kind"
+)]
 pub enum Schedule {
     Interval { interval_secs: u64 },
     Cron { expr: String },
@@ -188,10 +199,71 @@ pub struct TaskLogs {
     pub logs: Vec<RunLog>,
 }
 
+/// Tracks *running child processes* separately from the persisted runtime state.
+/// The UI state string ("idle"/"running"/"paused"/"error") is a display concern and
+/// gets rewritten by `set_enabled`; single-flight and shutdown must key off this
+/// live registry instead, and reserve atomically under one lock.
+#[derive(Default)]
+struct ActiveRuns {
+    /// Number of live runs per task id (honours `single_flight = false`).
+    counts: HashMap<String, usize>,
+    /// Shared child handles so `shutdown` can reap every active process.
+    children: HashMap<u64, Arc<Mutex<Option<Child>>>>,
+    next_id: u64,
+}
+
+impl ActiveRuns {
+    /// Atomically check-and-reserve a run slot. Returns a unique run id on success.
+    fn reserve(&mut self, task_id: &str, single_flight: bool) -> Option<u64> {
+        let count = self.counts.get(task_id).copied().unwrap_or(0);
+        if single_flight && count > 0 {
+            return None;
+        }
+        self.counts.insert(task_id.to_string(), count + 1);
+        self.next_id = self.next_id.wrapping_add(1);
+        Some(self.next_id)
+    }
+
+    fn register_child(&mut self, run_id: u64, handle: Arc<Mutex<Option<Child>>>) {
+        self.children.insert(run_id, handle);
+    }
+
+    fn release(&mut self, task_id: &str, run_id: u64) {
+        self.children.remove(&run_id);
+        let count = self.counts.get(task_id).copied().unwrap_or(1);
+        if count <= 1 {
+            self.counts.remove(task_id);
+        } else {
+            self.counts.insert(task_id.to_string(), count - 1);
+        }
+    }
+
+    #[cfg(test)]
+    fn count(&self, task_id: &str) -> usize {
+        self.counts.get(task_id).copied().unwrap_or(0)
+    }
+}
+
 pub struct ScriptAutomationRuntime {
     state: Arc<Mutex<Store>>,
+    active: Arc<Mutex<ActiveRuns>>,
     app: AppHandle<Wry>,
     stop: Arc<AtomicBool>,
+}
+
+/// Releases a reserved run slot and its child handle on every exit path.
+struct ActiveRunGuard {
+    runtime: Arc<ScriptAutomationRuntime>,
+    task_id: String,
+    run_id: u64,
+}
+
+impl Drop for ActiveRunGuard {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.runtime.active.lock() {
+            active.release(&self.task_id, self.run_id);
+        }
+    }
 }
 
 fn data_dir() -> PathBuf {
@@ -480,8 +552,31 @@ pub fn validate_task(config: &ScriptTaskConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// Cap both the number and serialized size of parsed events. The drain threads
+/// already bound raw capture bytes; this second bound keeps structured events from
+/// inflating run logs, the recent-event ring and the persisted state.
+fn bound_events(events: Vec<Value>) -> Vec<Value> {
+    events
+        .into_iter()
+        .take(MAX_EVENTS_PER_RUN)
+        .map(|event| {
+            let size = event.to_string().chars().count();
+            if size > MAX_EVENT_PAYLOAD_CHARS {
+                json!({
+                    "type": "script.output.truncated",
+                    "originalChars": size,
+                })
+            } else {
+                event
+            }
+        })
+        .collect()
+}
+
 /// Parses the structured stdout protocol. Empty output and `no_change` mean silence.
 /// A JSON object with `events` carries the events; a bare JSON array is accepted too.
+/// Silent statuses (`no_change`, `ok`, `needs_verification`) always win over a
+/// stray `events` array so an incomplete run can never wake a downstream consumer.
 pub fn parse_script_output(stdout: &str, stderr: &str) -> (Vec<Value>, String) {
     let trimmed = stdout.trim();
     let mut events = Vec::new();
@@ -502,24 +597,32 @@ pub fn parse_script_output(stdout: &str, stderr: &str) -> (Vec<Value>, String) {
                         .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_ascii_lowercase();
-                    if status == "events" {
-                        if let Some(items) = map.get("events").and_then(Value::as_array) {
-                            events.extend(items.iter().cloned());
+                    // Silent statuses take precedence over any `events` array. A
+                    // custom script must not wake a downstream consumer just because
+                    // it left a stale events field on a no-op or incomplete run.
+                    match status.as_str() {
+                        "needs_verification" => {
+                            // The watcher could not fully verify merges this poll. Keep
+                            // it silent: no downstream notification/Agent wakeup on an
+                            // incomplete result, but surface why in the run summary.
+                            summary = format!("verification incomplete: {value}");
                         }
-                    } else if let Some(items) = map.get("events").and_then(Value::as_array) {
-                        events.extend(items.iter().cloned());
-                    } else if status == "no_change" || status == "ok" {
-                        events.clear();
-                    } else if status == "needs_verification" {
-                        // The watcher could not fully verify merges this poll. Keep it
-                        // silent: no downstream notification/Agent wakeup on an
-                        // incomplete result, but surface why in the run summary.
-                        events.clear();
-                        summary = format!("verification incomplete: {value}");
-                    } else if status == "error" {
-                        summary = format!("script error: {value}");
-                    } else {
-                        events.push(json!({ "type": "script.output", "payload": value }));
+                        "error" => {
+                            summary = format!("script error: {value}");
+                        }
+                        "no_change" | "ok" => {}
+                        "events" => {
+                            if let Some(items) = map.get("events").and_then(Value::as_array) {
+                                events.extend(items.iter().cloned());
+                            }
+                        }
+                        _ => {
+                            // Unknown status with no explicit events field: surface the
+                            // whole payload as a single diagnostic event.
+                            if !map.contains_key("events") {
+                                events.push(json!({ "type": "script.output", "payload": value }));
+                            }
+                        }
                     }
                 }
                 Value::Null => {}
@@ -541,7 +644,7 @@ pub fn parse_script_output(stdout: &str, stderr: &str) -> (Vec<Value>, String) {
         summary = summary.chars().take(MAX_OUTPUT_CHARS).collect();
         summary.push_str("\n... truncated");
     }
-    (events, summary)
+    (bound_events(events), summary)
 }
 
 /// Captured result of running a script child process to completion (or timeout).
@@ -552,6 +655,39 @@ struct RunOutcome {
     stderr: String,
     timed_out: bool,
     wait_error: Option<String>,
+    /// True when a drain thread did not deliver its buffer before the deadline —
+    /// e.g. the child exited but a grandchild still holds the pipe open. The bytes
+    /// read so far are preserved, but the run must be treated as a failure rather
+    /// than a clean, complete capture.
+    capture_incomplete: bool,
+    /// True when more bytes were produced than `MAX_CAPTURE_BYTES` and the excess
+    /// was intentionally discarded.
+    output_truncated: bool,
+}
+
+/// Drain one child pipe into a bounded buffer. Reading continues past the cap (so
+/// the child never blocks on a full pipe); only retention stops at the cap.
+fn drain_bounded<R: Read>(mut reader: R, tx: mpsc::Sender<(Vec<u8>, bool)>) {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 8 * 1024];
+    let mut truncated = false;
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if buffer.len() + n <= MAX_CAPTURE_BYTES {
+                    buffer.extend_from_slice(&chunk[..n]);
+                } else {
+                    let room = MAX_CAPTURE_BYTES.saturating_sub(buffer.len());
+                    if room > 0 {
+                        buffer.extend_from_slice(&chunk[..room]);
+                    }
+                    truncated = true;
+                }
+            }
+        }
+    }
+    let _ = tx.send((buffer, truncated));
 }
 
 /// Run a child to completion while draining both pipes on separate threads.
@@ -559,70 +695,130 @@ struct RunOutcome {
 /// Reading stdout/stderr only after `try_wait()` reports exit is a deadlock trap:
 /// a chatty script fills the OS pipe buffer, blocks on its next write, and never
 /// exits, so the timeout fires and a healthy run is misreported as an error.
-fn run_child_with_output(mut child: Child, timeout: Duration) -> RunOutcome {
-    let stdout_handle = child.stdout.take();
-    let stderr_handle = child.stderr.take();
+fn run_child_with_output(child: Arc<Mutex<Option<Child>>>, timeout: Duration) -> RunOutcome {
+    // Take the pipes while the child handle is locked briefly; the handle stays
+    // registered so `shutdown()` can kill/wait on the process concurrently.
+    let (stdout_handle, stderr_handle) = {
+        let mut guard = match child.lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                return RunOutcome {
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: false,
+                    wait_error: Some("child handle lock poisoned".to_string()),
+                    capture_incomplete: true,
+                    output_truncated: false,
+                }
+            }
+        };
+        let process = match guard.as_mut() {
+            Some(process) => process,
+            None => {
+                return RunOutcome {
+                    exit_code: None,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    timed_out: false,
+                    wait_error: Some("child was reaped before run".to_string()),
+                    capture_incomplete: true,
+                    output_truncated: false,
+                }
+            }
+        };
+        (process.stdout.take(), process.stderr.take())
+    };
     let (tx_out, rx_out) = mpsc::channel();
     let (tx_err, rx_err) = mpsc::channel();
 
     thread::spawn(move || {
-        let mut buffer = Vec::new();
-        if let Some(mut out) = stdout_handle {
-            let _ = out.read_to_end(&mut buffer);
+        if let Some(out) = stdout_handle {
+            drain_bounded(out, tx_out);
+        } else {
+            let _ = tx_out.send((Vec::new(), false));
         }
-        let _ = tx_out.send(buffer);
     });
     thread::spawn(move || {
-        let mut buffer = Vec::new();
-        if let Some(mut err) = stderr_handle {
-            let _ = err.read_to_end(&mut buffer);
+        if let Some(err) = stderr_handle {
+            drain_bounded(err, tx_err);
+        } else {
+            let _ = tx_err.send((Vec::new(), false));
         }
-        let _ = tx_err.send(buffer);
     });
 
     let started = Instant::now();
     let mut timed_out = false;
     let mut wait_error = None;
     let mut exit_code = None;
+    // A shutdown (or timeout) may have reaped the child already; treat that as a
+    // failed run rather than a clean one.
+    let mut reaped_externally = false;
     loop {
-        match child.try_wait() {
+        let poll = child
+            .lock()
+            .map_err(|_| "child handle lock poisoned".to_string())
+            .and_then(|mut guard| match guard.as_mut() {
+                Some(process) => process.try_wait().map_err(|error| error.to_string()),
+                None => {
+                    reaped_externally = true;
+                    Ok(None)
+                }
+            });
+        match poll {
             Ok(Some(status)) => {
                 exit_code = status.code();
+                break;
+            }
+            Ok(None) if reaped_externally => {
+                wait_error = Some("child was reaped during shutdown".to_string());
                 break;
             }
             Ok(None) => {
                 if started.elapsed() >= timeout {
                     timed_out = true;
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    if let Ok(mut guard) = child.lock() {
+                        if let Some(process) = guard.as_mut() {
+                            let _ = process.kill();
+                            let _ = process.wait();
+                            *guard = None;
+                        }
+                    }
                     break;
                 }
                 thread::sleep(Duration::from_millis(20));
             }
             Err(error) => {
-                wait_error = Some(error.to_string());
-                let _ = child.kill();
-                let _ = child.wait();
+                wait_error = Some(error);
+                if let Ok(mut guard) = child.lock() {
+                    if let Some(process) = guard.as_mut() {
+                        let _ = process.kill();
+                        let _ = process.wait();
+                        *guard = None;
+                    }
+                }
                 break;
             }
         }
     }
 
-    // Killing the child closes its pipe writers, so the drain threads finish
-    // promptly. A bounded wait keeps a stray grandchild holding a pipe from
-    // hanging the scheduler.
-    let stdout = rx_out
-        .recv_timeout(Duration::from_secs(2))
-        .unwrap_or_default();
-    let stderr = rx_err
-        .recv_timeout(Duration::from_secs(2))
-        .unwrap_or_default();
+    // Killing the child closes its pipe writers, so the drain threads normally
+    // finish promptly. A stray grandchild can keep a pipe open past the deadline;
+    // in that case we keep whatever bytes arrived but mark the capture incomplete
+    // rather than silently treating missing output as an empty, successful run.
+    let out = rx_out.recv_timeout(CAPTURE_DRAIN_TIMEOUT);
+    let err = rx_err.recv_timeout(CAPTURE_DRAIN_TIMEOUT);
+    let capture_incomplete = out.is_err() || err.is_err();
+    let (stdout_bytes, stdout_truncated) = out.unwrap_or_default();
+    let (stderr_bytes, stderr_truncated) = err.unwrap_or_default();
     RunOutcome {
         exit_code,
-        stdout: String::from_utf8_lossy(&stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&stderr).into_owned(),
+        stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
         timed_out,
         wait_error,
+        capture_incomplete,
+        output_truncated: stdout_truncated || stderr_truncated,
     }
 }
 
@@ -651,6 +847,9 @@ fn classify_run(run: &RunOutcome, timeout_secs: u64) -> (Vec<Value>, String, &'s
         Some(format!("timed out after {timeout_secs}s"))
     } else if let Some(error) = &run.wait_error {
         Some(format!("failed to wait for script: {error}"))
+    } else if run.capture_incomplete {
+        // Missing output means we cannot trust the run's events. Do not route them.
+        Some("child output capture was incomplete".to_string())
     } else if script_reported_error(&run.stdout) {
         Some("script returned an error status".to_string())
     } else if run.exit_code.is_some_and(|code| code != 0) {
@@ -661,6 +860,9 @@ fn classify_run(run: &RunOutcome, timeout_secs: u64) -> (Vec<Value>, String, &'s
     } else {
         None
     };
+    if reason.is_none() && run.output_truncated {
+        summary.push_str("\noutput exceeded capture limit; excess discarded");
+    }
 
     if let Some(reason) = reason {
         summary = format!("{summary}\n{reason}");
@@ -833,6 +1035,7 @@ impl ScriptAutomationRuntime {
     pub fn new(app: AppHandle<Wry>) -> Arc<Self> {
         Arc::new(Self {
             state: Arc::new(Mutex::new(load_store())),
+            active: Arc::new(Mutex::new(ActiveRuns::default())),
             app,
             stop: Arc::new(AtomicBool::new(false)),
         })
@@ -843,18 +1046,31 @@ impl ScriptAutomationRuntime {
         thread::spawn(move || {
             while !runtime.stop.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(TICK_MS));
-                let due = {
-                    let state = match runtime.state.lock() {
+                if runtime.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut due = Vec::new();
+                {
+                    let mut state = match runtime.state.lock() {
                         Ok(state) => state,
                         Err(_) => continue,
                     };
                     let now = Utc::now();
                     let minute_key = now.format("%Y-%m-%dT%H:%M").to_string();
-                    let mut due = Vec::new();
-                    for task in state.tasks.iter().filter(|task| task.config.enabled) {
-                        if task.runtime.state == "running" && task.config.single_flight {
-                            continue;
-                        }
+                    let mut active = match runtime.active.lock() {
+                        Ok(active) => active,
+                        Err(_) => continue,
+                    };
+                    for task in state.tasks.iter_mut().filter(|task| task.config.enabled) {
+                        // Reserve inside the same critical section that reads the
+                        // schedule, and reuse the already-held `state` guard for the
+                        // display state. Re-locking `state` mid-tick used to deadlock
+                        // this whole thread.
+                        let run_id =
+                            match active.reserve(&task.config.id, task.config.single_flight) {
+                                Some(id) => id,
+                                None => continue,
+                            };
                         let ready = match &task.config.schedule {
                             Schedule::Interval { interval_secs } => task
                                 .runtime
@@ -873,34 +1089,43 @@ impl ScriptAutomationRuntime {
                                 })
                                 .unwrap_or(false),
                         };
-                        if ready {
-                            due.push(task.clone());
+                        if !ready {
+                            active.release(&task.config.id, run_id);
+                            continue;
                         }
+                        task.runtime.state = "running".to_string();
+                        task.runtime.last_due_key = Some(minute_key.clone());
+                        due.push((task.clone(), run_id));
                     }
-                    for task in &due {
-                        if let Ok(mut state) = runtime.state.lock() {
-                            if let Some(stored) = state
-                                .tasks
-                                .iter_mut()
-                                .find(|item| item.config.id == task.config.id)
-                            {
-                                stored.runtime.state = "running".to_string();
-                                stored.runtime.last_due_key = Some(minute_key.clone());
-                            }
-                        }
-                    }
-                    due
-                };
-                for task in due {
+                    let _ = persist(&state);
+                }
+                for (task, run_id) in due {
                     let runtime = Arc::clone(&runtime);
-                    thread::spawn(move || runtime.execute(task));
+                    thread::spawn(move || runtime.execute(task, run_id));
                 }
             }
         })
     }
 
+    /// Stop accepting new work and terminate/reap every active child process.
+    /// `main.rs` calls this on exit alongside the other subsystem shutdowns.
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        let handles = self
+            .active
+            .lock()
+            .map(|active| active.children.values().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for handle in handles {
+            if let Ok(mut child) = handle.lock() {
+                if let Some(process) = child.as_mut() {
+                    let _ = process.kill();
+                    // Reap here so no zombie survives the exit path.
+                    let _ = process.wait();
+                    *child = None;
+                }
+            }
+        }
     }
 
     pub fn list(&self) -> AutomationSnapshot {
@@ -914,7 +1139,12 @@ impl ScriptAutomationRuntime {
 
     pub fn upsert(&self, config: ScriptTaskConfig) -> Result<AutomationSnapshot, String> {
         validate_task(&config)?;
-        let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        // Build the candidate off to the side and persist it BEFORE publishing to
+        // the live store, so a disk failure leaves in-memory state unchanged. The
+        // guard stays held across the whole read-modify-persist-publish sequence so
+        // concurrent scheduler updates cannot be overwritten by the swap.
+        let mut guard = self.state.lock().map_err(|error| error.to_string())?;
+        let mut state = guard.clone();
         if let Some(existing) = state
             .tasks
             .iter_mut()
@@ -934,20 +1164,26 @@ impl ScriptAutomationRuntime {
             });
         }
         persist(&state)?;
+        *guard = state.clone();
+        drop(guard);
         Ok(snapshot(&state, !self.stop.load(Ordering::Relaxed)))
     }
 
     pub fn remove(&self, id: &str) -> Result<AutomationSnapshot, String> {
-        let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        let mut guard = self.state.lock().map_err(|error| error.to_string())?;
+        let mut state = guard.clone();
         state.tasks.retain(|task| task.config.id != id);
         state.logs.remove(id);
         state.events.retain(|event| event.task_id != id);
         persist(&state)?;
+        *guard = state.clone();
+        drop(guard);
         Ok(snapshot(&state, !self.stop.load(Ordering::Relaxed)))
     }
 
     pub fn set_enabled(&self, id: &str, enabled: bool) -> Result<AutomationSnapshot, String> {
-        let mut state = self.state.lock().map_err(|error| error.to_string())?;
+        let mut guard = self.state.lock().map_err(|error| error.to_string())?;
+        let mut state = guard.clone();
         let task = state
             .tasks
             .iter_mut()
@@ -961,18 +1197,9 @@ impl ScriptAutomationRuntime {
             task.runtime.last_run_at = None;
         }
         persist(&state)?;
+        *guard = state.clone();
+        drop(guard);
         Ok(snapshot(&state, !self.stop.load(Ordering::Relaxed)))
-    }
-
-    pub fn task(&self, id: &str) -> Result<StoredTask, String> {
-        self.state
-            .lock()
-            .map_err(|error| error.to_string())?
-            .tasks
-            .iter()
-            .find(|task| task.config.id == id)
-            .cloned()
-            .ok_or_else(|| format!("unknown automation: {id}"))
     }
 
     pub fn logs(&self, id: &str, limit: usize) -> TaskLogs {
@@ -992,28 +1219,49 @@ impl ScriptAutomationRuntime {
     }
 
     pub fn run_now(self: &Arc<Self>, id: String) -> Result<RunLog, String> {
-        let task = self.task(&id)?;
-        if task.runtime.state == "running" {
-            return Err("automation is already running".to_string());
-        }
+        // Check the real active-process registry, not the display state (which a
+        // pause can flip to "paused" while a child is still running). Reserve the
+        // slot atomically so two concurrent Run Now calls cannot both start.
+        let task = {
+            let state = self.state.lock().map_err(|error| error.to_string())?;
+            state
+                .tasks
+                .iter()
+                .find(|item| item.config.id == id)
+                .cloned()
+                .ok_or_else(|| format!("unknown automation: {id}"))?
+        };
+        let run_id = {
+            let mut active = self.active.lock().map_err(|error| error.to_string())?;
+            active
+                .reserve(&id, task.config.single_flight)
+                .ok_or_else(|| "automation is already running".to_string())?
+        };
         {
             let mut state = self.state.lock().map_err(|error| error.to_string())?;
-            if let Some(stored) = state
-                .tasks
-                .iter_mut()
-                .find(|item| item.config.id == task.config.id)
-            {
+            if let Some(stored) = state.tasks.iter_mut().find(|item| item.config.id == id) {
                 stored.runtime.state = "running".to_string();
             }
         }
-        Ok(self.execute(task))
+        Ok(self.execute(task, run_id))
     }
 
-    fn execute(self: &Arc<Self>, task: StoredTask) -> RunLog {
+    fn execute(self: &Arc<Self>, task: StoredTask, run_id: u64) -> RunLog {
         let started = Instant::now();
         let started_at = Utc::now().to_rfc3339();
         let id = task.config.id.clone();
         let name = task.config.name.clone();
+        // Bind the event route at admission. A config edit (e.g. switching Log only
+        // to Webhook, or revoking a channel) during the child run must not change
+        // where this run's output is delivered.
+        let on_event = task.config.on_event.clone();
+        // Ensure the reservation is released on every exit path (including ?-free
+        // early returns) exactly once.
+        let release = ActiveRunGuard {
+            runtime: Arc::clone(&self),
+            task_id: id.clone(),
+            run_id,
+        };
         let (program, args) = match resolve_program(&task.config) {
             Ok(parts) => parts,
             Err(error) => return self.finish(task, &started_at, 0, "error", &error, Vec::new()),
@@ -1047,14 +1295,24 @@ impl ScriptAutomationRuntime {
                 )
             }
         };
+        // Publish a shared handle so `shutdown()` can kill and reap this process
+        // even while the drain loop polls it on this thread.
+        let child_handle: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
+        if let Ok(mut active) = self.active.lock() {
+            active.register_child(run_id, Arc::clone(&child_handle));
+        }
         let timeout = Duration::from_secs(task.config.timeout_secs.max(1));
         // Drain stdout/stderr on dedicated threads *while* the child runs. The
         // previous implementation only called `wait_with_output()` after
         // `try_wait()` reported exit, so a chatty script could fill the OS pipe
         // buffer, block on write, and never exit -> a spurious timeout.
-        let run = run_child_with_output(child, timeout);
+        let run = run_child_with_output(Arc::clone(&child_handle), timeout);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let (events, summary, status) = classify_run(&run, task.config.timeout_secs);
+        // Only successful runs route events. A failed/incomplete run keeps its
+        // parsed events in the diagnostic log but must never wake an Agent or
+        // send a webhook — a broken script is not a detected change.
+        let should_route = status == "ok" && !events.is_empty();
         let log = self.finish(
             task,
             &started_at,
@@ -1063,9 +1321,10 @@ impl ScriptAutomationRuntime {
             &summary,
             events.clone(),
         );
-        if !events.is_empty() {
-            self.route_events(&id, &name, &events);
+        if should_route {
+            self.route_events(&id, &name, &events, &on_event);
         }
+        drop(release);
         log
     }
 
@@ -1124,7 +1383,13 @@ impl ScriptAutomationRuntime {
         log
     }
 
-    fn route_events(&self, task_id: &str, task_name: &str, events: &[Value]) {
+    fn route_events(
+        &self,
+        task_id: &str,
+        task_name: &str,
+        events: &[Value],
+        action: &OnEventAction,
+    ) {
         let received_at = Utc::now().to_rfc3339();
         let records: Vec<EventRecord> = events
             .iter()
@@ -1156,21 +1421,10 @@ impl ScriptAutomationRuntime {
                 let _ = persist(&state);
             }
         }
-        let action = {
-            self.state
-                .lock()
-                .ok()
-                .and_then(|state| {
-                    state
-                        .tasks
-                        .iter()
-                        .find(|task| task.config.id == task_id)
-                        .map(|task| task.config.on_event.clone())
-                })
-                .unwrap_or(OnEventAction::Log)
-        };
+        // Use the route captured at admission, never the live config: a channel
+        // revoked or a URL changed mid-run cannot redirect/suppress this delivery.
         let dispatch = match action {
-            OnEventAction::Notify { ref channel_ids } => {
+            OnEventAction::Notify { channel_ids } => {
                 // Local desktop notification by default; external channels only
                 // for explicitly selected bindings. Emit a result the UI consumes.
                 let result = dispatch_notification(events, channel_ids);
@@ -1189,7 +1443,7 @@ impl ScriptAutomationRuntime {
                 Some(result)
             }
             OnEventAction::Agent { prompt_prefix } => {
-                let result = dispatch_agent_wakeup(&prompt_prefix, events);
+                let result = dispatch_agent_wakeup(prompt_prefix, events);
                 self.app
                     .emit(
                         "buddy-event",
@@ -1212,7 +1466,7 @@ impl ScriptAutomationRuntime {
                     .ok()
                     .and_then(|client| {
                         client
-                            .post(&url)
+                            .post(url)
                             .json(&json!({
                                 "taskId": task_id,
                                 "taskName": task_name,
@@ -1245,6 +1499,31 @@ impl ScriptAutomationRuntime {
                 .ok();
         }
     }
+}
+
+/// A notification channel the Rust runtime can actually resolve for delivery.
+/// Only these should be offered in the selector: a synthetic CueMesh channel that
+/// has no record in `load_bot_bindings_local()` can never be delivered to.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliverableChannel {
+    pub id: String,
+    pub label: String,
+}
+
+fn deliverable_channels() -> Vec<DeliverableChannel> {
+    crate::feed_engine::load_bot_bindings_local()
+        .into_iter()
+        .filter(|binding| binding.enabled)
+        .map(|binding| DeliverableChannel {
+            id: binding.id.clone(),
+            label: if binding.bot_name.trim().is_empty() {
+                binding.platform.clone()
+            } else {
+                binding.bot_name.clone()
+            },
+        })
+        .collect()
 }
 
 fn parse_timestamp(value: &str) -> Option<chrono::DateTime<Utc>> {
@@ -1305,6 +1584,12 @@ pub fn script_automation_logs(
     runtime: tauri::State<'_, Arc<ScriptAutomationRuntime>>,
 ) -> TaskLogs {
     runtime.logs(&id, limit.unwrap_or(20))
+}
+
+/// Channels that external notification delivery can actually resolve at runtime.
+#[tauri::command]
+pub fn script_automation_channels() -> Vec<DeliverableChannel> {
+    deliverable_channels()
 }
 
 #[cfg(test)]
@@ -1370,6 +1655,8 @@ mod tests {
             stderr: String::new(),
             timed_out: false,
             wait_error: None,
+            capture_incomplete: false,
+            output_truncated: false,
         };
 
         // Healthy exit stays ok.
@@ -1406,11 +1693,21 @@ mod tests {
 
         let wait = RunOutcome {
             wait_error: Some("wait failed".into()),
-            ..base
+            ..base.clone()
         };
         let (_, summary, status) = classify_run(&wait, 30);
         assert_eq!(status, "error");
         assert!(summary.contains("failed to wait for script"));
+
+        // Incomplete capture (e.g. a grandchild still holds the pipe) must be a
+        // failure, even with a zero exit and staged events in stdout.
+        let incomplete = RunOutcome {
+            stdout: r#"{"status":"events","events":[{"type":"ci.failed"}]}"#.to_string(),
+            capture_incomplete: true,
+            ..base.clone()
+        };
+        let (_, _, status) = classify_run(&incomplete, 30);
+        assert_eq!(status, "error");
     }
 
     #[test]
@@ -1428,11 +1725,16 @@ mod tests {
         // Python may not be on PATH on every CI image; the deadlock-free logic
         // is still covered by the pure `classify_run` tests above.
         let Ok(child) = spawned else { return };
-        let outcome = run_child_with_output(child, Duration::from_secs(20));
+        let handle: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
+        let outcome = run_child_with_output(handle, Duration::from_secs(20));
         assert!(!outcome.timed_out, "chatty script must not time out");
         assert_eq!(outcome.exit_code, Some(0));
+        assert!(!outcome.capture_incomplete);
+        // The drain keeps reading past the OS pipe buffer so the child never
+        // blocks; this run is well below the retention cap and stays complete.
         assert!(outcome.stdout.len() > 64 * 1024);
         assert!(outcome.stderr.len() > 64 * 1024);
+        assert!(!outcome.output_truncated);
     }
 
     #[test]
@@ -1539,5 +1841,108 @@ mod tests {
         } else {
             assert_eq!(program, "scripts/watch.ps1");
         }
+    }
+
+    #[test]
+    fn schedule_round_trips_camel_case_fields_from_the_frontend() {
+        // The frontend draft sends `{ kind: 'interval', intervalSecs: 60 }`.
+        // Without rename_all_fields the default task fails to deserialize on upsert.
+        let interval: Schedule =
+            serde_json::from_value(json!({ "kind": "interval", "intervalSecs": 60 }))
+                .expect("intervalSecs must deserialize");
+        assert_eq!(interval, Schedule::Interval { interval_secs: 60 });
+        assert_eq!(
+            serde_json::to_value(&interval).unwrap(),
+            json!({ "kind": "interval", "intervalSecs": 60 })
+        );
+        let cron: Schedule = serde_json::from_value(json!({ "kind": "cron", "expr": "* * * * *" }))
+            .expect("cron expr must deserialize");
+        assert_eq!(
+            cron,
+            Schedule::Cron {
+                expr: "* * * * *".into()
+            }
+        );
+        // A full task config with the default draft schedule must validate.
+        let config = serde_json::from_value::<ScriptTaskConfig>(json!({
+            "id": "watcher", "name": "Watcher", "command": "node watch.mjs",
+            "schedule": { "kind": "interval", "intervalSecs": 60 },
+            "timeoutSecs": 120, "singleFlight": true,
+            "onEvent": { "kind": "log" }, "enabled": true, "env": {}
+        }))
+        .expect("default draft task must deserialize");
+        assert!(validate_task(&config).is_ok());
+    }
+
+    #[test]
+    fn silent_status_wins_over_a_stray_events_array() {
+        for status in ["no_change", "ok", "needs_verification"] {
+            let (events, _) = parse_script_output(
+                &format!("{{\"status\":\"{status}\",\"events\":[{{\"type\":\"ci.failed\"}}]}}"),
+                "",
+            );
+            assert!(events.is_empty(), "status {status} must stay silent");
+        }
+    }
+
+    #[test]
+    fn structured_events_are_bounded() {
+        let many = (0..MAX_EVENTS_PER_RUN + 20)
+            .map(|i| json!({ "type": "evt", "n": i }))
+            .collect::<Vec<_>>();
+        let payload = json!({ "status": "events", "events": many }).to_string();
+        let (events, _) = parse_script_output(&payload, "");
+        assert_eq!(events.len(), MAX_EVENTS_PER_RUN);
+        let huge = json!({
+            "status": "events",
+            "events": [{ "type": "evt", "blob": "x".repeat(MAX_EVENT_PAYLOAD_CHARS + 10) }]
+        })
+        .to_string();
+        let (events, _) = parse_script_output(&huge, "");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["type"], "script.output.truncated");
+    }
+
+    #[test]
+    fn output_beyond_the_capture_cap_is_bounded() {
+        // Feed more than the cap through a pipe and confirm retention stops at
+        // the cap while draining continues (so the writer is never blocked).
+        let script = format!(
+            "import sys\nsys.stdout.write('x'*{})\nsys.stdout.flush()\n",
+            MAX_CAPTURE_BYTES * 2
+        );
+        let spawned = Command::new("python")
+            .arg("-c")
+            .arg(script)
+            .stdout(Stdio::piped())
+            .spawn();
+        let Ok(child) = spawned else { return };
+        let handle: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(Some(child)));
+        let outcome = run_child_with_output(handle, Duration::from_secs(20));
+        assert_eq!(outcome.exit_code, Some(0));
+        assert!(!outcome.capture_incomplete);
+        assert_eq!(outcome.stdout.len(), MAX_CAPTURE_BYTES);
+        assert!(outcome.output_truncated);
+    }
+
+    #[test]
+    fn active_runs_reserve_atomically_and_track_children() {
+        let mut active = ActiveRuns::default();
+        let first = active.reserve("watch", true).expect("first slot");
+        assert!(
+            active.reserve("watch", true).is_none(),
+            "single-flight blocks second"
+        );
+        assert_eq!(active.count("watch"), 1);
+        // A task with single_flight disabled may overlap.
+        assert!(active.reserve("parallel", false).is_some());
+        assert!(active.reserve("parallel", false).is_some());
+        assert_eq!(active.count("parallel"), 2);
+        active.release("watch", first);
+        assert_eq!(active.count("watch"), 0);
+        assert!(
+            active.reserve("watch", true).is_some(),
+            "slot is reusable after release"
+        );
     }
 }

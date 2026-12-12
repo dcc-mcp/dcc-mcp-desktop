@@ -501,6 +501,7 @@ fn run() {
             script_automation::script_automation_set_enabled,
             script_automation::script_automation_run_now,
             script_automation::script_automation_logs,
+            script_automation::script_automation_channels,
         ]))
         .build(context)
         .unwrap_or_else(|error| {

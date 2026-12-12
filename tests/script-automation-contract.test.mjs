@@ -121,6 +121,31 @@ test('watcher never treats a failed or truncated merged lookup as no merges', ()
   );
 });
 
+test('watcher carries unseen PRs forward instead of closing them on a truncated list', () => {
+  // A paginated open list capped at MAX_PR can drop a tracked PR from the page
+  // without it being closed. Closure detection must be suppressed in that round.
+  const known = {
+    'core#9': { signature: 'MERGEABLE|SUCCESS', title: 'PR 9', url: 'u', mergeable: 'MERGEABLE', ci: 'SUCCESS' },
+    'core#10': { signature: 'MERGEABLE|SUCCESS', title: 'PR 10', url: 'u', mergeable: 'MERGEABLE', ci: 'SUCCESS' },
+  };
+  // Only PR 10 is visible in a truncated page; PR 9 must NOT become pr.closed.
+  const partial = detectTransitions(known, [pr('core', 10, 'MERGEABLE', 'SUCCESS')], [], false);
+  assert.deepEqual(partial.events, []);
+  assert.ok('core#9' in partial.next, 'unseen PR must be carried forward');
+  // With a complete list the same disappearance is a real close.
+  const complete = detectTransitions(known, [pr('core', 10, 'MERGEABLE', 'SUCCESS')], [], true);
+  assert.deepEqual(complete.events.map((e) => e.type), ['pr.closed']);
+});
+
+test('watcher merges are bounded by the last successful poll, not a fixed hour', () => {
+  // The merged query must use a caller-supplied boundary so a pause longer than
+  // an hour cannot let a merge age out and be misreported as pr.closed.
+  assert.match(scriptSource, /lastSuccessfulPoll/);
+  assert.match(scriptSource, /fetchRecentlyMerged\(since\)/);
+  assert.match(scriptSource, /merged:>=\$\{since\}/);
+  assert.match(scriptSource, /open\.verified !== 'ok'/);
+});
+
 test('Rust scheduler and IPC commands are registered for script automations', () => {
   const main = readFileSync(path.join(root, 'src-tauri/src/main.rs'), 'utf8');
   assert.match(main, /mod script_automation;/);
@@ -131,6 +156,7 @@ test('Rust scheduler and IPC commands are registered for script automations', ()
     'script_automation_set_enabled',
     'script_automation_run_now',
     'script_automation_logs',
+    'script_automation_channels',
   ]) {
     assert.ok(main.includes(command), `missing command registration: ${command}`);
   }
@@ -158,11 +184,20 @@ test('frontend exposes a settings control panel and typed automation client', ()
 test('silent child process and single-flight are enforced in the Rust runtime', () => {
   const rust = readFileSync(path.join(root, 'src-tauri/src/script_automation.rs'), 'utf8');
   assert.match(rust, /creation_flags\(0x0800_0000\)/);
-  assert.match(rust, /single_flight/);
   assert.match(rust, /CREATE_NO_WINDOW/);
   assert.match(rust, /MAX_LOGS_PER_TASK/);
   assert.match(rust, /token_cost_per_poll|TOKEN_COST_PER_POLL/);
   assert.match(rust, /OnEventAction::Agent|script_automation_agent_wakeup/);
+  // Single-flight is a behavior, not a keyword: the atomic reserve + release
+  // logic is covered by the Rust unit test `active_runs_reserve_atomically...`.
+  assert.match(rust, /fn reserve\(&mut self, task_id: &str, single_flight: bool\)/);
+  assert.match(rust, /struct ActiveRunGuard/);
+  assert.match(rust, /capture_incomplete/);
+  assert.match(rust, /MAX_CAPTURE_BYTES/);
+  assert.match(rust, /rename_all_fields = "camelCase"/);
+  assert.match(rust, /should_route/);
+  assert.match(rust, /persist\(&state\)\?;\s*\n\s*\*guard = state/);
+  assert.match(rust, /fn shutdown\(&self\)[\s\S]*?process\.kill\(\)/);
 });
 
 test('notify action is local-only by default and external delivery is an explicit allow-list', () => {
