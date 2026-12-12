@@ -1,11 +1,9 @@
 import { ReadReply } from './ReadReply.js';
-import { lazy, useRef, type ReactNode } from 'react';
+import { lazy, type ReactNode } from 'react';
 import { ActivityDots, useVisibleActivity } from './ActivityDots.js';
 import { CopyButton } from './CopyButton.js';
 import { Transcript, type TranscriptProps } from './Transcript.js';
 import type { Picture } from './images.js';
-import { useThrottledStreamingValue } from './useThrottledStreamingValue.js';
-import { useSmoothStreamedText } from './useSmoothStreamedText.js';
 
 const Markdown = lazy(() => import('./Markdown.js'));
 
@@ -30,26 +28,19 @@ export interface ReplyProps extends Pick<TranscriptProps, 'blocks' | 'showDetail
 /** Host adapters own permissions, the message projection and tool disclosure controls. */
 export function ConversationReply({ text, running, waiting, copy, pictures, activity, blocks,
   showDetails, renderDiff, showActivityDots = true }: ReplyProps) {
-  const previousText = useRef(text);
-  const appending = running && !!previousText.current && text.startsWith(previousText.current);
-  previousText.current = text;
-  // Blocks are authoritative: preserve `[]`, views, evidence, diffs and unified prose.
-  // Only a genuine cumulative plain-text stream is smoothed; first/replaced/final frames are exact.
-  const streamed = useSmoothStreamedText(text, !blocks && appending && text.length > 24);
-  const throttled = useThrottledStreamingValue(
-    streamed, appending && streamed.length > 2000, streamed.length > 6000 ? 80 : 48,
-  );
-  const visibleText = !blocks && appending
-    ? (streamed.length > 2000 && throttled && streamed.startsWith(throttled) ? throttled : streamed)
+  // Copy and speech follow exactly the published prose. Hidden tool payloads and
+  // the fallback transport text must not reappear through either action.
+  const publicText = running ? '' : blocks
+    ? blocks.flatMap(block => block.kind === 'text' ? [block.text] : []).join('\n\n')
     : text;
   return <div className="dc-reply" data-streaming={running}>
     {activity}
-    <Transcript text={visibleText} pictures={pictures} blocks={blocks} showDetails={showDetails}
+    <Transcript text={text} pictures={pictures} blocks={blocks} showDetails={showDetails}
       renderDiff={renderDiff} streaming={running && showActivityDots} Markdown={Markdown} />
     {running ? <StreamStatus label={waiting} busy={showActivityDots} />
-      : text.trim() && <div className="dc-reply-actions">
-          <CopyButton value={text} label={copy} />
-          <ReadReply text={text} />
+      : publicText.trim() && <div className="dc-reply-actions">
+          <CopyButton value={publicText} label={copy} />
+          <ReadReply text={publicText} />
         </div>}
   </div>;
 }

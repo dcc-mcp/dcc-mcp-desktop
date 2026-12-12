@@ -5,6 +5,19 @@ use reqwest::Client;
 const A: &str = "23456789-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const B: &str = "23456789-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
+#[test]
+fn normal_launch_discovers_panels_and_isolated_launch_stays_private() {
+    use std::ffi::OsStr;
+    assert!(listener_enabled(None, false));
+    assert!(!listener_enabled(None, true));
+    for isolated in [true, false] {
+        assert!(listener_enabled(Some(OsStr::new("1")), isolated));
+        for value in ["0", "false", "", "unknown"] {
+            assert!(!listener_enabled(Some(OsStr::new(value)), isolated));
+        }
+    }
+}
+
 fn instance(id: &str, pid: u32) -> Instance {
     Instance {
         instance_id: id.parse().unwrap(),
@@ -335,7 +348,7 @@ fn host_tokens_and_conversations_are_isolated_and_native_only() {
                 .await
                 .unwrap();
             let grant = Arc::new(Grant {
-            dictation: Default::default(),
+                dictation: Default::default(),
                 peer: Default::default(),
                 progress: Default::default(),
                 scope: binding,
@@ -503,4 +516,89 @@ fn host_tokens_and_conversations_are_isolated_and_native_only() {
                 .is_success()
         );
     });
+}
+
+/// Exercise the complete Axum listener and its handoff, not just the file
+/// lock. Both roles point at an isolated profile and no editor is launched.
+#[tokio::test]
+async fn running_desktop_serves_native_requests_after_standalone_retires() {
+    use tokio::time::{sleep, timeout};
+    let workspace = tempfile::tempdir().unwrap();
+    let home = workspace.path().to_owned();
+    let descriptor = home.join("run/assistant-v1.json");
+    let owner = Arc::new(lifetime::ListenerOwner::default());
+    let desk = Arc::new(lifetime::ListenerOwner::default());
+    let (first_tx, first_rx) = tokio::sync::oneshot::channel();
+    let (second_tx, second_rx) = tokio::sync::oneshot::channel();
+    let shutdown = sidecarkit::ShutdownSignal::new();
+    let idle = sidecarkit::IdleReaper::start(Duration::from_secs(60), shutdown.clone());
+    let service = tokio::spawn(listen(
+        move |app| {
+            let _ = first_tx.send(app.host.clone());
+        },
+        Some((idle, shutdown.clone())),
+        owner.clone(),
+        home.clone(),
+    ));
+    let first = timeout(Duration::from_secs(5), first_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    let endpoint = |address: &str| format!("http://{address}{ROUTE}");
+    let read_endpoint = || -> Option<String> {
+        let data: Value = serde_json::from_slice(&std::fs::read(&descriptor).ok()?).ok()?;
+        Some(data["endpoint"].as_str()?.to_owned())
+    };
+    assert_eq!(read_endpoint(), Some(endpoint(&first)));
+    let desktop = tokio::spawn(listen(
+        move |app| {
+            let _ = second_tx.send(app.host.clone());
+        },
+        None,
+        desk.clone(),
+        home,
+    ));
+    let second = timeout(Duration::from_secs(5), second_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(first, second);
+    assert_eq!(read_endpoint(), Some(endpoint(&first)));
+    shutdown.trigger(sidecarkit::ShutdownReason::IdleTimeout);
+    timeout(Duration::from_secs(7), service)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    timeout(Duration::from_secs(7), async {
+        while read_endpoint() != Some(endpoint(&second)) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    // A versioned error is sufficient to prove the actual listener accepted
+    // the probe. The test must not fabricate credentials or a DCC identity.
+    let response = client
+        .post(endpoint(&second))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let reply: Value = response.json().await.unwrap();
+    assert_eq!(reply["version"], VERSION);
+    assert_eq!(reply["ok"], false);
+    desk.shutdown();
+    timeout(Duration::from_secs(7), desktop)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!descriptor.exists());
 }

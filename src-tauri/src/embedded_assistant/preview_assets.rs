@@ -25,7 +25,8 @@ const HANDOFF: &str = include_str!("preview-handoff.json");
 const STREAM: &str = include_str!("preview-stream.json");
 const WORKSPACE: &str = include_str!("preview-workspace.json");
 const UNIFIED: &str = include_str!("preview-unified.json");
-const RELEASE_PINS: [&str; 5] = [UNIFIED, WORKSPACE, STREAM, HANDOFF, PIN];
+const LINKED: &str = include_str!("preview-preferences.json");
+const RELEASE_PINS: [&str; 6] = [LINKED, UNIFIED, WORKSPACE, STREAM, HANDOFF, PIN];
 type Checked<T> = Result<T, &'static str>;
 
 #[derive(Deserialize)]
@@ -165,7 +166,7 @@ mod tests {
             assert!(pin.assets.contains_key(&pin.css));
             assert!(pin.assets.contains_key("host.js"));
         }
-        let release: MotionPin = serde_json::from_str(UNIFIED).unwrap();
+        let release: MotionPin = serde_json::from_str(LINKED).unwrap();
         assert_eq!(
             release.sha256,
             crate::embedded_assistant::preview::BUNDLE_SHA256

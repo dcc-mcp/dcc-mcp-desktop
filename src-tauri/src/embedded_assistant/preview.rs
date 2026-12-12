@@ -26,7 +26,7 @@ use super::{
 
 #[cfg(test)]
 pub(super) const BUNDLE_SHA256: &str =
-    "359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b";
+    "95dbde75099682510d2cd11c6620d0e7527b91401cb42843efcd708fbd710f6a";
 const LABEL: &str = "assistant-preview";
 const SCHEME: &str = "dcc-assistant-preview";
 const ORIGIN: &str = "https://dcc-assistant-preview.localhost";
@@ -390,6 +390,7 @@ impl Preview {
             "composer": snapshot["composer"],
             "workspace": snapshot["workspace"],
             "dictation": snapshot["dictation"],
+            "preferences": snapshot["preferences"],
             "canCreate": !active,
             "canSend": session.selected.is_some() && !active,
             "canCancel": active && run["status"] != "cancel_requested",
