@@ -1,11 +1,13 @@
 //! Native-only Desktop contract for an embedded DCC Buddy panel.
 
 mod composer;
+mod dictation;
 mod discovery;
 mod gateway;
 mod handoff;
 mod history;
 mod host_profile;
+mod inspection;
 mod lifetime;
 mod local_peer;
 mod presentation;
@@ -15,6 +17,7 @@ mod preview_assets;
 mod runtime;
 #[cfg(test)]
 mod tests;
+mod workspace;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -88,6 +91,9 @@ enum Operation {
     SearchContexts,
     ReadContext,
     Events,
+    ChooseWorkspace,
+    ClearWorkspace,
+    Dictation,
     Open,
     Create,
     Send,
@@ -235,6 +241,7 @@ fn payload<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
 }
 
 struct Grant {
+    dictation: dictation::Dictation,
     scope: Scope,
     peer: handoff::Peer,
     progress: history::Progress,
@@ -334,6 +341,7 @@ impl Assistant {
         let runtime = Runtime::start(self.gateway.client.clone(), &scope).await?;
         scope.resolve().await?;
         let grant = Arc::new(Grant {
+            dictation: Default::default(),
             peer: handoff::Peer::default(),
             progress: history::Progress::default(),
             scope,
@@ -399,9 +407,63 @@ impl Assistant {
             self.grants.revoke(token, &grant)?;
             return Ok(json!({"state": "revoked"}));
         }
+        // Cancellation must remain available when the editor is closing.
+        if request.operation == Operation::Dictation {
+            let query: dictation::Request = payload(request.payload)?;
+            if query.action == dictation::Action::Cancel {
+                return grant.dictation.handle(&grant.scope, query).await;
+            }
+            let current = grant.runtime.lock().await;
+            grant.scope.resolve().await?;
+            if query.action == dictation::Action::Start {
+                current.require_idle(&query.session_id).await?;
+            }
+            return grant.dictation.handle(&grant.scope, query).await;
+        }
         let mut runtime = grant.runtime.lock().await;
         grant.scope.resolve().await?;
+        if grant.dictation.busy()
+            && matches!(
+                request.operation,
+                Operation::ChooseWorkspace
+                    | Operation::ClearWorkspace
+                    | Operation::Create
+                    | Operation::Open
+                    | Operation::Send
+            )
+        {
+            return Err(Failure::Conflict);
+        }
         let result = match request.operation {
+            Operation::ChooseWorkspace => {
+                let query: workspace::Choose = payload(request.payload)?;
+                runtime.require_idle(&query.session_id).await?;
+                let previous = runtime.workspace_id(&query.session_id)?;
+                // A native directory chooser can stay open for minutes. Other
+                // conversations and cancellation must not wait on this lock.
+                drop(runtime);
+                let selected = workspace::Workspace::choose(&grant.scope).await?;
+                let mut current = grant.runtime.lock().await;
+                grant.scope.resolve().await?;
+                if let Some(root) = selected {
+                    current.require_idle(&query.session_id).await?;
+                    grant.scope.authorize()?;
+                    current.set_workspace(&grant.scope, &query.session_id, previous, Some(root))?;
+                }
+                Ok(json!({}))
+            }
+            Operation::ClearWorkspace => {
+                let query: workspace::Clear = payload(request.payload)?;
+                runtime.require_idle(&query.session_id).await?;
+                grant.scope.authorize()?;
+                runtime.set_workspace(
+                    &grant.scope,
+                    &query.session_id,
+                    Some(query.workspace_id),
+                    None,
+                )?;
+                Ok(json!({}))
+            }
             Operation::Status => {
                 payload::<Empty>(request.payload)?;
                 runtime.verify_ready().await?;
@@ -453,7 +515,9 @@ impl Assistant {
                 let cancel: Cancel = payload(request.payload)?;
                 runtime.cancel(&cancel.session_id, &cancel.run_key).await
             }
-            Operation::Bootstrap | Operation::Revoke => Err(Failure::InvalidRequest),
+            Operation::Bootstrap | Operation::Revoke | Operation::Dictation => {
+                Err(Failure::InvalidRequest)
+            }
         }?;
         grant.scope.authorize()?;
         Ok(result)
@@ -479,7 +543,18 @@ impl Assistant {
                 crate::startup_diagnostic("assistant history indexing unavailable");
             }
         }
+        if session_id.is_some() {
+            if let Some(capability) = dictation::capability() {
+                snapshot["dictation"] = capability;
+            }
+        }
         snapshot["composer"] = composer::capabilities(&grant.scope.instance);
+        if session_id.is_some() {
+            runtime
+                .inspections(&grant.scope)
+                .await
+                .advertise(&mut snapshot["composer"]);
+        }
         if selection.handoff_version == Some(HANDOFF_VERSION) {
             self.grants
                 .decorate(grant, session_id, &mut snapshot["composer"])?;

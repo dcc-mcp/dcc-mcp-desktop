@@ -335,6 +335,7 @@ fn host_tokens_and_conversations_are_isolated_and_native_only() {
                 .await
                 .unwrap();
             let grant = Arc::new(Grant {
+            dictation: Default::default(),
                 peer: Default::default(),
                 progress: Default::default(),
                 scope: binding,

@@ -25,7 +25,7 @@ mod sidecar;
 mod skill_exports;
 mod skills;
 mod tray;
-mod voice;
+use dcc_mcp_desktop::voice;
 mod webview_permissions;
 mod window_frame;
 mod workbench_bridge;
@@ -314,7 +314,7 @@ fn run() {
 
     let app = builder
         .manage(Arc::clone(&lifecycle_state))
-        .manage(Arc::new(voice::VoiceManager::default()))
+        .manage(dcc_mcp_desktop::voice_manager())
         .manage(browser_webview::EmbeddedBrowserState::new(browser_root))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())

@@ -34,7 +34,9 @@ const fixtures = {
         export { Icon as Bot, Icon as Check, Icon as CircleDot, Icon as Copy, Icon as LayoutDashboard,
           Icon as MessageSquare, Icon as Plug, Icon as Plus, Icon as RefreshCw, Icon as RotateCcw,
           Icon as Save, Icon as Search, Icon as Send, Icon as Settings2, Icon as Sparkles,
-          Icon as Trash2, Icon as Users, Icon as Waypoints, Icon as X };`,
+          Icon as Trash2, Icon as Users, Icon as Waypoints, Icon as X,
+          Icon as Image, Icon as ChevronDown, Icon as FileDiff, Icon as Images,
+          Icon as SquareTerminal, Icon as Wrench, Icon as Square, Icon as Volume2 };`,
       ui: `import React from 'react'; export const Button = ({children, ...props}) => React.createElement('button', props, children);
         export const Segmented = (props) => React.createElement('test-segmented', props);`,
       api: `const call = (name) => (...args) => globalThis.__discoveryApi[name](...args);

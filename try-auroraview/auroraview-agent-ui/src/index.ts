@@ -129,3 +129,8 @@ export {
   type AgentSlideOutlineItem,
   type AgentVectorInputProps,
 } from "./dcc-office-primitives.js";
+
+export {
+  AgentComposerFooter, AgentVoiceButton, AgentProjectPicker,
+  type AgentVoiceState, type AgentVoiceButtonProps, type AgentProjectPickerProps,
+} from "./composer-controls.js";

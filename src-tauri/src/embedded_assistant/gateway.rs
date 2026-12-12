@@ -245,6 +245,15 @@ impl Scope {
         slug: &str,
         arguments: Value,
     ) -> Result<(StatusCode, Value), Failure> {
+        let (status, output, _) = self.call_with_id(slug, arguments).await?;
+        Ok((status, output))
+    }
+
+    async fn call_with_id(
+        &self,
+        slug: &str,
+        arguments: Value,
+    ) -> Result<(StatusCode, Value, Uuid), Failure> {
         self.authorize()?;
         let request_id = Uuid::new_v4();
         let (status, mut value) = self
@@ -265,7 +274,73 @@ impl Scope {
             self.confirm_call(&registration, request_id, slug, &mut value)
                 .await?;
         }
-        Ok((status, value))
+        Ok((status, value, request_id))
+    }
+
+    pub(super) async fn discover_inspections(
+        &self,
+    ) -> Result<super::inspection::Available, Failure> {
+        self.resolve().await?;
+        let (status, payload) = self
+            .gateway
+            .request(
+                Method::POST,
+                "/v1/search",
+                Some(scene_search(&self.instance)?),
+                None,
+            )
+            .await?;
+        self.authorize()?;
+        if !status.is_success() {
+            return Err(Failure::GatewayUnavailable);
+        }
+        let hits = payload["hits"]
+            .as_array()
+            .ok_or(Failure::GatewayUnavailable)?;
+        let id = self.instance.instance_id.to_string();
+        let prefix = self.slug_prefix();
+        let supports = |name: &str| {
+            hits.iter().any(|row| {
+                let Some(slug) = row["tool_slug"].as_str() else {
+                    return false;
+                };
+                row["instance_id"] == id
+                    && row["dcc_type"] == self.instance.dcc_type
+                    && row["skill_name"] == "maya-scene"
+                    && (slug == self.full_slug(name) || slug.strip_prefix(&prefix) == Some(name))
+            })
+        };
+        Ok(super::inspection::Available::discover(
+            &self.instance,
+            supports,
+        ))
+    }
+
+    /// These reads are selected by the composer. They are never callable
+    /// through the agent's generic RPC tool surface.
+    pub(super) async fn collect_evidence(
+        &self,
+        tool: &'static str,
+        arguments: Value,
+    ) -> Result<(Uuid, Value), Failure> {
+        if !super::inspection::allowed_tool(&self.instance, tool) {
+            return Err(Failure::Unauthorized);
+        }
+        self.resolve().await?;
+        let (status, loaded) = self.load_scene_skill().await?;
+        if !status.is_success() || loaded["loaded"] != true {
+            return Err(Failure::InstanceUnavailable);
+        }
+        self.resolve().await?;
+        let (status, mut reply, request_id) =
+            self.call_with_id(&self.full_slug(tool), arguments).await?;
+        if !status.is_success()
+            || reply["output"]["success"] != true
+            || !reply["output"]["context"].is_object()
+        {
+            return Err(Failure::InstanceUnavailable);
+        }
+        Ok((request_id, reply["output"]["context"].take()))
     }
 
     pub async fn read_scene_summary(

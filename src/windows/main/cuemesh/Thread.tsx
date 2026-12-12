@@ -109,7 +109,8 @@ export default function CueMeshThread({ messages, pending, enabled, inputEnabled
   return <ThreadPictures.Provider value={pictures}><AgentThread Reply={DesktopReply}
     assistantIdentity={renderAuthor && <Author render={renderAuthor} />} messages={display} pending={pending && { ...pending, text: visibleReply(pending.text) }}
     enabled={enabled} inputEnabled={inputEnabled} onSend={onSend} onCancel={canCancel ? onCancel : undefined}
-    controls={<>{draft && <ComposerDraft draft={draft} onApplied={onDraftApplied} />}{!controls && <ComposerHint />}{controls}<VoiceInput disabled={!enabled || !!pending} /></>}
+    controls={<>{draft && <ComposerDraft draft={draft} onApplied={onDraftApplied} />}{!controls && <ComposerHint />}{controls}</>}
+    composerActions={<VoiceInput disabled={!enabled || !!pending} />}
     targets={targets} skills={skills} labels={{ ...labels, placeholder,
       waiting: hasReply ? '正在回复' : waitingLong ? '暂未收到回复，Agent 可能仍在执行；可随时停止。' : labels.waiting }}
     renderUserExtension={messageId => {

@@ -166,6 +166,7 @@ impl Recorder {
         };
         let runtime = Runtime::start_private(client, &scope).await.unwrap();
         let g = Arc::new(Grant {
+            dictation: Default::default(),
             scope,
             peer: Peer::default(),
             progress: Default::default(),

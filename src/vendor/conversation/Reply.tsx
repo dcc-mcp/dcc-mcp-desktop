@@ -1,8 +1,11 @@
-import { lazy, Suspense, useDeferredValue, type ReactNode } from 'react';
+import { ReadReply } from './ReadReply.js';
+import { lazy, useRef, type ReactNode } from 'react';
 import { ActivityDots, useVisibleActivity } from './ActivityDots.js';
 import { CopyButton } from './CopyButton.js';
-import { Gallery } from './Gallery.js';
+import { Transcript, type TranscriptProps } from './Transcript.js';
 import type { Picture } from './images.js';
+import { useThrottledStreamingValue } from './useThrottledStreamingValue.js';
+import { useSmoothStreamedText } from './useSmoothStreamedText.js';
 
 const Markdown = lazy(() => import('./Markdown.js'));
 
@@ -14,7 +17,7 @@ export function StreamStatus({ label, busy = true }: { label: string; busy?: boo
   </p>;
 }
 
-export interface ReplyProps {
+export interface ReplyProps extends Pick<TranscriptProps, 'blocks' | 'showDetails' | 'renderDiff'> {
   text: string;
   running: boolean;
   waiting: string;
@@ -25,20 +28,29 @@ export interface ReplyProps {
 }
 
 /** Host adapters own permissions, the message projection and tool disclosure controls. */
-export function ConversationReply({ text, running, waiting, copy, pictures, activity, showActivityDots = true }: ReplyProps) {
-  const deferred = useDeferredValue(text);
-  // A replacement or the final frame must never lag behind a previous partial.
-  const visible = running && text.startsWith(deferred) ? deferred : text;
+export function ConversationReply({ text, running, waiting, copy, pictures, activity, blocks,
+  showDetails, renderDiff, showActivityDots = true }: ReplyProps) {
+  const previousText = useRef(text);
+  const appending = running && !!previousText.current && text.startsWith(previousText.current);
+  previousText.current = text;
+  // Blocks are authoritative: preserve `[]`, views, evidence, diffs and unified prose.
+  // Only a genuine cumulative plain-text stream is smoothed; first/replaced/final frames are exact.
+  const streamed = useSmoothStreamedText(text, !blocks && appending && text.length > 24);
+  const throttled = useThrottledStreamingValue(
+    streamed, appending && streamed.length > 2000, streamed.length > 6000 ? 80 : 48,
+  );
+  const visibleText = !blocks && appending
+    ? (streamed.length > 2000 && throttled && streamed.startsWith(throttled) ? throttled : streamed)
+    : text;
   return <div className="dc-reply" data-streaming={running}>
     {activity}
-    {visible && <div className="av-agent-reply dc-prose" aria-busy={running && showActivityDots}>
-      <Suspense fallback={<div className="av-agent-user-text">{visible}</div>}>
-        <Markdown content={visible} />
-      </Suspense>
-    </div>}
-    {pictures && <Gallery pictures={pictures} />}
+    <Transcript text={visibleText} pictures={pictures} blocks={blocks} showDetails={showDetails}
+      renderDiff={renderDiff} streaming={running && showActivityDots} Markdown={Markdown} />
     {running ? <StreamStatus label={waiting} busy={showActivityDots} />
-      : text.trim() && <CopyButton value={text} label={copy} />}
+      : text.trim() && <div className="dc-reply-actions">
+          <CopyButton value={text} label={copy} />
+          <ReadReply text={text} />
+        </div>}
   </div>;
 }
 
