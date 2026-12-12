@@ -5,12 +5,32 @@
     "shortLabel": "日本語",
     "bcp47": "ja-JP"
   },
+  "portraitMotion": {
+    "label": "アシスタントのアニメーション",
+    "help": "「システムに従う」では、視差効果を減らす設定が有効なときは静止画になります。「オン」は現在のアシスタントのみに適用され、システム設定や過去のメッセージは変わりません。",
+    "system": "システムに従う",
+    "on": "オン",
+    "off": "オフ"
+  },
+  "personaStatus": {
+    "idle": "待機中",
+    "thinking": "考え中…",
+    "searching": "検索中…",
+    "executing": "ツールを実行中…",
+    "waiting": "承認待ち",
+    "success": "完了",
+    "failed": "失敗",
+    "speaking": "応答中…",
+    "mcp": "MCP ツールを実行中…",
+    "cua": "CUA 操作を実行中…",
+    "background": "バックグラウンドのタスク（{{count}}）"
+  },
   "personas": {
-    "classic": "L・角砂糖",
+    "classic": "小L",
     "classicDesc": "コードとデバッグ",
-    "fold": "X・折りもち",
+    "fold": "小X",
     "foldDesc": "スケッチと進行管理",
-    "chick": "C・アヒル",
+    "chick": "小C",
     "chickDesc": "フィードバックを聞く",
     "model": "トポロジーキューブ",
     "modelDesc": "モデリング",
@@ -48,7 +68,7 @@
     "pet": "独立ペット表示切替",
     "settings": "環境設定",
     "extHeader": "拡張パネル",
-    "switchPersona": "公式ペルソナ切替 (Voxy / 折れ耳モチ)",
+    "switchPersona": "アシスタントを切り替える",
     "agentProvisioning": "バックアップ優先 Agent 連携",
     "voiceAndTheme": "音声・テーマ輝度"
   },
@@ -144,11 +164,15 @@
     "escHint": "↑↓ 移動 · Enter 入力欄に添付 · Esc 閉じる"
   },
   "chat": {
+    "compareImage": "比較",
+    "loadingImages": "参照画像を読み込み中…",
+    "retryImages": "参照画像を再読み込み",
+    "openImage": "画像を開く",
     "createAgentBtn": "専門追加",
     "bindBotBtn": "Feishu / DingTalk",
     "langSwitchTitle": "表示言語を切替",
     "toggleRightPaneTitle": "右インスペクタ・内蔵ブラウザを開閉",
-    "switchHeroTitle": "クラシック Voxy と折れ耳モチを切替",
+    "switchHeroTitle": "アシスタントを切り替える",
     "cuemeshLiveBadge": "CueMesh v1 · リアルタイム接続",
     "cuemeshOfflineBadge": "CueMesh 未接続 · :7474 を確認",
     "handoffLine": "{{agent}} に接続中 · @でファイル/DCC参照、$でスキル呼出、専門 Agent への委譲に対応",
@@ -193,7 +217,20 @@
       "genericHint": "再試行するか、セッションが不安定な場合は新規コンテキストをお試しください。"
     }
   },
+  "dock": {
+    "context": "ホスト情報",
+    "chat": "チャット",
+    "schedule": "予定",
+    "memory": "メモリ"
+  },
   "composer": {
+    "chatUnsupported": "このアシスタントはチャットに対応していません。チャット対応のアシスタントを選択してください。",
+    "send": "送信",
+    "newline": "改行",
+    "messageTo": "{{agent}} にメッセージを送信",
+    "moreActions": "その他のチャット操作",
+    "steer": "指示を変更",
+    "parallel": "並行して送信",
     "placeholder": "{{agent}} に送信（@ でファイル/DCC選択、$ でスキル選択）…",
     "queueBanner": "送信待ち ({{count}}) · 現在の応答完了後に順次実行",
     "steerNowBtn": "割り込み送信",
@@ -274,8 +311,8 @@
     "uninstallRestore": "✓ 連携済み (.bak 復元)",
     "backupInject": "バックアップして連携",
     "settingsTitle": "環境設定",
-    "settingsDesc": "マットダーク調のミニマル設計。公式ペルソナは「クラシック Voxy」と「折れ耳モチ」の2種のみです。",
-    "officialPersonasHeader": "公式コンパニオンペルソナ",
+    "settingsDesc": "小L・小X・小C は MCP または CUA の実行中だけペットに変身します。専門家の外見も選べます。",
+    "officialPersonasHeader": "アシスタントの外見",
     "standalonePetDesc": "フレームレス最前面デスクトップペット",
     "togglePetBtn": "独立ペットウィンドウを開く / 切替",
     "appearanceTheme": "外観テーマ",
@@ -315,7 +352,7 @@
     "allow": "許可",
     "deny": "拒否",
     "miniPlaceholder": "{{persona}} にクイック指示…",
-    "switchPersona": "公式ペルソナ切替",
+    "switchPersona": "アシスタントを切り替える",
     "openWorkbench": "ワークベンチを開く",
     "hidePet": "ペットを隠す",
     "miniChatTitle": "ミニ入力欄",

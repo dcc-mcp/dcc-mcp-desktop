@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { nextVoxySkin } from '../../types/workbench';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -38,7 +39,8 @@ import {
   isTauriRuntime,
   setCueMeshLanAccess,
 } from '../../api/workbenchCommands';
-import { resolveMuseMicroStatus, VoxyAvatar } from '../../components/VoxyMascot';
+import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
+import { WorkbenchAvatar, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { resolveBotEmblemStyle } from '../../config/workspaceModes';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -107,7 +109,6 @@ export function PersonalAgentProfileModal() {
     agentProfileOpen,
     agentProfileTab,
     skin,
-    oraPhase,
     cuemeshOnline,
     cuemeshAgents,
     leadAgentId,
@@ -204,7 +205,7 @@ export function PersonalAgentProfileModal() {
     void getCueMeshHostStatus().then(setHostStatus);
   }, [agentProfileOpen, agentProfileTab]);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
   const activeBackend: PersonalAgentBackend = runtimeConfig?.backend || 'claude-code';
   const proactive = personalMemory?.proactive ?? {
     enabled: true,
@@ -216,8 +217,8 @@ export function PersonalAgentProfileModal() {
   const idleConsolidationMins = proactive.idle_consolidation_minutes ?? 30;
 
   const personalThread = useMemo(
-    () => threads.find((t) => t.id === 'personal_voxy-lead') ?? threads[0] ?? null,
-    [threads],
+    () => threads.find((t) => t.id === `personal_${leadAgentId}`) ?? null,
+    [threads, leadAgentId],
   );
 
   const scheduledItems = useMemo(() => {
@@ -303,25 +304,8 @@ export function PersonalAgentProfileModal() {
     );
   }, [modelCatalog.models, modelFilter]);
 
-  const latestPersonalTurn = useMemo(() => {
-    const list = personalThread?.turns ?? [];
-    return list.length > 0 ? list[list.length - 1] ?? null : null;
-  }, [personalThread?.turns]);
-
-  const museStatus = useMemo(
-    () =>
-      resolveMuseMicroStatus({
-        running: Boolean(personalThread?.running),
-        oraPhase,
-        latestTurn: latestPersonalTurn,
-        activeLanes,
-      }),
-    [personalThread?.running, oraPhase, latestPersonalTurn, activeLanes],
-  );
-
-  const isAgentBusy = Boolean(
-    personalThread?.running || latestPersonalTurn?.streaming || oraPhase !== 'idle',
-  );
+  const appearance = useWorkbenchAppearance();
+  const museStatus = resolveMuseMicroStatus(appearance.state, activeLanes.length);
   const selectedAutomation: StudioAutomationJob | null = useMemo(
     () => automations.find((a) => a.id === selectedAutoId) ?? null,
     [automations, selectedAutoId],
@@ -339,7 +323,7 @@ export function PersonalAgentProfileModal() {
       try {
         await updateAgentProfileDetails(activeSpecialist.id, {
           name: specName.trim(),
-          avatar: activeSpecialist.avatar || 'classic',
+          avatar: activeSpecialist.avatar ?? '',
           description: specDesc.trim(),
           instructions: specInstructions.trim(),
         });
@@ -363,14 +347,18 @@ export function PersonalAgentProfileModal() {
         </button>
 
         <div className="flex shrink-0 flex-col items-center border-b border-[var(--dcc-divider)] px-5 pb-4 pt-6">
-          <BotGeometricAvatar
-            agentId={activeSpecialist.id}
-            name={activeSpecialist.name}
-            shape={emblem.shape}
-            accent={emblem.accent}
-            size={56}
-            active
-          />
+          {activeSpecialist.avatar ? (
+            <WorkbenchAvatar agentId={activeSpecialist.id} size={56} />
+          ) : (
+            <BotGeometricAvatar
+              agentId={activeSpecialist.id}
+              name={activeSpecialist.name}
+              shape={emblem.shape}
+              accent={emblem.accent}
+              size={56}
+              active
+            />
+          )}
           <div className="mt-2.5 text-[15px] font-semibold text-[var(--dcc-text)]">
             {activeSpecialist.name}
           </div>
@@ -531,7 +519,7 @@ export function PersonalAgentProfileModal() {
       <div className="flex shrink-0 flex-col items-center px-5 pb-3 pt-5">
         <div className="relative">
           <div className="grid h-[86px] w-[86px] place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
-            <VoxyAvatar skin={skin} size={76} animated active={isAgentBusy} />
+            <WorkbenchAvatar size={84} />
           </div>
           <button
             type="button"

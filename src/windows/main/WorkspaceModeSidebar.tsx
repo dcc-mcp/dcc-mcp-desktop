@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
@@ -42,7 +43,10 @@ import {
   ThreadContextMenu,
   type ThreadContextMenuTarget,
 } from '../../components/ThreadContextMenu';
-import { VoxyAvatar } from '../../components/VoxyMascot';
+import { AssistantAvatar } from '../../components/AssistantAvatar';
+import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
+import i18n from '../../i18n';
+import { WorkbenchAvatar, selectPersonalAppearance } from '../../components/WorkbenchAvatar';
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
@@ -91,7 +95,7 @@ function formatShortThreadTime(iso?: string): string {
  * Renders the authentic sidebar architecture for the active workspace mode:
  * - `muse`: Meta Muse calm personal agent navigation + Spaces shelf + Side Chats
  * - `grok-bots`: xAI Grok Bot persistent multi-bot roster + geometric avatars + Pin/Sections/Hide + Connect Apps
- * - `codex-dots`: Codex + Dots thread tree (New Chat + Dots companion + Priority + recency buckets)
+ * - `codex-dots`: Engineering workspace with a persistent personal conversation
  */
 export function WorkspaceModeSidebar() {
   const {
@@ -139,7 +143,7 @@ export function WorkspaceModeSidebar() {
 
   if (workspaceMode === 'codex-dots') {
     return (
-      <CodexDotsSidebar
+      <EngineeringSidebar
         widthStyle={widthStyle}
         showGatewayStrip={effectiveLayout.showDccGatewayStrip}
         onCollapse={toggleSidebar}
@@ -179,9 +183,7 @@ function MuseSidebar({
 }) {
   const {
     railView,
-    skin,
     theme,
-    oraPhase,
     runtimeConfig,
     personalMemory,
     personalMemoryGauge,
@@ -276,12 +278,7 @@ function MuseSidebar({
           className="flex min-w-0 items-center gap-2 rounded-[9px] px-1.5 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
         >
           <span className="relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-            <VoxyAvatar
-              skin={skin}
-              size={19}
-              animated
-              active={Boolean(personalThread?.running || oraPhase !== 'idle')}
-            />
+            <WorkbenchAvatar size={24} />
           </span>
           <span className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
             {agentName}
@@ -704,7 +701,7 @@ function GrokBotsSidebar({
     return [
       {
         id: leadAgentId || 'voxy-lead',
-        name: leadName || 'Voxy',
+        name: leadName || BUDDY_NAME,
         avatar: skin,
         role: 'lead',
         description: '个人主智能体 · 共享记忆与跨端调度',
@@ -787,9 +784,9 @@ function GrokBotsSidebar({
             }}
             className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
           >
-            {isLead && !showGeometricAvatars ? (
+            {isLead || bot.avatar || !showGeometricAvatars ? (
               <span className="grid h-[24px] w-[24px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                <VoxyAvatar skin={skin} size={18} animated active={isRunning} />
+                <WorkbenchAvatar agentId={bot.id} size={22} />
               </span>
             ) : (
               <BotGeometricAvatar
@@ -1334,7 +1331,7 @@ function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
     return [
       {
         id: leadAgentId || 'voxy-lead',
-        name: 'Voxy',
+        name: BUDDY_NAME,
         avatar: skin,
         provider: null,
         description: '',
@@ -1371,15 +1368,19 @@ function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
                   : 'hover:bg-[var(--dcc-hover)]'
               }`}
             >
-              <BotGeometricAvatar
-                agentId={bot.id}
-                name={bot.name}
-                shape={emblem.shape}
-                accent={emblem.accent}
-                size={26}
-                active={active}
-                running={running}
-              />
+              {bot.id === leadAgentId || bot.avatar ? (
+                <WorkbenchAvatar agentId={bot.id} size={28} />
+              ) : (
+                <BotGeometricAvatar
+                  agentId={bot.id}
+                  name={bot.name}
+                  shape={emblem.shape}
+                  accent={emblem.accent}
+                  size={26}
+                  active={active}
+                  running={running}
+                />
+              )}
             </button>
           );
         })}
@@ -1410,7 +1411,7 @@ function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
 }
 
 /* ────────────────────────────────────────────────────────────────────────── */
-/* 3. CODEX + DOTS SIDEBAR (Observed from OpenAI Codex + Dots desktop app)    */
+/* 3. ENGINEERING SIDEBAR*/
 /* ────────────────────────────────────────────────────────────────────────── */
 
 function readCollapsedGroups(): Record<string, boolean> {
@@ -1423,7 +1424,7 @@ function readCollapsedGroups(): Record<string, boolean> {
   }
 }
 
-function CodexDotsSidebar({
+function EngineeringSidebar({
   widthStyle,
   showGatewayStrip,
   onCollapse,
@@ -1436,10 +1437,9 @@ function CodexDotsSidebar({
   onSelectMode: (mode: WorkspaceModeId) => void;
   onOpenSettings: () => void;
 }) {
+  const workbench = useWorkbenchStore();
   const {
     railView,
-    skin,
-    oraPhase,
     runtimeConfig,
     personalMemory,
     cuemeshAgents,
@@ -1465,7 +1465,7 @@ function CodexDotsSidebar({
     attachThreadRef,
     setGoalsPanelOpen,
     setImportModalOpen,
-  } = useWorkbenchStore();
+  } = workbench;
 
   const livePhase = useLiveCallStore((s) => s.phase);
   const liveSessionId = useLiveCallStore((s) => s.activeSessionId);
@@ -1547,8 +1547,9 @@ function CodexDotsSidebar({
     () => resolvePersonalSessionId(threads, leadAgentId),
     [threads, leadAgentId],
   );
-  const personalThread = threads.find((t) => t.id === personalSessionId) ?? null;
-  const isDotsSelected =
+  const appearance = selectPersonalAppearance(workbench, personalSessionId);
+  const status = resolveMuseMicroStatus(appearance.state, activeLanes.length);
+  const isPersonalSelected =
     railView === 'home' && (!activeThreadId || activeThreadId === personalSessionId);
 
   const ongoingGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
@@ -1646,17 +1647,17 @@ function CodexDotsSidebar({
   return (
     <aside
       style={widthStyle}
-      aria-label="Codex + Dots Threads Sidebar"
+      aria-label="DCC Buddy Threads Sidebar"
       className="flex h-full shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none"
     >
-      {/* Top Bar: `Codex ⌄` + Blue Priority Filter + Search + Collapse */}
+      {/* Workspace menu and filters */}
       <div className="relative flex h-[48px] shrink-0 items-center justify-between px-3">
         <button
           type="button"
           onClick={() => setModeMenuOpen((v) => !v)}
           className="inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-hover)]"
         >
-          <span>Codex</span>
+          <span className="min-w-0 truncate">研发工作台</span>
           <ChevronDown size={13} className="text-[var(--dcc-muted)]" />
         </button>
 
@@ -1950,7 +1951,7 @@ function CodexDotsSidebar({
 
         <div
           className={`group flex items-center justify-between gap-1 rounded-[9px] px-2 py-[6px] transition-colors ${
-            isDotsSelected
+            isPersonalSelected
               ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
               : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
           }`}
@@ -1961,31 +1962,24 @@ function CodexDotsSidebar({
               setRailView('home');
               void selectThread(personalSessionId);
             }}
-            className="flex min-w-0 flex-1 items-center gap-2 text-left text-[13px]"
+            aria-current={isPersonalSelected ? 'page' : undefined}
+            className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-focus)]"
           >
-            <span className="relative grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-              <VoxyAvatar
-                skin={skin}
-                size={16}
-                animated
-                active={Boolean(personalThread?.running || oraPhase !== 'idle')}
-              />
-              <span
-                className={`absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border border-[var(--dcc-sidebar)] ${
-                  personalThread?.running || activeLanes.length > 0
-                    ? 'dcc-pulse bg-[#3b82f6]'
-                    : 'bg-[#22c55e]'
-                }`}
-              />
+            <AssistantAvatar {...appearance} animate size={44} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-[14px] font-semibold leading-5">{agentName}</span>
+              <span role="status" data-dcc-status={appearance.state} className="truncate text-[12px] leading-4 text-[var(--dcc-secondary)]">
+                {status?.label ?? i18n.t('personaStatus.idle')}
+              </span>
             </span>
-            <span className="truncate">{agentName} · Dots</span>
           </button>
 
           <button
             type="button"
             onClick={() => setGoalsPanelOpen(true)}
-            title="查看进行中的目标 (Dots Goals)"
-            className="inline-flex h-[20px] shrink-0 items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+            title="查看进行中的目标"
+            aria-label={`查看目标，${ongoingGoalsCount} 项进行中`}
+            className="inline-flex h-11 min-w-11 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-1.5 font-mono-tabular text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
           >
             <CircleDot size={10} />
             <span>{ongoingGoalsCount}</span>
@@ -2002,7 +1996,7 @@ function CodexDotsSidebar({
           <div className="px-2.5 py-4 text-center text-[11.5px] leading-[1.6] text-[var(--dcc-muted)]">
             {priorityOnly
               ? '暂无优先事项或运行中的线程'
-              : '点击上方「新聊天」创建独立任务线程，或在 Dots 中保持持续对话。'}
+              : '选择「新聊天」开始独立任务，或点击助理头像继续个人对话。'}
           </div>
         ) : (
           groupedThreads.map((group) => {

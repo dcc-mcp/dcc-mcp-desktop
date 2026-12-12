@@ -5,10 +5,30 @@
     "shortLabel": "中文",
     "bcp47": "zh-CN"
   },
+  "portraitMotion": {
+    "label": "助手头像动效",
+    "help": "跟随系统时，开启“减少动态效果”会让头像保持静止。选择“开启”仅为当前助手启用动效，不更改系统设置或历史消息。",
+    "system": "跟随系统",
+    "on": "开启",
+    "off": "关闭"
+  },
+  "personaStatus": {
+    "idle": "在线待命",
+    "thinking": "思考中…",
+    "searching": "检索中…",
+    "executing": "正在执行工具…",
+    "waiting": "等待确认",
+    "success": "已完成",
+    "failed": "执行失败",
+    "speaking": "生成回复中…",
+    "mcp": "正在执行 MCP 工具…",
+    "cua": "正在执行 CUA 操作…",
+    "background": "后台任务（{{count}}）"
+  },
   "personas": {
-    "classic": "小L · 方糖",
+    "classic": "小L",
     "classicDesc": "写代码，查问题",
-    "fold": "小X · 折角团",
+    "fold": "小X",
     "foldDesc": "画草图，跟进度",
     "chick": "小C",
     "chickDesc": "侧耳听反馈",
@@ -48,7 +68,7 @@
     "pet": "显示 / 隐藏独立桌宠",
     "settings": "全局偏好设置",
     "extHeader": "扩展面板",
-    "switchPersona": "切换官方形象 (经典 Voxy / 折角团)",
+    "switchPersona": "切换助手形象",
     "agentProvisioning": "Agent .bak 备份注入管理",
     "voiceAndTheme": "语音与主题亮度"
   },
@@ -144,11 +164,15 @@
     "escHint": "↑↓ 导航 · Enter 添加至输入框 · Esc 关闭"
   },
   "chat": {
+    "compareImage": "右侧对比",
+    "loadingImages": "正在加载参考图…",
+    "retryImages": "重试加载参考图",
+    "openImage": "打开图片",
     "createAgentBtn": "新建专员",
     "bindBotBtn": "绑定飞书/钉钉",
     "langSwitchTitle": "切换界面语言",
     "toggleRightPaneTitle": "展开 / 收起右侧检查器与内置浏览器",
-    "switchHeroTitle": "点击切换官方伴侣形象：经典 Voxy / 折角团",
+    "switchHeroTitle": "切换助手形象",
     "cuemeshLiveBadge": "CueMesh v1 · 真实会话流",
     "cuemeshOfflineBadge": "CueMesh 未连接 · 请检查 :7474 服务",
     "handoffLine": "已连接 {{agent}} · 支持 @引用文件/DCC 实例、$调用技能与多专员协同",
@@ -193,7 +217,20 @@
       "genericHint": "可点击重试，或若会话状态异常请使用全新上下文重置。"
     }
   },
+  "dock": {
+    "context": "宿主信息",
+    "chat": "对话",
+    "schedule": "定时",
+    "memory": "记忆"
+  },
   "composer": {
+    "chatUnsupported": "此助手不支持对话。请切换到支持对话的助手。",
+    "send": "发送",
+    "newline": "换行",
+    "messageTo": "发消息给 {{agent}}",
+    "moreActions": "更多对话操作",
+    "steer": "打断纠偏",
+    "parallel": "并行发送",
     "placeholder": "向 {{agent}} 发送消息，输入 @ 选择文件或 DCC 实例，输入 $ 选择技能…",
     "queueBanner": "排队中 ({{count}}) · 当前回合结束后自动发送",
     "steerNowBtn": "立即插入",
@@ -274,8 +311,8 @@
     "uninstallRestore": "✓ 已注入桥接 (点击恢复 .bak)",
     "backupInject": "备份并注入",
     "settingsTitle": "全局偏好设置",
-    "settingsDesc": "遵循 Matte Dark 简约工业质感规范；桌宠仅保留官方自研双形象「经典 Voxy」与「折角团」。",
-    "officialPersonasHeader": "官方伴侣形象 (Official Companion Personas)",
+    "settingsDesc": "小L、小X 和小C 只在执行 MCP 或 CUA 操作时变成桌宠。也可以选择专员形象。",
+    "officialPersonasHeader": "助手形象",
     "standalonePetDesc": "独立无边框置顶桌宠窗口",
     "togglePetBtn": "打开 / 切换独立桌宠窗口",
     "appearanceTheme": "外观主题",
@@ -315,7 +352,7 @@
     "allow": "允许",
     "deny": "拒绝",
     "miniPlaceholder": "向 {{persona}} 发送快捷指令…",
-    "switchPersona": "切换官方形象",
+    "switchPersona": "切换助手形象",
     "openWorkbench": "打开主工作台",
     "hidePet": "收起独立桌宠",
     "miniChatTitle": "打开迷你指令框",

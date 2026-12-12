@@ -54,10 +54,14 @@ import {
   type AgUiBlockPayload,
 } from './AgUiWidgets';
 import { ConversationGallery } from './ConversationGallery';
+import type { Picture } from '../vendor/conversation/images';
+import { useTranslation } from 'react-i18next';
 import { DccBrandLogo } from './DccBrandLogo';
 
 export interface RichMarkdownProps {
   content: string;
+  /** Only host-projected raster previews belong here. */
+  pictures?: readonly Picture[];
   variant?: 'assistant' | 'user';
   streaming?: boolean;
   onOpenFile?: (filePath: string) => void;
@@ -173,7 +177,7 @@ export function resolvePreviewableMediaUrl(
     return { url: trimmed, kind: 'image' };
   }
   if (/^https?:\/\/127\.0\.0\.1:17475\/api\/(?:media|image-preview)\?/i.test(trimmed)) {
-    const isVid = /\.(mp4|webm|mov)(?:$|&)/i.test(decodeURIComponent(trimmed));
+    const isVid = /\.(mp4|webm|mov)(?:$|&)/i.test(new URL(trimmed).searchParams.get('path') || trimmed);
     return { url: trimmed, kind: isVid ? 'video' : 'image' };
   }
   if (/^[a-zA-Z]:[/\\].+\.(mp4|webm|mov)$/i.test(trimmed)) {
@@ -363,7 +367,7 @@ function preprocessMarkdownForAst(raw: string): string {
 }
 
 function RenderGallery({ pictures, onZoomImage, onPinImageToBrowser, onQuoteImageToChat }: {
-  pictures: { src: string; alt: string }[];
+  pictures: readonly Picture[];
 } & Pick<RichMarkdownProps, 'onZoomImage' | 'onPinImageToBrowser' | 'onQuoteImageToChat'>) {
   return <ConversationGallery pictures={pictures} actions={({ src, alt }) => <>
     {onZoomImage && !src.startsWith('data:') && <button type="button" onClick={() => onZoomImage(src)}>
@@ -391,8 +395,7 @@ function InlineVideoEchoCard({
   const [hoverPreviewEnabled, setHoverPreviewEnabled] = useState(false);
   const [durationLabel, setDurationLabel] = useState<string>('');
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const cleanName =
-    decodeURIComponent(src.split('?')[0].split('/').pop() || '') || caption || 'animation.mp4';
+  const cleanName = src.split('?')[0].split('/').pop() || caption || 'animation.mp4';
 
   return (
     <span
@@ -439,7 +442,7 @@ function InlineVideoEchoCard({
           src={src}
           controls
           playsInline
-          preload="metadata"
+          preload="none"
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
           onEnded={() => setIsPlaying(false)}
@@ -715,6 +718,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
     content,
     variant = 'assistant',
     streaming = false,
+    pictures,
     onOpenFile,
     onOpenWebLink,
     onDccDeepLink,
@@ -724,14 +728,14 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
     onSelectAgUiChoice,
   } = props;
 
+  const { t } = useTranslation();
   const smoothContent = useSmoothStreamedText(content || '', streaming);
   const deferredContent = useDeferredValue(smoothContent);
   const renderContent = streaming ? deferredContent : content;
   const streamingRef = useRef(streaming);
   streamingRef.current = streaming;
 
-  // Keep callback handlers in a mutable ref so `components` inside `useMemo(..., [])` NEVER changes reference
-  // across parent re-renders — preventing ReactMarkdown from unmounting/remounting `<video>` and `<img>` cards!
+  // Keep renderers stable across token updates so media and focus survive streaming.
   const cbRef = useRef({
     onOpenFile,
     onOpenWebLink,
@@ -763,61 +767,6 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
       ),
     [renderContent],
   );
-
-  const autoEchoImages = useMemo(() => {
-    if (!content) return [];
-    const explicitMdImages = new Set<string>();
-    const mdImgRegex = /!\[[^\]]*\]\(([^)]+)\)/g;
-    let m: RegExpExecArray | null;
-    while ((m = mdImgRegex.exec(content)) !== null) {
-      const u = resolvePreviewableImageUrl(m[1]) || m[1];
-      explicitMdImages.add(u.split('?')[0]);
-    }
-    const found: string[] = [];
-    const pathMentionRegex =
-      /(?:https?:\/\/127\.0\.0\.1:17475\/artifacts\/[^\s)`'"]+\.(?:png|jpe?g|webp)|[a-zA-Z]:[/\\][^\s)`'"]+\.(?:png|jpe?g|webp))/gi;
-    let pm: RegExpExecArray | null;
-    while ((pm = pathMentionRegex.exec(content)) !== null) {
-      const resolved = resolvePreviewableImageUrl(pm[0]);
-      if (resolved) {
-        const baseKey = resolved.split('?')[0];
-        if (!explicitMdImages.has(baseKey) && !found.some((x) => x.split('?')[0] === baseKey)) {
-          found.push(`${resolved}${resolved.includes('?') ? '&' : '?'}echo=1`);
-        }
-      }
-    }
-    return found;
-  }, [content]);
-
-  const autoEchoVideos = useMemo(() => {
-    if (!content) return [];
-    // Collect any video URLs already rendered inline via `[label](video.mp4)` or `![alt](video.mp4)` so we never duplicate them!
-    const inlineMdVideoSet = new Set<string>();
-    const mdLinkRe = /!?\[[^\]]*\]\(([^)\s]+\.(?:mp4|webm|mov)(?:\?[^)\s]*)?)\)/gi;
-    let ml: RegExpExecArray | null;
-    while ((ml = mdLinkRe.exec(content)) !== null) {
-      const r = resolvePreviewableMediaUrl(ml[1]);
-      if (r) inlineMdVideoSet.add(r.url.split('?')[0]);
-    }
-
-    const found: string[] = [];
-    const videoRegex =
-      /(?:https?:\/\/[^\s)`'"]+\.(?:mp4|webm|mov)|[a-zA-Z]:[/\\][^\s)`'"]+\.(?:mp4|webm|mov)|\/artifacts\/[^\s)`'"]+\.(?:mp4|webm|mov))/gi;
-    let vm: RegExpExecArray | null;
-    while ((vm = videoRegex.exec(content)) !== null) {
-      const resolved = resolvePreviewableMediaUrl(vm[0]);
-      if (resolved && resolved.kind === 'video') {
-        const baseKey = resolved.url.split('?')[0];
-        if (
-          !inlineMdVideoSet.has(baseKey) &&
-          !found.some((x) => x.split('?')[0] === baseKey)
-        ) {
-          found.push(resolved.url);
-        }
-      }
-    }
-    return found;
-  }, [content]);
 
   const components = useMemo<Components>(
     () => ({
@@ -1240,14 +1189,19 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             />
           );
         }
-        const resolved = media?.url || src;
-        return (
-          <RenderGallery pictures={[{ src: resolved, alt: alt || '视口截图' }]}
-            onZoomImage={cbRef.current.onZoomImage && (u => cbRef.current.onZoomImage?.(u))}
-            onPinImageToBrowser={cbRef.current.onPinImageToBrowser && ((u, t) => cbRef.current.onPinImageToBrowser?.(u, t))}
-            onQuoteImageToChat={cbRef.current.onQuoteImageToChat && ((u, l) => cbRef.current.onQuoteImageToChat?.(u, l))}
-          />
-        );
+        // An image path in Markdown is a link, never permission to read a file.
+        // Keep explicit navigation separate from the host's published gallery.
+        const label = alt || t('chat.openImage');
+        if (!media || /^data:/i.test(src) || /\.svg(?:[?#]|$)/i.test(src)) return <span>{label}</span>;
+        const { onZoomImage, onPinImageToBrowser } = cbRef.current;
+        if (!onZoomImage && !onPinImageToBrowser) return <span>{label}</span>;
+        return <button type="button" className="inline-flex max-w-full items-center gap-1 text-[var(--dcc-link)] hover:underline"
+          title={t('chat.openImage')} onClick={() => {
+            if (cbRef.current.onZoomImage) cbRef.current.onZoomImage(media.url);
+            else cbRef.current.onPinImageToBrowser?.(media.url, label);
+          }}>
+          <Maximize2 className="shrink-0" size={13} /><span className="truncate">{label}</span>
+        </button>;
       },
 
       table({ children }) {
@@ -1360,10 +1314,10 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [],
+    [t],
   );
 
-  if (!content) return null;
+  if (!content && !pictures?.length) return null;
 
   return (
     <div className={`dcc-prose ${variant === 'user' ? 'dcc-prose-user' : 'dc-prose'}`} aria-busy={streaming}>
@@ -1381,21 +1335,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         onOpenInContainer={onOpenWebLink}
       />
 
-      {autoEchoVideos.length > 0 && (
-        <div className="mt-3 space-y-2">
-          {autoEchoVideos.map((vidUrl) => (
-            <InlineVideoEchoCard
-              key={vidUrl}
-              src={vidUrl}
-              caption="视口动画视频回显"
-              onPinToContainer={onPinImageToBrowser}
-            />
-          ))}
-        </div>
-      )}
-
-      {autoEchoImages.length > 0 && <RenderGallery
-        pictures={autoEchoImages.map((src, i) => ({ src, alt: '视口截图 ' + (i + 1) }))}
+      {Boolean(pictures?.length) && <RenderGallery pictures={pictures}
         onZoomImage={onZoomImage} onPinImageToBrowser={onPinImageToBrowser}
         onQuoteImageToChat={onQuoteImageToChat} />}
     </div>

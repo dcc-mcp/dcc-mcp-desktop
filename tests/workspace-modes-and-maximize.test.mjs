@@ -19,6 +19,7 @@ async function bundleTsModule(entryRel) {
   const result = await esbuild.build({
     entryPoints: [path.join(repoRoot, entryRel)],
     bundle: true,
+    loader: { '.css': 'empty' },
     jsx: 'automatic',
     format: 'esm',
     platform: 'node',
@@ -170,9 +171,9 @@ test('WorkspaceModeSettingsCard renders all 3 modes and granular sidebar/layout 
   assert.match(html, /data-mode-card="codex-dots"/);
   assert.match(html, /Muse 极简个人助理/);
   assert.match(html, /Grok Bots 多智能体名册/);
-  assert.match(html, /Codex \+ Dots 研发工作台/);
+  assert.match(html, /DCC Buddy 研发工作台/);
   assert.match(html, /role="switch"/);
-  assert.match(html, /Codex 输入框上方「进行中的目标」条/);
+  assert.match(html, /研发工作台输入框上方「进行中的目标」条/);
 });
 
 test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts cleanly', async () => {
@@ -185,6 +186,7 @@ test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts clean
   const result = await esbuild.build({
     stdin: { contents: entryCode, resolveDir: repoRoot, loader: 'ts' },
     bundle: true,
+    loader: { '.css': 'empty' },
     jsx: 'automatic',
     format: 'esm',
     platform: 'node',
@@ -290,11 +292,49 @@ test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts clean
     });
   });
   const codexTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
-  assert.match(codexTree, /Codex \+ Dots Threads Sidebar/);
+  assert.match(codexTree, /DCC Buddy Threads Sidebar/);
   assert.match(codexTree, /新聊天/);
-  assert.match(codexTree, /Dots/);
+  assert.doesNotMatch(codexTree, /Dots/);
+  assert.match(codexTree, /data-dcc-status/);
   assert.match(codexTree, /优先事项/);
   assert.match(codexTree, /修复 Windows 最大化边界溢出/);
+
+  // Keep the personal control mounted through foreground and side-thread transitions.
+  const personal = 'personal_voxy-lead';
+  const selected = [];
+  const threads = mod.useWorkbenchStore.getState().threads.map(thread => ({
+    ...thread, cuemeshSessionId: thread.id, running: true,
+    turns: [{ runId: thread.id, streaming: true, agentId: 'voxy-lead' }],
+  }));
+  let mounted;
+  act(() => {
+    mod.useWorkbenchStore.setState({
+      threads, activeThreadId: 'th-1', activeAgentId: 'voxy-lead', leadAgentId: 'voxy-lead',
+      selectThread: id => selected.push(id),
+      runActivity: new Map([
+        ['th-1', { sessionId: 'th-1', state: 'cua' }],
+        [personal, { sessionId: personal, state: 'thinking' }],
+      ]),
+    });
+    mounted = renderer.create(React.createElement(mod.WorkspaceModeSidebar));
+  });
+  const status = () => mounted.root.find(node => !!node.props['data-dcc-status']);
+  assert.equal(status().props['data-dcc-status'], 'thinking');
+  assert.doesNotMatch(JSON.stringify(mounted.toJSON()), /work\.svg/);
+  act(() => status().parent.parent.props.onClick());
+  assert.deepEqual(selected, [personal]);
+  act(() => mod.useWorkbenchStore.setState({
+    activeThreadId: personal,
+    runActivity: new Map([[personal, { sessionId: personal, state: 'mcp' }]]),
+  }));
+  assert.equal(status().props['data-dcc-status'], 'mcp');
+  assert.match(JSON.stringify(mounted.toJSON()), /work\.svg/);
+  act(() => mod.useWorkbenchStore.setState({ activeThreadId: 'th-1' }));
+  assert.equal(status().props['data-dcc-status'], 'executing');
+  assert.doesNotMatch(JSON.stringify(mounted.toJSON()), /work\.svg/);
+  act(() => mounted.root.findByProps({ title: '查看进行中的目标' }).props.onClick());
+  assert.equal(mod.useWorkbenchStore.getState().goalsPanelOpen, true);
+  act(() => mounted.unmount());
 
   // 4. MuseGoalsDrawer opens with active goal
   act(() => {

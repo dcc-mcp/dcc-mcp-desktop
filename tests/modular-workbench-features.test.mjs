@@ -15,6 +15,7 @@ async function bundleTsxModule(entryRel) {
   const result = await esbuild.build({
     entryPoints: [path.join(repoRoot, entryRel)],
     bundle: true,
+    loader: { '.css': 'empty' },
     jsx: 'automatic',
     format: 'esm',
     platform: 'node',
@@ -120,38 +121,22 @@ test('SvgQrCode encodes Enterprise WeChat auth URL onto a crisp white quiet-zone
   assert.match(html, /<path d="M/);
 });
 
-test('VoxyMascot uses calm grounded SVG motion without paw-loop viewBox explosion and resolves Muse micro-status', async () => {
-  const { VoxyAvatar, resolveMuseMicroStatus } = await bundleTsxModule(
-    'src/components/VoxyMascot.tsx',
-  );
-  const activeHtml = renderToStaticMarkup(
-    React.createElement(VoxyAvatar, { skin: 'classic', size: 34, animated: true, active: true }),
-  );
-  assert.doesNotMatch(activeHtml, /dcc-paw-loop/);
-
-  assert.equal(resolveMuseMicroStatus({ running: false, oraPhase: 'idle' }), null);
-  assert.deepEqual(resolveMuseMicroStatus({ running: true, oraPhase: 'reason' }), {
-    label: '思考中…',
-    tone: 'thinking',
-  });
-  assert.deepEqual(
-    resolveMuseMicroStatus({
-      running: true,
-      latestTurn: {
-        id: 't1',
-        userText: 'check scene',
-        thoughtText: '',
-        replyMarkdown: '',
-        streaming: true,
-        steps: [{ id: 's1', text: 'blender_inspect_scene', status: 'running' }],
-        imageRefs: [],
-        dccRefs: [],
-        fileRefs: [],
-        skillChips: [],
-      },
-    }),
-    { label: '巡检场景中…', tone: 'acting' },
-  );
+test('assistant portraits stay visible while thinking, with exact phase labels for each activity', async () => {
+  const { VoxyAvatar, resolveMuseMicroStatus } = await bundleTsxModule('src/components/VoxyMascot.tsx');
+  const expected = {
+    idle: null, thinking: 'thinking', searching: 'executing', executing: 'executing',
+    waiting: 'attention', failed: 'error', success: 'done', speaking: 'streaming',
+    mcp: 'executing', cua: 'executing',
+  };
+  for (const [state, phase] of Object.entries(expected)) {
+    const html = renderToStaticMarkup(React.createElement(VoxyAvatar, { skin: 'classic', size: 34, state }));
+    assert.doesNotMatch(html, /dcc-paw-loop/);
+    assert.ok(html.includes(`data-state="${state}"`));
+    assert.equal(html.includes('/branding/voxy/classic/work.svg'), state === 'mcp' || state === 'cua');
+    if (state === 'thinking') assert.match(html, /\/branding\/portraits\/classic-thinking\.webp/);
+    assert.deepEqual(resolveMuseMicroStatus(state), phase ? { label: 'personaStatus.' + state, phase } : null);
+  }
+  assert.deepEqual(resolveMuseMicroStatus('idle', 2), { label: 'personaStatus.background', phase: 'thinking' });
 });
 
 test('CustomTitlebar omits legacy Gateway mode switch and browser_webview uses async spawn_blocking child creation', async () => {
@@ -181,18 +166,11 @@ test('CustomTitlebar omits legacy Gateway mode switch and browser_webview uses a
 });
 
 test('AgUiWidgets and VoxyMascot reuse shared @auroraview/agent-ui 0.2.0 components', async () => {
-  const { resolveMuseMicroStatus, resolveMusePresencePhase } = await bundleTsxModule(
-    'src/components/VoxyMascot.tsx',
-  );
-  assert.equal(resolveMusePresencePhase(null), 'idle');
-  assert.equal(
-    resolveMusePresencePhase(resolveMuseMicroStatus({ running: true, oraPhase: 'reason' })),
-    'thinking',
-  );
-  assert.equal(
-    resolveMusePresencePhase({ label: '整理记忆中…', tone: 'acting' }),
-    'memory',
-  );
+  const { resolveMuseMicroStatus } = await bundleTsxModule('src/components/VoxyMascot.tsx');
+  assert.equal(resolveMuseMicroStatus('idle'), null);
+  assert.equal(resolveMuseMicroStatus('thinking').phase, 'thinking');
+  assert.equal(resolveMuseMicroStatus('waiting').phase, 'attention');
+  assert.equal(resolveMuseMicroStatus('failed').phase, 'error');
 
   const { AgUiInteractiveCard } = await bundleTsxModule('src/components/AgUiWidgets.tsx');
   const choiceHtml = renderToStaticMarkup(

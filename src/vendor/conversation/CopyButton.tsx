@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 
-export function CopyButton({ value, label }: { value: string; label: string }) {
+export function CopyButton({ value, label, copy }: {
+  value: string; label: string; copy?: (value: string) => void | Promise<void>;
+}) {
   const [feedback, show] = useState('');
   useEffect(() => {
     if (!feedback) return;
@@ -9,7 +11,8 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
   }, [feedback]);
   return <button className="dc-copy" type="button" aria-label={label} onClick={async () => {
     try {
-      await navigator.clipboard.writeText(value);
+      if (copy) await copy(value);
+      else await navigator.clipboard.writeText(value);
       show('已复制');
     } catch {
       show('复制失败');

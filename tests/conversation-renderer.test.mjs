@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 const h = React.createElement;
 async function load(path) {
   const { outputFiles } = await build({
-    entryPoints: [path], platform: 'node', format: 'cjs', bundle: true, write: false,
+    entryPoints: [path], platform: 'node', loader: { '.css': 'empty' }, format: 'cjs', bundle: true, write: false,
     external: ['react', 'react-dom', '@assistant-ui/react', '@lobehub/streamdown', 'react-markdown', 'remark-gfm'], jsx: 'automatic', logLevel: 'silent',
     plugins: [{ name: 'silent-voice', setup(builder) {
       builder.onResolve({ filter: /^\.\/VoiceInput$/ }, () => ({ path: 'voice', namespace: 'fixture' }));
@@ -42,6 +42,92 @@ test('the installed AuroraView thread uses the shared reply slot with native act
   assert.match(html, /data-streaming="true"/);
   assert.match(html, /av-agent-activity-card/);
   assert.doesNotMatch(html, /private-body|dcc-plan/);
+});
+
+test('message and pending galleries stay scoped to their IDs and only a live author receives the running state', async () => {
+  const { default: Thread } = await load('src/windows/main/cuemesh/Thread.tsx');
+  const data = (await readFile('src-tauri/icons/32x32.png')).toString('base64');
+  const image = name => ({ name, mimeType: 'image/png', data });
+  const render = (images) => renderToStaticMarkup(h(Thread, {
+    messages: [
+      { id: 'q', role: 'user', content: 'Reference', images: [image('source.png')] },
+      { id: 'a', role: 'assistant', content: 'Review', images: [image('left.png'), image('right.png')] },
+    ],
+    pending: { key: 'active', input: 'Refine', text: '', images },
+    renderAuthor: running => h('span', { 'data-role': running ? 'current' : 'history' }),
+    enabled: true, canCancel: true, onSend: async () => {}, onCancel: async () => {},
+    generatedSkillIds: new Map(), onDraftApplied() {}, emptyLabel: 'DCC Buddy',
+  }));
+  const html = render([image('result.png'), { name: 'bad', mimeType: 'image/svg+xml', data }]);
+  assert.equal((html.match(/data-role="current"/g) ?? []).length, 1);
+  assert.equal((html.match(/data-role="history"/g) ?? []).length, 1);
+  assert.match(html, /data-columns="2"/);
+  assert.equal((html.match(/<img /g) ?? []).length, 4);
+  for (const name of ['source.png','left.png','right.png','result.png']) assert.ok(html.includes('alt="' + name + '"'));
+  assert.doesNotMatch(render([]), /alt="result.png"/);
+});
+
+test('only a visible live portrait decodes the selected Studio sheet and releases it on history', async () => {
+  const { AssistantAvatar } = await load('src/components/AssistantAvatar.tsx');
+  const previous = globalThis.IS_REACT_ACT_ENVIRONMENT;
+  const original = globalThis.Image;
+  const requests = [], frames = [];
+  let observe, tick, tree;
+  const host = {
+    IntersectionObserver: class {
+      constructor(callback) { observe = callback; }
+      observe() {}
+      disconnect() { observe = undefined; }
+    },
+    navigator: {},
+    matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
+    requestAnimationFrame(callback) { tick = callback; return 1; },
+    cancelAnimationFrame() { tick = undefined; },
+  };
+  const ownerDocument = Object.assign(new EventTarget(), { defaultView: host, hidden: false });
+  const canvas = { ownerDocument, dataset: {}, getContext: () => ({
+    clearRect() {}, drawImage(_img, x, y) { frames.push([x, y]); },
+  }) };
+  const avatar = props => h(AssistantAvatar, { animate: true, skin: 'fold', state: 'executing', ...props });
+  try {
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    globalThis.Image = class {
+      naturalWidth = 1536;
+      naturalHeight = 1280;
+      async decode() { requests.push(this.src); }
+    };
+    await act(async () => {
+      tree = create(avatar(), { createNodeMock: node => node.type === 'canvas' ? canvas : null });
+    });
+    assert.deepEqual(requests, []);
+    const show = () => act(async () => observe([{ isIntersecting: true, intersectionRatio: 1 }]));
+    await show();
+    assert.deepEqual(requests, ['/branding/portraits/motion/fold/executing.webp']);
+    tick(0);
+    tick(200);
+    assert.deepEqual(frames, [[0, 0], [0, 128]]);
+    await act(async () => tree.update(avatar({ state: 'cua' })));
+    assert.equal(tick, undefined);
+    await show();
+    assert.equal(requests.at(-1), '/branding/portraits/motion/fold/cua.webp');
+    await act(async () => tree.update(avatar({ state: 'success' })));
+    await show();
+    tick(0);
+    const finalTick = tick;
+    tick = undefined;
+    finalTick(2000);
+    assert.deepEqual(frames.at(-1), [1408, 1152]);
+    assert.equal(tick, undefined);
+    await act(async () => tree.update(avatar({ state: 'mcp', history: true })));
+    assert.equal(observe, undefined);
+    assert.equal(tree.root.findAllByType('canvas').length, 0);
+    assert.equal(requests.length, 3);
+  } finally {
+    if (tree) await act(async () => tree.unmount());
+    if (original === undefined) delete globalThis.Image;
+    else globalThis.Image = original;
+    globalThis.IS_REACT_ACT_ENVIRONMENT = previous;
+  }
 });
 
 test('preview uses a modal, wraps with arrows, resets zoom and restores focus on Escape', async () => {

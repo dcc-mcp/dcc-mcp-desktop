@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Eraser, FolderOpen, Link2 } from 'lucide-react';
 import { SettingsSwitch } from '../../../components/settings/SettingsSwitch';
 import {
   clearEmbeddedBrowserData,
-  fetchBrowserAuthLiveStatus,
+  BROWSER_PROFILE_DISPLAY_PATH,
   isTauriRuntime,
 } from '../../../api/workbenchCommands';
 import {
   CLEAR_BROWSER_DATA_UNAVAILABLE_NOTICE,
   clearBrowserDataNotice,
+  clearBrowserDataErrorNotice,
   interpretClearBrowserDataResult,
 } from '../../../lib/browserClearData';
 import { useBrowserSettingsStore } from '../../../stores/useBrowserSettingsStore';
@@ -16,28 +17,13 @@ import { useBrowserSettingsStore } from '../../../stores/useBrowserSettingsStore
 const CARD = 'rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]';
 const ROW = 'flex items-center gap-3 px-4 py-3';
 
-function errorText(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
-}
-
-/**
- * Codex-style "Browser" settings page. It only lists controls that change real
- * behavior of the built-in browser; nothing here is a placeholder.
- */
 export function BrowserSettingsPage() {
   const showFullUrl = useBrowserSettingsStore((state) => state.showFullUrl);
   const setShowFullUrl = useBrowserSettingsStore((state) => state.setShowFullUrl);
-  const [profileDir, setProfileDir] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    void fetchBrowserAuthLiveStatus()
-      .then((status) => setProfileDir(status.webviewProfileDir ?? null))
-      .catch(() => setProfileDir(null));
-  }, []);
 
   const clearData = useCallback(async () => {
     setBusy(true);
@@ -51,7 +37,7 @@ export function BrowserSettingsPage() {
       const cleared = await clearEmbeddedBrowserData();
       setNotice(clearBrowserDataNotice(interpretClearBrowserDataResult(cleared)));
     } catch (cause) {
-      setError(errorText(cause));
+      setError(clearBrowserDataErrorNotice(cause));
     } finally {
       setBusy(false);
       setConfirming(false);
@@ -90,7 +76,7 @@ export function BrowserSettingsPage() {
             <div className="min-w-0 flex-1">
               <div className="truncate text-[13px] font-medium">浏览器数据位置</div>
               <p className="min-w-0 truncate font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                {profileDir ?? '~/.dcc-buddy/browser-profile'}
+                {BROWSER_PROFILE_DISPLAY_PATH}
               </p>
             </div>
           </div>

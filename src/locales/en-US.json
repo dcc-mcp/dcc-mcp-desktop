@@ -5,12 +5,32 @@
     "shortLabel": "EN",
     "bcp47": "en-US"
   },
+  "portraitMotion": {
+    "label": "Assistant portrait motion",
+    "help": "Follow system keeps the portrait still when reduced motion is enabled. On overrides this only for live assistant portraits. System settings and past messages stay unchanged.",
+    "system": "Follow system",
+    "on": "On",
+    "off": "Off"
+  },
+  "personaStatus": {
+    "idle": "Ready",
+    "thinking": "Thinking…",
+    "searching": "Searching…",
+    "executing": "Running a tool…",
+    "waiting": "Waiting for approval",
+    "success": "Completed",
+    "failed": "Failed",
+    "speaking": "Responding…",
+    "mcp": "Running an MCP tool…",
+    "cua": "Using computer controls…",
+    "background": "Background tasks ({{count}})"
+  },
   "personas": {
-    "classic": "L · Sugar Cube",
+    "classic": "Xiao L",
     "classicDesc": "Code and debug",
-    "fold": "X · Fold",
+    "fold": "Xiao X",
     "foldDesc": "Sketch and plan",
-    "chick": "C · Duck",
+    "chick": "Xiao C",
     "chickDesc": "Listen for feedback",
     "model": "Topology Cube",
     "modelDesc": "Model topology",
@@ -48,7 +68,7 @@
     "pet": "Toggle Desktop Pet",
     "settings": "Preferences",
     "extHeader": "Extensions",
-    "switchPersona": "Switch Official Persona (Voxy / Fold)",
+    "switchPersona": "Choose a companion",
     "agentProvisioning": "Backup-First Agent Provisioning",
     "voiceAndTheme": "Voice & Theme Brightness"
   },
@@ -144,11 +164,15 @@
     "escHint": "↑↓ Navigate · Enter Attach to Composer · Esc Close"
   },
   "chat": {
+    "compareImage": "Compare",
+    "loadingImages": "Loading reference images…",
+    "retryImages": "Retry reference images",
+    "openImage": "Open image",
     "createAgentBtn": "New Agent",
     "bindBotBtn": "Feishu / DingTalk",
     "langSwitchTitle": "Switch UI Language",
     "toggleRightPaneTitle": "Toggle right inspector & built-in browser",
-    "switchHeroTitle": "Switch between Classic Voxy and Fold Mochi",
+    "switchHeroTitle": "Choose a companion",
     "cuemeshLiveBadge": "CueMesh v1 · Live Stream",
     "cuemeshOfflineBadge": "CueMesh Offline · Check :7474",
     "handoffLine": "Connected to {{agent}} · Type @ for files/DCCs, $ for skills, or delegate to specialists",
@@ -193,7 +217,20 @@
       "genericHint": "Retry this message or Start Fresh if the session became stale."
     }
   },
+  "dock": {
+    "context": "Host context",
+    "chat": "Chat",
+    "schedule": "Schedule",
+    "memory": "Memory"
+  },
   "composer": {
+    "chatUnsupported": "This assistant does not support chat. Select an assistant that supports conversations.",
+    "send": "Send",
+    "newline": "New line",
+    "messageTo": "Message {{agent}}",
+    "moreActions": "More chat controls",
+    "steer": "Steer this task",
+    "parallel": "Send in parallel",
     "placeholder": "Message {{agent}}, type @ for files or DCC instances, $ for skills…",
     "queueBanner": "Queued ({{count}}) · Will run sequentially after active turn",
     "steerNowBtn": "Steer Now",
@@ -274,8 +311,8 @@
     "uninstallRestore": "✓ Provisioned (Click to Restore .bak)",
     "backupInject": "Backup & Provision",
     "settingsTitle": "Preferences",
-    "settingsDesc": "Matte dark industrial aesthetic; companion strictly offers official Classic Voxy and Fold Mochi.",
-    "officialPersonasHeader": "Official Companion Personas",
+    "settingsDesc": "Xiao L, Xiao X and Xiao C use their work pet only during live MCP or CUA calls. You can also choose a specialist.",
+    "officialPersonasHeader": "Assistant appearance",
     "standalonePetDesc": "Frameless always-on-top desktop pet window",
     "togglePetBtn": "Open / Toggle Standalone Pet Window",
     "appearanceTheme": "Theme",
@@ -315,7 +352,7 @@
     "allow": "Allow",
     "deny": "Deny",
     "miniPlaceholder": "Quick prompt to {{persona}}…",
-    "switchPersona": "Switch Persona",
+    "switchPersona": "Choose a companion",
     "openWorkbench": "Open Workbench",
     "hidePet": "Hide Pet",
     "miniChatTitle": "Quick prompt",

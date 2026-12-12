@@ -11,7 +11,7 @@ $cueMesh = (Resolve-Path -LiteralPath $CueMeshExecutable).Path
 $destination = [IO.Path]::GetFullPath($OutputDirectory)
 $target = 'x86_64-pc-windows-msvc'
 $package = Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'package.json') | ConvertFrom-Json
-$name = "DCC-MCP-Desktop-$($package.version)-win64-preview"
+$name = "dcc-buddy-$($package.version)-win64-preview"
 $portable = Join-Path $destination $name
 $archive = "$portable.zip"
 if ((Test-Path -LiteralPath $portable) -or (Test-Path -LiteralPath $archive)) {
@@ -39,12 +39,16 @@ try {
     '{"identifier":"dev.dcc-mcp.desktop.preview-managed","bundle":{"createUpdaterArtifacts":false}}' | Set-Content -LiteralPath $overlay -Encoding ascii
     Push-Location $repoRoot
     try {
+        & vx node scripts/portrait-assets.mjs --check
+        if ($LASTEXITCODE -ne 0) { throw 'DCC Buddy portrait verification failed.' }
         if ($includeAssistant) {
             & vx python scripts/packaging/stage_assistant_web.py $AssistantWebArchive $AssistantWebSha256 $stagedWeb
             if ($LASTEXITCODE -ne 0) { throw 'Assistant web bundle verification or staging failed.' }
         }
         & vx node node_modules/@tauri-apps/cli/tauri.js build --target $target --no-bundle --config $overlay
         if ($LASTEXITCODE -ne 0) { throw 'The Windows preview build failed.' }
+        & vx node scripts/portrait-assets.mjs --check dist
+        if ($LASTEXITCODE -ne 0) { throw 'DCC Buddy packaged portraits differ from the reviewed set.' }
         $cargoTarget = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $repoRoot 'src-tauri/target' }
     } finally { Pop-Location }
 
@@ -74,6 +78,10 @@ try {
     )
     foreach ($file in $previewFiles) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $portable
+    }
+    # Keep the original entry points for existing automation.
+    foreach ($suffix in @('cmd', 'vbs')) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Launch DCC-MCP Desktop.$suffix") -Destination (Join-Path $portable "Launch DCC Buddy.$suffix")
     }
     if ($includeAssistant) {
         # The preview launcher already resolves this directory for CueMesh's

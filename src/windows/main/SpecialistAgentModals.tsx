@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { isVoxySkin, VOXY_SKINS, type VoxySkin } from '../../types/workbench';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -262,7 +263,7 @@ export function AgentBotBindingDrawer() {
 
   if (!botDrawerAgentId) return null;
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
   const agentBindings = botBindings.filter((b) => !b.agentId || b.agentId === botDrawerAgentId);
 
   const handleSave = async (ev: React.FormEvent) => {

@@ -1,7 +1,7 @@
 import { applyApprovalEvents } from './approvalEvents.ts';
 import { applyRecoveredRunEvents, type RecoveredRun } from './recoverRun.ts';
 import type { MessageHistory, PromptEvent, Run, RunApproval, SessionEventPage } from './client';
-import { assertEventCursor } from './eventCursor.ts';
+import { assertEventCursor, eventPageLimit } from './eventCursor.ts';
 
 export interface ReplayState {
   cursor: number;
@@ -41,7 +41,7 @@ export async function prepareSessionReplayPage(
   const changed = !state.initialized || page.events.some(({ event_type }) =>
     event_type === 'message.created' || event_type === 'session.imported');
   const history = changed ? await readHistory() : undefined;
-  const restoreComplete = state.restoring && page.events.length < 128;
+  const restoreComplete = state.restoring && page.events.length < eventPageLimit;
   if (restoreComplete && approval) {
     const run = await readRun(approval.run_id);
     if (run.session_id !== sessionId || run.status !== 'running' || Date.parse(approval.expires_at) <= Date.now()) {
