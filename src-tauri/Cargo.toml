@@ -36,12 +36,12 @@ tauri = { version = "2.9.0", features = ["tray-icon", "unstable"] }
 tauri-plugin-process = "2.4.0"
 tauri-plugin-shell = "2"
 tauri-plugin-updater = "2.14.1"
+tempfile = "3"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-tempfile = "3"
 webview2-com = "0.39"
 windows-core = "0.62"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
