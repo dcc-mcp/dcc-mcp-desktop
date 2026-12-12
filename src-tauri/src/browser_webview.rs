@@ -12,6 +12,12 @@ use tauri::Emitter;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, Wry};
 
 const EMBEDDED_BROWSER_LABEL: &str = "embedded_standard_browser";
+/// Fixed UUID (`dcc-embed-browser-store`) identifying the embedded browser's own
+/// `WKWebsiteDataStore`, so clearing it can never touch the main window's data.
+#[cfg(target_os = "macos")]
+const EMBEDDED_BROWSER_DATA_STORE_ID: [u8; 16] = [
+    0xdc, 0xc0, 0x00, 0x00, 0x65, 0x6d, 0x62, 0x65, 0x64, 0x64, 0x65, 0x64, 0x73, 0x74, 0x6f, 0x72,
+];
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const BROWSER_ELEMENT_COMMENT_EVENT: &str = "embedded-browser://element-comment";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
@@ -771,6 +777,10 @@ pub async fn sync_embedded_browser(
         let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
             .data_directory(profile_dir)
             .background_color(bg_color);
+        // macOS: WKWebView ignores `data_directory`; a dedicated data store keeps
+        // "clear browsing data" from wiping the main window's WKWebsiteDataStore.
+        #[cfg(target_os = "macos")]
+        let builder = builder.data_store_identifier(EMBEDDED_BROWSER_DATA_STORE_ID);
         #[cfg(target_os = "windows")]
         let builder = builder.additional_browser_args(
             "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
@@ -832,6 +842,10 @@ pub async fn warm_up_embedded_browser(app: AppHandle<Wry>) {
         let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(blank_url))
             .data_directory(profile_dir)
             .background_color(Color(15, 16, 18, 255));
+        // Same dedicated store as the visible path so pre-warmed and shown
+        // webviews share one isolated, clearable data store on macOS.
+        #[cfg(target_os = "macos")]
+        let builder = builder.data_store_identifier(EMBEDDED_BROWSER_DATA_STORE_ID);
         #[cfg(target_os = "windows")]
         let builder = builder.additional_browser_args(
             "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-features=TranslateUI",
@@ -977,15 +991,125 @@ pub fn destroy_embedded_browser<R: tauri::Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Returns whether a macOS marketing version string supports custom
+/// `WKWebsiteDataStore` identifiers (introduced in macOS 14).
+#[cfg(any(target_os = "macos", test))]
+fn macos_version_supports_isolated_store(version: &str) -> bool {
+    version
+        .trim()
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major >= 14)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_supports_isolated_data_store() -> bool {
+    let Ok(output) = Command::new("sw_vers").arg("-productVersion").output() else {
+        return false;
+    };
+    let Ok(version) = String::from_utf8(output.stdout) else {
+        return false;
+    };
+    macos_version_supports_isolated_store(&version)
+}
+
 /// Clears cookies, cache and site storage of the embedded browser webview.
-/// Returns `false` when the browser surface is not open (nothing to clear yet).
+/// Returns `false` when the browser surface is not open (nothing was cleared).
 #[tauri::command]
 pub async fn clear_embedded_browser_data(app: AppHandle<Wry>) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    if !macos_supports_isolated_data_store() {
+        return Err(
+            "clearing browsing data requires macOS 14 or newer to keep app data isolated"
+                .to_string(),
+        );
+    }
+
     let Some(webview) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
         return Ok(false);
     };
-    webview
-        .clear_all_browsing_data()
-        .map_err(|error| format!("failed to clear browsing data: {error}"))?;
-    Ok(true)
+
+    #[cfg(target_os = "windows")]
+    {
+        use webview2_com::{
+            ClearBrowsingDataCompletedHandler,
+            Microsoft::Web::WebView2::Win32::{ICoreWebView2Profile2, ICoreWebView2_13},
+        };
+        use windows_core::Interface;
+
+        // `Webview::clear_all_browsing_data` only reports that the native call was
+        // dispatched; its completion handler discards errors. Drive the COM operation
+        // directly so success is reported only after the native clear actually finishes,
+        // and dispatch failures or HRESULT errors reach the user.
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let dispatch = webview.with_webview(move |platform| unsafe {
+            let outcome = (|| -> Result<(), String> {
+                let core = platform
+                    .controller()
+                    .CoreWebView2()
+                    .map_err(|error| format!("failed to access WebView2 core: {error}"))?;
+                let profile = core
+                    .cast::<ICoreWebView2_13>()
+                    .and_then(|core13| core13.Profile())
+                    .and_then(|profile| profile.cast::<ICoreWebView2Profile2>())
+                    .map_err(|error| format!("failed to access WebView2 profile: {error}"))?;
+                let completed_tx = tx.clone();
+                let handler = ClearBrowsingDataCompletedHandler::create(Box::new(
+                    move |result: windows_core::Result<()>| {
+                        let _ = completed_tx
+                            .send(result.map_err(|error| {
+                                format!("failed to clear browsing data: {error}")
+                            }));
+                        Ok(())
+                    },
+                ));
+                profile
+                    .ClearBrowsingDataAll(&handler)
+                    .map_err(|error| format!("failed to clear browsing data: {error}"))
+            })();
+            if let Err(error) = outcome {
+                let _ = tx.send(Err(error));
+            }
+        });
+        dispatch.map_err(|error| format!("failed to dispatch browsing data clear: {error}"))?;
+        // The main thread keeps pumping the event loop, so the WebView2 completion
+        // callback can fire while this blocking receive waits for its result.
+        let result = tauri::async_runtime::spawn_blocking(move || {
+            rx.recv_timeout(std::time::Duration::from_secs(30))
+                .unwrap_or(Err("browsing data clear timed out".to_string()))
+        })
+        .await
+        .map_err(|error| format!("browsing data clear task failed: {error}"))?;
+        result?;
+        Ok(true)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        webview
+            .clear_all_browsing_data()
+            .map_err(|error| format!("failed to clear browsing data: {error}"))?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::macos_version_supports_isolated_store;
+
+    #[test]
+    fn isolated_store_requires_macos_14_or_newer() {
+        assert!(macos_version_supports_isolated_store("14.0"));
+        assert!(macos_version_supports_isolated_store("15.2.1"));
+        assert!(macos_version_supports_isolated_store("26.1"));
+    }
+
+    #[test]
+    fn isolated_store_rejects_older_or_unparseable_versions() {
+        assert!(!macos_version_supports_isolated_store("13.6.1"));
+        assert!(!macos_version_supports_isolated_store("10.15.7"));
+        assert!(!macos_version_supports_isolated_store(""));
+        assert!(!macos_version_supports_isolated_store("unknown"));
+    }
 }

@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Eraser, FolderOpen, Link2 } from 'lucide-react';
 import { SettingsSwitch } from '../../../components/settings/SettingsSwitch';
-import { clearEmbeddedBrowserData, fetchBrowserAuthLiveStatus } from '../../../api/workbenchCommands';
+import {
+  clearEmbeddedBrowserData,
+  fetchBrowserAuthLiveStatus,
+  isTauriRuntime,
+} from '../../../api/workbenchCommands';
+import {
+  CLEAR_BROWSER_DATA_UNAVAILABLE_NOTICE,
+  clearBrowserDataNotice,
+  interpretClearBrowserDataResult,
+} from '../../../lib/browserClearData';
 import { useBrowserSettingsStore } from '../../../stores/useBrowserSettingsStore';
 
 const CARD = 'rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]';
@@ -35,8 +44,12 @@ export function BrowserSettingsPage() {
     setNotice(null);
     setError(null);
     try {
+      if (!isTauriRuntime()) {
+        setNotice(CLEAR_BROWSER_DATA_UNAVAILABLE_NOTICE);
+        return;
+      }
       const cleared = await clearEmbeddedBrowserData();
-      setNotice(cleared ? '已清除内置浏览器的 Cookie、缓存和站点数据。' : '内置浏览器当前未打开,没有需要清除的数据。');
+      setNotice(clearBrowserDataNotice(interpretClearBrowserDataResult(cleared)));
     } catch (cause) {
       setError(errorText(cause));
     } finally {
