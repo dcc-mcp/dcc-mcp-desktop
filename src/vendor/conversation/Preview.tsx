@@ -7,6 +7,7 @@ export default function Preview({ pictures, index, select }: {
   const dialog = useRef<HTMLDialogElement>(null);
   const stage = useRef<HTMLSpanElement>(null);
   const [zoom, setZoom] = useState(false);
+  const touch = useRef<{x: number; y: number} | null>(null);
   const current = pictures[index];
   useLayoutEffect(() => {
     stage.current?.scrollTo(0, 0);
@@ -38,15 +39,34 @@ export default function Preview({ pictures, index, select }: {
       event.preventDefault();
     }}>
     <span className="dc-preview-bar">
-      <span aria-live="polite">{index + 1} / {pictures.length} · {current.alt}</span>
+      <span className="dc-preview-name" aria-live="polite" title={current.alt}>
+        {pictures.length > 1 && <span className="dc-page">{index + 1} / {pictures.length} · </span>}{current.alt}
+      </span>
       {pictures.length > 1 && <>
         <button type="button" aria-label="上一张" aria-keyshortcuts="ArrowLeft" onClick={() => move(-1)}>←</button>
         <button type="button" aria-label="下一张" aria-keyshortcuts="ArrowRight" onClick={() => move(1)}>→</button>
       </>}
-      <button type="button" aria-pressed={zoom} aria-keyshortcuts="0 1" onClick={() => setZoom(!zoom)}>{zoom ? '适应' : '1:1'}</button>
+      <button type="button" aria-pressed={zoom} aria-label={zoom ? '适应窗口' : '原始大小'} aria-keyshortcuts="0 1" onClick={() => setZoom(!zoom)}>{zoom ? '适应' : '1:1'}</button>
       <button type="button" aria-label="关闭预览" aria-keyshortcuts="Escape" onClick={() => select(null)}>×</button>
     </span>
     <span ref={stage} className="dc-stage" data-zoom={zoom} tabIndex={0}
+      onTouchStart={event => {
+        const point = event.touches[0];
+        touch.current = event.touches.length === 1 && !zoom && pictures.length > 1
+          ? {x: point.clientX, y: point.clientY} : null;
+      }}
+      onTouchCancel={() => { touch.current = null; }}
+      onTouchEnd={event => {
+        const start = touch.current;
+        touch.current = null;
+        if (!start || event.touches.length || zoom) return;
+        const point = event.changedTouches[0];
+        const dx = point.clientX - start.x;
+        if (Math.abs(dx) > 44 && Math.abs(dx) > 1.5 * Math.abs(point.clientY - start.y)) {
+          if (event.cancelable) event.preventDefault();
+          move(dx < 0 ? 1 : -1);
+        }
+      }}
       onClick={event => { if (event.target === event.currentTarget) select(null); }}>
       <img alt={current.alt} src={current.src} referrerPolicy="no-referrer" onClick={() => setZoom(!zoom)} />
     </span>

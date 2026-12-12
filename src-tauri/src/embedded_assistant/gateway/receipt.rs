@@ -58,7 +58,10 @@ impl Scope {
             .into_iter()
             .flatten()
             .any(|tool| self.full_slug(tool) == slug);
-        if !allowed {
+        let inspected = slug
+            .strip_prefix(&self.full_slug(""))
+            .is_some_and(|tool| super::super::inspection::allowed_tool(instance, tool));
+        if !allowed && !inspected {
             return Err(Failure::Unauthorized);
         }
         if !project_studio_output(reply) {

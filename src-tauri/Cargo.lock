@@ -1452,6 +1452,7 @@ dependencies = [
  "dcc-mcp-gateway",
  "dcc-mcp-sdk",
  "hmac 0.12.1",
+ "image",
  "objc2",
  "objc2-foundation",
  "objc2-web-kit",
@@ -1470,8 +1471,10 @@ dependencies = [
  "uuid",
  "webkit2gtk",
  "webview2-com",
+ "windows",
  "windows-core",
  "windows-sys 0.61.2",
+ "winreg",
  "zip 2.6.1",
 ]
 

@@ -37,6 +37,14 @@ pub(super) struct TurnContext {
         deserialize_with = "selected_uuid",
         skip_serializing_if = "Option::is_none"
     )]
+    pub workspace_id: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspection: Option<super::inspection::Selection>,
+    #[serde(
+        default,
+        deserialize_with = "selected_uuid",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub handoff_target_id: Option<uuid::Uuid>,
     #[serde(
         default,
@@ -86,13 +94,18 @@ impl TurnContext {
             .skill;
         let shares = self.handoff_target_id.is_some();
         let receives = self.handoff_id.is_some();
+        let inspection = super::inspection::Kind::requested(instance, self)?;
+        if inspection.is_some() && (shares || receives) {
+            return Err(Failure::InvalidRequest);
+        }
         if (shares && (receives || !self.skill_ids.is_empty() || !self.attachments.is_empty()))
+            || ((shares || receives) && self.workspace_id.is_some())
             || ((shares || receives) && !self.reference_session_ids.is_empty())
             || (receives && self.image().is_some())
             || self.reference_session_ids.len() > MAX_ITEMS
             || self.attachments.len() > MAX_ITEMS
             || self.skill_ids.len() > 1
-            || self.skill_ids.iter().any(|id| id != skill)
+            || (inspection.is_none() && self.skill_ids.iter().any(|id| id != skill))
             || self
                 .attachments
                 .iter()
@@ -113,7 +126,7 @@ impl TurnContext {
 }
 
 impl Attachment {
-    fn validate(&self) -> Result<(), Failure> {
+    pub(super) fn validate(&self) -> Result<(), Failure> {
         if self.name.is_empty()
             || self.name.len() > 255
             || self.name.chars().any(char::is_control)

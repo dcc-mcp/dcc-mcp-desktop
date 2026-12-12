@@ -23,6 +23,9 @@ const EXPANDED_LIMIT: usize = 32 * 1024 * 1024;
 const PIN: &str = include_str!("preview-motion.json");
 const HANDOFF: &str = include_str!("preview-handoff.json");
 const STREAM: &str = include_str!("preview-stream.json");
+const WORKSPACE: &str = include_str!("preview-workspace.json");
+const UNIFIED: &str = include_str!("preview-unified.json");
+const RELEASE_PINS: [&str; 5] = [UNIFIED, WORKSPACE, STREAM, HANDOFF, PIN];
 type Checked<T> = Result<T, &'static str>;
 
 #[derive(Deserialize)]
@@ -89,7 +92,7 @@ impl PreviewAssets {
 
     fn verify(source: impl Read, len: u64) -> Checked<Self> {
         let mut reviewed = None;
-        for contents in [STREAM, HANDOFF, PIN] {
+        for contents in RELEASE_PINS {
             let pin: MotionPin =
                 serde_json::from_str(contents).map_err(|_| "Invalid preview pin")?;
             if pin.bytes == len && pin.bytes <= EXPANDED_LIMIT as u64 {
@@ -155,14 +158,14 @@ mod tests {
     #[test]
     fn all_release_pins_are_distinct_and_match_their_public_assets() {
         let mut lengths = std::collections::BTreeSet::new();
-        for contents in [PIN, HANDOFF, STREAM] {
+        for contents in RELEASE_PINS {
             let pin: MotionPin = serde_json::from_str(contents).unwrap();
             assert!(lengths.insert(pin.bytes));
             assert!(pin.assets.keys().all(|p| exposed(p)));
             assert!(pin.assets.contains_key(&pin.css));
             assert!(pin.assets.contains_key("host.js"));
         }
-        let release: MotionPin = serde_json::from_str(STREAM).unwrap();
+        let release: MotionPin = serde_json::from_str(UNIFIED).unwrap();
         assert_eq!(
             release.sha256,
             crate::embedded_assistant::preview::BUNDLE_SHA256

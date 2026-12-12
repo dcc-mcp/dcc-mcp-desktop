@@ -24,8 +24,9 @@ use super::{
     Assistant, Envelope, Failure, Instance, Operation, AGENT_ID, HANDOFF_VERSION, VERSION,
 };
 
+#[cfg(test)]
 pub(super) const BUNDLE_SHA256: &str =
-    "0be873bd9c1d5becd4339439bac81d52848948811716697ebc82cb3dd665c58f";
+    "359c3cb7a74d47ee159374e0f22d1c0b0f08036abfe11e4f459546f80b050c6b";
 const LABEL: &str = "assistant-preview";
 const SCHEME: &str = "dcc-assistant-preview";
 const ORIGIN: &str = "https://dcc-assistant-preview.localhost";
@@ -198,6 +199,20 @@ struct ProgressRead {
     deny_unknown_fields
 )]
 enum Intent {
+    Dictation {
+        action: String,
+        recording_id: String,
+        session_id: String,
+        #[serde(default)]
+        language: Option<String>,
+    },
+    ChooseWorkspace {
+        session_id: String,
+    },
+    ClearWorkspace {
+        session_id: String,
+        workspace_id: Uuid,
+    },
     OpenSession {
         session_id: String,
     },
@@ -209,6 +224,8 @@ enum Intent {
         text: String,
         #[serde(default)]
         context: Option<Value>,
+        #[serde(default)]
+        mode: Option<String>,
     },
     Cancel {
         session_id: String,
@@ -371,6 +388,8 @@ impl Preview {
             "sessionId": snapshot["sessionId"],
             "messages": snapshot["messages"],
             "composer": snapshot["composer"],
+            "workspace": snapshot["workspace"],
+            "dictation": snapshot["dictation"],
             "canCreate": !active,
             "canSend": session.selected.is_some() && !active,
             "canCancel": active && run["status"] != "cancel_requested",
@@ -460,6 +479,41 @@ impl Preview {
             return Err(Failure::Unauthorized);
         }
         match intent {
+            Intent::Dictation {
+                action,
+                session_id,
+                recording_id,
+                language,
+            } => {
+                self.require_selected(session, &session_id)?;
+                let mut payload =
+                    json!({"sessionId":session_id,"action":action,"recordingId":recording_id});
+                if let Some(lang) = language {
+                    payload["language"] = json!(lang);
+                }
+                return self.call(session, Operation::Dictation, payload).await;
+            }
+            Intent::ChooseWorkspace { session_id } => {
+                self.require_selected(session, &session_id)?;
+                self.call(
+                    session,
+                    Operation::ChooseWorkspace,
+                    json!({"sessionId":session_id}),
+                )
+                .await?;
+            }
+            Intent::ClearWorkspace {
+                session_id,
+                workspace_id,
+            } => {
+                self.require_selected(session, &session_id)?;
+                self.call(
+                    session,
+                    Operation::ClearWorkspace,
+                    json!({"sessionId":session_id,"workspaceId":workspace_id}),
+                )
+                .await?;
+            }
             Intent::OpenSession { session_id } => {
                 self.call(session, Operation::Open, json!({"sessionId": session_id}))
                     .await?;
@@ -486,8 +540,18 @@ impl Preview {
                 session_id,
                 text,
                 context,
+                mode,
             } => {
                 self.require_selected(session, &session_id)?;
+                let has_project = context
+                    .as_ref()
+                    .is_some_and(|v| v.get("workspaceId").is_some());
+                if !matches!(
+                    (mode.as_deref(), has_project),
+                    (None, false) | (Some("coding"), true)
+                ) {
+                    return Err(Failure::InvalidRequest);
+                }
                 let reply = self
                     .call(
                         session,
@@ -634,6 +698,13 @@ connect.addEventListener('click', connectLocal);
 void connectLocal();
 
 const dispose = mountHostAssistant(root, root.dataset.instanceId, {
+  dictation: async intent => {
+    if (intent?.type !== 'dictation') throw new Error('Invalid dictation request');
+    return request('/dispatch', intent);
+  },
+  chooseWorkspace: sessionId => request('/dispatch', {type:'chooseWorkspace',sessionId}),
+  clearWorkspace: (sessionId, workspaceId) => request('/dispatch', {type:'clearWorkspace',sessionId,workspaceId}),
+  progressAttempts: true,
   readProgress: (sessionId, runKey, attempt) => request('/progress', {sessionId, runKey, attempt}),
   async read() {
     try {
@@ -813,6 +884,7 @@ mod tests {
                 grants,
             });
             let grant = Arc::new(Grant {
+                dictation: Default::default(),
                 peer: Default::default(),
                 progress: Default::default(),
                 scope,

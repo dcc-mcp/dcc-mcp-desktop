@@ -149,7 +149,8 @@
   padding: var(--dh-gap);
 }
 [data-dcc-host] :is(.av-agent-composer textarea, .cm-history-search input)::placeholder { color: var(--dc-muted); }
-[data-dcc-host] :is(.av-agent-composer, [data-dcc-slot="composer"]):focus-within { outline: 2px solid var(--dc-focus); outline-offset: 2px; }
+/* The composer shell owns text focus. Its buttons and menu items keep their own keyboard focus. */
+[data-dcc-host] [data-dcc-slot="composer"]:focus-within { border-color: var(--dc-focus); }
 [data-dcc-host] :is(.av-agent-send, .cm-icon, .av-agent-navigation button, .cm-mode-picker select, [data-dcc-slot="send"]) {
   min-width: var(--dh-target);
   min-height: var(--dh-target);
@@ -198,7 +199,6 @@
 [data-dcc-host] .cm-chat-header .cm-conversation-identity { min-width: 0; }
 [data-dcc-host] .cm-chat-header .cm-connection-status { flex: none; }
 [data-dcc-host] .cm-history .cm-main-agent-copy strong { color: var(--dc-text); }
-[data-dcc-host] .av-agent-thread .av-agent-composer:focus-within { border-color: var(--dc-focus); }
 [data-dcc-host] .av-agent-thread .av-agent-send:active:not(:disabled) { background: var(--dc-action); color: var(--dc-on-action); }
 [data-dcc-host] .av-agent-thread .av-agent-send { border-radius: var(--dh-radius); }
 [data-dcc-host] .av-agent-thread .av-agent-viewport { min-height: 0; }
@@ -358,4 +358,24 @@
 @media (forced-colors: active) {
   [data-dcc-host] :focus-visible { outline-color: Highlight; }
   [data-dcc-host] [data-dcc-slot="panel"] { border-color: CanvasText; }
+}
+
+
+/* A host name belongs with its connection. Keep the full dock description in
+   the accessible title and leave space for the conversation itself. */
+[data-dcc-host] .cm-chat-header .dc-host-panel[data-dcc-slot="panel"] {
+  display: inline-flex; align-items: center; flex: none; padding: 0; min-height: 0;
+  margin: 0; gap: 4px; border: 0; background: transparent; font-size: 12px;
+}
+[data-dcc-host] .cm-chat-header .dc-host-panel .dc-host-location { display: none; }
+[data-dcc-host] .cm-chat-header .dc-host-panel strong { color: var(--dc-secondary); font-weight: 500; }
+[data-dcc-host] .cm-chat-header .cm-title-button { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+[data-dcc-host] .cm-chat-header .cm-identity-detail { max-width: 22ch; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+[data-dcc-host] .cm-mode-picker > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
+[data-dcc-host] .cm-chat-header { gap: 6px; }
+@container dcc-buddy-pane (max-width: 360px) {
+  [data-dcc-host] .cm-chat-header .cm-identity-detail { display: none; }
+  [data-dcc-host] .cm-chat-header .cm-conversation-identity > :is(img, .dc-assistant-portrait, .dc-buddy) {
+    max-width: 28px; max-height: 28px;
+  }
 }

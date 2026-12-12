@@ -4,6 +4,8 @@ import { ActivityDots } from '../../vendor/conversation/ActivityDots';
 import { ConversationGallery } from '../../components/ConversationGallery';
 import { SessionImageGallery } from '../../components/SessionImageGallery';
 import '../../vendor/conversation/conversation.css';
+import '../../vendor/conversation/transcript.css';
+import '../../vendor/conversation/dialog.css';
 import { memo, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
