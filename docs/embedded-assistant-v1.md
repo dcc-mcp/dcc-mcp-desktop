@@ -9,6 +9,22 @@ Code for the preview's read-only CueMesh Studio runner.
 
 ## Choose the broker owner
 
+The shared CueMesh service and the Assistant broker have separate roles.
+DCC Buddy checks the CLI discovery record and adopts a verified local
+service, including one on a dynamic port. It acquires the CLI's service
+lock before it initializes an embedded service. An adopted service
+survives Desktop exit and retains control over its LAN binding.
+
+By default the shared service publishes in `~/.cuemesh/run`. DCC Buddy keeps
+its own existing data under `~/.dcc-buddy/cuemesh`. An explicit
+`CUEMESH_HOME` selects the data and discovery root for an isolated profile.
+If that profile is busy or requires credentials, use its owner or supply
+the appropriate credential. Desktop does not fall back to another profile.
+
+The broker binds a private Studio runtime to each grant. This temporary
+listener has no shared discovery record. A grant never hands its gateway
+authority or private conversation to the shared service.
+
 The Windows client starts the local native broker automatically. Use
 `DCC_BUDDY_EMBEDDED_ASSISTANT=0` to opt out. An isolated Desktop test process
 must set `DCC_BUDDY_EMBEDDED_ASSISTANT=1` explicitly. A standalone

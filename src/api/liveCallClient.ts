@@ -8,6 +8,7 @@
  */
 
 import {
+  isLoopbackOriginForPort,
   resolveCueMeshOrigin,
   setDesktopCueMeshOrigin,
   usesManagedCueMeshOrigin,
@@ -123,7 +124,7 @@ async function liveStartOrigin(): Promise<string> {
         await startEcosystemService('cuemesh');
         host = await getCueMeshHostStatus();
       }
-      if (!host?.online || host.loopback_url !== `http://127.0.0.1:${host.port}`) {
+      if (!host?.online || !isLoopbackOriginForPort(host.loopback_url, host.port)) {
         throw runtimeUnavailable();
       }
       return host.loopback_url;
