@@ -2,6 +2,15 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.7](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.6...v0.1.7) (2026-12-13)
+
+
+### Bug Fixes
+
+* **buddy:** address semver precedence and eviction race review feedback ([dc4684c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/dc4684c14320f52d2117c3134e3cf47c84ad02fc))
+* **buddy:** align agent-buddy dependency and higher-version eviction ([cc48c6a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/cc48c6a120bab12b341588be173dadecee7845f5))
+* **buddy:** pass --no-guardian when Desktop owns sidecar supervision ([158c706](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/158c706739494188040fb5583f357345ba857910))
+
 ## [0.1.6](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.5...v0.1.6) (2026-12-13)
 
 
