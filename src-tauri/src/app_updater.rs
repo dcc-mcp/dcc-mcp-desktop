@@ -128,14 +128,22 @@ fn write_update_handoff_marker(from_version: &str, to_version: &str) {
     }
 }
 
+fn remove_update_handoff_marker() {
+    let _ = std::fs::remove_file(update_handoff_path());
+}
+
 /// Consume and delete the one-shot post-update handoff marker so the newly launched
 /// client triggers an immediate Gateway + DCC instance + CueMesh reconnect sweep.
+/// Validates `to_version` against the currently running app version so stale markers
+/// from failed or rolled-back installations are rejected.
 #[tauri::command]
-pub fn consume_post_update_handoff() -> Option<PostUpdateHandoff> {
+pub fn consume_post_update_handoff(app: AppHandle<Wry>) -> Option<PostUpdateHandoff> {
     let path = update_handoff_path();
     let raw = std::fs::read(&path).ok()?;
     let _ = std::fs::remove_file(&path);
-    serde_json::from_slice::<PostUpdateHandoff>(&raw).ok()
+    let handoff = serde_json::from_slice::<PostUpdateHandoff>(&raw).ok()?;
+    let running_version = app.package_info().version.to_string();
+    (handoff.to_version == running_version).then_some(handoff)
 }
 
 /// On Windows, neither WiX MSI (`/passive`) nor all NSIS passive upgrade paths
@@ -426,9 +434,10 @@ pub async fn install_desktop_app_update(
     // Release managed sidecars before launching OS installer replacement.
     shutdown_managed_subsystems(&app);
 
-    update
-        .install(verified_bytes)
-        .map_err(|e| format!("Failed to apply verified update: {e}"))?;
+    if let Err(err) = update.install(verified_bytes) {
+        remove_update_handoff_marker();
+        return Err(format!("Failed to apply verified update: {err}"));
+    }
 
     let _ = app.emit(
         UPDATER_PROGRESS_EVENT,

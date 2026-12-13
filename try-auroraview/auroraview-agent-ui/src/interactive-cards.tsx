@@ -138,12 +138,17 @@ export function AgentParameterForm({
   const interactive = !disabled && !submitting;
 
   function resolveValue(field: AgentParameterField): AgentParameterValue {
-    if (Object.prototype.hasOwnProperty.call(values, field.id)) {
-      return values[field.id];
+    const hasExplicit = Object.prototype.hasOwnProperty.call(values, field.id);
+    const raw = hasExplicit ? values[field.id] : field.defaultValue;
+    if (field.kind === "range") {
+      const min = field.min ?? 0;
+      const max = field.max ?? 100;
+      const parsed = typeof raw === "number" ? raw : Number(raw);
+      return Number.isFinite(parsed) ? Math.max(min, Math.min(max, parsed)) : min;
     }
-    if (field.defaultValue !== undefined) return field.defaultValue;
+    if (raw !== undefined) return raw;
     if (field.kind === "boolean") return false;
-    if (field.kind === "number" || field.kind === "range") return field.min ?? 0;
+    if (field.kind === "number") return field.min ?? 0;
     if (field.kind === "select") return field.options?.[0]?.value ?? "";
     return "";
   }
@@ -201,14 +206,20 @@ export function AgentParameterForm({
                 const min = field.min ?? 0;
                 const max = field.max ?? 100;
                 const step = field.step && field.step > 0 ? field.step : 1;
-                const rawNum = typeof current === "number" ? current : Number(current);
-                const val = Number.isFinite(rawNum) ? Math.max(min, Math.min(max, rawNum)) : min;
+                const stepDecimals = (() => {
+                  const s = String(step);
+                  const dot = s.indexOf(".");
+                  return dot >= 0 ? s.length - dot - 1 : 0;
+                })();
+                const val = typeof current === "number" && Number.isFinite(current) ? current : min;
                 const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
                 const commitFromPointer = (clientX: number, rect: DOMRect) => {
                   if (!interactive || !onChange || rect.width <= 0) return;
                   const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-                  const stepped = Math.round((min + ratio * (max - min)) / step) * step;
-                  const next = Math.max(min, Math.min(max, Number(stepped.toFixed(6))));
+                  const stepsFromMin = Math.round((ratio * (max - min)) / step);
+                  const stepped = min + stepsFromMin * step;
+                  const clamped = Math.max(min, Math.min(max, stepped));
+                  const next = stepDecimals > 0 ? Number(clamped.toFixed(stepDecimals)) : clamped;
                   if (next !== val) onChange(field.id, next);
                 };
                 return (

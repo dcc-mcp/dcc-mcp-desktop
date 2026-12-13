@@ -60,6 +60,7 @@ export const InlineApprovalCard = memo(function InlineApprovalCard({
         submitting={resolving}
         labels={{
           pending: t('approval.pendingBadge', 'Needs approval'),
+          submitting: t('approval.submitting', 'Submitting…'),
         }}
         className="space-y-3 rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-4"
         actions={

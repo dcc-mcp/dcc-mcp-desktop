@@ -646,7 +646,7 @@ button.av-agent-attachment:focus-visible { outline: 2px solid var(--av-agent-lin
 .av-agent-param-range { display: flex; align-items: center; gap: .75rem; width: 100%; padding-block: .25rem; }
 .av-agent-param-range input[type="range"] {
   -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 6px;
-  border-radius: 999px; cursor: pointer; outline: none;
+  border-radius: 999px; cursor: pointer;
   background: linear-gradient(
     to right,
     var(--av-agent-range-fill, #16b9e6) 0%,
@@ -654,6 +654,10 @@ button.av-agent-attachment:focus-visible { outline: 2px solid var(--av-agent-lin
     rgb(255 255 255 / 14%) var(--av-range-pct, 0%),
     rgb(255 255 255 / 14%) 100%
   );
+}
+.av-agent-param-range input[type="range"]:focus-visible {
+  outline: 2px solid var(--av-agent-range-fill, #16b9e6);
+  outline-offset: 4px;
 }
 .av-agent-param-range input[type="range"]::-webkit-slider-thumb {
   -webkit-appearance: none; appearance: none; width: 15px; height: 15px; border-radius: 999px;

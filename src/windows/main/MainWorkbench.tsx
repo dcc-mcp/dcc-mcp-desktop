@@ -522,8 +522,8 @@ export default function MainWorkbench() {
   const exitModalOpen = useDesktopExitModalOpen();
   useEffect(() => startDesktopAutoUpdateDaemon(), []);
 
-  // After an auto-update relaunch, immediately re-sync Gateway, CueMesh, and
-  // already-running DCC instances as managed sidecars finish warming up.
+  // After an auto-update relaunch, run non-destructive reconnect sweeps so
+  // Gateway and already-running DCC instances resync without resetting active chats.
   useEffect(() => {
     let cancelled = false;
     const timers: number[] = [];
@@ -532,8 +532,11 @@ export default function MainWorkbench() {
       for (const delayMs of [1200, 3500, 7500]) {
         timers.push(
           window.setTimeout(() => {
-            if (!cancelled) {
-              void useWorkbenchStore.getState().bootstrapEcosystem();
+            if (cancelled) return;
+            const st = useWorkbenchStore.getState();
+            void st.refreshLiveDccsAndFiles();
+            if (!st.cuemeshOnline) {
+              void st.bootstrapEcosystem();
             }
           }, delayMs),
         );
