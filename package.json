@@ -1,6 +1,6 @@
 {
   "name": "dcc-mcp-desktop",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "private": true,
   "description": "DCC Buddy connects personal assistants to DCC applications through the DCC-MCP gateway.",
   "type": "module",
