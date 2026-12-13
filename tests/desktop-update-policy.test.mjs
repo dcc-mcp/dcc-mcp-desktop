@@ -26,7 +26,9 @@ function session(storage = new Map(), check = (channel) => release(channel), clo
   const module = { exports: {} };
   runInNewContext(outputFiles[0].text, {
     module, exports: module.exports, window: { ...clock, localStorage: {
-      getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v),
+      getItem: (k) => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, v),
+      removeItem: (k) => storage.delete(k),
     } },
   });
   const api = module.exports;
@@ -287,4 +289,40 @@ test('disabling background checks before a queued request dispatches makes no tr
   assert.equal(get().autoCheckEnabled, false);
   assert.deepEqual(calls, []);
   assert.equal(get().phase, 'idle');
+});
+
+test('skipVersion persists across restarts and suppresses only the skipped version indicator', async () => {
+  const storage = new Map();
+  const first = session(storage, (ch) => release(ch, '2.1.0'));
+  await first.get().checkForUpdate();
+  assert.equal(first.api.isDesktopUpdateIndicatorVisible(first.get()), true);
+
+  first.get().openUpdateModal();
+  assert.equal(first.get().updateModalOpen, true);
+  first.get().skipVersion();
+  assert.equal(first.get().skippedVersion, '2.1.0');
+  assert.equal(first.get().updateModalOpen, false);
+  assert.equal(first.api.isDesktopUpdateIndicatorVisible(first.get()), false);
+  assert.equal(storage.get('dcc_desktop_skipped_version'), '2.1.0');
+
+  // Simulated restart: same version stays suppressed, newer version re-prompts.
+  const second = session(storage, (ch) => release(ch, '2.1.0'));
+  await second.get().checkForUpdate();
+  assert.equal(second.get().skippedVersion, '2.1.0');
+  assert.equal(second.api.isDesktopUpdateIndicatorVisible(second.get()), false);
+
+  const third = session(storage, (ch) => release(ch, '2.2.0'));
+  await third.get().checkForUpdate();
+  assert.equal(third.api.isDesktopUpdateIndicatorVisible(third.get()), true);
+
+  // Error phase never surfaces the top indicator.
+  assert.equal(
+    third.api.isDesktopUpdateIndicatorVisible({
+      phase: 'error',
+      availableVersion: '2.2.0',
+      bannerDismissedVersion: null,
+      skippedVersion: null,
+    }),
+    false,
+  );
 });

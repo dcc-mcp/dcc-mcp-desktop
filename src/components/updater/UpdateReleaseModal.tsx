@@ -1,0 +1,245 @@
+import { useEffect, useMemo } from 'react';
+import { ShieldCheck, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
+import { useDesktopUpdaterStore } from '../../services/desktopUpdater';
+import { ReleaseNotesMarkdown } from './ReleaseNotesMarkdown';
+import { selectReleaseNotes } from './selectReleaseNotes';
+import { InstallButton, UpdateStatus } from './UpdateStatus';
+
+function BrandEmblem() {
+  return (
+    <svg
+      width="34"
+      height="34"
+      viewBox="0 0 96 96"
+      aria-hidden="true"
+      className="shrink-0 rounded-[9px]"
+    >
+      <rect width="96" height="96" rx="22" fill="#102544" />
+      <g transform="translate(4.8 3) scale(0.9)">
+        <path
+          fill="#FFFEF8"
+          fillRule="evenodd"
+          d="M10 35Q10 14 31 14H64C80 14 88 26 88 43S79 72 61 72H54L34 86V72H31Q10 72 10 51Z M27 36Q27 33 30 33H37Q40 33 40 36V50Q40 53 37 53H30Q27 53 27 50Z M56 43C56 30 71 30 71 43C71 56 56 56 56 43Z"
+        />
+        <path d="M60 82L70 72L80 82L70 92Z" fill="#16B9E6" />
+      </g>
+    </svg>
+  );
+}
+
+/**
+ * Centered matte-dark release notes & update modal.
+ * Keeps the main workspace completely unobstructed until the user chooses to inspect an update.
+ */
+export function UpdateReleaseModal() {
+  const { t, i18n } = useTranslation();
+  const state = useDesktopUpdaterStore();
+  const {
+    updateModalOpen,
+    phase,
+    channel,
+    currentVersion,
+    availableVersion,
+    notes,
+    notesI18n,
+    pubDate,
+    closeUpdateModal,
+    dismissBanner,
+    skipVersion,
+    installUpdate,
+  } = state;
+
+  const isOpen =
+    updateModalOpen &&
+    Boolean(availableVersion) &&
+    ['available', 'downloading', 'installing', 'ready', 'error'].includes(phase);
+
+  // Occlude native child WebView2 surfaces so the modal always renders cleanly above them.
+  useOverlayOcclusion(isOpen);
+
+  const busy = phase === 'downloading' || phase === 'installing' || phase === 'ready';
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) {
+        closeUpdateModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, busy, closeUpdateModal]);
+
+  const selectedNotes = useMemo(
+    () => selectReleaseNotes(i18n.language, notesI18n, notes),
+    [i18n.language, notesI18n, notes],
+  );
+
+  if (!isOpen || !availableVersion) return null;
+
+  const parsedDate = pubDate ? new Date(pubDate) : null;
+  const formattedDate =
+    parsedDate && Number.isFinite(parsedDate.getTime())
+      ? parsedDate.toLocaleDateString(i18n.resolvedLanguage || undefined)
+      : null;
+
+  const showProgressStrip = phase !== 'available';
+
+  return (
+    <div
+      data-testid="desktop-update-modal-backdrop"
+      onClick={() => {
+        if (!busy) closeUpdateModal();
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+    >
+      <section
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="desktop-update-modal-title"
+        data-testid="desktop-update-modal"
+        onClick={(event) => event.stopPropagation()}
+        style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+        className="flex max-h-[82vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]"
+      >
+        {/* Clean Brand Header — single clear hierarchy, no competing pill noise */}
+        <header className="flex items-start justify-between gap-3 border-b border-[var(--dcc-divider)] px-6 py-4">
+          <div className="flex min-w-0 items-center gap-3.5">
+            <BrandEmblem />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2
+                  id="desktop-update-modal-title"
+                  className="truncate text-[15px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)]"
+                >
+                  DCC Buddy v{availableVersion}
+                </h2>
+                <span className="shrink-0 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2 py-[1px] font-mono-tabular text-[10px] font-medium text-[var(--dcc-muted)]">
+                  {t(`desktopUpdate.channels.${channel}`)}
+                </span>
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11.5px] text-[var(--dcc-muted)]">
+                <span className="font-mono-tabular text-[var(--dcc-secondary)]">
+                  {t('desktopUpdate.versionTransition', {
+                    current: currentVersion,
+                    next: availableVersion,
+                  })}
+                </span>
+                {formattedDate && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono-tabular">{formattedDate}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {!busy && (
+            <button
+              type="button"
+              data-testid="desktop-update-modal-close"
+              aria-label={t('desktopUpdate.remindLater')}
+              onClick={closeUpdateModal}
+              className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <X size={14} aria-hidden />
+            </button>
+          )}
+        </header>
+
+        {/* Live Progress / Error Strip (only rendered when actively downloading/installing/restarting/error) */}
+        {showProgressStrip && (
+          <div className="border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-6 py-3">
+            <UpdateStatus state={state} />
+          </div>
+        )}
+
+        {/* Direct, Borderless Release Notes Body — zero nested cards or redundant accordions */}
+        <div
+          data-testid="release-notes-body"
+          lang={selectedNotes.language}
+          className="min-h-0 flex-1 overflow-y-auto px-6 py-4 text-[13px] leading-[1.65] text-[var(--dcc-secondary)] [overflow-wrap:anywhere]"
+        >
+          {selectedNotes.fallback && (
+            <p
+              data-testid="release-notes-fallback"
+              className="mb-2 text-[11px] text-[var(--dcc-muted)]"
+            >
+              {selectedNotes.language
+                ? t('desktopUpdate.fallbackLanguage', {
+                    language: t(`desktopUpdate.languages.${selectedNotes.language}`),
+                  })
+                : t('desktopUpdate.originalNotes')}
+            </p>
+          )}
+
+          {selectedNotes.text ? (
+            <ReleaseNotesMarkdown
+              text={selectedNotes.text}
+              labels={{
+                table: t('desktopUpdate.markdown.table'),
+                complete: t('desktopUpdate.markdown.complete'),
+                incomplete: t('desktopUpdate.markdown.incomplete'),
+                simplified: t('desktopUpdate.markdown.simplified'),
+              }}
+            />
+          ) : (
+            <p className="text-[var(--dcc-muted)]">{t('desktopUpdate.emptyNotes')}</p>
+          )}
+
+          {selectedNotes.truncated && (
+            <p className="mt-2 text-[11px] text-[var(--dcc-muted)]">
+              {t('desktopUpdate.shortenedNotes')}
+            </p>
+          )}
+        </div>
+
+        {/* Calm Continuity Note + Clear Action Hierarchy */}
+        <footer className="space-y-2.5 border-t border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-6 py-3.5">
+          {phase === 'available' && (
+            <p className="flex items-center gap-1.5 text-[11px] text-[var(--dcc-muted)]">
+              <ShieldCheck size={12.5} aria-hidden className="shrink-0 text-[var(--dcc-link)]" />
+              <span>{t('desktopUpdate.reconnectHint')}</span>
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {phase === 'available' ? (
+              <button
+                type="button"
+                data-testid="desktop-update-skip"
+                onClick={() => skipVersion(availableVersion)}
+                className="shrink-0 whitespace-nowrap rounded-md px-2 py-1.5 text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                {t('desktopUpdate.skipVersion')}
+              </button>
+            ) : (
+              <span />
+            )}
+
+            <div className="flex shrink-0 items-center gap-2">
+              {!busy && (
+                <button
+                  type="button"
+                  data-testid="desktop-update-remind-later"
+                  onClick={dismissBanner}
+                  className="inline-flex min-h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                >
+                  {t('desktopUpdate.remindLater')}
+                </button>
+              )}
+              {phase === 'available' && (
+                <InstallButton
+                  onInstall={() => void installUpdate({ restartAfterInstall: true })}
+                />
+              )}
+            </div>
+          </div>
+        </footer>
+      </section>
+    </div>
+  );
+}

@@ -41,13 +41,16 @@ import {
   type MobilePrimaryTab,
 } from '../../components/mobile/MobileBottomNav';
 import { MobileConversationBar } from '../../components/mobile/MobileConversationBar';
-import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanner';
+import { UpdateReleaseModal } from '../../components/updater/UpdateReleaseModal';
 import { WorkbenchAvatar, selectWorkbenchAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
 import { detectPlatformCapabilities, isTauriShell } from '../../platform/platformAdapter';
 import { publishConversationPreferences } from './publishConversationPreferences';
 import { isStartFreshShortcut } from '../../lib/threadLifecycle';
-import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
+import {
+  consumePostUpdateHandoff,
+  startDesktopAutoUpdateDaemon,
+} from '../../services/desktopUpdater';
 import { resolveWorkbenchHost, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { useTranslation } from 'react-i18next';
@@ -519,6 +522,29 @@ export default function MainWorkbench() {
   const exitModalOpen = useDesktopExitModalOpen();
   useEffect(() => startDesktopAutoUpdateDaemon(), []);
 
+  // After an auto-update relaunch, immediately re-sync Gateway, CueMesh, and
+  // already-running DCC instances as managed sidecars finish warming up.
+  useEffect(() => {
+    let cancelled = false;
+    const timers: number[] = [];
+    void consumePostUpdateHandoff().then((handoff) => {
+      if (cancelled || !handoff) return;
+      for (const delayMs of [1200, 3500, 7500]) {
+        timers.push(
+          window.setTimeout(() => {
+            if (!cancelled) {
+              void useWorkbenchStore.getState().bootstrapEcosystem();
+            }
+          }, delayMs),
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+      for (const id of timers) window.clearTimeout(id);
+    };
+  }, []);
+
   useEffect(() => {
     const onResize = () => setViewportWidth(window.innerWidth);
     window.addEventListener('resize', onResize);
@@ -909,7 +935,7 @@ export default function MainWorkbench() {
           ))}</dl>
         </details>
       )}
-      <DesktopUpdateBanner />
+      <UpdateReleaseModal />
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!host.isEmbeddedDcc && (

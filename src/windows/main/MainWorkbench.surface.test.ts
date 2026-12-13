@@ -17,12 +17,15 @@ vi.mock('../../api/workbenchCommands', () => ({
   subscribeMainRouteEvents: async () => () => {},
 }));
 vi.mock('../../api/artifactsClient', () => ({ subscribeArtifactWorkspaceEvents: () => () => {} }));
-vi.mock('../../services/desktopUpdater', () => ({ startDesktopAutoUpdateDaemon: () => {} }));
+vi.mock('../../services/desktopUpdater', () => ({
+  startDesktopAutoUpdateDaemon: () => {},
+  consumePostUpdateHandoff: async () => null,
+}));
 vi.mock('../../components/shell/DesktopExitPrompt', () => ({
   useDesktopExitModalOpen: () => false, DesktopExitPromptModal: () => null,
 }));
 vi.mock('../../components/shell/AppLifecycleOverlay', () => ({ AppLifecycleOverlay: () => null }));
-vi.mock('../../components/updater/DesktopUpdateBanner', () => ({ DesktopUpdateBanner: () => null }));
+vi.mock('../../components/updater/UpdateReleaseModal', () => ({ UpdateReleaseModal: () => null }));
 vi.mock('./CenterChatPane', () => ({ CenterChatPane: () => null }));
 vi.mock('./RightMultiTabPane', () => ({ RightMultiTabPane: () => null }));
 vi.mock('./FeedView', () => ({ FeedView: () => null }));

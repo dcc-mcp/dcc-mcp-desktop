@@ -18,6 +18,7 @@ This repository is the Tauri v2 desktop control plane for `dcc-mcp`.
 - **First-Paint & Render Performance**: Lazy-load heavy modals/drawers via `React.lazy` + `<Suspense>`, isolate high-frequency animations (waveforms/timers) inside `React.memo` leaf components throttled to <= 20fps, and hydrate cold-start sidebar/agent state from bounded `localStorage` snapshots before live CueMesh sync completes.
 - **Conversation motion**: Keep state-based React updates bounded. The shared DCC Buddy portrait samples its own atlas with the display clock, independent of React timers. Use the shared CSS activity indicator and semantic colour. Respect reduced motion. Show pets only during explicit running MCP or CUA calls for this session. Synchronize the reviewed source with `node scripts/vendor-conversation.mjs ../dcc-assistant` and verify with `--check`.
 - **Single-Source Workspace Grouping**: CueMesh owns canonical session metadata (`project_dir`, `git_branch`, `worktree_path`, `pinned`, `archived`, `updated_at`); the desktop client owns view projections (`Group By: Time | Project | Status`, `Sort By`).
+- **Continuous Drag / Range Controls (WebView2 & Chromium)**: Never rely solely on native `onChange` for `<input type="range">`, scrubbers, or track drags. Bind `onInput` + `onChange` together with `onPointerDown` / `onPointerMove` coordinate stepping (`getBoundingClientRect()`), render visible active-track progress + live tabular value readout, and verify real DOM value readback during automated or StageCut UI captures.
 
 ## Validation
 

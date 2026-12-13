@@ -17,7 +17,6 @@ import {
   GitPullRequest,
   Layers,
   PanelRightOpen,
-  Sliders,
 } from 'lucide-react';
 import type { AttachedFileRef } from '../types/workbench';
 export { ActivityTraceDisclosure as ProgressiveThoughtDisclosure } from './chat/ActivityTraceDisclosure';
@@ -301,122 +300,43 @@ export function AgUiInteractiveCard({
   }
 
   if (normalizedType === 'form' && Array.isArray(spec.fields) && spec.fields.length > 0) {
-    const hasRangeField = spec.fields.some((field) => field.type === 'range');
-    if (!hasRangeField) {
-      const sharedFields: AgentParameterField[] = spec.fields.map((field) => ({
-        id: field.key,
-        label: field.label,
-        kind:
-          field.type === 'select'
-            ? 'select'
+    const sharedFields: AgentParameterField[] = spec.fields.map((field) => ({
+      id: field.key,
+      label: field.label,
+      kind:
+        field.type === 'select'
+          ? 'select'
+          : field.type === 'range'
+            ? 'range'
             : field.type === 'number'
               ? 'number'
               : 'text',
-        min: field.min,
-        max: field.max,
-        step: field.step,
-        defaultValue: field.defaultValue,
-        options: field.choices?.map((c) => ({ value: c, label: c })),
-      }));
-      return (
-        <AgentParameterForm
-          title={spec.title || '参数确认面板 (A2UI)'}
-          fields={sharedFields}
-          values={formValues}
-          onChange={(fieldId, val) =>
-            setFormValues((prev) => ({ ...prev, [fieldId]: val }))
-          }
-          onSubmit={(submitted) => {
-            const summary = (spec.fields ?? [])
-              .map((f) => `${f.label}=${submitted[f.key]}`)
-              .join('，');
-            onSelectChoice?.(
-              `${spec.title ? `[${spec.title}] ` : ''}按以下参数执行：${summary}`,
-              spec.mode || 'draft',
-            );
-          }}
-          labels={{ submit: spec.submitLabel || '确认参数至对话框' }}
-          className="my-3"
-        />
-      );
-    }
-
+      min: field.min,
+      max: field.max,
+      step: field.step,
+      defaultValue: field.defaultValue,
+      options: field.choices?.map((c) => ({ value: c, label: c })),
+    }));
     return (
-      <div className="my-3 space-y-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3.5 text-[12.5px]">
-        <div className="flex items-center gap-2 font-semibold text-[var(--dcc-text)]">
-          <Sliders size={13.5} className="text-[var(--dcc-secondary)]" />
-          <span>{spec.title || '参数确认面板 (A2UI)'}</span>
-        </div>
-
-        <div className="grid gap-2.5 sm:grid-cols-2">
-          {spec.fields.map((field) => (
-            <label key={field.key} className="space-y-1">
-              <div className="flex items-center justify-between text-[11.5px] text-[var(--dcc-secondary)]">
-                <span>{field.label}</span>
-                {field.type === 'range' && (
-                  <span className="font-mono-tabular text-[var(--dcc-text)]">
-                    {String(formValues[field.key] ?? '')}
-                  </span>
-                )}
-              </div>
-              {field.type === 'select' && Array.isArray(field.choices) ? (
-                <select
-                  value={String(formValues[field.key] ?? '')}
-                  onChange={(e) =>
-                    setFormValues((prev) => ({ ...prev, [field.key]: e.target.value }))
-                  }
-                  className="h-[32px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[12px] text-[var(--dcc-text)]"
-                >
-                  {field.choices.map((c) => (
-                    <option key={c} value={c}>
-                      {c}
-                    </option>
-                  ))}
-                </select>
-              ) : field.type === 'range' ? (
-                <input
-                  type="range"
-                  min={field.min ?? 1}
-                  max={field.max ?? 120}
-                  step={field.step ?? 1}
-                  value={Number(formValues[field.key] ?? field.min ?? 1)}
-                  onChange={(e) =>
-                    setFormValues((prev) => ({ ...prev, [field.key]: Number(e.target.value) }))
-                  }
-                  className="w-full accent-[var(--dcc-text)]"
-                />
-              ) : (
-                <input
-                  type={field.type === 'number' ? 'number' : 'text'}
-                  value={String(formValues[field.key] ?? '')}
-                  onChange={(e) =>
-                    setFormValues((prev) => ({ ...prev, [field.key]: e.target.value }))
-                  }
-                  className="h-[32px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
-                />
-              )}
-            </label>
-          ))}
-        </div>
-
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={() => {
-              const summary = (spec.fields ?? [])
-                .map((f) => `${f.label}=${formValues[f.key]}`)
-                .join('，');
-              onSelectChoice?.(
-                `${spec.title ? `[${spec.title}] ` : ''}按以下参数执行：${summary}`,
-                spec.mode || 'draft',
-              );
-            }}
-            className="rounded-[8px] bg-[var(--dcc-send-bg)] px-3.5 py-1.5 text-[12px] font-medium text-[var(--dcc-send-fg)] hover:opacity-90"
-          >
-            {spec.submitLabel || '确认参数至对话框'}
-          </button>
-        </div>
-      </div>
+      <AgentParameterForm
+        title={spec.title || '参数确认面板 (A2UI)'}
+        fields={sharedFields}
+        values={formValues}
+        onChange={(fieldId, val) =>
+          setFormValues((prev) => ({ ...prev, [fieldId]: val }))
+        }
+        onSubmit={(submitted) => {
+          const summary = (spec.fields ?? [])
+            .map((f) => `${f.label}=${submitted[f.key]}`)
+            .join('，');
+          onSelectChoice?.(
+            `${spec.title ? `[${spec.title}] ` : ''}按以下参数执行：${summary}`,
+            spec.mode || 'draft',
+          );
+        }}
+        labels={{ submit: spec.submitLabel || '确认参数至对话框' }}
+        className="my-3"
+      />
     );
   }
 

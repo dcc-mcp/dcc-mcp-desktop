@@ -29,7 +29,12 @@ import {
   openDesktopQuitConfirm,
   requestDesktopWindowClose,
 } from '../../components/shell/DesktopExitPrompt';
+import { DesktopUpdateIndicator } from '../../components/updater/DesktopUpdateIndicator';
 import { resolveWorkspaceModePreset } from '../../config/workspaceModes';
+import {
+  isDesktopUpdateIndicatorVisible,
+  useDesktopUpdaterStore,
+} from '../../services/desktopUpdater';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 
@@ -88,6 +93,7 @@ export function CustomTitlebar() {
       </div>
 
       <div className="flex shrink-0 items-center gap-0.5">
+        <DesktopUpdateIndicator />
         <button
           type="button"
           onClick={() => setFilePickerOpen(true)}
@@ -154,6 +160,9 @@ export function ActivityRail() {
     feedItems,
     instances,
   } = useWorkbenchStore();
+  const hasVisibleUpdate = useDesktopUpdaterStore((s) =>
+    isDesktopUpdateIndicatorVisible(s),
+  );
 
   const selectView = (view: RailViewId) => {
     setRailView(view);
@@ -269,6 +278,12 @@ export function ActivityRail() {
           className={navBtnClass(railView === 'settings')}
         >
           <Settings size={16.5} strokeWidth={1.75} />
+          {hasVisibleUpdate && railView !== 'settings' && (
+            <span
+              data-testid="rail-update-dot"
+              className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-text)]"
+            />
+          )}
         </button>
 
         {isTauriRuntime() && (
