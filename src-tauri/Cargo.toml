@@ -17,10 +17,11 @@ tauri-build = { version = "2.5.1", features = [] }
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "d0ce2076fc46bf24cd093f8da5c67568e9fdea7d" }
-cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "d0ce2076fc46bf24cd093f8da5c67568e9fdea7d" }
-cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "d0ce2076fc46bf24cd093f8da5c67568e9fdea7d" }
-cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "d0ce2076fc46bf24cd093f8da5c67568e9fdea7d" }
+cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0c5d78df82ded64c4c2c9c6472d245ebd533de36" }
+cuemesh-lifecycle = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0c5d78df82ded64c4c2c9c6472d245ebd533de36" }
+cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0c5d78df82ded64c4c2c9c6472d245ebd533de36" }
+cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0c5d78df82ded64c4c2c9c6472d245ebd533de36" }
+cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0c5d78df82ded64c4c2c9c6472d245ebd533de36" }
 agent-buddy-client = "0.3.0"
 agent-buddy-protocol = "0.3.0"
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["admin-persist-sqlite"] }
@@ -35,12 +36,12 @@ tauri = { version = "2.9.0", features = ["tray-icon", "unstable"] }
 tauri-plugin-process = "2.4.0"
 tauri-plugin-shell = "2"
 tauri-plugin-updater = "2.14.1"
+tempfile = "3"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
-tempfile = "3"
 webview2-com = "0.39"
 windows-core = "0.62"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

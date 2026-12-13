@@ -58,6 +58,16 @@ describe('Live voice config and inline approval API clients', () => {
     });
   }
 
+  it('prepares an IPv6 loopback listener without falling back to the default address', async () => {
+    desktopWindow();
+    status.mockResolvedValueOnce({
+      online: true, port: 19787, loopback_url: 'http://[::1]:19787',
+    });
+    mockFetch.mockResolvedValueOnce(jsonResponse({ callId: 'v6' }));
+    await startCueMeshLiveSession({ sdp: 'offer' });
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('http://[::1]:19787/api/v1/live/sessions');
+  });
+
   it('waits for a cold Desktop listener and sends one offer to its actual port', async () => {
     desktopWindow();
     status.mockResolvedValueOnce({ online: false }).mockResolvedValueOnce({
