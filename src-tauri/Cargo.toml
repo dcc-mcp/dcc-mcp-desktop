@@ -1,6 +1,6 @@
 [package]
 name = "dcc-mcp-desktop"
-version = "0.1.5"
+version = "0.1.6"
 description = "DCC Buddy desktop client for the DCC-MCP gateway"
 authors = ["DCC-MCP Team"]
 edition = "2021"
