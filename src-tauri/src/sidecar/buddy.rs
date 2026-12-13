@@ -283,6 +283,7 @@ fn build_bundled_daemon_args(endpoint: &str, http_addr_override: Option<&str>) -
         endpoint.to_string(),
         "--http-addr".to_string(),
         http_addr.to_string(),
+        "--no-guardian".to_string(),
     ]
 }
 
@@ -985,7 +986,8 @@ mod tests {
                 "--endpoint",
                 r"\\.\pipe\agent-buddy-qa",
                 "--http-addr",
-                "127.0.0.1:53220"
+                "127.0.0.1:53220",
+                "--no-guardian"
             ]
         );
         assert_eq!(
@@ -995,7 +997,8 @@ mod tests {
                 "--endpoint",
                 "/tmp/buddy.sock",
                 "--http-addr",
-                "127.0.0.1:0"
+                "127.0.0.1:0",
+                "--no-guardian"
             ]
         );
     }
