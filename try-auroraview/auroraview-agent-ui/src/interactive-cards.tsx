@@ -82,7 +82,7 @@ export interface AgentParameterSelectOption {
 export interface AgentParameterField {
   id: string;
   label: string;
-  kind?: "text" | "number" | "select" | "boolean";
+  kind?: "text" | "number" | "range" | "select" | "boolean";
   placeholder?: string;
   description?: string;
   min?: number;
@@ -138,10 +138,15 @@ export function AgentParameterForm({
   const interactive = !disabled && !submitting;
 
   function resolveValue(field: AgentParameterField): AgentParameterValue {
-    if (Object.prototype.hasOwnProperty.call(values, field.id)) {
-      return values[field.id];
+    const hasExplicit = Object.prototype.hasOwnProperty.call(values, field.id);
+    const raw = hasExplicit ? values[field.id] : field.defaultValue;
+    if (field.kind === "range") {
+      const min = field.min ?? 0;
+      const max = field.max ?? 100;
+      const parsed = typeof raw === "number" ? raw : Number(raw);
+      return Number.isFinite(parsed) ? Math.max(min, Math.min(max, parsed)) : min;
     }
-    if (field.defaultValue !== undefined) return field.defaultValue;
+    if (raw !== undefined) return raw;
     if (field.kind === "boolean") return false;
     if (field.kind === "number") return field.min ?? 0;
     if (field.kind === "select") return field.options?.[0]?.value ?? "";
@@ -197,7 +202,60 @@ export function AgentParameterForm({
                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                   ))}
                 </select>
-              ) : kind === "number" ? (
+              ) : kind === "range" ? (() => {
+                const min = field.min ?? 0;
+                const max = field.max ?? 100;
+                const step = field.step && field.step > 0 ? field.step : 1;
+                const stepDecimals = (() => {
+                  const s = String(step);
+                  const dot = s.indexOf(".");
+                  return dot >= 0 ? s.length - dot - 1 : 0;
+                })();
+                const val = typeof current === "number" && Number.isFinite(current) ? current : min;
+                const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+                const commitFromPointer = (clientX: number, rect: DOMRect) => {
+                  if (!interactive || !onChange || rect.width <= 0) return;
+                  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+                  const stepsFromMin = Math.round((ratio * (max - min)) / step);
+                  const stepped = min + stepsFromMin * step;
+                  const clamped = Math.max(min, Math.min(max, stepped));
+                  const next = stepDecimals > 0 ? Number(clamped.toFixed(stepDecimals)) : clamped;
+                  if (next !== val) onChange(field.id, next);
+                };
+                return (
+                  <div className="av-agent-param-range">
+                    <input
+                      id={inputId}
+                      type="range"
+                      value={val}
+                      min={min}
+                      max={max}
+                      step={step}
+                      disabled={!interactive || !onChange}
+                      style={{ ["--av-range-pct" as string]: `${pct}%` }}
+                      onInput={(e) => {
+                        const parsed = Number(e.currentTarget.value);
+                        if (Number.isFinite(parsed)) onChange?.(field.id, parsed);
+                      }}
+                      onChange={(e) => {
+                        const parsed = Number(e.currentTarget.value);
+                        if (Number.isFinite(parsed)) onChange?.(field.id, parsed);
+                      }}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        commitFromPointer(e.clientX, e.currentTarget.getBoundingClientRect());
+                      }}
+                      onPointerMove={(e) => {
+                        if ((e.buttons & 1) !== 1) return;
+                        commitFromPointer(e.clientX, e.currentTarget.getBoundingClientRect());
+                      }}
+                    />
+                    <output htmlFor={inputId} className="av-agent-param-range-value">
+                      {String(val)}
+                    </output>
+                  </div>
+                );
+              })() : kind === "number" ? (
                 <input
                   id={inputId}
                   type="number"

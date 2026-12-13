@@ -15,7 +15,8 @@ import {
   windowMinimize,
   windowToggleMaximize,
 } from '../../api/workbenchCommands';
-import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanner';
+import { DesktopUpdateIndicator } from '../../components/updater/DesktopUpdateIndicator';
+import { UpdateReleaseModal } from '../../components/updater/UpdateReleaseModal';
 import { isTauriShell, switchWorkbenchMode } from '../../platform/platformAdapter';
 import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
 import GatewayCenter from './GatewayCenterPrototype';
@@ -49,6 +50,7 @@ function DesktopApp() {
             DCC Buddy · Gateway Center
           </span>
           <div className="flex items-center gap-0.5">
+            <DesktopUpdateIndicator />
             <button
               type="button"
               onClick={() => switchWorkbenchMode('personal')}
@@ -86,7 +88,7 @@ function DesktopApp() {
           </div>
         </header>
       )}
-      <DesktopUpdateBanner />
+      <UpdateReleaseModal />
       <div className="min-h-0 flex-1">
         <GatewayCenter />
       </div>

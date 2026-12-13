@@ -37,12 +37,14 @@ export interface AgentApprovalCardProps {
   className?: string;
   /** Host-rendered details, such as a command or diff preview. */
   children?: ReactNode;
+  /** Optional custom action controls for multi-option host approval flows. */
+  actions?: ReactNode;
 }
 
 /** Controlled approval view: clicks emit intent; only props can resolve the request. */
 export function AgentApprovalCard({
   approval, onDecide, submitting = false, error, disabled = false,
-  labels: overrides, className, children,
+  labels: overrides, className, children, actions,
 }: AgentApprovalCardProps) {
   const titleId = useId();
   const descriptionId = useId();
@@ -73,9 +75,13 @@ export function AgentApprovalCard({
     {request.description && <p className="av-agent-approval-description" id={descriptionId}>{request.description}</p>}
     {children && <div className="av-agent-approval-details">{children}</div>}
     {message && <p className="av-agent-approval-error" role="alert" id={errorId}>{message}</p>}
-    {pending && onDecide && <div className="av-agent-approval-actions">
-      <button type="button" disabled={!canDecide} onClick={() => decide("reject")}>{labels.reject}</button>
-      <button type="button" data-primary="true" disabled={!canDecide} onClick={() => decide("approve")}>{labels.approve}</button>
-    </div>}
+    {pending && actions ? (
+      <div className="av-agent-approval-actions">{actions}</div>
+    ) : pending && onDecide ? (
+      <div className="av-agent-approval-actions">
+        <button type="button" disabled={!canDecide} onClick={() => decide("reject")}>{labels.reject}</button>
+        <button type="button" data-primary="true" disabled={!canDecide} onClick={() => decide("approve")}>{labels.approve}</button>
+      </div>
+    ) : null}
   </article>;
 }

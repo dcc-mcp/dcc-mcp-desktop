@@ -486,6 +486,7 @@ fn run() {
             app_updater::check_desktop_app_update,
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,
+            app_updater::consume_post_update_handoff,
             browser_webview::sync_embedded_browser,
             browser_webview::prefetch_embedded_browser,
             browser_webview::embedded_browser_action,

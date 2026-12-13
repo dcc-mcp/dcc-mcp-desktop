@@ -638,10 +638,46 @@ button.av-agent-attachment:focus-visible { outline: 2px solid var(--av-agent-lin
 .av-agent-param-row[data-kind="boolean"] { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .av-agent-param-label { display: grid; gap: .1rem; font-size: .76rem; }
 .av-agent-param-label small { color: var(--av-agent-muted, #b0b0b8); font-size: .7rem; }
-.av-agent-param-row input:not([type="checkbox"]), .av-agent-param-row select {
+.av-agent-param-row input:not([type="checkbox"]):not([type="range"]), .av-agent-param-row select {
   width: 100%; min-width: 0; padding: .38rem .5rem;
   border: 1px solid var(--av-agent-border, rgb(255 255 255 / 8%)); border-radius: .4rem;
   background: var(--av-agent-canvas, #18181b); color: inherit; font: inherit;
+}
+.av-agent-param-range { display: flex; align-items: center; gap: .75rem; width: 100%; padding-block: .25rem; }
+.av-agent-param-range input[type="range"] {
+  -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; height: 6px;
+  border-radius: 999px; cursor: pointer;
+  background: linear-gradient(
+    to right,
+    var(--av-agent-range-fill, #16b9e6) 0%,
+    var(--av-agent-range-fill, #16b9e6) var(--av-range-pct, 0%),
+    rgb(255 255 255 / 14%) var(--av-range-pct, 0%),
+    rgb(255 255 255 / 14%) 100%
+  );
+}
+.av-agent-param-range input[type="range"]:focus-visible {
+  outline: 2px solid var(--av-agent-range-fill, #16b9e6);
+  outline-offset: 4px;
+}
+.av-agent-param-range input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none; width: 15px; height: 15px; border-radius: 999px;
+  background: #fffef8; border: 2px solid #16b9e6;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 45%); transition: transform 120ms ease, box-shadow 120ms ease;
+}
+.av-agent-param-range input[type="range"]:hover::-webkit-slider-thumb {
+  transform: scale(1.12); box-shadow: 0 0 0 4px rgb(22 185 230 / 22%);
+}
+.av-agent-param-range input[type="range"]::-moz-range-thumb {
+  width: 15px; height: 15px; border-radius: 999px;
+  background: #fffef8; border: 2px solid #16b9e6; box-shadow: 0 1px 4px rgb(0 0 0 / 45%);
+}
+.av-agent-param-range-value {
+  flex: none; min-width: 2.4rem; padding: .15rem .45rem; border-radius: .38rem;
+  border: 1px solid var(--av-agent-border, rgb(255 255 255 / 10%));
+  background: var(--av-agent-canvas, #18181b);
+  text-align: center; font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-numeric: tabular-nums; font-size: .74rem; font-weight: 600;
+  color: var(--av-agent-text, #f0f0f2);
 }
 .av-agent-param-actions { display: flex; justify-content: flex-end; margin-top: .65rem; }
 .av-agent-param-actions button {
