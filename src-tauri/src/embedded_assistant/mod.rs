@@ -1,11 +1,16 @@
 //! Native-only Desktop contract for an embedded DCC Buddy panel.
 
 mod composer;
+mod dictation;
 mod discovery;
 mod gateway;
+mod handoff;
+mod history;
 mod host_profile;
+mod inspection;
 mod lifetime;
 mod local_peer;
+pub mod preferences;
 mod presentation;
 pub mod preview;
 mod preview_activity;
@@ -13,6 +18,7 @@ mod preview_assets;
 mod runtime;
 #[cfg(test)]
 mod tests;
+mod workspace;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
@@ -30,6 +36,7 @@ use axum::{
     routing::post,
     Json, Router,
 };
+use cuemesh_persist::context_index::ContextIndex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
@@ -42,6 +49,7 @@ use self::{
 
 const AGENT_ID: &str = "dcc-assistant";
 const VERSION: u32 = 1;
+const HANDOFF_VERSION: u8 = 1;
 const ROUTE: &str = "/assistant/v1";
 const GRANT_LIFETIME: Duration = Duration::from_secs(30 * 60);
 const MAX_GRANTS: usize = 8;
@@ -81,7 +89,12 @@ enum Operation {
     Bootstrap,
     Status,
     GetSnapshot,
+    SearchContexts,
+    ReadContext,
     Events,
+    ChooseWorkspace,
+    ClearWorkspace,
+    Dictation,
     Open,
     Create,
     Send,
@@ -95,14 +108,9 @@ struct Empty {}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Session {
-    session_id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Selection {
     session_id: Option<String>,
+    handoff_version: Option<u8>,
 }
 
 #[derive(Deserialize)]
@@ -234,18 +242,36 @@ fn payload<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, Failure> {
 }
 
 struct Grant {
+    dictation: dictation::Dictation,
     scope: Scope,
+    peer: handoff::Peer,
+    progress: history::Progress,
     runtime: tokio::sync::Mutex<Runtime>,
     expires_at: String,
 }
 
-#[derive(Default)]
 struct Grants {
+    archive: ContextIndex,
     entries: Mutex<HashMap<String, Arc<Grant>>>,
     closed: AtomicBool,
 }
 
+#[cfg(test)]
+impl Default for Grants {
+    fn default() -> Self {
+        Self::new(ContextIndex::open_memory().unwrap())
+    }
+}
+
 impl Grants {
+    fn new(archive: ContextIndex) -> Self {
+        Self {
+            archive,
+            entries: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
+        }
+    }
+
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
         let mut grants = self
@@ -306,6 +332,7 @@ impl Assistant {
         let expires_at = (chrono::Utc::now() + chrono::Duration::minutes(30)).to_rfc3339();
         let scope = Scope {
             gateway: self.gateway.clone(),
+            archive: self.grants.archive.clone(),
             instance,
             registration,
             expiry: expiries,
@@ -315,6 +342,9 @@ impl Assistant {
         let runtime = Runtime::start(self.gateway.client.clone(), &scope).await?;
         scope.resolve().await?;
         let grant = Arc::new(Grant {
+            dictation: Default::default(),
+            peer: handoff::Peer::default(),
+            progress: history::Progress::default(),
             scope,
             runtime: tokio::sync::Mutex::new(runtime),
             expires_at: expires_at.clone(),
@@ -340,7 +370,7 @@ impl Assistant {
                 }
             }
         });
-        Ok(json!({"grant": token, "expiresAt": expires_at}))
+        Ok(json!({"grant": token, "expiresAt": expires_at, "handoffVersion": HANDOFF_VERSION}))
     }
 
     async fn dispatch(
@@ -378,9 +408,63 @@ impl Assistant {
             self.grants.revoke(token, &grant)?;
             return Ok(json!({"state": "revoked"}));
         }
+        // Cancellation must remain available when the editor is closing.
+        if request.operation == Operation::Dictation {
+            let query: dictation::Request = payload(request.payload)?;
+            if query.action == dictation::Action::Cancel {
+                return grant.dictation.handle(&grant.scope, query).await;
+            }
+            let current = grant.runtime.lock().await;
+            grant.scope.resolve().await?;
+            if query.action == dictation::Action::Start {
+                current.require_idle(&query.session_id).await?;
+            }
+            return grant.dictation.handle(&grant.scope, query).await;
+        }
         let mut runtime = grant.runtime.lock().await;
         grant.scope.resolve().await?;
+        if grant.dictation.busy()
+            && matches!(
+                request.operation,
+                Operation::ChooseWorkspace
+                    | Operation::ClearWorkspace
+                    | Operation::Create
+                    | Operation::Open
+                    | Operation::Send
+            )
+        {
+            return Err(Failure::Conflict);
+        }
         let result = match request.operation {
+            Operation::ChooseWorkspace => {
+                let query: workspace::Choose = payload(request.payload)?;
+                runtime.require_idle(&query.session_id).await?;
+                let previous = runtime.workspace_id(&query.session_id)?;
+                // A native directory chooser can stay open for minutes. Other
+                // conversations and cancellation must not wait on this lock.
+                drop(runtime);
+                let selected = workspace::Workspace::choose(&grant.scope).await?;
+                let mut current = grant.runtime.lock().await;
+                grant.scope.resolve().await?;
+                if let Some(root) = selected {
+                    current.require_idle(&query.session_id).await?;
+                    grant.scope.authorize()?;
+                    current.set_workspace(&grant.scope, &query.session_id, previous, Some(root))?;
+                }
+                Ok(json!({}))
+            }
+            Operation::ClearWorkspace => {
+                let query: workspace::Clear = payload(request.payload)?;
+                runtime.require_idle(&query.session_id).await?;
+                grant.scope.authorize()?;
+                runtime.set_workspace(
+                    &grant.scope,
+                    &query.session_id,
+                    Some(query.workspace_id),
+                    None,
+                )?;
+                Ok(json!({}))
+            }
             Operation::Status => {
                 payload::<Empty>(request.payload)?;
                 runtime.verify_ready().await?;
@@ -388,19 +472,37 @@ impl Assistant {
                     "state": "ready", "agentId": AGENT_ID, "expiresAt": grant.expires_at
                 }))
             }
-            Operation::GetSnapshot => {
+            Operation::GetSnapshot | Operation::Open => {
                 let selection: Selection = payload(request.payload)?;
-                Ok(snapshot_view(&runtime, &grant.scope, selection.session_id.as_deref()).await?)
+                if request.operation == Operation::Open && selection.session_id.is_none() {
+                    return Err(Failure::InvalidRequest);
+                }
+                self.snapshot_view(&runtime, &grant, selection).await
             }
-            Operation::Open => {
-                let session: Session = payload(request.payload)?;
-                Ok(snapshot_view(&runtime, &grant.scope, Some(&session.session_id)).await?)
+            Operation::SearchContexts => {
+                self.grants
+                    .search_history(&grant.scope, payload(request.payload)?)
+                    .await
+            }
+            Operation::ReadContext => {
+                self.grants
+                    .read_history(&grant, payload(request.payload)?)
+                    .await
             }
             Operation::Events => {
                 let page: EventPage = payload(request.payload)?;
-                runtime
+                let events = runtime
                     .events(&page.session_id, page.after.unwrap_or(-1))
+                    .await?;
+                if grant
+                    .progress
+                    .archive_events(&grant.scope, &page.session_id, &events)
                     .await
+                    .is_err()
+                {
+                    crate::startup_diagnostic("assistant tool indexing unavailable");
+                }
+                Ok(events)
             }
             Operation::Create => {
                 let create: Create = payload(request.payload)?;
@@ -408,37 +510,61 @@ impl Assistant {
             }
             Operation::Send => {
                 let message: SendMessage = payload(request.payload)?;
-                runtime
-                    .send_with_context(
-                        &grant.scope,
-                        &message.session_id,
-                        &message.text,
-                        &message.request_id,
-                        message.context.as_ref(),
-                    )
-                    .await
+                self.grants.send(&grant, &mut runtime, message).await
             }
             Operation::Cancel => {
                 let cancel: Cancel = payload(request.payload)?;
                 runtime.cancel(&cancel.session_id, &cancel.run_key).await
             }
-            Operation::Bootstrap | Operation::Revoke => Err(Failure::InvalidRequest),
+            Operation::Bootstrap | Operation::Revoke | Operation::Dictation => {
+                Err(Failure::InvalidRequest)
+            }
         }?;
         grant.scope.authorize()?;
         Ok(result)
     }
-}
 
-/// Build the selected-session snapshot shared by `getSnapshot` and `open`, so
-/// both operations expose the same composer limits and Skill catalog.
-async fn snapshot_view(
-    runtime: &Runtime,
-    scope: &Scope,
-    session_id: Option<&str>,
-) -> Result<Value, Failure> {
-    let mut snapshot = runtime.snapshot(session_id).await?;
-    snapshot["composer"] = composer::capabilities(&scope.instance);
-    Ok(snapshot)
+    /// Both snapshot operations share the same composer and history projection.
+    /// Only a client requesting handoffs advertises its grant to other instances.
+    async fn snapshot_view(
+        &self,
+        runtime: &Runtime,
+        grant: &Grant,
+        selection: Selection,
+    ) -> Result<Value, Failure> {
+        let session_id = selection.session_id.as_deref();
+        let mut snapshot = runtime.snapshot(session_id).await?;
+        if let Some(value) = runtime.display_preferences().await {
+            snapshot["preferences"] = value;
+        }
+        if let Some(session) = session_id {
+            if grant
+                .progress
+                .archive_messages(&grant.scope, session, &snapshot)
+                .await
+                .is_err()
+            {
+                crate::startup_diagnostic("assistant history indexing unavailable");
+            }
+        }
+        if session_id.is_some() {
+            if let Some(capability) = dictation::capability() {
+                snapshot["dictation"] = capability;
+            }
+        }
+        snapshot["composer"] = composer::capabilities(&grant.scope.instance);
+        if session_id.is_some() {
+            runtime
+                .inspections(&grant.scope)
+                .await
+                .advertise(&mut snapshot["composer"]);
+        }
+        if selection.handoff_version == Some(HANDOFF_VERSION) {
+            self.grants
+                .decorate(grant, session_id, &mut snapshot["composer"])?;
+        }
+        Ok(snapshot)
+    }
 }
 
 async fn handle(
@@ -499,9 +625,21 @@ fn loopback_host(host: &str) -> bool {
             .is_ok_and(|ip| ip.is_loopback())
 }
 
+/// The installed Windows client serves native panels on launch. Isolated
+/// previews must explicitly opt in to avoid claiming a user's default profile.
+fn listener_enabled(setting: Option<&std::ffi::OsStr>, isolated: bool) -> bool {
+    match setting {
+        Some(value) => value == "1",
+        None => !isolated,
+    }
+}
+
 pub fn start(app: &tauri::AppHandle, fit: fn(&tauri::WebviewWindow)) {
     use tauri::Manager;
-    if std::env::var("DCC_BUDDY_EMBEDDED_ASSISTANT").as_deref() != Ok("1") {
+    if !listener_enabled(
+        std::env::var_os("DCC_BUDDY_EMBEDDED_ASSISTANT").as_deref(),
+        std::env::var("DCC_MCP_DESKTOP_ISOLATED").as_deref() == Ok("1"),
+    ) {
         return;
     }
     let owner = Arc::new(lifetime::ListenerOwner::default());
@@ -515,6 +653,7 @@ pub fn start(app: &tauri::AppHandle, fit: fn(&tauri::WebviewWindow)) {
             move |assistant| preview::start(app, assistant, fit),
             None,
             running,
+            crate::resolve_cuemesh_home(),
         )
         .await
         {
@@ -540,7 +679,13 @@ pub async fn serve_standalone(owner: Option<u32>) -> Result<(), String> {
     let idle = sidecarkit::IdleReaper::start(Duration::from_secs(120), shutdown.clone());
     let owner = Arc::new(lifetime::ListenerOwner::default());
     let running = Arc::clone(&owner);
-    let result = listen(|_| {}, Some((idle, shutdown)), running).await;
+    let result = listen(
+        |_| {},
+        Some((idle, shutdown)),
+        running,
+        crate::resolve_cuemesh_home(),
+    )
+    .await;
     owner.shutdown();
     result
 }
@@ -549,10 +694,16 @@ pub async fn serve_standalone(owner: Option<u32>) -> Result<(), String> {
 /// withdrawn before this wait, so a replacement broker can publish at once.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
+async fn drain_deadline(retired: tokio::sync::oneshot::Receiver<()>, limit: Duration) {
+    let _ = retired.await;
+    tokio::time::sleep(limit).await;
+}
+
 async fn listen(
     open_preview: impl FnOnce(Arc<Assistant>),
     lifetime: Option<(sidecarkit::IdleReaper, sidecarkit::ShutdownSignal)>,
     owner: Arc<lifetime::ListenerOwner>,
+    home: std::path::PathBuf,
 ) -> Result<(), String> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -569,6 +720,11 @@ async fn listen(
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| e.to_string())?;
+    let path = home.join("context").join("embedded-v1.sqlite3");
+    let archive = tokio::task::spawn_blocking(move || ContextIndex::open(&path))
+        .await
+        .map_err(|_| "Assistant index worker failed".to_owned())?
+        .map_err(|_| "Unable to open the private Assistant context index".to_owned())?;
     let assistant = Arc::new(Assistant {
         host: host.clone(),
         gateway: Gateway {
@@ -576,7 +732,7 @@ async fn listen(
             base: format!("http://127.0.0.1:{port}"),
         },
         pairing: tokio::sync::Mutex::new(()),
-        grants: Grants::default(),
+        grants: Grants::new(archive),
     });
     let mut router = Router::new()
         .route(ROUTE, post(handle))
@@ -591,8 +747,8 @@ async fn listen(
             std::future::ready(response)
         }));
     }
-    let dir = crate::resolve_cuemesh_home().join("run");
-    let prepared = match discovery::Prepared::new(&dir, &host) {
+    let dir = home.join("run");
+    let prepared = match discovery::prepare(&dir, &host).await {
         Ok(prepared) => prepared,
         Err(error) => {
             // A malformed descriptor must not prevent the native preview from
@@ -614,17 +770,35 @@ async fn listen(
         crate::startup_diagnostic("existing assistant listener retained");
         // The native Desktop preview dispatches directly to its own grant.
         // A different broker may already own discovery for the DCC panels.
+        open_preview(Arc::clone(&assistant));
+        if lifetime.is_some() {
+            // A second standalone executable yields immediately. Only Desktop
+            // waits to succeed the current per-profile owner.
+            return Ok(());
+        }
+        let Some(next) = discovery::wait_for_turn(&dir, &host, &owner.stop, Duration::from_secs(2))
+            .await
+            .map_err(|error| format!("Cannot claim local Assistant endpoint: {error}"))?
+        else {
+            return Ok(());
+        };
+        if !owner
+            .publish(Some(next), &assistant)
+            .map_err(|error| format!("Cannot publish local Assistant endpoint: {error}"))?
+        {
+            return Ok(());
+        }
+    } else {
         open_preview(assistant);
-        return Ok(());
     }
     crate::startup_diagnostic("embedded assistant listener ready");
-    open_preview(assistant);
     // Retire discovery and grants as soon as the shutdown signal fires, before
     // Axum waits for in-flight requests. Otherwise a replacement broker sees
     // the old lock and exits without publishing its own endpoint while drain
     // waits indefinitely on a Core call. Keep the drain time-bounded.
     let stop = owner.stop.clone();
     let retiring = Arc::clone(&owner);
+    let (retired, draining) = tokio::sync::oneshot::channel();
     let serve = axum::serve(
         listener,
         router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -638,12 +812,12 @@ async fn listen(
         }
         // Withdraw discovery and close grants before Axum drains.
         retiring.shutdown();
+        let _ = retired.send(());
     });
-    // Bound the drain separately: a request stuck in a Core call must not keep
-    // this process alive once it has already given up the discovery lock.
-    match tokio::time::timeout(DRAIN_TIMEOUT, serve).await {
-        Ok(result) => result.map_err(|e| e.to_string()),
-        Err(_) => {
+    // A healthy listener has no deadline. Only bound the final drain.
+    tokio::select! {
+        result = serve => result.map_err(|e| e.to_string()),
+        _ = drain_deadline(draining, DRAIN_TIMEOUT) => {
             crate::startup_diagnostic("assistant request drain timed out");
             Ok(())
         }

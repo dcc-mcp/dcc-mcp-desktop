@@ -125,6 +125,76 @@ impl PendingTurn {
         }
     }
 
+    /// Incremental frames can only advance the selected turn. A transition or
+    /// an unverified attempt leaves the cursor with the full snapshot reader.
+    pub(super) fn progress(
+        &mut self,
+        instance: uuid::Uuid,
+        session: &str,
+        generation: Option<u64>,
+        page: &Value,
+    ) -> Result<Value, Failure> {
+        let next = page["after"].as_i64().ok_or(Failure::RuntimeIncompatible)?;
+        let rows = page["events"]
+            .as_array()
+            .ok_or(Failure::RuntimeIncompatible)?;
+        if page["sessionId"] != session || next < self.after {
+            return Err(Failure::RuntimeIncompatible);
+        }
+        if self.attempt != generation || self.stopped || self.cancelled {
+            return Ok(Value::Null);
+        }
+        let mut previous = self.after;
+        let mut text = String::new();
+        let mut refresh = false;
+        for row in rows {
+            let seq = row["seq"].as_i64().ok_or(Failure::RuntimeIncompatible)?;
+            if seq <= previous || seq > next {
+                return Err(Failure::RuntimeIncompatible);
+            }
+            previous = seq;
+            let data = &row["data"];
+            if data["runKey"] != self.key {
+                continue;
+            }
+            if data.get("attempt").is_some_and(|n| attempt(n).is_none())
+                || attempt(&data["attempt"]) != generation
+            {
+                return Ok(Value::Null);
+            }
+            match row["type"].as_str() {
+                Some("prompt.delta") => {
+                    text.push_str(data["delta"].as_str().ok_or(Failure::RuntimeIncompatible)?)
+                }
+                Some("prompt.completed" | "prompt.cancelled" | "prompt.failed") => refresh = true,
+                // Wait for an authoritative snapshot to handle tool and approval changes.
+                Some(kind) if kind.starts_with("prompt.") => {
+                    return Ok(json!({
+                        "instanceId":instance,"sessionId":session,"runKey":self.key,"refresh":true
+                    }))
+                }
+                _ => {}
+            }
+        }
+        self.after = next;
+        let mut view =
+            json!({"instanceId":instance,"sessionId":session,"runKey":self.key,"refresh":refresh});
+        if let Some(attempt) = generation {
+            view["attempt"] = json!(attempt);
+        }
+        if !text.is_empty() {
+            self.text.push_str(&text);
+            self.trim_text();
+            view["text"] = json!(self.text);
+        }
+        Ok(view)
+    }
+
+    fn trim_text(&mut self) {
+        let overflow = self.text.len().saturating_sub(32 * 1024);
+        self.text.drain(..self.text.ceil_char_boundary(overflow));
+    }
+
     pub(super) fn read(
         &mut self,
         run: &Value,
@@ -181,8 +251,7 @@ impl PendingTurn {
         if stable {
             self.after = next;
         }
-        let overflow = self.text.len().saturating_sub(32 * 1024);
-        self.text.drain(..self.text.ceil_char_boundary(overflow));
+        self.trim_text();
         let user = user.filter(|message| message["content"].as_str() == Some(self.input.as_str()));
         let mut view = json!({"key":self.key,"input":self.input,"text":self.text,
             "userMessageId":user.map(|message| &message["id"])});

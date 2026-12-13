@@ -374,7 +374,7 @@ mod startup_tests {
     }
 
     #[test]
-    fn only_main_and_the_visible_splash_block_setup() {
+    fn only_the_hidden_main_webview_blocks_setup() {
         let config = desktop_config();
         let windows = &config.app.windows;
         let eager: Vec<_> = windows
@@ -382,8 +382,14 @@ mod startup_tests {
             .filter(|window| window.create)
             .map(|window| (window.label.as_str(), window.visible))
             .collect();
-        assert_eq!(eager, [("main", false), ("splashscreen", true)]);
-        for (label, url) in [("tray", "tray.html"), ("pet", "index.html?window=pet")] {
+        assert_eq!(eager, [("main", false)]);
+        assert!(include_str!("../../index.html").contains(r#"id="desktop-startup""#));
+        for (label, url) in [
+            ("main", "index.html"),
+            ("splashscreen", "splash.html"),
+            ("tray", "tray.html"),
+            ("pet", "index.html?window=pet"),
+        ] {
             let window = windows.iter().find(|window| window.label == label).unwrap();
             assert!(!window.visible && !window.focus);
             assert_eq!(window.url, tauri::WebviewUrl::App(url.into()));

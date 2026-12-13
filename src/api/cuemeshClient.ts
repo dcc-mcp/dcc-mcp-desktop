@@ -8,6 +8,7 @@ import {
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
 import {
   captureDccLiveFrameNative,
   discoverHostModelsNative,
@@ -51,6 +52,7 @@ import type {
   PersonalMemoryOverview,
   ProactiveRuntimeConfig,
   RemoteMcpRegistryEntry,
+  ModelPreferenceScope,
   SessionModelCatalog,
   SkillStub,
   StudioAutomationJob,
@@ -317,13 +319,73 @@ export class CueMeshClient {
     return this.baseUrl;
   }
 
+  private preferenceAccount?: Promise<string | null>;
+  private readonly profileModels = new Map<string, string>();
+  private endpointGeneration = 0;
+  private currentPreferenceScopes = new WeakSet<ModelPreferenceScope>();
+
+  private async preferenceScope(
+    agentId: string, sessionId?: string, backend?: string,
+  ): Promise<ModelPreferenceScope | undefined> {
+    if (!agentId) return undefined;
+    let endpoint: URL;
+    try {
+      endpoint = new URL(this.baseUrl);
+    } catch {
+      return undefined;
+    }
+    if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+        endpoint.search || endpoint.hash || endpoint.pathname !== '/') return undefined;
+    const local = ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname);
+    let userId: string | null = 'local';
+    if (this.bearerToken || !local) {
+      this.preferenceAccount ??= this.requestJson<{account_id?: string}>('/api/v1/accounts/me')
+        .then(({data}) => data?.account_id ? 'account-' + data.account_id : null)
+        .catch(() => null);
+      const account = this.preferenceAccount;
+      userId = await account;
+      if (!userId || account !== this.preferenceAccount) {
+        if (!userId && account === this.preferenceAccount) this.preferenceAccount = undefined;
+        return undefined;
+      }
+    }
+    return { agentId, backend, sessionId, userId, endpoint: endpoint.origin };
+  }
+
+  isCurrentModelCatalog(
+    catalog: SessionModelCatalog, agentId: string, sessionId?: string | null,
+  ): boolean {
+    const scope = catalog.preferenceScope;
+    // Unscoped catalogs are usable in memory only. A scoped catalog must have
+    // been issued by this client since the last credential or endpoint change.
+    return !scope || (this.currentPreferenceScopes.has(scope) &&
+      scope.agentId === agentId && (!scope.sessionId || scope.sessionId === sessionId));
+  }
+
+  rememberModelSelection(
+    catalog: SessionModelCatalog, agentId: string, sessionId?: string | null,
+  ): void {
+    const scope = catalog.preferenceScope;
+    if (!scope || !this.isCurrentModelCatalog(catalog, agentId, sessionId)) return;
+    saveModelPreference({ ...scope, sessionId: sessionId || undefined }, {
+      model: catalog.currentModel, effort: catalog.currentEffort, tier: catalog.currentTier,
+    });
+  }
+
   setEndpoint(baseUrl: string, bearerToken?: string): void {
     const clean = baseUrl.replace(/\/$/, '');
+    // A status refresh may omit the token for an unchanged endpoint. A new
+    // endpoint can only use credentials supplied for that endpoint.
+    const token = this.baseUrl === clean && bearerToken === undefined ? this.bearerToken : bearerToken;
+    if (this.baseUrl !== clean || token !== this.bearerToken) {
+      this.endpointGeneration++;
+      this.preferenceAccount = undefined;
+      this.currentPreferenceScopes = new WeakSet();
+      this.profileModels.clear();
+    }
     this.baseUrl = clean;
     this.studioBridgeUrl = clean;
-    if (bearerToken !== undefined) {
-      this.bearerToken = bearerToken;
-    }
+    this.bearerToken = token;
   }
 
   private headers(json = false, extra?: Record<string, string>): HeadersInit {
@@ -374,8 +436,17 @@ export class CueMeshClient {
   }
 
   async listAgents(): Promise<CueMeshAgentProfile[]> {
+    const generation = this.endpointGeneration;
     const { data } = await this.requestJson<{ agents?: Array<Record<string, unknown>> }>('/api/v1/agents');
     const list = Array.isArray(data?.agents) ? data.agents : [];
+    if (generation === this.endpointGeneration) {
+      this.profileModels.clear();
+      for (const row of list) {
+        if (typeof row.id === 'string' && typeof row.model === 'string' && row.model) {
+          this.profileModels.set(row.id, row.model);
+        }
+      }
+    }
     return list.map((raw) => {
       const id = String(raw.id ?? '');
       return {
@@ -450,9 +521,11 @@ export class CueMeshClient {
    * payload is validated to four fields only.
    */
   async setAgentModel(agentId: string, model: string): Promise<void> {
+    const generation = this.endpointGeneration;
     const current = await this.requestJson<Record<string, unknown>>(
       `/api/v1/agents/${encodeURIComponent(agentId)}`,
     );
+    if (generation !== this.endpointGeneration) return;
     const headers: Record<string, string> = {};
     if (current.etag !== null) {
       headers['If-Match'] = `"${current.etag}"`;
@@ -462,6 +535,7 @@ export class CueMeshClient {
       extraHeaders: headers,
       jsonBody: { model },
     });
+    if (generation === this.endpointGeneration) this.profileModels.set(agentId, model);
   }
 
   async updateAgentProfile(
@@ -774,14 +848,45 @@ export class CueMeshClient {
     sessionId?: string,
     backendOverride?: PersonalAgentBackend,
   ): Promise<SessionModelCatalog> {
-    const resolveSavedModel = (backendKey: string, models: Array<{ value: string }>) => {
-      if (typeof window === 'undefined') return null;
-      try {
-        const saved = window.localStorage.getItem(`dcc_selected_model_${backendKey}`);
-        return saved && models.some((m) => m.value === saved) ? saved : null;
-      } catch {
-        return null;
-      }
+    const generation = this.endpointGeneration;
+    const preferenceScope = await this.preferenceScope(agentId, sessionId, backendOverride);
+    const remember = (catalog: SessionModelCatalog, backend = backendOverride as string | undefined) => {
+      if (generation !== this.endpointGeneration) throw new Error('CueMesh endpoint changed');
+      const scope = preferenceScope && { ...preferenceScope, backend };
+      if (scope) this.currentPreferenceScopes.add(scope);
+      const saved = scope ? loadModelPreference(scope) : null;
+      const sessionCurrent = catalog.source === 'acp_options';
+      const accepted = (values: string[], ...candidates: (string | undefined | null)[]) =>
+        candidates.find((value): value is string => !!value && values.includes(value)) ?? values[0];
+      const profile = this.profileModels.get(agentId);
+      const model = accepted(catalog.models.map((entry) => entry.value),
+        sessionCurrent ? catalog.currentModel : undefined,
+        saved?.model, profile, catalog.currentModel);
+      const effort = accepted(catalog.efforts.map((entry) => entry.value),
+        sessionCurrent ? catalog.currentEffort : undefined,
+        saved?.effort, catalog.currentEffort, 'medium');
+      return {
+        ...catalog,
+        currentModel: model || 'default',
+        currentEffort: effort || 'medium',
+        currentTier: accepted(catalog.tiers, saved?.tier, catalog.currentTier) || 'standard',
+        ...(scope ? { preferenceScope: scope } : {}),
+      };
+    };
+    const fromAgent = async () => {
+      const { data } = await this.requestJson<{
+        models?: string[]; model_labels?: Record<string,string>; efforts?: string[]; tiers?: string[];
+      }>(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`);
+      if (!data?.models?.length) return null;
+      const models = data.models.map((value) => ({ value, label: data.model_labels?.[value] || value }));
+      const efforts = (data.efforts?.length ? data.efforts : ['low', 'medium', 'high'])
+        .map((value) => ({ value, label: value }));
+      const tiers = data.tiers?.length ? data.tiers : ['standard'];
+      return remember({
+        source: 'run_options', models, currentModel: models[0].value,
+        efforts, currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
+        tiers, currentTier: tiers[0],
+      });
     };
 
     // 0. If the selected agent is a CueMesh direct API / custom runtime (not Codex/Claude CLI)
@@ -792,34 +897,8 @@ export class CueMeshClient {
       !agentId ||
       /codex|claude/i.test(agentId);
     if (!isCliHostAgent) {
-      try {
-        const { data } = await this.requestJson<{
-          models?: string[];
-          model_labels?: Record<string, string>;
-          efforts?: string[];
-          tiers?: string[];
-        }>(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`);
-        if (Array.isArray(data?.models) && data.models.length > 0) {
-          const labels = data.model_labels ?? {};
-          const models = data.models.map((m) => ({ value: m, label: labels[m] || m }));
-          const saved = resolveSavedModel(agentId, models);
-          const efforts = (data.efforts ?? ['low', 'medium', 'high']).map((e) => ({
-            value: e,
-            label: e,
-          }));
-          return {
-            source: 'run_options',
-            models,
-            currentModel: saved || models[0].value,
-            efforts,
-            currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
-            tiers: data.tiers ?? ['standard'],
-            currentTier: data.tiers?.[0] || 'standard',
-          };
-        }
-      } catch {
-        // Fall through to native host discovery
-      }
+      const options = await fromAgent().catch(() => null);
+      if (options) return options;
     }
 
     // 1. Native Tauri host discovery (reads ~/.codex/config.toml `model_catalog_json` +
@@ -828,9 +907,8 @@ export class CueMeshClient {
     if (nativeCatalog && Array.isArray(nativeCatalog.models) && nativeCatalog.models.length > 0) {
       const bk = backendOverride || nativeCatalog.backend || 'codex';
       const isCodex = bk === 'codex';
-      const saved = resolveSavedModel(bk, nativeCatalog.models);
       const preferredDefault =
-        saved ||
+
         (nativeCatalog.defaultModel &&
         nativeCatalog.models.some((m) => m.value === nativeCatalog.defaultModel)
           ? nativeCatalog.defaultModel
@@ -848,7 +926,7 @@ export class CueMeshClient {
               { value: 'medium', label: 'Medium' },
               { value: 'high', label: 'High' },
             ];
-      return {
+      return remember({
         source: 'run_options',
         models: nativeCatalog.models,
         currentModel: preferredDefault,
@@ -856,7 +934,7 @@ export class CueMeshClient {
         currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
         tiers: ['standard'],
         currentTier: 'standard',
-      };
+      }, bk);
     }
 
     // 1. Query Studio Bridge unified model catalog (reads full ~/.claude/settings.json 70+ models + ~/.codex/models_cache.json + CueMesh run-options)
@@ -872,6 +950,7 @@ export class CueMeshClient {
         };
         if (Array.isArray(payload.models) && payload.models.length > 0) {
           const isCodex = (backendOverride || payload.backend) === 'codex';
+
           const preferredDefault =
             (payload.defaultModel &&
             payload.models.some((m) => m.value === payload.defaultModel)
@@ -890,7 +969,8 @@ export class CueMeshClient {
                   { value: 'medium', label: 'Medium' },
                   { value: 'high', label: 'High' },
                 ];
-          return {
+
+          return remember({
             source: 'run_options',
             models: payload.models,
             currentModel: preferredDefault,
@@ -898,7 +978,7 @@ export class CueMeshClient {
             currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
             tiers: ['standard'],
             currentTier: 'standard',
-          };
+          }, backendOverride || payload.backend);
         }
       }
     } catch {
@@ -917,54 +997,30 @@ export class CueMeshClient {
         const models = flattenAcpChoices(modelOpt?.options);
         const efforts = flattenAcpChoices(effortOpt?.options);
         if (models.length > 0) {
-          return {
+          return remember({
             source: 'acp_options',
             models,
-            currentModel: modelOpt?.currentValue || models[0].value,
+            currentModel: modelOpt?.currentValue || '',
             efforts: efforts.length > 0 ? efforts : [
               { value: 'low', label: 'Low' },
               { value: 'medium', label: 'Medium' },
               { value: 'high', label: 'High' },
             ],
-            currentEffort: effortOpt?.currentValue || 'medium',
+            currentEffort: effortOpt?.currentValue || '',
             tiers: ['standard'],
             currentTier: 'standard',
             modelConfigId: modelOpt?.id || 'model',
             effortConfigId: effortOpt?.id || 'reasoning_effort',
-          };
+          });
         }
       } catch {
         // Fall through to agent run-options
       }
     }
 
-    // 2. Try agent run-options (Claude CLI & static runtimes)
-    try {
-      const { data } = await this.requestJson<{
-        models?: string[];
-        model_labels?: Record<string, string>;
-        efforts?: string[];
-        tiers?: string[];
-      }>(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`);
-      if (Array.isArray(data?.models) && data.models.length > 0) {
-        const labels = data.model_labels ?? {};
-        const models = data.models.map((m) => ({ value: m, label: labels[m] || m }));
-        const efforts = (data.efforts ?? ['low', 'medium', 'high']).map((e) => ({
-          value: e,
-          label: e,
-        }));
-        return {
-          source: 'run_options',
-          models,
-          currentModel: models[0].value,
-          efforts,
-          currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
-          tiers: data.tiers ?? ['standard'],
-          currentTier: data.tiers?.[0] || 'standard',
-        };
-      }
-    } catch {
-      // Fall through
+    if (isCliHostAgent && agentId) {
+      const options = await fromAgent().catch(() => null);
+      if (options) return options;
     }
 
     return {
@@ -3147,4 +3203,4 @@ export class CueMeshClient {
   }
 }
 
-export const cuemeshClient = new CueMeshClient();
+export const cuemeshClient = new CueMeshClient();

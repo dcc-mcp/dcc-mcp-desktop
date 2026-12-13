@@ -4,6 +4,15 @@ use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
 pub mod embedded_assistant;
+pub mod project_folder;
+pub mod voice;
+
+/// Desktop chat and the embedded broker share one native microphone owner.
+pub fn voice_manager() -> std::sync::Arc<voice::VoiceManager> {
+    static VOICE: std::sync::OnceLock<std::sync::Arc<voice::VoiceManager>> =
+        std::sync::OnceLock::new();
+    VOICE.get_or_init(Default::default).clone()
+}
 
 pub const GATEWAY_PORT: u16 = 9_765;
 pub const GATEWAY_PORT_ENV: &str = "DCC_MCP_GATEWAY_PORT";

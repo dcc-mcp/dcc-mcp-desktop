@@ -133,7 +133,21 @@
   background: var(--dc-panel);
   box-shadow: 0 4px 16px rgb(0 0 0 / 7%);
 }
-.cm-workbench .av-agent-thread .av-agent-composer:focus-within { border-color: var(--dc-focus); }
+.cm-workbench .av-agent-thread .av-agent-composer:focus-within {
+  border-color: var(--av-agent-focus-border, var(--dc-focus));
+}
+/* Match Desktop's single input surface. Text focus is shown by the shell,
+   while auxiliary fields, menu options and buttons retain their own ring. */
+.cm-workbench .av-agent-thread .av-agent-composer textarea:focus {
+  outline: none;
+  box-shadow: none;
+}
+@media (forced-colors: active) {
+  .cm-workbench .av-agent-thread .av-agent-composer:focus-within {
+    border-color: Highlight;
+    box-shadow: inset 0 0 0 1px Highlight;
+  }
+}
 .cm-workbench .av-agent-thread textarea { font: inherit; color: var(--dc-text); line-height: 22px; }
 .cm-workbench .av-agent-thread textarea::placeholder { color: var(--dc-muted); }
 .cm-workbench .av-agent-thread .av-agent-send { width: 44px; height: 44px; flex: none; font-size: 20px; background: var(--dc-action); color: var(--dc-on-action); }
@@ -199,7 +213,7 @@
 .dc-gallery[data-compact="true"] .dc-size { display: none; }
 .dc-preview[open] {
   position: fixed; inset: 0; display: flex; flex-direction: column;
-  width: 94vw; height: 92dvh; max-width: none; max-height: none;
+  width: 94vw; height: 92vh; height: 92dvh; max-width: none; max-height: none;
   margin: auto; background: var(--dc-canvas); color: var(--dc-text);
   border: 1px solid var(--dc-line); padding: 0; border-radius: 16px; overflow: hidden;
 }
@@ -213,10 +227,12 @@
   .dc-gallery[data-columns="3"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dc-size { display: none; }
 }
-.dc-transcript { background: var(--dc-canvas); color: var(--dc-text); font-size: 14px; line-height: 24px; }
 .dc-request { margin-inline-start: auto; width: fit-content; max-width: 88%; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px 16px; background: var(--dc-inset); border-radius: 16px 16px 4px 16px; }
 .dc-system { overflow-wrap: anywhere; color: var(--dc-muted); padding-inline-start: 12px; border-inline-start: 2px solid var(--dc-line); }
 .dc-system[role="alert"] { color: var(--dc-danger); border-color: currentColor; }
 .cm-workbench .av-agent-thread :is(.cm-run-option,.cm-run-option select) { color: var(--dc-muted); white-space: nowrap; }
 .cm-workbench .av-agent-thread .cm-run-option:is(:hover,:focus-within) { background: var(--dc-inset); color: var(--dc-text); }
 .cm-workbench .av-agent-thread .av-agent-mention-chip { background: var(--dc-inset); color: var(--dc-text); }
+
+.dc-reply > .dc-reply-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.dc-reply .dc-speak[aria-pressed="true"] { color: var(--dc-link); }

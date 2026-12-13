@@ -48,6 +48,8 @@ def build(host_sdk, wheels, archive, output, service=None, service_sha256=None):
         str(builder),
         "--archive",
         str(archive),
+        "--web-sha256",
+        pin,
         "--output",
         str(output),
     ]

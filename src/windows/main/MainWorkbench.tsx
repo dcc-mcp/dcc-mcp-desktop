@@ -44,7 +44,8 @@ import { MobileConversationBar } from '../../components/mobile/MobileConversatio
 import { DesktopUpdateBanner } from '../../components/updater/DesktopUpdateBanner';
 import { WorkbenchAvatar, selectWorkbenchAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
-import { detectPlatformCapabilities } from '../../platform/platformAdapter';
+import { detectPlatformCapabilities, isTauriShell } from '../../platform/platformAdapter';
+import { publishConversationPreferences } from './publishConversationPreferences';
 import { isStartFreshShortcut } from '../../lib/threadLifecycle';
 import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
 import { resolveWorkbenchHost, useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -83,6 +84,10 @@ function publishCompanion(reset = false) {
 export default function MainWorkbench() {
   const { t } = useTranslation();
   const {
+    chatFont,
+    theme,
+    reasoningDisplayMode,
+    locale,
     railView,
     workspaceMode,
     layoutOverrides,
@@ -121,6 +126,12 @@ export default function MainWorkbench() {
     instances,
     rightTabs,
   } = useWorkbenchStore();
+
+  useEffect(() => {
+    if (isTauriShell()) {
+      void publishConversationPreferences({chatFont, theme, reasoningDisplayMode, locale});
+    }
+  }, [chatFont, theme, reasoningDisplayMode, locale]);
 
   const leadAppearance = useWorkbenchAppearance();
   const activeAppearance = useWorkbenchAppearance(activeAgentId || leadAgentId);

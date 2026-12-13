@@ -1,11 +1,27 @@
-import { memo } from 'react';
+import { memo, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { ImageReference } from './Gallery.js';
 import { CopyButton } from './CopyButton.js';
+
+// Embedded Chromium versions without text-wrap:pretty sometimes orphan a single
+// character plus punctuation. Keep only the final phrase of a long CJK run
+// together, without inserting spaces, joiners or other changes to the text.
+function lastPhrase(node: ReactNode) {
+  if (typeof node !== 'string' || node.length < 11) return node;
+  const tail = /[\p{Script=Han}]{3}[。！？][」』”’）】]?$/u.exec(node);
+  return tail ? <>{node.slice(0, tail.index)}<span className="dc-phrase">{tail[0]}</span></> : node;
+}
+
+function paragraph(children: ReactNode) {
+  if (!Array.isArray(children)) return lastPhrase(children);
+  return <>{children.slice(0,-1)}{lastPhrase(children.at(-1))}</>;
+}
 
 // Keep text unprivileged. Media comes from the host projection, never a model URL.
 const components: Components = {
-  a: ({ children }) => <span>{children}</span>,
+  p: ({children}) => <p>{paragraph(children)}</p>,
+  a: ({ href, children }) => <ImageReference href={href}>{children}</ImageReference>,
   img: ({ alt }) => <span>{alt || '[image]'}</span>,
   table: ({ children }) => <div className="dc-table" role="region" aria-label="表格" tabIndex={0}>
     <table>{children}</table>

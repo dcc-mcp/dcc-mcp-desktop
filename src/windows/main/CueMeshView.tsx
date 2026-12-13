@@ -49,6 +49,8 @@ import {
 } from '../tray/quickPanelContract';
 import './cuemesh/workbench.css';
 import '../../vendor/conversation/conversation.css';
+import '../../vendor/conversation/transcript.css';
+import '../../vendor/conversation/dialog.css';
 
 type Tab = 'chat' | 'overview' | 'reports' | 'settings' | 'team' | 'skill-review';
 const settingsSections = [

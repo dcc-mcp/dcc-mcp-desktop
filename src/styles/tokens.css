@@ -1,6 +1,7 @@
 @import '@auroraview/agent-ui/styles.css';
 @import './dock.css';
 @import '../vendor/conversation/activity-dots.css';
+@import '../vendor/conversation/typography.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -449,15 +450,6 @@ html[data-theme="light"] {
   --dcc-failed: #ef4444;
   --dcc-completed: #a1a1aa;
   --dcc-bright: 1;
-}
-
-html[data-chat-font="antigravity-sans"] {
-  --dcc-font-sans: 'Google Sans', 'Plus Jakarta Sans', 'Inter', 'Segoe UI Variable Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --dcc-chat-weight: 450;
-}
-
-html[data-chat-font="crisp-medium"] {
-  --dcc-chat-weight: 500;
 }
 
 /* ==========================================================================
