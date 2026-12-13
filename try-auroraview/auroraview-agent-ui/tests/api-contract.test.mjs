@@ -7,6 +7,7 @@ test("package keeps the Desktop-facing exports and production versions", async (
   assert.equal(packageJson.name, "@auroraview/agent-ui");
   assert.deepEqual(packageJson.exports, {
     ".": "./src/index.ts",
+    "./composer-controls": "./src/composer-controls.tsx",
     "./mcp-app": "./src/mcp-app.tsx",
     "./styles.css": "./src/styles.css",
   });

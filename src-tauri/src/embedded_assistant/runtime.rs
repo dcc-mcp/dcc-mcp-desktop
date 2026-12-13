@@ -200,6 +200,10 @@ impl Runtime {
                 .json()
                 .await
                 .map_err(|_| Failure::RuntimeIncompatible),
+            // A 400 is a deterministic rejection (e.g. the CueMesh context
+            // exceeding its 16 KiB budget). The run was not admitted, so the
+            // caller may safely release any pre-admission pending binding.
+            StatusCode::BAD_REQUEST => Err(Failure::InvalidRequest),
             StatusCode::CONFLICT => Err(Failure::Conflict),
             StatusCode::NOT_FOUND => Err(Failure::ConversationUnavailable),
             _ => Err(Failure::Unavailable),
@@ -324,6 +328,27 @@ impl Runtime {
             grant: scope.revoked.clone(),
         });
         Ok(())
+    }
+
+    /// Drop the pre-admission binding for a request that CueMesh deterministically
+    /// rejected. No run was admitted in that case, so nothing is left ambiguous
+    /// and a retry with the same UUID must start clean instead of being blocked
+    /// by `require_idle`'s pending check.
+    fn release_pending(&mut self, id: &str, key: &str) {
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.pending.remove(key);
+            session.fingerprints.remove(key);
+        }
+    }
+
+    /// A POST failure is ambiguous when the transport failed before a response
+    /// arrived, or a success reply could not be decoded: in both cases CueMesh
+    /// may already have admitted the run, so the pending body and fingerprint
+    /// must survive for an identical retry. Every other failure is a
+    /// deterministic rejection (bad request, conflict, unauthorized, expired)
+    /// where no run exists and the session must return to idle.
+    fn ambiguous_post_failure(failure: Failure) -> bool {
+        matches!(failure, Failure::Unavailable | Failure::RuntimeIncompatible)
     }
 
     pub(super) async fn require_idle(&self, id: &str) -> Result<(), Failure> {
@@ -519,14 +544,25 @@ impl Runtime {
             .model
             .as_ref()
             .map_or_else(|| json!({}), |model| json!({"model":model}));
-        let receipt = self.request(Method::POST, &format!("/sessions/{id}/runs"), Some(json!({
+        let posted = self.request(Method::POST, &format!("/sessions/{id}/runs"), Some(json!({
             "content": composed.0,
             "options": options,
             "context": {
                 "kind": "dcc", "app": scope.instance.dcc_type, "source": "embedded-assistant",
                 "attrs": composed.1,
             }
-        })), Some(&key)).await?;
+        })), Some(&key)).await;
+        let receipt = match posted {
+            Ok(receipt) => receipt,
+            Err(failure) => {
+                if !Self::ambiguous_post_failure(failure) {
+                    // Deterministic rejection: no run was admitted, so clear the
+                    // binding to keep the session usable and allow a clean retry.
+                    self.release_pending(id, &key);
+                }
+                return Err(failure);
+            }
+        };
         let run = identifier(&receipt["id"])?;
         let title: String = self
             .public_text(text)
@@ -1215,6 +1251,97 @@ mod tests {
         assert_ne!(turn_fingerprint("s", &plain, None), initial);
         turn.handoff_id = Some(uuid::Uuid::new_v4());
         assert_ne!(turn_fingerprint("s", "compare", Some(&turn)), initial);
+    }
+
+    #[tokio::test]
+    async fn deterministic_rejection_releases_pending_and_restores_idle() {
+        use axum::{extract::State, routing::post, Json, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let app = Router::new()
+            .route(
+                "/sessions/{id}/runs",
+                post(
+                    |State(calls): State<Arc<AtomicUsize>>, Json(_body): Json<Value>| async move {
+                        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                            (
+                                StatusCode::BAD_REQUEST,
+                                Json(json!({"error": "context must be at most 16384 bytes"})),
+                            )
+                        } else {
+                            (
+                                StatusCode::OK,
+                                Json(json!({
+                                    "id": "run-1", "session_id": "s",
+                                    "status": "queued", "attempts": 0
+                                })),
+                            )
+                        }
+                    },
+                ),
+            )
+            .with_state(calls.clone());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let gateway_stub = tokio::spawn(async { std::future::pending::<()>().await });
+
+        let client = Client::builder().no_proxy().build().unwrap();
+        let (stop, _stopped) = oneshot::channel();
+        let mut runtime = Runtime {
+            client: client.clone(),
+            base,
+            bearer: "test-bearer".into(),
+            gateway_url: "http://127.0.0.1:1/internal-gateway".into(),
+            _shutdown: stop,
+            _gateway: ScopedListener(gateway_stub),
+            preference_database: None,
+            sessions: BTreeMap::new(),
+            inspections: Default::default(),
+        };
+        let scope = Scope {
+            archive: cuemesh_persist::context_index::ContextIndex::open_memory().unwrap(),
+            gateway: Gateway {
+                client: client.clone(),
+                base: "http://127.0.0.1:1/internal-gateway".into(),
+            },
+            instance: Instance {
+                dcc_type: "maya".into(),
+                pid: 100,
+                instance_id: uuid::Uuid::new_v4(),
+            },
+            registration: Value::Null,
+            expiry: Instant::now() + Duration::from_secs(30),
+            revoked: Arc::new(AtomicBool::new(false)),
+        };
+        let id = "session-1";
+        runtime
+            .sessions
+            .insert(id.to_owned(), Conversation::default());
+
+        let key = uuid::Uuid::new_v4().to_string();
+        // First attempt is deterministically rejected by CueMesh (HTTP 400).
+        assert_eq!(
+            runtime
+                .send_with_context(&scope, id, "Inspect", &key, None)
+                .await,
+            Err(Failure::InvalidRequest)
+        );
+        // The rejection must not leave the session busy or keep stale bindings.
+        assert!(runtime.session(id).unwrap().pending.is_empty());
+        assert!(runtime.session(id).unwrap().fingerprints.is_empty());
+        runtime.require_idle(id).await.unwrap();
+
+        // A retry with the same UUID must reach CueMesh again rather than being
+        // blocked by stale state, and now succeeds.
+        let retry = runtime
+            .send_with_context(&scope, id, "Inspect", &key, None)
+            .await
+            .unwrap();
+        assert_eq!(retry["runKey"], "run-1");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        server.abort();
     }
 
     #[test]
