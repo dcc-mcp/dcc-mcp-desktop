@@ -138,16 +138,68 @@ fn takeover_requested() -> bool {
 
 fn parse_reported_version(output: &str) -> Option<String> {
     let token = output.split_whitespace().last()?.trim_start_matches('v');
-    parse_semver_triple(token)?;
+    parse_semver(token)?;
     Some(token.to_string())
 }
 
-fn parse_semver_triple(version: &str) -> Option<(u64, u64, u64)> {
-    let core = version
-        .trim()
-        .trim_start_matches('v')
-        .split(['-', '+'])
-        .next()?;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SemverPreId {
+    Numeric(u64),
+    AlphaNumeric(String),
+}
+
+impl Ord for SemverPreId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNumeric(_)) => std::cmp::Ordering::Less,
+            (Self::AlphaNumeric(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::AlphaNumeric(a), Self::AlphaNumeric(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for SemverPreId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedSemver {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    pre: Vec<SemverPreId>,
+}
+
+impl Ord for ParsedSemver {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch)
+            .cmp(&(other.major, other.minor, other.patch))
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                // SemVer 2.0.0: normal release ranks higher than any prerelease.
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            })
+    }
+}
+
+impl PartialOrd for ParsedSemver {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_semver(version: &str) -> Option<ParsedSemver> {
+    let trimmed = version.trim().trim_start_matches('v');
+    let without_build = trimmed.split('+').next()?;
+    let (core, pre_str) = match without_build.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (without_build, None),
+    };
     let mut parts = core.split('.');
     let major = parts.next()?.parse::<u64>().ok()?;
     let minor = parts.next()?.parse::<u64>().ok()?;
@@ -155,11 +207,35 @@ fn parse_semver_triple(version: &str) -> Option<(u64, u64, u64)> {
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch))
+    let pre = match pre_str {
+        Some("") => return None,
+        Some(raw) => raw
+            .split('.')
+            .map(|id| {
+                if id.is_empty() {
+                    return None;
+                }
+                if id.bytes().all(|b| b.is_ascii_digit()) {
+                    id.parse::<u64>().ok().map(SemverPreId::Numeric)
+                } else if id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                    Some(SemverPreId::AlphaNumeric(id.to_string()))
+                } else {
+                    None
+                }
+            })
+            .collect::<Option<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    Some(ParsedSemver {
+        major,
+        minor,
+        patch,
+        pre,
+    })
 }
 
 fn is_newer_semver(candidate: &str, running: &str) -> bool {
-    match (parse_semver_triple(candidate), parse_semver_triple(running)) {
+    match (parse_semver(candidate), parse_semver(running)) {
         (Some(cand), Some(live)) => cand > live,
         _ => false,
     }
@@ -320,6 +396,7 @@ struct BuddyRuntimeState {
     status: BuddySidecarStatus,
     child: Option<CommandChild>,
     lifecycle: Option<GatewayLifecycleGuard>,
+    generation: u64,
     logs: VecDeque<SidecarLog>,
 }
 
@@ -346,6 +423,7 @@ impl<R: Runtime> BuddySidecarManager<R> {
                 status: initial,
                 child: None,
                 lifecycle: None,
+                generation: 0,
                 logs: VecDeque::new(),
             })),
         }
@@ -515,16 +593,29 @@ impl<R: Runtime> BuddySidecarManager<R> {
             }
         };
 
+        let started_at = timestamp();
+        let spawn_generation = {
+            let mut state = lock(&self.state);
+            state.generation = state.generation.wrapping_add(1);
+            state.child = Some(child);
+            state.lifecycle = Some(lifecycle);
+            state.status.pid = Some(pid);
+            state.status.started_at = Some(started_at.clone());
+            state.status.last_error = None;
+            emit_buddy_status(&self.app, &state.status);
+            state.generation
+        };
+
         let app_for_logs = self.app.clone();
         let endpoint_for_events = endpoint.to_string();
         let discovery_for_events = discovery_path.map(Path::to_path_buf);
         let (tx, mut rx) = tauri::async_runtime::channel(64);
         tauri::async_runtime::spawn(async move {
             while let Some(event) = rx.recv().await {
-                let evicted_by_newer = matches!(
+                let evicted_or_adopted = matches!(
                     event,
                     CommandEvent::Terminated(ref payload)
-                        if payload.code == Some(sidecarkit::EXIT_EVICTED)
+                        if payload.code == Some(sidecarkit::EXIT_EVICTED) || payload.code == Some(0)
                 );
                 let entry = match event {
                     CommandEvent::Stdout(bytes) | CommandEvent::Stderr(bytes) => Some((
@@ -556,16 +647,22 @@ impl<R: Runtime> BuddySidecarManager<R> {
                         }
                     }
                     let _ = app_for_logs.emit("buddy://log", &log);
-                    if evicted_by_newer {
+                    if evicted_or_adopted {
+                        let still_current = lock(&manager.state).generation == spawn_generation;
+                        if !still_current {
+                            continue;
+                        }
                         let replacement =
                             probe_live_buddy(&endpoint_for_events, discovery_for_events.as_deref());
                         let mut state = lock(&manager.state);
-                        state.child = None;
-                        state.lifecycle = None;
-                        if let Some(info) = replacement {
-                            state.status =
-                                adopted_status(&endpoint_for_events, info, Some(timestamp()));
-                            emit_buddy_status(&app_for_logs, &state.status);
+                        if state.generation == spawn_generation {
+                            state.child = None;
+                            state.lifecycle = None;
+                            if let Some(info) = replacement {
+                                state.status =
+                                    adopted_status(&endpoint_for_events, info, Some(timestamp()));
+                                emit_buddy_status(&app_for_logs, &state.status);
+                            }
                         }
                     }
                 }
@@ -582,37 +679,65 @@ impl<R: Runtime> BuddySidecarManager<R> {
             }
         });
 
-        let started_at = timestamp();
-        {
-            let mut state = lock(&self.state);
-            state.child = Some(child);
-            state.lifecycle = Some(lifecycle);
-            state.status.pid = Some(pid);
-            state.status.started_at = Some(started_at.clone());
-            state.status.last_error = None;
-            emit_buddy_status(&self.app, &state.status);
-        }
-
         let deadline = Instant::now() + READY_TIMEOUT;
         while Instant::now() < deadline {
             if self.shutting_down.load(Ordering::Acquire) {
                 let _ = self.stop_inner();
                 return Err("Desktop is shutting down".to_string());
             }
-            if let Some(info) = probe_live_buddy(endpoint, discovery_path)
-                .filter(|info| replacing_pid.is_none_or(|old| info.pid != Some(old)))
             {
-                self.push_log(
-                    "buddy",
-                    format!(
-                        "agent-buddy-daemon ready on {endpoint} (http={})",
-                        info.http_addr.as_deref().unwrap_or("unknown")
-                    ),
-                );
-                let mut state = lock(&self.state);
-                state.status = bundled_status(endpoint, pid, info, started_at);
-                emit_buddy_status(&self.app, &state.status);
-                return Ok(state.status.clone());
+                let state = lock(&self.state);
+                if state.generation == spawn_generation
+                    && state.child.is_none()
+                    && state.status.adopted
+                    && state.status.state == SidecarState::Running
+                {
+                    return Ok(state.status.clone());
+                }
+            }
+            if let Some(info) = probe_live_buddy(endpoint, discovery_path) {
+                let is_spawned_child =
+                    info.pid == Some(pid) || (info.pid.is_none() && replacing_pid.is_none());
+                if is_spawned_child {
+                    let already_adopted = {
+                        let state = lock(&self.state);
+                        (state.generation == spawn_generation
+                            && state.child.is_none()
+                            && state.status.adopted
+                            && state.status.state == SidecarState::Running)
+                            .then(|| state.status.clone())
+                    };
+                    if let Some(adopted) = already_adopted {
+                        return Ok(adopted);
+                    }
+                    self.push_log(
+                        "buddy",
+                        format!(
+                            "agent-buddy-daemon ready on {endpoint} (http={})",
+                            info.http_addr.as_deref().unwrap_or("unknown")
+                        ),
+                    );
+                    let mut state = lock(&self.state);
+                    if state.generation == spawn_generation
+                        && state.child.is_none()
+                        && state.status.adopted
+                        && state.status.state == SidecarState::Running
+                    {
+                        return Ok(state.status.clone());
+                    }
+                    state.status = bundled_status(endpoint, pid, info, started_at);
+                    emit_buddy_status(&self.app, &state.status);
+                    return Ok(state.status.clone());
+                } else if replacing_pid.is_none_or(|old| info.pid != Some(old)) {
+                    let mut state = lock(&self.state);
+                    if state.generation == spawn_generation && state.child.is_none() {
+                        if !(state.status.adopted && state.status.state == SidecarState::Running) {
+                            state.status = adopted_status(endpoint, info, Some(timestamp()));
+                            emit_buddy_status(&self.app, &state.status);
+                        }
+                        return Ok(state.status.clone());
+                    }
+                }
             }
             std::thread::sleep(Duration::from_millis(150));
         }
@@ -654,6 +779,7 @@ impl<R: Runtime> BuddySidecarManager<R> {
         let endpoint = resolve_endpoint();
         let (child, lifecycle, was_adopted) = {
             let mut state = lock(&self.state);
+            state.generation = state.generation.wrapping_add(1);
             (
                 state.child.take(),
                 state.lifecycle.take(),
@@ -906,6 +1032,26 @@ mod tests {
             Some("0.3.0"),
             Some("0.3.0"),
             true
+        ));
+        assert!(should_upgrade_live_buddy(
+            Some("0.4.0"),
+            Some("0.4.0-rc.1"),
+            false
+        ));
+        assert!(!should_upgrade_live_buddy(
+            Some("0.4.0-rc.1"),
+            Some("0.4.0"),
+            false
+        ));
+        assert!(should_upgrade_live_buddy(
+            Some("0.4.0-beta.11"),
+            Some("0.4.0-beta.2"),
+            false
+        ));
+        assert!(!should_upgrade_live_buddy(
+            Some("0.4.0+build.2"),
+            Some("0.4.0+build.1"),
+            false
         ));
     }
 }
