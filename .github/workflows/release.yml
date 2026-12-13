@@ -198,8 +198,8 @@ jobs:
           ref: ${{ needs.prepare-notes.outputs.commit }}
       - uses: loonghao/vx@v0.9.39
         with:
-          version: "0.9.34"
-          cache-key-prefix: "vx-tools-v0.9.34"
+          version: "0.9.39"
+          cache-key-prefix: "vx-tools-v0.9.39"
           setup: "true"
       - name: Ensure target Rust toolchain on macOS cross-arch
         if: matrix.platform == 'x86_64-apple-darwin'
