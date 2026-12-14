@@ -2,6 +2,13 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.8](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.7...v0.1.8) (2026-12-13)
+
+
+### Features
+
+* optimize desktop updater UX, auto-relaunch, installer branding, and agent-ui unification ([#73](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/73)) ([c1a5ae4](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c1a5ae47c4dfe205741ab46cfe4f2bfaf07407e8))
+
 ## [0.1.7](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.6...v0.1.7) (2026-12-13)
 
 
