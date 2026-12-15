@@ -108,12 +108,16 @@ describe('embeddedBrowserAgent', () => {
     } as unknown as HTMLIFrameElement;
 
     const navigatedUrls: string[] = [];
+    // Mirror the real host: navigation swaps in a new iframe (React key change)
+    // rather than mutating the same element in place.
+    let mountedIframe: HTMLIFrameElement = fakeIframe;
     const unregister = registerEmbeddedBrowserHost({
-      getIframe: () => fakeIframe,
+      getIframe: () => mountedIframe,
       getCurrentUrl: () => fakeWin.location.href,
       navigate: (url) => {
         navigatedUrls.push(url);
         fakeWin.location.href = url;
+        mountedIframe = { ...fakeIframe, src: url } as HTMLIFrameElement;
       },
     });
 
@@ -162,4 +166,33 @@ describe('embeddedBrowserAgent', () => {
       unregister();
     }
   });
+
+  it('does not report success when navigation never swaps the stale iframe', async () => {
+    const staleDoc = {
+      readyState: 'complete',
+      title: 'Old Page',
+      body: { textContent: 'old' },
+    };
+    const staleIframe = {
+      src: 'http://127.0.0.1:4173/old-page',
+      contentDocument: staleDoc,
+      contentWindow: { location: { href: 'http://127.0.0.1:4173/old-page' } },
+    } as unknown as HTMLIFrameElement;
+    // Host never swaps the frame after navigate — the target page is not loaded.
+    const unregister = registerEmbeddedBrowserHost({
+      getIframe: () => staleIframe,
+      getCurrentUrl: () => 'http://127.0.0.1:4173/old-page',
+      navigate: () => undefined,
+    });
+    try {
+      const result = await executeEmbeddedBrowserAgentOp({
+        action: 'navigate',
+        url: 'http://127.0.0.1:4173/new-page',
+      });
+      expect(result.ok).toBe(false);
+      expect(result.error).toContain('did not load');
+    } finally {
+      unregister();
+    }
+  }, 6000);
 });

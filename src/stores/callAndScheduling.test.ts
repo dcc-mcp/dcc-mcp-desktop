@@ -297,6 +297,102 @@ describe('Live call environment switching, automated voice loop & thread schedul
     expect(useLiveCallStore.getState().phase).toBe('live');
   });
 
+  it('keeps the confirmed call identity when an environment PATCH fails', async () => {
+    const fakeVoice = createFakeVoiceDeps();
+    let failPatch = true;
+    configureLiveCallTransportForTest({
+      voiceDeps: fakeVoice.voiceDeps,
+      getLiveConfig: async () => ({
+        approval: { mode: 'auto', voice_max_risk: 'read', always_ui: [] },
+        execution_model: 'hunyuan-4-flash',
+        execution_effort: 'medium',
+        voice: 'alloy',
+        voice_model: 'realtime-v1',
+      }),
+      startLiveSession: async () => ({
+        callId: 'call_patch_01',
+        sessionId: 'sess_old',
+        agentId: 'voxy-lead',
+        provider: 'openai',
+        voice: 'alloy',
+        voiceModel: 'realtime-v1',
+        model: 'hunyuan-4-flash',
+        effort: 'medium',
+        sdp: 'v=0\r\no=- 5 5 IN IP4 127.0.0.1\r\n',
+        eventsUrl: '/api/v1/live/sessions/call_patch_01/events',
+      }),
+      updateLiveSession: async (callId, body) => {
+        if (failPatch) throw new Error('backend rejected sessionId');
+        return { callId, sessionId: body.sessionId ?? 'sess_old' };
+      },
+      subscribeLiveEvents: () => () => undefined,
+      deleteLiveSession: async () => undefined,
+    });
+
+    await useLiveCallStore.getState().toggleCall({ sessionId: 'sess_old' });
+    expect(useLiveCallStore.getState().activeSessionId).toBe('sess_old');
+
+    // Failed PATCH leaves the confirmed identity unchanged.
+    await useLiveCallStore.getState().syncEnvironmentContext({ sessionId: 'sess_new' });
+    expect(useLiveCallStore.getState().activeSessionId).toBe('sess_old');
+    expect(getTelemetryLogs({ category: 'live-call' }).some(
+      (e) => e.action === 'live.environment.sync_fallback',
+    )).toBe(true);
+
+    // A later successful PATCH commits the new identity.
+    failPatch = false;
+    await useLiveCallStore.getState().syncEnvironmentContext({ sessionId: 'sess_new' });
+    expect(useLiveCallStore.getState().activeSessionId).toBe('sess_new');
+  });
+
+  it('releases late resources when hang-up cancels a pending call start', async () => {
+    const fakeVoice = createFakeVoiceDeps();
+    type Started = {
+      callId: string; sessionId: string; agentId: string; provider: string;
+      voice: string; voiceModel: string; model: string; effort: string;
+      sdp: string; eventsUrl: string;
+    };
+    let resolveStart: ((value: Started) => void) | null = null;
+    let signalStartCalled: (() => void) | null = null;
+    const startedPromise = new Promise<Started>((resolve) => { resolveStart = resolve; });
+    const startCalled = new Promise<void>((resolve) => { signalStartCalled = resolve; });
+    const deletedCalls: string[] = [];
+    configureLiveCallTransportForTest({
+      voiceDeps: fakeVoice.voiceDeps,
+      getLiveConfig: async () => ({
+        approval: { mode: 'auto', voice_max_risk: 'read', always_ui: [] },
+        execution_model: 'hunyuan-4-flash',
+        execution_effort: 'medium',
+        voice: 'alloy',
+        voice_model: 'realtime-v1',
+      }),
+      startLiveSession: async () => {
+        signalStartCalled?.();
+        return startedPromise;
+      },
+      subscribeLiveEvents: () => () => undefined,
+      deleteLiveSession: async (callId) => { deletedCalls.push(callId); },
+    });
+
+    const starting = useLiveCallStore.getState().toggleCall({ sessionId: 'sess_late' });
+    // Wait until startSession is actually pending, then cancel via hang-up so
+    // the post-start cancellation branch must release the late session.
+    await startCalled;
+    await useLiveCallStore.getState().hangUp();
+    resolveStart?.({
+      callId: 'call_late_01', sessionId: 'sess_late', agentId: 'voxy-lead',
+      provider: 'openai', voice: 'alloy', voiceModel: 'realtime-v1',
+      model: 'hunyuan-4-flash', effort: 'medium',
+      sdp: 'v=0\r\no=- 9 9 IN IP4 127.0.0.1\r\n',
+      eventsUrl: '/api/v1/live/sessions/call_late_01/events',
+    });
+    await starting;
+
+    expect(useLiveCallStore.getState().phase).toBe('idle');
+    expect(deletedCalls).toContain('call_late_01');
+    expect(fakeVoice.fakeTrack.stop).toHaveBeenCalled();
+  });
+
   it('preserves per-thread composer drafts when switching between threads', async () => {
     const store = useWorkbenchStore.getState();
     useWorkbenchStore.setState({

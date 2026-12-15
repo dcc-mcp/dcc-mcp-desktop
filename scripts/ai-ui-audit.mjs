@@ -68,14 +68,17 @@ async function main() {
 
     await cdp.send('Page.navigate', { url: targetUrl });
 
-    // Wait for both __DCC_UI_AUDIT__ and the mounted personal workbench shell
-    for (let i = 0; i < 60; i += 1) {
-      const ready = await cdp.evalJs(
+    // Wait for both __DCC_UI_AUDIT__ and the mounted personal workbench shell.
+    // Fail the gate if it never mounts; otherwise a clean loading DOM could
+    // produce a passing report with zero inspected scenarios.
+    let ready = false;
+    for (let i = 0; i < 60 && !ready; i += 1) {
+      ready = await cdp.evalJs(
         'Boolean(window.__DCC_UI_AUDIT__ && document.querySelector(".dcc-personal-workbench"))',
       );
-      if (ready) break;
-      await new Promise((r) => setTimeout(r, 300));
+      if (!ready) await new Promise((r) => setTimeout(r, 300));
     }
+    if (!ready) throw new Error('Workbench/audit bridge did not become ready within 18s');
     await new Promise((r) => setTimeout(r, 800));
 
     const scenarios = [
@@ -106,6 +109,9 @@ async function main() {
       const report = await cdp.evalJs(
         'window.__DCC_UI_AUDIT__ ? window.__DCC_UI_AUDIT__.runFullAudit() : null',
       );
+      // A missing report means no audit ran for this scenario; do not count it
+      // as a clean pass with zero errors and a full score.
+      if (!report) throw new Error(`Audit report missing for scenario ${sc.id}`);
       const pngPath = path.join(args.out, `${sc.id}.png`);
       await cdp.screenshot(pngPath);
 

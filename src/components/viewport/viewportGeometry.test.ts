@@ -1,13 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   clientPointToImageNormalized,
   computeRenderedImageRect,
   computeWheelZoom,
+  cropFrameToDataUrl,
   formatChannelNumber,
   resolveMonitorGridLayout,
+  resolveViewportSnapshotToAttachment,
   VIEWPORT_MAX_ZOOM,
   VIEWPORT_MIN_ZOOM,
 } from './viewportGeometry';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('viewportGeometry', () => {
   it('computes exact object-contain painted image rect for wide and tall letterboxed containers', () => {
@@ -76,5 +82,78 @@ describe('viewportGeometry', () => {
   it('formats zero-padded monitor channel labels', () => {
     expect(formatChannelNumber(0)).toBe('CH-01');
     expect(formatChannelNumber(23)).toBe('CH-24');
+  });
+
+  it('fails a region crop instead of falling back to the full frame when image loading fails', async () => {
+    class FailingImage {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        setTimeout(() => this.onerror?.(), 0);
+      }
+    }
+    vi.stubGlobal('Image', FailingImage);
+    const result = await cropFrameToDataUrl('http://example.test/frame.jpg', {
+      x1: 0.1, y1: 0.1, x2: 0.5, y2: 0.5,
+    });
+    expect(result).toBeNull();
+  });
+
+  it('fails a region crop when the 2D canvas context is unavailable', async () => {
+    class OkImage {
+      naturalWidth = 1920;
+      naturalHeight = 1080;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      set src(_value: string) {
+        setTimeout(() => this.onload?.(), 0);
+      }
+    }
+    vi.stubGlobal('Image', OkImage);
+    vi.stubGlobal('document', {
+      createElement: () => ({ width: 0, height: 0, getContext: () => null }),
+    });
+    const result = await cropFrameToDataUrl('http://example.test/frame.jpg', {
+      x1: 0.1, y1: 0.1, x2: 0.5, y2: 0.5,
+    });
+    expect(result).toBeNull();
+  });
+
+  it('resolves a data URL snapshot directly without fetching', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+    const dataUrl = 'data:image/jpeg;base64,QUJD';
+    const result = await resolveViewportSnapshotToAttachment(dataUrl);
+    expect(result).toEqual({ dataUrl, base64Data: 'QUJD', mimeType: 'image/jpeg' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('reads an HTTP snapshot URL into bytes before attaching', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: true,
+      blob: async () => ({ type: 'image/png' }),
+    })));
+    vi.stubGlobal('FileReader', class {
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      readAsDataURL() {
+        setTimeout(() => {
+          (this as { result?: string }).result = 'data:image/png;base64,UE5H';
+          this.onload?.();
+        }, 0);
+      }
+    });
+    const result = await resolveViewportSnapshotToAttachment('http://example.test/snapshot');
+    expect(result).toEqual({
+      dataUrl: 'data:image/png;base64,UE5H',
+      base64Data: 'UE5H',
+      mimeType: 'image/png',
+    });
+  });
+
+  it('returns null when an HTTP snapshot cannot be read', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
+    const result = await resolveViewportSnapshotToAttachment('http://example.test/missing');
+    expect(result).toBeNull();
   });
 });

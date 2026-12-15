@@ -108,6 +108,10 @@ export function ViewportSnipOverlay({
           return;
         }
         const cropped = await cropFrameToDataUrl(target.srcUrl, norm);
+        if (!cropped) {
+          onCopiedToClipboard('局部裁剪失败，请重新框选后重试');
+          return;
+        }
         onConfirmToChat({
           dataUrl: cropped.dataUrl,
           tag: target.tag,
@@ -125,9 +129,12 @@ export function ViewportSnipOverlay({
   const copyCrop = useCallback(async () => {
     setBusy(true);
     try {
-      const dataUrl = selection
-        ? (await cropFrameToDataUrl(target.srcUrl, selection)).dataUrl
-        : target.srcUrl;
+      const cropped = selection ? await cropFrameToDataUrl(target.srcUrl, selection) : null;
+      if (selection && !cropped) {
+        onCopiedToClipboard('局部裁剪失败，请重新框选后重试');
+        return;
+      }
+      const dataUrl = cropped?.dataUrl ?? target.srcUrl;
       if (typeof navigator !== 'undefined' && navigator.clipboard && 'write' in navigator.clipboard && typeof ClipboardItem !== 'undefined') {
         const res = await fetch(dataUrl);
         const blob = await res.blob();

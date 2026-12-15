@@ -207,11 +207,12 @@ async function main() {
     ];
 
     await cdp.send('Page.navigate', { url: targetUrl });
-    for (let i = 0; i < 60; i += 1) {
-      const ready = await cdp.evalJs('Boolean(window.__DCC_CONTRACT__ && document.querySelector(".dcc-personal-workbench"))');
-      if (ready) break;
-      await waitMs(250);
+    let ready = false;
+    for (let i = 0; i < 60 && !ready; i += 1) {
+      ready = await cdp.evalJs('Boolean(window.__DCC_CONTRACT__ && document.querySelector(".dcc-personal-workbench"))');
+      if (!ready) await waitMs(250);
     }
+    if (!ready) throw new Error('Workbench/contract bridge did not become ready within 15s');
     await waitMs(600);
 
     for (let i = 0; i < Math.min(opts.steps, actions.length); i += 1) {

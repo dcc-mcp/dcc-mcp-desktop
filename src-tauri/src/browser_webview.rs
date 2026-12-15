@@ -1231,11 +1231,7 @@ pub async fn embedded_browser_agent_op(
                 if let Ok(mut pending) = state.pending_agent_ops.lock() {
                     pending.remove(&op_id);
                 }
-                Ok(serde_json::json!({
-                    "ok": true,
-                    "action": op.action,
-                    "timedOutReadback": true
-                }))
+                Ok(agent_op_timeout_result(&op.action))
             }
         }
     }
@@ -1245,10 +1241,7 @@ pub async fn embedded_browser_agent_op(
         webview
             .eval(&script)
             .map_err(|error| format!("embedded browser agent eval failed: {error}"))?;
-        Ok(serde_json::json!({
-            "ok": true,
-            "action": op.action
-        }))
+        Ok(agent_op_unsupported_result(&op.action))
     }
 }
 
@@ -1310,6 +1303,32 @@ fn clear_data_recv_result(
             Err("browsing data clear callback was lost; result is unknown".to_string())
         }
     }
+}
+
+/// Turns a timed-out embedded-browser operation readback into an explicit
+/// "result unknown" outcome. A timeout must never be reported as success:
+/// callers record success telemetry and Buddy completion from `ok`, so a false
+/// success would mark an unread operation as done.
+fn agent_op_timeout_result(action: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ok": false,
+        "action": action,
+        "error": "embedded browser readback timed out; result is unknown",
+        "timedOutReadback": true
+    })
+}
+
+/// Result for an operation whose readback bridge is unavailable on the current
+/// platform. The WebView2 postMessage bridge only exists on Windows, so on
+/// macOS/Linux the operation's actual outcome cannot be inspected; report that
+/// honestly instead of claiming success.
+#[cfg(not(target_os = "windows"))]
+fn agent_op_unsupported_result(action: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ok": false,
+        "action": action,
+        "error": "embedded browser agent result readback is only supported on Windows"
+    })
 }
 
 /// Clears cookies, cache and site storage of the embedded browser webview.
@@ -1498,8 +1517,11 @@ pub async fn clear_embedded_browser_data(app: AppHandle<Wry>) -> Result<bool, St
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_os = "windows"))]
+    use super::agent_op_unsupported_result;
     use super::{
-        clear_data_recv_result, macos_version_supports_isolated_store, CLEAR_DATA_TIMEOUT,
+        agent_op_timeout_result, clear_data_recv_result, macos_version_supports_isolated_store,
+        CLEAR_DATA_TIMEOUT,
     };
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -1579,5 +1601,29 @@ mod tests {
         drop(tx);
         let error = clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT)).unwrap_err();
         assert!(error.contains("unknown"));
+    }
+
+    #[test]
+    fn agent_op_timeout_is_not_reported_as_success() {
+        let result = agent_op_timeout_result("extract");
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["action"], "extract");
+        assert_eq!(result["timedOutReadback"], true);
+        assert!(result["error"]
+            .as_str()
+            .map(|e| e.contains("unknown"))
+            .unwrap_or(false));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn agent_op_unsupported_platform_is_not_reported_as_success() {
+        let result = agent_op_unsupported_result("status");
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["action"], "status");
+        assert!(result["error"]
+            .as_str()
+            .map(|e| !e.is_empty())
+            .unwrap_or(false));
     }
 }

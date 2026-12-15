@@ -107,6 +107,9 @@ describe('async image handoff isolation', () => {
     const firstOutcome = useWorkbenchStore.getState().flushStagedImageHandoffs('thread_a');
     expect(firstOutcome).toBe('applied');
     expect(useWorkbenchStore.getState().composerRevision['thread_a']).toBeUndefined();
+    // Both applied handoffs must contribute their instruction, not just the last.
+    expect(useWorkbenchStore.getState().composerText).toContain('first concept');
+    expect(useWorkbenchStore.getState().composerText).toContain('second concept');
 
     // A second handoff resolving later at the same revision still applies.
     useWorkbenchStore.getState().stageImageHandoff({

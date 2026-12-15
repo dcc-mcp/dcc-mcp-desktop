@@ -3766,7 +3766,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const applicable = matching.filter((entry) => entry.revision === currentRevision);
       outcome = applicable.length > 0 ? 'applied' : 'discarded';
       const images = applicable.map((e) => e.image);
-      const prompt = applicable.length > 0 ? applicable[applicable.length - 1].prompt : '';
+      // Retain the instruction for every applied image, in staging order,
+      // instead of dropping all but the final entry's prompt.
+      const prompt = applicable.map((e) => e.prompt).filter(Boolean).join('\n');
       const baseText = s.composerText;
       const mergedText = baseText && prompt ? `${baseText}\n${prompt}` : baseText || prompt;
       const nextDrafts = { ...s.draftsByThreadId };

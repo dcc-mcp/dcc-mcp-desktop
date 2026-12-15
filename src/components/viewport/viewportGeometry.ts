@@ -192,7 +192,7 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
 export async function cropFrameToDataUrl(
   srcUrl: string,
   roi: NormalizedRegion,
-): Promise<{ dataUrl: string; width: number; height: number }> {
+): Promise<{ dataUrl: string; width: number; height: number } | null> {
   const norm = normalizeRegion(roi);
   try {
     const img = await loadImageElement(srcUrl);
@@ -204,13 +204,13 @@ export async function cropFrameToDataUrl(
     canvas.width = sw;
     canvas.height = sh;
     const ctx = canvas.getContext('2d');
-    if (ctx) {
-      ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-      return { dataUrl: canvas.toDataURL('image/jpeg', 0.9), width: sw, height: sh };
-    }
-    return { dataUrl: srcUrl, width: img.naturalWidth, height: img.naturalHeight };
+    if (!ctx) return null;
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+    return { dataUrl: canvas.toDataURL('image/jpeg', 0.9), width: sw, height: sh };
   } catch {
-    return { dataUrl: srcUrl, width: 0, height: 0 };
+    // A failed crop must never fall back to the full frame: the user selected a
+    // region, and sending the whole image would leak content outside it.
+    return null;
   }
 }
 
@@ -306,4 +306,51 @@ export async function compositeMonitorWallToDataUrl(
   }
 
   return canvas.toDataURL('image/jpeg', 0.9);
+}
+
+export interface ViewportImageAttachment {
+  dataUrl: string;
+  base64Data: string;
+  mimeType: string;
+}
+
+/**
+ * Resolve a captured viewport frame into the attachment shape consumed by the
+ * composer. The upload loop only forwards images with `base64Data`, so an HTTP
+ * snapshot URL must be read into bytes before queueing; otherwise the capture
+ * appears in the composer but is silently omitted from the request.
+ */
+export async function resolveViewportSnapshotToAttachment(
+  frameUrl: string,
+): Promise<ViewportImageAttachment | null> {
+  const trimmed = frameUrl.trim();
+  if (trimmed.startsWith('data:') && trimmed.includes(',')) {
+    return {
+      dataUrl: trimmed,
+      base64Data: trimmed.slice(trimmed.indexOf(',') + 1),
+      mimeType: /^data:image\/[^;]+/i.test(trimmed)
+        ? trimmed.slice(5, trimmed.indexOf(';'))
+        : 'image/jpeg',
+    };
+  }
+  try {
+    const resp = await fetch(trimmed);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image blob'));
+      reader.readAsDataURL(blob);
+    });
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0 || !dataUrl.slice(commaIdx + 1)) return null;
+    return {
+      dataUrl,
+      base64Data: dataUrl.slice(commaIdx + 1),
+      mimeType: blob.type || 'image/jpeg',
+    };
+  } catch {
+    return null;
+  }
 }

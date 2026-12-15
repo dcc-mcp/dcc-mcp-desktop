@@ -123,6 +123,10 @@ let activeDial: VoiceDial | null = null;
 // async dial resolves, so checking it alone lets two UI entries (header button
 // and composer button) each open a call that contends for the same handle.
 let callToggleInFlight = false;
+// Invalidates a pending start when hang-up cancels it, and stale environment
+// PATCH acknowledgments when a newer sync supersedes them.
+let callStartToken = 0;
+let sessionSyncToken = 0;
 let activeCallId: string | null = null;
 let activeEventsStop: (() => void) | null = null;
 let utteranceTimer: number | null = null;
@@ -486,8 +490,11 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
     if (!changed && !env.context) return;
 
+    // Keep confirmed call identity separate from desired environment state.
+    // The session id is only committed after the backend acknowledges it, so a
+    // rejected PATCH never makes the UI claim an identity the backend has not
+    // accepted. Other environment labels update optimistically.
     set({
-      activeSessionId: nextSessionId,
       activeEnvironmentLabel: nextLabel,
       activeProjectDir: nextProjectDir,
       activeDccApp: nextDccApp,
@@ -507,7 +514,13 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       },
     });
 
-    if (!activeCallId) return;
+    if (!activeCallId) {
+      // No backend session to acknowledge against: adopt the identity locally.
+      set({ activeSessionId: nextSessionId });
+      return;
+    }
+    const callId = activeCallId;
+    const token = ++sessionSyncToken;
     const contextParts = [
       env.context?.trim(),
       nextLabel ? `Environment: ${nextLabel}` : null,
@@ -517,18 +530,22 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     ].filter(Boolean);
 
     try {
-      await resolveLiveClient().updateSession(activeCallId, {
+      const ack = await resolveLiveClient().updateSession(callId, {
         sessionId: nextSessionId,
         context: contextParts.join(' · ') || undefined,
       });
+      // Ignore a stale ack if the call changed or a newer sync superseded it.
+      if (activeCallId !== callId || token !== sessionSyncToken) return;
+      set({ activeSessionId: ack?.sessionId ?? nextSessionId });
     } catch (cause) {
       // Non-fatal: older CueMesh backends may not accept sessionId/context on PATCH.
+      // Keep the last confirmed identity; a later environment change retries.
       logTelemetry({
         category: 'live-call',
         level: 'warn',
         action: 'live.environment.sync_fallback',
         meta: {
-          callId: activeCallId,
+          callId,
           error: cause instanceof Error ? cause.message : String(cause),
         },
       });
@@ -536,6 +553,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   },
 
   hangUp: async () => {
+    // Invalidate any in-flight start. Resources that arrive after cancellation
+    // are closed by toggleCall's cancellation checks instead of opening a call
+    // the user already asked to stop.
+    callStartToken += 1;
     logTelemetry({
       category: 'live-call',
       action: 'live.hangup',
@@ -594,12 +615,9 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   },
 
   toggleCall: async (options = {}) => {
-    // Serialize the entire toggle at the store level. Both the header and the
-    // composer entry call this action, and `activeDial` stays null until the
-    // async dial resolves, so a per-component busy flag cannot stop the other
-    // entry from opening a second call that contends for the same handle.
-    if (callToggleInFlight) return;
-    callToggleInFlight = true;
+    // Hang-up must never be blocked by an in-flight start: the user must be
+    // able to stop a call that is still dialing. Check `activeDial` first, then
+    // serialize only duplicate starts while the dial is still pending.
     if (activeDial) {
       try {
         await get().hangUp();
@@ -608,6 +626,13 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       }
       return;
     }
+    // Both the header and the composer entry call this action, and `activeDial`
+    // stays null until the async dial resolves, so a per-component busy flag
+    // cannot stop the other entry from opening a second contending call.
+    if (callToggleInFlight) return;
+    callToggleInFlight = true;
+    const startToken = callStartToken;
+    const cancelled = () => startToken !== callStartToken;
 
     const customTone = readCustomRingtone();
     const style = get().ringbackStyle;
@@ -705,10 +730,20 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         },
       });
 
+      if (cancelled()) {
+        // Hang-up arrived while dialing: close the mic/peer that arrived late.
+        dialed.close();
+        return;
+      }
+
       activeDial = dialed;
       set({ audioStream: dialed.stream as unknown as MediaStream });
 
       const liveCfg = await resolveLiveClient().getConfig().catch(() => null);
+      if (cancelled()) {
+        dialed.close();
+        return;
+      }
       const requestedModel =
         options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
           ? options.model.trim()
@@ -738,6 +773,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         effort: effectiveEffort,
         permissionMode: requestedPerm,
       });
+
+      if (cancelled()) {
+        // A backend session was created after cancellation; release it so it
+        // does not linger. Hang-up already cleared local state.
+        if (started?.callId) void resolveLiveClient().deleteSession(started.callId);
+        dialed.close();
+        return;
+      }
 
       activeCallId = started.callId;
       const resolvedModel = started.model ?? effectiveModel;
@@ -778,6 +821,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       });
 
       await dialed.applyAnswer(started.sdp);
+      if (cancelled()) {
+        dialed.close();
+        return;
+      }
       ringback?.stop();
       startElapsedTimer();
       playUiSound('call-connect');

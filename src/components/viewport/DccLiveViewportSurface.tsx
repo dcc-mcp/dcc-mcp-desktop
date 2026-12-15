@@ -37,6 +37,7 @@ import {
   computeWheelZoom,
   formatChannelNumber,
   resolveMonitorGridLayout,
+  resolveViewportSnapshotToAttachment,
   VIEWPORT_MAX_ZOOM,
   VIEWPORT_MIN_ZOOM,
   type MonitorWallTileSnapshot,
@@ -865,17 +866,20 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   }, []);
 
   const injectCapturedImageToChat = useCallback(
-    (payload: {
+    async (payload: {
       dataUrl: string;
       tag: string;
       roi: NormalizedRegion | null;
       width?: number;
       height?: number;
     }) => {
-      const base64Data =
-        payload.dataUrl.startsWith('data:') && payload.dataUrl.includes(',')
-          ? payload.dataUrl.split(',')[1]!
-          : '';
+      // Snapshot frames may be HTTP URLs; resolve to bytes before queueing or
+      // the upload loop silently drops the attachment while a success toast shows.
+      const attachment = await resolveViewportSnapshotToAttachment(payload.dataUrl);
+      if (!attachment) {
+        showToast('截取画面读取失败，请重试');
+        return;
+      }
       const safeTag = payload.tag.toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
       const filename = `${safeTag}_${payload.roi ? 'snip' : 'viewport'}_${Date.now().toString(36)}.jpg`;
       const coordsTag = payload.roi
@@ -887,9 +891,9 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
           {
             id: `img_vp_${Date.now()}`,
             name: filename,
-            mimeType: payload.dataUrl.startsWith('data:image/bmp') ? 'image/bmp' : 'image/jpeg',
-            dataUrl: payload.dataUrl,
-            base64Data,
+            mimeType: attachment.mimeType,
+            dataUrl: attachment.dataUrl,
+            base64Data: attachment.base64Data,
             kind: 'viewport',
           },
         ],
@@ -1092,7 +1096,11 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!remoteControl || !targetDcc) return;
+    // Only forward keys in single-screen mode, matching the wheel/pointer guards.
+    // The monitor wall has interactive controls (pause, takeover) whose keyboard
+    // behavior must not be stolen or forwarded to the DCC.
+    if (gridMode !== 1 || !remoteControl || !targetDcc) return;
+    if ((e.target as HTMLElement).closest('button, input, textarea, select, a[href], [contenteditable="true"]')) return;
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
     e.preventDefault();
     void cuemeshClient

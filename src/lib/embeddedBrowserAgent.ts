@@ -86,6 +86,16 @@ export function registerEmbeddedBrowserHost(host: EmbeddedBrowserHostAdapter): (
   };
 }
 
+/** Wait, with a bound, for the browser child to register after a cold-path navigate. */
+async function waitForHostMounted(timeoutMs = 3000): Promise<boolean> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (activeHost) return true;
+    await new Promise((r) => setTimeout(r, 80));
+  }
+  return Boolean(activeHost);
+}
+
 export function useEmbeddedBrowserAgentState(): EmbeddedBrowserAgentActivity {
   return useSyncExternalStore(
     (cb) => {
@@ -163,11 +173,15 @@ async function waitForIframeReady(
   getIframe: () => HTMLIFrameElement | null,
   expectedUrlPart?: string,
   timeoutMs = 5000,
+  previousIframe?: HTMLIFrameElement | null,
 ): Promise<HTMLIFrameElement | null> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const iframe = getIframe();
-    if (iframe) {
+    // After a navigate the host swaps the iframe (React key change). Never
+    // accept the pre-navigation frame: its location/title belong to the page
+    // we are leaving, which would make a stale read look like a success.
+    if (iframe && iframe !== previousIframe) {
       try {
         const doc = iframe.contentDocument;
         const href = iframe.contentWindow?.location?.href || '';
@@ -176,13 +190,16 @@ async function waitForIframeReady(
           return iframe;
         }
       } catch {
-        // Cross-origin frame — still return the iframe once present
+        // Cross-origin frame cannot be inspected, but it is a freshly swapped
+        // frame so it is the navigation target, not the stale one.
         return iframe;
       }
     }
     await new Promise((r) => setTimeout(r, 80));
   }
-  return getIframe();
+  // Timed out: do not fall back to the stale frame. Callers report an explicit
+  // failure instead of reading the previous page as if it were the target.
+  return null;
 }
 
 function highlightElementInDoc(doc: Document, el: Element, label: string): { nx: number; ny: number } {
@@ -229,6 +246,9 @@ async function executeInIframe(
     if (!targetUrl) {
       return { result: { ok: false, action: 'navigate', error: 'url is required' } };
     }
+    // Capture the outgoing frame before requesting navigation so the readiness
+    // wait can require the host to swap in a new frame for the target page.
+    const previousIframe = activeHost?.getIframe() ?? null;
     if (activeHost) {
       activeHost.navigate(targetUrl);
     } else {
@@ -242,12 +262,22 @@ async function executeInIframe(
         return targetUrl;
       }
     })();
-    const iframe = await waitForIframeReady(() => activeHost?.getIframe() ?? null, urlPathHint, 5000);
+    const iframe = await waitForIframeReady(
+      () => activeHost?.getIframe() ?? null,
+      urlPathHint,
+      5000,
+      previousIframe,
+    );
+    if (!iframe) {
+      return {
+        result: { ok: false, action: 'navigate', error: `browser did not load ${targetUrl}` },
+      };
+    }
     let title = '';
     let resolvedUrl = targetUrl;
     try {
-      title = iframe?.contentDocument?.title || '';
-      resolvedUrl = iframe?.contentWindow?.location?.href || targetUrl;
+      title = iframe.contentDocument?.title || '';
+      resolvedUrl = iframe.contentWindow?.location?.href || targetUrl;
     } catch {
       // Cross-origin frame
     }
@@ -441,7 +471,9 @@ export async function executeEmbeddedBrowserAgentOp(
   });
 
   // Ensure a browser tab is open when navigating (lazy-import store to keep main.tsx cold-start light)
+  let openedTabForColdNavigate = false;
   if (op.action === 'navigate' && op.url && !activeHost) {
+    openedTabForColdNavigate = true;
     const { useWorkbenchStore } = await import('../stores/useWorkbenchStore');
     useWorkbenchStore
       .getState()
@@ -462,10 +494,20 @@ export async function executeEmbeddedBrowserAgentOp(
 
   try {
     if (isTauriRuntime()) {
-      if (op.action === 'navigate' && op.url && activeHost) {
-        activeHost.navigate(op.url);
+      // Cold-path first navigate: wait for the newly opened browser child to
+      // register before sending it work. Navigation to an already-mounted child
+      // is independent of this wait.
+      if (
+        op.action === 'navigate' && op.url && openedTabForColdNavigate && !activeHost &&
+        !(await waitForHostMounted())
+      ) {
+        result = { ok: false, action: 'navigate', error: 'embedded browser child did not mount in time' };
+      } else {
+        if (op.action === 'navigate' && op.url && activeHost) {
+          activeHost.navigate(op.url);
+        }
+        result = await runEmbeddedBrowserAgentOp(op);
       }
-      result = await runEmbeddedBrowserAgentOp(op);
     } else {
       const outcome = await executeInIframe(op);
       result = outcome.result;
