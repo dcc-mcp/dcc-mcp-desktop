@@ -190,18 +190,50 @@ export async function startDistPreviewServer(distDir = path.resolve(process.cwd(
   };
 }
 
-async function waitForJson(url, timeoutMs = 20000) {
+const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Poll a JSON endpoint until it responds, the deadline passes, or `shouldAbort`
+ * reports that the underlying process died. `fetchImpl` and `sleep` are
+ * injectable so the polling behaviour can be unit tested without a real server.
+ */
+export async function waitForJson(
+  url,
+  timeoutMs = 20000,
+  { fetchImpl = fetch, sleep = defaultSleep, shouldAbort } = {},
+) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
+    if (shouldAbort?.()) {
+      throw new Error(`Aborted waiting for ${url}: browser process exited before CDP endpoint became ready`);
+    }
     try {
-      const res = await fetch(url);
+      const res = await fetchImpl(url);
       if (res.ok) return await res.json();
     } catch {
       // retry
     }
-    await new Promise((r) => setTimeout(r, 250));
+    await sleep(250);
   }
-  throw new Error(`Timed out waiting for ${url}`);
+  throw new Error(`Timed out waiting for ${url} after ${timeoutMs}ms`);
+}
+
+/**
+ * Run `launchOnce` up to `attempts` times, returning the first success and
+ * throwing the last error if every attempt fails. Used to absorb transient
+ * headless-browser startup failures (slow port binding, stale profile locks).
+ */
+export async function withLaunchRetry({ attempts = 3, launchOnce, onAttemptFailure } = {}) {
+  let lastErr;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await launchOnce(attempt);
+    } catch (err) {
+      lastErr = err;
+      onAttemptFailure?.(attempt, err);
+    }
+  }
+  throw lastErr;
 }
 
 export class CdpSession {
@@ -290,64 +322,124 @@ export class CdpSession {
   }
 }
 
-export async function launchHeadlessCdp({ width = 1440, height = 900, port = 9229, userDataDir, onException }) {
+export async function launchHeadlessCdp({
+  width = 1440,
+  height = 900,
+  port = 9229,
+  userDataDir,
+  onException,
+} = {}) {
   const browser = findBrowserBinary();
   if (!browser) {
     throw new Error('No Chromium/Chrome/Edge binary found for headless CDP verification.');
   }
-  fs.mkdirSync(userDataDir, { recursive: true });
-  const browserArgs = [
-    '--headless=new',
-    `--remote-debugging-port=${port}`,
-    `--user-data-dir=${userDataDir}`,
-    `--window-size=${width},${height}`,
-    '--disable-gpu',
-    '--disable-extensions',
-    '--disable-component-extensions-with-background-pages',
-    '--no-first-run',
-    '--no-default-browser-check',
-  ];
-  if (process.platform === 'linux') {
-    browserArgs.push('--no-sandbox', '--disable-dev-shm-usage');
-  }
-  browserArgs.push('about:blank');
 
-  const proc = spawn(browser, browserArgs, { stdio: 'ignore' });
-  try {
-    const targets = await waitForJson(`http://127.0.0.1:${port}/json/list`);
-    const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
-    const cdp = new CdpSession(pageTarget.webSocketDebuggerUrl, { onException });
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width,
-      height,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    return {
-      browser,
-      cdp,
-      close: () => {
-        cdp.close();
+  // CI runners can be slow to bind the debugging port on a cold start. Make the
+  // wait configurable and retry with a fresh profile so a transient stall or a
+  // stale profile lock does not fail an otherwise healthy UI audit.
+  const startupTimeoutMs = Number(process.env.CDP_STARTUP_TIMEOUT_MS) || 30000;
+  const startAttempts = Math.max(1, Number(process.env.CDP_START_ATTEMPTS) || 3);
+
+  return withLaunchRetry({
+    attempts: startAttempts,
+    onAttemptFailure: (attempt, err) => {
+      console.error(
+        `Headless browser CDP startup attempt ${attempt + 1}/${startAttempts} failed: ${err.message}`,
+      );
+    },
+    launchOnce: async (attempt) => {
+      // A distinct profile and debug port per attempt avoids reusing a lock or
+      // a not-yet-released port left by a browser killed on a previous attempt.
+      const attemptProfile = startAttempts > 1 ? `${userDataDir}-attempt-${attempt}` : userDataDir;
+      const attemptPort = port + attempt;
+      fs.mkdirSync(attemptProfile, { recursive: true });
+
+      const browserArgs = [
+        '--headless=new',
+        `--remote-debugging-port=${attemptPort}`,
+        `--user-data-dir=${attemptProfile}`,
+        `--window-size=${width},${height}`,
+        '--disable-gpu',
+        '--disable-extensions',
+        '--disable-component-extensions-with-background-pages',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--remote-allow-origins=*',
+      ];
+      if (process.platform === 'linux') {
+        browserArgs.push('--no-sandbox', '--disable-dev-shm-usage');
+      }
+      browserArgs.push('about:blank');
+
+      // Keep stderr so an early browser exit can be reported with its cause
+      // instead of a generic "Timed out" with no diagnostics.
+      let stderrTail = '';
+      const proc = spawn(browser, browserArgs, { stdio: ['ignore', 'ignore', 'pipe'] });
+      proc.stderr?.on('data', (chunk) => {
+        stderrTail = (stderrTail + chunk.toString()).slice(-4000);
+      });
+
+      let exited = false;
+      let exitInfo = '';
+      proc.once('exit', (code, signal) => {
+        exited = true;
+        exitInfo = `exit code ${code}${signal ? ` (signal ${signal})` : ''}`;
+      });
+      proc.once('error', (err) => {
+        exited = true;
+        exitInfo = `spawn error: ${err.message}`;
+      });
+
+      const cleanup = () => {
         try {
           proc.kill();
         } catch {
           // ignore
         }
         try {
-          fs.rmSync(userDataDir, { recursive: true, force: true });
+          fs.rmSync(attemptProfile, { recursive: true, force: true });
         } catch {
           // ignore
         }
-      },
-    };
-  } catch (err) {
-    try {
-      proc.kill();
-    } catch {
-      // ignore
-    }
-    throw err;
-  }
+      };
+
+      try {
+        const targets = await waitForJson(`http://127.0.0.1:${attemptPort}/json/list`, startupTimeoutMs, {
+          shouldAbort: () => exited,
+        });
+        const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
+        if (!pageTarget?.webSocketDebuggerUrl) {
+          throw new Error(`CDP endpoint exposed no page target${stderrTail ? `: ${stderrTail}` : ''}`);
+        }
+        const cdp = new CdpSession(pageTarget.webSocketDebuggerUrl, { onException });
+        await cdp.send('Page.enable');
+        await cdp.send('Runtime.enable');
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width,
+          height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        return {
+          browser,
+          cdp,
+          close: () => {
+            cdp.close();
+            cleanup();
+          },
+        };
+      } catch (err) {
+        const context = exited
+          ? `browser exited early (${exitInfo})`
+          : stderrTail
+            ? `stderr: ${stderrTail}`
+            : null;
+        cleanup();
+        if (context && !err.message.includes(context)) {
+          err.message = `${err.message} — ${context}`;
+        }
+        throw err;
+      }
+    },
+  });
 }
