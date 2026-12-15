@@ -136,6 +136,7 @@ fn takeover_requested() -> bool {
     config_flag("AGENT_BUDDY_TAKEOVER") || config_flag("AGENT_BUDDY_DEV_TAKEOVER")
 }
 
+#[cfg(test)]
 fn parse_reported_version(output: &str) -> Option<String> {
     let token = output.split_whitespace().last()?.trim_start_matches('v');
     parse_semver(token)?;
@@ -256,20 +257,7 @@ fn should_upgrade_live_buddy(
 }
 
 fn query_bundled_version(executable: &Path) -> Option<String> {
-    let mut cmd = std::process::Command::new(executable);
-    cmd.arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
-    }
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_reported_version(&String::from_utf8_lossy(&out.stdout))
+    crate::runtime_update::probe_binary_version_bounded(executable)
 }
 
 /// Prefer a newer user-upgraded `agent-buddy-daemon` / `dcc-buddy-daemon` in

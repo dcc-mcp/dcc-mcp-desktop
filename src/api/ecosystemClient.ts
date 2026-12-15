@@ -302,15 +302,19 @@ export function reconcileEcosystemSnapshot(
     nativeById.set(item.id, item);
     nativeById.set(normalizeEcosystemComponentId(item.id), item);
   }
+  const snapshotChannel = snapshot.policy?.channel;
+  const checkMatchesChannel =
+    !nativeCheck || !snapshotChannel || nativeCheck.channel === snapshotChannel;
+  const activeCheck = checkMatchesChannel ? nativeCheck : undefined;
   const checkById = new Map(
-    (nativeCheck?.components ?? []).map((item) => [normalizeEcosystemComponentId(item.id), item]),
+    (activeCheck?.components ?? []).map((item) => [normalizeEcosystemComponentId(item.id), item]),
   );
 
   const policy: EcosystemUpdatePolicy = {
     ...DEFAULT_POLICY,
     ...snapshot.policy,
-    channel: nativeCheck?.channel || snapshot.policy?.channel || 'stable',
-    last_checked_at: nativeCheck?.checked_at || snapshot.policy?.last_checked_at || null,
+    channel: snapshotChannel || activeCheck?.channel || 'stable',
+    last_checked_at: activeCheck?.checked_at || snapshot.policy?.last_checked_at || null,
     cached_latest: {
       ...(snapshot.policy?.cached_latest ?? {}),
     },
@@ -343,8 +347,8 @@ export function reconcileEcosystemSnapshot(
     const checkHit = checkById.get(id);
 
     const installedVersion =
-      normalizeSemver(checkHit?.installed_version) ??
       normalizeSemver(nativeHit?.version) ??
+      normalizeSemver(checkHit?.installed_version) ??
       normalizeSemver(existing?.installed_version) ??
       null;
 
@@ -383,10 +387,10 @@ export function reconcileEcosystemSnapshot(
       installed_version: installedVersion,
       latest_version: latestVersion,
       installed_path:
-        checkHit?.installed_path || nativeHit?.path || existing?.installed_path || null,
+        nativeHit?.path || checkHit?.installed_path || existing?.installed_path || null,
       release_url: checkHit?.release_url ?? existing?.release_url ?? null,
       check_error: checkHit?.error ?? existing?.check_error ?? null,
-      managed_by: checkHit?.managed_by || nativeHit?.managed_by || existing?.managed_by || '',
+      managed_by: nativeHit?.managed_by || checkHit?.managed_by || existing?.managed_by || '',
       status,
       update_available: updateAvailable,
       auto_upgrade: autoUpgrade,
@@ -397,7 +401,7 @@ export function reconcileEcosystemSnapshot(
   return {
     policy,
     components,
-    check_errors: nativeCheck?.errors,
+    check_errors: activeCheck?.errors,
   };
 }
 
@@ -451,6 +455,9 @@ export async function updateEcosystemPolicy(patch: {
       body: JSON.stringify(normalizedPatch),
     },
   );
+  if (patch.channel && cachedLastCheck && cachedLastCheck.channel !== patch.channel) {
+    cachedLastCheck = undefined;
+  }
   const nativeVersions = await fetchNativeVersionsSafe();
   return reconcileEcosystemSnapshot(snapshot, nativeVersions, cachedLastCheck);
 }
@@ -513,14 +520,27 @@ export async function upgradeEcosystemComponent(
       throw new Error(report.error || report.message || `Failed to upgrade ${canonicalId}`);
     }
 
-    // Refresh native state so UI immediately reflects the upgraded version and path.
+    // Refresh native state without turning a succeeded upgrade into an error if refresh fails.
     const freshCheck = await invoke<EcosystemUpdateCheckReport>('check_ecosystem_updates', {
       channel: channel ?? null,
     }).catch(() => undefined);
     if (freshCheck) {
       cachedLastCheck = freshCheck;
     }
-    const snapshot = await fetchEcosystemComponents();
+    const snapshot = await fetchEcosystemComponents().catch(() =>
+      reconcileEcosystemSnapshot(
+        {
+          policy: {
+            ...DEFAULT_POLICY,
+            channel: freshCheck?.channel || channel || 'stable',
+            last_checked_at: freshCheck?.checked_at ?? null,
+          },
+          components: [],
+        },
+        undefined,
+        freshCheck ?? cachedLastCheck,
+      ),
+    );
     return {
       ...snapshot,
       ok: true,

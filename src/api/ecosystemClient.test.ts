@@ -120,4 +120,58 @@ describe('ecosystemClient semver and snapshot reconciliation', () => {
     expect(cuemeshAfter.installed_version).toBe('0.8.1');
     expect(cuemeshAfter.latest_version).toBe('0.9.0');
   });
+
+  it('preserves saved nightly channel and prefers fresh native version over stale cached check', () => {
+    const nightlySnapshot: EcosystemComponentsSnapshot = {
+      policy: {
+        auto_upgrade_enabled: true,
+        channel: 'nightly',
+        check_interval_minutes: 60,
+        component_auto_upgrade: {},
+        last_checked_at: null,
+        cached_latest: {},
+      },
+      components: [],
+    };
+    const staleStableCheck = {
+      channel: 'stable',
+      checked_at: '2026-12-15T15:00:00Z',
+      errors: {},
+      components: [
+        {
+          id: 'agent-buddy',
+          repo: 'dcc-mcp/agent-buddy',
+          installed_version: '0.3.0',
+          latest_version: '0.3.7',
+          installed_path: null,
+          managed_by: 'User bin',
+          update_available: true,
+          release_url: null,
+          status: 'update_available',
+          error: null,
+        },
+      ],
+    };
+
+    const reconciled = reconcileEcosystemSnapshot(
+      nightlySnapshot,
+      [
+        {
+          id: 'agent-buddy-daemon',
+          label: 'DCC Buddy Daemon',
+          version: '0.3.7',
+          path: 'C:\\Users\\demo\\AppData\\Local\\dcc-mcp\\bin\\agent-buddy-daemon.exe',
+          status: 'installed',
+          managed_by: 'User bin',
+          update_supported: true,
+        },
+      ],
+      staleStableCheck,
+    );
+
+    expect(reconciled.policy.channel).toBe('nightly');
+    const buddy = reconciled.components.find((c) => c.id === 'agent-buddy')!;
+    expect(buddy.installed_version).toBe('0.3.7');
+    expect(buddy.latest_version).toBeNull();
+  });
 });

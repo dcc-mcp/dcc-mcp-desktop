@@ -31,9 +31,9 @@ describe('RootErrorBoundary', () => {
       expect(fallback).toBeTruthy();
       expect(JSON.stringify(renderer!.toJSON())).toContain('CueMesh disconnect snapshot malformed');
 
-      const retryButton = renderer!.root.find(
-        (node) => node.type === 'button' && node.children.join('') === '尝试恢复渲染',
-      );
+      const retryButton = renderer!.root.findByProps({
+        'data-testid': 'root-error-boundary-retry',
+      });
       act(() => {
         renderer!.update(
           React.createElement(
@@ -46,6 +46,38 @@ describe('RootErrorBoundary', () => {
       });
 
       expect(renderer!.root.findByProps({ 'data-testid': 'healthy-workbench' })).toBeTruthy();
+    } finally {
+      if (renderer) {
+        act(() => {
+          renderer!.unmount();
+        });
+      }
+      errSpy.mockRestore();
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevAct;
+    }
+  });
+
+  it('uses compact layout on the small pet surface without overflowing controls', () => {
+    const prevAct = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let renderer: ReactTestRenderer | undefined;
+    try {
+      act(() => {
+        renderer = create(
+          React.createElement(
+            RootErrorBoundary,
+            { surface: 'pet' },
+            React.createElement(ThrowingView, { shouldThrow: true }),
+          ),
+        );
+      });
+
+      expect(renderer!.root.findByProps({ 'data-testid': 'root-error-boundary-retry' })).toBeTruthy();
+      expect(renderer!.root.findByProps({ 'data-testid': 'root-error-boundary-reload' })).toBeTruthy();
+      expect(
+        renderer!.root.findAllByProps({ 'data-testid': 'root-error-boundary-copy' }),
+      ).toHaveLength(0);
     } finally {
       if (renderer) {
         act(() => {

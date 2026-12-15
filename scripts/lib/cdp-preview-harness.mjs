@@ -199,7 +199,7 @@ const defaultSleep = (ms) => new Promise((r) => setTimeout(r, ms));
  */
 export async function waitForJson(
   url,
-  timeoutMs = 20000,
+  timeoutMs = 35000,
   { fetchImpl = fetch, sleep = defaultSleep, shouldAbort } = {},
 ) {
   const start = Date.now();
@@ -337,7 +337,7 @@ export async function launchHeadlessCdp({
   // CI runners can be slow to bind the debugging port on a cold start. Make the
   // wait configurable and retry with a fresh profile so a transient stall or a
   // stale profile lock does not fail an otherwise healthy UI audit.
-  const startupTimeoutMs = Number(process.env.CDP_STARTUP_TIMEOUT_MS) || 30000;
+  const startupTimeoutMs = Number(process.env.CDP_STARTUP_TIMEOUT_MS) || 35000;
   const startAttempts = Math.max(1, Number(process.env.CDP_START_ATTEMPTS) || 3);
 
   return withLaunchRetry({

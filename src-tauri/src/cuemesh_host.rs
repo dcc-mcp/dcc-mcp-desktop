@@ -502,10 +502,6 @@ impl<R: Runtime> CueMeshHostManager<R> {
             // SAFETY: one-time default workspace path initialization when unset in host process.
             unsafe { std::env::set_var("CUEMESH_WORKSPACE", &workspace_dir) };
         }
-        if std::env::var_os("DCC_MCP_DESKTOP_VERSION").is_none() {
-            // SAFETY: one-time desktop version publication for embedded CueMesh ecosystem cards.
-            unsafe { std::env::set_var("DCC_MCP_DESKTOP_VERSION", env!("CARGO_PKG_VERSION")) };
-        }
 
         let canonical_manifests =
             fs::canonicalize(&active_manifest_dir).unwrap_or_else(|_| active_manifest_dir.clone());

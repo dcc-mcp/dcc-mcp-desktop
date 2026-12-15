@@ -284,6 +284,10 @@ fn run() {
     let browser_root = isolated_profile.as_ref().map(|profile| profile.path());
     #[cfg(not(windows))]
     let browser_root = None;
+    if std::env::var_os("DCC_MCP_DESKTOP_VERSION").is_none() {
+        // SAFETY: called during single-threaded startup before Tauri/Tokio spawns worker threads.
+        unsafe { std::env::set_var("DCC_MCP_DESKTOP_VERSION", env!("CARGO_PKG_VERSION")) };
+    }
     window_frame::configure_debug_cdp();
     let _ = window_frame::ensure_windows_headless_console();
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {

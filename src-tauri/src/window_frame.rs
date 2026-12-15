@@ -363,6 +363,26 @@ pub fn install_webview2_recovery(window: &WebviewWindow<tauri::Wry>) {
             if args.ProcessFailedKind(&mut kind).is_err() {
                 return Ok(());
             }
+            let is_gpu = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED;
+            let is_renderer = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE;
+            let is_browser_exit = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            if is_browser_exit {
+                // `BROWSER_PROCESS_EXITED` closes the WebView2 controller; `Reload()` cannot
+                // revive a closed browser instance. Log clearly without burning renderer quota.
+                dcc_mcp_desktop::startup_diagnostic(
+                    "webview2 browser process exited; reload skipped (new webview required)",
+                );
+                return Ok(());
+            }
+            if !is_gpu && !is_renderer {
+                dcc_mcp_desktop::startup_diagnostic(&format!(
+                    "webview2 auxiliary process failed kind={} (ignored by recovery limiter)",
+                    kind.0
+                ));
+                return Ok(());
+            }
             let now_ms = started_at.elapsed().as_millis() as u64;
             let allowed = limiter_cb
                 .lock()
@@ -375,7 +395,7 @@ pub fn install_webview2_recovery(window: &WebviewWindow<tauri::Wry>) {
             if !allowed {
                 return Ok(());
             }
-            if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED {
+            if is_gpu {
                 // Re-attach DirectComposition swapchain after GPU process restart.
                 let ww = window_for_gpu.clone();
                 let _ = window_for_gpu.run_on_main_thread(move || {
@@ -387,11 +407,7 @@ pub fn install_webview2_recovery(window: &WebviewWindow<tauri::Wry>) {
                     });
                     refresh_webview2_after_restore(&ww);
                 });
-            } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
-                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED
-                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE
-                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED
-            {
+            } else if is_renderer {
                 if let Some(webview) = sender {
                     let _ = webview.Reload();
                 }
