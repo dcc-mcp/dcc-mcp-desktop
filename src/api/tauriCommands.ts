@@ -23,6 +23,9 @@ export const getBuddyLogs = () => invoke<SidecarLog[]>('get_buddy_logs');
 export const queryBuddySnapshot = (session?: string) =>
   invoke<DaemonSnapshot>('query_buddy_snapshot', { session: session ?? null });
 
+export const emitBuddyDaemonEvent = (event: Record<string, unknown>) =>
+  invoke<boolean>('emit_buddy_daemon_event', { event });
+
 export const startGateway = () => invoke<SidecarStatus>('start_gateway');
 
 export const stopGateway = () => invoke<SidecarStatus>('stop_gateway');

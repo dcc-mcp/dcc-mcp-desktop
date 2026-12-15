@@ -575,20 +575,63 @@ export async function discoverHostModelsNative(
   }
 }
 
+export async function getDccViewportStreamUrlNative(
+  dcc: string,
+  pid?: number | null,
+  fps = 60,
+  maxWidth = 1080,
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<string | null>('get_dcc_viewport_stream_url', {
+      dcc,
+      pid: pid ?? null,
+      fps: Math.min(60, Math.max(1, Math.round(fps))),
+      maxWidth: Math.min(1440, Math.max(320, Math.round(maxWidth))),
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function captureDccLiveFrameNative(
   dcc: string,
+  pid?: number | null,
+  maxWidth?: number | null,
+  quality?: number | null,
 ): Promise<{
   ok: boolean;
   dcc: string;
   liveWindowFound: boolean;
+  iconic?: boolean;
   source: 'win32_dwm' | 'snapshot_fallback' | 'none';
   windowTitle?: string;
   pid?: number;
+  width?: number;
+  height?: number;
+  frameMs?: number;
   frameUrl?: string;
 } | null> {
   if (!isTauriRuntime()) return null;
   try {
-    return await invoke('capture_dcc_live_frame', { dcc });
+    return await invoke('capture_dcc_live_frame', {
+      dcc,
+      pid: pid ?? null,
+      maxWidth: maxWidth ?? null,
+      quality: quality ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function wakeDccWindowBehindNative(
+  dcc: string,
+  pid?: number | null,
+): Promise<{ ok: boolean; dcc: string; mode?: string; title?: string; reason?: string } | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke('wake_dcc_window_behind', { dcc, pid: pid ?? null });
   } catch {
     return null;
   }
@@ -821,18 +864,25 @@ export async function launchSharedCdpBrowser(
 }
 
 export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
-  try {
-    const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/live/dccs`, {
-      headers: { Accept: 'application/json' },
-    });
-    if (resp.ok) {
-      const list = (await resp.json()) as LiveDccEndpoint[];
-      if (Array.isArray(list) && list.length > 0) {
-        return list;
+  const preferredBridge = cuemeshClient.getStudioBridgeUrl() || LIVE_BRIDGE_HTTP;
+  const bridgeCandidates = preferredBridge === LIVE_BRIDGE_HTTP
+    ? [LIVE_BRIDGE_HTTP]
+    : [preferredBridge, LIVE_BRIDGE_HTTP];
+
+  for (const bridgeOrigin of bridgeCandidates) {
+    try {
+      const resp = await fetch(`${bridgeOrigin}/api/live/dccs`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (resp.ok) {
+        const list = (await resp.json()) as LiveDccEndpoint[];
+        if (Array.isArray(list) && list.length > 0) {
+          return list;
+        }
       }
+    } catch {
+      // Try next bridge candidate or direct Gateway (:9765) discovery
     }
-  } catch {
-    // Fall through to direct DCC-MCP Gateway (:9765) discovery so online DCCs never falsely show offline!
   }
 
   try {
