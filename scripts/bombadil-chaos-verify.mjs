@@ -166,20 +166,21 @@ async function main() {
         run: async () => {
           // Autofollow lives inside the overflow tools popover. Open it first,
           // otherwise the button is absent and the interaction would be a no-op.
+          const readAutofollow = () => cdp.evalJs(`(() => {
+            const el = document.querySelector('[data-testid="viewport-autofollow-btn"]');
+            if (!el) return null;
+            // The active indicator uses the --dcc-connected color; read the
+            // serialized markup rather than a CSS-escaped class selector.
+            return el.outerHTML.includes('--dcc-connected');
+          })()`);
           if (await clickMatchingButton([], ['[data-testid="viewport-more-tools-btn"]'])) {
             await waitMs(120);
-            const autofollowBefore = await cdp.evalJs(`(() => {
-              const el = document.querySelector('[data-testid="viewport-autofollow-btn"]');
-              return el ? el.getAttribute('aria-pressed') || String(Boolean(el.querySelector('svg.text-\\[var\\(--dcc-connected\\)\\]'))) : null;
-            })()`);
+            const autofollowBefore = await readAutofollow();
             if (await clickMatchingButton([], ['[data-testid="viewport-autofollow-btn"]'])) {
               await waitMs(180);
-              const autofollowAfter = await cdp.evalJs(`(() => {
-                const el = document.querySelector('[data-testid="viewport-autofollow-btn"]');
-                return el ? el.getAttribute('aria-pressed') || String(Boolean(el.querySelector('svg.text-\\[var\\(--dcc-connected\\)\\]'))) : null;
-              })()`);
+              const autofollowAfter = await readAutofollow();
               if (autofollowBefore !== null && autofollowAfter !== null && autofollowBefore === autofollowAfter) {
-                violations.push('viewport autofollow toggle did not change state');
+                violations.push({ step: 'toggle-viewport-autofollow', result: 'autofollow did not change state' });
               }
             }
           } else {
