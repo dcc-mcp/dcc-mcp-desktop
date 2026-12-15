@@ -27,6 +27,7 @@ test-frontend: install
 test-ai-ui-audit out=".audit-output": build-frontend
     vx node scripts/ai-ui-audit.mjs --serve-dist --fail-on-error --out "{{out}}"
     vx node scripts/bombadil-chaos-verify.mjs --serve-dist --out "{{out}}/bombadil-report.json"
+    vx node scripts/tests/embedded-browser-agent-verify.mjs --out "{{out}}/viewport-browser-e2e"
 
 test-assistant-web:
     vx python -B scripts/tests/test_stage_assistant_web.py
