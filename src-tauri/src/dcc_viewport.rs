@@ -82,6 +82,22 @@ pub struct SnapDccWindowResult {
     pub reason: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningDccWindow {
+    pub dcc_app: String,
+    pub pid: u32,
+    pub title: String,
+    pub iconic: bool,
+}
+
+#[tauri::command]
+pub async fn list_running_dcc_windows() -> Vec<RunningDccWindow> {
+    tauri::async_runtime::spawn_blocking(list_running_dcc_windows_impl)
+        .await
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 pub async fn get_dcc_viewport_stream_url(
     dcc: String,
@@ -189,43 +205,337 @@ pub async fn send_dcc_viewport_input(
         })
 }
 
+struct DccWindowMatcher {
+    canonical_id: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    aliases: &'static [&'static str],
+    exe_patterns: &'static [&'static str],
+    title_patterns: &'static [&'static str],
+}
+
+const KNOWN_DCC_MATCHERS: &[DccWindowMatcher] = &[
+    DccWindowMatcher {
+        canonical_id: "unreal",
+        aliases: &["unreal", "ue", "ue5", "ue4"],
+        exe_patterns: &["unrealeditor", "ue4editor", "ue5editor", "unrealgame"],
+        title_patterns: &[
+            "unreal editor",
+            "unreal engine",
+            " - unreal",
+            "+++ue5",
+            "+++ue4",
+            "虚幻编辑器",
+        ],
+    },
+    DccWindowMatcher {
+        canonical_id: "maya",
+        aliases: &["maya"],
+        exe_patterns: &["maya"],
+        title_patterns: &["autodesk maya"],
+    },
+    DccWindowMatcher {
+        canonical_id: "blender",
+        aliases: &["blender"],
+        exe_patterns: &["blender"],
+        title_patterns: &["blender"],
+    },
+    DccWindowMatcher {
+        canonical_id: "houdini",
+        aliases: &["houdini"],
+        exe_patterns: &[
+            "houdini",
+            "houdinifx",
+            "houdinicore",
+            "hindie",
+            "hcore",
+            "hescape",
+        ],
+        title_patterns: &["houdini"],
+    },
+    DccWindowMatcher {
+        canonical_id: "3dsmax",
+        aliases: &["3dsmax", "max"],
+        exe_patterns: &["3dsmax"],
+        title_patterns: &["3ds max", "autodesk 3ds max"],
+    },
+    DccWindowMatcher {
+        canonical_id: "speedtree",
+        aliases: &["speedtree"],
+        exe_patterns: &["speedtree_modeler", "speedtree"],
+        title_patterns: &["speedtree modeler", "speedtree"],
+    },
+    DccWindowMatcher {
+        canonical_id: "krita",
+        aliases: &["krita"],
+        exe_patterns: &["krita"],
+        title_patterns: &["krita"],
+    },
+    DccWindowMatcher {
+        canonical_id: "zbrush",
+        aliases: &["zbrush"],
+        exe_patterns: &["zbrush"],
+        title_patterns: &["zbrush"],
+    },
+    DccWindowMatcher {
+        canonical_id: "nuke",
+        aliases: &["nuke"],
+        exe_patterns: &["nuke"],
+        title_patterns: &["nuke"],
+    },
+    DccWindowMatcher {
+        canonical_id: "photoshop",
+        aliases: &["photoshop", "ps"],
+        exe_patterns: &["photoshop"],
+        title_patterns: &["adobe photoshop"],
+    },
+    DccWindowMatcher {
+        canonical_id: "substance3dpainter",
+        aliases: &["substance", "substance3dpainter"],
+        exe_patterns: &["adobe substance 3d painter", "substance 3d painter"],
+        title_patterns: &["substance 3d painter"],
+    },
+    DccWindowMatcher {
+        canonical_id: "substance3ddesigner",
+        aliases: &["substance3ddesigner"],
+        exe_patterns: &["adobe substance 3d designer", "substance 3d designer"],
+        title_patterns: &["substance 3d designer"],
+    },
+    DccWindowMatcher {
+        canonical_id: "cinema4d",
+        aliases: &["cinema4d", "c4d"],
+        exe_patterns: &["cinema 4d"],
+        title_patterns: &["cinema 4d"],
+    },
+    DccWindowMatcher {
+        canonical_id: "godot",
+        aliases: &["godot"],
+        exe_patterns: &["godot"],
+        title_patterns: &["godot engine"],
+    },
+    DccWindowMatcher {
+        canonical_id: "unity",
+        aliases: &["unity"],
+        exe_patterns: &["unity"],
+        title_patterns: &["unity "],
+    },
+    DccWindowMatcher {
+        canonical_id: "aftereffects",
+        aliases: &["aftereffects", "ae"],
+        exe_patterns: &["afterfx"],
+        title_patterns: &["adobe after effects"],
+    },
+    DccWindowMatcher {
+        canonical_id: "premiere",
+        aliases: &["premiere", "pr"],
+        exe_patterns: &["adobe premiere pro"],
+        title_patterns: &["adobe premiere pro"],
+    },
+    DccWindowMatcher {
+        canonical_id: "davinci",
+        aliases: &["davinci", "resolve"],
+        exe_patterns: &["resolve"],
+        title_patterns: &["davinci resolve"],
+    },
+    DccWindowMatcher {
+        canonical_id: "mari",
+        aliases: &["mari"],
+        exe_patterns: &["mari"],
+        title_patterns: &["foundry mari"],
+    },
+    DccWindowMatcher {
+        canonical_id: "katana",
+        aliases: &["katana"],
+        exe_patterns: &["katanabin", "katana"],
+        title_patterns: &["foundry katana"],
+    },
+    DccWindowMatcher {
+        canonical_id: "marmoset",
+        aliases: &["marmoset", "toolbag"],
+        exe_patterns: &["toolbag"],
+        title_patterns: &["marmoset toolbag"],
+    },
+    DccWindowMatcher {
+        canonical_id: "freecad",
+        aliases: &["freecad"],
+        exe_patterns: &["freecad"],
+        title_patterns: &["freecad"],
+    },
+    DccWindowMatcher {
+        canonical_id: "gimp",
+        aliases: &["gimp"],
+        exe_patterns: &["gimp"],
+        title_patterns: &["gnu image manipulation program"],
+    },
+    DccWindowMatcher {
+        canonical_id: "inkscape",
+        aliases: &["inkscape"],
+        exe_patterns: &["inkscape"],
+        title_patterns: &["inkscape"],
+    },
+];
+
+fn is_ignored_helper_process(exe: &str, lower_title: &str) -> bool {
+    matches!(
+        exe,
+        "windowsterminal"
+            | "conhost"
+            | "cmd"
+            | "pwsh"
+            | "powershell"
+            | "openconsole"
+            | "mintty"
+            | "wt"
+            | "code"
+            | "msedge"
+            | "chrome"
+            | "firefox"
+            | "explorer"
+            | "dcc-mcp-desktop"
+    ) || lower_title.ends_with(".exe")
+        || lower_title.contains("dcc buddy")
+        || lower_title.contains("dcc-mcp")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn classify_dcc_window(exe_basename: &str, window_title: &str) -> Option<&'static str> {
+    let exe = exe_basename.trim().to_ascii_lowercase();
+    let lower_title = window_title.trim().to_ascii_lowercase();
+    if exe.is_empty() && lower_title.is_empty() {
+        return None;
+    }
+    if is_ignored_helper_process(&exe, &lower_title) {
+        return None;
+    }
+    for matcher in KNOWN_DCC_MATCHERS {
+        if matcher
+            .exe_patterns
+            .iter()
+            .any(|p| exe == *p || exe.starts_with(p) || (p.len() >= 5 && exe.contains(p)))
+        {
+            return Some(matcher.canonical_id);
+        }
+    }
+    for matcher in KNOWN_DCC_MATCHERS {
+        if matcher
+            .title_patterns
+            .iter()
+            .any(|p| p.len() >= 6 && lower_title.contains(p))
+        {
+            return Some(matcher.canonical_id);
+        }
+    }
+    None
+}
+
 #[cfg(windows)]
 fn dcc_match_patterns(dcc: &str) -> (&'static [&'static str], &'static [&'static str]) {
-    match dcc {
-        "unreal" | "ue" | "ue5" | "ue4" => (
-            &[
-                "unrealeditor",
-                "ue4editor",
-                "ue5editor",
-                "unrealgame",
-                "unreal",
-            ],
-            &[
-                "unreal editor",
-                "unreal engine",
-                " - unreal",
-                "+++ue5",
-                "+++ue4",
-                "level editor",
-            ],
-        ),
-        "maya" => (&["maya"], &["autodesk maya", "maya"]),
-        "blender" => (&["blender"], &["blender"]),
-        "houdini" => (
-            &["houdini", "houdinifx", "houdinicore", "hindie"],
-            &["houdini"],
-        ),
-        "3dsmax" | "max" => (&["3dsmax"], &["3ds max", "autodesk 3ds max"]),
-        "krita" => (&["krita"], &["krita"]),
-        "zbrush" => (&["zbrush"], &["zbrush"]),
-        "nuke" => (&["nuke"], &["nuke"]),
-        "photoshop" | "ps" => (&["photoshop"], &["adobe photoshop", "photoshop"]),
-        "substance" | "substance3dpainter" => {
-            (&["substance 3d painter", "substance"], &["substance 3d"])
+    for matcher in KNOWN_DCC_MATCHERS {
+        if matcher.canonical_id == dcc || matcher.aliases.contains(&dcc) {
+            return (matcher.exe_patterns, matcher.title_patterns);
         }
-        "cinema4d" | "c4d" => (&["cinema 4d"], &["cinema 4d"]),
-        _ => (&[], &[]),
     }
+    (&[], &[])
+}
+
+#[cfg(windows)]
+fn list_running_dcc_windows_impl() -> Vec<RunningDccWindow> {
+    use std::collections::HashMap;
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible,
+    };
+
+    struct EnumCtx {
+        self_pid: u32,
+        best_by_key: HashMap<(String, u32), (i64, RunningDccWindow)>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam as *mut EnumCtx);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == ctx.self_pid {
+            return 1;
+        }
+        let iconic = IsIconic(hwnd) != 0;
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return 1;
+        }
+        let width = (rect.right - rect.left) as i64;
+        let height = (rect.bottom - rect.top) as i64;
+        if !iconic && (width < 220 || height < 140) {
+            return 1;
+        }
+        let title_len = GetWindowTextLengthW(hwnd);
+        let title = if title_len > 0 {
+            let mut buf = vec![0u16; (title_len + 1) as usize];
+            let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            String::from_utf16_lossy(&buf[..copied.max(0) as usize])
+        } else {
+            String::new()
+        };
+        if title.trim().is_empty() {
+            return 1;
+        }
+        let exe = query_process_basename(pid).unwrap_or_default();
+        let Some(dcc_app) = classify_dcc_window(&exe, &title) else {
+            return 1;
+        };
+        let lower_title = title.to_ascii_lowercase();
+        let is_console = lower_title.contains("console") || lower_title.contains("output window");
+        let area = if iconic { 100_000 } else { width * height };
+        let score =
+            area + if !iconic { 10_000_000 } else { 0 } + if !is_console { 5_000_000 } else { 0 };
+        let key = (dcc_app.to_string(), pid);
+        let replace = ctx
+            .best_by_key
+            .get(&key)
+            .map(|(best_score, _)| score > *best_score)
+            .unwrap_or(true);
+        if replace {
+            ctx.best_by_key.insert(
+                key,
+                (
+                    score,
+                    RunningDccWindow {
+                        dcc_app: dcc_app.to_string(),
+                        pid,
+                        title,
+                        iconic,
+                    },
+                ),
+            );
+        }
+        1
+    }
+
+    let mut ctx = EnumCtx {
+        self_pid: std::process::id(),
+        best_by_key: HashMap::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), (&mut ctx as *mut EnumCtx) as LPARAM);
+    }
+    let mut windows: Vec<RunningDccWindow> =
+        ctx.best_by_key.into_values().map(|(_, win)| win).collect();
+    windows.sort_by(|a, b| a.dcc_app.cmp(&b.dcc_app).then_with(|| a.pid.cmp(&b.pid)));
+    windows
+}
+
+#[cfg(not(windows))]
+fn list_running_dcc_windows_impl() -> Vec<RunningDccWindow> {
+    Vec::new()
 }
 
 #[cfg(windows)]
@@ -1683,5 +1993,40 @@ fn send_input_impl(dcc: &str, _event: &DccRemoteInputEvent) -> DccRemoteInputRes
         reason: Some(
             "Native viewport input pass-through is currently supported on Windows".to_string(),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::classify_dcc_window;
+
+    #[test]
+    fn classifies_houdini_unreal_speedtree_maya_and_rejects_shells() {
+        assert_eq!(
+            classify_dcc_window("houdini", "WillowReview.hip - Houdini FX 21.0.440"),
+            Some("houdini")
+        );
+        assert_eq!(
+            classify_dcc_window("houdini", "Houdini Console"),
+            Some("houdini")
+        );
+        assert_eq!(
+            classify_dcc_window("SpeedTree_Modeler", "SpeedTree Modeler 10.2.0"),
+            Some("speedtree")
+        );
+        assert_eq!(
+            classify_dcc_window("UnrealEditor", "CuaStreetLab - 虚幻编辑器"),
+            Some("unreal")
+        );
+        assert_eq!(
+            classify_dcc_window("maya", "Autodesk Maya 2026: shot.ma"),
+            Some("maya")
+        );
+        assert_eq!(
+            classify_dcc_window("chrome", "Houdini Documentation - Google Chrome"),
+            None
+        );
+        assert_eq!(classify_dcc_window("pwsh", "Houdini build terminal"), None);
+        assert_eq!(classify_dcc_window("dcc-mcp-desktop", "DCC Buddy"), None);
     }
 }

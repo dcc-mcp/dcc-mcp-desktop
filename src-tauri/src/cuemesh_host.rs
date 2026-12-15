@@ -32,7 +32,7 @@ use crate::sidecar;
 pub const CUEMESH_DEFAULT_PORT: u16 = 7474;
 pub const CUEMESH_PORT_ENV: &str = "DCC_BUDDY_CUEMESH_PORT";
 pub const CUEMESH_LAN_ENV: &str = "DCC_BUDDY_CUEMESH_LAN";
-pub const CUEMESH_EMBEDDED_VERSION: &str = "0.8.1";
+pub const CUEMESH_EMBEDDED_VERSION: &str = env!("CUEMESH_EMBEDDED_VERSION");
 
 #[tauri::command]
 pub async fn get_local_cuemesh_origin(

@@ -284,6 +284,10 @@ fn run() {
     let browser_root = isolated_profile.as_ref().map(|profile| profile.path());
     #[cfg(not(windows))]
     let browser_root = None;
+    if std::env::var_os("DCC_MCP_DESKTOP_VERSION").is_none() {
+        // SAFETY: called during single-threaded startup before Tauri/Tokio spawns worker threads.
+        unsafe { std::env::set_var("DCC_MCP_DESKTOP_VERSION", env!("CARGO_PKG_VERSION")) };
+    }
     window_frame::configure_debug_cdp();
     let _ = window_frame::ensure_windows_headless_console();
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
@@ -358,7 +362,8 @@ fn run() {
                         if let Some(ww) = window.app_handle().get_webview_window("main") {
                             let app = window.app_handle();
                             let _ = app.run_on_main_thread(move || {
-                                window_frame::fit_window_to_monitor(&ww)
+                                window_frame::fit_window_to_monitor(&ww);
+                                window_frame::refresh_webview2_after_restore(&ww);
                             });
                         }
                     }
@@ -422,6 +427,7 @@ fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 webview_permissions::install(&window);
                 window_frame::install_windows_maximize_fix(&window);
+                window_frame::install_webview2_recovery(&window);
                 window_frame::fit_window_to_monitor(&window);
             }
             await_startup_reveal(app.handle(), startup_receiver);
@@ -484,6 +490,8 @@ fn run() {
             commands::check_dcc_cua_update,
             commands::update_dcc_cua,
             commands::get_component_versions,
+            commands::check_ecosystem_updates,
+            commands::upgrade_ecosystem_component,
             app_updater::check_desktop_app_update,
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,
@@ -495,6 +503,7 @@ fn run() {
             browser_webview::clear_embedded_browser_data,
             browser_webview::get_browser_auth_status,
             dcc_viewport::get_dcc_viewport_stream_url,
+            dcc_viewport::list_running_dcc_windows,
             dcc_viewport::capture_dcc_live_frame,
             dcc_viewport::wake_dcc_window_behind,
             dcc_viewport::snap_dcc_window,
@@ -509,6 +518,8 @@ fn run() {
             workbench_bridge::trigger_p0_capture_gate,
             workbench_bridge::toggle_pet_window,
             workbench_bridge::discover_live_dccs,
+            workbench_bridge::register_gateway_dcc_endpoint,
+            workbench_bridge::deregister_gateway_dcc_endpoint,
             workbench_bridge::open_external_url,
             workbench_bridge::cuemesh_workbench_fetch,
             workbench_bridge::discover_host_models,

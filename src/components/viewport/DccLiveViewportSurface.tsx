@@ -46,17 +46,34 @@ import {
 } from './viewportGeometry';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import {
+  formatInstanceTypeBadge,
+  isHeadlessDccInstance,
+  resolveGuiWindowPid,
+} from '../../lib/dccTopology';
 import type { ActiveBuddyDispatch } from '../../lib/buddyDispatchBridge';
 import type { SessionSnapshot } from '../../types/buddy';
-import type { AttachedImageRef, DccLiveFramePayload, RightTab, VoxySkin } from '../../types/workbench';
+import type {
+  AttachedImageRef,
+  DccInstanceType,
+  DccLiveFramePayload,
+  RightTab,
+  VoxySkin,
+} from '../../types/workbench';
 
 interface DccChoiceItem {
   key: string;
   dccApp: string;
   pid?: number;
+  parentPid?: number;
+  port?: string;
+  protocol?: string;
+  endpointUrl?: string;
+  instanceType: DccInstanceType;
   label: string;
   scene?: string;
   online: boolean;
+  mcpConnected: boolean;
 }
 
 type ViewportFpsPreset = 24 | 30 | 60;
@@ -133,6 +150,69 @@ function formatCleanDccTitle(dccApp: string): string {
   if (lower === 'speedtree') return 'SpeedTree';
   if (lower === 'cinema4d' || lower === 'c4d') return 'Cinema 4D';
   return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+function HeadlessWorkerTelemetryTile({
+  choice,
+  channelLabel,
+  dense,
+  onJumpToParent,
+}: {
+  choice: DccChoiceItem;
+  channelLabel?: string;
+  dense?: boolean;
+  onJumpToParent?: () => void;
+}) {
+  const badge = formatInstanceTypeBadge({ instanceType: choice.instanceType }) || 'Standalone';
+  return (
+    <div
+      data-testid="viewport-headless-telemetry"
+      className="relative flex h-full w-full flex-col items-center justify-center gap-2 overflow-hidden bg-[var(--dcc-viewport-bg)] p-4 text-center select-none"
+    >
+      <div className="flex items-center gap-2">
+        <DccBrandLogo dccApp={choice.dccApp} size={dense ? 18 : 24} />
+        <span className="rounded border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium uppercase text-[var(--dcc-text)]">
+          {badge}
+        </span>
+      </div>
+      <div className={dense ? 'text-[11px] font-medium text-[var(--dcc-text)]' : 'text-[13px] font-semibold text-[var(--dcc-text)]'}>
+        {choice.label}
+      </div>
+      {!dense && (
+        <div className="flex flex-wrap items-center justify-center gap-2 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+          {channelLabel && <span>{channelLabel}</span>}
+          {choice.pid && <span>PID {choice.pid}</span>}
+          {choice.parentPid && <span>Parent #{choice.parentPid}</span>}
+          {choice.port && <span>:{choice.port}</span>}
+        </div>
+      )}
+      {!dense && choice.endpointUrl && (
+        <div className="max-w-[340px] truncate rounded-[6px] border border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-2.5 py-1 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+          {choice.endpointUrl}
+        </div>
+      )}
+      {!dense && choice.scene && choice.scene !== 'connected' && (
+        <div className="max-w-[320px] truncate text-[11px] text-[var(--dcc-muted)]">
+          场景 / 任务：{choice.scene}
+        </div>
+      )}
+      {!dense && (
+        <div className="text-[10.5px] text-[var(--dcc-muted)] opacity-85">
+          无头 Standalone / Worker 进程通过 DCC-MCP 网关在线受控（无独立 3D GUI 视口）
+        </div>
+      )}
+      {!dense && onJumpToParent && (
+        <button
+          type="button"
+          onClick={onJumpToParent}
+          className="mt-1 inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
+        >
+          <Monitor size={11.5} />
+          <span>切回父主机 GUI 视口 (#{choice.parentPid})</span>
+        </button>
+      )}
+    </div>
+  );
 }
 
 function MonitorStandbyBackdrop({
@@ -229,7 +309,7 @@ function MultiScreenViewportTile({
   }, [choice, dcc, pid, maxWidth, onFrameReady, slotIndex]);
 
   useEffect(() => {
-    if (!choice) {
+    if (!choice || isHeadlessDccInstance({ instanceType: choice.instanceType })) {
       setFrame(null);
       onFrameReady(slotIndex, null);
       return;
@@ -391,6 +471,12 @@ function MultiScreenViewportTile({
       >
         {!choice ? (
           <MonitorStandbyBackdrop channelLabel={channelLabel} dense={dense} />
+        ) : isHeadlessDccInstance({ instanceType: choice.instanceType }) ? (
+          <HeadlessWorkerTelemetryTile
+            choice={choice}
+            channelLabel={channelLabel}
+            dense={dense}
+          />
         ) : imgSrc ? (
           <img
             src={imgSrc}
@@ -430,6 +516,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   const { t } = useTranslation();
   const {
     instances,
+    runningDccWindows,
     threads,
     activeThreadId,
     activeBuddyDispatches,
@@ -443,7 +530,12 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   } = useWorkbenchStore();
   const daemonBuddySessions = useBuddyStore((s) => s.sessions);
 
-  const targetDcc = (tab.dccApp || instances[0]?.dccApp || '').toLowerCase();
+  const targetDcc = (
+    tab.dccApp ||
+    instances[0]?.dccApp ||
+    runningDccWindows[0]?.dccApp ||
+    ''
+  ).toLowerCase();
   const targetPid = tab.dccPid ?? undefined;
 
   const [frame, setFrame] = useState<DccLiveFramePayload | null>(null);
@@ -556,7 +648,9 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     [targetDcc, activeBuddyDispatches, daemonBuddySessions],
   );
 
-  // Zero hardcoded DCC placeholders — populate dynamically from real discovered DCC-MCP instances only
+  // Zero hardcoded DCC placeholders — populate dynamically from real discovered
+  // DCC-MCP instances plus any locally running DCC host windows (viewport-only
+  // until registered into the active gateway or bound via custom MCP endpoint).
   const dccChoices = useMemo<DccChoiceItem[]>(() => {
     const items: DccChoiceItem[] = [];
     const seen = new Set<string>();
@@ -565,25 +659,65 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       const app = inst.dccApp.toLowerCase();
       countsByApp.set(app, (countsByApp.get(app) || 0) + 1);
     }
+    const mcpPidsByApp = new Map<string, Set<number>>();
+    const mcpAppsWithoutPid = new Set<string>();
     for (const inst of instances) {
       const app = inst.dccApp.toLowerCase();
-      const pid = parsePidFromInstanceName(inst.name);
-      const key = pid ? `${app}:${pid}` : `${app}:${inst.id}`;
+      const isHeadless = isHeadlessDccInstance(inst);
+      const pid = isHeadless ? inst.pid : resolveGuiWindowPid(inst);
+      if (pid) {
+        const set = mcpPidsByApp.get(app) ?? new Set<number>();
+        set.add(pid);
+        mcpPidsByApp.set(app, set);
+      } else if (!isHeadless) {
+        mcpAppsWithoutPid.add(app);
+      }
+      const key = pid ? `${app}:${pid}:${inst.port}` : `${app}:${inst.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const cleanName = formatCleanDccTitle(app);
+      const typeBadge = formatInstanceTypeBadge(inst);
       const hasMultipleSameApp = (countsByApp.get(app) || 0) > 1;
+      const baseLabel = typeBadge
+        ? `${cleanName} ${typeBadge}${pid ? ` #${pid}` : ` :${inst.port}`}`
+        : hasMultipleSameApp && pid
+          ? `${cleanName} #${pid}`
+          : cleanName;
       items.push({
         key,
         dccApp: app,
         pid,
-        label: hasMultipleSameApp && pid ? `${cleanName} #${pid}` : cleanName,
+        parentPid: inst.parentPid,
+        port: inst.port,
+        protocol: inst.protocol,
+        endpointUrl: inst.endpointUrl,
+        instanceType: inst.instanceType ?? 'gui',
+        label: baseLabel,
         scene: inst.scene,
         online: inst.online,
+        mcpConnected: true,
+      });
+    }
+    for (const win of runningDccWindows) {
+      const app = win.dccApp.toLowerCase();
+      if (mcpPidsByApp.get(app)?.has(win.pid) || mcpAppsWithoutPid.has(app)) continue;
+      const key = `${app}:${win.pid}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cleanName = formatCleanDccTitle(app);
+      items.push({
+        key,
+        dccApp: app,
+        pid: win.pid,
+        instanceType: 'gui',
+        label: cleanName,
+        scene: `${win.title} · 未接入当前网关`,
+        online: true,
+        mcpConnected: false,
       });
     }
     return items;
-  }, [instances]);
+  }, [instances, runningDccWindows]);
 
   const gridLayout = useMemo(
     () => resolveMonitorGridLayout(gridPreset, dccChoices.length, stageSize.w, stageSize.h),
@@ -726,8 +860,24 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     return () => ro.disconnect();
   }, [syncImageOverlayBounds, zoom, pan.x, pan.y, frame?.frameUrl]);
 
+  const activeSingleChoice = useMemo(
+    () => dccChoices.find((c) => c.key === activeChoiceKey) ?? null,
+    [dccChoices, activeChoiceKey],
+  );
+  const activeSingleIsHeadless = isHeadlessDccInstance(activeSingleChoice);
+  const parentGuiChoiceForActive = useMemo(() => {
+    if (!activeSingleChoice?.parentPid) return null;
+    return (
+      dccChoices.find(
+        (c) =>
+          !isHeadlessDccInstance(c) &&
+          c.pid === activeSingleChoice.parentPid,
+      ) ?? null
+    );
+  }, [dccChoices, activeSingleChoice]);
+
   useEffect(() => {
-    if (!targetDcc) {
+    if (!targetDcc || activeSingleIsHeadless) {
       setFrame(null);
       setLoading(false);
       setStreamHealthy(false);
@@ -1208,7 +1358,13 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                 >
                   <DccBrandLogo dccApp={choice.dccApp} size={12} />
                   <span>{choice.label}</span>
-                  {choice.online && <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />}
+                  {choice.online && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        choice.mcpConnected ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-deferred)]'
+                      }`}
+                    />
+                  )}
                 </button>
               );
             })
@@ -1633,7 +1789,21 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
         <>
         {/* Unobstructed Single-Screen Stage — removed redundant floating telemetry bar */}
 
-        {loading && !frame ? (
+        {activeSingleIsHeadless && activeSingleChoice ? (
+          <HeadlessWorkerTelemetryTile
+            choice={activeSingleChoice}
+            onJumpToParent={
+              parentGuiChoiceForActive
+                ? () =>
+                    openDccLiveViewportTab(
+                      parentGuiChoiceForActive.dccApp,
+                      parentGuiChoiceForActive.label,
+                      parentGuiChoiceForActive.pid,
+                    )
+                : undefined
+            }
+          />
+        ) : loading && !frame ? (
           <div className="text-[12.5px] text-[var(--dcc-secondary)]">
             {t('viewport.connecting', '正在连接 {{dcc}} 实时伴随视口流…', {
               dcc: targetDcc.toUpperCase(),

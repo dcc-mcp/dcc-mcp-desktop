@@ -17,6 +17,7 @@ import {
 } from '../../api/workbenchCommands';
 import { DesktopUpdateIndicator } from '../../components/updater/DesktopUpdateIndicator';
 import { UpdateReleaseModal } from '../../components/updater/UpdateReleaseModal';
+import { RootErrorBoundary } from '../../components/RootErrorBoundary';
 import { isTauriShell, switchWorkbenchMode } from '../../platform/platformAdapter';
 import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
 import GatewayCenter from './GatewayCenterPrototype';
@@ -99,7 +100,11 @@ function DesktopApp() {
 export function mountDesktop(container: HTMLElement, onCommit: () => void) {
   createRoot(container).render(
     <StrictMode>
-      <StartupCommit onCommit={onCommit}><DesktopApp /></StartupCommit>
+      <StartupCommit onCommit={onCommit}>
+        <RootErrorBoundary surface="gateway-center">
+          <DesktopApp />
+        </RootErrorBoundary>
+      </StartupCommit>
     </StrictMode>,
   );
 }

@@ -572,6 +572,58 @@ export default function MainWorkbench() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  // Periodic visibility-aware DCC discovery so newly launched or closed hosts
+  // (e.g. Houdini, Maya, Blender, Unreal, SpeedTree) reflect live without manual refresh,
+  // while keeping 60s custom gateway registration leases alive on a slower cadence when hidden.
+  useEffect(() => {
+    let inFlight = false;
+    let disposed = false;
+    let lastRunAt = 0;
+    const VISIBLE_INTERVAL_MS = 5000;
+    const HIDDEN_LEASE_RENEWAL_MS = 25000;
+    const POLL_DEADLINE_MS = 10000;
+    const pollLiveDccs = (force = false) => {
+      if (disposed || inFlight) return;
+      const now = Date.now();
+      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      if (hidden && !force && now - lastRunAt < HIDDEN_LEASE_RENEWAL_MS) return;
+      inFlight = true;
+      lastRunAt = now;
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<void>((resolve) => {
+        deadlineTimer = globalThis.setTimeout(resolve, POLL_DEADLINE_MS);
+      });
+      void Promise.race([
+        useWorkbenchStore
+          .getState()
+          .refreshLiveDccs()
+          .catch(() => undefined),
+        deadline,
+      ]).finally(() => {
+        if (deadlineTimer !== undefined) globalThis.clearTimeout(deadlineTimer);
+        inFlight = false;
+      });
+    };
+    const intervalId = globalThis.setInterval(() => pollLiveDccs(false), VISIBLE_INTERVAL_MS);
+    const onFocusOrVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        pollLiveDccs(true);
+      }
+    };
+    window.addEventListener?.('focus', onFocusOrVisible);
+    if (typeof document !== 'undefined') {
+      document.addEventListener?.('visibilitychange', onFocusOrVisible);
+    }
+    return () => {
+      disposed = true;
+      globalThis.clearInterval(intervalId);
+      window.removeEventListener?.('focus', onFocusOrVisible);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener?.('visibilitychange', onFocusOrVisible);
+      }
+    };
+  }, []);
+
   const host = useMemo(resolveWorkbenchHost, []);
   const dock = useDockTheme(host.hostId);
 

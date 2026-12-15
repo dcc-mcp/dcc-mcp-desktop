@@ -136,6 +136,7 @@ fn takeover_requested() -> bool {
     config_flag("AGENT_BUDDY_TAKEOVER") || config_flag("AGENT_BUDDY_DEV_TAKEOVER")
 }
 
+#[cfg(test)]
 fn parse_reported_version(output: &str) -> Option<String> {
     let token = output.split_whitespace().last()?.trim_start_matches('v');
     parse_semver(token)?;
@@ -256,20 +257,35 @@ fn should_upgrade_live_buddy(
 }
 
 fn query_bundled_version(executable: &Path) -> Option<String> {
-    let mut cmd = std::process::Command::new(executable);
-    cmd.arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
+    crate::runtime_update::probe_binary_version_bounded(executable)
+}
+
+/// Prefer a newer user-upgraded `agent-buddy-daemon` / `dcc-buddy-daemon` in
+/// the canonical user bin directory over the bundled sidecar when present.
+pub(crate) fn resolve_preferred_buddy_executable() -> Result<(PathBuf, Option<String>, bool), String>
+{
+    let bundled_exe = executable_path(BUDDY_SIDECAR)?;
+    let bundled_ver = query_bundled_version(&bundled_exe);
+    let mut best = (bundled_exe, bundled_ver.clone(), true);
+
+    for candidate in
+        crate::runtime_update::user_bin_candidates(&["agent-buddy-daemon", "dcc-buddy-daemon"])
     {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        if !candidate.is_file() {
+            continue;
+        }
+        let Some(cand_ver) = query_bundled_version(&candidate) else {
+            continue;
+        };
+        let is_better = match best.1.as_deref() {
+            Some(cur) => is_newer_semver(&cand_ver, cur),
+            None => true,
+        };
+        if is_better {
+            best = (candidate, Some(cand_ver), false);
+        }
     }
-    let out = cmd.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_reported_version(&String::from_utf8_lossy(&out.stdout))
+    Ok(best)
 }
 
 fn build_bundled_daemon_args(endpoint: &str, http_addr_override: Option<&str>) -> Vec<String> {
@@ -514,11 +530,11 @@ impl<R: Runtime> BuddySidecarManager<R> {
             if let Some(status) = child_status {
                 return Ok(status);
             }
-            let bundled_ver = executable_path(BUDDY_SIDECAR)
+            let preferred_ver = resolve_preferred_buddy_executable()
                 .ok()
-                .and_then(|exe| query_bundled_version(&exe));
+                .and_then(|(_, ver, _)| ver);
             if should_upgrade_live_buddy(
-                bundled_ver.as_deref(),
+                preferred_ver.as_deref(),
                 info.version.as_deref(),
                 takeover_requested(),
             ) {
@@ -526,8 +542,8 @@ impl<R: Runtime> BuddySidecarManager<R> {
                 self.push_log(
                     "buddy",
                     format!(
-                        "replacing older running agent-buddy-daemon {:?} (pid {:?}) with bundled {:?}",
-                        info.version, info.pid, bundled_ver
+                        "replacing older running agent-buddy-daemon {:?} (pid {:?}) with newer {:?}",
+                        info.version, info.pid, preferred_ver
                     ),
                 );
             } else {
@@ -563,12 +579,16 @@ impl<R: Runtime> BuddySidecarManager<R> {
         discovery_path: Option<&Path>,
         replacing_pid: Option<u32>,
     ) -> Result<BuddySidecarStatus, String> {
-        let expected_executable = executable_path(BUDDY_SIDECAR)?;
+        let (expected_executable, _, use_bundled_sidecar) = resolve_preferred_buddy_executable()?;
         let spawn_started_at = SystemTime::now();
-        let mut command =
-            self.app.shell().sidecar(BUDDY_SIDECAR).map_err(|error| {
-                format!("agent-buddy-daemon sidecar is not configured: {error}")
-            })?;
+        let mut command = if use_bundled_sidecar {
+            self.app
+                .shell()
+                .sidecar(BUDDY_SIDECAR)
+                .map_err(|error| format!("agent-buddy-daemon sidecar is not configured: {error}"))?
+        } else {
+            self.app.shell().command(&expected_executable)
+        };
         let configured_http = config_env(ENV_HTTP_ADDR);
         let args = build_bundled_daemon_args(endpoint, configured_http.as_deref());
         command = command
@@ -807,6 +827,11 @@ impl<R: Runtime> BuddySidecarManager<R> {
             "agent-buddy-daemon is not reachable on {}",
             status.endpoint
         ))
+    }
+
+    pub fn stop_for_upgrade(&self) -> BuddySidecarStatus {
+        let _guard = lock(&self.lifecycle_lock);
+        self.stop_inner()
     }
 
     pub fn shutdown(&self) -> BuddySidecarStatus {

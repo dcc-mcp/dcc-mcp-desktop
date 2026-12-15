@@ -91,6 +91,7 @@ export function resolveCurrentSurfaceSource(): string {
 }
 import {
   discoverLiveDccs,
+  deregisterGatewayDccEndpoint,
   emitBuddyEvent,
   getEcosystemStatus,
   hydrateSkill,
@@ -103,7 +104,9 @@ import {
   invokeNativeToggleFeedLike,
   invokeNativeUpdateFeedPreferences,
   listProgressiveSkills,
+  listRunningDccWindows,
   provisionAgent,
+  registerGatewayDccEndpoint,
   scanLocalAgents,
   startEcosystemService,
   togglePetWindow,
@@ -161,6 +164,7 @@ import type {
   RemoteMcpRegistryEntry,
   ReplyLanguageMode,
   RightTab,
+  RunningDccWindow,
   SessionModelCatalog,
   SkillStub,
   SnapshotGateCheck,
@@ -981,6 +985,7 @@ export interface WorkbenchState {
   skills: SkillStub[];
   hydratedSkills: Record<string, HydratedSkill>;
   instances: BuddyInstance[];
+  runningDccWindows: RunningDccWindow[];
   activeBoundDccId: string | null;
 
   // Real CueMesh Sessions & Streaming Turns (ZERO mock seed threads!)
@@ -1125,6 +1130,7 @@ export interface WorkbenchState {
 
   // Multi-Agent & CueMesh Session Actions
   bootstrapEcosystem: () => Promise<void>;
+  refreshLiveDccs: () => Promise<void>;
   refreshLiveDccsAndFiles: () => Promise<void>;
   selectAgent: (agentId: string) => Promise<void>;
   setLeadAgent: (agentId: string) => Promise<void>;
@@ -1894,6 +1900,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   skills: [],
   hydratedSkills: {},
   instances: [],
+  runningDccWindows: [],
   activeBoundDccId: null,
 
   threads: initialCachedThreads,
@@ -2533,20 +2540,114 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
+  refreshLiveDccs: async () => {
+    const rt = get().runtimeConfig;
+    const [liveProbedDccs, runningWins] = await Promise.all([
+      discoverLiveDccs({
+        gatewayUrl: rt?.dccMcpGatewayUrl,
+        customEndpoints: rt?.customDccEndpoints,
+      }).catch(() => []),
+      listRunningDccWindows().catch(() => []),
+    ]);
+
+    const mergedDccMap = new Map<string, BuddyInstance>();
+    for (const ep of liveProbedDccs) {
+      mergedDccMap.set(`${ep.dcc_app}:${ep.port}`, {
+        id: ep.id,
+        name: ep.name,
+        dccApp: ep.dcc_app,
+        version: ep.version,
+        scene: ep.scene,
+        protocol: ep.protocol,
+        port: String(ep.port),
+        pid: ep.pid,
+        hostPid: ep.host_pid,
+        parentPid: ep.parent_pid,
+        launchId: ep.launch_id,
+        instanceType: ep.instance_type,
+        role: ep.role,
+        displayName: ep.display_name,
+        source: ep.source,
+        transport: ep.transport,
+        endpointUrl: ep.endpoint_url,
+        online: true,
+        nodes: [],
+        loadedSkills: ['dcc-mcp'],
+      });
+    }
+    const realInstances = [...mergedDccMap.values()];
+
+    const prev = get();
+    const instancesUnchanged =
+      prev.instances.length === realInstances.length &&
+      prev.instances.every((item, idx) => {
+        const next = realInstances[idx];
+        return (
+          next &&
+          item.id === next.id &&
+          item.name === next.name &&
+          item.dccApp === next.dccApp &&
+          item.port === next.port &&
+          item.pid === next.pid &&
+          item.hostPid === next.hostPid &&
+          item.parentPid === next.parentPid &&
+          item.instanceType === next.instanceType &&
+          item.scene === next.scene &&
+          item.protocol === next.protocol &&
+          item.online === next.online
+        );
+      });
+    const windowsUnchanged =
+      prev.runningDccWindows.length === runningWins.length &&
+      prev.runningDccWindows.every((win, idx) => {
+        const next = runningWins[idx];
+        return (
+          next &&
+          win.dccApp === next.dccApp &&
+          win.pid === next.pid &&
+          win.title === next.title &&
+          win.iconic === next.iconic
+        );
+      });
+    if (instancesUnchanged && windowsUnchanged) return;
+
+    set((s) => ({
+      instances: realInstances,
+      runningDccWindows: runningWins,
+      activeBoundDccId:
+        s.activeBoundDccId && realInstances.some((i) => i.id === s.activeBoundDccId)
+          ? s.activeBoundDccId
+          : (realInstances[0]?.id ?? null),
+    }));
+  },
+
   refreshLiveDccsAndFiles: async () => {
     const scopedAgentId = get().activeAgentId || get().leadAgentId || 'voxy-lead';
-    const [liveProbedDccs, wsFiles, gitDiff, bridgeSkills, fallbackSkills, pluginItems, autoItems] =
-      await Promise.all([
-        discoverLiveDccs().catch(() => []),
-        cuemeshClient.searchWorkspaceFiles('').catch(() => []),
-        cuemeshClient
-          .getWorkspaceGitDiff()
-          .catch(() => ({ branch: 'main', totalAdded: 0, totalRemoved: 0, files: [], patchPreview: '' })),
-        cuemeshClient.listInstalledSkills().catch(() => []),
-        listProgressiveSkills().catch(() => []),
-        cuemeshClient.listPlugins().catch(() => []),
-        cuemeshClient.listAutomations(scopedAgentId).catch(() => []),
-      ]);
+    const rt = get().runtimeConfig;
+    const [
+      liveProbedDccs,
+      runningWins,
+      wsFiles,
+      gitDiff,
+      bridgeSkills,
+      fallbackSkills,
+      pluginItems,
+      autoItems,
+    ] = await Promise.all([
+      discoverLiveDccs({
+        gatewayUrl: rt?.dccMcpGatewayUrl,
+        customEndpoints: rt?.customDccEndpoints,
+      }).catch(() => []),
+      listRunningDccWindows().catch(() => []),
+      cuemeshClient.searchWorkspaceFiles('').catch(() => []),
+      cuemeshClient
+        .getWorkspaceGitDiff()
+        .catch(() => ({ branch: 'main', totalAdded: 0, totalRemoved: 0, files: [], patchPreview: '' })),
+      cuemeshClient.listInstalledSkills().catch(() => []),
+      listProgressiveSkills().catch(() => []),
+      cuemeshClient.listPlugins().catch(() => []),
+      cuemeshClient.listAutomations(scopedAgentId).catch(() => []),
+    ]);
 
     // Only include health-verified reachable DCC endpoints (never re-inject stale unreachable registry ghosts!)
     const mergedDccMap = new Map<string, BuddyInstance>();
@@ -2559,6 +2660,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         scene: ep.scene,
         protocol: ep.protocol,
         port: String(ep.port),
+        pid: ep.pid,
+        hostPid: ep.host_pid,
+        parentPid: ep.parent_pid,
+        launchId: ep.launch_id,
+        instanceType: ep.instance_type,
+        role: ep.role,
+        displayName: ep.display_name,
+        source: ep.source,
         transport: ep.transport,
         endpointUrl: ep.endpoint_url,
         online: true,
@@ -2572,6 +2681,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     set((s) => ({
       instances: realInstances,
+      runningDccWindows: runningWins,
       activeBoundDccId:
         s.activeBoundDccId && realInstances.some((i) => i.id === s.activeBoundDccId)
           ? s.activeBoundDccId
@@ -4056,7 +4166,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       // 0. Ensure live DCC inventory from dcc-mcp-desktop control plane is fresh so @Maya 2027 never falsely reports offline
       let verifiedInstances = get().instances;
       if (verifiedInstances.length === 0 || dccRefs.length > 0) {
-        const freshlyProbed = await discoverLiveDccs().catch(() => []);
+        const rt = get().runtimeConfig;
+        const freshlyProbed = await discoverLiveDccs({
+          gatewayUrl: rt?.dccMcpGatewayUrl,
+          customEndpoints: rt?.customDccEndpoints,
+        }).catch(() => []);
         if (freshlyProbed.length > 0) {
           verifiedInstances = freshlyProbed.map((ep) => ({
             id: ep.id,
@@ -4066,6 +4180,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             scene: ep.scene,
             protocol: ep.protocol,
             port: String(ep.port),
+            pid: ep.pid,
+            hostPid: ep.host_pid,
+            parentPid: ep.parent_pid,
+            launchId: ep.launch_id,
+            instanceType: ep.instance_type,
+            role: ep.role,
+            displayName: ep.display_name,
+            source: ep.source,
             transport: ep.transport,
             endpointUrl: ep.endpoint_url,
             online: true,
@@ -5673,14 +5795,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   configureDccHostApp: async (params) => {
     set({ dccSetupLoading: true });
     try {
+      const previousCustom = (get().runtimeConfig?.customDccEndpoints || []).find(
+        (ep) => ep.dcc_app.toLowerCase() === params.dcc.toLowerCase(),
+      );
       const updated = await cuemeshClient.configureDccApp(params);
       set((s) => ({
         dccSetupLoading: false,
         dccSetupStatuses: { ...s.dccSetupStatuses, [updated.dccId]: updated },
       }));
+      const trimmedUrl = (params.customEndpointUrl || '').trim();
+      let gwSyncSuffix = '';
+      if (trimmedUrl) {
+        const reg = await registerGatewayDccEndpoint({
+          dcc_app: params.dcc,
+          endpoint_url: trimmedUrl,
+          transport: params.transport,
+          enabled: true,
+        });
+        if (reg?.registered_in_gateway) {
+          gwSyncSuffix = '（已全局注册至 DCC-MCP 网关）';
+        } else if (reg?.endpoint) {
+          gwSyncSuffix = '（直连探活成功，等待网关接管）';
+        }
+      } else if (previousCustom?.endpoint_url) {
+        await deregisterGatewayDccEndpoint({
+          dccApp: params.dcc,
+          endpointUrl: previousCustom.endpoint_url,
+          instanceId: previousCustom.id,
+        });
+      }
       await get().refreshRuntimeConfig();
       await get().refreshLiveDccsAndFiles();
-      get().showToast(`已保存 ${updated.displayName} 本机路径与接入配置`);
+      get().showToast(`已保存 ${updated.displayName} 本机路径与接入配置${gwSyncSuffix}`);
     } catch (err) {
       set({ dccSetupLoading: false });
       get().showToast(err instanceof Error ? err.message : String(err));

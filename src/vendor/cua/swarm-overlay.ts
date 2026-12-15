@@ -23,10 +23,12 @@ export type SwarmCursorTool =
 export type SwarmCursorEffect = "none" | "pulse" | "trail" | "rubber_band" | "key_combo";
 export type SwarmCursorSpace = "window_normalized" | "window_px" | "screen_px";
 export type SwarmCursorLod = "auto" | "full" | "compact" | "hive";
-export type SwarmDockMode = "off" | "frame" | "hud" | "feed";
-export type SwarmCursorStyle = "voxy" | "hexie" | "nody" | "goop" | "classic";
+export type SwarmDockMode = "off" | "frame" | "hud" | "feed" | "island";
+export type SwarmCursorStyle = "voxy" | "dango" | "hexie" | "nody" | "goop" | "classic" | "minimal";
 export type SwarmBodyShape =
   | "voxy_subd"
+  | "fold_dango"
+  | "minimal_reticle"
   | "hexie_protocol"
   | "nody_bezier"
   | "orb_bot"
@@ -269,6 +271,204 @@ export interface SwarmOverlaySettings {
   font_scale?: number;
   adaptive_resolution?: boolean;
   reference_height?: number;
+  show_frame_border?: boolean;
+  island_mode?: "auto" | "always" | "off";
+  performance_tier?: SwarmPerformanceTier;
+  max_fps?: number;
+  container?: HTMLElement | null;
+  useLightDom?: boolean;
+}
+
+export type SwarmPerformanceTier = "auto" | "full" | "balanced" | "lite" | "reduced";
+export type ResolvedPerformanceTier = "full" | "balanced" | "lite" | "reduced";
+
+export interface SpringStepResult {
+  pos: number;
+  vel: number;
+  settled: boolean;
+}
+
+export interface AdaptiveTierState {
+  configured: SwarmPerformanceTier;
+  resolved: ResolvedPerformanceTier;
+  targetFps: number;
+  emaMs: number;
+  prefersReducedMotion: boolean;
+}
+
+const VALID_PERF_TIERS = new Set<SwarmPerformanceTier>(["auto", "full", "balanced", "lite", "reduced"]);
+const TIER_BASE_FPS: Record<ResolvedPerformanceTier, number> = {
+  full: 60,
+  balanced: 45,
+  lite: 30,
+  reduced: 15,
+};
+
+export function normalizePerformanceTier(raw: unknown): SwarmPerformanceTier {
+  return typeof raw === "string" && VALID_PERF_TIERS.has(raw as SwarmPerformanceTier)
+    ? (raw as SwarmPerformanceTier)
+    : "auto";
+}
+
+export function resolveEffectiveFpsCap(tier: ResolvedPerformanceTier, maxFps?: number): number {
+  const base = TIER_BASE_FPS[tier];
+  if (typeof maxFps === "number" && Number.isFinite(maxFps)) {
+    const clamped = Math.max(10, Math.min(120, Math.round(maxFps)));
+    return Math.min(base, clamped);
+  }
+  return base;
+}
+
+/**
+ * Time-true critically damped spring step. Uses real elapsed `dtSec` up to 0.5s
+ * (instead of clamping to 0.05s) so cursors stay synchronized at 5–20fps under
+ * remote desktop / heavy loads without slow-motion lag.
+ */
+export function stepCriticallyDampedSpring(
+  pos: number,
+  target: number,
+  vel: number,
+  omega: number,
+  dtSec: number,
+): SpringStepResult {
+  const dt = Math.min(Math.max(dtSec, 0.001), 0.5);
+  if (dt >= 0.25) {
+    return { pos: target, vel: 0, settled: true };
+  }
+  const d = pos - target;
+  const exp = Math.exp(-omega * dt);
+  const nextPos = target + (d + (vel + omega * d) * dt) * exp;
+  const nextVel = (vel - omega * (vel + omega * d) * dt) * exp;
+  if (Math.abs(nextPos - target) < 0.35 && Math.abs(nextVel) < 1.5) {
+    return { pos: target, vel: 0, settled: true };
+  }
+  return { pos: nextPos, vel: nextVel, settled: false };
+}
+
+export function createFrameTierController(initial?: {
+  configured?: SwarmPerformanceTier;
+  prefersReducedMotion?: boolean;
+  maxFps?: number;
+}) {
+  let configured: SwarmPerformanceTier = normalizePerformanceTier(initial?.configured ?? "auto");
+  let prefersReducedMotion = Boolean(initial?.prefersReducedMotion);
+  let maxFps: number | undefined =
+    typeof initial?.maxFps === "number" && Number.isFinite(initial.maxFps)
+      ? Math.max(10, Math.min(120, Math.round(initial.maxFps)))
+      : undefined;
+  let resolved: ResolvedPerformanceTier =
+    configured !== "auto" ? configured : prefersReducedMotion ? "reduced" : "full";
+  let lastAutoResolved: ResolvedPerformanceTier = "full";
+  let emaMs = 16.67;
+  let overBudgetMs = 0;
+  let underBudgetMs = 0;
+
+  const syncFixedTier = () => {
+    if (configured !== "auto") {
+      resolved = configured;
+      overBudgetMs = 0;
+      underBudgetMs = 0;
+    } else if (prefersReducedMotion) {
+      if (resolved !== "reduced") {
+        lastAutoResolved = resolved;
+      }
+      resolved = "reduced";
+      overBudgetMs = 0;
+      underBudgetMs = 0;
+    } else if (resolved === "reduced" && lastAutoResolved !== "reduced") {
+      resolved = lastAutoResolved;
+      overBudgetMs = 0;
+      underBudgetMs = 0;
+    }
+  };
+
+  return {
+    configure(next: {
+      configured?: SwarmPerformanceTier;
+      prefersReducedMotion?: boolean;
+      maxFps?: number | null;
+    }): AdaptiveTierState {
+      if (next.configured !== undefined) {
+        configured = normalizePerformanceTier(next.configured);
+      }
+      if (next.prefersReducedMotion !== undefined) {
+        prefersReducedMotion = Boolean(next.prefersReducedMotion);
+      }
+      if (next.maxFps === null) {
+        maxFps = undefined;
+      } else if (typeof next.maxFps === "number" && Number.isFinite(next.maxFps)) {
+        maxFps = Math.max(10, Math.min(120, Math.round(next.maxFps)));
+      }
+      syncFixedTier();
+      return this.getState();
+    },
+
+    recordFrame(frameMs: number): { changed: boolean; state: AdaptiveTierState } {
+      const prev = resolved;
+      if (configured !== "auto" || prefersReducedMotion) {
+        syncFixedTier();
+        return { changed: resolved !== prev, state: this.getState() };
+      }
+      const sample = Math.min(Math.max(frameMs, 1), 250);
+      const alpha = 2 / 13;
+      emaMs += alpha * (sample - emaMs);
+      const credit = Math.min(sample, 100);
+
+      const downgradeThreshold = resolved === "full" ? 26 : resolved === "balanced" ? 42 : resolved === "lite" ? 72 : Infinity;
+      const upgradeThreshold = resolved === "reduced" ? 22 : resolved === "lite" ? 19 : resolved === "balanced" ? 17.5 : -1;
+
+      if (emaMs > downgradeThreshold) {
+        overBudgetMs += credit;
+        underBudgetMs = 0;
+        if (overBudgetMs >= 360) {
+          resolved = resolved === "full" ? "balanced" : resolved === "balanced" ? "lite" : "reduced";
+          lastAutoResolved = resolved;
+          overBudgetMs = 0;
+        }
+      } else if (emaMs < upgradeThreshold) {
+        underBudgetMs += credit;
+        overBudgetMs = 0;
+        if (underBudgetMs >= 3000) {
+          resolved = resolved === "reduced" ? "lite" : resolved === "lite" ? "balanced" : "full";
+          lastAutoResolved = resolved;
+          underBudgetMs = 0;
+        }
+      } else {
+        overBudgetMs = Math.max(0, overBudgetMs - credit * 0.5);
+        underBudgetMs = Math.max(0, underBudgetMs - credit * 0.5);
+      }
+
+      return { changed: resolved !== prev, state: this.getState() };
+    },
+
+    getState(): AdaptiveTierState {
+      return {
+        configured,
+        resolved,
+        targetFps: resolveEffectiveFpsCap(resolved, maxFps),
+        emaMs,
+        prefersReducedMotion,
+      };
+    },
+  };
+}
+
+export type SwarmIslandTone = "idle" | "active" | "done" | "paused" | "warn";
+
+export interface SwarmIslandState {
+  paired?: boolean;
+  origin?: string;
+  paused?: boolean;
+  statusText?: string;
+  progress?: number | null;
+  tone?: SwarmIslandTone;
+  expanded?: boolean;
+}
+
+export interface SwarmOverlayCallbacks {
+  onPauseToggle?: (nextPaused: boolean) => void;
+  onUnpairRequest?: () => void;
+  onOpenPanel?: () => void;
 }
 
 export interface SwarmCursorEvent {
@@ -351,8 +551,92 @@ export const VOXY_DEFAULT_SKIN: SwarmSkinSpec = {
   particles: { kind: "voxels", count: 2, orbit_speed: 3.4 },
 };
 
+/**
+ * Desktop-unified Fold Dango (Milk Seed) visual identity from
+ * `dcc-buddy/assets/design/voxy-family.v1.json`: warm milk silhouette, dark
+ * ink contour, cyan temple fold with tilted amber tack, detached white paws,
+ * 4-corner studio viewfinder, and restrained top-center Dynamic Island.
+ */
+export const FOLD_DANGO_SKIN: SwarmSkinSpec = {
+  schema: "dcc-cua.skin.v1",
+  id: "dcc-mcp.fold-dango",
+  name: "Fold Dango (折角团)",
+  author: "DCC-MCP",
+  version: "1.0.0",
+  body_shape: "fold_dango",
+  palette: {
+    primary: "#62C6D2",
+    secondary: "#465785",
+    accent: "#E9AD55",
+    navy: "#392735",
+    eye: "#392735",
+    pupil: "#392735",
+    blush: "#EFAEAA",
+    tab: "#62C6D2",
+    success: "#10B981",
+    warn: "#F59E0B",
+    swarm_palette: ["#62C6D2", "#16B9E6", "#3B82F6", "#8B5CF6", "#10B981", "#F59E0B"],
+    role_colors: {
+      browser: "#62C6D2",
+      cua: "#16B9E6",
+      done: "#10B981",
+      warn: "#F59E0B",
+    },
+  },
+  geometry: {
+    subd_idle: 0.72,
+    subd_work: 0.56,
+    bevel_depth: 0.08,
+    eye_style: "pill",
+    zero_halo: true,
+  },
+  particles: { kind: "none", count: 0, orbit_speed: 0 },
+  motion: {
+    idle_animation: "gentle_bob",
+    celebrate_animation: "ring_burst",
+    hover_amp: 0.75,
+    hop_height: 0.8,
+    gaze_strength: 1.0,
+    eye_catchlight: true,
+    focused_brows: false,
+    spring_omega: 26,
+  },
+  effects: {
+    click_burst: "rings",
+    done_badge: "check_orb",
+    aura_style: "none",
+    show_label_pill: false,
+    pill_bg: "#1C1F26",
+    pill_text: "#FFF6E5",
+  },
+  dynamics: {
+    enter_style: "pop_in",
+    exit_style: "shrink_fade",
+    squash_intensity: 0.65,
+    recoil_intensity: 0.6,
+    vfx_scale: 0.85,
+  },
+};
+
+export const MINIMAL_RETICLE_SKIN: SwarmSkinSpec = {
+  ...FOLD_DANGO_SKIN,
+  id: "dcc-mcp.minimal-reticle",
+  name: "Studio Viewfinder Minimal",
+  body_shape: "minimal_reticle",
+};
+
 export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
   switch (name.trim().toLowerCase()) {
+    case "dango":
+    case "fold":
+    case "fold_dango":
+    case "fold-dango":
+    case "dcc-mcp.fold-dango":
+      return FOLD_DANGO_SKIN;
+    case "minimal":
+    case "minimal_reticle":
+    case "dcc-mcp.minimal-reticle":
+      return MINIMAL_RETICLE_SKIN;
     case "voxy":
     case "dcc-mcp.voxy":
     case "default":
@@ -825,6 +1109,9 @@ interface CursorState {
   rawX?: number;
   rawY?: number;
   rawLookAt?: [number, number] | null;
+  gazeSpace?: SwarmCursorSpace;
+  rawHighlightRect?: [number, number, number, number] | null;
+  rawRubberBandFrom?: [number, number] | null;
   progress: number | null;
   displayProgress: number;
   verb: string;
@@ -849,6 +1136,9 @@ interface CursorState {
   auraEl: HTMLDivElement;
   fxBgSvg: SVGSVGElement;
   fxFgSvg: SVGSVGElement;
+  pawLeftEl: SVGCircleElement | null;
+  pawRightEl: SVGCircleElement | null;
+  tapAt: number;
   waitDotsEl: HTMLDivElement;
   pillEl: HTMLDivElement;
   pillText: HTMLSpanElement;
@@ -857,6 +1147,32 @@ interface CursorState {
   detailEl: HTMLDivElement;
   highlightEl: HTMLDivElement;
   lineEl: SVGLineElement;
+  fxBgKey: string;
+  fxBgNodes: SVGElement[];
+  fxFgKey: string;
+  fxFgNodes: SVGElement[];
+  lastRootTransform: string;
+  lastRootOpacity: string;
+  lastWrapTransform: string;
+  lastSubdRx: string;
+  lastEyeTransform: string;
+  lastPupilTransform: string;
+  lastPawRx: string;
+  lastPawRy: string;
+  lastPawLx: string;
+  lastPawLy: string;
+  lastPillText: string;
+  lastProgressDisplay: string;
+  lastProgressTransform: string;
+  lastDetailDisplay: string;
+  lastDetailText: string;
+  lastDetailOpacity: string;
+  lastLineX2: string;
+  lastLineY2: string;
+  lastAtlasBgPos: string;
+  lastAtlasTransform: string;
+  lastSpriteTransform: string;
+  lastWaitDotsActive: string;
 }
 
 function colorForAgent(
@@ -881,17 +1197,39 @@ function colorForAgent(
   return palette[Math.abs(hash) % palette.length] ?? skin.palette.primary;
 }
 
+interface StageBounds {
+  width: number;
+  height: number;
+  left: number;
+  top: number;
+}
+
 function resolveCoords(
   space: SwarmCursorSpace | undefined,
   x: number,
   y: number,
-  bounds?: { width: number; height: number },
+  bounds?: Partial<StageBounds>,
 ): [number, number] {
-  if (space === "window_px" || space === "screen_px") {
+  if (space === "window_px") {
+    const ox = typeof bounds?.left === "number" && Number.isFinite(bounds.left) ? bounds.left : 0;
+    const oy = typeof bounds?.top === "number" && Number.isFinite(bounds.top) ? bounds.top : 0;
+    return [x - ox, y - oy];
+  }
+  if (space === "screen_px") {
     return [x, y];
   }
-  const w = bounds && bounds.width > 0 ? bounds.width : (typeof window !== "undefined" ? window.innerWidth : 1280);
-  const h = bounds && bounds.height > 0 ? bounds.height : (typeof window !== "undefined" ? window.innerHeight : 720);
+  const w =
+    bounds && typeof bounds.width === "number" && bounds.width > 0
+      ? bounds.width
+      : typeof window !== "undefined" && window.innerWidth > 0
+        ? window.innerWidth
+        : 1280;
+  const h =
+    bounds && typeof bounds.height === "number" && bounds.height > 0
+      ? bounds.height
+      : typeof window !== "undefined" && window.innerHeight > 0
+        ? window.innerHeight
+        : 720;
   return [x * w, y * h];
 }
 
@@ -934,12 +1272,19 @@ function formatSignalBadge(signal: SwarmSignalSlot | null, skin?: SwarmSkinSpec)
 }
 
 export interface BrowserSwarmOverlayOptions {
-  /** Optional parent element for container-scoped viewport overlays (instead of full-window fixed). */
+  /**
+   * Optional parent element for container-scoped viewport overlays (instead of full-window fixed).
+   * Scoped containers (elements other than `documentElement` / `body`) should establish a CSS
+   * containing block (for example `position: relative` or `absolute`). `window_px` viewport
+   * coordinates are translated relative to the container's `getBoundingClientRect()` origin.
+   */
   container?: HTMLElement | null;
   /**
-   * Mount directly in a scoped light-DOM host (`.dcc-swarm-light-host`) backed by a Vite-bundled
-   * CSS stylesheet instead of injecting a dynamic `<style>` element inside Shadow DOM.
-   * Required for Tauri release builds where SHA-256 CSP hashes disable inline `<style>` tags.
+   * Mount directly in a scoped light-DOM host (`.dcc-swarm-light-host`) backed by an external
+   * bundled stylesheet instead of injecting a dynamic `<style>` element inside Shadow DOM.
+   * Consumers enabling this mode must provide stylesheet rules positioning `.stage`, `.svg-layer`,
+   * `.cursor`, `.highlight`, `.hud`, `.frame-border`, and `.island` under `.dcc-swarm-light-host`.
+   * Required for Tauri/Electron release builds where SHA-256 CSP hashes block inline `<style>` tags.
    */
   useLightDom?: boolean;
 }
@@ -949,12 +1294,34 @@ export class BrowserSwarmOverlay {
   private useLightDom = false;
   private resizeObserver: ResizeObserver | null = null;
   private windowResizeHandler: (() => void) | null = null;
+  private visibilityChangeHandler: (() => void) | null = null;
+  private reducedMotionMql: MediaQueryList | null = null;
+  private reducedMotionHandler: ((ev: MediaQueryListEvent) => void) | null = null;
   private host: HTMLDivElement | null = null;
   private shadow: ShadowRoot | null = null;
   private stage: HTMLDivElement | null = null;
   private svgLayer: SVGSVGElement | null = null;
   private frameBorder: HTMLDivElement | null = null;
   private hudBadge: HTMLDivElement | null = null;
+  private islandEl: HTMLDivElement | null = null;
+  private islandDotEl: HTMLSpanElement | null = null;
+  private islandTextEl: HTMLSpanElement | null = null;
+  private islandProgWrap: HTMLDivElement | null = null;
+  private islandProgFill: HTMLDivElement | null = null;
+  private islandPauseBtn: HTMLButtonElement | null = null;
+  private islandState: Required<SwarmIslandState> = {
+    paired: false,
+    origin: "",
+    paused: false,
+    statusText: "",
+    progress: null,
+    tone: "idle",
+    expanded: false,
+  };
+  private callbacks: SwarmOverlayCallbacks = {};
+  private islandMode: "auto" | "always" | "off" = "auto";
+  private showFrameBorder = false;
+  private humanYieldActive = false;
   private cursors = new Map<string, CursorState>();
   private cursorStyle: SwarmCursorStyle = "voxy";
   private skin: SwarmSkinSpec = VOXY_DEFAULT_SKIN;
@@ -968,23 +1335,59 @@ export class BrowserSwarmOverlay {
   private referenceHeight = 1080;
   private activeBorderColor: string | null = null;
   private rafId: number | null = null;
+  private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastTick = 0;
+  private lastRafAt = 0;
+  private lastRenderAt = 0;
+  private needsImmediatePaint = true;
+  private activeBurstCount = 0;
+  private burstTimers = new Set<ReturnType<typeof setTimeout>>();
+  private transientTimers = new Set<ReturnType<typeof setTimeout>>();
+  private lastFontScaleStr = "";
+  private lastSkinPrimary = "";
+  private lastSkinSecondary = "";
+  private lastIslandText = "";
+  private lastIslandProgActive = "";
+  private lastIslandProgTransform = "";
+  private lastIslandPausedAttr = "";
+  private lifecycleHooksBound = false;
+  private tierController = createFrameTierController({
+    prefersReducedMotion:
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        : false,
+  });
 
   constructor(options?: BrowserSwarmOverlayOptions) {
     this.mountContainer = options?.container ?? null;
     this.useLightDom = Boolean(options?.useLightDom);
   }
 
-  private getStageBounds(): { width: number; height: number } {
+  private isScopedContainer(): boolean {
+    if (!this.mountContainer) return false;
+    if (typeof document === "undefined") return true;
+    return this.mountContainer !== document.documentElement && this.mountContainer !== document.body;
+  }
+
+  private getStageBounds(): StageBounds {
     if (this.mountContainer) {
-      const w = this.mountContainer.clientWidth || this.mountContainer.getBoundingClientRect().width;
-      const h = this.mountContainer.clientHeight || this.mountContainer.getBoundingClientRect().height;
-      if (w > 0 && h > 0) return { width: w, height: h };
+      const rect =
+        typeof this.mountContainer.getBoundingClientRect === "function"
+          ? this.mountContainer.getBoundingClientRect()
+          : null;
+      const w = this.mountContainer.clientWidth || rect?.width || 0;
+      const h = this.mountContainer.clientHeight || rect?.height || 0;
+      const scoped = this.isScopedContainer();
+      const clientLeft = typeof this.mountContainer.clientLeft === "number" ? this.mountContainer.clientLeft : 0;
+      const clientTop = typeof this.mountContainer.clientTop === "number" ? this.mountContainer.clientTop : 0;
+      const left = scoped && rect && Number.isFinite(rect.left) ? rect.left + clientLeft : 0;
+      const top = scoped && rect && Number.isFinite(rect.top) ? rect.top + clientTop : 0;
+      if (w > 0 && h > 0) return { width: w, height: h, left, top };
     }
     if (typeof window !== "undefined" && window.innerWidth > 0 && window.innerHeight > 0) {
-      return { width: window.innerWidth, height: window.innerHeight };
+      return { width: window.innerWidth, height: window.innerHeight, left: 0, top: 0 };
     }
-    return { width: 1280, height: 720 };
+    return { width: 1280, height: 720, left: 0, top: 0 };
   }
 
   private handleStageResized(): void {
@@ -997,28 +1400,93 @@ export class BrowserSwarmOverlay {
         c.ty = ty;
         c.x = tx;
         c.y = ty;
+        const tilt = Math.max(-14, Math.min(14, c.vx * 0.015));
+        const nextRootT = `translate3d(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px, 0) rotate(${tilt.toFixed(1)}deg)`;
+        if (c.lastRootTransform !== nextRootT) {
+          c.lastRootTransform = nextRootT;
+          c.root.style.transform = nextRootT;
+        }
       }
       if (c.rawLookAt) {
-        c.lookAt = resolveCoords(c.rawSpace, c.rawLookAt[0], c.rawLookAt[1], bounds);
+        c.lookAt = resolveCoords(c.gazeSpace, c.rawLookAt[0], c.rawLookAt[1], bounds);
       }
+      if (c.rawHighlightRect && c.highlightEl.style.display !== "none") {
+        const [rx, ry, rw, rh] = c.rawHighlightRect;
+        const [hx, hy] = resolveCoords(c.rawSpace, rx, ry, bounds);
+        const [hw, hh] =
+          c.rawSpace === "window_px" || c.rawSpace === "screen_px"
+            ? [rw, rh]
+            : [rw * bounds.width, rh * bounds.height];
+        const pad = 4;
+        c.highlightEl.style.transform = `translate3d(${(hx - pad).toFixed(1)}px, ${(hy - pad).toFixed(1)}px, 0)`;
+        c.highlightEl.style.width = `${Math.max(12, hw + pad * 2)}px`;
+        c.highlightEl.style.height = `${Math.max(12, hh + pad * 2)}px`;
+      }
+      if (c.rawRubberBandFrom && c.lineEl.style.display !== "none") {
+        const [ax, ay] = resolveCoords(c.rawSpace, c.rawRubberBandFrom[0], c.rawRubberBandFrom[1], bounds);
+        c.lineEl.setAttribute("x1", String(ax));
+        c.lineEl.setAttribute("y1", String(ay));
+        const sx = c.x.toFixed(1);
+        const sy = c.y.toFixed(1);
+        c.lastLineX2 = sx;
+        c.lastLineY2 = sy;
+        c.lineEl.setAttribute("x2", sx);
+        c.lineEl.setAttribute("y2", sy);
+      }
+    }
+    if (this.cursors.size > 0) {
+      this.needsImmediatePaint = true;
+      this.ensureLoop();
     }
   }
 
-  public destroy(): void {
-    if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
-      this.rafId = null;
+  private clearTransientTimers(): void {
+    for (const timer of this.burstTimers) {
+      clearTimeout(timer);
     }
+    this.burstTimers.clear();
+    for (const timer of this.transientTimers) {
+      clearTimeout(timer);
+    }
+    this.transientTimers.clear();
+    this.activeBurstCount = 0;
+  }
+
+  public destroy(): void {
+    this.stopLoopTimers();
+    this.clearTransientTimers();
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
     }
-    if (this.windowResizeHandler && typeof window !== "undefined") {
+    if (
+      this.windowResizeHandler &&
+      typeof window !== "undefined" &&
+      typeof window.removeEventListener === "function"
+    ) {
       window.removeEventListener("resize", this.windowResizeHandler);
       this.windowResizeHandler = null;
     }
+    if (
+      this.visibilityChangeHandler &&
+      typeof document !== "undefined" &&
+      typeof document.removeEventListener === "function"
+    ) {
+      document.removeEventListener("visibilitychange", this.visibilityChangeHandler);
+      this.visibilityChangeHandler = null;
+    }
+    if (
+      this.reducedMotionMql &&
+      this.reducedMotionHandler &&
+      typeof this.reducedMotionMql.removeEventListener === "function"
+    ) {
+      this.reducedMotionMql.removeEventListener("change", this.reducedMotionHandler);
+      this.reducedMotionMql = null;
+      this.reducedMotionHandler = null;
+    }
+    this.lifecycleHooksBound = false;
     this.clear();
-    if (this.host?.isConnected) {
+    if (typeof this.host?.remove === "function") {
       this.host.remove();
     }
     this.host = null;
@@ -1027,6 +1495,16 @@ export class BrowserSwarmOverlay {
     this.svgLayer = null;
     this.frameBorder = null;
     this.hudBadge = null;
+    this.islandEl = null;
+    this.islandDotEl = null;
+    this.islandTextEl = null;
+    this.islandProgWrap = null;
+    this.islandProgFill = null;
+    this.islandPauseBtn = null;
+  }
+
+  public getPerformanceState(): AdaptiveTierState {
+    return this.tierController.getState();
   }
 
   public getActiveSkin(): SwarmSkinSpec {
@@ -1035,6 +1513,35 @@ export class BrowserSwarmOverlay {
 
   public getCursorStyle(): SwarmCursorStyle {
     return this.cursorStyle;
+  }
+
+  public setCallbacks(callbacks: SwarmOverlayCallbacks): void {
+    this.callbacks = { ...callbacks };
+  }
+
+  public setIslandState(patch: SwarmIslandState): void {
+    this.islandState = {
+      ...this.islandState,
+      ...patch,
+    };
+    if (this.islandState.paired && this.dockMode === "island" && this.islandMode !== "off") {
+      this.ensureMounted();
+    }
+    this.updateIsland();
+    this.updateHud();
+  }
+
+  public setHumanYield(active: boolean): void {
+    if (this.humanYieldActive === active) return;
+    this.humanYieldActive = active;
+    if (this.stage) {
+      this.stage.dataset.humanYield = active ? "true" : "false";
+    }
+  }
+
+  public setShowFrameBorder(show: boolean): void {
+    this.showFrameBorder = show;
+    this.updateHud();
   }
 
   public computeAdaptiveScales(): { cursorScale: number; fontScale: number } {
@@ -1047,7 +1554,7 @@ export class BrowserSwarmOverlay {
       const effH = Math.min(height, width * 0.72);
       const ratio = Math.max(0.18, Math.min(2.2, effH / refH));
       // Multi-resolution & multi-DPI ergonomics:
-      // - Compact multi-screen tiles (4/8/16/24-up): shrink smoothly down to 0.36x so Voxy never blocks tiny feeds
+      // - Compact multi-screen tiles (4/8/16/24-up): shrink smoothly down to 0.36x so the mascot never blocks small feeds
       // - 1080p / 2K / 4K high-DPI panes: normalize with gentle DPR damping and cap cleanly at 1.12x
       const dpr =
         typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
@@ -1058,13 +1565,37 @@ export class BrowserSwarmOverlay {
       resC = Math.max(0.36, Math.min(tinyTileCap, Math.pow(ratio, 0.42) * dprDamp));
       resF = Math.max(0.68, Math.min(1.12, Math.pow(ratio, 0.34) * dprDamp));
     }
+    const maxCursorScale = this.mountContainer ? 1.35 : 2.5;
+    const maxFontScale = this.mountContainer ? 1.25 : 2.2;
     return {
-      cursorScale: Math.max(0.34, Math.min(1.35, resC * this.userCursorScale)),
-      fontScale: Math.max(0.66, Math.min(1.25, resF * this.userFontScale)),
+      cursorScale: Math.max(0.34, Math.min(maxCursorScale, resC * this.userCursorScale)),
+      fontScale: Math.max(0.66, Math.min(maxFontScale, resF * this.userFontScale)),
     };
   }
 
   public configure(settings: SwarmOverlaySettings): void {
+    const prevSkin = this.skin;
+    const prevCursorStyle = this.cursorStyle;
+    const nextContainer =
+      settings.container === undefined
+        ? this.mountContainer
+        : settings.container && typeof settings.container.appendChild === "function"
+          ? settings.container
+          : null;
+    const nextUseLightDom =
+      typeof settings.useLightDom === "boolean" ? settings.useLightDom : this.useLightDom;
+    const mountChanged =
+      nextContainer !== this.mountContainer || nextUseLightDom !== this.useLightDom;
+
+    if (mountChanged) {
+      const wasMounted = Boolean(this.host);
+      this.mountContainer = nextContainer;
+      this.useLightDom = nextUseLightDom;
+      if (wasMounted) {
+        this.destroy();
+      }
+    }
+
     if (settings.cursor_style) {
       this.cursorStyle = settings.cursor_style;
       if (!settings.skin && !settings.skin_name) {
@@ -1074,25 +1605,51 @@ export class BrowserSwarmOverlay {
     }
     if (settings.skin_name) {
       const preset = resolvePresetSkin(settings.skin_name);
-      if (preset) this.skin = preset;
+      if (preset) {
+        this.skin = preset;
+        if (!settings.cursor_style) {
+          this.cursorStyle =
+            preset.body_shape === "fold_dango"
+              ? "dango"
+              : preset.body_shape === "minimal_reticle"
+                ? "minimal"
+                : preset.body_shape === "classic_pointer"
+                  ? "classic"
+                  : preset.body_shape === "hexie_protocol"
+                    ? "hexie"
+                    : preset.body_shape === "nody_bezier"
+                      ? "nody"
+                      : preset.body_shape === "goop_cat"
+                        ? "goop"
+                        : "voxy";
+        }
+      }
     }
     if (settings.skin && settings.skin.schema === "dcc-cua.skin.v1") {
       this.skin = normalizeSkinSpec(settings.skin);
       if (!settings.cursor_style) {
         this.cursorStyle =
-          settings.skin.body_shape === "classic_pointer"
-            ? "classic"
-            : settings.skin.body_shape === "hexie_protocol"
-              ? "hexie"
-              : settings.skin.body_shape === "nody_bezier"
-                ? "nody"
-                : settings.skin.body_shape === "goop_cat"
-                  ? "goop"
-                  : "voxy";
+          settings.skin.body_shape === "fold_dango"
+            ? "dango"
+            : settings.skin.body_shape === "minimal_reticle"
+              ? "minimal"
+              : settings.skin.body_shape === "classic_pointer"
+                ? "classic"
+                : settings.skin.body_shape === "hexie_protocol"
+                  ? "hexie"
+                  : settings.skin.body_shape === "nody_bezier"
+                    ? "nody"
+                    : settings.skin.body_shape === "goop_cat"
+                      ? "goop"
+                      : "voxy";
       }
     }
     if (settings.lod) this.lodMode = settings.lod;
     if (settings.dock) this.dockMode = settings.dock;
+    if (settings.island_mode) this.islandMode = settings.island_mode;
+    if (typeof settings.show_frame_border === "boolean") {
+      this.showFrameBorder = settings.show_frame_border;
+    }
     if (settings.hud_title) this.hudTitle = settings.hud_title.slice(0, 96);
     if (settings.metrics_text !== undefined) this.metricsText = settings.metrics_text.slice(0, 96);
     if (typeof settings.cursor_scale === "number" && Number.isFinite(settings.cursor_scale)) {
@@ -1107,21 +1664,69 @@ export class BrowserSwarmOverlay {
     if (typeof settings.reference_height === "number" && Number.isFinite(settings.reference_height)) {
       this.referenceHeight = Math.max(480, Math.min(2160, Math.round(settings.reference_height)));
     }
+    if (settings.performance_tier !== undefined || settings.max_fps !== undefined) {
+      this.tierController.configure({
+        ...(settings.performance_tier !== undefined ? { configured: settings.performance_tier } : {}),
+        ...(settings.max_fps !== undefined ? { maxFps: settings.max_fps } : {}),
+      });
+    }
+    const skinChanged =
+      prevCursorStyle !== this.cursorStyle ||
+      (prevSkin !== this.skin &&
+        (prevSkin.id !== this.skin.id ||
+          prevSkin.body_shape !== this.skin.body_shape ||
+          JSON.stringify(normalizeSkinSpec(prevSkin)) !== JSON.stringify(normalizeSkinSpec(this.skin))));
+
+    if (mountChanged && this.islandState.paired && this.dockMode === "island" && this.islandMode !== "off") {
+      this.ensureMounted();
+    }
+    this.syncPerfTierAttr();
     if (this.host) {
       this.host.setAttribute("data-dcc-cua-skin", this.skin.id);
     }
-    this.activeBorderColor = null;
+    if (skinChanged) {
+      this.activeBorderColor = null;
+      if (this.cursors.size > 0) {
+        for (const id of [...this.cursors.keys()]) {
+          this.removeCursor(id);
+        }
+      }
+    }
+    this.updateIsland();
     this.updateHud();
+    if (this.cursors.size > 0) {
+      this.needsImmediatePaint = true;
+      this.ensureLoop();
+    }
+  }
+
+  private syncPerfTierAttr(): void {
+    const resolved = this.tierController.getState().resolved;
+    if (this.stage && this.stage.dataset.perfTier !== resolved) {
+      this.stage.dataset.perfTier = resolved;
+    }
+    if (this.host && this.host.dataset.perfTier !== resolved) {
+      this.host.dataset.perfTier = resolved;
+    }
   }
 
   private ensureMounted(): boolean {
-    if (this.host?.isConnected && (this.useLightDom || this.shadow) && this.stage && this.svgLayer && this.hudBadge) {
+    const hostStillMounted = this.mountContainer
+      ? this.host?.parentNode === this.mountContainer
+      : Boolean(this.host?.isConnected);
+    if (
+      hostStillMounted &&
+      (this.useLightDom || this.shadow) &&
+      this.stage &&
+      this.svgLayer &&
+      this.hudBadge
+    ) {
       return true;
     }
     if (
       typeof document === "undefined" ||
       typeof document.createElement !== "function" ||
-      (!document.documentElement && !document.body)
+      (!this.mountContainer && !document.documentElement && !document.body)
     ) {
       return false;
     }
@@ -1129,10 +1734,20 @@ export class BrowserSwarmOverlay {
     if (!this.useLightDom && typeof host.attachShadow !== "function") {
       return false;
     }
-    const scoped = Boolean(this.mountContainer);
+    if (this.host) {
+      this.clearTransientTimers();
+      for (const id of [...this.cursors.keys()]) {
+        this.removeCursor(id);
+      }
+      if (typeof this.host.remove === "function") {
+        this.host.remove();
+      }
+    }
+    const scoped = this.isScopedContainer();
     const posMode = scoped ? "absolute" : "fixed";
     const svgW = scoped ? "100%" : "100vw";
     const svgH = scoped ? "100%" : "100vh";
+    const islandMaxW = scoped ? "min(420px,calc(100% - 32px))" : "min(420px,calc(100vw - 32px))";
     host.id = scoped ? "dcc-cua-viewport-swarm-overlay" : "dcc-cua-swarm-overlay";
     if (this.useLightDom) {
       host.className = "dcc-swarm-light-host";
@@ -1144,14 +1759,78 @@ export class BrowserSwarmOverlay {
       : "position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;";
     const svgLayer = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svgLayer.setAttribute("class", "svg-layer");
+    svgLayer.setAttribute("width", "100%");
+    svgLayer.setAttribute("height", "100%");
     const stage = document.createElement("div");
     stage.className = "stage";
+    if (this.humanYieldActive) {
+      stage.dataset.humanYield = "true";
+    }
     const frameBorder = document.createElement("div");
     frameBorder.className = "frame-border";
     const hud = document.createElement("div");
     hud.className = "hud";
     hud.innerHTML = `<span class="hud-dot"></span><span class="hud-text"></span>`;
-    stage.append(frameBorder, hud);
+    const island = document.createElement("div");
+    island.className = "island";
+    island.setAttribute("role", "status");
+    island.setAttribute("aria-live", "polite");
+    island.innerHTML = `
+      <span class="island-avatar" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+          <g transform="translate(16,16.5) scale(11.5)">
+            <path d="M -0.90 -0.07 C -0.85 -0.61 -0.50 -0.92 -0.04 -0.94 C 0.48 -0.98 0.82 -0.62 0.90 -0.12 C 1.02 0.06 1.06 0.32 0.94 0.54 C 0.75 0.85 0.39 0.96 -0.02 0.95 C -0.45 0.97 -0.84 0.84 -0.97 0.55 C -1.09 0.33 -1.03 0.06 -0.90 -0.07 Z" fill="#FFF6E5" stroke="#392735" stroke-width="0.11"/>
+            <ellipse cx="-0.29" cy="0.12" rx="0.12" ry="0.16" fill="#392735"/>
+            <ellipse cx="0.29" cy="0.12" rx="0.12" ry="0.16" fill="#392735"/>
+            <circle cx="-0.25" cy="0.06" r="0.04" fill="#FFFFFF"/>
+            <circle cx="0.33" cy="0.06" r="0.04" fill="#FFFFFF"/>
+            <g transform="translate(0.56,-0.67)">
+              <path d="M -0.22 0.025 L 0.08 -0.25 Q 0.12 -0.28 0.15 -0.24 L 0.25 -0.115 Q 0.27 -0.085 0.23 -0.055 L -0.065 0.195 Z" fill="#62C6D2" stroke="#392735" stroke-width="0.07"/>
+              <rect x="-0.11" y="-0.03" width="0.13" height="0.13" transform="rotate(-39 -0.05 0.03)" fill="#E9AD55" stroke="#392735" stroke-width="0.04"/>
+            </g>
+          </g>
+        </svg>
+        <span class="island-dot"></span>
+      </span>
+      <div class="island-body">
+        <span class="island-text"></span>
+        <div class="island-prog"><div class="island-prog-fill"></div></div>
+      </div>
+      <div class="island-actions">
+        <button type="button" class="island-btn island-pause" title="暂停 / 接管 (Pause)" aria-label="Pause or resume automation">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="3.5" y="3" width="3" height="10" rx="1"/><rect x="9.5" y="3" width="3" height="10" rx="1"/></svg>
+        </button>
+        <button type="button" class="island-btn island-panel" title="控制面板与站点授权 (Settings)" aria-label="Open DCC-CUA control panel">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/></svg>
+        </button>
+        <button type="button" class="island-btn island-stop danger" title="断开配对 (Disconnect)" aria-label="Disconnect tab pairing">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+        </button>
+      </div>
+    `;
+    const pauseBtn = island.querySelector<HTMLButtonElement>(".island-pause");
+    const panelBtn = island.querySelector<HTMLButtonElement>(".island-panel");
+    const stopBtn = island.querySelector<HTMLButtonElement>(".island-stop");
+    pauseBtn?.addEventListener("click", (ev) => {
+      if (!ev.isTrusted) return;
+      ev.stopPropagation();
+      const nextPaused = !this.islandState.paused;
+      this.islandState.paused = nextPaused;
+      this.islandState.tone = nextPaused ? "paused" : "active";
+      this.updateIsland();
+      this.callbacks.onPauseToggle?.(nextPaused);
+    });
+    panelBtn?.addEventListener("click", (ev) => {
+      if (!ev.isTrusted) return;
+      ev.stopPropagation();
+      this.callbacks.onOpenPanel?.();
+    });
+    stopBtn?.addEventListener("click", (ev) => {
+      if (!ev.isTrusted) return;
+      ev.stopPropagation();
+      this.callbacks.onUnpairRequest?.();
+    });
+    stage.append(frameBorder, hud, island);
 
     if (this.useLightDom) {
       host.append(svgLayer, stage);
@@ -1170,8 +1849,41 @@ export class BrowserSwarmOverlay {
       .wait-dots span{width:4px;height:4px;border-radius:999px;background:var(--c);animation:holdPulse .9s ease-in-out infinite alternate;}
       .wait-dots span:nth-child(2){animation-delay:.25s;}
       .wait-dots span:nth-child(3){animation-delay:.5s;}
-      .hud{position:${posMode};top:12px;right:14px;display:none;align-items:center;gap:8px;padding:calc(5px * var(--font-scale,1)) calc(13px * var(--font-scale,1));border-radius:999px;background:rgba(8,13,24,0.88);backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 62%,rgba(255,255,255,0.16));box-shadow:0 4px 14px rgba(4,8,18,0.42);color:#EFF7FC;font-size:calc(11.5px * var(--font-scale,1));font-weight:600;letter-spacing:.02em;}
-      .hud-dot{width:7px;height:7px;border-radius:999px;background:var(--skin-primary,#16B9E6);box-shadow:0 0 6px var(--skin-primary,#16B9E6);}
+      .hud{position:${posMode};top:14px;right:18px;display:none;align-items:center;gap:8px;padding:calc(5px * var(--font-scale,1)) calc(13px * var(--font-scale,1));border-radius:999px;background:rgba(28,31,38,0.92);backdrop-filter:blur(12px);border:1px solid color-mix(in srgb,var(--skin-primary,#62C6D2) 48%,rgba(255,246,229,0.14));box-shadow:0 6px 20px rgba(8,10,16,0.40);color:#FFF6E5;font-size:calc(11.5px * var(--font-scale,1));font-weight:600;letter-spacing:.02em;}
+      .hud-dot{width:7px;height:7px;border-radius:999px;background:var(--skin-primary,#62C6D2);box-shadow:0 0 6px var(--skin-primary,#62C6D2);}
+      .island{position:${posMode};top:12px;left:50%;transform:translateX(-50%) translateY(-8px) scale(.96);opacity:0;pointer-events:none;display:flex;align-items:center;gap:8px;height:38px;min-width:168px;max-width:${islandMaxW};padding:0 8px 0 10px;border-radius:999px;background:rgba(28,31,38,0.92);backdrop-filter:blur(14px) saturate(135%);-webkit-backdrop-filter:blur(14px) saturate(135%);border:1px solid rgba(255,246,229,0.14);box-shadow:0 8px 24px rgba(10,12,18,0.38),0 1px 0 rgba(255,246,229,0.06) inset;color:#FFF6E5;font-size:12px;font-weight:500;letter-spacing:.01em;transition:transform 260ms cubic-bezier(.22,1,.36,1),opacity 220ms ease,border-color 220ms ease,box-shadow 220ms ease;user-select:none;}
+      .island[data-visible="true"]{opacity:1;transform:translateX(-50%) translateY(0) scale(1);pointer-events:auto;}
+      .island[data-tone="active"]{border-color:rgba(98,198,210,0.45);}
+      .island[data-tone="done"]{border-color:rgba(16,185,129,0.52);}
+      .island[data-tone="paused"]{border-color:rgba(245,158,11,0.58);box-shadow:0 8px 24px rgba(245,158,11,0.18),0 1px 0 rgba(255,246,229,0.08) inset;}
+      .island[data-tone="warn"]{border-color:rgba(239,68,68,0.62);}
+      .island-avatar{width:22px;height:22px;flex-shrink:0;display:flex;align-items:center;justify-content:center;position:relative;}
+      .island-dot{position:absolute;right:-1px;bottom:-1px;width:7px;height:7px;border-radius:999px;background:#62C6D2;border:1.5px solid #1C1F26;transition:background 180ms ease;}
+      .island[data-tone="done"] .island-dot{background:#10B981;}
+      .island[data-tone="paused"] .island-dot{background:#F59E0B;}
+      .island[data-tone="warn"] .island-dot{background:#EF4444;}
+      .island-body{display:flex;flex-direction:column;justify-content:center;gap:3px;min-width:0;flex:1;}
+      .island-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px;line-height:1.15;color:#FFF6E5;}
+      .island-prog{display:none;height:3px;width:100%;min-width:110px;border-radius:999px;background:rgba(255,246,229,0.14);overflow:hidden;}
+      .island-prog[data-active="true"]{display:block;}
+      .island-prog-fill{height:100%;width:100%;border-radius:999px;background:linear-gradient(90deg,#62C6D2,#16B9E6);transform-origin:left center;transform:scaleX(0);will-change:transform;transition:transform 140ms ease-out;}
+      .island-actions{display:flex;align-items:center;gap:3px;flex-shrink:0;margin-left:2px;padding-left:6px;border-left:1px solid rgba(255,246,229,0.12);}
+      .island-btn{width:24px;height:24px;border:none;border-radius:999px;background:transparent;color:rgba(255,246,229,0.82);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background 140ms ease,color 140ms ease,transform 100ms ease;}
+      .island-btn:hover{background:rgba(255,246,229,0.13);color:#FFF6E5;}
+      .island-btn:active{transform:scale(0.92);}
+      .island-btn[data-active="true"]{background:rgba(245,158,11,0.22);color:#FBBF24;}
+      .island-btn.danger:hover{background:rgba(239,68,68,0.24);color:#FCA5A5;}
+      .stage[data-human-yield="true"] .cursor{opacity:0.52 !important;transition:opacity 120ms ease;}
+      .stage[data-human-yield="true"] .dango-paws{opacity:0.2;transform:scale(0.75);}
+      .dango-svg{width:58px;height:58px;flex-shrink:0;overflow:visible;filter:drop-shadow(0 4px 8px rgba(24,18,28,0.28));}
+      .dango-paws{transition:transform 140ms cubic-bezier(.22,1,.36,1),opacity 140ms ease;}
+      .highlight{position:${posMode};left:0;top:0;border-radius:8px;pointer-events:none;display:none;will-change:transform;transition:transform 80ms ease-out,opacity 120ms ease-out;}
+      .vf-corner{position:absolute;width:14px;height:14px;pointer-events:none;box-sizing:border-box;}
+      .vf-tl{top:-3px;left:-3px;border-top:2.5px solid var(--vf-c,#62C6D2);border-left:2.5px solid var(--vf-c,#62C6D2);border-top-left-radius:4px;filter:drop-shadow(0 0 1.2px #392735);}
+      .vf-tr{top:-3px;right:-3px;border-top:2.5px solid var(--vf-c,#62C6D2);border-right:2.5px solid var(--vf-c,#62C6D2);border-top-right-radius:4px;filter:drop-shadow(0 0 1.2px #392735);}
+      .vf-bl{bottom:-3px;left:-3px;border-bottom:2.5px solid var(--vf-c,#62C6D2);border-left:2.5px solid var(--vf-c,#62C6D2);border-bottom-left-radius:4px;filter:drop-shadow(0 0 1.2px #392735);}
+      .vf-br{bottom:-3px;right:-3px;border-bottom:2.5px solid var(--vf-c,#62C6D2);border-right:2.5px solid var(--vf-c,#62C6D2);border-bottom-right-radius:4px;filter:drop-shadow(0 0 1.2px #392735);}
+      .vf-pip{position:absolute;top:-5px;left:-5px;width:4.5px;height:4.5px;border-radius:1.5px;background:#FFF6E5;border:1.2px solid #392735;}
       .cursor{position:${posMode};left:0;top:0;will-change:transform,opacity;pointer-events:none;}
       .voxy-wrap{position:relative;width:54px;height:54px;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;}
       .custom-fx-layer{position:absolute;left:50%;top:50%;width:180px;height:180px;transform:translate(-50%,-50%);overflow:visible;pointer-events:none;}
@@ -1207,28 +1919,38 @@ export class BrowserSwarmOverlay {
       .pill{position:absolute;left:50%;top:32px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:calc(3.5px * var(--font-scale,1)) calc(10px * var(--font-scale,1)) calc(4.5px * var(--font-scale,1));border-radius:999px;background:var(--pill-bg,rgba(8,13,24,0.90));backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--c) 62%,rgba(255,255,255,0.16));box-shadow:0 4px 12px rgba(4,8,18,0.44);color:var(--pill-fg,#EFF7FC);font-size:calc(11.5px * var(--font-scale,1));font-weight:600;white-space:nowrap;}
       .pill-dot{width:6px;height:6px;border-radius:999px;background:var(--c);flex-shrink:0;}
       .bar{position:absolute;left:12px;right:12px;bottom:2px;height:2px;border-radius:2px;background:rgba(255,255,255,.14);overflow:hidden;display:none;}
-      .bar-fill{height:100%;background:var(--c);border-radius:2px;width:0%;}
+      .bar-fill{height:100%;width:100%;background:var(--c);border-radius:2px;transform-origin:left center;transform:scaleX(0);}
       .detail{position:absolute;left:50%;top:-38px;transform:translate(-50%,-100%);padding:3px 10px;border-radius:999px;background:rgba(8,13,24,0.92);backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--c) 56%,rgba(255,255,255,0.15));box-shadow:0 4px 12px rgba(4,8,18,0.42);color:#EFF7FC;font-size:calc(10.5px * var(--font-scale,1));font-weight:500;white-space:nowrap;display:none;}
-      .highlight{position:${posMode};border-radius:8px;pointer-events:none;display:none;transition:all 80ms ease-out;}
-      .voxel-burst{position:${posMode};width:7px;height:7px;border-radius:2px;background:var(--c);pointer-events:none;animation:voxelPop .48s cubic-bezier(.2,.8,.3,1) forwards;}
+      .voxel-burst{position:${posMode};left:0;top:0;width:7px;height:7px;border-radius:2px;background:var(--c);pointer-events:none;will-change:transform,opacity;animation:voxelPop .48s cubic-bezier(.2,.8,.3,1) forwards;}
       .voxel-burst[data-kind="rings"]{width:16px;height:16px;border-radius:999px;background:transparent;border:2px solid var(--c);animation:ringPop .52s ease-out forwards;}
       .voxel-burst[data-kind="sparks"]{width:9px;height:2.5px;border-radius:2px;}
-      .voxel-burst[data-kind="stars"]{width:8px;height:8px;border-radius:1px;transform:rotate(45deg);}
-      @keyframes voxelPop{from{transform:translate(-50%,-50%) scale(1);opacity:1}to{transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(.2);opacity:0}}
-      @keyframes ringPop{from{transform:translate(-50%,-50%) scale(.7);opacity:.95}to{transform:translate(-50%,-50%) scale(3.2);opacity:0}}
-      `;
+      .voxel-burst[data-kind="stars"]{width:8px;height:8px;border-radius:1px;}
+      .stage[data-perf-tier="balanced"] .pill,.stage[data-perf-tier="balanced"] .detail,.stage[data-perf-tier="lite"] .pill,.stage[data-perf-tier="lite"] .detail,.stage[data-perf-tier="reduced"] .pill,.stage[data-perf-tier="reduced"] .detail{backdrop-filter:none;-webkit-backdrop-filter:none;}
+      .stage[data-perf-tier="balanced"] .frame-border[data-visible="true"],.stage[data-perf-tier="lite"] .frame-border[data-visible="true"],.stage[data-perf-tier="reduced"] .frame-border[data-visible="true"]{animation:none;opacity:.82;}
+      .stage[data-perf-tier="lite"] .hud,.stage[data-perf-tier="lite"] .island,.stage[data-perf-tier="reduced"] .hud,.stage[data-perf-tier="reduced"] .island{backdrop-filter:none;-webkit-backdrop-filter:none;}
+      .stage[data-perf-tier="lite"] .dango-svg,.stage[data-perf-tier="lite"] .voxy-svg,.stage[data-perf-tier="lite"] .custom-sprite,.stage[data-perf-tier="lite"] .atlas-sprite,.stage[data-perf-tier="lite"] .vf-corner,.stage[data-perf-tier="reduced"] .dango-svg,.stage[data-perf-tier="reduced"] .voxy-svg,.stage[data-perf-tier="reduced"] .custom-sprite,.stage[data-perf-tier="reduced"] .atlas-sprite,.stage[data-perf-tier="reduced"] .vf-corner{filter:none;}
+      .stage[data-perf-tier="lite"] .aura,.stage[data-perf-tier="lite"] .wait-dots span,.stage[data-perf-tier="reduced"] .aura,.stage[data-perf-tier="reduced"] .wait-dots span{animation:none !important;}
+      .stage[data-perf-tier="reduced"] .highlight,.stage[data-perf-tier="reduced"] .island,.stage[data-perf-tier="reduced"] .custom-sprite,.stage[data-perf-tier="reduced"] .dango-paws{transition:none !important;}
+      .stage[data-perf-tier="reduced"] .custom-fx-layer{display:none;}
+      @keyframes voxelPop{from{transform:translate3d(calc(var(--bx,0px) - 50%),calc(var(--by,0px) - 50%),0) scale(1);opacity:1}to{transform:translate3d(calc(var(--bx,0px) - 50% + var(--dx)),calc(var(--by,0px) - 50% + var(--dy)),0) scale(.2);opacity:0}}
+      @keyframes ringPop{from{transform:translate3d(calc(var(--bx,0px) - 50%),calc(var(--by,0px) - 50%),0) scale(.7);opacity:.95}to{transform:translate3d(calc(var(--bx,0px) - 50%),calc(var(--by,0px) - 50%),0) scale(3.2);opacity:0}}
+    `;
       shadow.append(style, svgLayer, stage);
       this.shadow = shadow;
     }
     (this.mountContainer || document.documentElement || document.body).appendChild(host);
 
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
     if (this.mountContainer && typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => this.handleStageResized());
-      this.resizeObserver.observe(this.mountContainer);
-    }
-    if (typeof window !== "undefined") {
-      this.windowResizeHandler = () => this.handleStageResized();
-      window.addEventListener("resize", this.windowResizeHandler);
+      try {
+        this.resizeObserver.observe(this.mountContainer, { box: "border-box" });
+      } catch {
+        this.resizeObserver.observe(this.mountContainer);
+      }
     }
 
     this.host = host;
@@ -1236,17 +1958,103 @@ export class BrowserSwarmOverlay {
     this.svgLayer = svgLayer;
     this.frameBorder = frameBorder;
     this.hudBadge = hud;
+    this.islandEl = island;
+    this.islandDotEl = island.querySelector<HTMLSpanElement>(".island-dot");
+    this.islandTextEl = island.querySelector<HTMLSpanElement>(".island-text");
+    this.islandProgWrap = island.querySelector<HTMLDivElement>(".island-prog");
+    this.islandProgFill = island.querySelector<HTMLDivElement>(".island-prog-fill");
+    this.islandPauseBtn = pauseBtn;
+    // Invalidate mount-scoped DOM caches before populating replacement nodes.
+    this.lastFontScaleStr = "";
+    this.lastSkinPrimary = "";
+    this.lastSkinSecondary = "";
+    this.lastIslandText = "";
+    this.lastIslandProgActive = "";
+    this.lastIslandProgTransform = "";
+    this.lastIslandPausedAttr = "";
+    this.syncPerfTierAttr();
+    this.bindLifecycleHooks();
     this.syncThemeVars();
+    this.updateIsland();
     return true;
+  }
+
+  private bindLifecycleHooks(): void {
+    if (this.lifecycleHooksBound) return;
+    this.lifecycleHooksBound = true;
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      this.visibilityChangeHandler = () => {
+        if (document.hidden) {
+          this.stopLoopTimers();
+        } else if (this.cursors.size > 0) {
+          this.lastTick = performance.now();
+          this.lastRafAt = this.lastTick;
+          this.requestRepaintIfDue(this.lastTick);
+          this.ensureLoop();
+        }
+      };
+      document.addEventListener("visibilitychange", this.visibilityChangeHandler);
+    }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      this.windowResizeHandler = () => {
+        this.handleStageResized();
+      };
+      window.addEventListener("resize", this.windowResizeHandler);
+    }
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+      this.tierController.configure({ prefersReducedMotion: mql.matches });
+      this.syncPerfTierAttr();
+      if (typeof mql.addEventListener === "function") {
+        this.reducedMotionMql = mql;
+        this.reducedMotionHandler = (ev) => {
+          this.tierController.configure({ prefersReducedMotion: ev.matches });
+          this.syncPerfTierAttr();
+          if (this.cursors.size > 0) {
+            this.requestRepaintIfDue(performance.now());
+            this.ensureLoop();
+          }
+        };
+        mql.addEventListener("change", this.reducedMotionHandler);
+      }
+    }
+  }
+
+  private requestRepaintIfDue(now: number): void {
+    const minIntervalMs = 1000 / this.tierController.getState().targetFps;
+    if (this.lastRenderAt === 0 || now - this.lastRenderAt >= minIntervalMs * 0.9) {
+      this.needsImmediatePaint = true;
+    }
+  }
+
+  private stopLoopTimers(): void {
+    if (this.rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.rafId);
+    }
+    this.rafId = null;
+    if (this.wakeTimer !== null) {
+      clearTimeout(this.wakeTimer);
+      this.wakeTimer = null;
+    }
   }
 
   private syncThemeVars(): void {
     if (!this.stage) return;
     const { fontScale } = this.computeAdaptiveScales();
     const borderPrimary = this.activeBorderColor ?? this.skin.palette.primary;
-    this.stage.style.setProperty("--skin-primary", borderPrimary);
-    this.stage.style.setProperty("--skin-secondary", this.skin.palette.secondary);
-    this.stage.style.setProperty("--font-scale", fontScale.toFixed(3));
+    const fontScaleStr = fontScale.toFixed(3);
+    if (this.lastSkinPrimary !== borderPrimary) {
+      this.lastSkinPrimary = borderPrimary;
+      this.stage.style.setProperty("--skin-primary", borderPrimary);
+    }
+    if (this.lastSkinSecondary !== this.skin.palette.secondary) {
+      this.lastSkinSecondary = this.skin.palette.secondary;
+      this.stage.style.setProperty("--skin-secondary", this.skin.palette.secondary);
+    }
+    if (this.lastFontScaleStr !== fontScaleStr) {
+      this.lastFontScaleStr = fontScaleStr;
+      this.stage.style.setProperty("--font-scale", fontScaleStr);
+    }
   }
 
   public push(event: SwarmCursorEvent): void {
@@ -1326,15 +2134,21 @@ export class BrowserSwarmOverlay {
       : null;
     if (event.look_at) {
       state.lookAt = resolveCoords(event.space, event.look_at[0], event.look_at[1], bounds);
-    } else if (rayTarget) {
+      state.rawLookAt = event.look_at;
+      state.gazeSpace = event.space;
+    } else if (rayTarget && event.click_ray_target) {
       state.lookAt = rayTarget;
+      state.rawLookAt = event.click_ray_target;
+      state.gazeSpace = event.space;
+    } else if (state.lookAt === null) {
+      state.rawLookAt = null;
+      state.gazeSpace = undefined;
     }
     state.tx = tx;
     state.ty = ty;
     state.rawSpace = event.space;
     state.rawX = event.x;
     state.rawY = event.y;
-    state.rawLookAt = event.look_at ?? event.click_ray_target ?? null;
     state.ttlMs = ttlMs;
     state.lastEventAt = now;
     if (freshlySpawned) {
@@ -1366,6 +2180,8 @@ export class BrowserSwarmOverlay {
         const [ex, ey] = resolveCoords(event.space, last[0], last[1], bounds);
         state.tx = ex;
         state.ty = ey;
+        state.rawX = last[0];
+        state.rawY = last[1];
       }
     }
     state.root.style.setProperty("--c", color);
@@ -1375,32 +2191,50 @@ export class BrowserSwarmOverlay {
     this.applyVisualSignal(state);
 
     if (event.highlight_rect) {
+      state.rawHighlightRect = event.highlight_rect;
       const [rx, ry, rw, rh] = event.highlight_rect;
       const [hx, hy] = resolveCoords(event.space, rx, ry, bounds);
       const [hw, hh] =
         event.space === "window_px" || event.space === "screen_px"
           ? [rw, rh]
           : [rw * bounds.width, rh * bounds.height];
-      const glow =
-        tool === "type" || event.signal?.impression === "type"
-          ? `box-shadow:0 0 18px ${color}88,inset 0 0 12px ${color}33;`
-          : `box-shadow:0 0 10px ${color}44;`;
-      state.highlightEl.style.cssText = `display:block;left:${hx}px;top:${hy}px;width:${hw}px;height:${hh}px;border:2px solid ${color};background:${color}1a;${glow}`;
+      const pad = 4;
+      state.highlightEl.style.setProperty("--vf-c", color);
+      state.highlightEl.style.display = "block";
+      state.highlightEl.style.transform = `translate3d(${(hx - pad).toFixed(1)}px, ${(hy - pad).toFixed(1)}px, 0)`;
+      state.highlightEl.style.width = `${Math.max(12, hw + pad * 2)}px`;
+      state.highlightEl.style.height = `${Math.max(12, hh + pad * 2)}px`;
+      if (this.skin.body_shape !== "fold_dango" && this.skin.body_shape !== "minimal_reticle") {
+        state.highlightEl.style.background = `${color}14`;
+      } else {
+        state.highlightEl.style.background = "transparent";
+      }
     } else {
+      state.rawHighlightRect = null;
       state.highlightEl.style.display = "none";
+    }
+    if (
+      tool === "click" ||
+      tool === "type" ||
+      event.signal?.impression === "click" ||
+      event.signal?.impression === "type"
+    ) {
+      state.tapAt = now;
     }
 
     if (event.rubber_band_from) {
+      state.rawRubberBandFrom = event.rubber_band_from;
       const [ax, ay] = resolveCoords(event.space, event.rubber_band_from[0], event.rubber_band_from[1], bounds);
       state.lineEl.setAttribute("x1", String(ax));
       state.lineEl.setAttribute("y1", String(ay));
       state.lineEl.setAttribute("stroke", color);
       state.lineEl.style.display = "block";
     } else {
+      state.rawRubberBandFrom = null;
       state.lineEl.style.display = "none";
     }
 
-    if (rayTarget) {
+    if (rayTarget && this.skin.body_shape !== "fold_dango" && this.skin.body_shape !== "minimal_reticle") {
       this.spawnClickLaserRay(state.tx, state.ty, rayTarget[0], rayTarget[1], color);
     }
     if (typeof event.hold_progress === "number" || event.signal?.impression === "hold") {
@@ -1424,11 +2258,13 @@ export class BrowserSwarmOverlay {
       this.spawnVoxelBurst(bx, by, color);
     }
 
+    this.requestRepaintIfDue(now);
     this.updateHud();
     this.ensureLoop();
   }
 
   public clear(): void {
+    this.stopLoopTimers();
     for (const id of [...this.cursors.keys()]) {
       this.removeCursor(id);
     }
@@ -1555,6 +2391,50 @@ export class BrowserSwarmOverlay {
       const ringHtml = this.skin.sprites?.accent_ring === false ? "" : `<div class="sprite-ring"></div>`;
       customSpriteDims = { sizePx, src: customSpriteSrc };
       bodyHtml = `${ringHtml}<img class="custom-sprite" alt=""/>`;
+    } else if (shape === "minimal_reticle") {
+      bodyHtml = `<div class="minimal-dot" style="width:10px;height:10px;border-radius:999px;background:#FFF6E5;border:2px solid #392735;box-shadow:0 0 0 2px var(--c);"></div>`;
+    } else if (shape === "fold_dango") {
+      // Desktop-unified Fold Dango (Milk Seed) exact paths from voxy-family.v1.json
+      bodyHtml = `
+        <svg class="dango-svg" width="58" height="58" viewBox="0 0 64 64" fill="none">
+          <g transform="translate(32,33) scale(20)">
+            <path transform="translate(-0.07,0.08)" d="M -0.90 -0.07 C -0.85 -0.61 -0.50 -0.92 -0.04 -0.94 C 0.48 -0.98 0.82 -0.62 0.90 -0.12 C 1.02 0.06 1.06 0.32 0.94 0.54 C 0.75 0.85 0.39 0.96 -0.02 0.95 C -0.45 0.97 -0.84 0.84 -0.97 0.55 C -1.09 0.33 -1.03 0.06 -0.90 -0.07 Z" fill="#392735" opacity="0.22"/>
+            <path d="M -0.90 -0.07 C -0.85 -0.61 -0.50 -0.92 -0.04 -0.94 C 0.48 -0.98 0.82 -0.62 0.90 -0.12 C 1.02 0.06 1.06 0.32 0.94 0.54 C 0.75 0.85 0.39 0.96 -0.02 0.95 C -0.45 0.97 -0.84 0.84 -0.97 0.55 C -1.09 0.33 -1.03 0.06 -0.90 -0.07 Z" fill="#FFF6E5" stroke="#392735" stroke-width="0.075" stroke-linejoin="round"/>
+            <ellipse cx="-0.41" cy="0.305" rx="0.105" ry="0.055" fill="#EFAEAA" opacity="0.88"/>
+            <ellipse cx="0.41" cy="0.305" rx="0.105" ry="0.055" fill="#EFAEAA" opacity="0.88"/>
+            <g class="eyes-open">
+              <g class="pupils">
+                <ellipse cx="-0.29" cy="0.115" rx="0.13" ry="0.17" fill="#392735"/>
+                <ellipse cx="0.29" cy="0.115" rx="0.13" ry="0.17" fill="#392735"/>
+                <circle cx="-0.255" cy="0.063" r="0.042" fill="#FFFFFF"/>
+                <circle cx="0.325" cy="0.063" r="0.042" fill="#FFFFFF"/>
+              </g>
+            </g>
+            <g class="eyes-happy" style="display:none">
+              <path d="M -0.40 0.14 Q -0.29 0.00 -0.18 0.14" stroke="#392735" stroke-width="0.085" stroke-linecap="round" fill="none"/>
+              <path d="M 0.18 0.14 Q 0.29 0.00 0.40 0.14" stroke="#392735" stroke-width="0.085" stroke-linecap="round" fill="none"/>
+            </g>
+            <g class="eyes-warn" style="display:none">
+              <path d="M -0.38 0.04 L -0.21 0.12 L -0.38 0.20" stroke="#F59E0B" stroke-width="0.085" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+              <path d="M 0.38 0.04 L 0.21 0.12 L 0.38 0.20" stroke="#F59E0B" stroke-width="0.085" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            </g>
+            <g class="eyes-sleep" style="display:none">
+              <line x1="-0.39" y1="0.13" x2="-0.19" y2="0.13" stroke="#392735" stroke-width="0.08" stroke-linecap="round"/>
+              <line x1="0.19" y1="0.13" x2="0.39" y2="0.13" stroke="#392735" stroke-width="0.08" stroke-linecap="round"/>
+            </g>
+            <path d="M -0.115 0.31 Q -0.045 0.375 0.035 0.31" stroke="#392735" stroke-width="0.065" stroke-linecap="round" fill="none"/>
+            <g transform="translate(0.56,-0.67)">
+              <path d="M -0.035 0.105 L 0.215 -0.115 Q 0.30 -0.13 0.235 -0.035 L 0.11 0.07 L 0.30 0.105 L 0.265 0.235 L 0.075 0.155 Z" fill="#465785" stroke="#392735" stroke-width="0.06" stroke-linejoin="round"/>
+              <path d="M -0.22 0.025 L 0.08 -0.25 Q 0.12 -0.28 0.15 -0.24 L 0.25 -0.115 Q 0.27 -0.085 0.23 -0.055 L -0.065 0.195 Z" fill="var(--c,#62C6D2)" stroke="#392735" stroke-width="0.065" stroke-linejoin="round"/>
+              <rect x="-0.102" y="-0.02" width="0.115" height="0.115" rx="0.02" transform="rotate(-39 -0.05 0.032)" fill="#E9AD55" stroke="#392735" stroke-width="0.042"/>
+            </g>
+            <g class="dango-paws">
+              <circle class="dango-paw-l" cx="-1.12" cy="0.48" r="0.20" fill="#FFFEF8" stroke="#392735" stroke-width="0.07"/>
+              <circle class="dango-paw-r" cx="1.12" cy="0.48" r="0.20" fill="#FFFEF8" stroke="#392735" stroke-width="0.07"/>
+            </g>
+          </g>
+        </svg>
+      `;
     } else {
       const shapeMarkup =
         shape === "hexie_protocol"
@@ -1665,11 +2545,15 @@ export class BrowserSwarmOverlay {
 
     const highlightEl = document.createElement("div");
     highlightEl.className = "highlight";
+    highlightEl.innerHTML =
+      '<span class="vf-corner vf-tl"></span><span class="vf-corner vf-tr"></span><span class="vf-corner vf-bl"></span><span class="vf-corner vf-br"></span><span class="vf-pip"></span>';
     const lineEl = document.createElementNS("http://www.w3.org/2000/svg", "line");
     lineEl.setAttribute("stroke-width", "1.8");
     lineEl.setAttribute("stroke-dasharray", "6 5");
     lineEl.style.display = "none";
 
+    const initRootT = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) rotate(0.0deg)`;
+    root.style.transform = initRootT;
     this.stage!.append(highlightEl, root);
     this.svgLayer!.appendChild(lineEl);
 
@@ -1721,6 +2605,9 @@ export class BrowserSwarmOverlay {
       auraEl: root.querySelector(".aura")!,
       fxBgSvg: root.querySelector<SVGSVGElement>(".custom-fx-bg")!,
       fxFgSvg: root.querySelector<SVGSVGElement>(".custom-fx-fg")!,
+      pawLeftEl: root.querySelector<SVGCircleElement>(".dango-paw-l"),
+      pawRightEl: root.querySelector<SVGCircleElement>(".dango-paw-r"),
+      tapAt: 0,
       waitDotsEl: root.querySelector(".wait-dots")!,
       pillEl: root.querySelector(".pill")!,
       pillText: root.querySelector(".pill-text")!,
@@ -1729,12 +2616,66 @@ export class BrowserSwarmOverlay {
       detailEl: root.querySelector(".detail")!,
       highlightEl,
       lineEl,
+      fxBgKey: "",
+      fxBgNodes: [],
+      fxFgKey: "",
+      fxFgNodes: [],
+      lastRootTransform: initRootT,
+      lastRootOpacity: "",
+      lastWrapTransform: "",
+      lastSubdRx: "",
+      lastEyeTransform: "",
+      lastPupilTransform: "",
+      lastPawRx: "",
+      lastPawRy: "",
+      lastPawLx: "",
+      lastPawLy: "",
+      lastPillText: "",
+      lastProgressDisplay: "",
+      lastProgressTransform: "",
+      lastDetailDisplay: "",
+      lastDetailText: "",
+      lastDetailOpacity: "",
+      lastLineX2: "",
+      lastLineY2: "",
+      lastAtlasBgPos: "",
+      lastAtlasTransform: "",
+      lastSpriteTransform: "",
+      lastWaitDotsActive: "",
     };
+  }
+
+  private maxActiveBurstsForTier(): number {
+    switch (this.tierController.getState().resolved) {
+      case "reduced":
+        return 0;
+      case "lite":
+        return 2;
+      case "balanced":
+        return 8;
+      default:
+        return 16;
+    }
+  }
+
+  private appendTransientBurst(el: HTMLElement, durationMs: number): void {
+    if (!this.stage) return;
+    if (this.activeBurstCount >= this.maxActiveBurstsForTier()) return;
+    this.activeBurstCount += 1;
+    this.stage.appendChild(el);
+    const timer = setTimeout(() => {
+      this.burstTimers.delete(timer);
+      el.remove();
+      this.activeBurstCount = Math.max(0, this.activeBurstCount - 1);
+    }, durationMs);
+    this.burstTimers.add(timer);
   }
 
   /** Declarative click / extract / celebration burst respecting `effects.click_burst` & `motion.celebrate_animation`. */
   private spawnVoxelBurst(x: number, y: number, color: string, celebrate = false): void {
     if (!this.stage) return;
+    const tier = this.tierController.getState().resolved;
+    if (tier === "reduced") return;
     const burstKind = celebrate
       ? this.skin.motion?.celebrate_animation === "none"
         ? "none"
@@ -1746,29 +2687,24 @@ export class BrowserSwarmOverlay {
       : (this.skin.effects?.click_burst ?? "voxels");
     if (burstKind === "none") return;
 
+    if (tier === "lite" || burstKind === "rings") {
+      this.spawnRing(x, y, color);
+      return;
+    }
+
     const palette =
       this.skin.effects?.celebrate_colors && this.skin.effects.celebrate_colors.length > 0
         ? this.skin.effects.celebrate_colors
         : [color, this.skin.palette.success ?? "#34D399", this.skin.palette.eye];
 
-    if (burstKind === "rings") {
-      const ring = document.createElement("div");
-      ring.className = "voxel-burst";
-      ring.dataset.kind = "rings";
-      ring.style.setProperty("--c", color);
-      ring.style.left = `${x}px`;
-      ring.style.top = `${y}px`;
-      this.stage.appendChild(ring);
-      setTimeout(() => ring.remove(), 560);
-      return;
-    }
-
-    const count = celebrate
+    const rawCount = celebrate
       ? Math.max(0, Math.min(12, this.skin.effects?.celebrate_count ?? 6))
       : burstKind === "sparks"
         ? 6
         : 4;
+    const count = tier === "balanced" ? Math.min(4, rawCount) : rawCount;
     for (let idx = 0; idx < count; idx += 1) {
+      if (this.activeBurstCount >= this.maxActiveBurstsForTier()) break;
       const ang = (idx / Math.max(1, count)) * Math.PI * 2 + 0.45;
       const dist = celebrate ? 32 : 22;
       const dx = Math.cos(ang) * dist;
@@ -1779,23 +2715,21 @@ export class BrowserSwarmOverlay {
       px.style.setProperty("--c", celebrate ? (palette[idx % palette.length] ?? color) : color);
       px.style.setProperty("--dx", `${dx.toFixed(1)}px`);
       px.style.setProperty("--dy", `${dy.toFixed(1)}px`);
-      px.style.left = `${x}px`;
-      px.style.top = `${y}px`;
-      this.stage.appendChild(px);
-      setTimeout(() => px.remove(), 560);
+      px.style.setProperty("--bx", `${x.toFixed(1)}px`);
+      px.style.setProperty("--by", `${y.toFixed(1)}px`);
+      this.appendTransientBurst(px, 560);
     }
   }
 
   private spawnRing(x: number, y: number, color: string): void {
-    if (!this.stage) return;
+    if (!this.stage || this.tierController.getState().resolved === "reduced") return;
     const ring = document.createElement("div");
     ring.className = "voxel-burst";
     ring.dataset.kind = "rings";
     ring.style.setProperty("--c", color);
-    ring.style.left = `${x}px`;
-    ring.style.top = `${y}px`;
-    this.stage.appendChild(ring);
-    setTimeout(() => ring.remove(), 560);
+    ring.style.setProperty("--bx", `${x.toFixed(1)}px`);
+    ring.style.setProperty("--by", `${y.toFixed(1)}px`);
+    this.appendTransientBurst(ring, 560);
   }
 
   private spawnClickLaserRay(x1: number, y1: number, x2: number, y2: number, color: string): void {
@@ -1824,10 +2758,12 @@ export class BrowserSwarmOverlay {
 
     this.svgLayer.append(halo, core);
     this.spawnRing(x2, y2, color);
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      this.transientTimers.delete(timer);
       halo.remove();
       core.remove();
     }, 500);
+    this.transientTimers.add(timer);
   }
 
   private spawnHoldChargeRing(x: number, y: number, progress: number, color: string): void {
@@ -1845,7 +2781,11 @@ export class BrowserSwarmOverlay {
     circle.setAttribute("stroke-dasharray", `${(circ * progress).toFixed(1)} ${circ.toFixed(1)}`);
     circle.setAttribute("transform", `rotate(-90 ${x} ${y})`);
     this.svgLayer.appendChild(circle);
-    setTimeout(() => circle.remove(), 520);
+    const timer = setTimeout(() => {
+      this.transientTimers.delete(timer);
+      circle.remove();
+    }, 520);
+    this.transientTimers.add(timer);
   }
 
   private beginExitCursor(id: string): void {
@@ -1865,17 +2805,30 @@ export class BrowserSwarmOverlay {
     }
   }
 
-  private renderCustomFxForCursor(c: CursorState, nowSec: number, vfxScale: number): void {
+  private renderCustomFxForCursor(
+    c: CursorState,
+    nowSec: number,
+    vfxScale: number,
+    tier: ResolvedPerformanceTier,
+  ): boolean {
     const bg = c.fxBgSvg;
     const fg = c.fxFgSvg;
-    if (vfxScale <= 0.01 || c.lifecycle === "exiting") {
-      if (bg.childElementCount > 0) bg.replaceChildren();
-      if (fg.childElementCount > 0) fg.replaceChildren();
-      return;
+    if (vfxScale <= 0.01 || c.lifecycle === "exiting" || tier === "reduced") {
+      if (c.fxBgKey !== "" || bg.childElementCount > 0) {
+        c.fxBgKey = "";
+        c.fxBgNodes = [];
+        bg.replaceChildren();
+      }
+      if (c.fxFgKey !== "" || fg.childElementCount > 0) {
+        c.fxFgKey = "";
+        c.fxFgNodes = [];
+        fg.replaceChildren();
+      }
+      return false;
     }
     const imp = c.signal?.impression;
     const elements: Array<ReturnType<typeof normalizeCustomElement>> = [];
-    if (this.skin.fx_layers?.length) {
+    if (tier !== "lite" && this.skin.fx_layers?.length) {
       for (const spec of this.skin.fx_layers) {
         if (spec.element && fxLayerMatches(spec, imp, c.mood)) {
           elements.push(normalizeCustomElement(spec.element));
@@ -1886,173 +2839,258 @@ export class BrowserSwarmOverlay {
       elements.push(el);
     }
     if (elements.length === 0) {
-      if (bg.childElementCount > 0) bg.replaceChildren();
-      if (fg.childElementCount > 0) fg.replaceChildren();
-      return;
+      if (c.fxBgKey !== "" || bg.childElementCount > 0) {
+        c.fxBgKey = "";
+        c.fxBgNodes = [];
+        bg.replaceChildren();
+      }
+      if (c.fxFgKey !== "" || fg.childElementCount > 0) {
+        c.fxFgKey = "";
+        c.fxFgNodes = [];
+        fg.replaceChildren();
+      }
+      return false;
     }
 
     const ns = "http://www.w3.org/2000/svg";
-    const bgFrag = document.createDocumentFragment();
-    const fgFrag = document.createDocumentFragment();
-    const baseUnit = 23 * vfxScale;
-
+    const bgSpecs: typeof elements = [];
+    const fgSpecs: typeof elements = [];
+    let bgKey = "";
+    let fgKey = "";
     for (const el of elements) {
-      const target = el.layer === "background" ? bgFrag : fgFrag;
-      const col = el.color ?? c.color;
-      const t = nowSec * el.speed;
-      const rad = baseUnit * el.radius_ratio;
-      const cx = el.offset[0] * baseUnit;
-      const cy = el.offset[1] * baseUnit;
-      let mScale = 1.0;
-      let mAlpha = 1.0;
-      let phase = 0.0;
-      if (el.motion === "pulse") {
-        const s = 0.5 + 0.5 * Math.sin(t);
-        mScale = 0.88 + 0.24 * s;
-        mAlpha = 0.55 + 0.45 * s;
-        phase = s;
-      } else if (el.motion === "orbit") {
-        mAlpha = 0.92;
-        phase = t;
-      } else if (el.motion === "rise") {
-        phase = (t * 0.42) % 1;
-        mAlpha = Math.max(0, Math.min(1, 1 - phase * 0.82));
-      } else if (el.motion === "sweep") {
-        phase = (t * 0.48) % 1;
-        mAlpha = 0.85;
-      } else if (el.motion === "flash") {
-        const on = Math.sin(t * 2.5) > 0 ? 1.0 : 0.22;
-        mScale = 1.0 + 0.08 * on;
-        mAlpha = on;
-        phase = on;
-      }
-      const op = Math.max(0, Math.min(1, el.opacity * mAlpha));
-      const count = Math.max(1, el.count);
-
-      if (el.shape === "ring" || el.shape === "halo") {
-        if (el.shape === "halo") {
-          const glow = document.createElementNS(ns, "circle");
-          glow.setAttribute("cx", cx.toFixed(1));
-          glow.setAttribute("cy", cy.toFixed(1));
-          glow.setAttribute("r", (rad * mScale).toFixed(1));
-          glow.setAttribute("stroke", col);
-          glow.setAttribute("stroke-width", (4.5 * vfxScale).toFixed(1));
-          glow.setAttribute("stroke-opacity", (op * 0.32).toFixed(2));
-          target.appendChild(glow);
-        }
-        const ring = document.createElementNS(ns, "circle");
-        ring.setAttribute("cx", cx.toFixed(1));
-        ring.setAttribute("cy", cy.toFixed(1));
-        ring.setAttribute("r", (rad * mScale).toFixed(1));
-        ring.setAttribute("stroke", col);
-        ring.setAttribute("stroke-width", (1.8 * vfxScale).toFixed(1));
-        ring.setAttribute("stroke-opacity", op.toFixed(2));
-        target.appendChild(ring);
-      } else if (el.shape === "scanline") {
-        const sweepY =
-          el.motion === "sweep" ? (phase * 2 - 1) * rad * 0.72 : Math.sin(t) * rad * 0.65;
-        const line = document.createElementNS(ns, "line");
-        line.setAttribute("x1", (cx - rad * 0.88).toFixed(1));
-        line.setAttribute("x2", (cx + rad * 0.88).toFixed(1));
-        line.setAttribute("y1", (cy + sweepY).toFixed(1));
-        line.setAttribute("y2", (cy + sweepY).toFixed(1));
-        line.setAttribute("stroke", col);
-        line.setAttribute("stroke-width", (2.0 * vfxScale).toFixed(1));
-        line.setAttribute("stroke-opacity", op.toFixed(2));
-        target.appendChild(line);
-      } else if (el.shape === "badge_dot") {
-        const dot = document.createElementNS(ns, "circle");
-        dot.setAttribute("cx", cx.toFixed(1));
-        dot.setAttribute("cy", cy.toFixed(1));
-        dot.setAttribute("r", Math.max(2.5, 5.0 * mScale * vfxScale).toFixed(1));
-        dot.setAttribute("fill", col);
-        dot.setAttribute("fill-opacity", op.toFixed(2));
-        dot.setAttribute("stroke", "#FFFFFF");
-        dot.setAttribute("stroke-width", "1.2");
-        target.appendChild(dot);
+      const token = `${el.shape}:${Math.max(1, el.count)};`;
+      if (el.layer === "background") {
+        bgSpecs.push(el);
+        bgKey += token;
       } else {
-        for (let k = 0; k < count; k += 1) {
-          let px = cx;
-          let py = cy;
-          let localA = 1.0;
-          if (el.shape === "spark_burst") {
-            const p = (t * 0.55 + k / count) % 1;
-            if (el.motion === "rise") {
-              const spread = (k - (count - 1) * 0.5) * 9.0 * vfxScale;
-              px = cx + spread + Math.sin(p * Math.PI * 2) * 3.0 * vfxScale;
-              py = cy - p * rad * 1.15;
-            } else {
-              const ang = (k / count) * Math.PI * 2 + 0.3;
-              const dist = rad * (0.45 + p * 0.95);
-              px = cx + Math.cos(ang) * dist;
-              py = cy + Math.sin(ang) * dist;
-            }
-            localA = Math.max(0, Math.min(1, 1 - p * 0.85));
-            const sz = Math.max(1.8 * vfxScale, (5.2 - p * 2.4) * vfxScale);
-            const sq = document.createElementNS(ns, "rect");
-            sq.setAttribute("x", (px - sz * 0.5).toFixed(1));
-            sq.setAttribute("y", (py - sz * 0.5).toFixed(1));
-            sq.setAttribute("width", sz.toFixed(1));
-            sq.setAttribute("height", sz.toFixed(1));
-            sq.setAttribute("rx", (sz * 0.25).toFixed(1));
-            sq.setAttribute("fill", col);
-            sq.setAttribute("fill-opacity", (op * localA).toFixed(2));
-            target.appendChild(sq);
-            continue;
-          }
-          if (el.motion === "orbit" || el.shape === "orbiter") {
-            const ang = t + (k / count) * Math.PI * 2;
-            px = cx + Math.cos(ang) * rad * mScale;
-            py = cy + Math.sin(ang) * rad * mScale * 0.86;
-          } else if (el.motion === "rise") {
-            const p = (t * 0.45 + k / count) % 1;
-            px = cx + (k - (count - 1) * 0.5) * 11.0 * vfxScale + Math.sin(p * Math.PI * 2) * 3.0 * vfxScale;
-            py = cy - p * rad * 1.35;
-            localA = Math.max(0, Math.min(1, 1 - p * 0.85));
-          } else {
-            const ang = (k / count) * Math.PI * 2 - Math.PI * 0.5;
-            px = cx + Math.cos(ang) * rad;
-            py = cy + Math.sin(ang) * rad;
-          }
-
-          if (el.shape === "orbiter") {
-            const dot = document.createElementNS(ns, "circle");
-            dot.setAttribute("cx", px.toFixed(1));
-            dot.setAttribute("cy", py.toFixed(1));
-            dot.setAttribute("r", Math.max(1.8, 3.4 * vfxScale).toFixed(1));
-            dot.setAttribute("fill", col);
-            dot.setAttribute("fill-opacity", (op * localA).toFixed(2));
-            target.appendChild(dot);
-          } else if (el.shape === "diamond") {
-            const d = Math.max(2.5, 5.2 * mScale * vfxScale);
-            const poly = document.createElementNS(ns, "polygon");
-            poly.setAttribute(
-              "points",
-              `${px.toFixed(1)},${(py - d).toFixed(1)} ${(px + d).toFixed(1)},${py.toFixed(1)} ${px.toFixed(1)},${(py + d).toFixed(1)} ${(px - d).toFixed(1)},${py.toFixed(1)}`,
-            );
-            poly.setAttribute("stroke", col);
-            poly.setAttribute("stroke-width", (1.6 * vfxScale).toFixed(1));
-            poly.setAttribute("stroke-opacity", (op * localA).toFixed(2));
-            target.appendChild(poly);
-          } else {
-            // star
-            const s = (5.5 + 2.5 * mScale) * vfxScale;
-            const path = document.createElementNS(ns, "path");
-            path.setAttribute(
-              "d",
-              `M${px.toFixed(1)} ${(py - s).toFixed(1)} L${px.toFixed(1)} ${(py + s).toFixed(1)} M${(px - s).toFixed(1)} ${py.toFixed(1)} L${(px + s).toFixed(1)} ${py.toFixed(1)}`,
-            );
-            path.setAttribute("stroke", col);
-            path.setAttribute("stroke-width", (1.6 * vfxScale).toFixed(1));
-            path.setAttribute("stroke-linecap", "round");
-            path.setAttribute("stroke-opacity", (op * localA).toFixed(2));
-            target.appendChild(path);
-          }
-        }
+        fgSpecs.push(el);
+        fgKey += token;
       }
     }
-    bg.replaceChildren(bgFrag);
-    fg.replaceChildren(fgFrag);
+
+    const ensureLayerPool = (
+      svg: SVGSVGElement,
+      specs: typeof elements,
+      key: string,
+      prevKey: string,
+      prevNodes: SVGElement[],
+    ): SVGElement[] => {
+      if (key === prevKey) return prevNodes;
+      if (specs.length === 0) {
+        if (svg.childElementCount > 0) svg.replaceChildren();
+        return [];
+      }
+      const frag = document.createDocumentFragment();
+      const nodes: SVGElement[] = [];
+      for (const el of specs) {
+        const count = Math.max(1, el.count);
+        if (el.shape === "halo") {
+          const glow = document.createElementNS(ns, "circle");
+          const ring = document.createElementNS(ns, "circle");
+          nodes.push(glow, ring);
+          frag.append(glow, ring);
+        } else if (el.shape === "ring") {
+          const ring = document.createElementNS(ns, "circle");
+          nodes.push(ring);
+          frag.appendChild(ring);
+        } else if (el.shape === "scanline") {
+          const line = document.createElementNS(ns, "line");
+          nodes.push(line);
+          frag.appendChild(line);
+        } else if (el.shape === "badge_dot") {
+          const dot = document.createElementNS(ns, "circle");
+          dot.setAttribute("stroke", "#FFFFFF");
+          dot.setAttribute("stroke-width", "1.2");
+          nodes.push(dot);
+          frag.appendChild(dot);
+        } else {
+          const tag =
+            el.shape === "spark_burst"
+              ? "rect"
+              : el.shape === "orbiter"
+                ? "circle"
+                : el.shape === "diamond"
+                  ? "polygon"
+                  : "path";
+          for (let k = 0; k < count; k += 1) {
+            const node = document.createElementNS(ns, tag);
+            if (tag === "path") node.setAttribute("stroke-linecap", "round");
+            nodes.push(node);
+            frag.appendChild(node);
+          }
+        }
+      }
+      svg.replaceChildren(frag);
+      return nodes;
+    };
+
+    c.fxBgNodes = ensureLayerPool(bg, bgSpecs, bgKey, c.fxBgKey, c.fxBgNodes);
+    c.fxBgKey = bgKey;
+    c.fxFgNodes = ensureLayerPool(fg, fgSpecs, fgKey, c.fxFgKey, c.fxFgNodes);
+    c.fxFgKey = fgKey;
+
+    const baseUnit = 23 * vfxScale;
+    const setAttr = (el: SVGElement, attr: string, value: string) => {
+      if (el.getAttribute(attr) !== value) el.setAttribute(attr, value);
+    };
+
+    const updateLayerNodes = (specs: typeof elements, nodes: SVGElement[]) => {
+      let cursor = 0;
+      for (const el of specs) {
+        const col = el.color ?? c.color;
+        const t = nowSec * el.speed;
+        const rad = baseUnit * el.radius_ratio;
+        const cx = el.offset[0] * baseUnit;
+        const cy = el.offset[1] * baseUnit;
+        let mScale = 1.0;
+        let mAlpha = 1.0;
+        let phase = 0.0;
+        if (el.motion === "pulse") {
+          const s = 0.5 + 0.5 * Math.sin(t);
+          mScale = 0.88 + 0.24 * s;
+          mAlpha = 0.55 + 0.45 * s;
+          phase = s;
+        } else if (el.motion === "orbit") {
+          mAlpha = 0.92;
+          phase = t;
+        } else if (el.motion === "rise") {
+          phase = (t * 0.42) % 1;
+          mAlpha = Math.max(0, Math.min(1, 1 - phase * 0.82));
+        } else if (el.motion === "sweep") {
+          phase = (t * 0.48) % 1;
+          mAlpha = 0.85;
+        } else if (el.motion === "flash") {
+          const on = Math.sin(t * 2.5) > 0 ? 1.0 : 0.22;
+          mScale = 1.0 + 0.08 * on;
+          mAlpha = on;
+          phase = on;
+        }
+        const op = Math.max(0, Math.min(1, el.opacity * mAlpha));
+        const count = Math.max(1, el.count);
+
+        if (el.shape === "ring" || el.shape === "halo") {
+          if (el.shape === "halo") {
+            const glow = nodes[cursor++];
+            if (glow) {
+              setAttr(glow, "cx", cx.toFixed(1));
+              setAttr(glow, "cy", cy.toFixed(1));
+              setAttr(glow, "r", (rad * mScale).toFixed(1));
+              setAttr(glow, "stroke", col);
+              setAttr(glow, "stroke-width", (4.5 * vfxScale).toFixed(1));
+              setAttr(glow, "stroke-opacity", (op * 0.32).toFixed(2));
+            }
+          }
+          const ring = nodes[cursor++];
+          if (ring) {
+            setAttr(ring, "cx", cx.toFixed(1));
+            setAttr(ring, "cy", cy.toFixed(1));
+            setAttr(ring, "r", (rad * mScale).toFixed(1));
+            setAttr(ring, "stroke", col);
+            setAttr(ring, "stroke-width", (1.8 * vfxScale).toFixed(1));
+            setAttr(ring, "stroke-opacity", op.toFixed(2));
+          }
+        } else if (el.shape === "scanline") {
+          const sweepY =
+            el.motion === "sweep" ? (phase * 2 - 1) * rad * 0.72 : Math.sin(t) * rad * 0.65;
+          const line = nodes[cursor++];
+          if (line) {
+            setAttr(line, "x1", (cx - rad * 0.88).toFixed(1));
+            setAttr(line, "x2", (cx + rad * 0.88).toFixed(1));
+            setAttr(line, "y1", (cy + sweepY).toFixed(1));
+            setAttr(line, "y2", (cy + sweepY).toFixed(1));
+            setAttr(line, "stroke", col);
+            setAttr(line, "stroke-width", (2.0 * vfxScale).toFixed(1));
+            setAttr(line, "stroke-opacity", op.toFixed(2));
+          }
+        } else if (el.shape === "badge_dot") {
+          const dot = nodes[cursor++];
+          if (dot) {
+            setAttr(dot, "cx", cx.toFixed(1));
+            setAttr(dot, "cy", cy.toFixed(1));
+            setAttr(dot, "r", Math.max(2.5, 5.0 * mScale * vfxScale).toFixed(1));
+            setAttr(dot, "fill", col);
+            setAttr(dot, "fill-opacity", op.toFixed(2));
+          }
+        } else {
+          for (let k = 0; k < count; k += 1) {
+            const node = nodes[cursor++];
+            if (!node) continue;
+            let px = cx;
+            let py = cy;
+            let localA = 1.0;
+            if (el.shape === "spark_burst") {
+              const p = (t * 0.55 + k / count) % 1;
+              if (el.motion === "rise") {
+                const spread = (k - (count - 1) * 0.5) * 9.0 * vfxScale;
+                px = cx + spread + Math.sin(p * Math.PI * 2) * 3.0 * vfxScale;
+                py = cy - p * rad * 1.15;
+              } else {
+                const ang = (k / count) * Math.PI * 2 + 0.3;
+                const dist = rad * (0.45 + p * 0.95);
+                px = cx + Math.cos(ang) * dist;
+                py = cy + Math.sin(ang) * dist;
+              }
+              localA = Math.max(0, Math.min(1, 1 - p * 0.85));
+              const sz = Math.max(1.8 * vfxScale, (5.2 - p * 2.4) * vfxScale);
+              setAttr(node, "x", (px - sz * 0.5).toFixed(1));
+              setAttr(node, "y", (py - sz * 0.5).toFixed(1));
+              setAttr(node, "width", sz.toFixed(1));
+              setAttr(node, "height", sz.toFixed(1));
+              setAttr(node, "rx", (sz * 0.25).toFixed(1));
+              setAttr(node, "fill", col);
+              setAttr(node, "fill-opacity", (op * localA).toFixed(2));
+              continue;
+            }
+            if (el.motion === "orbit" || el.shape === "orbiter") {
+              const ang = t + (k / count) * Math.PI * 2;
+              px = cx + Math.cos(ang) * rad * mScale;
+              py = cy + Math.sin(ang) * rad * mScale * 0.86;
+            } else if (el.motion === "rise") {
+              const p = (t * 0.45 + k / count) % 1;
+              px = cx + (k - (count - 1) * 0.5) * 11.0 * vfxScale + Math.sin(p * Math.PI * 2) * 3.0 * vfxScale;
+              py = cy - p * rad * 1.35;
+              localA = Math.max(0, Math.min(1, 1 - p * 0.85));
+            } else {
+              const ang = (k / count) * Math.PI * 2 - Math.PI * 0.5;
+              px = cx + Math.cos(ang) * rad;
+              py = cy + Math.sin(ang) * rad;
+            }
+
+            if (el.shape === "orbiter") {
+              setAttr(node, "cx", px.toFixed(1));
+              setAttr(node, "cy", py.toFixed(1));
+              setAttr(node, "r", Math.max(1.8, 3.4 * vfxScale).toFixed(1));
+              setAttr(node, "fill", col);
+              setAttr(node, "fill-opacity", (op * localA).toFixed(2));
+            } else if (el.shape === "diamond") {
+              const d = Math.max(2.5, 5.2 * mScale * vfxScale);
+              setAttr(
+                node,
+                "points",
+                `${px.toFixed(1)},${(py - d).toFixed(1)} ${(px + d).toFixed(1)},${py.toFixed(1)} ${px.toFixed(1)},${(py + d).toFixed(1)} ${(px - d).toFixed(1)},${py.toFixed(1)}`,
+              );
+              setAttr(node, "stroke", col);
+              setAttr(node, "stroke-width", (1.6 * vfxScale).toFixed(1));
+              setAttr(node, "stroke-opacity", (op * localA).toFixed(2));
+            } else {
+              const s = (5.5 + 2.5 * mScale) * vfxScale;
+              setAttr(
+                node,
+                "d",
+                `M${px.toFixed(1)} ${(py - s).toFixed(1)} L${px.toFixed(1)} ${(py + s).toFixed(1)} M${(px - s).toFixed(1)} ${py.toFixed(1)} L${(px + s).toFixed(1)} ${py.toFixed(1)}`,
+              );
+              setAttr(node, "stroke", col);
+              setAttr(node, "stroke-width", (1.6 * vfxScale).toFixed(1));
+              setAttr(node, "stroke-opacity", (op * localA).toFixed(2));
+            }
+          }
+        }
+      }
+    };
+
+    updateLayerNodes(bgSpecs, c.fxBgNodes);
+    updateLayerNodes(fgSpecs, c.fxFgNodes);
+    return elements.length > 0;
   }
 
   private removeCursor(id: string): void {
@@ -2071,10 +3109,20 @@ export class BrowserSwarmOverlay {
       if (c.lifecycle !== "exiting") activeCount += 1;
     }
     if (this.frameBorder) {
-      this.frameBorder.dataset.visible = activeCount > 0 && this.dockMode !== "off" ? "true" : "false";
+      const wantBorder =
+        this.dockMode === "island"
+          ? this.showFrameBorder && (activeCount > 0 || this.islandState.paired)
+          : activeCount > 0 && this.dockMode !== "off";
+      this.frameBorder.dataset.visible = wantBorder ? "true" : "false";
     }
+    this.updateIsland();
     if (!this.hudBadge) return;
-    if (activeCount === 0 || this.dockMode === "off" || this.dockMode === "frame") {
+    if (
+      activeCount === 0 ||
+      this.dockMode === "off" ||
+      this.dockMode === "frame" ||
+      this.dockMode === "island"
+    ) {
       this.hudBadge.style.display = "none";
     } else {
       this.hudBadge.style.display = "flex";
@@ -2087,33 +3135,140 @@ export class BrowserSwarmOverlay {
     }
   }
 
+  private updateIsland(): void {
+    if (!this.islandEl) return;
+    const isIslandDock = this.dockMode === "island";
+    const visible =
+      isIslandDock &&
+      this.islandMode !== "off" &&
+      (this.islandState.paired ||
+        this.islandState.paused ||
+        this.islandState.progress !== null ||
+        (this.islandMode === "always" && this.cursors.size > 0));
+    this.islandEl.dataset.visible = visible ? "true" : "false";
+    this.islandEl.dataset.tone = this.islandState.paused ? "paused" : this.islandState.tone;
+    if (this.islandTextEl) {
+      let nextText: string;
+      if (this.islandState.paused) {
+        nextText = "已暂停 · 真人接管中";
+      } else if (this.islandState.statusText) {
+        nextText = this.islandState.statusText;
+      } else if (this.islandState.origin) {
+        let host = this.islandState.origin;
+        try {
+          host = new URL(this.islandState.origin).host;
+        } catch {
+          // Keep raw origin when synthetic.
+        }
+        nextText = `已连接 · ${host}`;
+      } else {
+        nextText = "DCC-CUA 就绪";
+      }
+      if (this.lastIslandText !== nextText) {
+        this.lastIslandText = nextText;
+        this.islandTextEl.textContent = nextText;
+      }
+    }
+    if (this.islandProgWrap && this.islandProgFill) {
+      const hasProg = typeof this.islandState.progress === "number";
+      const progActive = hasProg ? "true" : "false";
+      if (this.lastIslandProgActive !== progActive) {
+        this.lastIslandProgActive = progActive;
+        this.islandProgWrap.dataset.active = progActive;
+      }
+      if (hasProg) {
+        const ratio = Math.max(0, Math.min(1, this.islandState.progress ?? 0));
+        const nextTransform = `scaleX(${ratio.toFixed(3)})`;
+        if (this.lastIslandProgTransform !== nextTransform) {
+          this.lastIslandProgTransform = nextTransform;
+          this.islandProgFill.style.transform = nextTransform;
+        }
+      }
+    }
+    if (this.islandPauseBtn) {
+      const pausedAttr = this.islandState.paused ? "true" : "false";
+      if (this.lastIslandPausedAttr !== pausedAttr) {
+        this.lastIslandPausedAttr = pausedAttr;
+        this.islandPauseBtn.dataset.active = pausedAttr;
+        this.islandPauseBtn.title = this.islandState.paused
+          ? "恢复自动操作 (Resume)"
+          : "暂停 / 真人接管 (Pause)";
+        this.islandPauseBtn.innerHTML = this.islandState.paused
+          ? '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M4.5 3.2L12.5 8L4.5 12.8Z"/></svg>'
+          : '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="3.5" y="3" width="3" height="10" rx="1"/><rect x="9.5" y="3" width="3" height="10" rx="1"/></svg>';
+      }
+    }
+  }
+
   private ensureLoop(): void {
+    if (this.wakeTimer !== null) {
+      clearTimeout(this.wakeTimer);
+      this.wakeTimer = null;
+    }
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (typeof requestAnimationFrame !== "function") return;
     if (this.rafId !== null) return;
     this.lastTick = performance.now();
+    this.lastRafAt = this.lastTick;
     const tick = (now: number) => {
-      const dt = Math.min(Math.max((now - this.lastTick) / 1000, 0.001), 0.05);
+      if (typeof document !== "undefined" && document.hidden) {
+        this.rafId = null;
+        return;
+      }
+      const rafDeltaMs = now - this.lastRafAt;
+      this.lastRafAt = now;
+      if (rafDeltaMs > 0) {
+        const res = this.tierController.recordFrame(rafDeltaMs);
+        if (res.changed) this.syncPerfTierAttr();
+      }
+      const tierState = this.tierController.getState();
+      const tier = tierState.resolved;
+      const minIntervalMs = 1000 / tierState.targetFps;
+      if (
+        !this.needsImmediatePaint &&
+        this.lastRenderAt > 0 &&
+        now - this.lastRenderAt < minIntervalMs * 0.9 &&
+        this.cursors.size > 0
+      ) {
+        this.rafId = requestAnimationFrame(tick);
+        return;
+      }
+      this.needsImmediatePaint = false;
+      this.lastRenderAt = now;
+
+      const dt = Math.min(Math.max((now - this.lastTick) / 1000, 0.001), 0.5);
       this.lastTick = now;
       const omega = Math.max(8, Math.min(48, this.skin.motion?.spring_omega ?? SPRING_OMEGA));
-      const exp = Math.exp(-omega * dt);
-      const idleAnim = this.skin.motion?.idle_animation ?? "orbital_hover";
+      const idleAnim =
+        tier === "reduced" ? "still" : (this.skin.motion?.idle_animation ?? "orbital_hover");
       const hoverAmp = Math.max(0, Math.min(2.5, this.skin.motion?.hover_amp ?? 1.0));
       const hopHeight = Math.max(0, Math.min(2.5, this.skin.motion?.hop_height ?? 1.0));
       const gazeStr = Math.max(0, Math.min(2.0, this.skin.motion?.gaze_strength ?? 1.0));
       const flipSprite = this.skin.sprites?.flip_with_gaze !== false;
+      const dynCfg = normalizeDynamicsConfig(this.skin.dynamics);
+      const sqMul = tier === "reduced" ? 0 : dynCfg.squash_intensity;
       const expired: string[] = [];
 
       const adaptive = this.computeAdaptiveScales();
       if (this.stage) {
-        this.stage.style.setProperty("--font-scale", adaptive.fontScale.toFixed(3));
+        const nextFontScale = adaptive.fontScale.toFixed(3);
+        if (this.lastFontScaleStr !== nextFontScale) {
+          this.lastFontScaleStr = nextFontScale;
+          this.stage.style.setProperty("--font-scale", nextFontScale);
+        }
       }
       let hudDirty = false;
+      let keepAnimating = false;
+      let earliestWakeDelayMs = Infinity;
+
       for (const [id, c] of this.cursors) {
-        const dx = c.x - c.tx;
-        const dy = c.y - c.ty;
-        c.x = c.tx + (dx + (c.vx + omega * dx) * dt) * exp;
-        c.y = c.ty + (dy + (c.vy + omega * dy) * dt) * exp;
-        c.vx = (c.vx - omega * (c.vx + omega * dx) * dt) * exp;
-        c.vy = (c.vy - omega * (c.vy + omega * dy) * dt) * exp;
+        const xStep = stepCriticallyDampedSpring(c.x, c.tx, c.vx, omega, dt);
+        const yStep = stepCriticallyDampedSpring(c.y, c.ty, c.vy, omega, dt);
+        c.x = xStep.pos;
+        c.y = yStep.pos;
+        c.vx = xStep.vel;
+        c.vy = yStep.vel;
+        if (!xStep.settled || !yStep.settled) keepAnimating = true;
 
         // Lifecycle state machine: Entering -> Active <-> Waiting -> Completing -> Exiting
         const prevLifecycle = c.lifecycle;
@@ -2154,14 +3309,13 @@ export class BrowserSwarmOverlay {
         let dynOffsetX = 0;
         let lifecycleOpacity = 1.0;
         let lifecycleY = 0;
-        const dynCfg = normalizeDynamicsConfig(this.skin.dynamics);
-        const sqMul = dynCfg.squash_intensity;
         if (c.lifecycle === "entering") {
+          keepAnimating = true;
           const u = Math.min(1, Math.max(0, (now - c.enterStartedAt) / ENTER_DURATION_MS));
           const overshoot = 1 - Math.exp(-8.5 * u) * Math.cos(u * 10.5);
           lifecycleScale = 0.30 + 0.70 * overshoot;
           lifecycleOpacity = Math.min(1, u / 0.35);
-          if (dynCfg.enter_style === "none") {
+          if (dynCfg.enter_style === "none" || tier === "reduced") {
             lifecycleScale = 1.0;
           } else if (dynCfg.enter_style === "pop_in") {
             dynScaleX = 1 + 0.16 * sqMul * (1 - u);
@@ -2188,9 +3342,10 @@ export class BrowserSwarmOverlay {
             lifecycleY = -Math.sin(b * Math.PI) * (1 - b) * 10;
           }
         } else if (c.lifecycle === "exiting") {
+          keepAnimating = true;
           const exitStart = c.exitStartedAt ?? now;
           const u = Math.min(1, Math.max(0, (now - exitStart) / EXIT_DURATION_MS));
-          if (dynCfg.exit_style === "none") {
+          if (dynCfg.exit_style === "none" || tier === "reduced") {
             lifecycleOpacity = Math.max(0, 1 - u);
           } else if (dynCfg.exit_style === "shrink_fade") {
             lifecycleScale = 1 - 0.65 * u * u;
@@ -2215,34 +3370,50 @@ export class BrowserSwarmOverlay {
             lifecycleOpacity = Math.max(0, 1 - v * v);
             lifecycleY = -v * v * 40;
           }
-        } else if (c.lifecycle === "waiting") {
+        } else if (c.lifecycle === "waiting" && (tier === "full" || tier === "balanced")) {
+          keepAnimating = true;
           lifecycleScale = 1.0 + Math.sin(now * 0.0036) * 0.038;
           lifecycleOpacity = 0.92 + 0.08 * Math.cos(now * 0.0036);
           lifecycleY = Math.sin(now * 0.0036) * 2.6;
         } else if (c.lifecycle === "completing" && c.celebrateStartedAt !== null) {
           const ct = Math.max(0, (now - c.celebrateStartedAt) / 1000);
-          const hop = Math.abs(Math.sin(ct * 7.5)) * Math.exp(-ct * 1.35) * hopHeight;
-          lifecycleY = -hop * 11;
-          lifecycleScale = 1.0 + hop * 0.09;
+          if (ct < 2.2) {
+            keepAnimating = true;
+            const hop = Math.abs(Math.sin(ct * 7.5)) * Math.exp(-ct * 1.35) * hopHeight;
+            lifecycleY = -hop * 11;
+            lifecycleScale = 1.0 + hop * 0.09;
+          }
         }
         const impNow = c.signal?.impression;
-        if (impNow === "liquify") {
+        if (impNow === "liquify" && tier !== "reduced") {
           dynScaleX *= 1.58 + Math.sin(now * 0.005) * 0.06;
           dynScaleY *= 0.56 - Math.sin(now * 0.005) * 0.04;
           lifecycleY += 9;
+          if (tier === "full" || tier === "balanced") keepAnimating = true;
         } else if (impNow === "permission") {
           const age = Math.max(0, (now - c.lastEventAt) / 850);
-          if (age < 1) dynOffsetX += Math.sin(age * 36) * 10 * dynCfg.recoil_intensity * (1 - age) * (1 - age);
-        } else if (impNow === "glitch") {
+          if (age < 1) {
+            keepAnimating = true;
+            dynOffsetX += Math.sin(age * 36) * 10 * dynCfg.recoil_intensity * (1 - age) * (1 - age);
+          }
+        } else if (impNow === "glitch" && tier !== "reduced") {
           const step = Math.floor(now / 36);
           dynOffsetX += Math.sin(step * 17.3) * 4;
           lifecycleY += Math.cos(step * 31.7) * 2;
+          if (tier === "full" || tier === "balanced") keepAnimating = true;
         }
-        this.renderCustomFxForCursor(c, now / 1000, dynCfg.vfx_scale);
+        const fxActive = this.renderCustomFxForCursor(c, now / 1000, dynCfg.vfx_scale, tier);
+        if (fxActive && (tier === "full" || tier === "balanced")) {
+          keepAnimating = true;
+        }
 
         // Only show minimal wait-dots on custom PNG sprites that lack SVG sleepy eyes & atlas wait rows
         const needsSpriteWaitCue = c.lifecycle === "waiting" && !c.eyesGroup && !c.atlasEl;
-        c.waitDotsEl.dataset.active = needsSpriteWaitCue ? "true" : "false";
+        const nextWaitDots = needsSpriteWaitCue ? "true" : "false";
+        if (c.lastWaitDotsActive !== nextWaitDots) {
+          c.lastWaitDotsActive = nextWaitDots;
+          c.waitDotsEl.dataset.active = nextWaitDots;
+        }
         if (
           c.lifecycle === "waiting" &&
           !c.auraEl.dataset.mode &&
@@ -2251,17 +3422,28 @@ export class BrowserSwarmOverlay {
           c.auraEl.dataset.mode = "wait";
         }
 
-        // Smooth live SubD corner morphing + dynamic sizing + 1K/2K/4K adaptive scaling!
+        // Smooth live SubD corner morphing + dynamic sizing + 1K/2K/4K adaptive scaling
         const goalRx = targetSubdRx(c.signal, c.mood);
-        c.subdRx += (goalRx - c.subdRx) * Math.min(dt * 10, 1);
-        c.radius += (c.targetRadius - c.radius) * Math.min(dt * 10, 1);
+        const morphAlpha = Math.min(dt * 10, 1);
+        c.subdRx += (goalRx - c.subdRx) * morphAlpha;
+        c.radius += (c.targetRadius - c.radius) * morphAlpha;
+        if (Math.abs(goalRx - c.subdRx) < 0.04) c.subdRx = goalRx;
+        else keepAnimating = true;
+        if (Math.abs(c.targetRadius - c.radius) < 0.08) c.radius = c.targetRadius;
+        else keepAnimating = true;
+
         const scaleFactor = Math.max(
           0.12,
           Math.min(2.8, (c.radius / 26.5) * adaptive.cursorScale * lifecycleScale),
         );
         let hoverX = 0;
         let hoverY = 0;
-        if (idleAnim !== "still" && c.lifecycle !== "exiting") {
+        if (
+          idleAnim !== "still" &&
+          c.lifecycle !== "exiting" &&
+          (tier === "full" || tier === "balanced")
+        ) {
+          keepAnimating = true;
           if (c.mood === "idle" || c.lifecycle === "waiting") {
             if (idleAnim === "figure8_float") {
               hoverX = Math.sin(now * 0.0026) * 5.2 * hoverAmp;
@@ -2278,9 +3460,17 @@ export class BrowserSwarmOverlay {
             hoverY = Math.sin(now * 0.004) * 1.6 * hoverAmp;
           }
         }
-        c.wrapEl.style.transform = `translate(calc(-50% + ${(hoverX + dynOffsetX).toFixed(1)}px), calc(-50% + ${(hoverY + lifecycleY).toFixed(1)}px)) scale(${(scaleFactor * dynScaleX).toFixed(3)}, ${(scaleFactor * dynScaleY).toFixed(3)})`;
-        if (c.bodyRect) c.bodyRect.setAttribute("rx", c.subdRx.toFixed(2));
-        if (c.sideRect) c.sideRect.setAttribute("rx", c.subdRx.toFixed(2));
+        const nextWrapTransform = `translate(calc(-50% + ${(hoverX + dynOffsetX).toFixed(1)}px), calc(-50% + ${(hoverY + lifecycleY).toFixed(1)}px)) scale(${(scaleFactor * dynScaleX).toFixed(3)}, ${(scaleFactor * dynScaleY).toFixed(3)})`;
+        if (c.lastWrapTransform !== nextWrapTransform) {
+          c.lastWrapTransform = nextWrapTransform;
+          c.wrapEl.style.transform = nextWrapTransform;
+        }
+        const nextRx = c.subdRx.toFixed(2);
+        if (c.lastSubdRx !== nextRx) {
+          c.lastSubdRx = nextRx;
+          if (c.bodyRect) c.bodyRect.setAttribute("rx", nextRx);
+          if (c.sideRect) c.sideRect.setAttribute("rx", nextRx);
+        }
 
         let gLx = 0;
         let gLy = 0;
@@ -2299,10 +3489,20 @@ export class BrowserSwarmOverlay {
             gLy = c.vy / spd;
           }
         }
-        c.lookDx += (gLx - c.lookDx) * Math.min(dt * 14, 1);
-        c.lookDy += (gLy - c.lookDy) * Math.min(dt * 14, 1);
+        const gazeAlpha = Math.min(dt * 14, 1);
+        c.lookDx += (gLx - c.lookDx) * gazeAlpha;
+        c.lookDy += (gLy - c.lookDy) * gazeAlpha;
+        if (Math.abs(gLx - c.lookDx) < 0.01) c.lookDx = gLx;
+        else keepAnimating = true;
+        if (Math.abs(gLy - c.lookDy) < 0.01) c.lookDy = gLy;
+        else keepAnimating = true;
+
         if (c.spriteImg && flipSprite) {
-          c.spriteImg.style.transform = c.lookDx < -0.22 ? "scaleX(-1)" : "scaleX(1)";
+          const nextSpriteT = c.lookDx < -0.22 ? "scaleX(-1)" : "scaleX(1)";
+          if (c.lastSpriteTransform !== nextSpriteT) {
+            c.lastSpriteTransform = nextSpriteT;
+            c.spriteImg.style.transform = nextSpriteT;
+          }
         }
         if (c.atlasEl && this.skin.sprite_atlas) {
           const atlas = this.skin.sprite_atlas;
@@ -2319,6 +3519,7 @@ export class BrowserSwarmOverlay {
             const [rIdx, frames] = atlasRowForState(atlas, facingRight ? "move_right" : "move_left");
             row = rIdx;
             col = Math.floor((now / 1000) * fps) % frames;
+            keepAnimating = true;
           } else if (c.lookAt && (c.mood === "look" || c.mood === "work") && hasLookRows && Math.hypot(c.lookDx, c.lookDy) > 0.25) {
             let ang = Math.atan2(c.lookDx, -c.lookDy);
             if (ang < 0) ang += Math.PI * 2;
@@ -2348,29 +3549,71 @@ export class BrowserSwarmOverlay {
                           : "idle";
             const [rIdx, frames] = atlasRowForState(atlas, stateKey);
             row = rIdx;
-            col = Math.floor((now / 1000) * fps) % frames;
+            col = tier === "reduced" ? 0 : Math.floor((now / 1000) * fps) % frames;
+            if (frames > 1 && (tier === "full" || tier === "balanced")) keepAnimating = true;
             flip = !hasLookRows && (stateKey === "review" || stateKey === "work") && Boolean(c.lookAt) && c.lookDx < -0.35;
           }
           const bx = cols > 1 ? (col / (cols - 1)) * 100 : 0;
           const by = rows > 1 ? (row / (rows - 1)) * 100 : 0;
-          c.atlasEl.style.backgroundPosition = `${bx.toFixed(2)}% ${by.toFixed(2)}%`;
-          c.atlasEl.style.transform = flip ? "scaleX(-1)" : "scaleX(1)";
+          const nextAtlasBg = `${bx.toFixed(2)}% ${by.toFixed(2)}%`;
+          const nextAtlasT = flip ? "scaleX(-1)" : "scaleX(1)";
+          if (c.lastAtlasBgPos !== nextAtlasBg) {
+            c.lastAtlasBgPos = nextAtlasBg;
+            c.atlasEl.style.backgroundPosition = nextAtlasBg;
+          }
+          if (c.lastAtlasTransform !== nextAtlasT) {
+            c.lastAtlasTransform = nextAtlasT;
+            c.atlasEl.style.transform = nextAtlasT;
+          }
         }
-        const maxTotalX = this.skin.body_shape === "diamond_prism" ? 2.4 : 4.2;
-        const maxTotalY = this.skin.body_shape === "diamond_prism" ? 1.8 : 2.8;
-        const totalGazeX = Math.max(-maxTotalX, Math.min(maxTotalX, c.lookDx * 3.4 * gazeStr));
-        const totalGazeY = Math.max(-maxTotalY, Math.min(maxTotalY, c.lookDy * 2.6 * gazeStr));
+        const isDango = this.skin.body_shape === "fold_dango";
+        const maxTotalX = isDango ? 0.14 : this.skin.body_shape === "diamond_prism" ? 2.4 : 4.2;
+        const maxTotalY = isDango ? 0.10 : this.skin.body_shape === "diamond_prism" ? 1.8 : 2.8;
+        const gazeUnitX = isDango ? c.lookDx * 0.11 * gazeStr : c.lookDx * 3.4 * gazeStr;
+        const gazeUnitY = isDango ? c.lookDy * 0.08 * gazeStr : c.lookDy * 2.6 * gazeStr;
+        const totalGazeX = Math.max(-maxTotalX, Math.min(maxTotalX, gazeUnitX));
+        const totalGazeY = Math.max(-maxTotalY, Math.min(maxTotalY, gazeUnitY));
         if (c.eyesGroup) {
-          c.eyesGroup.setAttribute(
-            "transform",
-            `translate(${(totalGazeX * 0.55).toFixed(2)}, ${(totalGazeY * 0.55).toFixed(2)})`,
-          );
+          const nextEyeT = `translate(${(totalGazeX * 0.55).toFixed(3)}, ${(totalGazeY * 0.55).toFixed(3)})`;
+          if (c.lastEyeTransform !== nextEyeT) {
+            c.lastEyeTransform = nextEyeT;
+            c.eyesGroup.setAttribute("transform", nextEyeT);
+          }
         }
         if (c.pupilsGroup) {
-          c.pupilsGroup.setAttribute(
-            "transform",
-            `translate(${(totalGazeX * 0.45).toFixed(2)}, ${(totalGazeY * 0.45).toFixed(2)})`,
-          );
+          const nextPupilT = `translate(${(totalGazeX * 0.45).toFixed(3)}, ${(totalGazeY * 0.45).toFixed(3)})`;
+          if (c.lastPupilTransform !== nextPupilT) {
+            c.lastPupilTransform = nextPupilT;
+            c.pupilsGroup.setAttribute("transform", nextPupilT);
+          }
+        }
+        // Detached white paw reach + contact tap cue for Fold Dango!
+        if (isDango && c.pawLeftEl && c.pawRightEl) {
+          const tapElapsed = now - c.tapAt;
+          const tapActive = !this.humanYieldActive && tapElapsed >= 0 && tapElapsed < 360;
+          if (tapActive) keepAnimating = true;
+          const reach = tapActive ? Math.sin((tapElapsed / 360) * Math.PI) : 0;
+          const reachRight = c.lookDx >= 0;
+          const rx = (reachRight ? 1.12 + reach * 0.42 * Math.max(0.25, c.lookDx) : 1.12).toFixed(3);
+          const ry = (reachRight ? 0.48 + reach * (0.36 * c.lookDy - 0.12) : 0.48).toFixed(3);
+          const lx = (!reachRight ? -1.12 + reach * 0.42 * Math.min(-0.25, c.lookDx) : -1.12).toFixed(3);
+          const ly = (!reachRight ? 0.48 + reach * (0.36 * c.lookDy - 0.12) : 0.48).toFixed(3);
+          if (c.lastPawRx !== rx) {
+            c.lastPawRx = rx;
+            c.pawRightEl.setAttribute("cx", rx);
+          }
+          if (c.lastPawRy !== ry) {
+            c.lastPawRy = ry;
+            c.pawRightEl.setAttribute("cy", ry);
+          }
+          if (c.lastPawLx !== lx) {
+            c.lastPawLx = lx;
+            c.pawLeftEl.setAttribute("cx", lx);
+          }
+          if (c.lastPawLy !== ly) {
+            c.lastPawLy = ly;
+            c.pawLeftEl.setAttribute("cy", ly);
+          }
         }
 
         const sigTag = formatSignalBadge(c.signal, this.skin);
@@ -2380,41 +3623,112 @@ export class BrowserSwarmOverlay {
 
         if (c.progress !== null) {
           c.displayProgress += (c.progress - c.displayProgress) * Math.min(dt * 12, 1);
+          if (Math.abs(c.progress - c.displayProgress) < 0.004) c.displayProgress = c.progress;
+          else keepAnimating = true;
           const pct = Math.round(c.displayProgress * 100);
-          c.pillText.textContent = verbPart ? `${c.name} · ${verbPart} ${pct}%` : `${c.name} · ${pct}%`;
-          c.progressBar.style.display = "block";
-          c.progressFill.style.width = `${pct}%`;
+          const nextPill = verbPart ? `${c.name} · ${verbPart} ${pct}%` : `${c.name} · ${pct}%`;
+          if (c.lastPillText !== nextPill) {
+            c.lastPillText = nextPill;
+            c.pillText.textContent = nextPill;
+          }
+          if (c.lastProgressDisplay !== "block") {
+            c.lastProgressDisplay = "block";
+            c.progressBar.style.display = "block";
+          }
+          const nextProgT = `scaleX(${c.displayProgress.toFixed(3)})`;
+          if (c.lastProgressTransform !== nextProgT) {
+            c.lastProgressTransform = nextProgT;
+            c.progressFill.style.transform = nextProgT;
+          }
         } else {
-          c.pillText.textContent = verbPart ? `${c.name} · ${verbPart}` : c.name;
-          c.progressBar.style.display = "none";
+          const nextPill = verbPart ? `${c.name} · ${verbPart}` : c.name;
+          if (c.lastPillText !== nextPill) {
+            c.lastPillText = nextPill;
+            c.pillText.textContent = nextPill;
+          }
+          if (c.lastProgressDisplay !== "none") {
+            c.lastProgressDisplay = "none";
+            c.progressBar.style.display = "none";
+          }
         }
 
         const detailAge = (now - c.detailAt) / 1000;
         if (c.detail && detailAge < 3.0) {
-          c.detailEl.style.display = "block";
-          c.detailEl.textContent = c.detail;
-          c.detailEl.style.opacity = String(detailAge <= 2.4 ? 1 : Math.max(0, 1 - (detailAge - 2.4) / 0.6));
-        } else {
+          keepAnimating = true;
+          if (c.lastDetailDisplay !== "block") {
+            c.lastDetailDisplay = "block";
+            c.detailEl.style.display = "block";
+          }
+          if (c.lastDetailText !== c.detail) {
+            c.lastDetailText = c.detail;
+            c.detailEl.textContent = c.detail;
+          }
+          const nextDetailOp = (detailAge <= 2.4 ? 1 : Math.max(0, 1 - (detailAge - 2.4) / 0.6)).toFixed(2);
+          if (c.lastDetailOpacity !== nextDetailOp) {
+            c.lastDetailOpacity = nextDetailOp;
+            c.detailEl.style.opacity = nextDetailOp;
+          }
+        } else if (c.lastDetailDisplay !== "none") {
+          c.lastDetailDisplay = "none";
           c.detailEl.style.display = "none";
         }
 
         const tilt = Math.max(-14, Math.min(14, c.vx * 0.015));
-        c.root.style.opacity = String(lifecycleOpacity);
-        c.root.style.transform = `translate3d(${c.x}px, ${c.y}px, 0) rotate(${tilt.toFixed(1)}deg)`;
-        if (c.lineEl.style.display !== "none") {
-          c.lineEl.setAttribute("x2", String(c.x));
-          c.lineEl.setAttribute("y2", String(c.y));
+        const nextOpacity = lifecycleOpacity.toFixed(3);
+        const nextRootT = `translate3d(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px, 0) rotate(${tilt.toFixed(1)}deg)`;
+        if (c.lastRootOpacity !== nextOpacity) {
+          c.lastRootOpacity = nextOpacity;
+          c.root.style.opacity = nextOpacity;
         }
-        if (c.lifecycle === "exiting" && lifecycleOpacity <= 0.005) expired.push(id);
+        if (c.lastRootTransform !== nextRootT) {
+          c.lastRootTransform = nextRootT;
+          c.root.style.transform = nextRootT;
+        }
+        if (c.lineEl.style.display !== "none") {
+          const sx = c.x.toFixed(1);
+          const sy = c.y.toFixed(1);
+          if (c.lastLineX2 !== sx) {
+            c.lastLineX2 = sx;
+            c.lineEl.setAttribute("x2", sx);
+          }
+          if (c.lastLineY2 !== sy) {
+            c.lastLineY2 = sy;
+            c.lineEl.setAttribute("y2", sy);
+          }
+        }
+        if (c.lifecycle === "exiting" && lifecycleOpacity <= 0.005) {
+          expired.push(id);
+        } else if (c.lifecycle !== "exiting") {
+          const ttlRemaining = Math.max(50, c.lastEventAt + c.ttlMs - now + 16);
+          earliestWakeDelayMs = Math.min(earliestWakeDelayMs, ttlRemaining);
+          if (
+            c.lifecycle === "active" &&
+            c.mood !== "happy" &&
+            c.mood !== "warn" &&
+            c.signal?.impression !== "done"
+          ) {
+            const waitRemaining = Math.max(50, c.lastEventAt + AUTO_WAIT_IDLE_MS - now + 16);
+            earliestWakeDelayMs = Math.min(earliestWakeDelayMs, waitRemaining);
+          }
+        }
       }
 
       for (const id of expired) this.removeCursor(id);
       if (expired.length > 0 || hudDirty) this.updateHud();
 
-      if (this.cursors.size > 0) {
+      if (this.cursors.size > 0 && keepAnimating) {
         this.rafId = requestAnimationFrame(tick);
       } else {
         this.rafId = null;
+        if (this.cursors.size > 0 && Number.isFinite(earliestWakeDelayMs)) {
+          this.wakeTimer = setTimeout(() => {
+            this.wakeTimer = null;
+            if (this.cursors.size > 0) {
+              this.requestRepaintIfDue(performance.now());
+              this.ensureLoop();
+            }
+          }, earliestWakeDelayMs);
+        }
       }
     };
     this.rafId = requestAnimationFrame(tick);
