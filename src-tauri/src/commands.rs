@@ -517,6 +517,23 @@ pub async fn get_component_versions(
     crate::runtime_update::component_versions(&app).await
 }
 
+#[tauri::command]
+pub async fn check_ecosystem_updates(
+    app: AppHandle<Wry>,
+    channel: Option<String>,
+) -> crate::runtime_update::EcosystemUpdateCheckReport {
+    crate::runtime_update::check_ecosystem_updates(&app, channel).await
+}
+
+#[tauri::command]
+pub async fn upgrade_ecosystem_component(
+    app: AppHandle<Wry>,
+    component_id: String,
+    channel: Option<String>,
+) -> crate::runtime_update::ComponentUpgradeReport {
+    crate::runtime_update::upgrade_ecosystem_component(&app, &component_id, channel).await
+}
+
 #[cfg(test)]
 mod cuemesh_quick_panel_tests {
     use super::CueMeshOpenLocation;

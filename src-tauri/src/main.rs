@@ -486,6 +486,8 @@ fn run() {
             commands::check_dcc_cua_update,
             commands::update_dcc_cua,
             commands::get_component_versions,
+            commands::check_ecosystem_updates,
+            commands::upgrade_ecosystem_component,
             app_updater::check_desktop_app_update,
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,

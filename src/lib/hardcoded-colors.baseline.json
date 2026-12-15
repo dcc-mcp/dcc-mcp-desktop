@@ -64,7 +64,6 @@
   "windows/main/settings/CloudRelayTunnelSection.tsx": 11,
   "windows/main/settings/DccMcpBindingCard.tsx": 3,
   "windows/main/settings/DevBridgeCard.tsx": 2,
-  "windows/main/settings/EcosystemVersionsCard.tsx": 6,
   "windows/main/settings/MagpieMcpCard.tsx": 1,
   "windows/main/settings/RingtoneCard.tsx": 2,
   "windows/main/settings/WorkspaceModeSettingsCard.tsx": 4,

@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertTriangle,
   ArrowUpCircle,
   CheckCircle2,
   Loader2,
@@ -22,8 +23,8 @@ import type {
 
 /**
  * Desktop Settings Unified Ecosystem Version & Auto-Updater Panel:
- * Displays real installed versions, binary provenance, update method, and
- * background auto-upgrade toggles (global + per-component) for:
+ * Displays real installed versions, latest official releases, binary provenance,
+ * and verified per-component or batch upgrades for:
  * - `dcc-mcp` (Core CLI & Gateway)
  * - `dcc-cua` (Exact-Window UI & Computer-Use Engine)
  * - `agent-buddy` (Cross-Host Companion Overlay Daemon)
@@ -35,6 +36,8 @@ function componentName({ id, name }: EcosystemComponentCard) {
   if (id === 'agent-buddy' || id === 'dcc-buddy') return 'DCC Buddy Daemon';
   return name;
 }
+
+const STALE_CHECK_MS = 15 * 60 * 1000;
 
 export function EcosystemVersionsCard() {
   const { t } = useTranslation();
@@ -48,14 +51,51 @@ export function EcosystemVersionsCard() {
   const [components, setComponents] = useState<EcosystemComponentCard[]>([]);
   const [checking, setChecking] = useState(false);
   const [upgradingId, setUpgradingId] = useState<string | null>(null);
+  const [upgradingAll, setUpgradingAll] = useState(false);
+  const [componentNotes, setComponentNotes] = useState<
+    Record<string, { kind: 'ok' | 'error'; text: string }>
+  >({});
+  const autoCheckedRef = useRef(false);
+
+  const updatableComponents = useMemo(
+    () =>
+      components.filter(
+        (c) => c.id !== 'dcc-mcp-desktop' && c.id !== 'desktop' && c.update_available,
+      ),
+    [components],
+  );
 
   useEffect(() => {
+    let cancelled = false;
     void fetchEcosystemComponents()
       .then((snap) => {
+        if (cancelled) return;
         setPolicy(snap.policy);
         setComponents(snap.components);
+
+        const lastCheckedMs = snap.policy.last_checked_at
+          ? Date.parse(snap.policy.last_checked_at)
+          : NaN;
+        const stale = !Number.isFinite(lastCheckedMs) || Date.now() - lastCheckedMs > STALE_CHECK_MS;
+        if (!autoCheckedRef.current && stale) {
+          autoCheckedRef.current = true;
+          setChecking(true);
+          void checkEcosystemUpdatesNow(snap.policy.channel)
+            .then((fresh) => {
+              if (cancelled) return;
+              setPolicy(fresh.policy);
+              setComponents(fresh.components);
+            })
+            .catch(() => undefined)
+            .finally(() => {
+              if (!cancelled) setChecking(false);
+            });
+        }
       })
       .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const handleToggleGlobalAuto = async (enabled: boolean) => {
@@ -97,13 +137,20 @@ export function EcosystemVersionsCard() {
     setChecking(true);
     try {
       void useDesktopUpdaterStore.getState().checkForUpdate({ silentAutoInstall: false });
-      const snap = await checkEcosystemUpdatesNow();
+      const snap = await checkEcosystemUpdatesNow(policy.channel);
       setPolicy(snap.policy);
       setComponents(snap.components);
       const count = snap.components.filter((c) => c.update_available).length;
-      showToast(count > 0 ? `检测到 ${count} 个组件有新版本可升级` : '所有核心生态组件均已是最新版本');
-    } catch {
-      showToast(t('desktopUpdate.ecosystemError'));
+      const errCount = Object.keys(snap.check_errors ?? {}).length;
+      if (count > 0) {
+        showToast(`检测到 ${count} 个组件有新版本可升级`);
+      } else if (errCount > 0) {
+        showToast(`检查完成，但有 ${errCount} 个组件未能读取最新版本`);
+      } else {
+        showToast('所有核心生态组件均已是最新版本');
+      }
+    } catch (cause) {
+      showToast(cause instanceof Error ? cause.message : t('desktopUpdate.ecosystemError'));
     } finally {
       setChecking(false);
     }
@@ -111,24 +158,97 @@ export function EcosystemVersionsCard() {
 
   const handleUpgradeComponent = async (comp: EcosystemComponentCard) => {
     setUpgradingId(comp.id);
+    setComponentNotes((prev) => {
+      const next = { ...prev };
+      delete next[comp.id];
+      return next;
+    });
     try {
-      const res = await upgradeEcosystemComponent(comp.id);
+      const res = await upgradeEcosystemComponent(comp.id, policy.channel);
       setPolicy(res.policy);
       setComponents(res.components);
-      showToast(`${componentName(comp)} 升级校验已完成`);
-    } catch {
-      showToast(t('desktopUpdate.ecosystemError'));
+      const label = componentName(comp);
+      const noteText =
+        res.message ||
+        (res.upgraded && res.installed_version
+          ? t('desktopUpdate.ecosystemUpgradedToast', {
+              name: label,
+              version: res.installed_version,
+            })
+          : t('desktopUpdate.ecosystemAlreadyLatestToast', { name: label }));
+      setComponentNotes((prev) => ({
+        ...prev,
+        [comp.id]: {
+          kind: 'ok',
+          text: res.restart_required
+            ? `${noteText} · ${t('desktopUpdate.ecosystemRestartHint')}`
+            : noteText,
+        },
+      }));
+      showToast(noteText);
+    } catch (cause) {
+      const errMsg = cause instanceof Error ? cause.message : t('desktopUpdate.ecosystemError');
+      setComponentNotes((prev) => ({
+        ...prev,
+        [comp.id]: { kind: 'error', text: errMsg },
+      }));
+      showToast(`${componentName(comp)}: ${errMsg}`);
     } finally {
       setUpgradingId(null);
+    }
+  };
+
+  const handleUpgradeAll = async () => {
+    if (upgradingAll || updatableComponents.length === 0) return;
+    setUpgradingAll(true);
+    let upgradedCount = 0;
+    let failedCount = 0;
+    try {
+      for (const comp of updatableComponents) {
+        setUpgradingId(comp.id);
+        try {
+          const res = await upgradeEcosystemComponent(comp.id, policy.channel);
+          setPolicy(res.policy);
+          setComponents(res.components);
+          if (res.upgraded) upgradedCount += 1;
+          setComponentNotes((prev) => ({
+            ...prev,
+            [comp.id]: {
+              kind: 'ok',
+              text:
+                res.message ||
+                t('desktopUpdate.ecosystemUpgradedToast', {
+                  name: componentName(comp),
+                  version: res.installed_version ?? comp.latest_version ?? '',
+                }),
+            },
+          }));
+        } catch (cause) {
+          failedCount += 1;
+          const errMsg = cause instanceof Error ? cause.message : t('desktopUpdate.ecosystemError');
+          setComponentNotes((prev) => ({
+            ...prev,
+            [comp.id]: { kind: 'error', text: errMsg },
+          }));
+        }
+      }
+      if (failedCount > 0) {
+        showToast(`批量升级完成：${upgradedCount} 个成功，${failedCount} 个失败`);
+      } else {
+        showToast(`已成功升级 ${upgradedCount} 个生态组件`);
+      }
+    } finally {
+      setUpgradingId(null);
+      setUpgradingAll(false);
     }
   };
 
   return (
     <section className="space-y-4 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0">
           <h2 className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--dcc-text)]">
-            <PackageCheck size={15} className="text-[var(--dcc-secondary)]" />
+            <PackageCheck size={15} className="shrink-0 text-[var(--dcc-secondary)]" />
             <span>生态核心组件版本与后台自动升级</span>
           </h2>
           <p className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
@@ -143,7 +263,7 @@ export function EcosystemVersionsCard() {
                 key={ch}
                 type="button"
                 onClick={() => void handleChannelChange(ch)}
-                className={`rounded-[6px] px-2.5 py-1 transition-colors ${
+                className={`whitespace-nowrap shrink-0 rounded-[6px] px-2.5 py-1 transition-colors ${
                   policy.channel === ch
                     ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                     : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]'
@@ -154,11 +274,31 @@ export function EcosystemVersionsCard() {
             ))}
           </div>
 
+          {updatableComponents.length > 0 && (
+            <button
+              type="button"
+              disabled={checking || upgradingAll || upgradingId !== null}
+              onClick={() => void handleUpgradeAll()}
+              className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[color-mix(in_srgb,var(--dcc-running)_45%,transparent)] bg-[color-mix(in_srgb,var(--dcc-running)_14%,transparent)] px-3 text-[11.5px] font-medium text-[var(--dcc-running)] hover:bg-[color-mix(in_srgb,var(--dcc-running)_22%,transparent)] disabled:opacity-50"
+            >
+              {upgradingAll ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <ArrowUpCircle size={12} />
+              )}
+              <span>
+                {upgradingAll
+                  ? t('desktopUpdate.ecosystemUpgradingAll')
+                  : t('desktopUpdate.ecosystemUpdateAll', { count: updatableComponents.length })}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
-            disabled={checking}
+            disabled={checking || upgradingAll}
             onClick={() => void handleCheckNow()}
-            className="inline-flex h-[30px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[11.5px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
+            className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[11.5px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
           >
             <RefreshCw size={12} className={checking ? 'animate-spin' : ''} />
             <span>{checking ? '正在检查…' : '检查更新'}</span>
@@ -168,7 +308,7 @@ export function EcosystemVersionsCard() {
 
       {/* Global Background Auto-Upgrade Master Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3.5 py-2.5">
-        <div className="space-y-0.5">
+        <div className="min-w-0 space-y-0.5">
           <div className="text-[12.5px] font-medium text-[var(--dcc-text)]">
             自动后台静默升级 (Auto Background Upgrade)
           </div>
@@ -189,14 +329,14 @@ export function EcosystemVersionsCard() {
           onClick={() => void handleToggleGlobalAuto(!policy.auto_upgrade_enabled)}
           className={`relative inline-flex h-[24px] w-[44px] shrink-0 cursor-pointer items-center rounded-full border transition-colors ${
             policy.auto_upgrade_enabled
-              ? 'border-[#22c55e]/50 bg-[#22c55e]/25'
+              ? 'border-[color-mix(in_srgb,var(--dcc-connected)_50%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_25%,transparent)]'
               : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)]'
           }`}
         >
           <span
             className={`inline-block h-[18px] w-[18px] transform rounded-full transition-transform ${
               policy.auto_upgrade_enabled
-                ? 'translate-x-[21px] bg-[#22c55e]'
+                ? 'translate-x-[21px] bg-[var(--dcc-connected)]'
                 : 'translate-x-[3px] bg-[var(--dcc-muted)]'
             }`}
           />
@@ -208,6 +348,7 @@ export function EcosystemVersionsCard() {
         {components.map((comp) => {
           const isBusy = upgradingId === comp.id;
           const isDesktop = comp.id === 'dcc-mcp-desktop' || comp.id === 'desktop';
+          const note = componentNotes[comp.id];
           return (
             <div
               key={comp.id}
@@ -220,14 +361,18 @@ export function EcosystemVersionsCard() {
                     {comp.installed_version ? `v${comp.installed_version}` : '未安装'}
                   </code>
                   {isDesktop ? null : comp.update_available && comp.latest_version ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#38bdf8]/15 px-2 py-0.5 font-mono-tabular text-[10.5px] font-medium text-[#38bdf8]">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--dcc-running)_16%,transparent)] px-2 py-0.5 font-mono-tabular text-[10.5px] font-medium text-[var(--dcc-running)]">
                       <ArrowUpCircle size={11} />
                       <span>可升级至 v{comp.latest_version}</span>
                     </span>
-                  ) : comp.installed_version ? (
-                    <span className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] text-[#22c55e]">
+                  ) : comp.installed_version && comp.latest_version ? (
+                    <span className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] text-[var(--dcc-connected)]">
                       <CheckCircle2 size={11} />
-                      <span>最新</span>
+                      <span>{t('desktopUpdate.ecosystemUpToDate')}</span>
+                    </span>
+                  ) : comp.installed_version ? (
+                    <span className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+                      <span>{t('desktopUpdate.ecosystemUnchecked')}</span>
                     </span>
                   ) : null}
                   <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
@@ -240,43 +385,82 @@ export function EcosystemVersionsCard() {
                 <div className="flex flex-wrap items-center gap-3 font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)]">
                   <span>升级方式: {comp.upgrade_method}</span>
                   {comp.installed_path && (
-                    <span className="max-w-[340px] truncate" title={comp.installed_path}>
+                    <span className="min-w-0 max-w-[340px] truncate" title={comp.installed_path}>
                       路径: {comp.installed_path}
                     </span>
                   )}
                 </div>
+
+                {comp.check_error && !note && (
+                  <div className="flex items-center gap-1 text-[11px] text-[var(--dcc-warning)]">
+                    <AlertTriangle size={11} className="shrink-0" />
+                    <span className="min-w-0 truncate" title={comp.check_error}>
+                      {comp.check_error}
+                    </span>
+                  </div>
+                )}
+
+                {note && (
+                  <div
+                    className={`flex items-center gap-1 text-[11px] ${
+                      note.kind === 'error'
+                        ? 'text-[var(--dcc-failed)]'
+                        : 'text-[var(--dcc-connected)]'
+                    }`}
+                  >
+                    {note.kind === 'error' ? (
+                      <AlertTriangle size={11} className="shrink-0" />
+                    ) : (
+                      <CheckCircle2 size={11} className="shrink-0" />
+                    )}
+                    <span className="min-w-0 break-all">{note.text}</span>
+                  </div>
+                )}
               </div>
 
               {isDesktop ? (
-                <a href="#desktop-updates" className="inline-flex min-h-8 items-center rounded px-2 text-[11.5px] font-medium text-[var(--dcc-secondary)] underline underline-offset-2 hover:text-[var(--dcc-text)]">
+                <a
+                  href="#desktop-updates"
+                  className="inline-flex min-h-8 shrink-0 items-center whitespace-nowrap rounded px-2 text-[11.5px] font-medium text-[var(--dcc-secondary)] underline underline-offset-2 hover:text-[var(--dcc-text)]"
+                >
                   {t('desktopUpdate.manageDesktop')}
                 </a>
-              ) : <div className="flex shrink-0 items-center gap-2.5">
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--dcc-secondary)]">
-                  <input
-                    type="checkbox"
-                    disabled={!policy.auto_upgrade_enabled}
-                    checked={policy.auto_upgrade_enabled && comp.auto_upgrade}
-                    onChange={(e) => void handleToggleComponentAuto(comp.id, e.target.checked)}
-                    className="accent-[var(--dcc-text)] disabled:opacity-40"
-                  />
-                  <span>自动升级</span>
-                </label>
+              ) : (
+                <div className="flex shrink-0 items-center gap-2.5">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap text-[11px] text-[var(--dcc-secondary)]">
+                    <input
+                      type="checkbox"
+                      disabled={!policy.auto_upgrade_enabled}
+                      checked={policy.auto_upgrade_enabled && comp.auto_upgrade}
+                      onChange={(e) => void handleToggleComponentAuto(comp.id, e.target.checked)}
+                      className="accent-[var(--dcc-text)] disabled:opacity-40"
+                    />
+                    <span>自动升级</span>
+                  </label>
 
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleUpgradeComponent(comp)}
-                  className="inline-flex h-[28px] items-center gap-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)] disabled:opacity-50"
-                >
-                  {isBusy ? (
-                    <Loader2 size={11.5} className="animate-spin" />
-                  ) : (
-                    <ArrowUpCircle size={12} />
-                  )}
-                  <span>{comp.installed_version ? '检查/升级' : '安装组件'}</span>
-                </button>
-              </div>}
+                  <button
+                    type="button"
+                    disabled={isBusy || upgradingAll}
+                    onClick={() => void handleUpgradeComponent(comp)}
+                    className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)] disabled:opacity-50"
+                  >
+                    {isBusy ? (
+                      <Loader2 size={11.5} className="animate-spin" />
+                    ) : (
+                      <ArrowUpCircle size={12} />
+                    )}
+                    <span>
+                      {isBusy
+                        ? '升级中…'
+                        : comp.update_available
+                          ? '立即升级'
+                          : comp.installed_version
+                            ? '检查/升级'
+                            : '安装组件'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           );
         })}

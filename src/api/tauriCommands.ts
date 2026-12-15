@@ -140,7 +140,10 @@ export const resetAgentSession = (profileId: string) =>
 export interface RuntimeUpdateStatus {
   component: string;
   installed_version: string | null;
+  latest_version?: string | null;
+  update_available?: boolean;
   installed_path: string | null;
+  release_url?: string | null;
   status: string;
   update_supported: boolean;
   message: string;
@@ -153,6 +156,7 @@ export const updateDccCua = () => invoke<RuntimeUpdateStatus>('update_dcc_cua');
 export interface ComponentVersionStatus {
   id: string;
   label: string;
+  repo?: string | null;
   version: string | null;
   path: string | null;
   status: string;
@@ -162,3 +166,47 @@ export interface ComponentVersionStatus {
 
 export const getComponentVersions = () =>
   invoke<ComponentVersionStatus[]>('get_component_versions');
+
+export interface EcosystemComponentCheck {
+  id: string;
+  repo: string;
+  installed_version: string | null;
+  latest_version: string | null;
+  installed_path: string | null;
+  managed_by: string;
+  update_available: boolean;
+  release_url: string | null;
+  status: string;
+  error: string | null;
+}
+
+export interface EcosystemUpdateCheckReport {
+  channel: string;
+  checked_at: string;
+  components: EcosystemComponentCheck[];
+  errors: Record<string, string>;
+}
+
+export interface ComponentUpgradeReport {
+  ok: boolean;
+  component_id: string;
+  executed: boolean;
+  upgraded: boolean;
+  previous_version: string | null;
+  installed_version: string | null;
+  latest_version: string | null;
+  installed_path: string | null;
+  restart_required: boolean;
+  restarted: boolean;
+  message: string;
+  error: string | null;
+}
+
+export const checkEcosystemUpdatesNative = (channel?: string) =>
+  invoke<EcosystemUpdateCheckReport>('check_ecosystem_updates', { channel: channel ?? null });
+
+export const upgradeEcosystemComponentNative = (componentId: string, channel?: string) =>
+  invoke<ComponentUpgradeReport>('upgrade_ecosystem_component', {
+    componentId,
+    channel: channel ?? null,
+  });

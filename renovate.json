@@ -55,10 +55,11 @@
   ],
   "packageRules": [
     {
-      "description": "Consolidate internal dcc-mcp, agent-buddy, dcc-cua, sidecarkit, ipckit, and AuroraView updates into an off-peak PR with a 2-hour stabilization window",
+      "description": "Consolidate internal dcc-mcp, cuemesh, agent-buddy, dcc-cua, sidecarkit, ipckit, and AuroraView updates into an off-peak PR with a 2-hour stabilization window",
       "matchPackageNames": [
         "dcc-mcp-core",
         "dcc-mcp-*",
+        "cuemesh*",
         "agent-buddy*",
         "dcc-cua*",
         "sidecarkit",

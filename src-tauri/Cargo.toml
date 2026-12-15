@@ -17,15 +17,15 @@ tauri-build = { version = "2.5.1", features = [] }
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0c5d78df82ded64c4c2c9c6472d245ebd533de36" }
-cuemesh-lifecycle = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0c5d78df82ded64c4c2c9c6472d245ebd533de36" }
-cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0c5d78df82ded64c4c2c9c6472d245ebd533de36" }
-cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0c5d78df82ded64c4c2c9c6472d245ebd533de36" }
-cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "0c5d78df82ded64c4c2c9c6472d245ebd533de36" }
-agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", rev = "6a2651de84223ace84467c342dd8918f6c7fd3ae" }
-agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", rev = "6a2651de84223ace84467c342dd8918f6c7fd3ae" }
-dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["admin-persist-sqlite"] }
-dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
+cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", tag = "v0.9.0" }
+cuemesh-lifecycle = { git = "https://github.com/dcc-mcp/cuemesh.git", tag = "v0.9.0" }
+cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", tag = "v0.9.0" }
+cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", tag = "v0.9.0" }
+cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", tag = "v0.9.0" }
+agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
+agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
+dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["admin-persist-sqlite"] }
+dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }

@@ -490,7 +490,14 @@
     },
     "ecosystemScope": "在此管理工具和运行时更新。桌面客户端使用单独的更新设置。",
     "manageDesktop": "查看桌面更新",
-    "ecosystemError": "组件更新请求失败。请确认运行时连接，然后重试。"
+    "ecosystemError": "组件更新请求失败。请确认运行时连接，然后重试。",
+    "ecosystemUnchecked": "未检查",
+    "ecosystemUpToDate": "最新",
+    "ecosystemUpdateAll": "一键升级全部 ({{count}})",
+    "ecosystemUpgradingAll": "正在全部升级…",
+    "ecosystemUpgradedToast": "{{name}} 已升级至 v{{version}}",
+    "ecosystemAlreadyLatestToast": "{{name}} 已是最新版本",
+    "ecosystemRestartHint": "内嵌运行时需重启客户端以生效"
   },
   "liveCall": {
     "phaseIdle": "实时通话",
