@@ -993,6 +993,18 @@ export interface WorkbenchState {
   // Composer State & Real File/Context Pickers
   composerText: string;
   draftsByThreadId: Record<string, string>;
+  // Images resolved asynchronously by a turn action (e.g. generated-image handoff)
+  // are staged against their originating thread/revision and only committed to
+  // the active composer when that draft is still current. This prevents a slow
+  // resolution from polluting a different thread's draft after a switch.
+  //
+  // `composerRevision` records USER EDITS ONLY (advanced by setComposerText).
+  // Applying a staged handoff is not a user edit and MUST NOT advance it,
+  // otherwise a second pending handoff staged against the same revision is
+  // mistaken for a stale draft and silently dropped. Handoff application and
+  // user-edit invalidation are therefore tracked separately.
+  stagedImageHandoffs: Array<{ threadId: string; revision: number; image: AttachedImageRef; prompt: string }>;
+  composerRevision: Record<string, number>;
   quotedSelection: string | null;
   pendingFiles: AttachedFileRef[];
   pendingImages: AttachedImageRef[];
@@ -1123,6 +1135,10 @@ export interface WorkbenchState {
     prompt?: string;
     title?: string;
     projectDir?: string;
+    // When a historical turn is dispatched, keep the current composer draft and
+    // its pending attachments untouched. Composer-origin dispatch sends `prompt`
+    // and its own attachments and omits this flag.
+    preserveDraft?: boolean;
   }) => Promise<string | null>;
   openCodeReviewDiffTab: () => void;
   materializeDraftThread: (draftThreadId?: string) => Promise<string | null>;
@@ -1196,6 +1212,13 @@ export interface WorkbenchState {
 
   // Composer, File Picker & Streaming Run Actions
   setComposerText: (text: string) => void;
+  stageImageHandoff: (entry: { threadId: string; revision: number; image: AttachedImageRef; prompt: string }) => void;
+  // Returns how the handoff resolved so callers can report accurately:
+  // 'applied' when images/prompt were committed to the active draft,
+  // 'staged' when the originating thread is not currently active (it will be
+  // applied on switching back), 'discarded' when the draft was edited after
+  // staging or nothing was pending for this thread.
+  flushStagedImageHandoffs: (threadId: string) => 'applied' | 'staged' | 'discarded';
   setQuotedSelection: (text: string | null) => void;
   setFilePickerOpen: (open: boolean) => void;
   searchFiles: (query: string) => Promise<void>;
@@ -1217,6 +1240,9 @@ export interface WorkbenchState {
       dccRefs?: string[];
       skillChips?: string[];
     },
+    // History dispatch sends an explicit prompt but must not consume the current
+    // draft's pending files/images/references that the user did not attach.
+    opts?: { preservePendingInputs?: boolean },
   ) => Promise<void>;
   cancelActiveRun: () => Promise<void>;
   cancelLaneRun: (runId: string) => Promise<void>;
@@ -1878,6 +1904,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   composerText: '',
   draftsByThreadId: {},
+  stagedImageHandoffs: [],
+  composerRevision: {},
   quotedSelection: null,
   pendingFiles: [],
   pendingImages: [],
@@ -2027,10 +2055,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       stepped.entry.threadId !== get().activeThreadId &&
       get().threads.some((t) => t.id === stepped.entry.threadId)
     ) {
-      const idxBefore = stepped.state.index;
-      const entriesBefore = stepped.state.entries;
+      // Do not restore the pre-load snapshot: selectThread's own nav push is a
+      // no-op here, and an older completion must not overwrite newer navigation.
       await get().selectThread(stepped.entry.threadId);
-      set({ navHistory: entriesBefore, navHistoryIndex: idxBefore });
     }
   },
 
@@ -2049,10 +2076,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       stepped.entry.threadId !== get().activeThreadId &&
       get().threads.some((t) => t.id === stepped.entry.threadId)
     ) {
-      const idxBefore = stepped.state.index;
-      const entriesBefore = stepped.state.entries;
+      // Do not restore the pre-load snapshot: selectThread's own nav push is a
+      // no-op here, and an older completion must not overwrite newer navigation.
       await get().selectThread(stepped.entry.threadId);
-      set({ navHistory: entriesBefore, navHistoryIndex: idxBefore });
     }
   },
 
@@ -2839,18 +2865,30 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       turns: [],
     };
 
+    // Capture the current draft before switching threads. History dispatch must
+    // preserve it (and its pending attachments); composer-origin dispatch has
+    // already submitted its own prompt through `opts.prompt`.
+    const previousThreadId = state.activeThreadId;
+    const previousComposerText = previousThreadId
+      ? state.draftsByThreadId[previousThreadId] ?? state.composerText
+      : '';
+    const preserveDraft = Boolean(opts?.preserveDraft);
+
     set((s) => ({
       activeAgentId: agentId,
       threads: [dispatchedThread, ...s.threads.filter((t) => !t.isDraft)],
       activeThreadId: newId,
       railView: 'home',
       composerText: '',
+      ...(preserveDraft && previousThreadId
+        ? { draftsByThreadId: { ...s.draftsByThreadId, [previousThreadId]: previousComposerText } }
+        : {}),
     }));
 
     get().showToast('✓ 已派发至独立研发任务线程，详细代码变更与日志将在此保留');
 
     if (trimmedPrompt) {
-      await get().sendPrompt(trimmedPrompt);
+      await get().sendPrompt(trimmedPrompt, undefined, { preservePendingInputs: preserveDraft });
     }
     return newId;
   },
@@ -3114,6 +3152,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             : kept.map((t) => (evictIds.has(t.id) ? { ...t, turns: [] } : t)),
       };
     });
+    // Apply any image handoffs that finished while this thread was in the
+    // background. They were staged against this exact thread id, so a switch
+    // to a different thread cannot consume them.
+    get().flushStagedImageHandoffs(threadId);
     if (thread.isDraft) return;
     const prefetched = sessionPrefetcher.consume(thread.cuemeshSessionId);
     const personal = thread.id === 'personal_voxy-lead' && get().personalEarliestSeq != null;
@@ -3699,8 +3741,49 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       } else {
         delete nextDrafts[s.activeThreadId];
       }
-      return { composerText, draftsByThreadId: nextDrafts };
+      return {
+        composerText,
+        draftsByThreadId: nextDrafts,
+        composerRevision: { ...s.composerRevision, [s.activeThreadId]: (s.composerRevision[s.activeThreadId] ?? 0) + 1 },
+      };
     }),
+  stageImageHandoff: (entry) =>
+    set((s) => ({ stagedImageHandoffs: [...s.stagedImageHandoffs, entry] })),
+  flushStagedImageHandoffs: (threadId) => {
+    let outcome: 'applied' | 'staged' | 'discarded' = 'discarded';
+    set((s) => {
+      // Only apply when the originating thread is active, so a resolution that
+      // finished after a thread switch can never touch a different draft.
+      if (s.activeThreadId !== threadId) {
+        outcome = s.stagedImageHandoffs.some((e) => e.threadId === threadId) ? 'staged' : 'discarded';
+        return {};
+      }
+      const matching = s.stagedImageHandoffs.filter((entry) => entry.threadId === threadId);
+      if (matching.length === 0) return {};
+      const currentRevision = s.composerRevision[threadId] ?? 0;
+      // Drop handoffs whose draft was edited after they were staged; applying
+      // them would overwrite a newer user edit.
+      const applicable = matching.filter((entry) => entry.revision === currentRevision);
+      outcome = applicable.length > 0 ? 'applied' : 'discarded';
+      const images = applicable.map((e) => e.image);
+      const prompt = applicable.length > 0 ? applicable[applicable.length - 1].prompt : '';
+      const baseText = s.composerText;
+      const mergedText = baseText && prompt ? `${baseText}\n${prompt}` : baseText || prompt;
+      const nextDrafts = { ...s.draftsByThreadId };
+      if (mergedText) nextDrafts[threadId] = mergedText;
+      else delete nextDrafts[threadId];
+      return {
+        stagedImageHandoffs: s.stagedImageHandoffs.filter((e) => e.threadId !== threadId),
+        composerText: mergedText,
+        draftsByThreadId: nextDrafts,
+        pendingImages: images.length > 0 ? [...s.pendingImages, ...images] : s.pendingImages,
+        // Do NOT advance composerRevision here. It is the user-edit watermark
+        // used for stale detection; advancing it on handoff made a second
+        // handoff staged at the same revision look stale and get dropped.
+      };
+    });
+    return outcome;
+  },
   setQuotedSelection: (quotedSelection) => set({ quotedSelection }),
   setFilePickerOpen: (filePickerOpen) => {
     set({ filePickerOpen });
@@ -3814,9 +3897,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  sendPrompt: async (overrideText, retryPayload) => {
+  sendPrompt: async (overrideText, retryPayload, opts) => {
     const state = get();
     const isExplicitRetry = Boolean(retryPayload);
+    const preservePendingInputs = Boolean(opts?.preservePendingInputs);
     const rawText = (overrideText ?? state.composerText).trim();
     if (
       !rawText &&
@@ -3884,13 +3968,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
 
-    const files = isExplicitRetry ? [...(retryPayload?.fileRefs ?? [])] : [...state.pendingFiles];
-    const images = isExplicitRetry ? [...(retryPayload?.imageRefs ?? [])] : [...state.pendingImages];
-    const feedRefs = isExplicitRetry ? [...(retryPayload?.feedRefs ?? [])] : [...state.pendingFeedRefs];
-    const threadRefs = isExplicitRetry ? [] : [...state.pendingThreadRefs];
-    const dccRefs = isExplicitRetry ? [...(retryPayload?.dccRefs ?? [])] : [...state.pendingDccRefs];
-    const skillIds = isExplicitRetry ? [...(retryPayload?.skillChips ?? [])] : [...state.pendingSkillIds];
-    const quoted = isExplicitRetry ? retryPayload?.quotedText ?? null : state.quotedSelection;
+    // A history dispatch carries only its explicit prompt: it must not consume
+    // the current draft's pending attachments/references, just like a retry.
+    const useOwnInputs = isExplicitRetry || preservePendingInputs;
+    const files = useOwnInputs ? [...(retryPayload?.fileRefs ?? [])] : [...state.pendingFiles];
+    const images = useOwnInputs ? [...(retryPayload?.imageRefs ?? [])] : [...state.pendingImages];
+    const feedRefs = useOwnInputs ? [...(retryPayload?.feedRefs ?? [])] : [...state.pendingFeedRefs];
+    const threadRefs = useOwnInputs ? [] : [...state.pendingThreadRefs];
+    const dccRefs = useOwnInputs ? [...(retryPayload?.dccRefs ?? [])] : [...state.pendingDccRefs];
+    const skillIds = useOwnInputs ? [...(retryPayload?.skillChips ?? [])] : [...state.pendingSkillIds];
+    const quoted = useOwnInputs ? retryPayload?.quotedText ?? null : state.quotedSelection;
     const sessionId = thread.cuemeshSessionId;
     const agentId = thread.agentId;
 
@@ -3938,14 +4025,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
 
     set((s) => ({
-      composerText: overrideText || isExplicitRetry ? s.composerText : '',
-      quotedSelection: isExplicitRetry ? s.quotedSelection : null,
-      pendingFiles: isExplicitRetry ? s.pendingFiles : [],
-      pendingImages: isExplicitRetry ? s.pendingImages : [],
-      pendingFeedRefs: isExplicitRetry ? s.pendingFeedRefs : [],
-      pendingThreadRefs: isExplicitRetry ? s.pendingThreadRefs : [],
-      pendingDccRefs: isExplicitRetry ? s.pendingDccRefs : [],
-      pendingSkillIds: isExplicitRetry ? s.pendingSkillIds : [],
+      composerText: overrideText || useOwnInputs ? s.composerText : '',
+      quotedSelection: useOwnInputs ? s.quotedSelection : null,
+      pendingFiles: useOwnInputs ? s.pendingFiles : [],
+      pendingImages: useOwnInputs ? s.pendingImages : [],
+      pendingFeedRefs: useOwnInputs ? s.pendingFeedRefs : [],
+      pendingThreadRefs: useOwnInputs ? s.pendingThreadRefs : [],
+      pendingDccRefs: useOwnInputs ? s.pendingDccRefs : [],
+      pendingSkillIds: useOwnInputs ? s.pendingSkillIds : [],
       oraPhase: 'observe',
       threads: s.threads.map((t) =>
         t.id === thread!.id

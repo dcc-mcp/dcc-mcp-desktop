@@ -121,6 +121,33 @@ export function sanitizeUrl(rawUrl: string): string {
   }
 }
 
+/**
+ * Redact credentials embedded in free-form error messages (e.g. a failed
+ * request URL carrying `?token=...`) before the message is stored or exported.
+ * `sanitizeMeta` only redacts sensitive object keys, so message strings need
+ * explicit value-level redaction.
+ */
+export function sanitizeMessage(message: string): string {
+  // Bound the input before matching. A pathological long message (e.g. thousands
+  // of dashes) makes the key/value pattern rescan overlapping suffixes in both
+  // global error hooks, which runs synchronously and can freeze the UI.
+  const bounded = message.length > 320 ? message.slice(0, 320) : message;
+  const redacted = bounded
+    // `?token=abc`, `&api_key=abc`, `?access-token=abc` (URL query parameters)
+    .replace(/([?&])([a-z0-9_-]+)=([^\s&"']+)/gi, (whole, sep, key) =>
+      SENSITIVE_KEY_RE.test(key) ? `${sep}${key}=[REDACTED]` : whole,
+    )
+    // `token=abc`, `authorization: Bearer abc` (free-form key/value pairs).
+    // Capture a leading `Bearer <token>` as part of the sensitive key's value so
+    // the whole credential is removed; otherwise the generic pass only replaces
+    // up to the first space and leaves the token for the bearer pass to miss.
+    .replace(/\b([a-z0-9_-]+)\s*[:=]\s*(Bearer\s+[a-z0-9._~+/=-]+|[^\s,;"']+)/gi, (whole, key) =>
+      SENSITIVE_KEY_RE.test(key) ? `${key}=[REDACTED]` : whole,
+    )
+    .replace(/\b(bearer)\s+[a-z0-9._~+/=-]+/gi, '$1 [REDACTED]');
+  return redacted.length > 320 ? `${redacted.slice(0, 320)}…` : redacted;
+}
+
 export function sanitizeMeta(
   value: unknown,
   depth = 0,
@@ -461,8 +488,8 @@ export function installTelemetryBridge(): void {
         action: 'window.error',
         ok: false,
         meta: {
-          message: ev.message,
-          filename: ev.filename,
+          message: sanitizeMessage(ev.message),
+          filename: sanitizeMessage(ev.filename),
           lineno: ev.lineno,
           colno: ev.colno,
         },
@@ -471,8 +498,8 @@ export function installTelemetryBridge(): void {
     window.addEventListener('unhandledrejection', (ev) => {
       const reason =
         ev.reason instanceof Error
-          ? { name: ev.reason.name, message: ev.reason.message }
-          : String(ev.reason);
+          ? { name: ev.reason.name, message: sanitizeMessage(ev.reason.message) }
+          : sanitizeMessage(String(ev.reason));
       logTelemetry({
         category: 'error',
         level: 'error',

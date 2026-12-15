@@ -821,6 +821,10 @@ interface CursorState {
   vy: number;
   tx: number;
   ty: number;
+  rawSpace?: SwarmCursorSpace;
+  rawX?: number;
+  rawY?: number;
+  rawLookAt?: [number, number] | null;
   progress: number | null;
   displayProgress: number;
   verb: string;
@@ -932,10 +936,19 @@ function formatSignalBadge(signal: SwarmSignalSlot | null, skin?: SwarmSkinSpec)
 export interface BrowserSwarmOverlayOptions {
   /** Optional parent element for container-scoped viewport overlays (instead of full-window fixed). */
   container?: HTMLElement | null;
+  /**
+   * Mount directly in a scoped light-DOM host (`.dcc-swarm-light-host`) backed by a Vite-bundled
+   * CSS stylesheet instead of injecting a dynamic `<style>` element inside Shadow DOM.
+   * Required for Tauri release builds where SHA-256 CSP hashes disable inline `<style>` tags.
+   */
+  useLightDom?: boolean;
 }
 
 export class BrowserSwarmOverlay {
   private mountContainer: HTMLElement | null = null;
+  private useLightDom = false;
+  private resizeObserver: ResizeObserver | null = null;
+  private windowResizeHandler: (() => void) | null = null;
   private host: HTMLDivElement | null = null;
   private shadow: ShadowRoot | null = null;
   private stage: HTMLDivElement | null = null;
@@ -959,6 +972,7 @@ export class BrowserSwarmOverlay {
 
   constructor(options?: BrowserSwarmOverlayOptions) {
     this.mountContainer = options?.container ?? null;
+    this.useLightDom = Boolean(options?.useLightDom);
   }
 
   private getStageBounds(): { width: number; height: number } {
@@ -973,10 +987,35 @@ export class BrowserSwarmOverlay {
     return { width: 1280, height: 720 };
   }
 
+  private handleStageResized(): void {
+    const bounds = this.getStageBounds();
+    this.syncThemeVars();
+    for (const c of this.cursors.values()) {
+      if (typeof c.rawX === "number" && typeof c.rawY === "number") {
+        const [tx, ty] = resolveCoords(c.rawSpace, c.rawX, c.rawY, bounds);
+        c.tx = tx;
+        c.ty = ty;
+        c.x = tx;
+        c.y = ty;
+      }
+      if (c.rawLookAt) {
+        c.lookAt = resolveCoords(c.rawSpace, c.rawLookAt[0], c.rawLookAt[1], bounds);
+      }
+    }
+  }
+
   public destroy(): void {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver = null;
+    }
+    if (this.windowResizeHandler && typeof window !== "undefined") {
+      window.removeEventListener("resize", this.windowResizeHandler);
+      this.windowResizeHandler = null;
     }
     this.clear();
     if (this.host?.isConnected) {
@@ -1004,14 +1043,24 @@ export class BrowserSwarmOverlay {
     let resF = 1.0;
     const { width, height } = this.getStageBounds();
     if (this.adaptiveResolution && height > 0 && width > 0) {
+      const minDim = Math.min(width, height);
       const effH = Math.min(height, width * 0.72);
-      const ratio = Math.max(0.35, Math.min(3.0, effH / refH));
-      resC = Math.max(0.76, Math.min(1.65, Math.pow(ratio, 0.45)));
-      resF = Math.max(0.82, Math.min(1.55, Math.pow(ratio, 0.38)));
+      const ratio = Math.max(0.18, Math.min(2.2, effH / refH));
+      // Multi-resolution & multi-DPI ergonomics:
+      // - Compact multi-screen tiles (4/8/16/24-up): shrink smoothly down to 0.36x so Voxy never blocks tiny feeds
+      // - 1080p / 2K / 4K high-DPI panes: normalize with gentle DPR damping and cap cleanly at 1.12x
+      const dpr =
+        typeof window !== "undefined" && typeof window.devicePixelRatio === "number" && window.devicePixelRatio > 0
+          ? window.devicePixelRatio
+          : 1;
+      const dprDamp = dpr >= 1.5 ? 1 / Math.pow(Math.min(dpr, 2.5), 0.16) : 1.0;
+      const tinyTileCap = minDim < 320 ? Math.max(0.36, minDim / 360) : 1.12;
+      resC = Math.max(0.36, Math.min(tinyTileCap, Math.pow(ratio, 0.42) * dprDamp));
+      resF = Math.max(0.68, Math.min(1.12, Math.pow(ratio, 0.34) * dprDamp));
     }
     return {
-      cursorScale: Math.max(0.55, Math.min(3.0, resC * this.userCursorScale)),
-      fontScale: Math.max(0.70, Math.min(2.6, resF * this.userFontScale)),
+      cursorScale: Math.max(0.34, Math.min(1.35, resC * this.userCursorScale)),
+      fontScale: Math.max(0.66, Math.min(1.25, resF * this.userFontScale)),
     };
   }
 
@@ -1066,7 +1115,7 @@ export class BrowserSwarmOverlay {
   }
 
   private ensureMounted(): boolean {
-    if (this.host?.isConnected && this.shadow && this.stage && this.svgLayer && this.hudBadge) {
+    if (this.host?.isConnected && (this.useLightDom || this.shadow) && this.stage && this.svgLayer && this.hudBadge) {
       return true;
     }
     if (
@@ -1077,7 +1126,7 @@ export class BrowserSwarmOverlay {
       return false;
     }
     const host = document.createElement("div");
-    if (typeof host.attachShadow !== "function") {
+    if (!this.useLightDom && typeof host.attachShadow !== "function") {
       return false;
     }
     const scoped = Boolean(this.mountContainer);
@@ -1085,14 +1134,32 @@ export class BrowserSwarmOverlay {
     const svgW = scoped ? "100%" : "100vw";
     const svgH = scoped ? "100%" : "100vh";
     host.id = scoped ? "dcc-cua-viewport-swarm-overlay" : "dcc-cua-swarm-overlay";
+    if (this.useLightDom) {
+      host.className = "dcc-swarm-light-host";
+    }
     host.setAttribute("data-dcc-cua-overlay", "true");
     host.setAttribute("data-dcc-cua-skin", this.skin.id);
     host.style.cssText = scoped
       ? "position:absolute;inset:0;pointer-events:none;z-index:20;overflow:hidden;"
       : "position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;";
-    const shadow = host.attachShadow({ mode: "open" });
-    const style = document.createElement("style");
-    style.textContent = `
+    const svgLayer = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svgLayer.setAttribute("class", "svg-layer");
+    const stage = document.createElement("div");
+    stage.className = "stage";
+    const frameBorder = document.createElement("div");
+    frameBorder.className = "frame-border";
+    const hud = document.createElement("div");
+    hud.className = "hud";
+    hud.innerHTML = `<span class="hud-dot"></span><span class="hud-text"></span>`;
+    stage.append(frameBorder, hud);
+
+    if (this.useLightDom) {
+      host.append(svgLayer, stage);
+      this.shadow = null;
+    } else {
+      const shadow = host.attachShadow({ mode: "open" });
+      const style = document.createElement("style");
+      style.textContent = `
       .stage{position:${posMode};inset:0;pointer-events:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}
       .svg-layer{position:${posMode};inset:0;width:${svgW};height:${svgH};pointer-events:none;}
       .frame-border{position:${posMode};inset:0;pointer-events:none;opacity:0;transition:opacity 320ms cubic-bezier(.2,.8,.3,1);border:2px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 72%,transparent);box-shadow:inset 0 0 28px color-mix(in srgb,var(--skin-primary,#16B9E6) 36%,transparent);}
@@ -1106,9 +1173,9 @@ export class BrowserSwarmOverlay {
       .hud{position:${posMode};top:12px;right:14px;display:none;align-items:center;gap:8px;padding:calc(5px * var(--font-scale,1)) calc(13px * var(--font-scale,1));border-radius:999px;background:rgba(8,13,24,0.88);backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 62%,rgba(255,255,255,0.16));box-shadow:0 4px 14px rgba(4,8,18,0.42);color:#EFF7FC;font-size:calc(11.5px * var(--font-scale,1));font-weight:600;letter-spacing:.02em;}
       .hud-dot{width:7px;height:7px;border-radius:999px;background:var(--skin-primary,#16B9E6);box-shadow:0 0 6px var(--skin-primary,#16B9E6);}
       .cursor{position:${posMode};left:0;top:0;will-change:transform,opacity;pointer-events:none;}
-      .voxy-wrap{position:relative;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;}
+      .voxy-wrap{position:relative;width:54px;height:54px;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;}
       .custom-fx-layer{position:absolute;left:50%;top:50%;width:180px;height:180px;transform:translate(-50%,-50%);overflow:visible;pointer-events:none;}
-      .voxy-svg{width:54px;height:54px;overflow:visible;filter:drop-shadow(0 5px 7px rgba(4,8,18,0.48));}
+      .voxy-svg{width:54px;height:54px;flex-shrink:0;overflow:visible;filter:drop-shadow(0 5px 7px rgba(4,8,18,0.48));}
       .custom-sprite{width:52px;height:52px;object-fit:contain;pointer-events:none;user-select:none;transition:transform 120ms ease-out;filter:drop-shadow(0 4px 6px rgba(4,8,18,0.42));}
       .atlas-sprite{background-repeat:no-repeat;pointer-events:none;user-select:none;image-rendering:auto;filter:drop-shadow(0 4px 6px rgba(4,8,18,0.40));}
       .sprite-ring{position:absolute;inset:-4px;border-radius:999px;border:1.5px solid var(--c);opacity:.62;pointer-events:none;}
@@ -1149,22 +1216,22 @@ export class BrowserSwarmOverlay {
       .voxel-burst[data-kind="stars"]{width:8px;height:8px;border-radius:1px;transform:rotate(45deg);}
       @keyframes voxelPop{from{transform:translate(-50%,-50%) scale(1);opacity:1}to{transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(.2);opacity:0}}
       @keyframes ringPop{from{transform:translate(-50%,-50%) scale(.7);opacity:.95}to{transform:translate(-50%,-50%) scale(3.2);opacity:0}}
-    `;
-    const svgLayer = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-    svgLayer.setAttribute("class", "svg-layer");
-    const stage = document.createElement("div");
-    stage.className = "stage";
-    const frameBorder = document.createElement("div");
-    frameBorder.className = "frame-border";
-    const hud = document.createElement("div");
-    hud.className = "hud";
-    hud.innerHTML = `<span class="hud-dot"></span><span class="hud-text"></span>`;
-    stage.append(frameBorder, hud);
-    shadow.append(style, svgLayer, stage);
+      `;
+      shadow.append(style, svgLayer, stage);
+      this.shadow = shadow;
+    }
     (this.mountContainer || document.documentElement || document.body).appendChild(host);
 
+    if (this.mountContainer && typeof ResizeObserver !== "undefined") {
+      this.resizeObserver = new ResizeObserver(() => this.handleStageResized());
+      this.resizeObserver.observe(this.mountContainer);
+    }
+    if (typeof window !== "undefined") {
+      this.windowResizeHandler = () => this.handleStageResized();
+      window.addEventListener("resize", this.windowResizeHandler);
+    }
+
     this.host = host;
-    this.shadow = shadow;
     this.stage = stage;
     this.svgLayer = svgLayer;
     this.frameBorder = frameBorder;
@@ -1264,6 +1331,10 @@ export class BrowserSwarmOverlay {
     }
     state.tx = tx;
     state.ty = ty;
+    state.rawSpace = event.space;
+    state.rawX = event.x;
+    state.rawY = event.y;
+    state.rawLookAt = event.look_at ?? event.click_ray_target ?? null;
     state.ttlMs = ttlMs;
     state.lastEventAt = now;
     if (freshlySpawned) {
@@ -1530,7 +1601,7 @@ export class BrowserSwarmOverlay {
         ? `<circle cx="22.1" cy="24.9" r="1.0" fill="#FFFFFF"/><circle cx="32.4" cy="24.9" r="1.0" fill="#FFFFFF"/>`
         : "";
       bodyHtml = `
-        <svg class="voxy-svg" viewBox="0 0 54 54" fill="none">
+        <svg class="voxy-svg" width="54" height="54" viewBox="0 0 54 54" fill="none">
           ${shapeMarkup}
           <g class="eyes-open">
             <rect x="20.4" y="23.2" width="4.4" height="8.6" rx="2.2" fill="var(--c)" opacity="0.32"/>
@@ -1563,11 +1634,11 @@ export class BrowserSwarmOverlay {
 
     root.innerHTML = `
       <div class="voxy-wrap">
-        <svg class="custom-fx-layer custom-fx-bg" viewBox="-90 -90 180 180" fill="none"></svg>
+        <svg class="custom-fx-layer custom-fx-bg" width="180" height="180" viewBox="-90 -90 180 180" fill="none"></svg>
         <div class="aura"></div>
         <div class="wait-dots"><span></span><span></span><span></span></div>
         ${bodyHtml}
-        <svg class="custom-fx-layer custom-fx-fg" viewBox="-90 -90 180 180" fill="none"></svg>
+        <svg class="custom-fx-layer custom-fx-fg" width="180" height="180" viewBox="-90 -90 180 180" fill="none"></svg>
         <div class="done-badge"></div>
       </div>
       <div class="pill">

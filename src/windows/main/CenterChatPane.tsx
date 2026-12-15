@@ -6,7 +6,7 @@ import { SessionImageGallery } from '../../components/SessionImageGallery';
 import '../../vendor/conversation/conversation.css';
 import '../../vendor/conversation/transcript.css';
 import '../../vendor/conversation/dialog.css';
-import { memo, useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertCircle,
@@ -122,6 +122,46 @@ function formatSourceBadge(
   return { label: source };
 }
 
+/**
+ * Resolve a generated-image URL into the attachment shape consumed by `sendPrompt`.
+ * The upload loop only forwards images with `base64Data`, so resolve the payload
+ * (data URL or remote/local URL) before queueing the handoff; otherwise the
+ * selected image appears in the composer but is omitted from the request.
+ */
+async function resolveGeneratedImageAttachment(
+  imageUrl: string,
+): Promise<{ dataUrl: string; base64Data: string; mimeType: string } | null> {
+  const trim = (value: string) => value.trim();
+  if (/^data:image\/[^;]+;base64,/i.test(trim(imageUrl))) {
+    const commaIdx = imageUrl.indexOf(',');
+    return {
+      dataUrl: imageUrl,
+      base64Data: imageUrl.slice(commaIdx + 1),
+      mimeType: imageUrl.slice(5, imageUrl.indexOf(';')),
+    };
+  }
+  try {
+    const resp = await fetch(imageUrl);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image blob'));
+      reader.readAsDataURL(blob);
+    });
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    return {
+      dataUrl,
+      base64Data: dataUrl.slice(commaIdx + 1),
+      mimeType: blob.type || 'image/jpeg',
+    };
+  } catch {
+    return null;
+  }
+}
+
 function resolveUserBubbleClass(chatSkin: ChatSkinId): string {
   switch (chatSkin) {
     case 'muse-calm':
@@ -220,6 +260,9 @@ const TurnItem = memo(function TurnItem({
     : turn.userPictures ?? [], [turn.imageRefs, turn.userPictures]);
   const referenceIds = turn.referenceImageIds ?? [];
   const [speakingReply, setSpeakingReply] = useState(false);
+  // Identity of the currently active utterance. Superseded/cancelled utterances
+  // must not flip `speakingReply` after a replacement has started speaking.
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
   const [speechRate, setSpeechRate] = useState<number>(() => {
     try {
       const saved = Number(window.localStorage.getItem('dcc.tts.rate'));
@@ -251,12 +294,21 @@ const TurnItem = memo(function TurnItem({
       .replace(/\s+/g, ' ')
       .trim();
     if (!clean) return;
+    // Cancel any in-flight utterance first; its late onend/onerror callbacks
+    // will be ignored once `activeUtteranceRef` points at the replacement.
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(clean.slice(0, 2400));
     utter.lang = /[\u4e00-\u9fff]/.test(clean) ? 'zh-CN' : 'en-US';
     utter.rate = rate;
-    utter.onend = () => setSpeakingReply(false);
-    utter.onerror = () => setSpeakingReply(false);
+    activeUtteranceRef.current = utter;
+    const clearIfCurrent = () => {
+      if (activeUtteranceRef.current === utter) {
+        activeUtteranceRef.current = null;
+        setSpeakingReply(false);
+      }
+    };
+    utter.onend = clearIfCurrent;
+    utter.onerror = clearIfCurrent;
     setSpeakingReply(true);
     window.speechSynthesis.speak(utter);
   };
@@ -268,6 +320,7 @@ const TurnItem = memo(function TurnItem({
     }
     if (speakingReply) {
       window.speechSynthesis.cancel();
+      activeUtteranceRef.current = null;
       setSpeakingReply(false);
       playUiSound('speaker-off');
       return;
@@ -558,22 +611,41 @@ const TurnItem = memo(function TurnItem({
                   onZoom={(url) => setLightboxImageUrl(url)}
                   onOpenInRightPane={(url, title) => openMediaInRightPane(url, title, 'image')}
                   onSendToDcc={(url, prompt, targetDcc) => {
-                    useWorkbenchStore.setState((s) => ({
-                      pendingImages: [
-                        ...s.pendingImages,
-                        {
-                          id: `img_concept_${Date.now()}`,
-                          name: `${targetDcc}_concept_ref.jpg`,
-                          mimeType: 'image/jpeg',
-                          dataUrl: url,
-                          base64Data: '',
-                          kind: 'upload',
-                        },
-                      ],
-                      composerText: `参考这张概念设计稿，在 ${targetDcc.toUpperCase()} 中搭建主角与可击穿地面模型并同步推送至 Maya / Houdini / Unreal：${prompt.slice(0, 120)}`,
-                    }));
-                    useWorkbenchStore.getState().openDccLiveViewportTab(targetDcc, `${targetDcc.toUpperCase()} 实时视口`);
-                    showToast(`已将概念设计稿注入输入框并开启 ${targetDcc.toUpperCase()} 实时视口`);
+                    void (async () => {
+                      // Capture the originating thread and its composer revision
+                      // before the async resolve; a slow fetch must not write into
+                      // a different thread's draft after the user switches.
+                      const store = useWorkbenchStore.getState();
+                      const threadId = store.activeThreadId ?? '';
+                      const revision = store.composerRevision[threadId] ?? 0;
+                      const resolved = await resolveGeneratedImageAttachment(url);
+                      if (!resolved) {
+                        showToast('概念设计稿读取失败，无法附加到请求');
+                        return;
+                      }
+                      const image = {
+                        id: `img_concept_${Date.now()}`,
+                        name: `${targetDcc}_concept_ref.${resolved.mimeType === 'image/png' ? 'png' : 'jpg'}`,
+                        mimeType: resolved.mimeType,
+                        dataUrl: resolved.dataUrl,
+                        base64Data: resolved.base64Data,
+                        kind: 'upload' as const,
+                      };
+                      // Build the prompt from the selected image task and target DCC
+                      // only; do not inject unrelated geometry or extra DCC targets.
+                      const handoffPrompt = `参考这张概念设计稿，在 ${targetDcc.toUpperCase()} 中继续制作：${prompt.slice(0, 120)}`;
+                      store.stageImageHandoff({ threadId, revision, image, prompt: handoffPrompt });
+                      const outcome = useWorkbenchStore.getState().flushStagedImageHandoffs(threadId);
+                      useWorkbenchStore.getState().openDccLiveViewportTab(targetDcc, `${targetDcc.toUpperCase()} 实时视口`);
+                      const viewportLabel = `${targetDcc.toUpperCase()} 实时视口`;
+                      if (outcome === 'applied') {
+                        showToast(`已将概念设计稿注入输入框并开启 ${viewportLabel}`);
+                      } else if (outcome === 'staged') {
+                        showToast(`概念设计稿已暂存，切回该会话后注入；已开启 ${viewportLabel}`);
+                      } else {
+                        showToast(`草稿已被编辑，概念设计稿未注入；已开启 ${viewportLabel}`);
+                      }
+                    })();
                   }}
                 />
               ))}
@@ -783,10 +855,27 @@ const TurnItem = memo(function TurnItem({
                 type="button"
                 data-testid="turn-dispatch-coding-btn"
                 onClick={() => {
-                  const summary = (cleanUserText || turn.replyMarkdown).trim().slice(0, 220);
+                  // Carry the user request AND the full assistant plan so requests
+                  // like "Implement the plan we discussed" reach the new task with
+                  // all steps intact (the new thread starts with no history). The
+                  // source thread is also referenced so the full discussion stays
+                  // searchable. Do not truncate the plan: later steps were lost
+                  // when it was cut to 2400 characters.
+                  const userRequest = cleanUserText.trim();
+                  const plan = turn.replyMarkdown.trim();
+                  const sourceRef = sessionId ? `sourceThread: ${sessionId}` : '';
+                  const parts = [
+                    userRequest ? `User request: ${userRequest}` : '',
+                    plan ? `Assistant plan / reply:\n${plan}` : '',
+                    sourceRef ? `Source conversation: ${sourceRef}` : '',
+                  ].filter(Boolean);
+                  const specification = parts.join('\n\n') || '基于与 DCC Buddy 的讨论继续推进研发实现';
                   void dispatchCodingTaskFromPersonal({
-                    prompt: `基于与 DCC Buddy 的讨论继续推进研发实现：\n\n${summary}`,
-                    title: (cleanUserText || 'DCC Buddy 派发任务').slice(0, 28),
+                    prompt: `基于与 DCC Buddy 的讨论继续推进研发实现：\n\n${specification}`,
+                    title: (userRequest || 'DCC Buddy 派发任务').slice(0, 28),
+                    // This is a historical-turn handoff: preserve the current
+                    // composer draft and its pending attachments/references.
+                    preserveDraft: true,
                   });
                 }}
                 title="派发为独立研发任务线程（带独立项目目录与代码变更视图）"
@@ -1051,6 +1140,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   const livePhase = useLiveCallStore((s) => s.phase);
   const toggleStoreLiveCall = useLiveCallStore((s) => s.toggleCall);
   const callActive = isLiveCallActive(livePhase);
+  // Serialize header call starts: the store guard only checks `activeDial`,
+  // which stays null while dialing, so two quick clicks could open two calls.
+  const headerCallBusyRef = useRef(false);
   const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
   useOverlayOcclusion(headerMoreOpen);
   const canGoBack = navHistoryIndex > 0;
@@ -1059,36 +1151,44 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     !embedded && !mobile && workspaceMode === 'studio' && turns.length > 0 && rightPaneCollapsed;
 
   const handleHeaderToggleLiveCall = async () => {
-    const liveDccSummary =
-      instances.length > 0
-        ? `Online DCC instances: ${instances
-            .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
-            .join(', ')}`
-        : 'No DCC instances currently connected';
-    let sessionId = activeThread?.cuemeshSessionId ?? null;
-    if (
-      !callActive &&
-      activeThread &&
-      (activeThread.isDraft || isDraftThreadId(sessionId))
-    ) {
-      const materialized = await useWorkbenchStore
-        .getState()
-        .materializeDraftThread(activeThread.id);
-      sessionId = materialized ?? null;
+    // Guard before the first await and release in `finally`, covering draft
+    // materialization too. A second click during dialing is ignored.
+    if (headerCallBusyRef.current || livePhase === 'connecting') return;
+    headerCallBusyRef.current = true;
+    try {
+      const liveDccSummary =
+        instances.length > 0
+          ? `Online DCC instances: ${instances
+              .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
+              .join(', ')}`
+          : 'No DCC instances currently connected';
+      let sessionId = activeThread?.cuemeshSessionId ?? null;
+      if (
+        !callActive &&
+        activeThread &&
+        (activeThread.isDraft || isDraftThreadId(sessionId))
+      ) {
+        const materialized = await useWorkbenchStore
+          .getState()
+          .materializeDraftThread(activeThread.id);
+        sessionId = materialized ?? null;
+      }
+      await toggleStoreLiveCall({
+        agentId: activeThread?.agentId || leadAgentId || 'voxy-lead',
+        sessionId,
+        model: modelCatalog.currentModel || undefined,
+        effort: modelCatalog.currentEffort || undefined,
+        modelLabel:
+          modelCatalog.models.find((m) => m.value === modelCatalog.currentModel)?.label ||
+          modelCatalog.currentModel ||
+          undefined,
+        context: `Agent: ${agentDisplayName}. ${liveDccSummary}`,
+      }).catch((err: unknown) => {
+        showToast(err instanceof Error ? err.message : String(err));
+      });
+    } finally {
+      headerCallBusyRef.current = false;
     }
-    await toggleStoreLiveCall({
-      agentId: activeThread?.agentId || leadAgentId || 'voxy-lead',
-      sessionId,
-      model: modelCatalog.currentModel || undefined,
-      effort: modelCatalog.currentEffort || undefined,
-      modelLabel:
-        modelCatalog.models.find((m) => m.value === modelCatalog.currentModel)?.label ||
-        modelCatalog.currentModel ||
-        undefined,
-      context: `Agent: ${agentDisplayName}. ${liveDccSummary}`,
-    }).catch((err: unknown) => {
-      showToast(err instanceof Error ? err.message : String(err));
-    });
   };
 
   const handleCopyFullTranscript = async () => {
@@ -1460,9 +1560,10 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             <SurfaceIconButton
               active={callActive}
               badgeDot={callActive ? 'connected' : null}
+              disabled={livePhase === 'connecting'}
               onClick={() => void handleHeaderToggleLiveCall()}
               ariaLabel={callActive ? '结束实时语音通话' : '开启实时语音通话'}
-              title={callActive ? '实时语音通话中 · 点击挂断' : '开启实时语音通话（支持通话中切换环境）'}
+              title={livePhase === 'connecting' ? '实时语音通话连接中…' : callActive ? '实时语音通话中 · 点击挂断' : '开启实时语音通话（支持通话中切换环境）'}
               className={callActive ? '!text-[var(--dcc-connected)]' : ''}
             >
               {callActive ? <PhoneOff size={13.5} /> : <Phone size={13.5} />}

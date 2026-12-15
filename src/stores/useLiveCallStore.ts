@@ -119,6 +119,10 @@ function sameRunOptions(a: LiveRunOptionSnapshot, b: LiveRunOptionSnapshot): boo
 // Persistent non-React handles so unmounting HybridComposer across layout modes
 // never interrupts WebRTC audio, SSE streaming, or the elapsed call timer.
 let activeDial: VoiceDial | null = null;
+// Guards the whole dial/hang-up toggle. `activeDial` is only assigned after the
+// async dial resolves, so checking it alone lets two UI entries (header button
+// and composer button) each open a call that contends for the same handle.
+let callToggleInFlight = false;
 let activeCallId: string | null = null;
 let activeEventsStop: (() => void) | null = null;
 let utteranceTimer: number | null = null;
@@ -590,8 +594,18 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   },
 
   toggleCall: async (options = {}) => {
+    // Serialize the entire toggle at the store level. Both the header and the
+    // composer entry call this action, and `activeDial` stays null until the
+    // async dial resolves, so a per-component busy flag cannot stop the other
+    // entry from opening a second call that contends for the same handle.
+    if (callToggleInFlight) return;
+    callToggleInFlight = true;
     if (activeDial) {
-      await get().hangUp();
+      try {
+        await get().hangUp();
+      } finally {
+        callToggleInFlight = false;
+      }
       return;
     }
 
@@ -940,6 +954,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         phase: 'error',
         caption: describeLiveCallError(error),
       });
+    } finally {
+      callToggleInFlight = false;
     }
   },
 

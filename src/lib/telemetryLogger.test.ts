@@ -8,6 +8,7 @@ import {
   getTelemetrySummary,
   getTraceWaterfall,
   logTelemetry,
+  sanitizeMessage,
   sanitizeMeta,
   sanitizeUrl,
   startSpan,
@@ -33,6 +34,37 @@ describe('telemetryLogger', () => {
     expect(cleaned.sdp).toBe('[REDACTED]');
     expect((cleaned.nested as Record<string, unknown>).cookie).toBe('[REDACTED]');
     expect((cleaned.nested as Record<string, unknown>).safe).toBe('ok');
+  });
+
+  it('redacts credentials embedded in free-form error messages', () => {
+    expect(sanitizeMessage('Request failed: https://example.invalid/?token=review-secret')).toBe(
+      'Request failed: https://example.invalid/?token=[REDACTED]',
+    );
+    expect(sanitizeMessage('Unauthorized: Bearer sk-abc123')).toBe(
+      'Unauthorized: Bearer [REDACTED]',
+    );
+    expect(sanitizeMessage('apiKey=sk-1234 failed')).toBe('apiKey=[REDACTED] failed');
+  });
+
+  it('redacts the full Bearer credential behind a sensitive key before the generic pass', () => {
+    // A sensitive key followed by `Bearer <token>` must lose the whole token;
+    // otherwise the generic key/value rule stops at the first space and leaves
+    // the credential for the later bearer rule to miss.
+    expect(sanitizeMessage('authorization: Bearer review-secret')).toBe(
+      'authorization=[REDACTED]',
+    );
+    expect(sanitizeMessage('token: Bearer abc123.def456')).toBe('token=[REDACTED]');
+  });
+
+  it('bounds pathological input before running the redaction regexes', () => {
+    const huge = '-a'.repeat(16000);
+    const started = Date.now();
+    const cleaned = sanitizeMessage(huge);
+    // Bounded synchronously in an error hook, so the work must stay cheap and
+    // the result must never grow with the pathological input length.
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(cleaned.length).toBeLessThanOrEqual(321);
+    expect(cleaned).not.toContain('review-secret');
   });
 
   it('records structured entries, filters them, and computes accurate summaries', () => {

@@ -6,6 +6,9 @@
  * invariants without coupling tests to brittle per-feature selectors.
  */
 
+import type { DccUiAuditGlobal } from './uiAuditRuntime';
+import type { DccTelemetryGlobal } from './telemetryLogger';
+
 export interface AppContractStateInput {
   workspaceMode: string;
   railView: string;
@@ -120,19 +123,20 @@ export function buildAppContractSnapshot(): AppContractSnapshot {
         activeTurnHasDuplicateIds: false,
       };
 
-  const win = typeof window !== 'undefined' ? (window as unknown as Record<string, unknown>) : {};
-  const auditApi = win.__DCC_UI_AUDIT__ as { audit?: () => { counts?: { error?: number } } } | undefined;
-  const telApi = win.__DCC_TELEMETRY__ as { getTraceWaterfall?: () => { totalSpans?: number } } | undefined;
+  const auditApi: DccUiAuditGlobal | undefined =
+    typeof window !== 'undefined' ? window.__DCC_UI_AUDIT__ : undefined;
+  const telApi: DccTelemetryGlobal | undefined =
+    typeof window !== 'undefined' ? window.__DCC_TELEMETRY__ : undefined;
 
   let uiAuditErrors = 0;
   try {
-    uiAuditErrors = auditApi?.audit?.()?.counts?.error ?? 0;
+    uiAuditErrors = auditApi?.runFullAudit()?.counts?.error ?? 0;
   } catch {
     uiAuditErrors = 0;
   }
   let telemetrySpanCount = 0;
   try {
-    telemetrySpanCount = telApi?.getTraceWaterfall?.()?.totalSpans ?? 0;
+    telemetrySpanCount = telApi?.getTraceWaterfall()?.spanCount ?? 0;
   } catch {
     telemetrySpanCount = 0;
   }

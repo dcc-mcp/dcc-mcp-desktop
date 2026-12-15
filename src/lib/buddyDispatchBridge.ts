@@ -66,9 +66,19 @@ const DCC_MATCHERS: Array<{ app: string; pattern: RegExp; defaultRole: BuddyRole
   { app: 'maya', pattern: /\bmaya\b|rigging|skin_cluster|joint|keyframe|camera_anim/i, defaultRole: 'rig', defaultSkin: 'fold' },
   { app: 'houdini', pattern: /\bhoudini\b|voronoi|rbd|fracture|dopnet|sop_|vellum|pyro/i, defaultRole: 'param', defaultSkin: 'chick' },
   { app: 'unreal', pattern: /\bunreal\b|\bue5?\b|sequencer|chaos|blueprint|level_actor/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'speedtree', pattern: /\bspeedtree\b|\.spm\b|foliage_tree/i, defaultRole: 'model', defaultSkin: 'classic' },
   { app: '3dsmax', pattern: /\b3dsmax\b|\bmaxscript\b/i, defaultRole: 'model', defaultSkin: 'classic' },
+  { app: 'cinema4d', pattern: /\bcinema\s*4d\b|\bc4d\b/i, defaultRole: 'model', defaultSkin: 'classic' },
+  { app: 'zbrush', pattern: /\bzbrush\b|zscript/i, defaultRole: 'model', defaultSkin: 'classic' },
+  { app: 'substance', pattern: /\bsubstance\b|painter|designer/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
   { app: 'nuke', pattern: /\bnuke\b|compositing/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
   { app: 'photoshop', pattern: /\bphotoshop\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'godot', pattern: /\bgodot\b|gdscript/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'unity', pattern: /\bunity\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'mari', pattern: /\bmari\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'katana', pattern: /\bkatana\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'clarisse', pattern: /\bclarisse\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'browser', pattern: /\bbrowser\b|embedded_browser|webpage|webview|navigate_url/i, defaultRole: 'lead', defaultSkin: 'fold' },
 ];
 
 export function inferDccAppFromTool(toolName?: string, title?: string, explicitDcc?: string): string | null {
@@ -145,7 +155,9 @@ export function classifyBuddyToolDispatch(input: RawToolEventInput): BuddyDispat
     transport === 'mcp' ||
     kind === 'mcp' ||
     kind === 'mcptoolcall' ||
-    /^(mcp__|dcc_|dccmcp_|blender_|maya_|houdini_|unreal_|ue_|3dsmax_|nuke_|photoshop_)/i.test(toolName)
+    /^(mcp__|dcc_|dccmcp_|blender_|maya_|houdini_|unreal_|ue_|speedtree_|3dsmax_|c4d_|zbrush_|substance_|nuke_|photoshop_|godot_|unity_|browser_)/i.test(
+      toolName,
+    )
   ) {
     toolKind = 'mcp';
   }

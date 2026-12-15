@@ -491,6 +491,7 @@ fn run() {
             browser_webview::sync_embedded_browser,
             browser_webview::prefetch_embedded_browser,
             browser_webview::embedded_browser_action,
+            browser_webview::embedded_browser_agent_op,
             browser_webview::clear_embedded_browser_data,
             browser_webview::get_browser_auth_status,
             dcc_viewport::get_dcc_viewport_stream_url,

@@ -539,6 +539,42 @@ export async function syncEmbeddedBrowser(params: {
   }
 }
 
+export interface EmbeddedBrowserAgentOp {
+  action: 'navigate' | 'click' | 'fill' | 'press' | 'scroll' | 'highlight' | 'extract' | 'status';
+  url?: string;
+  selector?: string;
+  text?: string;
+  key?: string;
+  deltaY?: number;
+  label?: string;
+}
+
+export interface EmbeddedBrowserAgentResult {
+  ok: boolean;
+  action: string;
+  url?: string;
+  title?: string;
+  selector?: string | null;
+  tag?: string;
+  text?: string;
+  value?: string;
+  headings?: string[];
+  interactiveCount?: number;
+  scrollY?: number;
+  scrollHeight?: number;
+  error?: string;
+  timedOutReadback?: boolean;
+}
+
+export async function runEmbeddedBrowserAgentOp(
+  op: EmbeddedBrowserAgentOp,
+): Promise<EmbeddedBrowserAgentResult> {
+  if (!isTauriRuntime()) {
+    return { ok: false, action: op.action, error: 'not in Tauri runtime' };
+  }
+  return await invoke<EmbeddedBrowserAgentResult>('embedded_browser_agent_op', { op });
+}
+
 export async function embeddedBrowserAction(
   action:
     | 'back'

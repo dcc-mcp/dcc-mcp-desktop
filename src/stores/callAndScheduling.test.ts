@@ -247,6 +247,56 @@ describe('Live call environment switching, automated voice loop & thread schedul
     expect(fakeVoice.fakeTrack.stop).toHaveBeenCalled();
   });
 
+  it('serializes concurrent dials from two UI entries into a single call', async () => {
+    const fakeVoice = createFakeVoiceDeps();
+    let getUserMediaCalls = 0;
+    let startSessionCalls = 0;
+    const originalGetUserMedia = fakeVoice.voiceDeps.getUserMedia;
+    fakeVoice.voiceDeps.getUserMedia = async (constraints) => {
+      getUserMediaCalls += 1;
+      return originalGetUserMedia(constraints);
+    };
+
+    configureLiveCallTransportForTest({
+      voiceDeps: fakeVoice.voiceDeps,
+      getLiveConfig: async () => ({
+        approval: { mode: 'auto', voice_max_risk: 'read', always_ui: [] },
+        execution_model: 'hunyuan-4-flash',
+        execution_effort: 'medium',
+        voice: 'alloy',
+        voice_model: 'realtime-v1',
+      }),
+      startLiveSession: async () => {
+        startSessionCalls += 1;
+        return {
+          callId: 'call_concurrent_01',
+          sessionId: 'personal_voxy-lead',
+          agentId: 'voxy-lead',
+          provider: 'openai',
+          voice: 'alloy',
+          voiceModel: 'realtime-v1',
+          model: 'hunyuan-4-flash',
+          effort: 'medium',
+          sdp: 'v=0\r\no=- 3 3 IN IP4 127.0.0.1\r\n',
+          eventsUrl: '/api/v1/live/sessions/call_concurrent_01/events',
+        };
+      },
+      subscribeLiveEvents: () => () => undefined,
+      deleteLiveSession: async () => undefined,
+    });
+
+    // Two independent UI entries dial in the same tick. `activeDial` is still
+    // null at this point; only a store-level in-flight guard prevents a second
+    // microphone stream and peer connection.
+    const first = useLiveCallStore.getState().toggleCall({ sessionId: 'personal_voxy-lead' });
+    const second = useLiveCallStore.getState().toggleCall({ sessionId: 'personal_voxy-lead' });
+    await Promise.all([first, second]);
+
+    expect(getUserMediaCalls).toBe(1);
+    expect(startSessionCalls).toBe(1);
+    expect(useLiveCallStore.getState().phase).toBe('live');
+  });
+
   it('preserves per-thread composer drafts when switching between threads', async () => {
     const store = useWorkbenchStore.getState();
     useWorkbenchStore.setState({

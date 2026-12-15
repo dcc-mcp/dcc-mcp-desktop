@@ -86,16 +86,21 @@ export function parseFileReference(rawInput: string): ParsedFileRef | null {
     body = body.replace(/^file:\/\/(?:localhost)?/i, '');
   }
 
-  // 2. Extract `#L12-L24` or `#L12C4` or `#12` hash line anchors
+  // 2. Extract `#L12-L24` or `#L12C4` or `#12` hash line anchors.
+  //    For protocol URIs the hash is a fragment and is always stripped; for raw
+  //    filesystem paths a non-anchor hash is a literal filename character
+  //    (e.g. `hero#2.png`) and must be preserved.
   const hashIdx = body.indexOf('#');
   if (hashIdx >= 0) {
     const hash = body.slice(hashIdx + 1);
-    body = body.slice(0, hashIdx);
     const lMatch = hash.match(/^L?(\d+)(?:C(\d+))?(?:-L?(\d+))?$/i);
-    if (lMatch) {
-      line = Number.parseInt(lMatch[1], 10);
-      if (lMatch[2]) column = Number.parseInt(lMatch[2], 10);
-      if (lMatch[3]) endLine = Number.parseInt(lMatch[3], 10);
+    if (hasFileProtocol || lMatch) {
+      body = body.slice(0, hashIdx);
+      if (lMatch) {
+        line = Number.parseInt(lMatch[1], 10);
+        if (lMatch[2]) column = Number.parseInt(lMatch[2], 10);
+        if (lMatch[3]) endLine = Number.parseInt(lMatch[3], 10);
+      }
     }
   }
 
@@ -185,17 +190,28 @@ export function normalizeWorkspaceFileRequest(rawInput: string): {
       isEllipsisTruncated: parsed.isEllipsisTruncated,
     };
   }
-  const fallback = (rawInput || '')
-    .trim()
+  const trimmed = (rawInput || '').trim();
+  const hadProtocol =
+    /^(?:vscode|vscode-insiders|cursor|windsurf):\/\/file\/|^file:\/\//i.test(trimmed);
+  let fallback = trimmed
     .replace(/^(?:vscode|vscode-insiders|cursor|windsurf):\/\/file\//i, '')
     .replace(/^file:\/\/(?:localhost)?/i, '')
-    .replace(/^\/+([a-zA-Z]:[/\\])/, '$1')
-    .replace(/[?#].*$/, '')
+    .replace(/^\/+([a-zA-Z]:[/\\])/, '$1');
+  // A hash in a URI is always a fragment; in a raw path it may be a literal
+  // filename character, so only strip it when it is a recognized line anchor.
+  const hashIdx = fallback.indexOf('#');
+  if (hashIdx >= 0) {
+    const hash = fallback.slice(hashIdx + 1);
+    const isAnchor = /^L?\d+(?:C\d+)?(?:-L?\d+)?$/i.test(hash);
+    if (hadProtocol || isAnchor) fallback = fallback.slice(0, hashIdx);
+  }
+  fallback = fallback
+    .replace(/\?.*$/, '')
     .replace(/:(\d+)(?::\d+|-\d+)?$/, '')
     .replace(/^(?:\.\.\.|…)[/\\]+/, '');
   return {
     path: safeDecodeUri(fallback).replace(/\\/g, '/').trim(),
-    isEllipsisTruncated: /^(?:\.\.\.|…)[/\\]/.test((rawInput || '').trim()),
+    isEllipsisTruncated: /^(?:\.\.\.|…)[/\\]/.test(trimmed),
   };
 }
 
