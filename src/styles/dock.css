@@ -1,0 +1,209 @@
+/* Let the gallery measure the message rather than the full desktop window. */
+.dcc-chat-scroll :is([data-dcc-slot="reply"], .dcc-user-images),
+.cm-workbench .av-agent-assistant {
+  container-type: inline-size;
+}
+/* Text bubbles size to their contents. Only a published gallery needs a definite width. */
+.cm-workbench .av-agent-thread .av-agent-user:has(.dc-gallery) {
+  width: min(92%, 38rem);
+  container-type: inline-size;
+}
+.dcc-user-images .dc-gallery[data-columns="1"] .dc-thumb {
+  align-self: flex-end;
+}
+.dcc-user-images .dc-gallery[data-columns="1"] .dc-caption > span {
+  text-align: end;
+}
+.dcc-chat-scroll .dc-caption > span {
+  flex-basis: 100%;
+}
+.dcc-chat-scroll .dc-caption button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.dcc-chat-scroll .dc-gallery .dc-item {
+  container-type: inline-size;
+}
+@container (max-width: 180px) {
+  .dcc-chat-scroll .dc-caption button {
+    flex: 1 0 auto;
+    justify-content: center;
+  }
+}
+
+/* Match the available panel width, including when a host resizes a dock at high DPI. */
+:is([data-dcc-embedded], [data-dcc-mobile]) {
+  container: buddy-panel / inline-size;
+}
+.dcc-dock-bar {
+  min-height: 44px;
+}
+.dcc-dock-bar button:focus-visible,
+.dcc-composer-toolbar button:focus-visible {
+  outline: 2px solid var(--dcc-link);
+  outline-offset: 2px;
+}
+.dcc-dock-bar > button {
+  min-height: 40px;
+}
+.dcc-dock-bar nav button {
+  min-width: 28px;
+  justify-content: center;
+}
+
+/* Project shared host tokens onto Desktop-specific controls. */
+[data-dcc-host] {
+  --dcc-composer-radius: var(--dh-radius);
+  --dcc-user-radius: var(--dh-radius);
+  --dcc-reply-radius: var(--dh-radius);
+  --dcc-popover: var(--dc-panel);
+  --dcc-bubble: var(--dc-inset);
+  --dcc-warning: var(--dc-warning);
+  --dcc-ink-btn: var(--dc-action);
+  --dcc-ink-btn-fg: var(--dc-on-action);
+  --dcc-hover: color-mix(in srgb, var(--dc-text) 8%, transparent);
+  --dcc-active: color-mix(in srgb, var(--dc-accent) 18%, var(--dc-panel));
+}
+[data-dcc-host] :is(.dcc-chat-scroll, .dcc-composer) {
+  padding: var(--dh-gap);
+}
+[data-dcc-host] :is(.dcc-chat-turns, .dcc-composer > div) {
+  max-width: 76ch;
+}
+[data-dcc-host] .dcc-chat-turns > article + article {
+  margin-block-start: calc(var(--dh-gap) * 1.5);
+}
+[data-dcc-host] :is(.dcc-chat-suggestions button, .dcc-dock-bar nav button, [data-dcc-slot="message"]) {
+  border-radius: var(--dh-radius);
+  font-size: var(--dh-size);
+}
+[data-dcc-host] .dcc-composer-box textarea {
+  font-family: var(--dh-font);
+  font-size: max(var(--dh-size), 14px);
+  line-height: 1.6;
+}
+[data-dcc-host] .dcc-composer-box [data-dcc-slot="toolbar"] {
+  padding: 0;
+  background: transparent;
+}
+[data-dcc-host] [data-dcc-slot="reply"] {
+  background: transparent;
+  padding: 0;
+  border: 0;
+}
+[data-dcc-host] .dcc-composer-actions .dcc-stop,
+[data-dcc-input="pen"] :is(.dcc-composer-toolbar, .dcc-dock-bar) button {
+  min-block-size: var(--dh-target);
+  min-inline-size: var(--dh-target);
+}
+[data-dcc-host] .dcc-composer-actions [data-dcc-slot="send"]:disabled {
+  background: var(--dc-panel);
+  color: var(--dc-muted);
+}
+[data-dcc-host][data-dcc-compact] .dcc-chat-welcome {
+  padding-block: var(--dh-gap);
+}
+[data-dcc-host][data-dcc-dock="bottom"] .dcc-chat-welcome .dcc-chat-suggestions {
+  margin-block-start: var(--dh-gap);
+}
+[data-dcc-host] .dcc-composer-toolbar [data-dcc-slot="send"]:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 2px var(--dc-on-action);
+}
+[data-dcc-host][data-dcc-input="command"] .dcc-composer-box textarea {
+  font-family: var(--dcc-font-mono);
+}
+[data-dcc-host][data-dcc-input="sheet"] .dcc-composer-box textarea {
+  font-variant-numeric: tabular-nums;
+}
+:is([data-dcc-embedded], [data-dcc-mobile]) .dcc-composer {
+  container: buddy-composer / inline-size;
+}
+@container buddy-panel (min-width: 560px) {
+  [data-dcc-host][data-dcc-dock="bottom"] .dcc-chat-pane {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(260px, 38%, 448px);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  [data-dcc-host][data-dcc-dock="bottom"] .dcc-composer {
+    align-self: end;
+    border-inline-start: 1px solid var(--dc-line);
+  }
+  [data-dcc-host][data-dcc-dock="bottom"] .dcc-chat-suggestions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@container buddy-panel (max-width: 560px) {
+  .dcc-dock-bar .dcc-dock-label {
+    display: none;
+  }
+  .dcc-chat-scroll .dcc-chat-welcome {
+    padding-block: 12px;
+  }
+  .dcc-chat-welcome .dcc-chat-suggestions {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 12px;
+    gap: 8px;
+  }
+}
+
+@container buddy-composer (max-width: 560px) {
+  .dcc-composer-actions :is(.dcc-steer, .dcc-send) > span {
+    display: none;
+  }
+  .dcc-composer .dcc-composer-box {
+    padding: 8px;
+  }
+  .dcc-composer-toolbar {
+    position: relative;
+  }
+  .dcc-composer-toolbar > div:first-child > div {
+    position: static;
+  }
+  .dcc-composer-toolbar .dcc-composer-popover {
+    max-height: min(420px, 60dvh);
+    max-width: 100%;
+    overflow: auto;
+    bottom: calc(100% + 8px);
+  }
+  .dcc-composer-actions .dcc-composer-more {
+    display: grid;
+  }
+  .dcc-composer-actions .dcc-composer-extra {
+    display: none;
+    position: absolute;
+    z-index: 40;
+    bottom: calc(100% + 8px);
+    right: 0;
+    padding: 4px;
+    background: var(--dcc-popover);
+    box-shadow: var(--dcc-shadow-pop);
+    border: 1px solid var(--dcc-border-strong);
+    border-radius: 8px;
+  }
+  .dcc-composer-actions .dcc-composer-extra[data-open] {
+    display: flex;
+  }
+  .dcc-composer-actions :is(.dcc-steer, .dcc-send) {
+    width: 30px;
+    padding-inline: 0;
+    justify-content: center;
+  }
+  .dcc-composer-toolbar > div:first-child > div > button {
+    padding-inline: 4px;
+  }
+}
+@container buddy-composer (max-width: 348px) {
+  .dcc-composer-toolbar > div:first-child > div > button > span:not(:only-child) {
+    max-width: 28px;
+  }
+  .dcc-composer-toolbar > div:first-child > div > button > svg:not(:only-child):last-child {
+    display: none;
+  }
+}
+@media (pointer: coarse) {
+  :is([data-dcc-mobile], [data-dcc-embedded]) > header button,
+  :is([data-dcc-mobile], [data-dcc-embedded]) .dcc-composer-actions button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}

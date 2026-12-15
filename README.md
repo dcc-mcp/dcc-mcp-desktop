@@ -1,14 +1,19 @@
 # DCC Buddy
 
-![DCC Buddy](public/branding/dcc-buddy-lockup-dark.svg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="public/branding/dcc-buddy-lockup-dark.svg">
+  <img alt="DCC Buddy" src="public/branding/dcc-buddy-lockup-light.svg" width="360">
+</picture>
 
 Cross-platform desktop client for the `dcc-mcp` ecosystem (repository: `dcc-mcp-desktop`). Built with Tauri v2, React, TypeScript, and a Rust shell for tray behavior, local gateway lifecycle, and companion status integration with [`agent-buddy`](https://github.com/dcc-mcp/agent-buddy).
 
 ## Brand assets
 
-Canonical Voxy logo sources are maintained in [`dcc-mcp/agent-buddy/brand`](https://github.com/dcc-mcp/agent-buddy/tree/main/brand) and mirrored here for desktop packaging:
+The [DCC-MCP artwork studio](https://github.com/dcc-mcp/artwork) supplies the DCC Buddy desktop and companion marks, three personal assistants and seven specialist skins. Builds use the local Studio 0.2.0-rc.1 files. Choose Xiao L, Xiao X, Xiao C or a specialist in Settings. The selection changes appearance only. A custom agent image takes priority.
 
-- [DCC Buddy mark](public/branding/dcc-buddy-mark.svg) and [app icon](public/branding/dcc-buddy-app-icon.svg) for desktop, tray, favicon, README, and avatar surfaces.
+During conversation, the three assistants show expressions for thinking, searching, running ordinary tools, speaking, waiting for approval, success and failure. Only live, identified MCP and CUA calls bring out their work pets. See [avatar behavior, host integration and sources](docs/assistant-appearance.md).
+
+- [Desktop app tile](public/branding/dcc-mcp-desktop-mark.svg) for the installed application and [companion emblem](public/branding/dcc-buddy-app-icon.svg) for the quick panel.
 - [Light web lockup](public/branding/dcc-buddy-lockup-light.svg) and [dark web lockup](public/branding/dcc-buddy-lockup-dark.svg) for product headers.
 - [Social card](docs/assets/dcc-mcp-desktop-social.svg) for square social media posts.
 - [Open the cross-platform brand kit](docs/brand/dcc-mcp-desktop-brand-kit.zip) (ZIP; select **Raw** on the file page to download) for Windows, macOS, Linux, web, mobile, and social media.
@@ -59,12 +64,12 @@ Linux Desktop targets Ubuntu 22.04 x86-64 (glibc 2.35) and compatible newer syst
 
 ## Windows portable preview
 
-For an opt-in preview of a reviewed DCC Assistant web release, see
+For an opt-in preview of a reviewed DCC Buddy web release, see
 [Stage the shared Assistant bundle](docs/testing/assistant-web-preview.md). It is
 served by CueMesh; the native workbench remains the default.
 
 Build a local preview with `vx just desktop-preview-windows <path-to-cuemesh.exe> <output-directory>`.
-Extract the ZIP and open `dcc-mcp-desktop.exe`. This build starts a private
+Extract the ZIP and open `Launch DCC Buddy.vbs`. This build starts a private
 CueMesh gateway on loopback and offers local Claude Code, CodeBuddy and Codex
 runtime templates, plus a separate WorkBuddy Enterprise connection. Install and sign in to a local runtime before chatting
 with its Agent. The application can open even if no runtime is installed.

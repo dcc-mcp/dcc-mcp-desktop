@@ -1,4 +1,7 @@
 @import '@auroraview/agent-ui/styles.css';
+@import './dock.css';
+@import '../vendor/conversation/activity-dots.css';
+@import '../vendor/conversation/typography.css';
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -34,6 +37,7 @@ html.dcc-theme-switching *::after {
   --dcc-deferred: #f59e0b;
   --dcc-failed: #ef4444;
   --dcc-completed: #a1a1aa;
+  --dcc-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --dcc-brand-navy: #0b1f45;
   --dcc-brand-blue: #0a74da;
   --dcc-viewport-bg: #111216;
@@ -55,6 +59,7 @@ html.dcc-theme-switching *::after {
   --av-agent-link: var(--dcc-link, #60a5fa);
   --av-agent-running: var(--dcc-running);
   --av-agent-error: var(--dcc-failed);
+  --av-agent-range-fill: var(--dcc-brand-cyan);
 }
 
 * {
@@ -449,15 +454,6 @@ html[data-theme="light"] {
   --dcc-bright: 1;
 }
 
-html[data-chat-font="antigravity-sans"] {
-  --dcc-font-sans: 'Google Sans', 'Plus Jakarta Sans', 'Inter', 'Segoe UI Variable Text', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --dcc-chat-weight: 450;
-}
-
-html[data-chat-font="crisp-medium"] {
-  --dcc-chat-weight: 500;
-}
-
 /* ==========================================================================
    CUSTOM CHAT & COMPOSER SKINS (Codex + Antigravity + DCC Matte Presets)
    Strictly matte surfaces — zero neon glow, zero purple-blue gradients.
@@ -480,22 +476,6 @@ html[data-chat-skin="codex-minimal"] {
 html[data-maximized="true"] body {
   border-radius: 0;
 }
-
-/* Subtle Grok Bots bouncing activity dots */
-@keyframes dcc-bot-dot {
-  0%, 80%, 100% {
-    transform: translateY(0);
-    opacity: 0.4;
-  }
-  40% {
-    transform: translateY(-2.5px);
-    opacity: 1;
-  }
-}
-
-.dcc-bot-dot-1 { animation: dcc-bot-dot 1.1s ease-in-out infinite; }
-.dcc-bot-dot-2 { animation: dcc-bot-dot 1.1s ease-in-out 0.16s infinite; }
-.dcc-bot-dot-3 { animation: dcc-bot-dot 1.1s ease-in-out 0.32s infinite; }
 
 /* 2. Antigravity Studio (Asymmetric user speech-tail + tactile card + Cobalt send pill) */
 html[data-chat-skin="antigravity-studio"] {
@@ -623,9 +603,9 @@ button:focus-visible {
 .dcc-prose {
   font-family: var(--dcc-font-sans);
   font-weight: var(--dcc-chat-weight, 440);
-  font-size: clamp(14px, 0.35vw + 13.2px, 14.75px);
-  line-height: 1.72;
-  letter-spacing: 0.004em;
+  font-size: clamp(13.75px, 0.3vw + 13.1px, 14.5px);
+  line-height: 1.68;
+  letter-spacing: 0.002em;
   color: var(--dcc-text);
   overflow-wrap: anywhere;
   word-break: normal;
@@ -634,8 +614,8 @@ button:focus-visible {
 
 .dcc-prose-user {
   font-weight: var(--dcc-chat-weight, 440);
-  font-size: clamp(14px, 0.3vw + 13.2px, 14.5px);
-  line-height: 1.64;
+  font-size: clamp(13.75px, 0.25vw + 13.1px, 14.25px);
+  line-height: 1.6;
 }
 
 .dcc-prose > *:first-child {
@@ -647,59 +627,114 @@ button:focus-visible {
 }
 
 .dcc-prose p {
-  margin: 0.62em 0;
+  margin: 0.54em 0;
 }
 
 .dcc-prose h1 {
-  font-size: clamp(16.5px, 1.1vw + 12px, 18.5px);
-  font-weight: 700;
+  font-size: clamp(16px, 0.95vw + 12px, 18px);
+  font-weight: 680;
   letter-spacing: -0.02em;
-  line-height: 1.36;
-  margin: 1.3em 0 0.58em;
-  padding-bottom: 0.36em;
-  border-bottom: 1px solid var(--dcc-divider);
-}
-
-.dcc-prose h2 {
-  font-size: clamp(15px, 1vw + 11.2px, 16.25px);
-  font-weight: 700;
-  letter-spacing: -0.015em;
-  line-height: 1.4;
-  margin: 1.28em 0 0.52em;
+  line-height: 1.35;
+  margin: 1.15em 0 0.5em;
   padding-bottom: 0.32em;
   border-bottom: 1px solid var(--dcc-divider);
 }
 
+.dcc-prose h2 {
+  font-size: clamp(14.75px, 0.85vw + 11.4px, 16px);
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.38;
+  margin: 1.12em 0 0.44em;
+  padding-bottom: 0.28em;
+  border-bottom: 1px solid var(--dcc-divider);
+}
+
 .dcc-prose h3 {
-  font-size: clamp(14px, 0.92vw + 10.6px, 15px);
+  font-size: clamp(13.75px, 0.75vw + 10.8px, 14.75px);
   font-weight: 600;
   letter-spacing: -0.01em;
-  line-height: 1.45;
-  margin: 1.05em 0 0.38em;
+  line-height: 1.42;
+  margin: 0.92em 0 0.34em;
 }
 
 .dcc-prose h4 {
-  font-size: 13.75px;
+  font-size: 13.5px;
   font-weight: 600;
-  margin: 0.85em 0 0.3em;
+  margin: 0.78em 0 0.28em;
   color: var(--dcc-secondary);
 }
 
 .dcc-prose ul {
   list-style-type: disc;
-  padding-left: 1.35rem;
-  margin: 0.58em 0;
+  padding-left: 1.28rem;
+  margin: 0.5em 0;
 }
 
 .dcc-prose ol {
   list-style-type: decimal;
-  padding-left: 1.45rem;
-  margin: 0.58em 0;
+  padding-left: 1.38rem;
+  margin: 0.5em 0;
 }
 
 .dcc-prose li {
-  margin: 0.3em 0;
-  padding-left: 0.15rem;
+  margin: 0.26em 0;
+  padding-left: 0.12rem;
+}
+
+@keyframes dcc-caret-blink {
+  0%, 45% { opacity: 0.9; }
+  55%, 100% { opacity: 0.22; }
+}
+
+.dcc-composer-toolbar {
+  container-type: inline-size;
+}
+
+@container (max-width: 520px) {
+  .dcc-toolbar-secondary-label {
+    display: none;
+  }
+}
+
+@container (max-width: 440px) {
+  .dcc-toolbar-model-label {
+    display: none;
+  }
+}
+
+.dcc-stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 13px;
+  margin-left: 4px;
+  vertical-align: -2px;
+  border-radius: 1px;
+  background: var(--dcc-secondary);
+  animation: dcc-caret-blink 1.05s ease-in-out infinite;
+}
+
+.dcc-prose[aria-busy="true"] > p:last-of-type::after,
+.dcc-prose[aria-busy="true"] > ul:last-of-type > li:last-child::after,
+.dcc-prose[aria-busy="true"] > ol:last-of-type > li:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 0.92em;
+  margin-left: 4px;
+  vertical-align: -0.14em;
+  border-radius: 1px;
+  background: var(--dcc-secondary);
+  animation: dcc-caret-blink 1.05s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dcc-prose[aria-busy="true"] > p:last-of-type::after,
+  .dcc-prose[aria-busy="true"] > ul:last-of-type > li:last-child::after,
+  .dcc-prose[aria-busy="true"] > ol:last-of-type > li:last-child::after {
+    animation: none;
+    opacity: 0.65;
+  }
 }
 
 .dcc-prose li::marker {
@@ -755,12 +790,12 @@ button:focus-visible {
 
 @keyframes dcc-voxy-bob {
   0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-0.032px); }
+  50% { transform: translateY(-1.6%); }
 }
 
 @keyframes dcc-voxy-active {
-  0%, 100% { transform: translateY(0.01px); }
-  50% { transform: translateY(-0.055px); }
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-3%); }
 }
 
 @keyframes dcc-voxy-blink {
@@ -826,6 +861,151 @@ button:focus-visible {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes dcc-persona-idle {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  50% { transform: translateY(-2.2px) scale(1.015, 0.988); }
+}
+
+@keyframes dcc-persona-thinking {
+  0%, 100% { transform: translateY(0) rotate(0deg); }
+  30% { transform: translateY(-2.5px) rotate(-4deg); }
+  70% { transform: translateY(-1.5px) rotate(3.5deg); }
+}
+
+@keyframes dcc-persona-executing {
+  0%, 100% { transform: translateY(0) scale(1); }
+  25% { transform: translateY(-3px) scale(1.04) rotate(-2deg); }
+  50% { transform: translateY(0.5px) scale(0.97) rotate(0deg); }
+  75% { transform: translateY(-2.5px) scale(1.04) rotate(2deg); }
+}
+
+@keyframes dcc-persona-speaking {
+  0%, 100% { transform: translateY(0) scale(1, 1); }
+  25% { transform: translateY(-2px) scale(1.03, 0.97); }
+  50% { transform: translateY(0) scale(0.99, 1.02); }
+  75% { transform: translateY(-1.8px) scale(1.025, 0.98); }
+}
+
+@keyframes dcc-persona-waiting {
+  0%, 100% { transform: rotate(0deg) scale(1); }
+  50% { transform: rotate(3deg) scale(1.02); }
+}
+
+@keyframes dcc-persona-success {
+  0% { transform: translateY(0) scale(1); }
+  35% { transform: translateY(-5px) scale(1.08); }
+  65% { transform: translateY(0.5px) scale(0.96); }
+  100% { transform: translateY(0) scale(1); }
+}
+
+@keyframes dcc-persona-failed {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-3px) rotate(-3deg); }
+  45% { transform: translateX(3px) rotate(3deg); }
+  70% { transform: translateX(-2px) rotate(-2deg); }
+}
+
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="idle"] .dc-persona-stage {
+  animation: dcc-persona-idle 2.8s ease-in-out infinite;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="thinking"] .dc-persona-stage,
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="searching"] .dc-persona-stage {
+  animation: dcc-persona-thinking 1.8s ease-in-out infinite;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="executing"] .dc-persona-stage,
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="mcp"] .dc-persona-stage,
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="cua"] .dc-persona-stage {
+  animation: dcc-persona-executing 0.95s ease-in-out infinite;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="speaking"] .dc-persona-stage {
+  animation: dcc-persona-speaking 1.1s ease-in-out infinite;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="waiting"] .dc-persona-stage {
+  animation: dcc-persona-waiting 2.2s ease-in-out infinite;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="success"] .dc-persona-stage {
+  animation: dcc-persona-success 0.72s var(--dcc-ease-out) 1;
+}
+.dc-persona.dcc-persona-css-motion[data-motion-preference="on"][data-state="failed"] .dc-persona-stage {
+  animation: dcc-persona-failed 0.45s ease-in-out 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="idle"] .dc-persona-stage {
+    animation: dcc-persona-idle 2.8s ease-in-out infinite;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="thinking"] .dc-persona-stage,
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="searching"] .dc-persona-stage {
+    animation: dcc-persona-thinking 1.8s ease-in-out infinite;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="executing"] .dc-persona-stage,
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="mcp"] .dc-persona-stage,
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="cua"] .dc-persona-stage {
+    animation: dcc-persona-executing 0.95s ease-in-out infinite;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="speaking"] .dc-persona-stage {
+    animation: dcc-persona-speaking 1.1s ease-in-out infinite;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="waiting"] .dc-persona-stage {
+    animation: dcc-persona-waiting 2.2s ease-in-out infinite;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="success"] .dc-persona-stage {
+    animation: dcc-persona-success 0.72s var(--dcc-ease-out) 1;
+  }
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"][data-state="failed"] .dc-persona-stage {
+    animation: dcc-persona-failed 0.45s ease-in-out 1;
+  }
+}
+
+@keyframes dcc-buddy-patrol {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(-2deg);
+  }
+  25% {
+    transform: translate3d(6px, -7px, 0) rotate(2.5deg);
+  }
+  50% {
+    transform: translate3d(-3px, -11px, 0) rotate(-1.5deg);
+  }
+  75% {
+    transform: translate3d(-7px, -4px, 0) rotate(2deg);
+  }
+}
+
+@keyframes dcc-buddy-ripple {
+  0% {
+    transform: scale(0.92);
+    opacity: 0.78;
+  }
+  100% {
+    transform: scale(1.75);
+    opacity: 0;
+  }
+}
+
+@keyframes dcc-buddy-eq {
+  0%,
+  100% {
+    height: 3px;
+  }
+  50% {
+    height: 10px;
+  }
+}
+
+.dcc-buddy-patrol {
+  animation: dcc-buddy-patrol 2.4s ease-in-out infinite;
+}
+
+.dcc-buddy-ripple {
+  animation: dcc-buddy-ripple 0.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.dcc-buddy-eq-bar {
+  animation: dcc-buddy-eq 0.75s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .magpie-panel,
   .magpie-tab-view,
@@ -836,7 +1016,21 @@ button:focus-visible {
   .dcc-voxy-bob-fast,
   .dcc-paw-hit,
   .dcc-paw-loop,
-  .dcc-paw-loop-alt {
+  .dcc-paw-loop-alt,
+  .dcc-buddy-patrol,
+  .dcc-buddy-ripple,
+  .dcc-buddy-eq-bar,
+  .dcc-stream-caret,
+  .dc-persona.dcc-persona-css-motion[data-motion-preference="system"] .dc-persona-stage {
     animation: none;
+  }
+}
+
+/* When the toolbar narrows (e.g. the Live DCC Viewport pane opens), collapse
+   lower-priority secondary controls so the model pill never overlaps its peers. */
+@container (max-width: 400px) {
+  .dcc-composer-toolbar [data-testid="unified-execution-mode-toggle"],
+  .dcc-composer-toolbar [data-testid="composer-skin-btn"] {
+    display: none;
   }
 }

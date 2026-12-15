@@ -6,10 +6,18 @@ import {
 import { cuemeshClient } from './cuemeshClient';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import type {
+  ComponentUpgradeReport,
+  ComponentVersionStatus,
+  EcosystemUpdateCheckReport,
+} from './tauriCommands';
+import type {
   BeginWecomScanResponse,
   DccMcpBindingPolicy,
   DccMcpBindingSnapshot,
+  EcosystemComponentCard,
   EcosystemComponentsSnapshot,
+  EcosystemUpdatePolicy,
+  EcosystemUpgradeResult,
   ListWecomInstallationsPayload,
   RegisterWecomByoPayload,
   WecomInstallation,
@@ -132,59 +140,298 @@ export async function removeWecomInstallation(
 // 2. Ecosystem Stack Versions & Background Auto-Updater API
 // ============================================================================
 
-interface TauriComponentVersionStatus {
+const SEMVER_TOKEN_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+export function normalizeSemver(raw?: string | null): string | null {
+  if (!raw) return null;
+  for (const line of raw.split(/\r?\n/)) {
+    for (const token of line.trim().split(/\s+/)) {
+      const cleaned = token.replace(/^[([,;:]+|[)\],;:]+$/g, '');
+      const match = SEMVER_TOKEN_RE.exec(cleaned);
+      if (match) {
+        return `${match[1]}.${match[2]}.${match[3]}${match[4] ? `-${match[4]}` : ''}`;
+      }
+    }
+  }
+  return null;
+}
+
+function parseSemverParts(version?: string | null): {
+  major: number;
+  minor: number;
+  patch: number;
+  pre: Array<number | string>;
+} | null {
+  const clean = normalizeSemver(version);
+  if (!clean) return null;
+  const match = SEMVER_TOKEN_RE.exec(clean);
+  if (!match) return null;
+  const pre = match[4]
+    ? match[4].split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part))
+    : [];
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    pre,
+  };
+}
+
+export function isNewerSemver(installed?: string | null, latest?: string | null): boolean {
+  const a = parseSemverParts(installed);
+  const b = parseSemverParts(latest);
+  if (!a || !b) return false;
+  if (b.major !== a.major) return b.major > a.major;
+  if (b.minor !== a.minor) return b.minor > a.minor;
+  if (b.patch !== a.patch) return b.patch > a.patch;
+  if (a.pre.length === 0 && b.pre.length === 0) return false;
+  if (a.pre.length === 0) return false;
+  if (b.pre.length === 0) return true;
+  const len = Math.max(a.pre.length, b.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    const ai = a.pre[i];
+    const bi = b.pre[i];
+    if (ai === undefined) return true;
+    if (bi === undefined) return false;
+    if (ai === bi) continue;
+    if (typeof ai === 'number' && typeof bi === 'number') return bi > ai;
+    if (typeof ai === 'number') return true;
+    if (typeof bi === 'number') return false;
+    return bi > ai;
+  }
+  return false;
+}
+
+export function normalizeEcosystemComponentId(id: string): string {
+  switch (id.trim().toLowerCase()) {
+    case 'dcc-buddy':
+    case 'agent-buddy':
+    case 'agent-buddy-daemon':
+    case 'dcc-buddy-daemon':
+      return 'agent-buddy';
+    case 'cli':
+    case 'dccmcp':
+    case 'dcc-mcp':
+    case 'dcc-mcp-cli':
+      return 'dcc-mcp';
+    case 'dcc-cua':
+    case 'cua':
+      return 'dcc-cua';
+    case 'cuemesh':
+      return 'cuemesh';
+    case 'desktop':
+    case 'dcc-mcp-desktop':
+      return 'dcc-mcp-desktop';
+    default:
+      return id.trim();
+  }
+}
+
+interface CanonicalComponentMeta {
   id: string;
-  label: string;
-  version?: string | null;
-  path?: string | null;
-  status: string;
-  managed_by: string;
-  update_supported: boolean;
+  name: string;
+  role_desc: string;
+  repo: string;
+  upgrade_method: string;
+  nativeKey: string;
+}
+
+const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
+  {
+    id: 'dcc-mcp',
+    name: 'DCC-MCP CLI',
+    role_desc: 'Unified MCP gateway CLI and component manager across 40+ creative DCC hosts',
+    repo: 'dcc-mcp/dcc-mcp-cli',
+    upgrade_method: 'dccmcp update apply / verified GitHub release',
+    nativeKey: 'cli',
+  },
+  {
+    id: 'dcc-cua',
+    name: 'DCC-CUA',
+    role_desc: 'Exact-window DCC, browser, and non-intrusive desktop UI automation runtime',
+    repo: 'dcc-mcp/dcc-cua',
+    upgrade_method: 'dccmcp components ensure dcc-cua / verified release swap',
+    nativeKey: 'dcc-cua',
+  },
+  {
+    id: 'agent-buddy',
+    name: 'DCC Buddy Daemon',
+    role_desc: 'Cross-host companion overlay daemon and viewport IPC service',
+    repo: 'dcc-mcp/agent-buddy',
+    upgrade_method: 'verified agent-buddy release swap + live restart',
+    nativeKey: 'agent-buddy-daemon',
+  },
+  {
+    id: 'cuemesh',
+    name: 'CueMesh Kernel',
+    role_desc: 'Personal Agent multi-lane scheduler, memory, and federated relay kernel',
+    repo: 'dcc-mcp/cuemesh',
+    upgrade_method: 'verified CueMesh release archive + SHA-256 atomic swap',
+    nativeKey: 'cuemesh',
+  },
+  {
+    id: 'dcc-mcp-desktop',
+    name: 'DCC Buddy',
+    role_desc: 'Tauri v2 desktop control plane and cross-host sidebar workbench',
+    repo: 'dcc-mcp/dcc-mcp-desktop',
+    upgrade_method: 'Tauri signed release updater',
+    nativeKey: 'desktop',
+  },
+];
+
+const DEFAULT_POLICY: EcosystemUpdatePolicy = {
+  auto_upgrade_enabled: true,
+  channel: 'stable',
+  check_interval_minutes: 60,
+  component_auto_upgrade: {
+    'dcc-mcp': true,
+    'dcc-cua': true,
+    'agent-buddy': true,
+    cuemesh: true,
+    'dcc-mcp-desktop': true,
+  },
+};
+
+export function reconcileEcosystemSnapshot(
+  snapshot: EcosystemComponentsSnapshot,
+  nativeVersions?: ComponentVersionStatus[],
+  nativeCheck?: EcosystemUpdateCheckReport,
+): EcosystemComponentsSnapshot {
+  const nativeById = new Map<string, ComponentVersionStatus>();
+  for (const item of nativeVersions ?? []) {
+    nativeById.set(item.id, item);
+    nativeById.set(normalizeEcosystemComponentId(item.id), item);
+  }
+  const checkById = new Map(
+    (nativeCheck?.components ?? []).map((item) => [normalizeEcosystemComponentId(item.id), item]),
+  );
+
+  const policy: EcosystemUpdatePolicy = {
+    ...DEFAULT_POLICY,
+    ...snapshot.policy,
+    channel: nativeCheck?.channel || snapshot.policy?.channel || 'stable',
+    last_checked_at: nativeCheck?.checked_at || snapshot.policy?.last_checked_at || null,
+    cached_latest: {
+      ...(snapshot.policy?.cached_latest ?? {}),
+    },
+  };
+
+  for (const [id, hit] of checkById.entries()) {
+    if (hit.latest_version) {
+      policy.cached_latest![id] = hit.latest_version;
+    }
+  }
+
+  const byCanonical = new Map<string, EcosystemComponentCard>();
+  for (const raw of snapshot.components ?? []) {
+    const id = normalizeEcosystemComponentId(raw.id);
+    byCanonical.set(id, { ...raw, id });
+  }
+
+  const orderedIds = [
+    ...CANONICAL_COMPONENTS.map((c) => c.id),
+    ...Array.from(byCanonical.keys()).filter(
+      (id) => !CANONICAL_COMPONENTS.some((c) => c.id === id),
+    ),
+  ];
+
+  const components: EcosystemComponentCard[] = orderedIds.map((id) => {
+    const meta = CANONICAL_COMPONENTS.find((c) => c.id === id);
+    const existing = byCanonical.get(id);
+    const nativeHit =
+      nativeById.get(id) ?? (meta ? nativeById.get(meta.nativeKey) : undefined);
+    const checkHit = checkById.get(id);
+
+    const installedVersion =
+      normalizeSemver(checkHit?.installed_version) ??
+      normalizeSemver(nativeHit?.version) ??
+      normalizeSemver(existing?.installed_version) ??
+      null;
+
+    // Older CueMesh servers fabricated `latest_version = installed_version` before any check ran.
+    const cachedRaw =
+      policy.cached_latest?.[id] ??
+      (id === 'agent-buddy' ? policy.cached_latest?.['dcc-buddy'] : undefined);
+    const existingLatest =
+      policy.last_checked_at || cachedRaw ? normalizeSemver(existing?.latest_version) : null;
+    const latestVersion =
+      normalizeSemver(checkHit?.latest_version) ??
+      normalizeSemver(cachedRaw) ??
+      existingLatest ??
+      null;
+
+    const updateAvailable = isNewerSemver(installedVersion, latestVersion);
+    const status = updateAvailable
+      ? 'update_available'
+      : installedVersion
+        ? latestVersion
+          ? 'up_to_date'
+          : 'installed'
+        : 'not_installed';
+
+    const autoUpgrade =
+      policy.component_auto_upgrade?.[id] ??
+      (id === 'agent-buddy' ? policy.component_auto_upgrade?.['dcc-buddy'] : undefined) ??
+      existing?.auto_upgrade ??
+      true;
+
+    return {
+      id,
+      name: meta?.name ?? existing?.name ?? id,
+      role_desc: existing?.role_desc || meta?.role_desc || '',
+      repo: meta?.repo ?? existing?.repo ?? '',
+      installed_version: installedVersion,
+      latest_version: latestVersion,
+      installed_path:
+        checkHit?.installed_path || nativeHit?.path || existing?.installed_path || null,
+      release_url: checkHit?.release_url ?? existing?.release_url ?? null,
+      check_error: checkHit?.error ?? existing?.check_error ?? null,
+      managed_by: checkHit?.managed_by || nativeHit?.managed_by || existing?.managed_by || '',
+      status,
+      update_available: updateAvailable,
+      auto_upgrade: autoUpgrade,
+      upgrade_method: meta?.upgrade_method || existing?.upgrade_method || '',
+    };
+  });
+
+  return {
+    policy,
+    components,
+    check_errors: nativeCheck?.errors,
+  };
+}
+
+let cachedLastCheck: EcosystemUpdateCheckReport | undefined;
+
+async function fetchNativeVersionsSafe(): Promise<ComponentVersionStatus[] | undefined> {
+  if (!isTauriRuntime()) return undefined;
+  try {
+    return await invoke<ComponentVersionStatus[]>('get_component_versions');
+  } catch {
+    return undefined;
+  }
 }
 
 export async function fetchEcosystemComponents(): Promise<EcosystemComponentsSnapshot> {
-  const snapshot = await fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot>(
-    '/api/v1/ecosystem/components',
-  );
+  let baseSnapshot: EcosystemComponentsSnapshot | null = null;
+  let bridgeError: unknown = null;
+  try {
+    baseSnapshot = await fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot>(
+      '/api/v1/ecosystem/components',
+    );
+  } catch (err) {
+    bridgeError = err;
+  }
 
-  // Enrich with in-process Tauri native sidecar versions when running inside Tauri Desktop
-  if (isTauriRuntime()) {
-    try {
-      const nativeVersions = await invoke<TauriComponentVersionStatus[]>('get_component_versions');
-      const byId = new Map(nativeVersions.map((item) => [item.id, item]));
-      snapshot.components = snapshot.components.map((comp) => {
-        const isBuddy = comp.id === 'agent-buddy' || comp.id === 'dcc-buddy';
-        const mappedKey =
-          comp.id === 'dcc-mcp-desktop'
-            ? 'desktop'
-            : isBuddy
-              ? 'agent-buddy-daemon'
-              : comp.id === 'dcc-mcp'
-                ? 'cli'
-                : comp.id;
-        const nativeHit =
-          byId.get(mappedKey) ?? (isBuddy ? byId.get('dcc-buddy-daemon') : undefined);
-        if (!nativeHit) return comp;
-        return {
-          ...comp,
-          ...(isBuddy
-            ? {
-                id: 'agent-buddy',
-                name: 'Agent Buddy Daemon',
-                repo: 'dcc-mcp/agent-buddy',
-              }
-            : {}),
-          installed_version: nativeHit.version || comp.installed_version,
-          installed_path: nativeHit.path || comp.installed_path,
-          managed_by: nativeHit.managed_by || comp.managed_by,
-          status: nativeHit.version && comp.status === 'not_installed' ? 'up_to_date' : comp.status,
-        };
-      });
-    } catch {
-      // Fall back to CueMesh / Bridge probed versions
+  const nativeVersions = await fetchNativeVersionsSafe();
+  if (!baseSnapshot) {
+    if (nativeVersions) {
+      baseSnapshot = { policy: { ...DEFAULT_POLICY }, components: [] };
+    } else {
+      throw bridgeError instanceof Error ? bridgeError : new Error(String(bridgeError));
     }
   }
-  return snapshot;
+  return reconcileEcosystemSnapshot(baseSnapshot, nativeVersions, cachedLastCheck);
 }
 
 export async function updateEcosystemPolicy(patch: {
@@ -194,35 +441,116 @@ export async function updateEcosystemPolicy(patch: {
   component_id?: string;
   component_auto_upgrade?: boolean;
 }): Promise<EcosystemComponentsSnapshot> {
-  return fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot>(
+  const normalizedPatch = patch.component_id
+    ? { ...patch, component_id: normalizeEcosystemComponentId(patch.component_id) }
+    : patch;
+  const snapshot = await fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot>(
     '/api/v1/ecosystem/update-policy',
     {
       method: 'PUT',
-      body: JSON.stringify(patch),
+      body: JSON.stringify(normalizedPatch),
     },
   );
+  const nativeVersions = await fetchNativeVersionsSafe();
+  return reconcileEcosystemSnapshot(snapshot, nativeVersions, cachedLastCheck);
 }
 
-export async function checkEcosystemUpdatesNow(): Promise<EcosystemComponentsSnapshot> {
-  return fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot>(
-    '/api/v1/ecosystem/check-updates',
-    { method: 'POST' },
-  );
+export async function checkEcosystemUpdatesNow(
+  channel?: string,
+): Promise<EcosystemComponentsSnapshot> {
+  const [bridgeResult, nativeCheckResult, nativeVersions] = await Promise.all([
+    fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot>('/api/v1/ecosystem/check-updates', {
+      method: 'POST',
+    }).catch((err: unknown) => ({ error: err })),
+    isTauriRuntime()
+      ? invoke<EcosystemUpdateCheckReport>('check_ecosystem_updates', {
+          channel: channel ?? null,
+        }).catch((err: unknown) => ({ error: err }))
+      : Promise.resolve(undefined),
+    fetchNativeVersionsSafe(),
+  ]);
+
+  const nativeCheck =
+    nativeCheckResult && !('error' in nativeCheckResult) ? nativeCheckResult : undefined;
+  if (nativeCheck) {
+    cachedLastCheck = nativeCheck;
+  }
+
+  const bridgeSnapshot =
+    bridgeResult && !('error' in bridgeResult) ? bridgeResult : null;
+
+  if (!bridgeSnapshot && !nativeCheck) {
+    const err =
+      (bridgeResult && 'error' in bridgeResult ? bridgeResult.error : null) ??
+      (nativeCheckResult && 'error' in nativeCheckResult ? nativeCheckResult.error : null);
+    throw err instanceof Error ? err : new Error(String(err || 'Failed to check ecosystem updates'));
+  }
+
+  const baseSnapshot: EcosystemComponentsSnapshot = bridgeSnapshot ?? {
+    policy: {
+      ...DEFAULT_POLICY,
+      channel: nativeCheck?.channel || channel || 'stable',
+      last_checked_at: nativeCheck?.checked_at ?? null,
+    },
+    components: [],
+  };
+
+  return reconcileEcosystemSnapshot(baseSnapshot, nativeVersions, nativeCheck);
 }
 
 export async function upgradeEcosystemComponent(
   componentId: string,
-): Promise<EcosystemComponentsSnapshot & { message?: string }> {
-  if (isTauriRuntime() && componentId === 'dcc-cua') {
-    await invoke('update_dcc_cua').catch(() => undefined);
+  channel?: string,
+): Promise<EcosystemUpgradeResult> {
+  const canonicalId = normalizeEcosystemComponentId(componentId);
+
+  if (isTauriRuntime()) {
+    const report = await invoke<ComponentUpgradeReport>('upgrade_ecosystem_component', {
+      componentId: canonicalId,
+      channel: channel ?? null,
+    });
+    if (!report.ok) {
+      throw new Error(report.error || report.message || `Failed to upgrade ${canonicalId}`);
+    }
+
+    // Refresh native state so UI immediately reflects the upgraded version and path.
+    const freshCheck = await invoke<EcosystemUpdateCheckReport>('check_ecosystem_updates', {
+      channel: channel ?? null,
+    }).catch(() => undefined);
+    if (freshCheck) {
+      cachedLastCheck = freshCheck;
+    }
+    const snapshot = await fetchEcosystemComponents();
+    return {
+      ...snapshot,
+      ok: true,
+      component_id: canonicalId,
+      executed: report.executed,
+      upgraded: report.upgraded,
+      previous_version: report.previous_version,
+      installed_version: report.installed_version,
+      latest_version: report.latest_version,
+      restart_required: report.restart_required,
+      restarted: report.restarted,
+      message: report.message,
+      error: report.error,
+    };
   }
-  return fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot & { message?: string }>(
-    '/api/v1/ecosystem/upgrade',
-    {
-      method: 'POST',
-      body: JSON.stringify({ component_id: componentId }),
-    },
-  );
+
+  const res = await fetchJsonWithBridgeFallback<EcosystemUpgradeResult>('/api/v1/ecosystem/upgrade', {
+    method: 'POST',
+    body: JSON.stringify({ component_id: canonicalId, channel }),
+  });
+  if (res.ok === false || res.executed === false) {
+    throw new Error(res.error || res.message || `Failed to upgrade ${canonicalId}`);
+  }
+  const reconciled = reconcileEcosystemSnapshot(res);
+  return {
+    ...res,
+    ...reconciled,
+    ok: true,
+    executed: true,
+  };
 }
 
 // ============================================================================

@@ -69,12 +69,18 @@ export interface DesktopUpdaterState {
   lastCheckedAt: string | null;
   errorMessage: string | null;
   bannerDismissedVersion: string | null;
+  skippedVersion: string | null;
+  updateModalOpen: boolean;
 
   setChannel: (channel: DesktopReleaseChannel, recheck?: boolean) => Promise<void>;
   setAutoCheckEnabled: (enabled: boolean) => void;
   setAutoUpdateEnabled: (enabled: boolean) => void;
   setCheckIntervalMinutes: (minutes: number) => void;
   dismissBanner: () => void;
+  skipVersion: (version?: string) => void;
+  clearSkippedVersion: () => void;
+  openUpdateModal: () => void;
+  closeUpdateModal: () => void;
   checkForUpdate: (options?: { silentAutoInstall?: boolean }) => Promise<void>;
   installUpdate: (options?: { restartAfterInstall?: boolean }) => Promise<void>;
 }
@@ -83,6 +89,7 @@ const STORAGE_CHANNEL_KEY = 'dcc_desktop_update_channel';
 const STORAGE_CHECK_KEY = 'dcc_desktop_auto_check';
 const STORAGE_AUTO_KEY = 'dcc_desktop_auto_update';
 const STORAGE_INTERVAL_KEY = 'dcc_desktop_update_interval_min';
+const STORAGE_SKIPPED_KEY = 'dcc_desktop_skipped_version';
 
 const STABLE_ENDPOINT =
   'https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/latest.json';
@@ -128,6 +135,18 @@ function readStoredInterval(): number {
   return 60;
 }
 
+function readStoredSkippedVersion(): string | null {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = window.localStorage.getItem(STORAGE_SKIPPED_KEY)?.trim();
+      if (raw) return raw;
+    }
+  } catch {
+    // Ignore storage restriction
+  }
+  return null;
+}
+
 function writeStorage(key: string, value: string): void {
   try {
     if (typeof window !== 'undefined') {
@@ -136,6 +155,36 @@ function writeStorage(key: string, value: string): void {
   } catch {
     // Ignore storage restriction
   }
+}
+
+function removeStorage(key: string): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage restriction
+  }
+}
+
+/**
+ * Whether the subtle titlebar/rail update indicator should be shown.
+ * Background errors never interrupt the main workspace chrome.
+ */
+export function isDesktopUpdateIndicatorVisible(
+  state: Pick<
+    DesktopUpdaterState,
+    'phase' | 'availableVersion' | 'bannerDismissedVersion' | 'skippedVersion'
+  >,
+): boolean {
+  if (!state.availableVersion) return false;
+  if (state.phase === 'downloading' || state.phase === 'installing' || state.phase === 'ready') {
+    return true;
+  }
+  if (state.phase !== 'available') return false;
+  if (state.bannerDismissedVersion === state.availableVersion) return false;
+  if (state.skippedVersion === state.availableVersion) return false;
+  return true;
 }
 
 export function endpointForChannel(channel: DesktopReleaseChannel): string {
@@ -224,6 +273,8 @@ export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => 
   lastCheckedAt: null,
   errorMessage: null,
   bannerDismissedVersion: null,
+  skippedVersion: readStoredSkippedVersion(),
+  updateModalOpen: false,
 
   setChannel: async (channel, recheck = get().autoCheckEnabled) => {
     const { phase } = get();
@@ -234,7 +285,7 @@ export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => 
       set({
         channel, phase: 'idle', endpoint: endpointForChannel(channel), ...emptyRelease,
         percent: 0, downloadedBytes: 0, totalBytes: null, lastCheckedAt: null,
-        bannerDismissedVersion: null, errorMessage: null,
+        bannerDismissedVersion: null, errorMessage: null, updateModalOpen: false,
       });
     }
     if (recheck) {
@@ -262,7 +313,35 @@ export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => 
   },
 
   dismissBanner: () => {
-    set((s) => ({ bannerDismissedVersion: s.availableVersion }));
+    set((s) => ({ bannerDismissedVersion: s.availableVersion, updateModalOpen: false }));
+  },
+
+  skipVersion: (version) => {
+    const target = (version ?? get().availableVersion)?.trim() || null;
+    if (!target) {
+      set({ updateModalOpen: false });
+      return;
+    }
+    writeStorage(STORAGE_SKIPPED_KEY, target);
+    set({
+      skippedVersion: target,
+      bannerDismissedVersion: target,
+      updateModalOpen: false,
+    });
+  },
+
+  clearSkippedVersion: () => {
+    removeStorage(STORAGE_SKIPPED_KEY);
+    set({ skippedVersion: null });
+  },
+
+  openUpdateModal: () => {
+    if (!get().availableVersion) return;
+    set({ updateModalOpen: true });
+  },
+
+  closeUpdateModal: () => {
+    set({ updateModalOpen: false });
   },
 
   checkForUpdate: async (options) => {
@@ -403,4 +482,25 @@ export function attachDesktopUpdateSchedule(clock: UpdateClock): () => void {
 /** DesktopApp and MainWorkbench may be mounted independently or together. */
 export function startDesktopAutoUpdateDaemon(): () => void {
   return typeof window !== 'undefined' && isTauriShell() ? attachDesktopUpdateSchedule(window) : () => {};
+}
+
+export interface PostUpdateHandoff {
+  fromVersion: string;
+  toVersion: string;
+  updatedAtMs: number;
+}
+
+/**
+ * Consume the one-shot post-update handoff marker written before an OS update
+ * restart so the newly launched desktop client can trigger an immediate Gateway,
+ * CueMesh, and live DCC instance reconnect burst.
+ */
+export async function consumePostUpdateHandoff(): Promise<PostUpdateHandoff | null> {
+  if (!testInvokeOverride && !isTauriShell()) return null;
+  try {
+    const result = await invokeTauri<PostUpdateHandoff | null>('consume_post_update_handoff');
+    return result && result.toVersion ? result : null;
+  } catch {
+    return null;
+  }
 }

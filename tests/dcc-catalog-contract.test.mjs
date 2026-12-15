@@ -105,6 +105,11 @@ test('regression guard: Rust dcc_bridges.rs and frontend files do not regress to
     false,
     'obsolete vendor/auroraview-agent-ui snapshot must remain removed',
   );
+  assert.equal(
+    fs.existsSync('try-auroraview/auroraview-agent-ui'),
+    false,
+    'obsolete in-repository try-auroraview/auroraview-agent-ui mirror must remain removed',
+  );
 
   const gatewayPrototype = fs.readFileSync('src/windows/main/GatewayCenterPrototype.tsx', 'utf8');
   assert.doesNotMatch(gatewayPrototype, /const\s+INITIAL_(DCC_INSTANCES|ECOSYSTEM_ITEMS|ARTIFACTS)\b/);

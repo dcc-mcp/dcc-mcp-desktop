@@ -187,7 +187,7 @@ function Start-Process {
 
     $dialogPattern = [regex]::new(
         '(?m)^[ \t]*Add-Type -AssemblyName System\.Windows\.Forms\r?\n' +
-        '[ \t]*\[System\.Windows\.Forms\.MessageBox\]::Show\(\$errorMessage, ''DCC-MCP Desktop'', ''OK'', ''Error''\) \| Out-Null[ \t]*$'
+        '[ \t]*\[System\.Windows\.Forms\.MessageBox\]::Show\(\$errorMessage, ''DCC Buddy'', ''OK'', ''Error''\) \| Out-Null[ \t]*$'
     )
     $dialogMatches = $dialogPattern.Matches($launcherText)
     Assert-Condition ($dialogMatches.Count -eq 1) 'Expected exactly one error-dialog block in the copied launcher.'

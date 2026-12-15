@@ -19,14 +19,17 @@ import { cuemeshClient } from './cuemeshClient';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
   BotChannelBinding,
-  BuddyIpcEvent,
+  CompanionIpcEvent,
   CaptureGateAck,
+  CustomDccEndpointConfig,
   EcosystemStatus,
   FeedDispatchReport,
   FeedPreferences,
   FeedResponse,
+  GatewayRegistrationOutcome,
   HydratedSkill,
   LiveDccEndpoint,
+  RunningDccWindow,
   SkillStub,
 } from '../types/workbench';
 
@@ -39,7 +42,7 @@ export function isTauriRuntime(): boolean {
 
 let browserPetVisible = false;
 
-function broadcastBrowserEvent(payload: BuddyIpcEvent): void {
+function broadcastBrowserEvent(payload: CompanionIpcEvent): void {
   if (typeof BroadcastChannel !== 'undefined') {
     const ch = new BroadcastChannel(BROWSER_CHANNEL);
     ch.postMessage(payload);
@@ -176,7 +179,7 @@ export async function getEcosystemStatus(): Promise<EcosystemStatus> {
     },
     buddy: {
       id: 'agent-buddy',
-      name: 'Agent Buddy',
+      name: 'DCC Buddy',
       online: bridgeOnline,
       endpoint: `${LIVE_BRIDGE_HTTP}`,
       version: 'v0.3.0',
@@ -501,7 +504,7 @@ export async function hydrateSkill(skillId: string): Promise<HydratedSkill> {
   throw new Error(`Skill ${clean} not found on disk`);
 }
 
-export async function emitBuddyEvent(payload: BuddyIpcEvent): Promise<boolean> {
+export async function emitBuddyEvent(payload: CompanionIpcEvent): Promise<boolean> {
   broadcastBrowserEvent(payload);
   if (isTauriRuntime()) {
     return invoke<boolean>('emit_buddy_event', { payload });
@@ -537,6 +540,42 @@ export async function syncEmbeddedBrowser(params: {
   if (isTauriRuntime()) {
     await invoke<void>('sync_embedded_browser', params);
   }
+}
+
+export interface EmbeddedBrowserAgentOp {
+  action: 'navigate' | 'click' | 'fill' | 'press' | 'scroll' | 'highlight' | 'extract' | 'status';
+  url?: string;
+  selector?: string;
+  text?: string;
+  key?: string;
+  deltaY?: number;
+  label?: string;
+}
+
+export interface EmbeddedBrowserAgentResult {
+  ok: boolean;
+  action: string;
+  url?: string;
+  title?: string;
+  selector?: string | null;
+  tag?: string;
+  text?: string;
+  value?: string;
+  headings?: string[];
+  interactiveCount?: number;
+  scrollY?: number;
+  scrollHeight?: number;
+  error?: string;
+  timedOutReadback?: boolean;
+}
+
+export async function runEmbeddedBrowserAgentOp(
+  op: EmbeddedBrowserAgentOp,
+): Promise<EmbeddedBrowserAgentResult> {
+  if (!isTauriRuntime()) {
+    return { ok: false, action: op.action, error: 'not in Tauri runtime' };
+  }
+  return await invoke<EmbeddedBrowserAgentResult>('embedded_browser_agent_op', { op });
 }
 
 export async function embeddedBrowserAction(
@@ -575,20 +614,63 @@ export async function discoverHostModelsNative(
   }
 }
 
+export async function getDccViewportStreamUrlNative(
+  dcc: string,
+  pid?: number | null,
+  fps = 60,
+  maxWidth = 1080,
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<string | null>('get_dcc_viewport_stream_url', {
+      dcc,
+      pid: pid ?? null,
+      fps: Math.min(60, Math.max(1, Math.round(fps))),
+      maxWidth: Math.min(1440, Math.max(320, Math.round(maxWidth))),
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function captureDccLiveFrameNative(
   dcc: string,
+  pid?: number | null,
+  maxWidth?: number | null,
+  quality?: number | null,
 ): Promise<{
   ok: boolean;
   dcc: string;
   liveWindowFound: boolean;
+  iconic?: boolean;
   source: 'win32_dwm' | 'snapshot_fallback' | 'none';
   windowTitle?: string;
   pid?: number;
+  width?: number;
+  height?: number;
+  frameMs?: number;
   frameUrl?: string;
 } | null> {
   if (!isTauriRuntime()) return null;
   try {
-    return await invoke('capture_dcc_live_frame', { dcc });
+    return await invoke('capture_dcc_live_frame', {
+      dcc,
+      pid: pid ?? null,
+      maxWidth: maxWidth ?? null,
+      quality: quality ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function wakeDccWindowBehindNative(
+  dcc: string,
+  pid?: number | null,
+): Promise<{ ok: boolean; dcc: string; mode?: string; title?: string; reason?: string } | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke('wake_dcc_window_behind', { dcc, pid: pid ?? null });
   } catch {
     return null;
   }
@@ -750,6 +832,9 @@ export async function invokeNativeDispatchFeedToChannels(params?: {
   });
 }
 
+// The native directory is rooted at the user's home. Keep that prefix out of UI text.
+export const BROWSER_PROFILE_DISPLAY_PATH = '~/.dcc-buddy/browser-profile';
+
 export interface BrowserAuthLiveStatus {
   ok?: boolean;
   webviewProfileDir: string;
@@ -793,7 +878,7 @@ export async function fetchBrowserAuthLiveStatus(): Promise<BrowserAuthLiveStatu
     }
   }
   return {
-    webviewProfileDir: bridgeData.webviewProfileDir || '~/.dcc-buddy/browser-profile',
+    webviewProfileDir: bridgeData.webviewProfileDir || BROWSER_PROFILE_DISPLAY_PATH,
     webviewCookiesPresent: Boolean(bridgeData.webviewCookiesPresent),
     cdpProfileDir: bridgeData.cdpProfileDir || '~/.dcc-buddy/cdp-chrome-profile',
     cdpOnline: Boolean(bridgeData.cdpOnline),
@@ -817,23 +902,110 @@ export async function launchSharedCdpBrowser(
   return `chrome.exe --remote-debugging-port=${port} --user-data-dir="%USERPROFILE%\\.dcc-buddy\\cdp-chrome-profile"`;
 }
 
-export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
+export interface DiscoverLiveDccsOptions {
+  gatewayUrl?: string;
+  customEndpoints?: CustomDccEndpointConfig[];
+}
+
+function normalizeGatewayOrigin(gatewayUrl?: string): string {
+  const raw = (gatewayUrl || '').trim();
+  if (!raw) return 'http://127.0.0.1:9765';
   try {
-    const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/live/dccs`, {
-      headers: { Accept: 'application/json' },
-    });
-    if (resp.ok) {
-      const list = (await resp.json()) as LiveDccEndpoint[];
-      if (Array.isArray(list) && list.length > 0) {
-        return list;
-      }
-    }
+    const parsed = new URL(raw.startsWith('http://') || raw.startsWith('https://') ? raw : `http://${raw}`);
+    return parsed.origin;
   } catch {
-    // Fall through to direct DCC-MCP Gateway (:9765) discovery so online DCCs never falsely show offline!
+    return 'http://127.0.0.1:9765';
+  }
+}
+
+export async function listRunningDccWindows(): Promise<RunningDccWindow[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const rows = await invoke<RunningDccWindow[]>('list_running_dcc_windows');
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function registerGatewayDccEndpoint(
+  endpoint: CustomDccEndpointConfig,
+): Promise<GatewayRegistrationOutcome | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<GatewayRegistrationOutcome>('register_gateway_dcc_endpoint', {
+      endpoint,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function deregisterGatewayDccEndpoint(params: {
+  dccApp: string;
+  endpointUrl: string;
+  instanceId?: string;
+}): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    return await invoke<boolean>('deregister_gateway_dcc_endpoint', {
+      dccApp: params.dccApp,
+      endpointUrl: params.endpointUrl,
+      instanceId: params.instanceId ?? null,
+    });
+  } catch {
+    return false;
+  }
+}
+
+export async function discoverLiveDccs(
+  options?: DiscoverLiveDccsOptions,
+): Promise<LiveDccEndpoint[]> {
+  const customEndpoints = (options?.customEndpoints ?? []).filter(
+    (ep) => ep && ep.enabled !== false && Boolean(ep.endpoint_url?.trim()),
+  );
+
+  // In packaged Tauri Desktop, use the native control-plane command first: it respects
+  // the active gateway profile / DCC_MCP_REGISTRY_DIR, checks standard dcc-mcp-core
+  // fallback registries with live liveness verification, and probes user-configured
+  // custom loopback MCP endpoints.
+  if (isTauriRuntime()) {
+    try {
+      const native = await invoke<LiveDccEndpoint[]>('discover_live_dccs', {
+        customEndpoints: customEndpoints.length > 0 ? customEndpoints : null,
+      });
+      if (Array.isArray(native)) {
+        return native;
+      }
+    } catch {
+      // Fall through to HTTP gateway / studio bridge discovery
+    }
   }
 
+  const preferredBridge = cuemeshClient.getStudioBridgeUrl() || LIVE_BRIDGE_HTTP;
+  const bridgeCandidates = preferredBridge === LIVE_BRIDGE_HTTP
+    ? [LIVE_BRIDGE_HTTP]
+    : [preferredBridge, LIVE_BRIDGE_HTTP];
+
+  for (const bridgeOrigin of bridgeCandidates) {
+    try {
+      const resp = await fetch(`${bridgeOrigin}/api/live/dccs`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (resp.ok) {
+        const list = (await resp.json()) as LiveDccEndpoint[];
+        if (Array.isArray(list) && list.length > 0) {
+          return list;
+        }
+      }
+    } catch {
+      // Try next bridge candidate or direct Gateway discovery
+    }
+  }
+
+  const gatewayOrigin = normalizeGatewayOrigin(options?.gatewayUrl);
   try {
-    const gwResp = await fetch('http://127.0.0.1:9765/instances', {
+    const gwResp = await fetch(`${gatewayOrigin}/instances`, {
       headers: { Accept: 'application/json' },
     });
     if (gwResp.ok) {
@@ -844,8 +1016,16 @@ export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
           version?: string;
           host?: string;
           port?: number;
+          pid?: number;
+          host_pid?: number;
+          parent_pid?: number;
+          launch_id?: string;
+          role?: string;
+          display_name?: string;
+          source?: string;
           scene?: string;
           mcp_url?: string;
+          metadata?: Record<string, unknown>;
           stale?: boolean;
           diagnostics?: { probe_failure?: unknown };
         }>;
@@ -856,9 +1036,27 @@ export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
           const host = i.host || '127.0.0.1';
           const port = Number(i.port);
           const app = String(i.dcc_type).toLowerCase();
+          const hostPid = Number(i.host_pid ?? 0);
+          const rawPid = Number(i.pid ?? 0);
+          const parentPid = Number(i.parent_pid ?? i.metadata?.parent_pid ?? 0);
+          const pid = rawPid || hostPid;
+          const rawInstType = String(i.metadata?.dcc_mcp_instance_type ?? '').toLowerCase();
+          const role = String(i.role ?? i.metadata?.dcc_mcp_role ?? '').trim() || undefined;
+          const instance_type: LiveDccEndpoint['instance_type'] =
+            rawInstType === 'standalone'
+              ? 'standalone'
+              : rawInstType === 'headless' || rawInstType === 'batch'
+                ? 'headless'
+                : rawInstType === 'worker' || rawInstType === 'farm'
+                  ? 'worker'
+                  : parentPid > 0 && !hostPid
+                    ? 'standalone'
+                    : 'gui';
           return {
             id: i.instance_id || `${app}-${port}`,
-            name: `${app.charAt(0).toUpperCase() + app.slice(1)} ${i.version || ''}`.trim(),
+            name:
+              i.display_name?.trim() ||
+              `${app.charAt(0).toUpperCase() + app.slice(1)} ${i.version || ''}`.trim(),
             dcc_app: app,
             version: i.version || '',
             scene: i.scene || 'connected',
@@ -867,18 +1065,29 @@ export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
             endpoint_url: i.mcp_url || `http://${host}:${port}/mcp`,
             transport: 'mcp' as const,
             online: true,
+            instance_type,
+            ...(pid > 0 ? { pid } : {}),
+            ...(hostPid > 0 ? { host_pid: hostPid } : {}),
+            ...(parentPid > 0 ? { parent_pid: parentPid } : {}),
+            ...(i.launch_id ? { launch_id: i.launch_id } : {}),
+            ...(role ? { role } : {}),
+            ...(i.display_name ? { display_name: i.display_name } : {}),
+            ...(i.source ? { source: i.source } : {}),
           };
         });
       if (valid.length > 0) return valid;
     }
   } catch {
-    // Fall through to native Tauri loopback TCP probe
+    // Gateway unavailable in current browser session
   }
 
-  if (isTauriRuntime()) {
-    return invoke<LiveDccEndpoint[]>('discover_live_dccs');
-  }
   return [];
+}
+
+/** Clears the embedded browser's cookies, cache and site data. alse = browser not open. */
+export async function clearEmbeddedBrowserData(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>('clear_embedded_browser_data');
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
@@ -904,20 +1113,20 @@ export async function quitApp(): Promise<void> {
 }
 
 export async function subscribeBuddyEvents(
-  handler: (event: BuddyIpcEvent) => void,
+  handler: (event: CompanionIpcEvent) => void,
 ): Promise<UnlistenFn> {
   let ch: BroadcastChannel | null = null;
   if (typeof BroadcastChannel !== 'undefined') {
     ch = new BroadcastChannel(BROWSER_CHANNEL);
     ch.onmessage = (ev) => {
       if (ev.data && typeof ev.data === 'object') {
-        handler(ev.data as BuddyIpcEvent);
+        handler(ev.data as CompanionIpcEvent);
       }
     };
   }
 
   if (isTauriRuntime()) {
-    const unlistenTauri = await listen<BuddyIpcEvent>('buddy-event', (ev) => {
+    const unlistenTauri = await listen<CompanionIpcEvent>('buddy-event', (ev) => {
       handler(ev.payload);
     });
     return () => {

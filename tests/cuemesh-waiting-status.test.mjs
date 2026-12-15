@@ -23,7 +23,7 @@ test('a slow run stays cancellable and reports waiting without claiming failure'
     builder.onResolve({ filter: /^(?:@assistant-ui\/react|@auroraview\/agent-ui|\.\/VoiceInput)$/ }, (args) => ({ path: args.path, namespace: 'fixture' }));
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ contents: path === '@auroraview/agent-ui'
       ? "import React from 'react'; export const AgentThread = (props) => React.createElement('test-agent-thread', props);"
-      : path === '@assistant-ui/react' ? 'export const useAui = () => ({});' : 'export default function VoiceInput() { return null; }', loader: 'js' }));
+      : path === '@assistant-ui/react' ? 'export const useAui = () => ({}); export const useAuiState = select => select({message:{id:"k-assistant",status:{type:"running"}}});' : 'export default function VoiceInput() { return null; }', loader: 'js' }));
   } };
   let renderer;
   try {
@@ -44,7 +44,7 @@ test('a slow run stays cancellable and reports waiting without claiming failure'
     assert.equal(view().props.onCancel, cancel);
     await act(async () => renderer.update(React.createElement(Component,
       { ...props, pending: { ...props.pending, text: 'partial response' } })));
-    assert.equal(view().props.labels.waiting, '等待首段回复');
+    assert.equal(view().props.labels.waiting, '正在回复');
     assert.equal(timers.size, 0);
   } finally {
     if (renderer) await act(async () => renderer.unmount());
