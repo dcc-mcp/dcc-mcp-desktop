@@ -4,7 +4,7 @@ export const WORKBENCH_PREFS = 'dcc_buddy_workbench_prefs_v2';
 const LEGACY_PREFS = 'dcc_buddy_workbench_prefs_v1';
 
 /** Migrate only the selected skin. Never copy credentials or overwrite unrelated choices. */
-export function readCompanionSkin(migrate = false, fallback: VoxySkin = 'classic'): VoxySkin {
+export function readCompanionSkin(migrate = false, fallback: VoxySkin = 'fold'): VoxySkin {
   try {
     const raw = localStorage.getItem(WORKBENCH_PREFS);
     const prefs = raw ? JSON.parse(raw) : {};

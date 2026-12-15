@@ -266,18 +266,36 @@ export interface AttachedFeedRef {
   actionKind?: 'discuss' | 'do_it';
 }
 
+export interface GeneratedImageStepMeta {
+  prompt: string;
+  status: 'generating' | 'done' | 'failed';
+  model?: string;
+  aspectRatio?: string;
+  progressPct?: number;
+  stageLabel?: string;
+  imageUrl?: string;
+  width?: number;
+  height?: number;
+  targetDcc?: string;
+}
+
 export interface ExecutionStep {
   id: string;
   status: 'running' | 'done' | 'failed';
   text: string;
   /** Canonical MCP/runtime tool identifier when emitted by CueMesh events. */
   toolName?: string;
+  toolKind?: 'mcp' | 'cua' | 'image_gen' | 'native';
+  dccApp?: string;
   durationMs?: string;
+  generatedImage?: GeneratedImageStepMeta;
   file?: {
     id: string;
     name: string;
     path: string;
     tag: '</>' | 'M+';
+    added?: number;
+    removed?: number;
   };
 }
 
@@ -340,6 +358,12 @@ export interface WorkbenchThread {
   importSource?: string;
   threadKind?: 'chat' | 'voice';
   hasVoice?: boolean;
+  /** True when this coding or task thread was dispatched from the Personal Agent conversation. */
+  createdByPersonal?: boolean;
+  /** Back-link to the Personal Agent thread that originated this delegated task. */
+  dispatchedFromThreadId?: string;
+  /** Optional scheduled automation job identifier that triggered this thread. */
+  scheduledJobId?: string;
   sourceChannel?: ImBotPlatform;
   running: boolean;
   activeRunId?: string;
@@ -351,6 +375,7 @@ export interface WorkbenchThread {
 
 export interface QueuedPrompt {
   id: string;
+  threadId?: string;
   text: string;
   createdAt: string;
   thumbnailUrl?: string;
@@ -378,6 +403,7 @@ export interface RightTab {
   url?: string;
   filePath?: string;
   dccApp?: string;
+  dccPid?: number;
   artifactId?: string;
   gatewayReviewId?: string;
   markdown?: string;
@@ -431,6 +457,8 @@ export interface StudioRuntimeConfig {
   agentName: string;
   backend?: PersonalAgentBackend;
   replyLanguage?: ReplyLanguageMode;
+  /** Configurable Personal Agent data root (`DCC_BUDDY_HOME`, defaults to `~/.dcc-buddy`). */
+  personalAgentHomeDir?: string;
   studioWorkspaceDir?: string;
   dccAppPaths?: Record<string, string>;
   dccMcpGatewayUrl: string;
@@ -669,6 +697,8 @@ export interface DccLiveFramePayload {
   liveWindowFound: boolean;
   iconic?: boolean;
   pid?: number | null;
+  hwnd?: number | null;
+  frameMs?: number;
   windowTitle?: string;
   width?: number;
   height?: number;
@@ -677,6 +707,30 @@ export interface DccLiveFramePayload {
   frameUrl?: string | null;
   capturedAt?: string;
   error?: string;
+}
+
+export interface HeadlessServiceStatus {
+  ok: boolean;
+  service: string;
+  version: string;
+  mcpEndpoint: string;
+  skillEndpoint: string;
+  transport: string;
+  toolsCount: number;
+  tools: Array<{ name: string; description: string }>;
+  liveDccCount: number;
+  recentCallCount: number;
+  memoryFile: string;
+}
+
+export interface HeadlessExternalCallRecord {
+  id: string;
+  caller: string;
+  tool: string;
+  ok: boolean;
+  durationMs: number;
+  summary: string;
+  timestamp: string;
 }
 
 export interface GitDiffFileEntry {

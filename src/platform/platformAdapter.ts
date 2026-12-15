@@ -148,6 +148,14 @@ export function resolveLocalStudioBridgeOrigin(): string | null {
     if (qs.get('mobile') === '1') {
       return null;
     }
+    const explicitBridge = qs.get('bridge');
+    if (explicitBridge && /^https?:\/\//i.test(explicitBridge)) {
+      return explicitBridge.trim().replace(/\/+$/, '');
+    }
+    const explicitCuemesh = qs.get('cuemesh');
+    if (explicitCuemesh && /^https?:\/\//i.test(explicitCuemesh)) {
+      return explicitCuemesh.trim().replace(/\/+$/, '');
+    }
   }
   return 'http://127.0.0.1:17475';
 }

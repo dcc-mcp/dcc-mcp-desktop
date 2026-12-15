@@ -20,8 +20,9 @@ import {
 import { listMagpieArtifacts } from '../api/artifactsClient';
 import {
   DEFAULT_WORKSPACE_MODE,
-  isWorkspaceModeId,
+  normalizeWorkspaceModeId,
   resolveEffectiveLayoutConfig,
+  resolvePersonalSessionId,
   resolveWorkspaceModePreset,
   type BotSectionGroup,
   type WorkspaceLayoutOverrides,
@@ -31,6 +32,20 @@ import type { MagpieArtifactSummary } from '../types/artifacts';
 import { normalizeDccKey, resolveDccReferenceMeta } from '../components/DccBrandLogo';
 import { buildRunOptions } from '../lib/runOptions';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
+import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
+import { normalizeWorkspaceFileRequest } from '../lib/fileUri';
+import {
+  classifyBuddyToolDispatch,
+  emitBuddyToolEnd,
+  emitBuddyToolStart,
+  type ActiveBuddyDispatch,
+} from '../lib/buddyDispatchBridge';
+import {
+  createNavHistory,
+  pushNavHistory,
+  stepNavHistory,
+  type NavHistoryEntry,
+} from '../lib/workbenchNavigation';
 import {
   createDraftThreadId,
   isDraftThreadId,
@@ -685,11 +700,163 @@ async function watchWorkbenchRun(
       }
     }, state === 'success' ? 2400 : 5000);
   };
+  const ownedBuddyToolIds = new Map<string, { sessionKey: string; dccApp: string | null }>();
+  const clearOwnedBuddyDispatches = (outcome: 'done' | 'failed' | 'cancelled') => {
+    if (ownedBuddyToolIds.size === 0) return;
+    const keysToDrop = Array.from(ownedBuddyToolIds.keys());
+    for (const [toolId, info] of ownedBuddyToolIds.entries()) {
+      emitBuddyToolEnd(info.sessionKey, outcome, undefined, info.dccApp);
+      ownedBuddyToolIds.delete(toolId);
+    }
+    useWorkbenchStore.setState((current) => {
+      const next = { ...current.activeBuddyDispatches };
+      let changed = false;
+      for (const toolId of keysToDrop) {
+        if (next[toolId] && next[toolId].status === 'running') {
+          delete next[toolId];
+          changed = true;
+        }
+      }
+      return changed ? { activeBuddyDispatches: next } : current;
+    });
+  };
+  const syncBuddyFromEvents = (events: readonly CueMeshPromptEvent[]) => {
+    for (const ev of events) {
+      const raw = (ev.data || {}) as Record<string, unknown>;
+      const toolId = typeof raw.tool_id === 'string' && raw.tool_id.trim() ? raw.tool_id.trim() : '';
+      if (!toolId) continue;
+      if (ev.event_type === 'prompt.tool.started' || ev.event_type === 'prompt.tool.updated') {
+        const descriptor = classifyBuddyToolDispatch({
+          tool_id: toolId,
+          tool_name: typeof raw.tool_name === 'string' ? raw.tool_name : undefined,
+          title: typeof raw.title === 'string' ? raw.title : undefined,
+          tool_transport: typeof raw.tool_transport === 'string' ? raw.tool_transport : undefined,
+          kind: typeof raw.kind === 'string' ? raw.kind : undefined,
+          status: typeof raw.status === 'string' ? raw.status : undefined,
+          dcc_app: typeof raw.dcc_app === 'string' ? raw.dcc_app : undefined,
+        });
+        if (!descriptor) continue;
+        const progressVal = typeof raw.progress === 'number' && Number.isFinite(raw.progress)
+          ? Math.max(0, Math.min(1, raw.progress))
+          : undefined;
+        const focusXVal = typeof raw.focus_x === 'number' && Number.isFinite(raw.focus_x)
+          ? Math.max(0.08, Math.min(0.92, raw.focus_x))
+          : undefined;
+        const focusYVal = typeof raw.focus_y === 'number' && Number.isFinite(raw.focus_y)
+          ? Math.max(0.12, Math.min(0.88, raw.focus_y))
+          : undefined;
+        const lookAtXVal = typeof raw.look_at_x === 'number' && Number.isFinite(raw.look_at_x)
+          ? Math.max(0.05, Math.min(0.95, raw.look_at_x))
+          : undefined;
+        const lookAtYVal = typeof raw.look_at_y === 'number' && Number.isFinite(raw.look_at_y)
+          ? Math.max(0.05, Math.min(0.95, raw.look_at_y))
+          : undefined;
+        const impressionVal = typeof raw.impression === 'string' && raw.impression.trim() ? raw.impression.trim() : undefined;
+        const modifierVal = typeof raw.modifier === 'string' && raw.modifier.trim() ? raw.modifier.trim() : undefined;
+        const subdLevelVal = typeof raw.subd_level === 'number' && Number.isFinite(raw.subd_level) ? raw.subd_level : undefined;
+        const wireframeVal = typeof raw.wireframe === 'boolean' ? raw.wireframe : undefined;
+        const clickRayVal = typeof raw.click_ray === 'boolean' ? raw.click_ray : undefined;
+        const thoughtVal = typeof raw.thought === 'string' && raw.thought.trim() ? raw.thought.trim() : undefined;
+        const sessionKey = `desktop:${sessionId}:${toolId}`;
+        ownedBuddyToolIds.set(toolId, { sessionKey, dccApp: descriptor.dccApp });
+        emitBuddyToolStart(sessionKey, descriptor, `desktop:${sessionId}`, progressVal);
+        const now = Date.now();
+        useWorkbenchStore.setState((current) => {
+          const prev = current.activeBuddyDispatches[toolId];
+          return {
+            activeBuddyDispatches: {
+              ...current.activeBuddyDispatches,
+              [toolId]: {
+                sessionId,
+                toolId,
+                toolName: typeof raw.tool_name === 'string' ? raw.tool_name : descriptor.label,
+                toolKind: descriptor.toolKind,
+                role: descriptor.role,
+                dccApp: descriptor.dccApp,
+                skin: descriptor.skin,
+                gesture: descriptor.gesture,
+                label: descriptor.label,
+                status: 'running',
+                progress: progressVal ?? prev?.progress,
+                focusX: focusXVal ?? prev?.focusX,
+                focusY: focusYVal ?? prev?.focusY,
+                lookAtX: lookAtXVal ?? prev?.lookAtX,
+                lookAtY: lookAtYVal ?? prev?.lookAtY,
+                impression: impressionVal ?? prev?.impression,
+                modifier: modifierVal ?? prev?.modifier,
+                subdLevel: subdLevelVal ?? prev?.subdLevel,
+                wireframe: wireframeVal ?? prev?.wireframe,
+                clickRay: clickRayVal ?? prev?.clickRay,
+                thought: thoughtVal ?? prev?.thought,
+                startedAt: prev?.startedAt ?? now,
+                updatedAt: now,
+              },
+            },
+          };
+        });
+      } else if (
+        ev.event_type === 'prompt.tool.completed' ||
+        ev.event_type === 'prompt.tool.failed' ||
+        ev.event_type === 'prompt.tool.cancelled'
+      ) {
+        const info = ownedBuddyToolIds.get(toolId);
+        if (!info) continue;
+        ownedBuddyToolIds.delete(toolId);
+        const failed = ev.event_type === 'prompt.tool.failed' || raw.status === 'failed';
+        const cancelled = ev.event_type === 'prompt.tool.cancelled';
+        const outcome: 'done' | 'failed' | 'cancelled' = failed
+          ? 'failed'
+          : cancelled
+            ? 'cancelled'
+            : 'done';
+        const detail = typeof raw.title === 'string' ? raw.title : undefined;
+        emitBuddyToolEnd(info.sessionKey, outcome, detail, info.dccApp);
+        if (cancelled) {
+          useWorkbenchStore.setState((current) => {
+            if (!current.activeBuddyDispatches[toolId]) return current;
+            const next = { ...current.activeBuddyDispatches };
+            delete next[toolId];
+            return { activeBuddyDispatches: next };
+          });
+        } else {
+          const settledAt = Date.now();
+          useWorkbenchStore.setState((current) => {
+            const existing = current.activeBuddyDispatches[toolId];
+            if (!existing) return current;
+            return {
+              activeBuddyDispatches: {
+                ...current.activeBuddyDispatches,
+                [toolId]: {
+                  ...existing,
+                  label: detail || existing.label,
+                  status: failed ? 'failed' : 'done',
+                  progress: failed ? existing.progress : 1,
+                  updatedAt: settledAt,
+                },
+              },
+            };
+          });
+          setTimeout(() => {
+            useWorkbenchStore.setState((current) => {
+              const curr = current.activeBuddyDispatches[toolId];
+              if (!curr || curr.updatedAt !== settledAt) return current;
+              const next = { ...current.activeBuddyDispatches };
+              delete next[toolId];
+              return { activeBuddyDispatches: next };
+            });
+          }, failed ? 3600 : 2400);
+        }
+      }
+    }
+  };
   try {
     const result = await cuemeshClient.watchSessionRun({
       ...params,
       onEvents: (events, cursor) => {
-        if (ownsRun() && !controller.signal.aborted) params.onEvents(events, cursor);
+        if (ownsRun() && !controller.signal.aborted) {
+          syncBuddyFromEvents(events);
+          params.onEvents(events, cursor);
+        }
       },
       signal: controller.signal,
       onActivity: (state) => {
@@ -719,6 +886,7 @@ async function watchWorkbenchRun(
     }));
     throw error;
   } finally {
+    clearOwnedBuddyDispatches(controller.signal.aborted ? 'cancelled' : 'done');
     if (ownsRun()) {
       activeRunControllers.delete(runId);
       useWorkbenchStore.setState(current => {
@@ -752,6 +920,8 @@ function mergeFreshDividers(sessionId: string, turns: ChatTurn[]): ChatTurn[] {
 export interface WorkbenchState {
   // Navigation & layout
   railView: RailViewId;
+  navHistory: NavHistoryEntry[];
+  navHistoryIndex: number;
   sidebarCollapsed: boolean;
   rightPaneCollapsed: boolean;
 
@@ -760,7 +930,7 @@ export interface WorkbenchState {
   theme: 'dark' | 'light';
   brightness: number;
   chatSkin: ChatSkinId;
-  // Workspace Interaction Mode (`muse` default | `grok-bots` | `codex-dots`) & Mode-Specific Sidebar State
+  // Workspace Interaction Mode (`muse` default | `grok-bots` | `studio`) & Mode-Specific Sidebar State
   workspaceMode: WorkspaceModeId;
   layoutOverrides: WorkspaceLayoutOverrides;
   pinnedBotIds: string[];
@@ -822,6 +992,7 @@ export interface WorkbenchState {
 
   // Composer State & Real File/Context Pickers
   composerText: string;
+  draftsByThreadId: Record<string, string>;
   quotedSelection: string | null;
   pendingFiles: AttachedFileRef[];
   pendingImages: AttachedImageRef[];
@@ -835,9 +1006,10 @@ export interface WorkbenchState {
   loadedFiles: Record<string, LoadedWorkspaceFile>;
   gitDiff: WorkspaceGitDiff;
 
-  // Right Multi-Tab Pane (Real Diff, Real Code, Built-in Native Browser, + New Tab Launcher, Render Slides)
+  // Right Multi-Tab Pane (Real Diff, Real Code, Built-in Native Browser, Live DCC Stage, Render Slides)
   rightTabs: RightTab[];
   activeRightTabId: string;
+  autoFollowDccViewport: boolean;
   browserAddressInput: string;
   lightboxImageUrl: string | null;
 
@@ -896,6 +1068,9 @@ export interface WorkbenchState {
   traceLogFile: string;
   traceLogCategory: string;
 
+  // Active explicit MCP/CUA buddy dispatches (dispatch-only; cleared on idle/cancel)
+  activeBuddyDispatches: Record<string, ActiveBuddyDispatch>;
+
   // Toast & P0 Gate Telemetry
   toastMessage: string | null;
   lastCaptureAckMs: number | null;
@@ -903,6 +1078,8 @@ export interface WorkbenchState {
 
   // Actions
   setRailView: (view: RailViewId) => void;
+  navigateBack: () => Promise<void>;
+  navigateForward: () => Promise<void>;
   setWorkspaceMode: (mode: WorkspaceModeId, options?: { applyDefaults?: boolean }) => void;
   updateLayoutOverride: (patch: WorkspaceLayoutOverrides) => void;
   resetLayoutOverrides: () => void;
@@ -942,6 +1119,12 @@ export interface WorkbenchState {
   selectModelOption: (modelValue: string) => Promise<void>;
   selectEffortOption: (effortValue: string) => Promise<void>;
   createNewThread: (agentId?: string) => Promise<string | null>;
+  dispatchCodingTaskFromPersonal: (opts?: {
+    prompt?: string;
+    title?: string;
+    projectDir?: string;
+  }) => Promise<string | null>;
+  openCodeReviewDiffTab: () => void;
   materializeDraftThread: (draftThreadId?: string) => Promise<string | null>;
   startFreshSession: (threadId?: string) => Promise<void>;
   retryFailedTurn: (turnId: string) => Promise<void>;
@@ -1059,7 +1242,8 @@ export interface WorkbenchState {
     title?: string,
     mediaKind?: 'image' | 'video',
   ) => void;
-  openDccLiveViewportTab: (dccApp: string, title?: string) => void;
+  openDccLiveViewportTab: (dccApp: string, title?: string, pid?: number) => void;
+  setAutoFollowDccViewport: (enabled: boolean) => void;
   snapLocalDccWindow: (
     dccApp: string,
     mode?: 'snap-side-by-side' | 'focus-dcc',
@@ -1216,18 +1400,128 @@ function applyLiveCueMeshEventsToTurn(
       ev.event_type === 'prompt.tool.started' ||
       ev.event_type === 'prompt.tool.updated'
     ) {
+      const extractStepFile = (
+        raw: Record<string, unknown>,
+        tool?: string,
+      ): ExecutionStep['file'] | undefined => {
+        const direct = raw.file as Record<string, unknown> | undefined;
+        const locations = Array.isArray(raw.locations) ? (raw.locations as Array<Record<string, unknown>>) : [];
+        const isEditTool = Boolean(tool && /write|edit|patch|replace|create_file|save/i.test(tool));
+        const candidatePath =
+          (typeof direct?.path === 'string' && direct.path.trim()) ||
+          (isEditTool && typeof raw.file_path === 'string' && raw.file_path.trim()) ||
+          (isEditTool && typeof raw.path === 'string' && raw.path.trim()) ||
+          (isEditTool && typeof locations[0]?.path === 'string' && String(locations[0].path).trim()) ||
+          '';
+        if (!candidatePath) return undefined;
+        const fileName =
+          (typeof direct?.name === 'string' && direct.name.trim()) ||
+          candidatePath.split(/[\\/]/).pop() ||
+          candidatePath;
+        const addedRaw = direct?.added ?? raw.added;
+        const removedRaw = direct?.removed ?? raw.removed;
+        const added = typeof addedRaw === 'number' && Number.isFinite(addedRaw) ? Math.max(0, addedRaw) : undefined;
+        const removed = typeof removedRaw === 'number' && Number.isFinite(removedRaw) ? Math.max(0, removedRaw) : undefined;
+        return {
+          id: (typeof direct?.id === 'string' && direct.id) || candidatePath,
+          name: fileName,
+          path: candidatePath,
+          tag: direct?.tag === 'M+' ? 'M+' : '</>',
+          added,
+          removed,
+        };
+      };
+      const extractGeneratedImage = (
+        raw: Record<string, unknown>,
+        tool?: string,
+        fallbackLabel?: string,
+        defaultStatus: 'generating' | 'done' | 'failed' = 'generating',
+      ): ExecutionStep['generatedImage'] | undefined => {
+        const direct = raw.generated_image as Record<string, unknown> | undefined;
+        const isImgTool = Boolean(
+          direct ||
+            (tool && /generate_image|text_to_image|nano_banana|image_gen|create_concept_art/i.test(tool)),
+        );
+        if (!isImgTool) return undefined;
+        const statusRaw = String(direct?.status || raw.status || defaultStatus).toLowerCase();
+        const status: 'generating' | 'done' | 'failed' =
+          statusRaw === 'failed'
+            ? 'failed'
+            : statusRaw === 'done' || statusRaw === 'completed' || typeof (direct?.imageUrl ?? direct?.image_url ?? raw.image_url) === 'string'
+              ? 'done'
+              : 'generating';
+        const imageUrlRaw = direct?.imageUrl ?? direct?.image_url ?? raw.image_url;
+        return {
+          prompt:
+            (typeof direct?.prompt === 'string' && direct.prompt.trim()) ||
+            (typeof raw.prompt === 'string' && raw.prompt.trim()) ||
+            fallbackLabel ||
+            'Concept design sheet',
+          status,
+          model:
+            (typeof direct?.model === 'string' && direct.model) ||
+            (typeof raw.model === 'string' && raw.model) ||
+            'Antigravity · Gemini Image',
+          aspectRatio:
+            (typeof direct?.aspectRatio === 'string' && direct.aspectRatio) ||
+            (typeof direct?.aspect_ratio === 'string' && direct.aspect_ratio) ||
+            '16:9',
+          progressPct:
+            typeof direct?.progressPct === 'number'
+              ? direct.progressPct
+              : typeof direct?.progress_pct === 'number'
+                ? direct.progress_pct
+                : typeof raw.progress_pct === 'number'
+                  ? raw.progress_pct
+                  : status === 'done'
+                    ? 100
+                    : 55,
+          stageLabel:
+            (typeof direct?.stageLabel === 'string' && direct.stageLabel) ||
+            (typeof direct?.stage_label === 'string' && direct.stage_label) ||
+            fallbackLabel,
+          imageUrl: typeof imageUrlRaw === 'string' && imageUrlRaw.trim() ? imageUrlRaw.trim() : undefined,
+          width: typeof direct?.width === 'number' ? direct.width : undefined,
+          height: typeof direct?.height === 'number' ? direct.height : undefined,
+          targetDcc:
+            (typeof direct?.targetDcc === 'string' && direct.targetDcc) ||
+            (typeof direct?.target_dcc === 'string' && direct.target_dcc) ||
+            (typeof raw.dcc_app === 'string' && raw.dcc_app) ||
+            'blender',
+        };
+      };
       const stepId = `tool_${ev.data.tool_id || ev.seq}`;
       const label = ev.data.title || ev.data.tool_name || 'Tool call';
       const canonicalToolName =
         typeof ev.data.tool_name === 'string' && ev.data.tool_name.trim()
           ? ev.data.tool_name.trim()
           : undefined;
+      const rawEv = ev.data as Record<string, unknown>;
+      const stepFile = extractStepFile(rawEv, canonicalToolName);
+      const stepImage = extractGeneratedImage(rawEv, canonicalToolName, label, 'generating');
+      const buddyInfo = classifyBuddyToolDispatch({
+        tool_id: ev.data.tool_id,
+        tool_name: canonicalToolName,
+        title: label,
+        tool_transport: typeof rawEv.tool_transport === 'string' ? rawEv.tool_transport : undefined,
+        kind: typeof rawEv.kind === 'string' ? rawEv.kind : undefined,
+        dcc_app: typeof rawEv.dcc_app === 'string' ? rawEv.dcc_app : undefined,
+      });
+      const stepToolKind: ExecutionStep['toolKind'] = stepImage
+        ? 'image_gen'
+        : buddyInfo
+          ? buddyInfo.toolKind
+          : 'native';
       const idx = steps.findIndex((st) => st.id === stepId);
       if (idx >= 0) {
         steps[idx] = {
           ...steps[idx],
           text: label,
           toolName: canonicalToolName ?? steps[idx].toolName,
+          toolKind: stepToolKind ?? steps[idx].toolKind,
+          dccApp: buddyInfo?.dccApp ?? steps[idx].dccApp,
+          file: stepFile ?? steps[idx].file,
+          generatedImage: stepImage ?? steps[idx].generatedImage,
           status: 'running',
         };
       } else {
@@ -1236,6 +1530,10 @@ function applyLiveCueMeshEventsToTurn(
           status: 'running',
           text: label,
           toolName: canonicalToolName,
+          toolKind: stepToolKind,
+          dccApp: buddyInfo?.dccApp ?? undefined,
+          file: stepFile,
+          generatedImage: stepImage,
         });
       }
     } else if (ev.event_type === 'prompt.tool.completed' || ev.event_type === 'prompt.tool.failed'
@@ -1244,9 +1542,55 @@ function applyLiveCueMeshEventsToTurn(
       const index = steps.findIndex((step) => step.id === `tool_${ev.data.tool_id}`);
       if (index < 0) continue;
       const step = steps[index];
+      const rawData = ev.data as Record<string, unknown>;
+      const directFile = rawData.file as Record<string, unknown> | undefined;
+      const completedFile =
+        directFile && typeof directFile.path === 'string' && directFile.path.trim()
+          ? {
+              id: (typeof directFile.id === 'string' && directFile.id) || directFile.path,
+              name:
+                (typeof directFile.name === 'string' && directFile.name) ||
+                directFile.path.split(/[\\/]/).pop() ||
+                directFile.path,
+              tag: (directFile.tag === 'M+' ? 'M+' : '</>') as '</>' | 'M+',
+              path: directFile.path,
+              added: typeof directFile.added === 'number' ? Math.max(0, directFile.added) : undefined,
+              removed: typeof directFile.removed === 'number' ? Math.max(0, directFile.removed) : undefined,
+            }
+          : step.file;
+      const directImg = rawData.generated_image as Record<string, unknown> | undefined;
+      const failedStep = ev.data.status === 'failed' || ev.event_type === 'prompt.tool.failed';
+      const completedImage =
+        directImg || step.generatedImage
+          ? {
+              ...(step.generatedImage ?? {
+                prompt: step.text,
+                status: 'done' as const,
+              }),
+              ...(typeof directImg?.prompt === 'string' ? { prompt: directImg.prompt } : {}),
+              ...(typeof directImg?.model === 'string' ? { model: directImg.model } : {}),
+              ...(typeof directImg?.stageLabel === 'string'
+                ? { stageLabel: directImg.stageLabel }
+                : typeof directImg?.stage_label === 'string'
+                  ? { stageLabel: directImg.stage_label }
+                  : {}),
+              ...(typeof (directImg?.imageUrl ?? directImg?.image_url ?? rawData.image_url) === 'string'
+                ? { imageUrl: String(directImg?.imageUrl ?? directImg?.image_url ?? rawData.image_url) }
+                : {}),
+              ...(typeof directImg?.width === 'number' ? { width: directImg.width } : {}),
+              ...(typeof directImg?.height === 'number' ? { height: directImg.height } : {}),
+              ...(typeof (directImg?.targetDcc ?? directImg?.target_dcc) === 'string'
+                ? { targetDcc: String(directImg?.targetDcc ?? directImg?.target_dcc) }
+                : {}),
+              progressPct: failedStep ? step.generatedImage?.progressPct ?? 0 : 100,
+              status: (failedStep ? 'failed' : 'done') as 'generating' | 'done' | 'failed',
+            }
+          : undefined;
       steps[index] = {
         ...step,
-        status: ev.data.status === 'failed' || ev.event_type === 'prompt.tool.failed' ? 'failed' : 'done',
+        file: completedFile,
+        generatedImage: completedImage,
+        status: failedStep ? 'failed' : 'done',
         durationMs: elapsedSec ? `${elapsedSec}s` : step.durationMs,
       };
     } else if (ev.event_type === 'prompt.options.accepted') {
@@ -1367,9 +1711,8 @@ function clearApprovalsForRun(
   };
 }
 
-const initialWorkspaceMode: WorkspaceModeId = isWorkspaceModeId(initialPrefs.workspaceMode)
-  ? initialPrefs.workspaceMode
-  : DEFAULT_WORKSPACE_MODE;
+const initialWorkspaceMode: WorkspaceModeId =
+  normalizeWorkspaceModeId(initialPrefs.workspaceMode) ?? DEFAULT_WORKSPACE_MODE;
 const initialLayoutOverrides: WorkspaceLayoutOverrides = initialPrefs.layoutOverrides ?? {};
 const initialEffectiveLayout = resolveEffectiveLayoutConfig(
   initialWorkspaceMode,
@@ -1439,7 +1782,7 @@ const initialBootstrapCache = readBootstrapCache();
 const initialLeadId = initialPrefs.leadAgentId ?? initialBootstrapCache.leadAgentId ?? 'voxy-lead';
 const initialLead = Array.isArray(initialBootstrapCache.agents)
   ? initialBootstrapCache.agents.find((agent) => agent.id === initialLeadId) : undefined;
-const hostProfile = hostPolicy(resolveWorkbenchHost().hostId)?.defaultProfile ?? 'classic';
+const hostProfile = hostPolicy(resolveWorkbenchHost().hostId)?.defaultProfile ?? 'fold';
 const initialCachedThreads: WorkbenchThread[] = Array.isArray(initialBootstrapCache.threads)
   ? initialBootstrapCache.threads.slice(0, 20).map((t) => ({
       ...t,
@@ -1448,8 +1791,15 @@ const initialCachedThreads: WorkbenchThread[] = Array.isArray(initialBootstrapCa
     }))
   : [];
 
+const initialNav = createNavHistory({
+  railView: 'home',
+  threadId: initialCachedThreads[0]?.id ?? null,
+});
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
+  navHistory: initialNav.entries,
+  navHistoryIndex: initialNav.index,
   sidebarCollapsed: initialDesktopWide ? !initialEffectiveLayout.defaultSidebarOpen : true,
   rightPaneCollapsed: !initialEffectiveLayout.defaultRightPaneOpen,
 
@@ -1527,6 +1877,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   resolvingApprovalIds: {},
 
   composerText: '',
+  draftsByThreadId: {},
   quotedSelection: null,
   pendingFiles: [],
   pendingImages: [],
@@ -1578,6 +1929,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     },
   ],
   activeRightTabId: 'tab-diff',
+  autoFollowDccViewport: true,
   browserAddressInput: `${resolveCueMeshOrigin()}/api/v1/runtime`,
   lightboxImageUrl: null,
 
@@ -1607,6 +1959,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   bootstrapPhase: 'starting',
   exitingState: 'idle',
   overlayOcclusionCount: 0,
+  activeBuddyDispatches: {},
   importModalOpen: false,
   draftProjectDir: '',
   draftGitBranch: '',
@@ -1646,7 +1999,62 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   lastCaptureAckMs: null,
   snapshotGates: [],
 
-  setRailView: (railView) => set({ railView }),
+  setRailView: (railView) =>
+    set((s) => {
+      const nextNav = pushNavHistory(
+        { entries: s.navHistory, index: s.navHistoryIndex },
+        { railView, threadId: s.activeThreadId || null },
+      );
+      return {
+        railView,
+        navHistory: nextNav.entries,
+        navHistoryIndex: nextNav.index,
+      };
+    }),
+
+  navigateBack: async () => {
+    const s = get();
+    const stepped = stepNavHistory({ entries: s.navHistory, index: s.navHistoryIndex }, -1);
+    if (!stepped) return;
+    set({
+      navHistory: stepped.state.entries,
+      navHistoryIndex: stepped.state.index,
+      railView: stepped.entry.railView,
+    });
+    if (
+      stepped.entry.railView === 'home' &&
+      stepped.entry.threadId &&
+      stepped.entry.threadId !== get().activeThreadId &&
+      get().threads.some((t) => t.id === stepped.entry.threadId)
+    ) {
+      const idxBefore = stepped.state.index;
+      const entriesBefore = stepped.state.entries;
+      await get().selectThread(stepped.entry.threadId);
+      set({ navHistory: entriesBefore, navHistoryIndex: idxBefore });
+    }
+  },
+
+  navigateForward: async () => {
+    const s = get();
+    const stepped = stepNavHistory({ entries: s.navHistory, index: s.navHistoryIndex }, 1);
+    if (!stepped) return;
+    set({
+      navHistory: stepped.state.entries,
+      navHistoryIndex: stepped.state.index,
+      railView: stepped.entry.railView,
+    });
+    if (
+      stepped.entry.railView === 'home' &&
+      stepped.entry.threadId &&
+      stepped.entry.threadId !== get().activeThreadId &&
+      get().threads.some((t) => t.id === stepped.entry.threadId)
+    ) {
+      const idxBefore = stepped.state.index;
+      const entriesBefore = stepped.state.entries;
+      await get().selectThread(stepped.entry.threadId);
+      set({ navHistory: entriesBefore, navHistoryIndex: idxBefore });
+    }
+  },
 
   setWorkspaceMode: (workspaceMode, options) => {
     const applyDefaults = options?.applyDefaults !== false;
@@ -2394,6 +2802,84 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     return draftId;
   },
 
+  dispatchCodingTaskFromPersonal: async (opts) => {
+    const state = get();
+    const agentId = state.leadAgentId || 'voxy-lead';
+    const personalId = resolvePersonalSessionId(state.threads, agentId);
+    const trimmedPrompt = (opts?.prompt ?? '').trim();
+    const inferredProject =
+      (opts?.projectDir ?? '').trim() ||
+      (state.draftProjectDir || '').trim() ||
+      state.threads.find((t) => t.id !== personalId && t.projectDir)?.projectDir ||
+      undefined;
+    const inferredBranch =
+      (state.draftGitBranch || '').trim() ||
+      state.threads.find((t) => t.projectDir === inferredProject && t.gitBranch)?.gitBranch ||
+      undefined;
+    const taskTitle =
+      (opts?.title ?? '').trim() ||
+      (trimmedPrompt
+        ? trimmedPrompt.replace(/\s+/g, ' ').slice(0, 32)
+        : 'DCC Buddy 派发研发任务');
+
+    const newId = createDraftThreadId(agentId);
+    const dispatchedThread: WorkbenchThread = {
+      id: newId,
+      cuemeshSessionId: newId,
+      isDraft: true,
+      agentId,
+      title: taskTitle,
+      projectDir: inferredProject,
+      gitBranch: inferredBranch,
+      createdByPersonal: true,
+      dispatchedFromThreadId: personalId,
+      running: false,
+      eventCursor: -1,
+      updatedAt: new Date().toISOString(),
+      turns: [],
+    };
+
+    set((s) => ({
+      activeAgentId: agentId,
+      threads: [dispatchedThread, ...s.threads.filter((t) => !t.isDraft)],
+      activeThreadId: newId,
+      railView: 'home',
+      composerText: '',
+    }));
+
+    get().showToast('✓ 已派发至独立研发任务线程，详细代码变更与日志将在此保留');
+
+    if (trimmedPrompt) {
+      await get().sendPrompt(trimmedPrompt);
+    }
+    return newId;
+  },
+
+  openCodeReviewDiffTab: () => {
+    set((s) => {
+      const existing = s.rightTabs.find((t) => t.kind === 'diff');
+      if (existing) {
+        return {
+          activeRightTabId: existing.id,
+          rightPaneCollapsed: false,
+        };
+      }
+      const diffTab: RightTab = {
+        id: 'tab-diff',
+        fav: '±',
+        favBg: 'var(--dcc-card)',
+        title: '代码变更',
+        kind: 'diff',
+      };
+      return {
+        rightTabs: [diffTab, ...s.rightTabs],
+        activeRightTabId: diffTab.id,
+        rightPaneCollapsed: false,
+      };
+    });
+    void get().refreshLiveDccsAndFiles();
+  },
+
   materializeDraftThread: async (draftThreadId) => {
     const targetId = draftThreadId || get().activeThreadId;
     const target = get().threads.find((t) => t.id === targetId);
@@ -2427,6 +2913,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           projectDir: sess.project_dir || projectDir,
           gitBranch: sess.git_branch || gitBranch,
           worktreePath: sess.worktree_path || worktreePath,
+          createdByPersonal: target?.createdByPersonal,
+          dispatchedFromThreadId: target?.dispatchedFromThreadId,
+          scheduledJobId: target?.scheduledJobId,
           running: false,
           eventCursor: -1,
           updatedAt: sess.updated_at,
@@ -2574,8 +3063,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   selectThread: async (threadId) => {
-    const thread = get().threads.find((t) => t.id === threadId);
+    const prevState = get();
+    const thread = prevState.threads.find((t) => t.id === threadId);
     if (!thread) return;
+    logTelemetry({
+      category: 'thread',
+      action: 'thread.select',
+      meta: {
+        fromThreadId: prevState.activeThreadId,
+        toThreadId: threadId,
+        agentId: thread.agentId,
+        isDraft: Boolean(thread.isDraft),
+      },
+    });
     recentThreadVisitOrder = touchRecentThreadOrder(recentThreadVisitOrder, threadId);
     sessionPrefetcher.cancel(thread.cuemeshSessionId);
     set((s) => {
@@ -2586,10 +3086,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         activeThreadId: threadId,
         recentOrder: recentThreadVisitOrder,
       });
+      const nextDrafts = { ...s.draftsByThreadId };
+      if (s.activeThreadId && s.activeThreadId !== threadId) {
+        if (s.composerText) {
+          nextDrafts[s.activeThreadId] = s.composerText;
+        } else {
+          delete nextDrafts[s.activeThreadId];
+        }
+      }
+      const restoredDraft = s.activeThreadId === threadId ? s.composerText : (nextDrafts[threadId] ?? '');
+      const nextNav = pushNavHistory(
+        { entries: s.navHistory, index: s.navHistoryIndex },
+        { railView: 'home', threadId },
+      );
       return {
         activeThreadId: threadId,
         activeAgentId: thread.agentId,
         railView: 'home',
+        navHistory: nextNav.entries,
+        navHistoryIndex: nextNav.index,
+        composerText: restoredDraft,
+        draftsByThreadId: nextDrafts,
         // Discard abandoned blank New Chat drafts and release cached turns on stale inactive threads.
         threads:
           evictIds.size === 0
@@ -3173,7 +3690,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     await get().sendPrompt(promptText);
   },
 
-  setComposerText: (composerText) => set({ composerText }),
+  setComposerText: (composerText) =>
+    set((s) => {
+      if (!s.activeThreadId) return { composerText };
+      const nextDrafts = { ...s.draftsByThreadId };
+      if (composerText) {
+        nextDrafts[s.activeThreadId] = composerText;
+      } else {
+        delete nextDrafts[s.activeThreadId];
+      }
+      return { composerText, draftsByThreadId: nextDrafts };
+    }),
   setQuotedSelection: (quotedSelection) => set({ quotedSelection }),
   setFilePickerOpen: (filePickerOpen) => {
     set({ filePickerOpen });
@@ -3331,15 +3858,29 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (thread.running && !isPersonalSharedBrain) {
       const queued: QueuedPrompt = {
         id: `q_${Date.now()}`,
+        threadId: thread.id,
         text: rawText,
         createdAt: formatClock(),
         thumbnailUrl: (isExplicitRetry ? retryPayload?.imageRefs?.[0] : state.pendingImages[0])?.dataUrl,
       };
-      set((s) => ({
-        queuedPrompts: [...s.queuedPrompts, queued],
-        composerText: overrideText ? s.composerText : '',
-      }));
-      get().showToast(i18n.t('chat.queuedCount', { count: get().queuedPrompts.length }));
+      logTelemetry({
+        category: 'thread',
+        action: 'thread.queue.auto_enqueue',
+        meta: { threadId: thread.id, queueLength: state.queuedPrompts.length + 1 },
+      });
+      set((s) => {
+        const nextDrafts = { ...s.draftsByThreadId };
+        if (!overrideText && s.activeThreadId) delete nextDrafts[s.activeThreadId];
+        return {
+          queuedPrompts: [...s.queuedPrompts, queued],
+          composerText: overrideText ? s.composerText : '',
+          draftsByThreadId: nextDrafts,
+        };
+      });
+      const threadQueueCount = get().queuedPrompts.filter(
+        (q) => !q.threadId || q.threadId === thread!.id,
+      ).length;
+      get().showToast(i18n.t('chat.queuedCount', { count: threadQueueCount }));
       return;
     }
 
@@ -3355,6 +3896,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     const turnId = `turn_${Date.now()}`;
     const startedAtMs = performance.now();
+    const turnSpan = startSpan({
+      category: 'thread',
+      name: 'conversation.turn',
+      threadId: thread.id,
+      meta: {
+        turnId,
+        sessionId,
+        agentId,
+        model: state.modelCatalog.currentModel,
+        effort: state.modelCatalog.currentEffort,
+      },
+    });
+    let firstTokenMs: number | undefined;
 
     const surfaceSource = resolveCurrentSurfaceSource();
 
@@ -3602,7 +4156,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         surfaceSource !== 'desktop'
           ? verifiedInstances.find((i) => normalizeDccKey(i.dccApp) === surfaceSource)
           : undefined;
-      const primaryMentionedDcc = explicitMentionedDcc ?? implicitSurfaceDcc;
+      const promptHintDcc =
+        !explicitMentionedDcc && !implicitSurfaceDcc && verifiedInstances.length > 0
+          ? verifiedInstances.find((inst) => {
+              const key = normalizeDccKey(inst.dccApp);
+              return Boolean(key && new RegExp(`\\b${key}\\b`, 'i').test(cleanUserPrompt));
+            })
+          : undefined;
+      const primaryMentionedDcc = explicitMentionedDcc ?? implicitSurfaceDcc ?? promptHintDcc;
+
+      // Auto-Follow Live DCC Stage: when chatting with/about a live DCC host, surface its real-time viewport in the side pane.
+      if (get().autoFollowDccViewport && primaryMentionedDcc && surfaceSource === 'desktop') {
+        const pidMatch = primaryMentionedDcc.name.match(/\bpid\s+(\d+)\b/i);
+        const parsedPid = pidMatch ? Number(pidMatch[1]) : undefined;
+        get().openDccLiveViewportTab(
+          primaryMentionedDcc.dccApp,
+          `${primaryMentionedDcc.name} 实时视口`,
+          parsedPid,
+        );
+      }
 
       void cuemeshClient.postTraceLog({
         category: 'chat',
@@ -3736,6 +4308,29 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         runId: run.id,
         initialCursor: startCursor,
         onEvents: (events, nextCursor) => {
+          if (firstTokenMs === undefined && events.length > 0) {
+            firstTokenMs = Math.round(performance.now() - startedAtMs);
+          }
+          if (get().autoFollowDccViewport && surfaceSource === 'desktop') {
+            for (const ev of events) {
+              if (ev.event_type === 'prompt.tool.started') {
+                const rawTool = String(ev.data?.tool_name || ev.data?.title || '').toLowerCase();
+                const dccHit = ['maya', 'houdini', 'blender', 'unreal', '3dsmax', 'krita', 'nuke'].find(
+                  (app) => rawTool.includes(app),
+                );
+                if (dccHit) {
+                  const inst = get().instances.find((i) => i.dccApp.toLowerCase() === dccHit && i.online);
+                  const pidMatch = inst?.name.match(/\bpid\s+(\d+)\b/i);
+                  get().openDccLiveViewportTab(
+                    dccHit,
+                    inst ? `${inst.name} 实时视口` : `${dccHit.toUpperCase()} 实时视口`,
+                    pidMatch ? Number(pidMatch[1]) : undefined,
+                  );
+                  break;
+                }
+              }
+            }
+          }
           const elapsedSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
           set((s) => ({
             pendingApprovalsBySession: applyApprovalEventsToMap(
@@ -3757,8 +4352,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         },
       });
 
-      if (!finalRun) return;
+      if (!finalRun) {
+        endSpan(turnSpan.spanId, { status: 'error', ttftMs: firstTokenMs, meta: { runId: run.id, aborted: true } });
+        return;
+      }
       const totalSec = ((performance.now() - startedAtMs) / 1000).toFixed(1);
+      endSpan(turnSpan.spanId, {
+        status: finalRun.status === 'failed' ? 'error' : 'ok',
+        ttftMs: firstTokenMs,
+        meta: {
+          runId: run.id,
+          totalSec,
+          model: currentCatalog.currentModel,
+          effort: currentCatalog.currentEffort,
+        },
+      });
       let completedReplyText = finalRun.output || '';
 
       set((s) => ({
@@ -3865,13 +4473,32 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         void get().refreshTraceLogs(get().traceLogCategory);
       }
 
-      // Drain next queued prompt automatically!
-      const nextQueued = get().queuedPrompts[0];
+      // Drain next queued prompt scoped strictly to THIS thread so prompts never leak across threads!
+      const nextQueued = get().queuedPrompts.find(
+        (q) => !q.threadId || q.threadId === thread!.id,
+      );
       if (nextQueued) {
-        set((s) => ({ queuedPrompts: s.queuedPrompts.slice(1) }));
-        void get().sendPrompt(nextQueued.text);
+        set((s) => ({
+          queuedPrompts: s.queuedPrompts.filter((q) => q.id !== nextQueued.id),
+        }));
+        logTelemetry({
+          category: 'thread',
+          action: 'thread.queue.drain',
+          meta: { threadId: thread!.id, queuedId: nextQueued.id },
+        });
+        if (get().activeThreadId === thread!.id) {
+          void get().sendPrompt(nextQueued.text);
+        } else {
+          // Thread is in background: re-queue at front so user sees it when returning without cross-posting.
+          set((s) => ({ queuedPrompts: [nextQueued, ...s.queuedPrompts] }));
+        }
       }
     } catch (err) {
+      endSpan(turnSpan.spanId, {
+        status: 'error',
+        ttftMs: firstTokenMs,
+        meta: { error: err instanceof Error ? err.message : String(err) },
+      });
       set((s) => ({
         threads: s.threads.map((t) =>
           t.id === thread!.id
@@ -3896,6 +4523,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
     if (!activeThread?.activeRunId) return;
     if (shouldSuppressRepeatStop(activeThread.id)) return;
+    logTelemetry({
+      category: 'thread',
+      action: 'thread.run.cancel',
+      meta: { threadId: activeThread.id, runId: activeThread.activeRunId },
+    });
     await get().cancelLaneRun(activeThread.activeRunId);
   },
 
@@ -3930,20 +4562,39 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
     const targetRunId = activeThread?.activeRunId || get().activeLanes[0]?.run_id;
     if (targetRunId && isSuppressed(targetRunId)) return;
-    if (!note) set({ composerText: '' });
-    if (!targetRunId || activeThread?.cuemeshSessionId !== 'personal_voxy-lead') {
+    logTelemetry({
+      category: 'thread',
+      action: 'thread.run.steer',
+      meta: {
+        threadId: activeThread?.id,
+        sessionId: activeThread?.cuemeshSessionId,
+        targetRunId,
+        mode,
+        textLength: text.length,
+      },
+    });
+    if (!note) {
+      set((s) => {
+        const nextDrafts = { ...s.draftsByThreadId };
+        if (s.activeThreadId) delete nextDrafts[s.activeThreadId];
+        return { composerText: '', draftsByThreadId: nextDrafts };
+      });
+    }
+    if (!targetRunId || !activeThread?.cuemeshSessionId?.startsWith('personal_')) {
       await get().cancelActiveRun();
       await get().sendPrompt(text);
       return;
     }
 
-    if (mode === 'preempt') suspendRun(targetRunId, 'personal_voxy-lead');
+    const personalId = activeThread.id;
+    const personalSession = activeThread.cuemeshSessionId;
+    if (mode === 'preempt') suspendRun(targetRunId, personalSession);
 
     const turnId = `turn_steer_${Date.now()}`;
     const startedAtMs = performance.now();
     const optimisticTurn: ChatTurn = {
       id: turnId,
-      agentId: 'voxy-lead',
+      agentId: activeThread.agentId || get().leadAgentId || 'voxy-lead',
       userText: `⚡ ${text}`,
       fileRefs: [],
       imageRefs: [],
@@ -3961,11 +4612,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
 
     set((s) => ({
-      threads: s.threads.map((t) =>
-        t.id === 'personal_voxy-lead'
-          ? updateThreadTurns(t, [...t.turns, optimisticTurn])
-          : t,
-      ),
+      threads: s.threads.map((t) => {
+        if (t.id !== personalId) return t;
+        // Immediately settle the preempted turn(s) so two "thinking..." spinners never collide.
+        const settledTurns =
+          mode === 'preempt'
+            ? t.turns.map((tr) =>
+                tr.streaming && (!targetRunId || !tr.runId || tr.runId === targetRunId)
+                  ? { ...tr, streaming: false }
+                  : tr,
+              )
+            : t.turns;
+        return updateThreadTurns(t, [...settledTurns, optimisticTurn]);
+      }),
     }));
 
     let accepted = false;
@@ -3990,7 +4649,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       set((s) => ({
         threads: s.threads.map((t) =>
-          t.id === 'personal_voxy-lead'
+          t.id === personalId
             ? {
                 ...t,
                 activeRunId: steeredRun.id,
@@ -4003,7 +4662,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }));
 
       const finalRun = await watchWorkbenchRun({
-        sessionId: 'personal_voxy-lead',
+        sessionId: personalSession,
         runId: steeredRun.id,
         initialCursor: activeThread?.eventCursor ?? -1,
         onEvents: (events, nextCursor) => {
@@ -4011,11 +4670,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           set((s) => ({
             pendingApprovalsBySession: applyApprovalEventsToMap(
               s.pendingApprovalsBySession,
-              'personal_voxy-lead',
+              personalSession,
               events,
             ),
             threads: s.threads.map((t) =>
-              t.id === 'personal_voxy-lead'
+              t.id === personalId
                 ? {
                     ...t,
                     eventCursor: Math.max(t.eventCursor, nextCursor),
@@ -4035,11 +4694,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       set((s) => ({
         pendingApprovalsBySession: clearApprovalsForRun(
           s.pendingApprovalsBySession,
-          'personal_voxy-lead',
+          personalSession,
           steeredRun.id,
         ),
         threads: s.threads.map((t) => {
-          if (t.id !== 'personal_voxy-lead') return t;
+          if (t.id !== personalId) return t;
           const updated = t.turns.map((tr) =>
             tr.id === turnId
               ? {
@@ -4080,17 +4739,32 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const state = get();
     const rawText = state.composerText.trim();
     if (!rawText) return;
+    const targetThreadId = state.activeThreadId || undefined;
     const queued: QueuedPrompt = {
       id: `q_${Date.now()}`,
+      threadId: targetThreadId,
       text: rawText,
       createdAt: formatClock(),
       thumbnailUrl: state.pendingImages[0]?.dataUrl,
     };
-    set((s) => ({
-      queuedPrompts: [...s.queuedPrompts, queued],
-      composerText: '',
-    }));
-    get().showToast(i18n.t('chat.queuedCount', { count: get().queuedPrompts.length }));
+    logTelemetry({
+      category: 'thread',
+      action: 'thread.queue.manual_enqueue',
+      meta: { threadId: targetThreadId, textLength: rawText.length },
+    });
+    set((s) => {
+      const nextDrafts = { ...s.draftsByThreadId };
+      if (s.activeThreadId) delete nextDrafts[s.activeThreadId];
+      return {
+        queuedPrompts: [...s.queuedPrompts, queued],
+        composerText: '',
+        draftsByThreadId: nextDrafts,
+      };
+    });
+    const threadQueueCount = get().queuedPrompts.filter(
+      (q) => !q.threadId || q.threadId === targetThreadId,
+    ).length;
+    get().showToast(i18n.t('chat.queuedCount', { count: threadQueueCount }));
   },
 
   editQueuedPrompt: (id) => {
@@ -4182,8 +4856,40 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   openFileInRightPane: async (filePath, title) => {
     try {
+      // Normalize `file://`, `vscode://file/`, `:line:col`, `#L1-L20`, and `.../` prefixes cleanly
+      const normalizedReq = normalizeWorkspaceFileRequest(filePath);
+      let trimmed = normalizedReq.path;
+      if (!trimmed) return;
+
+      // Resolve ellipsis-truncated paths (`.../workspace/report.md:1`) against active workspace files or bound projectDir
+      if (normalizedReq.isEllipsisTruncated || !/^(?:[a-zA-Z]:\/|\/)/.test(trimmed)) {
+        const state = get();
+        const suffixLower = trimmed.toLowerCase();
+        const matchedWsFile = state.workspaceFiles.find((f) => {
+          const rel = f.relativePath.replace(/\\/g, '/').toLowerCase();
+          const full = f.path.replace(/\\/g, '/').toLowerCase();
+          return (
+            rel === suffixLower ||
+            rel.endsWith(`/${suffixLower}`) ||
+            full.endsWith(`/${suffixLower}`)
+          );
+        });
+        if (matchedWsFile) {
+          trimmed = matchedWsFile.path;
+        }
+      }
+
+      logTelemetry({
+        category: 'ui',
+        action: 'file.open_request',
+        meta: {
+          raw: filePath,
+          normalizedPath: trimmed,
+          line: normalizedReq.line,
+        },
+      });
+
       // Check if it's a Personal Memory file (`IDENTITY.md`, `SOUL.md`, `MEMORY.md`, `HEARTBEAT.md`, `memory/*.md`)
-      const trimmed = filePath.trim();
       if (
         /^(?:IDENTITY|SOUL|MEMORY|HEARTBEAT)\.md$/i.test(trimmed) ||
         /^memory\/[^/\\]+\.md$/i.test(trimmed.replace(/\\/g, '/'))
@@ -4359,15 +5065,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   openMediaInRightPane: (url, title, mediaKind) => {
-    const cleanUrl = url.trim();
+    const rawUrl = url.trim();
+    const isRemoteOrData = /^https?:\/\//i.test(rawUrl) || rawUrl.startsWith('data:');
+    const cleanUrl = isRemoteOrData ? rawUrl : normalizeWorkspaceFileRequest(rawUrl).path || rawUrl;
     const inferredKind: 'image' | 'video' =
       mediaKind ||
-      (/\.(?:mp4|webm|mov)(?:$|[?#])/i.test(cleanUrl) ? 'video' : 'image');
-    const resolvedUrl = /^https?:\/\//i.test(cleanUrl) || cleanUrl.startsWith('data:')
+      (/\.(?:mp4|webm|mov|m4v)(?:$|[?#])/i.test(cleanUrl) ? 'video' : 'image');
+    const resolvedUrl = isRemoteOrData
       ? cleanUrl
-      : resolveLocalStudioBridgeOrigin()
-        ? `${resolveLocalStudioBridgeOrigin()}/api/media?path=${encodeURIComponent(cleanUrl)}`
-        : resolveWorkspaceStreamUrl(cleanUrl);
+      : /^\/api\/(?:media|image-preview)\?/i.test(cleanUrl) || /^\/artifacts\//i.test(cleanUrl)
+        ? `${resolveLocalStudioBridgeOrigin() || ''}${cleanUrl}`
+        : resolveLocalStudioBridgeOrigin()
+          ? `${resolveLocalStudioBridgeOrigin()}/api/media?path=${encodeURIComponent(cleanUrl)}`
+          : resolveWorkspaceStreamUrl(cleanUrl);
     const displayTitle =
       title ||
       cleanUrl.split(/[?#]/)[0].split(/[/\\]/).pop() ||
@@ -4406,10 +5116,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
-  openDccLiveViewportTab: (dccApp, title) => {
+  setAutoFollowDccViewport: (enabled) => set({ autoFollowDccViewport: enabled }),
+
+  openDccLiveViewportTab: (dccApp, title, pid) => {
     const cleanDcc = dccApp.trim().toLowerCase().replace(/^dcc-target:/, '') || 'maya';
     const tabId = `tab-dcc-viewport-${cleanDcc}`;
-    const displayTitle = title || `${cleanDcc.toUpperCase()} 实时视口`;
+    const resolvedPid =
+      typeof pid === 'number' && pid > 0
+        ? pid
+        : (() => {
+            const inst = get().instances.find((i) => i.dccApp.toLowerCase() === cleanDcc && i.online);
+            const match = inst?.name.match(/\bpid\s+(\d+)\b/i);
+            return match ? Number(match[1]) : undefined;
+          })();
+    const displayTitle =
+      title || (resolvedPid ? `${cleanDcc.toUpperCase()} #${resolvedPid}` : `${cleanDcc.toUpperCase()} 实时视口`);
     set((s) => {
       const exists = s.rightTabs.some((t) => t.id === tabId);
       const tab: RightTab = {
@@ -4419,6 +5140,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         title: displayTitle,
         kind: 'dcc-viewport',
         dccApp: cleanDcc,
+        dccPid: resolvedPid,
       };
       return {
         rightTabs: exists

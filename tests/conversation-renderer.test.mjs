@@ -69,10 +69,11 @@ test('message and pending galleries stay scoped to their IDs and only a live aut
 
 test('only a visible live portrait decodes the selected Studio sheet and releases it on history', async () => {
   const { AssistantAvatar } = await load('src/components/AssistantAvatar.tsx');
+  const { Persona } = await load('src/vendor/conversation/Persona.tsx');
   const previous = globalThis.IS_REACT_ACT_ENVIRONMENT;
   const original = globalThis.Image;
   const requests = [], frames = [];
-  let observe, tick, tree;
+  let observe, tick, tree, avatarTree;
   const host = {
     IntersectionObserver: class {
       constructor(callback) { observe = callback; }
@@ -88,6 +89,14 @@ test('only a visible live portrait decodes the selected Studio sheet and release
   const canvas = { ownerDocument, dataset: {}, getContext: () => ({
     clearRect() {}, drawImage(_img, x, y) { frames.push([x, y]); },
   }) };
+  const sheetPersona = props => h(Persona, {
+    size: 36,
+    state: 'executing',
+    portrait: pose => `/branding/voxy/fold/${pose === 'success' ? 'happy' : pose === 'idle' ? 'idle' : 'look'}.svg`,
+    workPet: '/branding/voxy/fold/work.svg',
+    motion: state => `/branding/portraits/motion/fold/${state}.webp`,
+    ...props,
+  });
   const avatar = props => h(AssistantAvatar, { animate: true, skin: 'fold', state: 'executing', ...props });
   try {
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -97,7 +106,7 @@ test('only a visible live portrait decodes the selected Studio sheet and release
       async decode() { requests.push(this.src); }
     };
     await act(async () => {
-      tree = create(avatar(), { createNodeMock: node => node.type === 'canvas' ? canvas : null });
+      tree = create(sheetPersona(), { createNodeMock: node => node.type === 'canvas' ? canvas : null });
     });
     assert.deepEqual(requests, []);
     const show = () => act(async () => observe([{ isIntersecting: true, intersectionRatio: 1 }]));
@@ -106,11 +115,11 @@ test('only a visible live portrait decodes the selected Studio sheet and release
     tick(0);
     tick(200);
     assert.deepEqual(frames, [[0, 0], [0, 128]]);
-    await act(async () => tree.update(avatar({ state: 'cua' })));
+    await act(async () => tree.update(sheetPersona({ state: 'cua' })));
     assert.equal(tick, undefined);
     await show();
     assert.equal(requests.at(-1), '/branding/portraits/motion/fold/cua.webp');
-    await act(async () => tree.update(avatar({ state: 'success' })));
+    await act(async () => tree.update(sheetPersona({ state: 'success' })));
     await show();
     tick(0);
     const finalTick = tick;
@@ -118,11 +127,23 @@ test('only a visible live portrait decodes the selected Studio sheet and release
     finalTick(2000);
     assert.deepEqual(frames.at(-1), [1408, 1152]);
     assert.equal(tick, undefined);
-    await act(async () => tree.update(avatar({ state: 'mcp', history: true })));
+    await act(async () => tree.update(sheetPersona({ state: 'mcp', motion: undefined })));
     assert.equal(observe, undefined);
     assert.equal(tree.root.findAllByType('canvas').length, 0);
     assert.equal(requests.length, 3);
+
+    await act(async () => { avatarTree = create(avatar()); });
+    assert.equal(avatarTree.root.findByType('img').props.src, '/branding/voxy/fold/look.svg');
+    assert.equal(avatarTree.root.findAllByProps({ className: 'dc-persona dcc-persona-css-motion' }).length, 1);
+    await act(async () => avatarTree.update(avatar({ state: 'cua' })));
+    assert.equal(avatarTree.root.findByType('img').props.src, '/branding/voxy/fold/work.svg');
+    await act(async () => avatarTree.update(avatar({ state: 'success' })));
+    assert.equal(avatarTree.root.findByType('img').props.src, '/branding/voxy/fold/happy.svg');
+    await act(async () => avatarTree.update(avatar({ state: 'mcp', history: true })));
+    assert.equal(avatarTree.root.findByType('img').props.src, '/branding/voxy/fold/idle.svg');
+    assert.equal(avatarTree.root.findAllByProps({ className: 'dc-persona dcc-persona-css-motion' }).length, 0);
   } finally {
+    if (avatarTree) await act(async () => avatarTree.unmount());
     if (tree) await act(async () => tree.unmount());
     if (original === undefined) delete globalThis.Image;
     else globalThis.Image = original;

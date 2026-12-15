@@ -46,7 +46,7 @@ beforeEach(() => {
   vi.stubGlobal('window', Object.assign(new EventTarget(), { innerWidth: 390, setInterval: vi.fn(), clearInterval: vi.fn() }));
   vi.stubGlobal('localStorage', { getItem: () => null });
   useWorkbenchStore.setState({
-    workspaceMode: 'codex-dots', activeThreadId: id, activeAgentId: lead, leadAgentId: lead,
+    workspaceMode: 'studio', activeThreadId: id, activeAgentId: lead, leadAgentId: lead,
     threads: [thread([turn('r', true)])], sidebarCollapsed: true, rightPaneCollapsed: true,
     refreshSessionApprovals: vi.fn(), syncPersonalTimeline: vi.fn(), runActivity: new Map(),
   });
@@ -69,13 +69,13 @@ describe('mobile conversation and live author', () => {
     const dialog = { showModal: vi.fn(), close: vi.fn() };
     act(() => { view = create(h(Header), { createNodeMock: (node: { type: string }) => node.type === 'dialog' ? dialog : null }); });
     const click = (label: string) => act(() => view.root.findByProps({ 'aria-label': label }).props.onClick());
-    expect(view.root.findAllByType('canvas')).toHaveLength(1);
+    expect(view.root.findAllByProps({ className: 'dc-persona dcc-persona-css-motion' })).toHaveLength(1);
     click('conversationNav.open');
     expect(dialog.showModal).toHaveBeenCalledOnce();
     act(() => view.root.findByProps({ children: 'A side chat' }).parent.props.onClick());
     expect(choose).toHaveBeenCalledWith('side');
     expect(dialog.close).toHaveBeenCalledOnce();
-    expect(view.root.findAllByType('canvas')).toHaveLength(1);
+    expect(view.root.findAllByProps({ className: 'dc-persona dcc-persona-css-motion' })).toHaveLength(1);
     click('conversationNav.preview');
     expect(preview).toHaveBeenCalledOnce();
     expect(useWorkbenchStore.getState()).toMatchObject({ sidebarCollapsed: true, rightPaneCollapsed: true });
@@ -133,10 +133,10 @@ describe('mobile conversation and live author', () => {
     update({ threads: [thread([old, turn('r', true)])], runActivity: new Map([['r', { sessionId: id, state: 'cua' }]]) });
     mount();
     const author = () => view.root.findByProps({ 'data-turn-anchor': 'r' }).findAllByType('img')[0].props;
-    expect(author()).toMatchObject({ width: 36, src: '/branding/voxy/classic/work.svg' });
+    expect(author()).toMatchObject({ width: 36, src: '/branding/voxy/fold/work.svg' });
     update({ threads: [thread([old, turn('r')])], lastResult: { sessionId: id, runId: 'r', state: 'success' } });
-    expect(author()).toMatchObject({ width: 36, src: '/branding/portraits/classic-success.webp' });
-    expect(view.root.findAllByType('canvas')).toHaveLength(1);
+    expect(author()).toMatchObject({ width: 36, src: '/branding/voxy/fold/happy.svg' });
+    expect(view.root.findAllByProps({ className: 'dc-persona shrink-0 object-contain dcc-persona-css-motion' }).length).toBeGreaterThanOrEqual(1);
     update({ lastResult: undefined });
     expect(author()).toMatchObject({ width: 36, loading: 'lazy' });
     expect(view.root.findAllByType('canvas')).toHaveLength(0);

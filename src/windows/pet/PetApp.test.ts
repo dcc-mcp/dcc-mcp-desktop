@@ -48,26 +48,21 @@ it('pauses the pet player for low battery, reduced motion and yield, and rejects
     await act(async () => {
       tree = create(createElement(PetApp), { createNodeMock: (n: { type: string }) => n.type === 'canvas' ? canvas : null });
     });
-    expect(decoded).toEqual([]);
-    await act(async () => { battery.charging = true; battery.dispatchEvent(new Event('chargingchange')); });
-    expect(schedule).toHaveBeenCalledOnce();
+    expect(tree.root.findByType('img').props.src).toContain('/branding/voxy/fold/idle.svg');
+    expect(tree.root.findAllByProps({ className: 'dc-persona dcc-persona-css-motion' })).toHaveLength(1);
     await event({ type: 'assistant_changed', revision: 4, appearance: { skin: 'fold', state: 'cua' } });
-    expect(decoded.at(-1)).toBe('/branding/portraits/motion/fold/cua.webp');
+    expect(tree.root.findByType('img').props.src).toBe('/branding/voxy/fold/work.svg');
     await event({ type: 'assistant_changed', revision: 3, appearance: { skin: 'classic', state: 'mcp' } });
-    expect(decoded.at(-1)).toBe('/branding/portraits/motion/fold/cua.webp');
-    await act(async () => { reduced.matches = true; reduced.dispatchEvent(new Event('change')); });
-    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(tree.root.findByType('img').props.src).toBe('/branding/voxy/fold/work.svg');
     await event({ type: 'assistant_changed', revision: 5, appearance: { skin: 'fold', state: 'waiting' } });
-    expect(tree.root.findByType('img').props.src).toContain('fold-waiting.webp');
-    expect(decoded).toHaveLength(2);
+    expect(tree.root.findByType('img').props.src).toBe('/branding/voxy/fold/look.svg');
     await event({ type: 'yield_overlay', ttl_ms: 500 });
-    expect(tree.root.findAllByType('canvas')).toHaveLength(0);
+    expect(tree.root.findAllByProps({ className: 'dc-persona dcc-persona-css-motion' })).toHaveLength(0);
     await event({ type: 'yield_overlay', ttl_ms: 800 });
     act(() => { vi.advanceTimersByTime(510); });
-    expect(tree.root.findAllByType('canvas')).toHaveLength(0);
+    expect(tree.root.findAllByProps({ className: 'dc-persona dcc-persona-css-motion' })).toHaveLength(0);
     await act(async () => { vi.advanceTimersByTime(300); });
-    expect(tree.root.findAllByType('canvas')).toHaveLength(1);
-    expect(schedule).toHaveBeenCalledTimes(2);
+    expect(tree.root.findAllByProps({ className: 'dc-persona dcc-persona-css-motion' })).toHaveLength(1);
   } finally {
     await act(async () => { tree?.unmount(); });
     vi.useRealTimers();

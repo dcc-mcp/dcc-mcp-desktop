@@ -1,5 +1,7 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
-import { nextVoxySkin } from '../../types/workbench';
+import { nextVoxySkin, type VoxySkin } from '../../types/workbench';
+import { AssistantAvatar } from '../../components/AssistantAvatar';
+import type { PersonaState } from '../../vendor/conversation/Persona';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -43,6 +45,7 @@ import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
 import { WorkbenchAvatar, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { resolveBotEmblemStyle } from '../../config/workspaceModes';
+import { resolveLocalStudioBridgeOrigin } from '../../platform/platformAdapter';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { PersonalAgentBackend, StudioAutomationJob } from '../../types/workbench';
 
@@ -156,7 +159,50 @@ export function PersonalAgentProfileModal() {
 
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState('');
+  const [previewState, setPreviewState] = useState<PersonaState | null>(null);
+  const [detectedRuntimes, setDetectedRuntimes] = useState<
+    Array<{
+      id: string;
+      display_name: string;
+      version: string;
+      installed: boolean;
+      connected: boolean;
+    }>
+  >([]);
   const [switchingBackend, setSwitchingBackend] = useState<PersonalAgentBackend | null>(null);
+  useEffect(() => {
+    if (!agentProfileOpen || agentProfileTab !== 'backend') return;
+    const bridge = resolveLocalStudioBridgeOrigin();
+    if (!bridge) return;
+    let cancelled = false;
+    void fetch(`${bridge}/api/local/cli-agents`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { agents?: typeof detectedRuntimes } | null) => {
+        if (!cancelled && Array.isArray(data?.agents)) {
+          setDetectedRuntimes(data.agents);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [agentProfileOpen, agentProfileTab]);
+
+  const FEATURED_BUDDY_SKINS: ReadonlyArray<{ id: VoxySkin; label: string }> = [
+    { id: 'fold', label: '白色团子' },
+    { id: 'classic', label: '经典 Voxy' },
+    { id: 'chick', label: '元气小鸡' },
+    { id: 'model', label: '建模方糖' },
+    { id: 'rig', label: '绑定关节豆' },
+    { id: 'lookdev', label: '灯光材质' },
+  ];
+  const LIVE_PREVIEW_STATES: ReadonlyArray<{ id: PersonaState; label: string }> = [
+    { id: 'idle', label: '待机' },
+    { id: 'thinking', label: '思考' },
+    { id: 'executing', label: '执行' },
+    { id: 'speaking', label: '通话' },
+    { id: 'success', label: '完成' },
+  ];
   const [modelFilter, setModelFilter] = useState('');
   const [logQuery, setLogQuery] = useState('');
   const [expandedLogId, setExpandedLogId] = useState<string | null>(null);
@@ -300,7 +346,9 @@ export function PersonalAgentProfileModal() {
     const q = modelFilter.trim().toLowerCase();
     if (!q) return modelCatalog.models;
     return modelCatalog.models.filter(
-      (m) => m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q),
+      (m) =>
+        String(m?.label ?? '').toLowerCase().includes(q) ||
+        String(m?.value ?? '').toLowerCase().includes(q),
     );
   }, [modelCatalog.models, modelFilter]);
 
@@ -518,8 +566,12 @@ export function PersonalAgentProfileModal() {
       {/* Avatar + Name + Calm Muse Micro-Status Header */}
       <div className="flex shrink-0 flex-col items-center px-5 pb-3 pt-5">
         <div className="relative">
-          <div className="grid h-[86px] w-[86px] place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
-            <WorkbenchAvatar size={84} />
+          <div className="grid h-[112px] w-[112px] place-items-center overflow-hidden rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] shadow-sm">
+            {previewState ? (
+              <AssistantAvatar skin={skin} state={previewState} size={96} animate />
+            ) : (
+              <WorkbenchAvatar size={96} animate />
+            )}
           </div>
           <button
             type="button"
@@ -529,10 +581,68 @@ export function PersonalAgentProfileModal() {
               showToast(`✓ 已切换 ${agentName} 形象皮肤`);
             }}
             title={`切换 ${agentName} 形象皮肤`}
-            className="absolute bottom-0 right-0 grid h-[24px] w-[24px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            className="absolute bottom-0.5 right-0.5 grid h-[28px] w-[28px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-secondary)] shadow-sm hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
-            <Pencil size={11.5} />
+            <Pencil size={12.5} />
           </button>
+        </div>
+
+        {/* 6-Skin Live Animated Switcher + Interactive Multi-State Motion Preview */}
+        <div
+          data-testid="buddy-six-skin-picker"
+          className="mt-3 flex items-center justify-center gap-1.5"
+        >
+          {FEATURED_BUDDY_SKINS.map((item) => {
+            const active = skin === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={active}
+                aria-label={`切换形象：${item.label}`}
+                title={`${item.label}（点击实时切换形象）`}
+                onClick={() => {
+                  setSkin(item.id);
+                  showToast(`✓ 已切换为「${item.label}」`);
+                }}
+                className={`grid h-[38px] w-[38px] shrink-0 place-items-center overflow-hidden rounded-full border transition-all ${
+                  active
+                    ? 'scale-105 border-[var(--dcc-link)] bg-[var(--dcc-active)] ring-2 ring-[var(--dcc-link)]/30'
+                    : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] opacity-80 hover:scale-105 hover:border-[var(--dcc-border-strong)] hover:opacity-100'
+                }`}
+              >
+                <AssistantAvatar
+                  skin={item.id}
+                  state={active ? (previewState ?? 'idle') : 'idle'}
+                  size={32}
+                  animate={active}
+                />
+              </button>
+            );
+          })}
+        </div>
+
+        <div
+          data-testid="buddy-state-motion-strip"
+          className="mt-1.5 flex flex-wrap items-center justify-center gap-1"
+        >
+          {LIVE_PREVIEW_STATES.map((st) => {
+            const active = (previewState ?? 'idle') === st.id;
+            return (
+              <button
+                key={st.id}
+                type="button"
+                onClick={() => setPreviewState(st.id === 'idle' ? null : st.id)}
+                className={`whitespace-nowrap rounded-full border px-2 py-[2px] text-[10px] transition-colors ${
+                  active
+                    ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                    : 'border-transparent bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                }`}
+              >
+                {st.label}
+              </button>
+            );
+          })}
         </div>
 
         {renaming ? (
@@ -1100,6 +1210,49 @@ export function PersonalAgentProfileModal() {
                   );
                 })}
               </div>
+
+              {detectedRuntimes.length > 0 && (
+                <div
+                  data-testid="cuemesh-local-runtimes"
+                  className="mt-2 space-y-1.5 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-2.5"
+                >
+                  <div className="flex items-center justify-between text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                    <span>本机多 Agent Runtime 探测 (CueMesh)</span>
+                    <span className="font-mono-tabular">
+                      {detectedRuntimes.filter((r) => r.installed).length}/{detectedRuntimes.length} 已安装
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {detectedRuntimes.map((rt) => (
+                      <div
+                        key={rt.id}
+                        className="flex items-center justify-between gap-2 rounded-[7px] bg-[var(--dcc-card)] px-2 py-1 text-[11px]"
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              rt.installed ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-subtle)]'
+                            }`}
+                          />
+                          <span className="truncate font-medium text-[var(--dcc-text)]">
+                            {rt.display_name}
+                          </span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                          <span className="max-w-[96px] truncate">
+                            {rt.installed ? rt.version : '未安装'}
+                          </span>
+                          {rt.connected && (
+                            <span className="rounded bg-[var(--dcc-active)] px-1 py-[0.5px] text-[9.5px] text-[var(--dcc-connected)]">
+                              MCP
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Full Searchable Model Selector */}

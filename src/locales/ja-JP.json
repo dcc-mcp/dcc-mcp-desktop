@@ -47,10 +47,10 @@
     "background": "バックグラウンドのタスク（{{count}}）"
   },
   "personas": {
-    "classic": "小L",
-    "classicDesc": "コードとデバッグ",
-    "fold": "小X",
-    "foldDesc": "スケッチと進行管理",
+    "classic": "クラシック Voxy",
+    "classicDesc": "コードとデバッグ担当のキューブ",
+    "fold": "白もち団子",
+    "foldDesc": "スケッチと進行管理の団子パートナー",
     "chick": "小C",
     "chickDesc": "フィードバックを聞く",
     "model": "トポロジーキューブ",

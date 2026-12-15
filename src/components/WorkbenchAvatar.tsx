@@ -92,7 +92,17 @@ export function useWorkbenchAppearance(agentId?: string, live = true) {
   return useWorkbenchStore(useShallow((state) => selectWorkbenchAppearance(state, agentId, live)));
 }
 
-export function WorkbenchAvatar({ agentId, size, live }: { agentId?: string; size: number; live?: boolean }) {
+export function WorkbenchAvatar({
+  agentId,
+  size,
+  live,
+  animate = false,
+}: {
+  agentId?: string;
+  size: number;
+  live?: boolean;
+  animate?: boolean;
+}) {
   const appearance = useWorkbenchAppearance(agentId, live);
-  return <AssistantAvatar {...appearance} size={size} />;
+  return <AssistantAvatar {...appearance} size={size} animate={animate} />;
 }
