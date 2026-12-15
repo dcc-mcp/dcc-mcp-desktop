@@ -59,6 +59,7 @@ html.dcc-theme-switching *::after {
   --av-agent-link: var(--dcc-link, #60a5fa);
   --av-agent-running: var(--dcc-running);
   --av-agent-error: var(--dcc-failed);
+  --av-agent-range-fill: var(--dcc-brand-cyan);
 }
 
 * {
