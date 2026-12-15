@@ -1309,6 +1309,8 @@ fn clear_data_recv_result(
 /// "result unknown" outcome. A timeout must never be reported as success:
 /// callers record success telemetry and Buddy completion from `ok`, so a false
 /// success would mark an unread operation as done.
+/// Only the Windows readback path can time out waiting on the WebView2 bridge.
+#[cfg(target_os = "windows")]
 fn agent_op_timeout_result(action: &str) -> serde_json::Value {
     serde_json::json!({
         "ok": false,
@@ -1517,11 +1519,12 @@ pub async fn clear_embedded_browser_data(app: AppHandle<Wry>) -> Result<bool, St
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "windows")]
+    use super::agent_op_timeout_result;
     #[cfg(not(target_os = "windows"))]
     use super::agent_op_unsupported_result;
     use super::{
-        agent_op_timeout_result, clear_data_recv_result, macos_version_supports_isolated_store,
-        CLEAR_DATA_TIMEOUT,
+        clear_data_recv_result, macos_version_supports_isolated_store, CLEAR_DATA_TIMEOUT,
     };
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -1604,6 +1607,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn agent_op_timeout_is_not_reported_as_success() {
         let result = agent_op_timeout_result("extract");
         assert_eq!(result["ok"], false);
