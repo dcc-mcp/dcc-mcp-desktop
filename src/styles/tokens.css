@@ -1024,3 +1024,12 @@ button:focus-visible {
     animation: none;
   }
 }
+
+/* When the toolbar narrows (e.g. the Live DCC Viewport pane opens), collapse
+   lower-priority secondary controls so the model pill never overlaps its peers. */
+@container (max-width: 400px) {
+  .dcc-composer-toolbar [data-testid="unified-execution-mode-toggle"],
+  .dcc-composer-toolbar [data-testid="composer-skin-btn"] {
+    display: none;
+  }
+}
