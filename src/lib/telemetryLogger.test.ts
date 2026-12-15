@@ -8,6 +8,7 @@ import {
   getTelemetrySummary,
   getTraceWaterfall,
   logTelemetry,
+  sanitizeMessage,
   sanitizeMeta,
   sanitizeUrl,
   startSpan,
@@ -33,6 +34,16 @@ describe('telemetryLogger', () => {
     expect(cleaned.sdp).toBe('[REDACTED]');
     expect((cleaned.nested as Record<string, unknown>).cookie).toBe('[REDACTED]');
     expect((cleaned.nested as Record<string, unknown>).safe).toBe('ok');
+  });
+
+  it('redacts credentials embedded in free-form error messages', () => {
+    expect(sanitizeMessage('Request failed: https://example.invalid/?token=review-secret')).toBe(
+      'Request failed: https://example.invalid/?token=[REDACTED]',
+    );
+    expect(sanitizeMessage('Unauthorized: Bearer sk-abc123')).toBe(
+      'Unauthorized: Bearer [REDACTED]',
+    );
+    expect(sanitizeMessage('apiKey=sk-1234 failed')).toBe('apiKey=[REDACTED] failed');
   });
 
   it('records structured entries, filters them, and computes accurate summaries', () => {

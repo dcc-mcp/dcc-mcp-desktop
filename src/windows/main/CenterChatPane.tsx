@@ -122,6 +122,46 @@ function formatSourceBadge(
   return { label: source };
 }
 
+/**
+ * Resolve a generated-image URL into the attachment shape consumed by `sendPrompt`.
+ * The upload loop only forwards images with `base64Data`, so resolve the payload
+ * (data URL or remote/local URL) before queueing the handoff; otherwise the
+ * selected image appears in the composer but is omitted from the request.
+ */
+async function resolveGeneratedImageAttachment(
+  imageUrl: string,
+): Promise<{ dataUrl: string; base64Data: string; mimeType: string } | null> {
+  const trim = (value: string) => value.trim();
+  if (/^data:image\/[^;]+;base64,/i.test(trim(imageUrl))) {
+    const commaIdx = imageUrl.indexOf(',');
+    return {
+      dataUrl: imageUrl,
+      base64Data: imageUrl.slice(commaIdx + 1),
+      mimeType: imageUrl.slice(5, imageUrl.indexOf(';')),
+    };
+  }
+  try {
+    const resp = await fetch(imageUrl);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image blob'));
+      reader.readAsDataURL(blob);
+    });
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    return {
+      dataUrl,
+      base64Data: dataUrl.slice(commaIdx + 1),
+      mimeType: blob.type || 'image/jpeg',
+    };
+  } catch {
+    return null;
+  }
+}
+
 function resolveUserBubbleClass(chatSkin: ChatSkinId): string {
   switch (chatSkin) {
     case 'muse-calm':
@@ -558,22 +598,29 @@ const TurnItem = memo(function TurnItem({
                   onZoom={(url) => setLightboxImageUrl(url)}
                   onOpenInRightPane={(url, title) => openMediaInRightPane(url, title, 'image')}
                   onSendToDcc={(url, prompt, targetDcc) => {
-                    useWorkbenchStore.setState((s) => ({
-                      pendingImages: [
-                        ...s.pendingImages,
-                        {
-                          id: `img_concept_${Date.now()}`,
-                          name: `${targetDcc}_concept_ref.jpg`,
-                          mimeType: 'image/jpeg',
-                          dataUrl: url,
-                          base64Data: '',
-                          kind: 'upload',
-                        },
-                      ],
-                      composerText: `参考这张概念设计稿，在 ${targetDcc.toUpperCase()} 中搭建主角与可击穿地面模型并同步推送至 Maya / Houdini / Unreal：${prompt.slice(0, 120)}`,
-                    }));
-                    useWorkbenchStore.getState().openDccLiveViewportTab(targetDcc, `${targetDcc.toUpperCase()} 实时视口`);
-                    showToast(`已将概念设计稿注入输入框并开启 ${targetDcc.toUpperCase()} 实时视口`);
+                    void (async () => {
+                      const resolved = await resolveGeneratedImageAttachment(url);
+                      if (!resolved) {
+                        showToast('概念设计稿读取失败，无法附加到请求');
+                        return;
+                      }
+                      useWorkbenchStore.setState((s) => ({
+                        pendingImages: [
+                          ...s.pendingImages,
+                          {
+                            id: `img_concept_${Date.now()}`,
+                            name: `${targetDcc}_concept_ref.${resolved.mimeType === 'image/png' ? 'png' : 'jpg'}`,
+                            mimeType: resolved.mimeType,
+                            dataUrl: resolved.dataUrl,
+                            base64Data: resolved.base64Data,
+                            kind: 'upload',
+                          },
+                        ],
+                        composerText: `参考这张概念设计稿，在 ${targetDcc.toUpperCase()} 中搭建主角与可击穿地面模型并同步推送至 Maya / Houdini / Unreal：${prompt.slice(0, 120)}`,
+                      }));
+                      useWorkbenchStore.getState().openDccLiveViewportTab(targetDcc, `${targetDcc.toUpperCase()} 实时视口`);
+                      showToast(`已将概念设计稿注入输入框并开启 ${targetDcc.toUpperCase()} 实时视口`);
+                    })();
                   }}
                 />
               ))}

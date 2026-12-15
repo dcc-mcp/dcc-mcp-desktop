@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildAppContractSnapshot,
   evaluateContractInvariants,
   type AppContractSnapshot,
 } from './appContract';
@@ -31,6 +32,43 @@ function baseSnapshot(overrides: Partial<AppContractSnapshot> = {}): AppContract
     ...overrides,
   };
 }
+
+describe('buildAppContractSnapshot bridge lookups', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('reads runFullAudit().counts.error and getTraceWaterfall().spanCount from the declared bridges', () => {
+    const runFullAudit = vi.fn(() => ({
+      counts: { error: 2, warn: 0, info: 0 },
+    }));
+    const getTraceWaterfall = vi.fn(() => ({ spanCount: 5 }));
+    vi.stubGlobal('window', {
+      __DCC_UI_AUDIT__: { runFullAudit, version: '1.0.0' },
+      __DCC_TELEMETRY__: { getTraceWaterfall },
+    });
+
+    const snapshot = buildAppContractSnapshot();
+    expect(runFullAudit).toHaveBeenCalledTimes(1);
+    expect(getTraceWaterfall).toHaveBeenCalledTimes(1);
+    expect(snapshot.uiAuditErrors).toBe(2);
+    expect(snapshot.telemetrySpanCount).toBe(5);
+  });
+
+  it('falls back to zero when a bridge method is missing or throws', () => {
+    vi.stubGlobal('window', {
+      __DCC_UI_AUDIT__: { version: '1.0.0' },
+      __DCC_TELEMETRY__: {
+        getTraceWaterfall: () => {
+          throw new Error('no trace');
+        },
+      },
+    });
+    const snapshot = buildAppContractSnapshot();
+    expect(snapshot.uiAuditErrors).toBe(0);
+    expect(snapshot.telemetrySpanCount).toBe(0);
+  });
+});
 
 describe('appContract invariant evaluator (Bombadil property contract)', () => {
   it('passes all core invariants on a healthy Personal Agent + Live DCC Viewport state', () => {

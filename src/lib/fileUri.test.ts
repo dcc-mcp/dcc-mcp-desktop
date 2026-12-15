@@ -39,6 +39,22 @@ describe('fileUri canonical protocol & line-anchor parser', () => {
     expect(f3.line).toBe(1);
   });
 
+  it('preserves literal hashes in raw filesystem paths while still parsing line anchors', () => {
+    const literal = parseFileReference('G:/PycharmProjects/app/renders/hero#2.png');
+    expect(literal?.path).toBe('G:/PycharmProjects/app/renders/hero#2.png');
+    expect(literal?.mediaKind).toBe('image');
+    expect(literal?.line).toBeUndefined();
+
+    const anchor = parseFileReference('G:/PycharmProjects/app/renders/hero.png#L12');
+    expect(anchor?.path).toBe('G:/PycharmProjects/app/renders/hero.png');
+    expect(anchor?.line).toBe(12);
+
+    expect(normalizeWorkspaceFileRequest('G:/renders/hero#2.png').path).toBe('G:/renders/hero#2.png');
+    expect(normalizeWorkspaceFileRequest('G:/renders/report.md#L12').path).toBe('G:/renders/report.md');
+    expect(normalizeWorkspaceFileRequest('G:/renders/report.md#L12').line).toBe(12);
+    expect(normalizeWorkspaceFileRequest('file:///C:/renders/hero%232.png').path).toBe('C:/renders/hero#2.png');
+  });
+
   it('allows relative :line links, thread://, and vscode:// in safeMarkdownUrlTransform while blocking javascript:', () => {
     expect(safeMarkdownUrlTransform('.../workspace/lightbox-content-loader-analysis.md:1')).toBe(
       '.../workspace/lightbox-content-loader-analysis.md:1',
