@@ -57,6 +57,7 @@ interface DccChoiceItem {
   label: string;
   scene?: string;
   online: boolean;
+  mcpConnected: boolean;
 }
 
 type ViewportFpsPreset = 24 | 30 | 60;
@@ -430,6 +431,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   const { t } = useTranslation();
   const {
     instances,
+    runningDccWindows,
     threads,
     activeThreadId,
     activeBuddyDispatches,
@@ -443,7 +445,12 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   } = useWorkbenchStore();
   const daemonBuddySessions = useBuddyStore((s) => s.sessions);
 
-  const targetDcc = (tab.dccApp || instances[0]?.dccApp || '').toLowerCase();
+  const targetDcc = (
+    tab.dccApp ||
+    instances[0]?.dccApp ||
+    runningDccWindows[0]?.dccApp ||
+    ''
+  ).toLowerCase();
   const targetPid = tab.dccPid ?? undefined;
 
   const [frame, setFrame] = useState<DccLiveFramePayload | null>(null);
@@ -556,7 +563,9 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     [targetDcc, activeBuddyDispatches, daemonBuddySessions],
   );
 
-  // Zero hardcoded DCC placeholders — populate dynamically from real discovered DCC-MCP instances only
+  // Zero hardcoded DCC placeholders — populate dynamically from real discovered
+  // DCC-MCP instances plus any locally running DCC host windows (viewport-only
+  // until registered into the active gateway or bound via custom MCP endpoint).
   const dccChoices = useMemo<DccChoiceItem[]>(() => {
     const items: DccChoiceItem[] = [];
     const seen = new Set<string>();
@@ -565,9 +574,18 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       const app = inst.dccApp.toLowerCase();
       countsByApp.set(app, (countsByApp.get(app) || 0) + 1);
     }
+    const mcpPidsByApp = new Map<string, Set<number>>();
+    const mcpAppsWithoutPid = new Set<string>();
     for (const inst of instances) {
       const app = inst.dccApp.toLowerCase();
-      const pid = parsePidFromInstanceName(inst.name);
+      const pid = inst.pid ?? parsePidFromInstanceName(inst.name);
+      if (pid) {
+        const set = mcpPidsByApp.get(app) ?? new Set<number>();
+        set.add(pid);
+        mcpPidsByApp.set(app, set);
+      } else {
+        mcpAppsWithoutPid.add(app);
+      }
       const key = pid ? `${app}:${pid}` : `${app}:${inst.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -580,10 +598,28 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
         label: hasMultipleSameApp && pid ? `${cleanName} #${pid}` : cleanName,
         scene: inst.scene,
         online: inst.online,
+        mcpConnected: true,
+      });
+    }
+    for (const win of runningDccWindows) {
+      const app = win.dccApp.toLowerCase();
+      if (mcpPidsByApp.get(app)?.has(win.pid) || mcpAppsWithoutPid.has(app)) continue;
+      const key = `${app}:${win.pid}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const cleanName = formatCleanDccTitle(app);
+      items.push({
+        key,
+        dccApp: app,
+        pid: win.pid,
+        label: cleanName,
+        scene: `${win.title} · 未接入当前网关`,
+        online: true,
+        mcpConnected: false,
       });
     }
     return items;
-  }, [instances]);
+  }, [instances, runningDccWindows]);
 
   const gridLayout = useMemo(
     () => resolveMonitorGridLayout(gridPreset, dccChoices.length, stageSize.w, stageSize.h),
@@ -1208,7 +1244,13 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                 >
                   <DccBrandLogo dccApp={choice.dccApp} size={12} />
                   <span>{choice.label}</span>
-                  {choice.online && <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />}
+                  {choice.online && (
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        choice.mcpConnected ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-deferred)]'
+                      }`}
+                    />
+                  )}
                 </button>
               );
             })

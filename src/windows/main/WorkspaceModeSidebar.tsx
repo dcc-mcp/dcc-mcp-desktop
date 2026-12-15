@@ -216,6 +216,7 @@ function MuseSidebar({
     threads,
     activeThreadId,
     instances,
+    runningDccWindows,
     spacesArtifacts,
     spacesLoading,
     feedItems,
@@ -436,7 +437,7 @@ function MuseSidebar({
             </div>
 
             <div className="space-y-0.5">
-              {instances.slice(0, 4).map((inst) => (
+              {instances.slice(0, 8).map((inst) => (
                 <button
                   key={inst.id}
                   type="button"
@@ -446,7 +447,7 @@ function MuseSidebar({
                     openDccLiveViewportTab(
                       inst.dccApp,
                       inst.name,
-                      pidMatch ? Number(pidMatch[1]) : undefined,
+                      inst.pid ?? (pidMatch ? Number(pidMatch[1]) : undefined),
                     );
                   }}
                   title={`${inst.name} · ${inst.scene || '在线工作区'}`}
@@ -459,6 +460,38 @@ function MuseSidebar({
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#22c55e]" />
                 </button>
               ))}
+
+              {runningDccWindows
+                .filter(
+                  (win) =>
+                    !instances.some(
+                      (inst) =>
+                        inst.dccApp.toLowerCase() === win.dccApp.toLowerCase() &&
+                        (inst.pid == null || inst.pid === win.pid),
+                    ),
+                )
+                .slice(0, 6)
+                .map((win) => (
+                  <button
+                    key={`local-${win.dccApp}-${win.pid}`}
+                    type="button"
+                    onClick={() => {
+                      setRailView('home');
+                      openDccLiveViewportTab(win.dccApp, win.title, win.pid);
+                    }}
+                    title={`${win.title} (PID ${win.pid}) · 本地运行中但未接入当前网关，点击可预览视口`}
+                    className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <DccBrandLogo dccApp={win.dccApp} size={13.5} />
+                      <span className="truncate">{win.dccApp.toUpperCase()}</span>
+                    </span>
+                    <span
+                      title="未接入当前网关"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-deferred)]"
+                    />
+                  </button>
+                ))}
 
               {spacesArtifacts.slice(0, 5).map((art) => (
                 <button
@@ -481,7 +514,9 @@ function MuseSidebar({
                 </button>
               ))}
 
-              {instances.length === 0 && spacesArtifacts.length === 0 && (
+              {instances.length === 0 &&
+                runningDccWindows.length === 0 &&
+                spacesArtifacts.length === 0 && (
                 <button
                   type="button"
                   onClick={() => {

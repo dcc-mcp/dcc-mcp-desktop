@@ -495,6 +495,7 @@ fn run() {
             browser_webview::clear_embedded_browser_data,
             browser_webview::get_browser_auth_status,
             dcc_viewport::get_dcc_viewport_stream_url,
+            dcc_viewport::list_running_dcc_windows,
             dcc_viewport::capture_dcc_live_frame,
             dcc_viewport::wake_dcc_window_behind,
             dcc_viewport::snap_dcc_window,

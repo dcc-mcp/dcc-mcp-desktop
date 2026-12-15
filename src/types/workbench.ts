@@ -200,6 +200,7 @@ export interface BuddyInstance {
   scene: string;
   protocol: string;
   port: string;
+  pid?: number;
   transport?: 'mcp' | 'ue_http' | 'cuemesh_gateway';
   endpointUrl?: string;
   gatewayId?: string;
@@ -219,6 +220,14 @@ export interface LiveDccEndpoint {
   endpoint_url: string;
   transport: 'mcp' | 'ue_http';
   online: boolean;
+  pid?: number;
+}
+
+export interface RunningDccWindow {
+  dccApp: string;
+  pid: number;
+  title: string;
+  iconic: boolean;
 }
 
 export interface LivePipelineTurnResponse {
