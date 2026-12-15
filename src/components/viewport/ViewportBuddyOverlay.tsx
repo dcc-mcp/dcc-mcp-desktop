@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import './viewportBuddyOverlay.css';
 import type { ActiveBuddyDispatch } from '../../lib/buddyDispatchBridge';
 import {
   BrowserSwarmOverlay,
@@ -7,9 +8,20 @@ import {
   type SwarmCursorTool,
 } from '../../vendor/cua/swarm-overlay';
 
+export interface ViewportOverlayBounds {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
 interface ViewportBuddyOverlayProps {
   dispatch: ActiveBuddyDispatch | null;
   compact?: boolean;
+  /** Grid tile count (1, 2, 4, 8, 16, 24) used to scale cursor cleanly for dense monitor walls. */
+  tileDensity?: number;
+  /** Optional rendered image rect inside parent stage so the buddy tracks painted frames accurately across zoom/DPI. */
+  contentBounds?: ViewportOverlayBounds | null;
   suppressed?: boolean;
 }
 
@@ -92,6 +104,8 @@ function compactVerb(label: string, compact: boolean): string {
 export function ViewportBuddyOverlay({
   dispatch,
   compact = false,
+  tileDensity = 1,
+  contentBounds = null,
   suppressed = false,
 }: ViewportBuddyOverlayProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -99,20 +113,25 @@ export function ViewportBuddyOverlay({
   const activeAgentIdRef = useRef<string | null>(null);
 
   const isActive = Boolean(dispatch && !suppressed);
+  const isDenseWall = compact || tileDensity >= 4;
+  const targetCursorScale =
+    tileDensity >= 16 ? 0.52 : tileDensity >= 8 ? 0.62 : compact || tileDensity >= 4 ? 0.72 : 0.88;
+  const targetFontScale =
+    tileDensity >= 16 ? 0.72 : tileDensity >= 8 ? 0.78 : compact || tileDensity >= 4 ? 0.84 : 0.92;
 
-  // Mount container-scoped BrowserSwarmOverlay whenever host container is active
+  // Mount CSP-safe container-scoped BrowserSwarmOverlay whenever host container is active
   useEffect(() => {
     const container = hostRef.current;
     if (!isActive || !container) return;
-    const overlay = new BrowserSwarmOverlay({ container });
+    const overlay = new BrowserSwarmOverlay({ container, useLightDom: true });
     overlay.configure({
       skin: VOXY_DEFAULT_SKIN,
-      dock: compact ? 'frame' : 'hud',
+      dock: isDenseWall ? 'frame' : 'hud',
       hud_title: 'AGENT BUDDY',
-      cursor_scale: compact ? 0.78 : 0.92,
-      font_scale: compact ? 0.86 : 0.94,
+      cursor_scale: targetCursorScale,
+      font_scale: targetFontScale,
       adaptive_resolution: true,
-      reference_height: 760,
+      reference_height: 820,
     });
     overlayRef.current = overlay;
     return () => {
@@ -120,7 +139,7 @@ export function ViewportBuddyOverlay({
       overlayRef.current = null;
       activeAgentIdRef.current = null;
     };
-  }, [compact, isActive]);
+  }, [isDenseWall, isActive, targetCursorScale, targetFontScale]);
 
   // Forward live dispatch telemetry into BrowserSwarmOverlay using `dcc-cua.swarm-cursor.v1`
   useEffect(() => {
@@ -143,18 +162,21 @@ export function ViewportBuddyOverlay({
     }
     activeAgentIdRef.current = agentId;
 
-    const x =
+    const rawX =
       typeof dispatch.focusX === 'number'
         ? dispatch.focusX
-        : compact
-          ? 0.72
+        : isDenseWall
+          ? 0.68
           : 0.64;
-    const y =
+    const rawY =
       typeof dispatch.focusY === 'number'
         ? dispatch.focusY
-        : compact
-          ? 0.56
+        : isDenseWall
+          ? 0.54
           : 0.48;
+    // Keep Voxy + its status pill strictly inside viewport bounds so edge targets never clip the pill
+    const x = Math.max(0.18, Math.min(0.76, rawX));
+    const y = Math.max(0.18, Math.min(0.80, rawY));
 
     // Gaze straight toward the active 3D subject in the viewport center unless overridden
     const lookX =
@@ -183,7 +205,7 @@ export function ViewportBuddyOverlay({
 
     const transportTag = dispatch.toolKind === 'cua' ? 'CUA' : 'MCP';
     overlay.configure({
-      dock: compact ? 'frame' : 'hud',
+      dock: isDenseWall ? 'frame' : 'hud',
       hud_title: `${transportTag} · ${(dispatch.dccApp || 'DCC').toUpperCase()}`,
       metrics_text:
         typeof dispatch.progress === 'number'
@@ -191,8 +213,8 @@ export function ViewportBuddyOverlay({
           : dispatch.status === 'done'
             ? 'VERIFIED'
             : 'LIVE',
-      cursor_scale: compact ? 0.76 : 0.92,
-      font_scale: compact ? 0.84 : 0.94,
+      cursor_scale: targetCursorScale,
+      font_scale: targetFontScale,
     });
 
     overlay.push({
@@ -209,8 +231,8 @@ export function ViewportBuddyOverlay({
           ? [lookX, lookY]
           : undefined,
       tool: resolveSwarmTool(dispatch),
-      verb: compactVerb(dispatch.label, compact),
-      thought: !compact ? dispatch.thought : undefined,
+      verb: tileDensity >= 16 ? '' : compactVerb(dispatch.label, isDenseWall),
+      thought: !isDenseWall ? dispatch.thought : undefined,
       progress:
         typeof dispatch.progress === 'number'
           ? dispatch.progress
@@ -220,7 +242,7 @@ export function ViewportBuddyOverlay({
       mood,
       effect: !prefersReducedMotion && dispatch.status === 'running' ? 'pulse' : 'none',
       signal: {
-        domain: 'dcc',
+        domain: dispatch.dccApp === 'browser' ? 'browser' : 'dcc',
         impression,
         modifier: dispatch.modifier,
         subd_level: dispatch.subdLevel,
@@ -229,11 +251,21 @@ export function ViewportBuddyOverlay({
       },
       ttl_ms: 15000,
     });
-  }, [dispatch, compact, isActive]);
+  }, [dispatch, compact, isDenseWall, tileDensity, targetCursorScale, targetFontScale, isActive]);
 
   if (!dispatch || suppressed) {
     return null;
   }
+
+  const boundsStyle =
+    contentBounds && contentBounds.width > 16 && contentBounds.height > 16
+      ? {
+          left: `${Math.round(contentBounds.left)}px`,
+          top: `${Math.round(contentBounds.top)}px`,
+          width: `${Math.round(contentBounds.width)}px`,
+          height: `${Math.round(contentBounds.height)}px`,
+        }
+      : undefined;
 
   return (
     <div
@@ -243,7 +275,11 @@ export function ViewportBuddyOverlay({
       data-buddy-status={dispatch.status}
       data-buddy-kind={dispatch.toolKind}
       data-buddy-role={dispatch.role}
-      className="pointer-events-none absolute inset-0 z-20 overflow-hidden select-none"
+      data-buddy-light-dom="true"
+      style={boundsStyle}
+      className={`pointer-events-none absolute z-20 overflow-hidden select-none ${
+        boundsStyle ? '' : 'inset-0'
+      }`}
     />
   );
 }

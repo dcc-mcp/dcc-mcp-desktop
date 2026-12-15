@@ -1,6 +1,9 @@
 import { isVoxySkin } from '../../types/workbench';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { registerAppContractReader } from '../../lib/appContract';
+import { installEmbeddedBrowserAgentGlobal } from '../../lib/embeddedBrowserAgent';
+
+installEmbeddedBrowserAgentGlobal();
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import { configureBuddyBridgeEndpoint } from '../../lib/buddyDispatchBridge';

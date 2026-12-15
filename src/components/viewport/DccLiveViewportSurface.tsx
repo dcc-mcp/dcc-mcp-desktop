@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import {
   Camera,
   Check,
+  ChevronDown,
   Columns2,
   Crop,
   ExternalLink,
@@ -12,12 +13,13 @@ import {
   LayoutGrid,
   Maximize2,
   MessageSquare,
+  Monitor,
   MoreHorizontal,
   MousePointerClick,
   Pause,
   Play,
   Radio,
-  Rows2,
+  Scissors,
   SplitSquareHorizontal,
   Square,
   ZoomIn,
@@ -26,15 +28,26 @@ import {
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { getDccViewportStreamUrlNative } from '../../api/workbenchCommands';
 import { DccBrandLogo } from '../DccBrandLogo';
-import { ViewportBuddyOverlay } from './ViewportBuddyOverlay';
+import { ViewportBuddyOverlay, type ViewportOverlayBounds } from './ViewportBuddyOverlay';
+import { ViewportSnipOverlay, type SnipSessionTarget } from './ViewportSnipOverlay';
+import {
+  clientPointToImageNormalized,
+  compositeMonitorWallToDataUrl,
+  computeRenderedImageRect,
+  computeWheelZoom,
+  formatChannelNumber,
+  resolveMonitorGridLayout,
+  VIEWPORT_MAX_ZOOM,
+  VIEWPORT_MIN_ZOOM,
+  type MonitorWallTileSnapshot,
+  type NormalizedRegion,
+  type ViewportGridPreset,
+} from './viewportGeometry';
 import { useBuddyStore } from '../../stores/useBuddyStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ActiveBuddyDispatch } from '../../lib/buddyDispatchBridge';
 import type { SessionSnapshot } from '../../types/buddy';
 import type { DccLiveFramePayload, RightTab, VoxySkin } from '../../types/workbench';
-
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 3.0;
 
 interface DccChoiceItem {
   key: string;
@@ -45,15 +58,17 @@ interface DccChoiceItem {
   online: boolean;
 }
 
-interface RegionRect {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-}
-
-type ViewportGridMode = 1 | 2 | 4;
 type ViewportFpsPreset = 24 | 30 | 60;
+
+const MONITOR_WALL_PRESETS: Array<{ preset: ViewportGridPreset; label: string; desc: string }> = [
+  { preset: 'auto', label: '自适应', desc: '按在线 DCC 实例数自动排布监视墙' },
+  { preset: 1, label: '1屏', desc: '单屏聚焦 + 滚轮自由缩放' },
+  { preset: 2, label: '2屏', desc: '双通道联动监视' },
+  { preset: 4, label: '4屏', desc: '2×2 工作室监视墙' },
+  { preset: 8, label: '8屏', desc: '4×2 多实例监视墙' },
+  { preset: 16, label: '16屏', desc: '4×4 管线集群监视墙' },
+  { preset: 24, label: '24屏', desc: '6×4 大规模渲染/资产监视墙' },
+];
 
 function resolveSkinForRole(role?: string, dccApp?: string): VoxySkin {
   if (dccApp === 'blender' || role === 'model') return 'classic';
@@ -65,21 +80,25 @@ function resolveBuddyDispatchForDcc(
   dccApp: string | null | undefined,
   desktopDispatches: Record<string, ActiveBuddyDispatch>,
   daemonSessions: readonly SessionSnapshot[],
-  allowFallbackAny: boolean,
+  allowGenericFallback: boolean,
 ): ActiveBuddyDispatch | null {
   const norm = (dccApp || '').toLowerCase();
   const list = Object.values(desktopDispatches).sort((a, b) => b.updatedAt - a.updatedAt);
-  const exactDesktop = list.find((d) => d.dccApp && d.dccApp.toLowerCase() === norm);
+  // Strict per-DCC match first — never bleed Unreal's overlay onto SpeedTree's viewport!
+  const exactDesktop = norm
+    ? list.find((d) => d.dccApp && d.dccApp.toLowerCase() === norm)
+    : undefined;
   if (exactDesktop) return exactDesktop;
-  if (allowFallbackAny) {
-    const runningAny = list.find((d) => d.status === 'running') ?? list[0];
-    if (runningAny) return runningAny;
+  if (allowGenericFallback) {
+    // Only fall back to dispatches that are not pinned to a different specific DCC host
+    const genericRunning = list.find((d) => !d.dccApp && d.status === 'running') ?? list.find((d) => !d.dccApp);
+    if (genericRunning) return genericRunning;
   }
 
   for (const sess of daemonSessions) {
     if (sess.status === 'idle') continue;
     const sessDcc = (sess.dcc_type || sess.target?.app || '').toLowerCase();
-    const matched = (norm && sessDcc === norm) || (allowFallbackAny && Boolean(sessDcc));
+    const matched = (norm && sessDcc === norm) || (allowGenericFallback && !sessDcc);
     if (!matched) continue;
     return {
       sessionId: sess.session,
@@ -110,11 +129,56 @@ function formatCleanDccTitle(dccApp: string): string {
   if (lower === 'houdini') return 'Houdini';
   if (lower === 'unreal' || lower === 'ue' || lower === 'ue5') return 'Unreal';
   if (lower === '3dsmax' || lower === 'max') return '3ds Max';
+  if (lower === 'speedtree') return 'SpeedTree';
+  if (lower === 'cinema4d' || lower === 'c4d') return 'Cinema 4D';
   return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+function MonitorStandbyBackdrop({
+  channelLabel,
+  dense,
+  subtitle,
+}: {
+  channelLabel: string;
+  dense: boolean;
+  subtitle?: string;
+}) {
+  return (
+    <div
+      data-testid={`monitor-standby-${channelLabel.toLowerCase()}`}
+      className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden bg-[var(--dcc-viewport-bg)] p-2 text-center select-none"
+    >
+      {/* Subtle Studio Broadcast Reticle (Matte Dark, Zero Neon Glow) */}
+      <div className="pointer-events-none absolute inset-2">
+        <span className="absolute top-0 left-0 h-2.5 w-2.5 border-t border-l border-[var(--dcc-divider)]" />
+        <span className="absolute top-0 right-0 h-2.5 w-2.5 border-t border-r border-[var(--dcc-divider)]" />
+        <span className="absolute bottom-0 left-0 h-2.5 w-2.5 border-b border-l border-[var(--dcc-divider)]" />
+        <span className="absolute right-0 bottom-0 h-2.5 w-2.5 border-r border-b border-[var(--dcc-divider)]" />
+      </div>
+      <div className="pointer-events-none relative flex items-center justify-center">
+        <span className="h-[1px] w-7 bg-[var(--dcc-divider)]" />
+        <span className="absolute h-7 w-[1px] bg-[var(--dcc-divider)]" />
+        <span className="h-2.5 w-2.5 rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-viewport-bg)]" />
+      </div>
+      <div
+        className={`mt-2 font-mono-tabular tracking-wider text-[var(--dcc-muted)] ${
+          dense ? 'text-[9px]' : 'text-[10.5px]'
+        }`}
+      >
+        {channelLabel} · NO SIGNAL
+      </div>
+      {!dense && (
+        <div className="mt-1 max-w-[220px] text-[10px] text-[var(--dcc-muted)] opacity-80">
+          {subtitle || '待接入 DCC 信号 · 支持 40+ 款软件自动发现'}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function MultiScreenViewportTile({
   slotIndex,
+  tileCount,
   choice,
   allChoices,
   streaming,
@@ -123,11 +187,15 @@ function MultiScreenViewportTile({
   isFocused,
   isAgentTargeted,
   buddyDispatch,
+  onFrameReady,
   onSelectChoice,
   onFocusSingle,
+  onQuickCaptureTile,
+  onSnipTile,
   onWakeSuccess,
 }: {
   slotIndex: number;
+  tileCount: number;
   choice: DccChoiceItem | null;
   allChoices: DccChoiceItem[];
   streaming: boolean;
@@ -136,26 +204,33 @@ function MultiScreenViewportTile({
   isFocused: boolean;
   isAgentTargeted: boolean;
   buddyDispatch: ActiveBuddyDispatch | null;
+  onFrameReady: (slotIndex: number, frameUrl: string | null) => void;
   onSelectChoice: (key: string) => void;
   onFocusSingle: (choice: DccChoiceItem) => void;
+  onQuickCaptureTile: (choice: DccChoiceItem, channelLabel: string, frameUrl: string) => void;
+  onSnipTile: (choice: DccChoiceItem, channelLabel: string, frameUrl: string) => void;
   onWakeSuccess: (title: string) => void;
 }) {
   const [frame, setFrame] = useState<DccLiveFramePayload | null>(null);
   const [waking, setWaking] = useState(false);
 
-  const dcc = choice?.dccApp || 'maya';
+  const channelLabel = formatChannelNumber(slotIndex);
+  const dense = tileCount >= 8;
+  const ultraDense = tileCount >= 16;
+  const dcc = choice?.dccApp || '';
   const pid = choice?.pid ?? null;
 
-  // Use zero-overlap sequential frame grabs in multi-screen mode (up to 15 FPS per tile) without exhausting HTTP/1.1 sockets.
   const refreshFrame = useCallback(async () => {
     if (!choice) return;
     const data = await cuemeshClient.getDccLiveFrame(dcc, pid, maxWidth);
     setFrame(data);
-  }, [choice, dcc, pid, maxWidth]);
+    onFrameReady(slotIndex, data.frameUrl || null);
+  }, [choice, dcc, pid, maxWidth, onFrameReady, slotIndex]);
 
   useEffect(() => {
     if (!choice) {
       setFrame(null);
+      onFrameReady(slotIndex, null);
       return;
     }
     let cancelled = false;
@@ -165,22 +240,25 @@ function MultiScreenViewportTile({
       const started = performance.now();
       try {
         const data = await cuemeshClient.getDccLiveFrame(dcc, pid, maxWidth);
-        if (!cancelled) setFrame(data);
+        if (!cancelled) {
+          setFrame(data);
+          onFrameReady(slotIndex, data.frameUrl || null);
+        }
       } catch {
         // Keep last good frame visible across transient contention
       }
       if (!cancelled && streaming) {
         const elapsed = performance.now() - started;
-        const delayMs = Math.max(2, Math.round(budgetMs - elapsed));
+        const delayMs = Math.max(8, Math.round(budgetMs - elapsed));
         timer = window.setTimeout(() => void tick(), delayMs);
       }
     };
-    timer = window.setTimeout(() => void tick(), slotIndex * 20);
+    timer = window.setTimeout(() => void tick(), (slotIndex % 8) * 35);
     return () => {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [choice, dcc, pid, maxWidth, streaming, fps, slotIndex]);
+  }, [choice, dcc, pid, maxWidth, streaming, fps, slotIndex, onFrameReady]);
 
   const imgSrc = frame?.frameUrl || null;
 
@@ -201,55 +279,93 @@ function MultiScreenViewportTile({
   return (
     <div
       data-testid={`viewport-grid-tile-${slotIndex}`}
-      className={`group relative flex min-h-0 flex-col overflow-hidden rounded-[10px] border bg-[var(--dcc-viewport-panel)] transition-colors ${
+      className={`group relative flex min-h-0 flex-col overflow-hidden rounded-[8px] border bg-[var(--dcc-viewport-panel)] transition-colors ${
         isAgentTargeted
           ? 'border-[color-mix(in_srgb,var(--dcc-running)_75%,transparent)] shadow-lg'
-          : isFocused
+          : isFocused && choice
             ? 'border-[var(--dcc-border-strong)]'
             : 'border-[var(--dcc-card-border)]'
       }`}
     >
-      {/* Compact Minimalist Tile Header */}
-      <div className="flex h-[28px] shrink-0 items-center justify-between gap-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2.5 text-[10.5px]">
+      {/* Compact Studio Monitor Header */}
+      <div
+        className={`flex shrink-0 items-center justify-between gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2 ${
+          ultraDense ? 'h-[21px] text-[9.5px]' : 'h-[26px] text-[10.5px]'
+        }`}
+      >
         <div className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0 font-mono-tabular text-[9.5px] font-semibold text-[var(--dcc-muted)]">
+            {channelLabel}
+          </span>
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
               isAgentTargeted
                 ? 'dcc-pulse bg-[var(--dcc-running)]'
-                : choice?.online || frame?.liveWindowFound
+                : choice && (choice.online || frame?.liveWindowFound)
                   ? 'bg-[var(--dcc-connected)]'
-                  : 'bg-[var(--dcc-muted)]'
+                  : 'bg-[var(--dcc-muted)] opacity-45'
             }`}
           />
-          {choice && <DccBrandLogo dccApp={choice.dccApp} size={11.5} />}
-          <select
-            aria-label={`Viewport slot ${slotIndex + 1}`}
-            value={choice?.key || ''}
-            onChange={(e) => onSelectChoice(e.target.value)}
-            className="min-w-0 max-w-[160px] truncate rounded bg-transparent text-[11px] font-medium text-[var(--dcc-text)] outline-none cursor-pointer"
-          >
-            {allChoices.map((opt) => (
-              <option
-                key={opt.key}
-                value={opt.key}
-                className="bg-[var(--dcc-pane)] text-[var(--dcc-text)]"
-              >
-                {opt.label}
+          {choice && <DccBrandLogo dccApp={choice.dccApp} size={ultraDense ? 10 : 11.5} />}
+          {allChoices.length > 0 ? (
+            <select
+              aria-label={`Viewport slot ${slotIndex + 1}`}
+              value={choice?.key || ''}
+              onChange={(e) => onSelectChoice(e.target.value)}
+              className="min-w-0 max-w-[132px] cursor-pointer truncate rounded bg-transparent text-[10.5px] font-medium text-[var(--dcc-text)] outline-none"
+            >
+              <option value="" className="bg-[var(--dcc-pane)] text-[var(--dcc-muted)]">
+                待机通道
               </option>
-            ))}
-          </select>
-          {choice?.scene && (
-            <span className="hidden max-w-[130px] truncate text-[10px] text-[var(--dcc-muted)] sm:inline">
+              {allChoices.map((opt) => (
+                <option
+                  key={opt.key}
+                  value={opt.key}
+                  className="bg-[var(--dcc-pane)] text-[var(--dcc-text)]"
+                >
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+              STANDBY
+            </span>
+          )}
+          {!dense && choice?.scene && (
+            <span className="hidden max-w-[110px] truncate text-[10px] text-[var(--dcc-muted)] sm:inline">
               · {choice.scene}
             </span>
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          {isAgentTargeted && (
-            <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--dcc-running)_16%,transparent)] px-1.5 py-0.5 text-[9px] font-medium whitespace-nowrap text-[var(--dcc-running)]">
+        <div className="flex shrink-0 items-center gap-0.5">
+          {isAgentTargeted && !ultraDense && (
+            <span className="mr-0.5 shrink-0 rounded-full bg-[color-mix(in_srgb,var(--dcc-running)_16%,transparent)] px-1.5 py-0.5 text-[9px] font-medium whitespace-nowrap text-[var(--dcc-running)]">
               操控中
             </span>
+          )}
+          {choice && imgSrc && (
+            <>
+              <button
+                type="button"
+                data-testid={`viewport-tile-snip-${slotIndex}`}
+                onClick={() => onSnipTile(choice, channelLabel, imgSrc)}
+                title={`放大并框选截取 ${channelLabel} · ${choice.label}`}
+                className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-75 transition-opacity group-hover:opacity-100 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <Scissors size={10} />
+              </button>
+              <button
+                type="button"
+                data-testid={`viewport-tile-capture-${slotIndex}`}
+                onClick={() => onQuickCaptureTile(choice, channelLabel, imgSrc)}
+                title={`一键截取 ${channelLabel} · ${choice.label} 发至对话`}
+                className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-75 transition-opacity group-hover:opacity-100 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <Camera size={10} />
+              </button>
+            </>
           )}
           {choice && (
             <button
@@ -265,43 +381,45 @@ function MultiScreenViewportTile({
         </div>
       </div>
 
-      {/* Live Stream Canvas */}
+      {/* Live Stream Canvas or Broadcast Standby Reticle */}
       <div
         onDoubleClick={() => {
           if (choice) onFocusSingle(choice);
         }}
-        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--dcc-viewport-bg)] p-1"
+        className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--dcc-viewport-bg)] p-0.5"
       >
-        {imgSrc ? (
+        {!choice ? (
+          <MonitorStandbyBackdrop channelLabel={channelLabel} dense={dense} />
+        ) : imgSrc ? (
           <img
             src={imgSrc}
-            alt={frame?.windowTitle || choice?.label || `Slot ${slotIndex + 1}`}
+            alt={frame?.windowTitle || choice.label}
             draggable={false}
-            className="h-full w-full rounded-[6px] object-contain select-none"
+            className="h-full w-full rounded-[4px] object-contain select-none"
           />
         ) : frame?.iconic ? (
-          <div className="flex flex-col items-center gap-1.5 px-3 text-center text-[10.5px] text-[var(--dcc-secondary)]">
+          <div className="flex flex-col items-center gap-1.5 px-2 text-center text-[10px] text-[var(--dcc-secondary)]">
             <span className="truncate font-medium text-[var(--dcc-text)]">
-              {choice?.label} 已最小化
+              {choice.label} 已最小化
             </span>
             <button
               type="button"
               disabled={waking}
               onClick={() => void handleWake()}
-              className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] bg-[var(--dcc-send-bg)] px-2.5 text-[10px] font-medium text-[var(--dcc-send-fg)]"
+              className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] bg-[var(--dcc-send-bg)] px-2 text-[9.5px] font-medium text-[var(--dcc-send-fg)]"
             >
-              <Eye size={10} />
-              <span>{waking ? '唤醒中…' : '后台静默唤醒'}</span>
+              <Eye size={9.5} />
+              <span>{waking ? '唤醒中…' : '后台唤醒'}</span>
             </button>
           </div>
         ) : (
-          <div className="px-3 text-center text-[10.5px] text-[var(--dcc-muted)]">
-            {choice?.online
-              ? `正在同步 ${choice.label} 视口…`
-              : `${choice?.label || 'DCC'} 待连接`}
-          </div>
+          <MonitorStandbyBackdrop
+            channelLabel={channelLabel}
+            dense={dense}
+            subtitle={choice.online ? `正在同步 ${choice.label} 视口…` : `${choice.label} 离线待机`}
+          />
         )}
-        <ViewportBuddyOverlay dispatch={buddyDispatch} compact />
+        <ViewportBuddyOverlay dispatch={buddyDispatch} compact tileDensity={tileCount} />
       </div>
     </div>
   );
@@ -324,7 +442,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   } = useWorkbenchStore();
   const daemonBuddySessions = useBuddyStore((s) => s.sessions);
 
-  const targetDcc = (tab.dccApp || instances[0]?.dccApp || 'maya').toLowerCase();
+  const targetDcc = (tab.dccApp || instances[0]?.dccApp || '').toLowerCase();
   const targetPid = tab.dccPid ?? undefined;
 
   const [frame, setFrame] = useState<DccLiveFramePayload | null>(null);
@@ -336,17 +454,20 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   const [streamHealthy, setStreamHealthy] = useState(false);
   const [streamFailed, setStreamFailed] = useState(false);
   const [waking, setWaking] = useState(false);
-  const [gridMode, setGridMode] = useState<ViewportGridMode>(1);
-  const [slotKeys, setSlotKeys] = useState<string[]>([]);
+  const [gridPreset, setGridPreset] = useState<ViewportGridPreset>(1);
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
+  const [slotKeys, setSlotKeys] = useState<Record<number, string>>({});
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
+  const [imageOverlayBounds, setImageOverlayBounds] = useState<ViewportOverlayBounds | null>(null);
+  const [snipTarget, setSnipTarget] = useState<SnipSessionTarget | null>(null);
   const frameCounterRef = useRef({ count: 0, windowStart: Date.now() });
+  const tileFramesRef = useRef<Map<number, string | null>>(new Map());
 
-  // Remote-desktop zoom, pan, interactive pass-through, ROI annotate, and Before/After diff state.
+  // Remote-desktop zoom, pan, interactive pass-through, and Before/After diff state.
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [remoteControl, setRemoteControl] = useState(false);
-  const [annotateMode, setAnnotateMode] = useState(false);
-  const [roiDraft, setRoiDraft] = useState<RegionRect | null>(null);
   const [clickRipple, setClickRipple] = useState<{ x: number; y: number; id: number } | null>(null);
 
   // Automatic Before / After Scene Diff Curtain
@@ -359,7 +480,6 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const compareStageRef = useRef<HTMLDivElement | null>(null);
   const compareDraggingRef = useRef(false);
-  const roiDragRef = useRef<{ startNx: number; startNy: number } | null>(null);
   const panDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const remoteDragRef = useRef<{
     startNx: number;
@@ -391,7 +511,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
 
   useEffect(() => {
     let active = true;
-    if (!streaming || frame?.iconic || frame?.liveWindowFound === false) {
+    if (!targetDcc || !streaming || frame?.iconic || frame?.liveWindowFound === false) {
       setNativeStreamUrl(null);
       return;
     }
@@ -408,18 +528,23 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   }, [streaming, frame?.iconic, frame?.liveWindowFound, frame?.pid, targetDcc, targetPid, targetFps]);
 
   const liveMjpegUrl = useMemo(() => {
-    if (!streaming || frame?.iconic || frame?.liveWindowFound === false) return null;
+    if (!targetDcc || !streaming || frame?.iconic || frame?.liveWindowFound === false) return null;
     return (
       nativeStreamUrl ||
       cuemeshClient.getDccLiveStreamUrl(targetDcc, targetPid ?? frame?.pid ?? null, targetFps)
     );
   }, [nativeStreamUrl, streaming, frame?.iconic, frame?.liveWindowFound, frame?.pid, targetDcc, targetPid, targetFps]);
 
+  // Strict per-DCC matching (only fall back to generic non-DCC dispatches)
   const activeSingleBuddyDispatch = useMemo(
-    () => resolveBuddyDispatchForDcc(targetDcc, activeBuddyDispatches, daemonBuddySessions, true),
+    () =>
+      targetDcc
+        ? resolveBuddyDispatchForDcc(targetDcc, activeBuddyDispatches, daemonBuddySessions, true)
+        : null,
     [targetDcc, activeBuddyDispatches, daemonBuddySessions],
   );
 
+  // Zero hardcoded DCC placeholders — populate dynamically from real discovered DCC-MCP instances only
   const dccChoices = useMemo<DccChoiceItem[]>(() => {
     const items: DccChoiceItem[] = [];
     const seen = new Set<string>();
@@ -445,30 +570,24 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
         online: inst.online,
       });
     }
-    // Only add offline placeholders when fewer than 2 live DCCs are connected, keeping the header clutter-free
-    if (items.length < 2) {
-      for (const app of ['blender', 'maya']) {
-        if (!items.some((it) => it.dccApp === app)) {
-          items.push({
-            key: app,
-            dccApp: app,
-            label: formatCleanDccTitle(app),
-            online: false,
-          });
-        }
-      }
-    }
     return items;
   }, [instances]);
 
+  const gridLayout = useMemo(
+    () => resolveMonitorGridLayout(gridPreset, dccChoices.length, stageSize.w, stageSize.h),
+    [gridPreset, dccChoices.length, stageSize.w, stageSize.h],
+  );
+  const gridMode = gridLayout.slotCount;
+
   const activeChoiceKey = useMemo(() => {
+    if (!targetDcc) return dccChoices[0]?.key || '';
     const exact = dccChoices.find(
       (c) => c.dccApp === targetDcc && (targetPid == null || c.pid === targetPid),
     );
     return exact?.key || dccChoices[0]?.key || '';
   }, [dccChoices, targetDcc, targetPid]);
 
-  // Resolve distinct live hosts for 2-screen and 4-screen studio monitor slots
+  // Resolve distinct live hosts for 2/4/8/16/24-channel monitor wall slots; excess slots stay null (Broadcast Standby)
   const resolvedGridChoices = useMemo<Array<DccChoiceItem | null>>(() => {
     if (gridMode === 1) return [];
     const onlineFirst = [...dccChoices].sort((a, b) => Number(b.online) - Number(a.online));
@@ -480,9 +599,13 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     }
     const result: Array<DccChoiceItem | null> = [];
     for (let i = 0; i < gridMode; i += 1) {
-      const overrideKey = slotKeys[i];
-      const overridden = overrideKey ? dccChoices.find((c) => c.key === overrideKey) : null;
-      result.push(overridden ?? ordered[i] ?? null);
+      const hasOverride = Object.prototype.hasOwnProperty.call(slotKeys, i);
+      if (hasOverride) {
+        const overrideKey = slotKeys[i];
+        result.push(overrideKey ? dccChoices.find((c) => c.key === overrideKey) ?? null : null);
+      } else {
+        result.push(ordered[i] ?? null);
+      }
     }
     return result;
   }, [gridMode, dccChoices, activeChoiceKey, slotKeys]);
@@ -491,9 +614,9 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   const activeAgentDccHint = useMemo<string | null>(() => {
     const txt = (activeStep?.text || '').toLowerCase();
     if (!txt) return null;
-    if (txt.includes('blender')) return 'blender';
-    if (txt.includes('maya')) return 'maya';
-    if (txt.includes('houdini')) return 'houdini';
+    for (const app of ['blender', 'maya', 'houdini', 'speedtree', '3dsmax', 'nuke', 'photoshop', 'godot', 'unity']) {
+      if (txt.includes(app)) return app;
+    }
     if (txt.includes('unreal') || txt.includes('ue5')) return 'unreal';
     return null;
   }, [activeStep?.text]);
@@ -527,6 +650,11 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   }, []);
 
   const fetchFrame = useCallback(async (): Promise<DccLiveFramePayload> => {
+    if (!targetDcc) {
+      setFrame(null);
+      setLoading(false);
+      return { ok: false, liveWindowFound: false, dcc: '' } as DccLiveFramePayload;
+    }
     const data = await cuemeshClient.getDccLiveFrame(targetDcc, targetPid ?? null, 1080);
     setFrame(data);
     setLoading(false);
@@ -534,7 +662,66 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     return data;
   }, [targetDcc, targetPid, recordFrameDelivered]);
 
+  // Track stage container size for responsive 1/2/4/8/16/24-channel monitor layouts
+  // and exact painted image rect for DPI- and zoom-independent Agent Buddy positioning.
+  const syncImageOverlayBounds = useCallback(() => {
+    const stage = stageRef.current;
+    const img = imgRef.current;
+    if (!stage) return;
+    const sRect = stage.getBoundingClientRect();
+    setStageSize((prev) =>
+      Math.abs(prev.w - sRect.width) > 2 || Math.abs(prev.h - sRect.height) > 2
+        ? { w: sRect.width, h: sRect.height }
+        : prev,
+    );
+    if (!img || gridMode !== 1) {
+      setImageOverlayBounds(null);
+      return;
+    }
+    const iRect = img.getBoundingClientRect();
+    if (iRect.width <= 16 || iRect.height <= 16) {
+      setImageOverlayBounds(null);
+      return;
+    }
+    const painted = computeRenderedImageRect(
+      {
+        left: iRect.left - sRect.left,
+        top: iRect.top - sRect.top,
+        width: iRect.width,
+        height: iRect.height,
+      },
+      img.naturalWidth || 16,
+      img.naturalHeight || 9,
+    );
+    // Clamp overlay bounds strictly inside the visible stage area when zoomed in
+    const left = Math.max(0, painted.left);
+    const top = Math.max(0, painted.top);
+    const right = Math.min(sRect.width, painted.left + painted.width);
+    const bottom = Math.min(sRect.height, painted.top + painted.height);
+    if (right - left > 24 && bottom - top > 24) {
+      setImageOverlayBounds({ left, top, width: right - left, height: bottom - top });
+    } else {
+      setImageOverlayBounds(null);
+    }
+  }, [gridMode]);
+
   useEffect(() => {
+    syncImageOverlayBounds();
+    const stage = stageRef.current;
+    if (!stage || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => syncImageOverlayBounds());
+    ro.observe(stage);
+    return () => ro.disconnect();
+  }, [syncImageOverlayBounds, zoom, pan.x, pan.y, frame?.frameUrl]);
+
+  useEffect(() => {
+    if (!targetDcc) {
+      setFrame(null);
+      setLoading(false);
+      setStreamHealthy(false);
+      setStreamFailed(false);
+      return;
+    }
     let cancelled = false;
     let timer: number | null = null;
     setLoading(true);
@@ -565,6 +752,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
 
   // Automatic Before / After keyframe capture aligned to Agent run lifecycle
   useEffect(() => {
+    if (!targetDcc) return;
     if (activeRunning && !wasRunningRef.current) {
       wasRunningRef.current = true;
       void fetchFrame().then((snap) => {
@@ -578,7 +766,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
         });
       }, 280);
     }
-  }, [activeRunning, fetchFrame]);
+  }, [activeRunning, targetDcc, fetchFrame]);
 
   const scheduleImmediateRefresh = useCallback(() => {
     window.setTimeout(() => {
@@ -587,7 +775,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   }, [fetchFrame]);
 
   const clampZoom = (next: number) =>
-    Math.round(Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next)) * 100) / 100;
+    Math.round(Math.min(VIEWPORT_MAX_ZOOM, Math.max(VIEWPORT_MIN_ZOOM, next)) * 100) / 100;
 
   const resetView = () => {
     setZoom(1);
@@ -598,10 +786,12 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     const img = imgRef.current;
     if (!img) return null;
     const rect = img.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    const nx = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-    const ny = Math.min(1, Math.max(0, (clientY - rect.top) / rect.height));
-    return { nx, ny };
+    const painted = computeRenderedImageRect(
+      { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      img.naturalWidth || 0,
+      img.naturalHeight || 0,
+    );
+    return clientPointToImageNormalized(clientX, clientY, painted);
   };
 
   const showRippleAt = (nx: number, ny: number) => {
@@ -670,76 +860,135 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     setCompareSplitPct(pct);
   };
 
-  const commitRoiToChat = async (roi: RegionRect) => {
-    const snap = frame?.frameUrl ? frame : await fetchFrame();
-    const srcUrl = snap.frameUrl;
-    if (!srcUrl) return;
-    const x1 = Math.min(roi.x1, roi.x2);
-    const y1 = Math.min(roi.y1, roi.y2);
-    const x2 = Math.max(roi.x1, roi.x2);
-    const y2 = Math.max(roi.y1, roi.y2);
-    if (x2 - x1 < 0.03 || y2 - y1 < 0.03) return;
+  const handleTileFrameReady = useCallback((slotIndex: number, frameUrl: string | null) => {
+    tileFramesRef.current.set(slotIndex, frameUrl);
+  }, []);
 
-    let croppedDataUrl = srcUrl;
-    try {
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      await new Promise<void>((resolve, reject) => {
-        img.onload = () => resolve();
-        img.onerror = () => reject(new Error('load failed'));
-        img.src = srcUrl;
-      });
-      const sx = Math.round(x1 * img.naturalWidth);
-      const sy = Math.round(y1 * img.naturalHeight);
-      const sw = Math.max(32, Math.round((x2 - x1) * img.naturalWidth));
-      const sh = Math.max(32, Math.round((y2 - y1) * img.naturalHeight));
-      const canvas = document.createElement('canvas');
-      canvas.width = sw;
-      canvas.height = sh;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
-        croppedDataUrl = canvas.toDataURL('image/jpeg', 0.88);
-      }
-    } catch {
-      // Fallback to full frame if cross-origin canvas is tainted
-    }
+  const injectCapturedImageToChat = useCallback(
+    (payload: {
+      dataUrl: string;
+      tag: string;
+      roi: NormalizedRegion | null;
+      width?: number;
+      height?: number;
+    }) => {
+      const base64Data =
+        payload.dataUrl.startsWith('data:') && payload.dataUrl.includes(',')
+          ? payload.dataUrl.split(',')[1]!
+          : '';
+      const safeTag = payload.tag.toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+      const filename = `${safeTag}_${payload.roi ? 'snip' : 'viewport'}_${Date.now().toString(36)}.jpg`;
+      const coordsTag = payload.roi
+        ? `[${payload.tag.toUpperCase()} 视口框选区域 x:${Math.round(payload.roi.x1 * 100)}%-${Math.round(payload.roi.x2 * 100)}%, y:${Math.round(payload.roi.y1 * 100)}%-${Math.round(payload.roi.y2 * 100)}%] `
+        : '';
+      useWorkbenchStore.setState((s) => ({
+        pendingImages: [
+          ...s.pendingImages,
+          {
+            id: `img_vp_${Date.now()}`,
+            name: filename,
+            mimeType: payload.dataUrl.startsWith('data:image/bmp') ? 'image/bmp' : 'image/jpeg',
+            dataUrl: payload.dataUrl,
+            base64Data,
+            kind: 'viewport',
+          },
+        ],
+        composerText: coordsTag
+          ? s.composerText
+            ? `${s.composerText}\n${coordsTag}`
+            : `${coordsTag}请分析并优化框选区域的细节：`
+          : s.composerText,
+        railView: 'home',
+      }));
+      setSnipTarget(null);
+      showToast(
+        payload.roi
+          ? `已截取 ${payload.tag.toUpperCase()} 局部画面并附带至对话输入框`
+          : `已截取 ${payload.tag.toUpperCase()} 画面并附带至对话输入框`,
+      );
+    },
+    [showToast],
+  );
 
-    const base64Data = croppedDataUrl.includes(',') ? croppedDataUrl.split(',')[1]! : '';
-    const coordsTag = `[${targetDcc.toUpperCase()} 视口框选区域 x:${Math.round(x1 * 100)}%-${Math.round(x2 * 100)}%, y:${Math.round(y1 * 100)}%-${Math.round(y2 * 100)}%] `;
-    useWorkbenchStore.setState((s) => ({
-      pendingImages: [
-        ...s.pendingImages,
-        {
-          id: `img_roi_${Date.now()}`,
-          name: `${targetDcc}_roi_${Date.now().toString(36)}.jpg`,
-          mimeType: 'image/jpeg',
-          dataUrl: croppedDataUrl,
-          base64Data,
-          kind: 'viewport',
-        },
-      ],
-      composerText: s.composerText ? `${s.composerText}\n${coordsTag}` : `${coordsTag}请分析并优化框选区域的细节：`,
-      railView: 'home',
+  const buildMonitorWallComposite = useCallback(async (): Promise<string> => {
+    const snapshots: MonitorWallTileSnapshot[] = resolvedGridChoices.map((choice, idx) => ({
+      slotIndex: idx,
+      channelLabel: formatChannelNumber(idx),
+      title: choice ? choice.label : 'STANDBY',
+      frameUrl: choice ? (tileFramesRef.current.get(idx) ?? null) : null,
+      online: Boolean(choice?.online),
     }));
-    setAnnotateMode(false);
-    showToast(`已截取 ${targetDcc.toUpperCase()} 框选区域并注入输入框`);
-  };
+    return await compositeMonitorWallToDataUrl(snapshots, gridLayout.cols, gridLayout.rows);
+  }, [resolvedGridChoices, gridLayout.cols, gridLayout.rows]);
+
+  const handleOpenSnipOverlay = useCallback(async () => {
+    setCompareOpen(false);
+    setRemoteControl(false);
+    setToolsMenuOpen(false);
+    setLayoutMenuOpen(false);
+    if (gridMode !== 1) {
+      const compositeUrl = await buildMonitorWallComposite();
+      if (!compositeUrl) {
+        showToast('监视墙暂无可截取画面');
+        return;
+      }
+      setSnipTarget({
+        srcUrl: compositeUrl,
+        tag: `MONITOR-WALL-${gridMode}CH`,
+        title: `${gridMode} 屏监视墙全景（或点击单通道剪刀放大框选）`,
+      });
+      return;
+    }
+    const snap = frame?.frameUrl ? frame : await fetchFrame();
+    if (!snap.frameUrl) {
+      showToast('当前视口暂无可截取画面，请先连接运行中的 DCC 窗口');
+      return;
+    }
+    setSnipTarget({
+      srcUrl: snap.frameUrl,
+      tag: (targetDcc || 'DCC').toUpperCase(),
+      title: `${formatCleanDccTitle(targetDcc || 'DCC')} 实时视口`,
+    });
+  }, [gridMode, buildMonitorWallComposite, frame, fetchFrame, targetDcc, showToast]);
+
+  const handleQuickCaptureTile = useCallback(
+    (choice: DccChoiceItem, channelLabel: string, frameUrl: string) => {
+      injectCapturedImageToChat({
+        dataUrl: frameUrl,
+        tag: `${channelLabel}_${choice.dccApp.toUpperCase()}`,
+        roi: null,
+      });
+    },
+    [injectCapturedImageToChat],
+  );
+
+  const handleSnipTile = useCallback((choice: DccChoiceItem, channelLabel: string, frameUrl: string) => {
+    setCompareOpen(false);
+    setRemoteControl(false);
+    setToolsMenuOpen(false);
+    setLayoutMenuOpen(false);
+    setSnipTarget({
+      srcUrl: frameUrl,
+      tag: choice.dccApp.toUpperCase(),
+      title: `${channelLabel} · ${choice.label}`,
+    });
+  }, []);
 
   const handleStageWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (e.ctrlKey || !remoteControl) {
-      if (e.ctrlKey || zoom !== 1) {
-        e.preventDefault();
-        const step = e.deltaY < 0 ? 0.2 : -0.2;
-        setZoom((prev) => {
-          const next = clampZoom(prev + step);
-          if (next <= 1) setPan({ x: 0, y: 0 });
-          return next;
-        });
-      }
+    if (snipTarget || compareOpen) return;
+    // In single-screen browse mode, mouse wheel ALWAYS zooms smoothly (no Ctrl needed!)
+    // In remote-control pass-through mode, plain wheel forwards to DCC while Ctrl+Wheel zooms locally.
+    if (gridMode === 1 && (!remoteControl || e.ctrlKey)) {
+      e.preventDefault();
+      setZoom((prev) => {
+        const next = computeWheelZoom(prev, e.deltaY);
+        if (next <= 1) setPan({ x: 0, y: 0 });
+        return next;
+      });
       return;
     }
 
+    if (gridMode !== 1 || !remoteControl || !targetDcc) return;
     const pt = toNormalizedCoords(e.clientX, e.clientY);
     if (!pt) return;
     e.preventDefault();
@@ -755,19 +1004,11 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     stageRef.current?.focus();
-
-    if (annotateMode && e.button === 0) {
-      const pt = toNormalizedCoords(e.clientX, e.clientY);
-      if (!pt) return;
-      e.preventDefault();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      roiDragRef.current = { startNx: pt.nx, startNy: pt.ny };
-      setRoiDraft({ x1: pt.nx, y1: pt.ny, x2: pt.nx, y2: pt.ny });
-      return;
-    }
+    if (snipTarget || gridMode !== 1) return;
 
     if (!remoteControl) {
-      if (zoom > 1 && e.button === 0) {
+      if ((zoom > 1 || e.button === 1) && (e.button === 0 || e.button === 1)) {
+        e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
         panDragRef.current = {
           startX: e.clientX,
@@ -779,6 +1020,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       return;
     }
 
+    if (!targetDcc) return;
     const pt = toNormalizedCoords(e.clientX, e.clientY);
     if (!pt) return;
     e.preventDefault();
@@ -795,18 +1037,6 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (roiDragRef.current) {
-      const pt = toNormalizedCoords(e.clientX, e.clientY);
-      if (pt) {
-        setRoiDraft({
-          x1: roiDragRef.current.startNx,
-          y1: roiDragRef.current.startNy,
-          x2: pt.nx,
-          y2: pt.ny,
-        });
-      }
-      return;
-    }
     if (panDragRef.current) {
       const dx = e.clientX - panDragRef.current.startX;
       const dy = e.clientY - panDragRef.current.startY;
@@ -815,19 +1045,6 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (roiDragRef.current) {
-      const start = roiDragRef.current;
-      roiDragRef.current = null;
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      const end = toNormalizedCoords(e.clientX, e.clientY) ?? { nx: start.startNx, ny: start.startNy };
-      const finalRoi = { x1: start.startNx, y1: start.startNy, x2: end.nx, y2: end.ny };
-      setRoiDraft(null);
-      void commitRoiToChat(finalRoi);
-      return;
-    }
-
     if (panDragRef.current) {
       panDragRef.current = null;
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
@@ -837,7 +1054,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     }
 
     const drag = remoteDragRef.current;
-    if (!drag) return;
+    if (!drag || !targetDcc) return;
     remoteDragRef.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -875,7 +1092,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!remoteControl) return;
+    if (!remoteControl || !targetDcc) return;
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
     e.preventDefault();
     void cuemeshClient
@@ -890,31 +1107,29 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   };
 
   const handleCaptureToChat = async () => {
+    if (gridMode !== 1) {
+      const compositeUrl = await buildMonitorWallComposite();
+      if (!compositeUrl) {
+        showToast('监视墙暂无可截取画面');
+        return;
+      }
+      injectCapturedImageToChat({
+        dataUrl: compositeUrl,
+        tag: `MONITOR-WALL-${gridMode}CH`,
+        roi: null,
+      });
+      return;
+    }
     const snap = frame?.frameUrl ? frame : await fetchFrame();
-    if (!snap.frameUrl) return;
-    const dataUrl = snap.frameUrl;
-    const base64Data =
-      dataUrl.startsWith('data:') && dataUrl.includes(',') ? dataUrl.split(',')[1]! : '';
-    const label = `${targetDcc}_live_viewport_${Date.now().toString(36)}.jpg`;
-    useWorkbenchStore.setState((s) => ({
-      pendingImages: [
-        ...s.pendingImages,
-        {
-          id: `img_dcc_${Date.now()}`,
-          name: label,
-          mimeType: dataUrl.startsWith('data:image/bmp') ? 'image/bmp' : 'image/jpeg',
-          dataUrl,
-          base64Data,
-          kind: 'viewport',
-        },
-      ],
-      railView: 'home',
-    }));
-    showToast(
-      t('viewport.capturedToChat', 'Captured {{dcc}} viewport frame to chat composer', {
-        dcc: targetDcc.toUpperCase(),
-      }),
-    );
+    if (!snap.frameUrl) {
+      showToast('当前视口暂无可截取画面');
+      return;
+    }
+    injectCapturedImageToChat({
+      dataUrl: snap.frameUrl,
+      tag: (targetDcc || 'DCC').toUpperCase(),
+      roi: null,
+    });
   };
 
   const activeImgSrc = (!streamFailed && liveMjpegUrl) || frame?.frameUrl || null;
@@ -928,92 +1143,124 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       {/* Unified Minimalist Single-Row Studio Header */}
       <div className="relative z-30 flex h-[34px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2.5 text-[11px] select-none">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-          {dccChoices.map((choice) => {
-            const active =
-              choice.dccApp === targetDcc &&
-              (choice.pid == null || targetPid == null || choice.pid === targetPid);
-            return (
-              <button
-                key={choice.key}
-                type="button"
-                data-dcc-pid={choice.pid ?? ''}
-                onClick={() =>
-                  openDccLiveViewportTab(
-                    choice.dccApp,
-                    choice.pid ? `${choice.label} #${choice.pid}` : `${choice.label} 实时视口`,
-                    choice.pid,
-                  )
-                }
-                title={
-                  choice.scene
-                    ? `${choice.label}${choice.pid ? ` (PID ${choice.pid})` : ''} · ${choice.scene}`
-                    : `${choice.label}${choice.pid ? ` (PID ${choice.pid})` : ''}`
-                }
-                className={`inline-flex h-[24px] shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11px] whitespace-nowrap transition-colors ${
-                  active
-                    ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                    : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-secondary)]'
-                }`}
-              >
-                <DccBrandLogo dccApp={choice.dccApp} size={12} />
-                <span>{choice.label}</span>
-                {choice.online && <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />}
-              </button>
-            );
-          })}
+          {dccChoices.length === 0 ? (
+            <span
+              data-testid="viewport-standby-status"
+              className="inline-flex h-[24px] shrink-0 items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[10.5px] whitespace-nowrap text-[var(--dcc-muted)]"
+            >
+              <Monitor size={11} className="shrink-0 opacity-75" />
+              <span>监看墙待机 · 0 实例在线</span>
+            </span>
+          ) : (
+            dccChoices.map((choice) => {
+              const active =
+                choice.dccApp === targetDcc &&
+                (choice.pid == null || targetPid == null || choice.pid === targetPid);
+              return (
+                <button
+                  key={choice.key}
+                  type="button"
+                  data-dcc-pid={choice.pid ?? ''}
+                  onClick={() =>
+                    openDccLiveViewportTab(
+                      choice.dccApp,
+                      choice.pid ? `${choice.label} #${choice.pid}` : `${choice.label} 实时视口`,
+                      choice.pid,
+                    )
+                  }
+                  title={
+                    choice.scene
+                      ? `${choice.label}${choice.pid ? ` (PID ${choice.pid})` : ''} · ${choice.scene}`
+                      : `${choice.label}${choice.pid ? ` (PID ${choice.pid})` : ''}`
+                  }
+                  className={`inline-flex h-[24px] shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11px] whitespace-nowrap transition-colors ${
+                    active
+                      ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                      : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-secondary)]'
+                  }`}
+                >
+                  <DccBrandLogo dccApp={choice.dccApp} size={12} />
+                  <span>{choice.label}</span>
+                  {choice.online && <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />}
+                </button>
+              );
+            })
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          {/* Compact Split-Screen Switcher: 1-up / 2-up / 4-up */}
-          <div
-            data-testid="viewport-layout-switcher"
-            className="inline-flex h-[24px] shrink-0 items-center rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-0.5"
-          >
-            {(
-              [
-                { mode: 1 as const, label: '1屏', title: '单屏聚焦', Icon: Square },
-                { mode: 2 as const, label: '2屏', title: '双屏联动（Blender + Maya 同屏）', Icon: Rows2 },
-                { mode: 4 as const, label: '4屏', title: '四屏工作室监看墙', Icon: LayoutGrid },
-              ] as const
-            ).map(({ mode, label, title, Icon }) => {
-              const selected = gridMode === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  data-testid={`viewport-layout-${mode}`}
-                  onClick={() => {
-                    setCompareOpen(false);
-                    setAnnotateMode(false);
-                    setToolsMenuOpen(false);
-                    setGridMode(mode);
-                  }}
-                  title={title}
-                  className={`inline-flex h-[19px] shrink-0 items-center gap-1 rounded-[5px] px-2 text-[10.5px] whitespace-nowrap transition-colors ${
-                    selected
-                      ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                      : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-                  }`}
-                >
-                  <Icon size={10} />
-                  <span>{label}</span>
-                </button>
-              );
-            })}
+          {/* Dynamic Multi-Screen Monitor Wall Selector: Auto / 1 / 2 / 4 / 8 / 16 / 24 */}
+          <div className="relative" data-testid="viewport-layout-switcher">
+            <button
+              type="button"
+              data-testid="viewport-layout-trigger"
+              onClick={() => {
+                setToolsMenuOpen(false);
+                setLayoutMenuOpen((v) => !v);
+              }}
+              title="切换监视墙画面布局（支持自适应 / 1 / 2 / 4 / 8 / 16 / 24 屏）"
+              className={`inline-flex h-[25px] shrink-0 items-center gap-1 rounded-[7px] border px-2 text-[10.5px] font-medium whitespace-nowrap transition-colors ${
+                layoutMenuOpen || gridMode > 1
+                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <LayoutGrid size={10.5} className="shrink-0" />
+              <span>{gridPreset === 'auto' ? `自适应(${gridMode}屏)` : `${gridMode}屏`}</span>
+              <ChevronDown size={10} className="shrink-0 opacity-75" />
+            </button>
+
+            {layoutMenuOpen && (
+              <div
+                data-testid="viewport-layout-popover"
+                className="absolute right-0 top-[31px] z-50 w-[212px] space-y-0.5 rounded-[10px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-pane)] p-1.5 text-[11px] shadow-2xl"
+              >
+                <div className="px-2 py-1 text-[10px] font-medium text-[var(--dcc-muted)]">
+                  多屏监看墙布局（无硬编码占位）
+                </div>
+                {MONITOR_WALL_PRESETS.map(({ preset, label, desc }) => {
+                  const selected = gridPreset === preset;
+                  return (
+                    <button
+                      key={String(preset)}
+                      type="button"
+                      data-testid={`viewport-layout-${preset}`}
+                      onClick={() => {
+                        setCompareOpen(false);
+                        setSnipTarget(null);
+                        setLayoutMenuOpen(false);
+                        setToolsMenuOpen(false);
+                        setGridPreset(preset);
+                      }}
+                      className={`flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left transition-colors ${
+                        selected
+                          ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                          : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium leading-tight">{label}</div>
+                        <div className="truncate text-[9.5px] text-[var(--dcc-muted)]">{desc}</div>
+                      </div>
+                      {selected && <Check size={11} className="shrink-0 text-[var(--dcc-connected)]" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <button
             type="button"
             data-testid="viewport-annotate-btn"
-            onClick={() => {
-              setCompareOpen(false);
-              setRemoteControl(false);
-              setToolsMenuOpen(false);
-              setAnnotateMode((v) => !v);
-            }}
-            title="框选视口局部区域提问"
+            onClick={() => void handleOpenSnipOverlay()}
+            title={
+              gridMode > 1
+                ? '框选监视墙任意区域截图（也可点击单个通道右上角剪刀放大框选）'
+                : '精确框选视口局部区域截图（支持发送对话与复制）'
+            }
             className={`grid h-[25px] w-[25px] shrink-0 place-items-center rounded-[7px] border transition-colors ${
-              annotateMode
+              snipTarget
                 ? 'border-[color-mix(in_srgb,var(--dcc-running)_60%,transparent)] bg-[color-mix(in_srgb,var(--dcc-running)_16%,transparent)] text-[var(--dcc-running)]'
                 : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
             }`}
@@ -1023,8 +1270,9 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
 
           <button
             type="button"
+            data-testid="viewport-capture-btn"
             onClick={() => void handleCaptureToChat()}
-            title="截取当前视口发给对话"
+            title={gridMode > 1 ? `一键截取 ${gridMode} 屏全景监视墙发给对话` : '一键截取当前视口发给对话'}
             className="grid h-[25px] w-[25px] shrink-0 place-items-center rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]"
           >
             <Camera size={11.5} />
@@ -1162,7 +1410,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   type="button"
                   data-testid="viewport-remote-control-btn"
                   onClick={() => {
-                    setAnnotateMode(false);
+                    setSnipTarget(null);
                     setCompareOpen(false);
                     setToolsMenuOpen(false);
                     setRemoteControl((prev) => {
@@ -1234,8 +1482,14 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
         ref={stageRef}
         tabIndex={0}
         onWheel={handleStageWheel}
+        onDoubleClick={(e) => {
+          if (gridMode === 1 && !remoteControl && !snipTarget && !compareOpen && !(e.target as HTMLElement).closest('button')) {
+            resetView();
+          }
+        }}
         onPointerDown={(e) => {
           if (toolsMenuOpen) setToolsMenuOpen(false);
+          if (layoutMenuOpen) setLayoutMenuOpen(false);
           handlePointerDown(e);
         }}
         onPointerMove={handlePointerMove}
@@ -1245,32 +1499,35 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
           if (remoteControl) e.preventDefault();
         }}
         className={`relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden p-2 outline-none ${
-          gridMode === 1 && (annotateMode || remoteControl)
+          gridMode === 1 && remoteControl
             ? 'cursor-crosshair'
             : gridMode === 1 && zoom > 1
               ? 'cursor-grab active:cursor-grabbing'
               : 'cursor-default'
         }`}
       >
-        {/* Multi-Screen Studio Grid (2-up / 4-up) */}
+        {/* Multi-Screen Studio Monitor Wall (2 / 4 / 8 / 16 / 24 Channels) */}
         {gridMode !== 1 ? (
           <div className="flex h-full w-full min-h-0 flex-col gap-2">
             <div
               data-testid={`viewport-multigrid-${gridMode}`}
-              className={`grid min-h-0 flex-1 gap-2 ${
-                gridMode === 2 ? 'grid-cols-1 grid-rows-2' : 'grid-cols-2 grid-rows-2'
-              }`}
+              style={{
+                gridTemplateColumns: `repeat(${gridLayout.cols}, minmax(0, 1fr))`,
+                gridTemplateRows: `repeat(${gridLayout.rows}, minmax(0, 1fr))`,
+              }}
+              className={`grid min-h-0 flex-1 ${gridMode >= 16 ? 'gap-1' : 'gap-1.5'}`}
             >
               {resolvedGridChoices.map((choice, idx) => (
                 <MultiScreenViewportTile
-                  key={`slot-${idx}-${choice?.key || 'empty'}`}
+                  key={`slot-${idx}-${choice?.key || 'standby'}`}
                   slotIndex={idx}
+                  tileCount={gridMode}
                   choice={choice}
                   allChoices={dccChoices}
                   streaming={streaming}
-                  fps={gridMode === 2 ? Math.min(fpsPreset, 30) : Math.min(fpsPreset, 24)}
-                  maxWidth={gridMode === 2 ? 960 : 680}
-                  isFocused={choice?.key === activeChoiceKey}
+                  fps={Math.min(fpsPreset, gridLayout.maxFps)}
+                  maxWidth={gridLayout.captureMaxWidth}
+                  isFocused={Boolean(choice && choice.key === activeChoiceKey)}
                   isAgentTargeted={
                     activeRunning &&
                     Boolean(
@@ -1285,21 +1542,20 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                     daemonBuddySessions,
                     false,
                   )}
+                  onFrameReady={handleTileFrameReady}
                   onSelectChoice={(nextKey) => {
-                    setSlotKeys((prev) => {
-                      const next = [...prev];
-                      next[idx] = nextKey;
-                      return next;
-                    });
+                    setSlotKeys((prev) => ({ ...prev, [idx]: nextKey }));
                   }}
                   onFocusSingle={(picked) => {
-                    setGridMode(1);
+                    setGridPreset(1);
                     openDccLiveViewportTab(
                       picked.dccApp,
                       picked.pid ? `${picked.label} #${picked.pid}` : `${picked.label} 实时视口`,
                       picked.pid,
                     );
                   }}
+                  onQuickCaptureTile={handleQuickCaptureTile}
+                  onSnipTile={handleSnipTile}
                   onWakeSuccess={(title) =>
                     showToast(`已在后台静默唤醒 ${title} 视口`)
                   }
@@ -1459,6 +1715,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                 onLoad={() => {
                   recordFrameDelivered();
                   if (!streamFailed && liveMjpegUrl) setStreamHealthy(true);
+                  window.requestAnimationFrame(syncImageOverlayBounds);
                 }}
                 onError={() => {
                   if (!streamFailed && liveMjpegUrl) {
@@ -1474,10 +1731,6 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                       : 'border-[var(--dcc-card-border)]'
                 }`}
               />
-              <ViewportBuddyOverlay
-                dispatch={activeSingleBuddyDispatch}
-                suppressed={compareOpen || annotateMode}
-              />
               {clickRipple && (
                 <span
                   key={clickRipple.id}
@@ -1485,21 +1738,58 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   className="pointer-events-none absolute h-5 w-5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--dcc-running)] bg-[color-mix(in_srgb,var(--dcc-running)_25%,transparent)] animate-ping"
                 />
               )}
-              {roiDraft && (
-                <div
-                  style={{
-                    left: `${Math.min(roiDraft.x1, roiDraft.x2) * 100}%`,
-                    top: `${Math.min(roiDraft.y1, roiDraft.y2) * 100}%`,
-                    width: `${Math.abs(roiDraft.x2 - roiDraft.x1) * 100}%`,
-                    height: `${Math.abs(roiDraft.y2 - roiDraft.y1) * 100}%`,
-                  }}
-                  className="pointer-events-none absolute rounded border-2 border-[var(--dcc-running)] bg-[color-mix(in_srgb,var(--dcc-running)_18%,transparent)]"
-                />
-              )}
+            </div>
+
+            {/* Decoupled DPI-Safe Buddy Overlay (tracks exact painted image bounds, never bloated by CSS zoom!) */}
+            <ViewportBuddyOverlay
+              dispatch={activeSingleBuddyDispatch}
+              tileDensity={1}
+              contentBounds={imageOverlayBounds}
+              suppressed={compareOpen || Boolean(snipTarget)}
+            />
+
+            {/* Floating Compact Wheel-Zoom Readout Pill (bottom-right) */}
+            <div
+              data-testid="viewport-zoom-hud"
+              className="absolute right-3 bottom-3 z-20 inline-flex items-center gap-0.5 rounded-full border border-[var(--dcc-card-border)] bg-[color-mix(in_srgb,var(--dcc-pane)_90%,transparent)] px-1.5 py-0.5 text-[10px] text-[var(--dcc-secondary)] backdrop-blur-sm"
+            >
+              <button
+                type="button"
+                data-testid="viewport-zoom-out-btn"
+                onClick={() =>
+                  setZoom((z) => {
+                    const next = clampZoom(z - 0.25);
+                    if (next <= 1) setPan({ x: 0, y: 0 });
+                    return next;
+                  })
+                }
+                title="缩小画面（支持滚轮直接缩放）"
+                className="grid h-[18px] w-[18px] place-items-center rounded-full hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <ZoomOut size={10} />
+              </button>
+              <button
+                type="button"
+                data-testid="viewport-zoom-readout"
+                onClick={resetView}
+                title="点击或双击画面重置 100% 适配"
+                className="px-1 font-mono-tabular font-medium text-[var(--dcc-text)] hover:opacity-80"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                data-testid="viewport-zoom-in-btn"
+                onClick={() => setZoom((z) => clampZoom(z + 0.25))}
+                title="放大画面（支持滚轮直接缩放）"
+                className="grid h-[18px] w-[18px] place-items-center rounded-full hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <ZoomIn size={10} />
+              </button>
             </div>
 
             {/* Single Slim Unified Bottom Action Bar */}
-            {(activeRunning || activeStep || annotateMode) && (
+            {(activeRunning || activeStep) && (
               <div
                 data-testid="viewport-agent-hud"
                 className="mt-2 flex h-[32px] w-full shrink-0 items-center justify-between gap-2 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-3 text-[11px] text-[var(--dcc-secondary)]"
@@ -1511,13 +1801,11 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                     }`}
                   />
                   <span className="truncate text-[var(--dcc-text)]">
-                    {annotateMode
-                      ? '框选提问：拖动框选视口局部画面并带入对话'
-                      : activeRunning && activeStep
-                        ? activeStep.text
-                        : activeStep
-                          ? `已完成 · ${activeStep.text}`
-                          : `${formatCleanDccTitle(targetDcc)} 实时视口就绪`}
+                    {activeRunning && activeStep
+                      ? activeStep.text
+                      : activeStep
+                        ? `已完成 · ${activeStep.text}`
+                        : `${formatCleanDccTitle(targetDcc || 'DCC')} 实时视口就绪`}
                   </span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
@@ -1592,18 +1880,38 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             </div>
           </div>
         ) : (
-          <div className="max-w-[380px] space-y-2 rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-viewport-panel)] p-5 text-center text-[12.5px] text-[var(--dcc-text)]">
-            <div className="font-semibold">
-              {t('viewport.noWindowTitle', '{{dcc}} 视口暂未检测到运行窗口', {
-                dcc: targetDcc.toUpperCase(),
-              })}
+          <div className="flex h-full w-full flex-col overflow-hidden rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-viewport-panel)]">
+            <div className="flex h-[26px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+              <span className="flex items-center gap-1.5">
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-muted)] opacity-50" />
+                <span>CH-01 · MONITOR STANDBY</span>
+              </span>
+              <span>{targetDcc ? formatCleanDccTitle(targetDcc).toUpperCase() : 'AUTO DISCOVERY'}</span>
             </div>
-            <div className="text-[11.5px] text-[var(--dcc-muted)]">
-              启动 Maya / Houdini / Blender / Unreal 后，侧边栏将自动显示实时视口并随 Agent 操控同步直播。
+            <div className="min-h-0 flex-1">
+              <MonitorStandbyBackdrop
+                channelLabel="CH-01"
+                dense={false}
+                subtitle={
+                  targetDcc
+                    ? `${formatCleanDccTitle(targetDcc)} 暂未检测到运行窗口 · 可在右上角切换 4/8/16/24 屏监看墙`
+                    : '尚未连接 DCC 实例 · 启动任意支持的创作软件后自动上墙，亦可直接切换 4/8/16/24 屏监看墙'
+                }
+              />
             </div>
           </div>
         )}
         </>
+        )}
+
+        {/* Full-Stage Magnified Snipaste-Style Screenshot Overlay (Single & Multi-Screen) */}
+        {snipTarget && (
+          <ViewportSnipOverlay
+            target={snipTarget}
+            onConfirmToChat={injectCapturedImageToChat}
+            onCopiedToClipboard={(msg) => showToast(msg)}
+            onCancel={() => setSnipTarget(null)}
+          />
         )}
       </div>
     </div>

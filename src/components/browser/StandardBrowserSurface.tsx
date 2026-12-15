@@ -33,6 +33,12 @@ import {
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { useBrowserSettingsStore } from '../../stores/useBrowserSettingsStore';
 import { formatOmniboxUrl } from '../../lib/omnibox';
+import {
+  registerEmbeddedBrowserHost,
+  toBrowserBuddyDispatch,
+  useEmbeddedBrowserAgentState,
+} from '../../lib/embeddedBrowserAgent';
+import { ViewportBuddyOverlay } from '../viewport/ViewportBuddyOverlay';
 import type { RightTab } from '../../types/workbench';
 
 interface NativeHistory {
@@ -102,6 +108,11 @@ export function StandardBrowserSurface({
   const [pageLoading, setPageLoading] = useState(true);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const browserAgentState = useEmbeddedBrowserAgentState();
+  const activeBrowserDispatch = useMemo(
+    () => toBrowserBuddyDispatch(browserAgentState),
+    [browserAgentState],
+  );
 
   useEffect(() => {
     setAddressInput(activeUrl);
@@ -312,18 +323,32 @@ export function StandardBrowserSurface({
     };
   }, []);
 
-  const navigateTo = (rawTarget: string) => {
-    const normalized = normalizeNavigationInput(rawTarget);
-    if (typeof navigateActiveBrowserTab === 'function') {
-      navigateActiveBrowserTab(normalized);
-      return;
-    }
-    const shortTitle = normalized
-      .replace(/^https?:\/\//i, '')
-      .replace(/\/$/, '')
-      .slice(0, 28);
-    openBrowserTab(normalized, shortTitle || '网页');
-  };
+  const navigateTo = useCallback(
+    (rawTarget: string) => {
+      const normalized = normalizeNavigationInput(rawTarget);
+      if (typeof navigateActiveBrowserTab === 'function') {
+        navigateActiveBrowserTab(normalized);
+        return;
+      }
+      const shortTitle = normalized
+        .replace(/^https?:\/\//i, '')
+        .replace(/\/$/, '')
+        .slice(0, 28);
+      openBrowserTab(normalized, shortTitle || '网页');
+    },
+    [navigateActiveBrowserTab, openBrowserTab],
+  );
+
+  // Register this mounted StandardBrowserSurface with the Agent Embedded Browser Controller
+  const activeUrlRef = useRef(activeUrl);
+  activeUrlRef.current = activeUrl;
+  useEffect(() => {
+    return registerEmbeddedBrowserHost({
+      getIframe: () => iframeRef.current,
+      getCurrentUrl: () => activeUrlRef.current,
+      navigate: (url) => navigateTo(url),
+    });
+  }, [navigateTo]);
 
   const moveHistory = (action: 'back' | 'forward') => {
     if (shouldMountNativeKernel) {
@@ -441,6 +466,17 @@ export function StandardBrowserSurface({
             className="w-full min-w-0 bg-transparent font-mono-tabular text-[12px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)]"
           />
         </form>
+
+        {/* Active Agent Browser Control Indicator Pill */}
+        {browserAgentState.running && (
+          <div
+            data-testid="embedded-browser-agent-pill"
+            className="inline-flex h-[24px] max-w-[180px] shrink-0 items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--dcc-running)_48%,transparent)] bg-[color-mix(in_srgb,var(--dcc-running)_14%,transparent)] px-2 text-[10.5px] font-medium text-[var(--dcc-running)]"
+          >
+            <span className="dcc-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-running)]" />
+            <span className="truncate">{browserAgentState.label || 'Agent 操控中'}</span>
+          </div>
+        )}
 
         {/* Persistent Login Profile & Session Popover */}
         <div className="relative">
@@ -620,15 +656,19 @@ export function StandardBrowserSurface({
           </div>
         ) : (
           !shouldMountNativeKernel && !isTauriRuntime() && (
-            <iframe
-              ref={iframeRef}
-              key={`${activeUrl}-${reloadNonce}`}
-              src={standardFrameSrc}
-              title={tab.title}
-              onLoad={() => setPageLoading(false)}
-              allow="autoplay; clipboard-read; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-              className="relative z-10 h-full w-full border-0 bg-[var(--dcc-canvas)]"
-            />
+            <>
+              <iframe
+                ref={iframeRef}
+                data-testid="embedded-browser-iframe"
+                key={`${activeUrl}-${reloadNonce}`}
+                src={standardFrameSrc}
+                title={tab.title}
+                onLoad={() => setPageLoading(false)}
+                allow="autoplay; clipboard-read; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+                className="relative z-10 h-full w-full border-0 bg-[var(--dcc-canvas)]"
+              />
+              <ViewportBuddyOverlay dispatch={activeBrowserDispatch} />
+            </>
           )
         )}
       </div>
