@@ -156,8 +156,7 @@ test-agent-ui-comparison:
     vx node scripts/agent-ui-comparison/verify.mjs
 
 test-auroraview-agent-ui:
-    vx node node_modules/typescript/bin/tsc -p try-auroraview/auroraview-agent-ui/tsconfig.json
-    vx node --test try-auroraview/auroraview-agent-ui/tests/*.test.mjs
+    vx node --test tests/agent-ui-dependency.test.mjs tests/agent-ui-composer-availability.test.mjs tests/auroraview-agent-activity.test.mjs tests/cuemesh-skill-completion.test.mjs tests/cuemesh-target-button.test.mjs
 
 test-cuemesh-main-plugin cuemesh:
     vx node scripts/tests/cuemesh-main-plugin-smoke.mjs "{{cuemesh}}"
