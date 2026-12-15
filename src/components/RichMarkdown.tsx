@@ -14,7 +14,6 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
-  Box,
   CalendarCheck2,
   Check,
   Copy,
@@ -23,7 +22,6 @@ import {
   ExternalLink,
   FileCode2,
   Film,
-  FolderOpen,
   GitPullRequest,
   ImagePlus,
   Info,
@@ -36,7 +34,6 @@ import {
   Plug,
   Scan,
   Sparkles,
-  Sun,
   WrapText,
 } from 'lucide-react';
 import { useOverlayOcclusion } from '../lib/useOverlayOcclusion';
@@ -46,6 +43,8 @@ import {
   openExternalUrl,
 } from '../api/workbenchCommands';
 import { parseRichRefUri } from '../lib/richRefs';
+import { parseFileReference, safeMarkdownUrlTransform } from '../lib/fileUri';
+import { FileReferenceChip } from './ui/WorkspacePrimitives';
 import { markdownParts, useMarkdownSnapshot } from './richMarkdownStream';
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
 import {
@@ -164,55 +163,48 @@ export function FloatingLinkContextMenu({
 export function resolvePreviewableMediaUrl(
   rawSrc: string,
 ): { url: string; kind: 'image' | 'video' } | null {
-  const trimmed = rawSrc.trim().replace(/^file:\/\/\/?/i, '');
-  if (!trimmed) return null;
+  const rawTrimmed = rawSrc.trim();
+  if (!rawTrimmed) return null;
 
-  if (/^data:image\//i.test(trimmed)) {
-    return { url: trimmed, kind: 'image' };
+  if (/^data:image\//i.test(rawTrimmed)) {
+    return { url: rawTrimmed, kind: 'image' };
   }
-  if (/^https?:\/\/.+\.(mp4|webm|mov)(\?.*)?$/i.test(trimmed)) {
-    return { url: trimmed, kind: 'video' };
+  if (/^https?:\/\/.+\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(rawTrimmed)) {
+    return { url: rawTrimmed, kind: 'video' };
   }
-  if (/^https?:\/\/.+\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i.test(trimmed)) {
-    return { url: trimmed, kind: 'image' };
+  if (/^https?:\/\/.+\.(png|jpe?g|webp|gif|svg|bmp|avif)(\?.*)?$/i.test(rawTrimmed)) {
+    return { url: rawTrimmed, kind: 'image' };
   }
-  if (/^https?:\/\/127\.0\.0\.1:17475\/api\/(?:media|image-preview)\?/i.test(trimmed)) {
-    const isVid = /\.(mp4|webm|mov)(?:$|&)/i.test(new URL(trimmed).searchParams.get('path') || trimmed);
-    return { url: trimmed, kind: isVid ? 'video' : 'image' };
+  if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/(?:media|image-preview)\?/i.test(rawTrimmed)) {
+    const isVid = /\.(mp4|webm|mov|m4v)(?:$|&)/i.test(new URL(rawTrimmed).searchParams.get('path') || rawTrimmed);
+    return { url: rawTrimmed, kind: isVid ? 'video' : 'image' };
   }
-  if (/^[a-zA-Z]:[/\\].+\.(mp4|webm|mov)$/i.test(trimmed)) {
-    const normalized = trimmed.replace(/\\/g, '/');
+  if (/^\/api\/(?:media|image-preview)\?/i.test(rawTrimmed)) {
+    const isVid = /\.(mp4|webm|mov|m4v)(?:$|&)/i.test(rawTrimmed);
+    return { url: `${LIVE_BRIDGE_HTTP}${rawTrimmed}`, kind: isVid ? 'video' : 'image' };
+  }
+  if (/^\/artifacts\/.+\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(rawTrimmed)) {
+    return { url: `${LIVE_BRIDGE_HTTP}${rawTrimmed}`, kind: 'video' };
+  }
+  if (/^\/artifacts\/.+\.(png|jpe?g|webp|gif|svg|bmp|avif)(\?.*)?$/i.test(rawTrimmed)) {
+    return { url: `${LIVE_BRIDGE_HTTP}${rawTrimmed}`, kind: 'image' };
+  }
+
+  // Handle `file://`, `vscode://file/`, Windows `C:\...`, POSIX `/Users/...`, and trailing `:line`
+  const parsed = parseFileReference(rawTrimmed);
+  if (parsed && (parsed.mediaKind === 'image' || parsed.mediaKind === 'video') && parsed.isAbsolute) {
+    const normalized = parsed.path;
     if (normalized.toLowerCase().startsWith('p:/tmp/dcc_buddy_e2e/')) {
       const base = normalized.split('/').pop()!;
       return {
         url: `${LIVE_BRIDGE_HTTP}/artifacts/${encodeURIComponent(base)}`,
-        kind: 'video',
+        kind: parsed.mediaKind,
       };
     }
     return {
       url: `${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(normalized)}`,
-      kind: 'video',
+      kind: parsed.mediaKind,
     };
-  }
-  if (/^[a-zA-Z]:[/\\].+\.(png|jpe?g|webp|gif|svg)$/i.test(trimmed)) {
-    const normalized = trimmed.replace(/\\/g, '/');
-    if (normalized.toLowerCase().startsWith('p:/tmp/dcc_buddy_e2e/')) {
-      const base = normalized.split('/').pop()!;
-      return {
-        url: `${LIVE_BRIDGE_HTTP}/artifacts/${encodeURIComponent(base)}`,
-        kind: 'image',
-      };
-    }
-    return {
-      url: `${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(normalized)}`,
-      kind: 'image',
-    };
-  }
-  if (/^\/artifacts\/.+\.(mp4|webm|mov)(\?.*)?$/i.test(trimmed)) {
-    return { url: `${LIVE_BRIDGE_HTTP}${trimmed}`, kind: 'video' };
-  }
-  if (/^\/artifacts\/.+\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i.test(trimmed)) {
-    return { url: `${LIVE_BRIDGE_HTTP}${trimmed}`, kind: 'image' };
   }
   return null;
 }
@@ -317,18 +309,7 @@ function renderHighlightedCodeLine(line: string): ReactNode[] {
 }
 
 function safeUrlTransform(url: string): string {
-  const trimmed = (url || '').trim();
-  if (
-    /^(https?:|mailto:|dcc:|file:|web-el:|region:|skill:|mcp-app:|plugin:|\/artifacts\/|data:image\/|[a-zA-Z]:[/\\])/i.test(
-      trimmed,
-    )
-  ) {
-    return trimmed;
-  }
-  if (!trimmed.includes(':')) {
-    return trimmed;
-  }
-  return '';
+  return safeMarkdownUrlTransform(url);
 }
 
 /**
@@ -834,58 +815,13 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         }
 
         const trimmedInner = inner.trim();
-        const is3dOrSceneExt =
-          /\.(fbx|glb|gltf|obj|mtl|stl|ply|dae|3ds|usd|usda|usdc|usdz|abc|vdb|ma|mb|hip|hiplc|hipnc|blend|max|c4d|nk|kra|psd)$/i.test(
-            trimmedInner,
-          );
-        const isHdrExt = /\.(exr|hdr)$/i.test(trimmedInner);
-        const looksLikeFolder =
-          !/[<>]/.test(trimmedInner) &&
-          !/^https?:\/\//i.test(trimmedInner) &&
-          (/^[a-zA-Z]:[/\\][^\s<>|"*?]+$/i.test(trimmedInner) ||
-            (/^(?:\.{1,2}\/|\/|[a-zA-Z0-9_.-]+\/)[a-zA-Z0-9_./-]+\/$/.test(trimmedInner) &&
-              trimmedInner.length >= 4)) &&
-          !/\.[a-zA-Z0-9]{1,8}$/.test(trimmedInner.replace(/[/\\]+$/, ''));
-
-        const looksLikeFile =
-          !/[<>]/.test(trimmedInner) &&
-          !/^https?:\/\//i.test(trimmedInner) &&
-          (is3dOrSceneExt ||
-            isHdrExt ||
-            /\.(py|tsx?|jsx?|mjs|cjs|rs|toml|json|jsonl|xml|ya?ml|ini|cfg|md|mdx|txt|log|csv|tsv|pdf|docx?|css|html?|sh|ps1|bat|cpp|h|cs|mel|vex|png|jpe?g|webp|gif|svg|bmp|tga|tiff?|mp4|webm|mov|m4v|mp3|wav|flac|ogg|m4a)$/i.test(
-              trimmedInner,
-            ));
-
-        if (looksLikeFile || looksLikeFolder) {
-          const segments = trimmedInner.replace(/\\/g, '/').split('/').filter(Boolean);
-          const compactLabel =
-            trimmedInner.length > 44 && segments.length >= 3
-              ? `…/${segments.slice(-2).join('/')}`
-              : inner;
+        const parsedInlineFile = parseFileReference(trimmedInner);
+        if (parsedInlineFile) {
           return (
-            <button
-              type="button"
-              onClick={() => cbRef.current.onOpenFile?.(trimmedInner)}
-              title={`${trimmedInner}\n${
-                is3dOrSceneExt
-                  ? '点击在右侧内置 3D 视口中交互预览模型/工程资产'
-                  : looksLikeFolder
-                    ? '点击在右侧内置容器中浏览目录资产画廊'
-                    : '点击在右侧内置容器中预览文件'
-              }`}
-              className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-[5px] border border-[var(--dcc-divider)] bg-[var(--dcc-code-pill)] px-1.5 py-0.5 align-baseline font-mono-tabular text-[12.2px] leading-[1.45] text-[var(--dcc-file-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)]"
-            >
-              {looksLikeFolder ? (
-                <FolderOpen size={11} className="shrink-0 text-[#f59e0b]" />
-              ) : is3dOrSceneExt ? (
-                <Box size={11} className="shrink-0 text-[#38bdf8]" />
-              ) : isHdrExt ? (
-                <Sun size={11} className="shrink-0 text-[#f59e0b]" />
-              ) : (
-                <FileCode2 size={11} className="shrink-0 opacity-75" />
-              )}
-              <span className="truncate">{compactLabel}</span>
-            </button>
+            <FileReferenceChip
+              fileRef={parsedInlineFile}
+              onOpen={(cleanPath) => cbRef.current.onOpenFile?.(cleanPath)}
+            />
           );
         }
 
@@ -1009,15 +945,68 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           );
         }
 
-        // Render `.md`/`.docx`/`.pdf`/`.csv` document links as Document Preview Cards.
+        // Parse `file://`, `vscode://file/`, `cursor://file/`, local, and relative `:line` links cleanly
+        const parsedLinkFile = parseFileReference(cleanHref);
+        if (parsedLinkFile) {
+          const media = resolvePreviewableMediaUrl(cleanHref);
+          if (media) {
+            return (
+              <button
+                type="button"
+                onClick={() =>
+                  cbRef.current.onPinImageToBrowser?.(
+                    media.url,
+                    textLabel || parsedLinkFile.basename,
+                  )
+                }
+                title={`${parsedLinkFile.path}\n点击在右侧内置媒体容器中预览`}
+                className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-[6px] border border-[var(--dcc-divider)] bg-[var(--dcc-code-pill)] px-2 py-0.5 font-mono-tabular text-[12.2px] text-[var(--dcc-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)]"
+              >
+                {media.kind === 'video' ? <Film size={10.5} className="shrink-0" /> : <PanelRightOpen size={10.5} className="shrink-0" />}
+                <span className="min-w-0 truncate">{children}</span>
+              </button>
+            );
+          }
+
+          if (parsedLinkFile.mediaKind === 'document' && !parsedLinkFile.line) {
+            const isCompactSheet = /\.(csv|tsv|xlsx?)$/i.test(parsedLinkFile.ext);
+            return (
+              <DocumentPreviewCard
+                name={textLabel || parsedLinkFile.basename}
+                path={parsedLinkFile.path}
+                compact={isCompactSheet}
+                onOpen={(fp) => cbRef.current.onOpenFile?.(fp)}
+              />
+            );
+          }
+
+          return (
+            <FileReferenceChip
+              fileRef={parsedLinkFile}
+              titleOverride={
+                !parsedLinkFile.line && !parsedLinkFile.isAbsolute && !parsedLinkFile.isEllipsisTruncated
+                  ? '点击在右侧内置容器中打开文件'
+                  : undefined
+              }
+              displayOverride={
+                textLabel && textLabel !== cleanHref && !textLabel.endsWith(`:${parsedLinkFile.line ?? ''}`)
+                  ? textLabel
+                  : undefined
+              }
+              onOpen={(cleanPath) => cbRef.current.onOpenFile?.(cleanPath)}
+            />
+          );
+        }
+
+        // Render loopback `/artifacts/*.md|docx|pdf|csv` document links as Document Preview Cards.
         if (
           cleanHref &&
-          !/^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(cleanHref) &&
-          /\.(md|mdx|docx?|pdf|csv|tsv)$/i.test(cleanHref.split('?')[0])
+          /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/artifacts\//i.test(cleanHref) &&
+          /\.(md|mdx|docx?|pdf|csv|tsv)$/i.test(cleanHref.split(/[?#]/)[0])
         ) {
           const cleanPath = cleanHref
-            .replace(/^file:\/\/\/?/, '')
-            .replace(/^https?:\/\/127\.0\.0\.1:17475\/artifacts\//i, 'P:/tmp/dcc_buddy_e2e/');
+            .split(/[?#]/)[0]
+            .replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/artifacts\//i, 'P:/tmp/dcc_buddy_e2e/');
           const isCompactSheet = /\.(csv|tsv)$/i.test(cleanPath);
           return (
             <DocumentPreviewCard
@@ -1029,39 +1018,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           );
         }
 
-        if (cleanHref.startsWith('file://')) {
-          const cleanPath = cleanHref.replace(/^file:\/\/\/?/, '');
-          const media = resolvePreviewableMediaUrl(cleanPath);
-          if (media) {
-            return (
-              <button
-                type="button"
-                onClick={() =>
-                  cbRef.current.onPinImageToBrowser?.(
-                    media.url,
-                    textLabel || cleanPath.split('/').pop(),
-                  )
-                }
-                className="mx-0.5 inline-flex items-center gap-1 rounded-[5px] bg-[var(--dcc-code-pill)] px-2 py-0.5 font-mono-tabular text-[12.2px] text-[var(--dcc-link)] hover:underline"
-              >
-                {media.kind === 'video' ? <Film size={10.5} /> : <PanelRightOpen size={10.5} />}
-                <span>{children}</span>
-              </button>
-            );
-          }
-          return (
-            <button
-              type="button"
-              onClick={() => cbRef.current.onOpenFile?.(cleanPath)}
-              className="mx-0.5 inline-flex items-center gap-1 rounded-[5px] bg-[var(--dcc-code-pill)] px-2 py-0.5 font-mono-tabular text-[12.2px] text-[var(--dcc-file-link)] hover:underline"
-            >
-              <FileCode2 size={11} />
-              <span>{children}</span>
-            </button>
-          );
-        }
-
-        // Relative or drive-letter code/scene file links in Markdown (`[RichMarkdown.tsx](src/components/RichMarkdown.tsx)`)
+        // Fallback relative links not matched by known extensions
         if (cleanHref && !/^(https?:|mailto:|dcc:|#|javascript:)/i.test(cleanHref)) {
           return (
             <button
@@ -1203,7 +1160,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
       table({ children }) {
         return (
           <div className="my-3.5 w-full overflow-x-auto rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)]">
-            <table className="w-full min-w-[320px] border-collapse text-left text-[13.5px] leading-[1.58]">
+            <table className="w-full min-w-[460px] border-collapse text-left text-[13px] leading-[1.55]">
               {children}
             </table>
           </div>

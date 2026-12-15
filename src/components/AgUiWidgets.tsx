@@ -40,6 +40,9 @@ function inferDocBadgeMeta(nameOrExt: string): {
   if (/\.pdf$/.test(low)) {
     return { badge: 'PDF', subtitle: 'PDF DOCUMENT', accentBg: '#b91c1c', icon: 'doc' };
   }
+  if (/\.html?$/.test(low)) {
+    return { badge: 'HTML', subtitle: 'INTERACTIVE REPORT', accentBg: '#0284c7', icon: 'code' };
+  }
   if (/\.(md|mdx|txt)$/.test(low)) {
     return { badge: 'MD', subtitle: 'MARKDOWN DOC', accentBg: '#2563eb', icon: 'doc' };
   }
@@ -105,6 +108,8 @@ export function DocumentPreviewCard({
     return (
       <button
         type="button"
+        data-testid="document-preview-card"
+        data-doc-path={path}
         onClick={() => onOpen(path, name)}
         title={`点击在右侧内置容器中打开 ${name}`}
         className="my-1 inline-flex max-w-[300px] items-center gap-2.5 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 py-2 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
@@ -132,6 +137,8 @@ export function DocumentPreviewCard({
   return (
     <button
       type="button"
+      data-testid="document-preview-card"
+      data-doc-path={path}
       onClick={() => onOpen(path, name)}
       title={`点击在右侧内置容器中展开阅读 ${name}`}
       className="group/doc my-2 flex w-[264px] max-w-full flex-col overflow-hidden rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-left transition-all hover:border-[var(--dcc-border-strong)]"

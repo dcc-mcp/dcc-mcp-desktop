@@ -30,8 +30,11 @@ interface LiveCallBarProps {
   provider: string | null;
   voiceModelLabel?: string | null;
   brainModelLabel?: string | null;
+  environmentLabel?: string | null;
+  floating?: boolean;
   pendingApprovalCount?: number;
   onFocusApprovals?: () => void;
+  onReturnToChat?: () => void;
   agentName: string;
   heard: string;
   caption: string;
@@ -169,8 +172,11 @@ export const LiveCallBar = memo(function LiveCallBar({
   provider,
   voiceModelLabel,
   brainModelLabel,
+  environmentLabel,
+  floating = false,
   pendingApprovalCount = 0,
   onFocusApprovals,
+  onReturnToChat,
   agentName,
   heard,
   caption,
@@ -206,7 +212,9 @@ export const LiveCallBar = memo(function LiveCallBar({
     <div
       role="status"
       aria-live="polite"
-      className={`mb-2 overflow-hidden rounded-[14px] border transition-colors ${
+      data-testid="live-call-bar"
+      data-live-call-phase={phase}
+      className={`${floating ? 'shadow-[var(--dcc-shadow-pop)]' : 'mb-2'} overflow-hidden rounded-[14px] border transition-colors ${
         isError
           ? 'border-[#ef4444]/35 bg-[#ef4444]/[0.06] text-[#ef4444]'
           : 'border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] text-[var(--dcc-secondary)]'
@@ -258,6 +266,17 @@ export const LiveCallBar = memo(function LiveCallBar({
             >
               {brainModelLabel}
             </span>
+          )}
+          {environmentLabel && active && (
+            <button
+              type="button"
+              onClick={onReturnToChat}
+              data-testid="live-call-env-badge"
+              title={environmentLabel}
+              className="hidden max-w-[160px] shrink-0 truncate rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2 py-[1px] text-[10px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-block"
+            >
+              {environmentLabel}
+            </button>
           )}
           {(voiceModelLabel || provider) && active && (
             <span

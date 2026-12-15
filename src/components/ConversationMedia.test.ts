@@ -61,8 +61,8 @@ describe('chat attachments and identity', () => {
       s: [{ approval_id: 'p', run_id: 'A', session_id: 's', title: 'review', detail: '', options: [] }],
     } }, first, 's').state).toBe('waiting');
     const html = renderToStaticMarkup(createElement(AssistantAvatar, { history: true, state: 'cua', skin: 'chick' }));
-    expect(html).toContain('chick.webp');
-    expect(html).not.toContain('voxy/');
+    expect(html).toContain('chick/idle.svg');
+    expect(html).not.toContain('/work.svg');
   });
 
   it('restores only bounded structured references and groups host-published pictures by turn', () => {

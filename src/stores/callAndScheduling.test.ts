@@ -1,0 +1,306 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  configureLiveCallTransportForTest,
+  useLiveCallStore,
+} from './useLiveCallStore';
+import { useWorkbenchStore } from './useWorkbenchStore';
+import { clearTelemetryLogs, getTelemetryLogs } from '../lib/telemetryLogger';
+import type { PeerConnectionLike, VoiceDeps } from '@dcc-mcp/live-call/peer';
+import type { CueMeshLiveEvent } from '../api/liveCallClient';
+
+function createFakeVoiceDeps() {
+  let channelOnMessage: ((ev: { data: string }) => void) | null = null;
+  const sentEvents: string[] = [];
+  const fakeTrack = {
+    kind: 'audio',
+    enabled: true,
+    stop: vi.fn(),
+  };
+  const fakeStream = {
+    getTracks: () => [fakeTrack],
+    getAudioTracks: () => [fakeTrack],
+  };
+
+  const fakeChannel = {
+    readyState: 'open',
+    send: (data: string) => {
+      sentEvents.push(data);
+    },
+    close: vi.fn(),
+    set onmessage(fn: ((ev: { data: string }) => void) | null) {
+      channelOnMessage = fn;
+    },
+    get onmessage() {
+      return channelOnMessage;
+    },
+    onopen: null as (() => void) | null,
+    onclose: null as (() => void) | null,
+    onerror: null as ((err: unknown) => void) | null,
+  };
+
+  const fakePc: PeerConnectionLike = {
+    connectionState: 'connected',
+    iceGatheringState: 'complete',
+    localDescription: { type: 'offer', sdp: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n' },
+    ontrack: null,
+    onconnectionstatechange: null,
+    addTrack: vi.fn(),
+    createDataChannel: () => fakeChannel as unknown as ReturnType<PeerConnectionLike['createDataChannel']>,
+    createOffer: async () => ({ type: 'offer', sdp: 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n' }),
+    setLocalDescription: async () => undefined,
+    setRemoteDescription: async () => undefined,
+    close: vi.fn(),
+  };
+
+  const voiceDeps: VoiceDeps = {
+    getUserMedia: async () => fakeStream as unknown as Awaited<ReturnType<VoiceDeps['getUserMedia']>>,
+    createPeerConnection: () => fakePc,
+  };
+
+  return {
+    voiceDeps,
+    fakeTrack,
+    fakePc,
+    sentEvents,
+    emitRealtime: (payload: Record<string, unknown>) => {
+      channelOnMessage?.({ data: JSON.stringify(payload) });
+    },
+  };
+}
+
+describe('Live call environment switching, automated voice loop & thread scheduling isolation', () => {
+  beforeEach(() => {
+    clearTelemetryLogs();
+    configureLiveCallTransportForTest(null);
+  });
+
+  afterEach(async () => {
+    await useLiveCallStore.getState().hangUp();
+    configureLiveCallTransportForTest(null);
+  });
+
+  it('allows switching environments during an active call without dropping call phase', async () => {
+    useLiveCallStore.setState({
+      phase: 'live',
+      activeSessionId: 'sess_main',
+      activeEnvironmentLabel: 'Main Chat',
+      activeProjectDir: null,
+      activeDccApp: null,
+      activeRailView: 'home',
+    });
+
+    await useLiveCallStore.getState().syncEnvironmentContext({
+      sessionId: 'sess_maya',
+      environmentLabel: 'Maya Lighting · Rigging',
+      projectDir: 'D:/projects/hero_rig',
+      dccApp: 'maya',
+      railView: 'plugins',
+    });
+
+    const state = useLiveCallStore.getState();
+    expect(state.phase).toBe('live');
+    expect(state.activeSessionId).toBe('sess_maya');
+    expect(state.activeEnvironmentLabel).toBe('Maya Lighting · Rigging');
+    expect(state.activeProjectDir).toBe('D:/projects/hero_rig');
+    expect(state.activeDccApp).toBe('maya');
+    expect(state.activeRailView).toBe('plugins');
+
+    const logs = getTelemetryLogs({ category: 'live-call' });
+    expect(logs.some((e) => e.action === 'live.environment.switched')).toBe(true);
+  });
+
+  it('drives a full zero-mic live voice conversation, mid-call environment switch, silent text mode, and clean hangup', async () => {
+    const fakeVoice = createFakeVoiceDeps();
+    let emitSse: ((ev: CueMeshLiveEvent) => void) | null = null;
+    const postedUtterances: Array<{ callId: string; text: string }> = [];
+    const patchedSessions: Array<{ callId: string; sessionId?: string | null; context?: string }> = [];
+    const deletedCalls: string[] = [];
+
+    configureLiveCallTransportForTest({
+      voiceDeps: fakeVoice.voiceDeps,
+      getLiveConfig: async () => ({
+        approval: { mode: 'auto', voice_max_risk: 'read', always_ui: [] },
+        execution_model: 'hunyuan-4-flash',
+        execution_effort: 'medium',
+        voice: 'alloy',
+        voice_model: 'realtime-v1',
+      }),
+      startLiveSession: async () => ({
+        callId: 'call_auto_01',
+        sessionId: 'personal_voxy-lead',
+        agentId: 'voxy-lead',
+        provider: 'openai',
+        voice: 'alloy',
+        voiceModel: 'realtime-v1',
+        model: 'hunyuan-4-flash',
+        effort: 'medium',
+        sdp: 'v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\n',
+        eventsUrl: '/api/v1/live/sessions/call_auto_01/events',
+      }),
+      updateLiveSession: async (callId, body) => {
+        patchedSessions.push({
+          callId,
+          sessionId: body.sessionId,
+          context: body.context,
+        });
+        return {
+          callId,
+          sessionId: body.sessionId ?? 'personal_voxy-lead',
+          model: 'hunyuan-4-flash',
+          effort: 'medium',
+          permissionMode: undefined,
+          context: body.context,
+        };
+      },
+      deleteLiveSession: async (callId) => {
+        deletedCalls.push(callId);
+      },
+      postLiveUtterance: async (callId, body) => {
+        postedUtterances.push({ callId, text: body.text });
+        return { accepted: true, runId: 'run_voice_01' };
+      },
+      subscribeLiveEvents: (_callId, onEvent) => {
+        emitSse = onEvent;
+        return () => {
+          emitSse = null;
+        };
+      },
+    });
+
+    // 1. Connect without a physical microphone
+    await useLiveCallStore.getState().toggleCall({
+      sessionId: 'personal_voxy-lead',
+      agentId: 'voxy-lead',
+      model: 'hunyuan-4-flash',
+    });
+
+    expect(useLiveCallStore.getState().phase).toBe('live');
+    expect(useLiveCallStore.getState().provider).toBe('openai');
+    expect(useLiveCallStore.getState().audioStream).not.toBeNull();
+
+    // 2. Deliver synthetic spoken user transcription over the realtime data channel
+    fakeVoice.emitRealtime({
+      type: 'conversation.item.input_audio_transcription.completed',
+      transcript: 'Check Maya scene lights and switch to live viewport',
+    });
+
+    expect(postedUtterances).toEqual([
+      {
+        callId: 'call_auto_01',
+        text: 'Check Maya scene lights and switch to live viewport',
+      },
+    ]);
+    expect(useLiveCallStore.getState().phase).toBe('thinking');
+    expect(useLiveCallStore.getState().transcriptTurns).toHaveLength(1);
+    expect(useLiveCallStore.getState().transcriptTurns[0]).toMatchObject({
+      role: 'user',
+      text: 'Check Maya scene lights and switch to live viewport',
+    });
+
+    // 3. Emit CueMesh tool progress and switch environments mid-call
+    emitSse?.({
+      seq: 1,
+      event: 'live.run.progress',
+      data: { tool: 'maya.get_scene_info', status: 'running', detail: 'Inspecting Maya scene lights' },
+    });
+    expect(useLiveCallStore.getState().progressLabel).toBe('Inspecting Maya scene lights');
+
+    await useLiveCallStore.getState().syncEnvironmentContext({
+      sessionId: 'personal_voxy-lead',
+      environmentLabel: 'Maya Viewport · Shrine Cabinet',
+      dccApp: 'maya',
+      railView: 'files',
+    });
+    expect(useLiveCallStore.getState().phase).toBe('thinking');
+    expect(useLiveCallStore.getState().activeDccApp).toBe('maya');
+    expect(patchedSessions.some((p) => p.callId === 'call_auto_01' && p.context?.includes('maya'))).toBe(true);
+
+    // 4. Mute speaker (Silent Live Text Output) & receive streaming reply deltas
+    useLiveCallStore.getState().toggleSpeakerMute();
+    expect(useLiveCallStore.getState().speakerMuted).toBe(true);
+
+    emitSse?.({ seq: 2, event: 'live.reply.delta', data: { delta: 'Found 3 Arnold lights ' } });
+    emitSse?.({ seq: 3, event: 'live.reply.delta', data: { delta: 'in Shrine Cabinet.ma.' } });
+    emitSse?.({
+      seq: 4,
+      event: 'live.reply.done',
+      data: {
+        text: 'Found 3 Arnold lights in Shrine Cabinet.ma.',
+        spokenText: 'Found 3 Arnold lights in Shrine Cabinet.',
+      },
+    });
+
+    const liveState = useLiveCallStore.getState();
+    expect(liveState.phase).toBe('live');
+    expect(liveState.transcriptTurns).toHaveLength(2);
+    expect(liveState.transcriptTurns[1]).toMatchObject({
+      role: 'assistant',
+      text: 'Found 3 Arnold lights in Shrine Cabinet.ma.',
+      streaming: false,
+    });
+
+    // 5. Hang up cleanly
+    await useLiveCallStore.getState().hangUp();
+    expect(useLiveCallStore.getState().phase).toBe('idle');
+    expect(useLiveCallStore.getState().audioStream).toBeNull();
+    expect(deletedCalls).toEqual(['call_auto_01']);
+    expect(fakeVoice.fakeTrack.stop).toHaveBeenCalled();
+  });
+
+  it('preserves per-thread composer drafts when switching between threads', async () => {
+    const store = useWorkbenchStore.getState();
+    useWorkbenchStore.setState({
+      activeThreadId: 'thread_a',
+      composerText: '',
+      draftsByThreadId: {},
+      threads: [
+        {
+          id: 'thread_a',
+          cuemeshSessionId: 'thread_a',
+          agentId: 'voxy-lead',
+          title: 'Thread A',
+          updatedAt: new Date().toISOString(),
+          turns: [],
+          running: false,
+          eventCursor: -1,
+          isDraft: true,
+        },
+        {
+          id: 'thread_b',
+          cuemeshSessionId: 'thread_b',
+          agentId: 'voxy-lead',
+          title: 'Thread B',
+          updatedAt: new Date().toISOString(),
+          turns: [],
+          running: false,
+          eventCursor: -1,
+          isDraft: true,
+        },
+      ],
+    });
+
+    useWorkbenchStore.getState().setComposerText('Draft intended only for Thread A');
+    await store.selectThread('thread_b');
+    expect(useWorkbenchStore.getState().composerText).toBe('');
+
+    useWorkbenchStore.getState().setComposerText('Draft for Thread B');
+    await store.selectThread('thread_a');
+    expect(useWorkbenchStore.getState().composerText).toBe('Draft intended only for Thread A');
+  });
+
+  it('tags manually enqueued prompts with the active threadId to prevent cross-thread leakage', () => {
+    useWorkbenchStore.setState({
+      activeThreadId: 'thread_maya',
+      composerText: 'Check Maya shader bindings',
+      queuedPrompts: [],
+    });
+
+    useWorkbenchStore.getState().enqueueComposerPrompt();
+
+    const queued = useWorkbenchStore.getState().queuedPrompts;
+    expect(queued).toHaveLength(1);
+    expect(queued[0].threadId).toBe('thread_maya');
+    expect(queued[0].text).toBe('Check Maya shader bindings');
+    expect(useWorkbenchStore.getState().composerText).toBe('');
+  });
+});

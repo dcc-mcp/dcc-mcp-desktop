@@ -19,9 +19,13 @@ export const SessionImageGallery = memo(function SessionImageGallery({ sessionId
   const [retry, setRetry] = useState(0);
   const key = ids.join(',');
   useEffect(() => {
+    setPictures(undefined);
     const controller = new AbortController();
     const { signal } = controller;
+    let started = false;
     const load = async () => {
+      if (started || signal.aborted) return;
+      started = true;
       const images = await Promise.allSettled(key.split(',').map((id) =>
         cuemeshClient.getSessionImage(sessionId, id, signal)));
       if (!signal.aborted) {
@@ -33,9 +37,18 @@ export const SessionImageGallery = memo(function SessionImageGallery({ sessionId
         if (!entries.some((entry) => entry.isIntersecting) || signal.aborted) return;
         observer.disconnect();
         void load();
-      }, { rootMargin: '160px' });
+      }, { rootMargin: '240px' });
       observer.observe(container.current);
-      return () => { observer.disconnect(); controller.abort(); };
+      // Fallback if nested scroll container delays intersection callbacks
+      const fallbackTimer = window.setTimeout(() => {
+        observer.disconnect();
+        void load();
+      }, 1200);
+      return () => {
+        window.clearTimeout(fallbackTimer);
+        observer.disconnect();
+        controller.abort();
+      };
     }
     void load();
     return () => controller.abort();

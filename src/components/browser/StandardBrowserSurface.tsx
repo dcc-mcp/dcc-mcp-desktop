@@ -83,6 +83,7 @@ export function StandardBrowserSurface({
     composerText,
     setComposerText,
     openBrowserTab,
+    navigateActiveBrowserTab,
     setQuotedSelection,
     showToast,
   } = useWorkbenchStore();
@@ -313,6 +314,10 @@ export function StandardBrowserSurface({
 
   const navigateTo = (rawTarget: string) => {
     const normalized = normalizeNavigationInput(rawTarget);
+    if (typeof navigateActiveBrowserTab === 'function') {
+      navigateActiveBrowserTab(normalized);
+      return;
+    }
     const shortTitle = normalized
       .replace(/^https?:\/\//i, '')
       .replace(/\/$/, '')
@@ -392,7 +397,7 @@ export function StandardBrowserSurface({
             'browser.askElementHint',
             'Point to a webpage element to comment or ask Agent (Ctrl+Shift+.)',
           )}
-          className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
+          className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
             pickerActive
               ? 'border-[#3b82f6] bg-[#1e3a5f] text-[#dbeafe]'
               : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
@@ -418,8 +423,19 @@ export function StandardBrowserSurface({
           <input
             type="text"
             value={displayOmnibox}
-            onFocus={() => { setAddressInput(pageUrl); setAddressFocused(true); }}
+            onFocus={(e) => {
+              setAddressInput(pageUrl);
+              setAddressFocused(true);
+              e?.currentTarget?.select?.();
+            }}
             onBlur={() => setAddressFocused(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setAddressInput(pageUrl);
+                setAddressFocused(false);
+                e.currentTarget?.blur?.();
+              }
+            }}
             onChange={(e) => setAddressInput(e.target.value)}
             placeholder="输入网址或搜索内容…"
             className="w-full min-w-0 bg-transparent font-mono-tabular text-[12px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)]"
