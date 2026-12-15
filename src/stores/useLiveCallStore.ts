@@ -127,6 +127,10 @@ let callToggleInFlight = false;
 // PATCH acknowledgments when a newer sync supersedes them.
 let callStartToken = 0;
 let sessionSyncToken = 0;
+// Highest sync token whose PATCH acknowledgement was actually committed. An
+// older success stays authoritative when a newer PATCH fails, while a stale
+// ack can never overwrite a newer confirmation.
+let confirmedSessionSyncToken = 0;
 let activeCallId: string | null = null;
 let activeEventsStop: (() => void) | null = null;
 let utteranceTimer: number | null = null;
@@ -534,8 +538,11 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         sessionId: nextSessionId,
         context: contextParts.join(' · ') || undefined,
       });
-      // Ignore a stale ack if the call changed or a newer sync superseded it.
-      if (activeCallId !== callId || token !== sessionSyncToken) return;
+      // Ignore acks for ended calls and stale acks that cannot improve on the
+      // last committed confirmation. A newer PATCH failing must not erase an
+      // earlier successful confirmation for the same call.
+      if (activeCallId !== callId || token <= confirmedSessionSyncToken) return;
+      confirmedSessionSyncToken = token;
       set({ activeSessionId: ack?.sessionId ?? nextSessionId });
     } catch (cause) {
       // Non-fatal: older CueMesh backends may not accept sessionId/context on PATCH.
@@ -581,6 +588,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     desiredOptionsRevision = 0;
     confirmedOptionsRevision = 0;
     optionsSyncInFlight = false;
+    sessionSyncToken = 0;
+    confirmedSessionSyncToken = 0;
     ringback?.stop();
     playUiSound('call-end');
     if (persistentAudio) {

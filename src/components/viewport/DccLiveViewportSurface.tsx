@@ -48,7 +48,7 @@ import { useBuddyStore } from '../../stores/useBuddyStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ActiveBuddyDispatch } from '../../lib/buddyDispatchBridge';
 import type { SessionSnapshot } from '../../types/buddy';
-import type { DccLiveFramePayload, RightTab, VoxySkin } from '../../types/workbench';
+import type { AttachedImageRef, DccLiveFramePayload, RightTab, VoxySkin } from '../../types/workbench';
 
 interface DccChoiceItem {
   key: string;
@@ -462,6 +462,17 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 1280, h: 720 });
   const [imageOverlayBounds, setImageOverlayBounds] = useState<ViewportOverlayBounds | null>(null);
   const [snipTarget, setSnipTarget] = useState<SnipSessionTarget | null>(null);
+  // Monotonic session id: cancelled/reopened snips invalidate an in-flight
+  // capture so it cannot inject into or close a different snip session.
+  const snipSessionTokenRef = useRef(0);
+  const openSnip = useCallback((target: SnipSessionTarget) => {
+    snipSessionTokenRef.current += 1;
+    setSnipTarget(target);
+  }, []);
+  const closeSnip = useCallback(() => {
+    snipSessionTokenRef.current += 1;
+    setSnipTarget(null);
+  }, []);
   const frameCounterRef = useRef({ count: 0, windowStart: Date.now() });
   const tileFramesRef = useRef<Map<number, string | null>>(new Map());
 
@@ -873,6 +884,14 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       width?: number;
       height?: number;
     }) => {
+      // Capture thread/draft identity BEFORE awaiting the image read. A thread
+      // switch during resolution must not redirect the image to a new composer.
+      const store = useWorkbenchStore.getState();
+      const threadId = store.activeThreadId ?? '';
+      const revision = store.composerRevision[threadId] ?? 0;
+      const hadDraft = Boolean(store.composerText);
+      const snipToken = snipSessionTokenRef.current;
+
       // Snapshot frames may be HTTP URLs; resolve to bytes before queueing or
       // the upload loop silently drops the attachment while a success toast shows.
       const attachment = await resolveViewportSnapshotToAttachment(payload.dataUrl);
@@ -885,33 +904,33 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       const coordsTag = payload.roi
         ? `[${payload.tag.toUpperCase()} 视口框选区域 x:${Math.round(payload.roi.x1 * 100)}%-${Math.round(payload.roi.x2 * 100)}%, y:${Math.round(payload.roi.y1 * 100)}%-${Math.round(payload.roi.y2 * 100)}%] `
         : '';
-      useWorkbenchStore.setState((s) => ({
-        pendingImages: [
-          ...s.pendingImages,
-          {
-            id: `img_vp_${Date.now()}`,
-            name: filename,
-            mimeType: attachment.mimeType,
-            dataUrl: attachment.dataUrl,
-            base64Data: attachment.base64Data,
-            kind: 'viewport',
-          },
-        ],
-        composerText: coordsTag
-          ? s.composerText
-            ? `${s.composerText}\n${coordsTag}`
-            : `${coordsTag}请分析并优化框选区域的细节：`
-          : s.composerText,
-        railView: 'home',
-      }));
-      setSnipTarget(null);
+      const prompt = coordsTag ? (hadDraft ? coordsTag : `${coordsTag}请分析并优化框选区域的细节：`) : '';
+      const image: AttachedImageRef = {
+        id: `img_vp_${Date.now()}`,
+        name: filename,
+        mimeType: attachment.mimeType,
+        dataUrl: attachment.dataUrl,
+        base64Data: attachment.base64Data,
+        kind: 'viewport',
+      };
+      // Stage against the ORIGINATING thread. If that thread is no longer active,
+      // flush returns 'staged' and selectThread will apply it on switching back.
+      // A canceled/reopened snip does not consume the captured identity.
+      if (threadId) {
+        useWorkbenchStore.getState().stageImageHandoff({ threadId, revision, image, prompt });
+        useWorkbenchStore.getState().flushStagedImageHandoffs(threadId);
+      }
+      // Only close the snip that initiated this capture, and only if it is still
+      // the active session (a cancel/reopen increments the token).
+      if (snipToken === snipSessionTokenRef.current) closeSnip();
+      useWorkbenchStore.setState({ railView: 'home' });
       showToast(
         payload.roi
           ? `已截取 ${payload.tag.toUpperCase()} 局部画面并附带至对话输入框`
           : `已截取 ${payload.tag.toUpperCase()} 画面并附带至对话输入框`,
       );
     },
-    [showToast],
+    [showToast, closeSnip],
   );
 
   const buildMonitorWallComposite = useCallback(async (): Promise<string> => {
@@ -936,7 +955,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
         showToast('监视墙暂无可截取画面');
         return;
       }
-      setSnipTarget({
+      openSnip({
         srcUrl: compositeUrl,
         tag: `MONITOR-WALL-${gridMode}CH`,
         title: `${gridMode} 屏监视墙全景（或点击单通道剪刀放大框选）`,
@@ -948,7 +967,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       showToast('当前视口暂无可截取画面，请先连接运行中的 DCC 窗口');
       return;
     }
-    setSnipTarget({
+    openSnip({
       srcUrl: snap.frameUrl,
       tag: (targetDcc || 'DCC').toUpperCase(),
       title: `${formatCleanDccTitle(targetDcc || 'DCC')} 实时视口`,
@@ -957,7 +976,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
 
   const handleQuickCaptureTile = useCallback(
     (choice: DccChoiceItem, channelLabel: string, frameUrl: string) => {
-      injectCapturedImageToChat({
+      void injectCapturedImageToChat({
         dataUrl: frameUrl,
         tag: `${channelLabel}_${choice.dccApp.toUpperCase()}`,
         roi: null,
@@ -971,7 +990,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     setRemoteControl(false);
     setToolsMenuOpen(false);
     setLayoutMenuOpen(false);
-    setSnipTarget({
+    openSnip({
       srcUrl: frameUrl,
       tag: choice.dccApp.toUpperCase(),
       title: `${channelLabel} · ${choice.label}`,
@@ -1121,7 +1140,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
         showToast('监视墙暂无可截取画面');
         return;
       }
-      injectCapturedImageToChat({
+      await injectCapturedImageToChat({
         dataUrl: compositeUrl,
         tag: `MONITOR-WALL-${gridMode}CH`,
         roi: null,
@@ -1133,7 +1152,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       showToast('当前视口暂无可截取画面');
       return;
     }
-    injectCapturedImageToChat({
+    await injectCapturedImageToChat({
       dataUrl: snap.frameUrl,
       tag: (targetDcc || 'DCC').toUpperCase(),
       roi: null,
@@ -1235,7 +1254,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                       data-testid={`viewport-layout-${preset}`}
                       onClick={() => {
                         setCompareOpen(false);
-                        setSnipTarget(null);
+                        closeSnip();
                         setLayoutMenuOpen(false);
                         setToolsMenuOpen(false);
                         setGridPreset(preset);
@@ -1418,7 +1437,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   type="button"
                   data-testid="viewport-remote-control-btn"
                   onClick={() => {
-                    setSnipTarget(null);
+                    closeSnip();
                     setCompareOpen(false);
                     setToolsMenuOpen(false);
                     setRemoteControl((prev) => {
@@ -1918,7 +1937,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
             target={snipTarget}
             onConfirmToChat={injectCapturedImageToChat}
             onCopiedToClipboard={(msg) => showToast(msg)}
-            onCancel={() => setSnipTarget(null)}
+            onCancel={closeSnip}
           />
         )}
       </div>

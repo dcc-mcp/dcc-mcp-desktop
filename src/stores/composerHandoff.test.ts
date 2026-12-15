@@ -69,6 +69,30 @@ describe('async image handoff isolation', () => {
     expect(s.stagedImageHandoffs).toHaveLength(0);
   });
 
+  it('keeps a viewport capture staged until its originating thread is active again', () => {
+    // A delayed viewport capture is staged for thread_a while thread_b is active.
+    useWorkbenchStore.setState({ activeThreadId: 'thread_b', composerText: 'thread b draft' });
+    useWorkbenchStore.getState().stageImageHandoff({
+      threadId: 'thread_a',
+      revision: 0,
+      image: { ...makeImage('viewport_capture'), kind: 'viewport' },
+      prompt: 'refine the viewport crop',
+    });
+    const stagedOutcome = useWorkbenchStore.getState().flushStagedImageHandoffs('thread_a');
+    expect(stagedOutcome).toBe('staged');
+    // Thread B's draft is untouched and the image is still pending for thread A.
+    expect(useWorkbenchStore.getState().composerText).toBe('thread b draft');
+    expect(useWorkbenchStore.getState().pendingImages).toHaveLength(0);
+
+    // Switching back to thread A applies the staged handoff to its draft.
+    useWorkbenchStore.setState({ activeThreadId: 'thread_a', composerText: '' });
+    const appliedOutcome = useWorkbenchStore.getState().flushStagedImageHandoffs('thread_a');
+    expect(appliedOutcome).toBe('applied');
+    const s = useWorkbenchStore.getState();
+    expect(s.pendingImages.map((i) => i.id)).toEqual(['viewport_capture']);
+    expect(s.composerText).toBe('refine the viewport crop');
+  });
+
   it('drops a staged handoff whose draft was edited after staging', () => {
     useWorkbenchStore.getState().stageImageHandoff({
       threadId: 'thread_a',

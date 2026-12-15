@@ -71,10 +71,13 @@ async function main() {
     // Wait for both __DCC_UI_AUDIT__ and the mounted personal workbench shell.
     // Fail the gate if it never mounts; otherwise a clean loading DOM could
     // produce a passing report with zero inspected scenarios.
+    // Accept either supported mounted root (desktop or mobile) so a mobile
+    // target can proceed; a clean loading DOM still fails the gate.
+    const mountedRoot = 'document.querySelector(".dcc-personal-workbench, [data-dcc-mobile]")';
     let ready = false;
     for (let i = 0; i < 60 && !ready; i += 1) {
       ready = await cdp.evalJs(
-        'Boolean(window.__DCC_UI_AUDIT__ && document.querySelector(".dcc-personal-workbench"))',
+        `Boolean(window.__DCC_UI_AUDIT__ && ${mountedRoot})`,
       );
       if (!ready) await new Promise((r) => setTimeout(r, 300));
     }

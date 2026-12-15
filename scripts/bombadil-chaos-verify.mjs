@@ -53,6 +53,7 @@ async function main() {
 
   const pageErrors = [];
   const violations = [];
+  const skipped = [];
   const trace = [];
 
   let session = null;
@@ -163,9 +164,26 @@ async function main() {
       {
         name: 'toggle-viewport-autofollow-and-annotate',
         run: async () => {
-          if (await clickMatchingButton([], ['[data-testid="viewport-autofollow-btn"]'])) {
-            await waitMs(180);
-            await clickMatchingButton([], ['[data-testid="viewport-autofollow-btn"]']);
+          // Autofollow lives inside the overflow tools popover. Open it first,
+          // otherwise the button is absent and the interaction would be a no-op.
+          if (await clickMatchingButton([], ['[data-testid="viewport-more-tools-btn"]'])) {
+            await waitMs(120);
+            const autofollowBefore = await cdp.evalJs(`(() => {
+              const el = document.querySelector('[data-testid="viewport-autofollow-btn"]');
+              return el ? el.getAttribute('aria-pressed') || String(Boolean(el.querySelector('svg.text-\\[var\\(--dcc-connected\\)\\]'))) : null;
+            })()`);
+            if (await clickMatchingButton([], ['[data-testid="viewport-autofollow-btn"]'])) {
+              await waitMs(180);
+              const autofollowAfter = await cdp.evalJs(`(() => {
+                const el = document.querySelector('[data-testid="viewport-autofollow-btn"]');
+                return el ? el.getAttribute('aria-pressed') || String(Boolean(el.querySelector('svg.text-\\[var\\(--dcc-connected\\)\\]'))) : null;
+              })()`);
+              if (autofollowBefore !== null && autofollowAfter !== null && autofollowBefore === autofollowAfter) {
+                violations.push('viewport autofollow toggle did not change state');
+              }
+            }
+          } else {
+            skipped.push('viewport tools menu unavailable; autofollow not tested');
           }
           if (await clickMatchingButton([], ['[data-testid="viewport-annotate-btn"]'])) {
             await waitMs(200);
@@ -207,9 +225,12 @@ async function main() {
     ];
 
     await cdp.send('Page.navigate', { url: targetUrl });
+    // Accept either supported mounted root (desktop or mobile) so a mobile
+    // target can proceed; a clean loading DOM still fails the gate.
+    const mountedRoot = 'document.querySelector(".dcc-personal-workbench, [data-dcc-mobile]")';
     let ready = false;
     for (let i = 0; i < 60 && !ready; i += 1) {
-      ready = await cdp.evalJs('Boolean(window.__DCC_CONTRACT__ && document.querySelector(".dcc-personal-workbench"))');
+      ready = await cdp.evalJs(`Boolean(window.__DCC_CONTRACT__ && ${mountedRoot})`);
       if (!ready) await waitMs(250);
     }
     if (!ready) throw new Error('Workbench/contract bridge did not become ready within 15s');
@@ -227,6 +248,7 @@ async function main() {
       checkedStates: trace.length,
       pageErrors,
       violations,
+      skipped,
       trace,
     };
 

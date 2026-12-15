@@ -26,7 +26,7 @@ interface ViewportSnipOverlayProps {
     roi: NormalizedRegion | null;
     width: number;
     height: number;
-  }) => void;
+  }) => Promise<void>;
   onCopiedToClipboard: (message: string) => void;
   onCancel: () => void;
 }
@@ -87,7 +87,7 @@ export function ViewportSnipOverlay({
       setBusy(true);
       try {
         if (fullFrame || !selection) {
-          onConfirmToChat({
+          await onConfirmToChat({
             dataUrl: target.srcUrl,
             tag: target.tag,
             roi: null,
@@ -98,7 +98,7 @@ export function ViewportSnipOverlay({
         }
         const norm = normalizeRegion(selection);
         if (norm.x2 - norm.x1 < 0.015 || norm.y2 - norm.y1 < 0.015) {
-          onConfirmToChat({
+          await onConfirmToChat({
             dataUrl: target.srcUrl,
             tag: target.tag,
             roi: null,
@@ -112,7 +112,7 @@ export function ViewportSnipOverlay({
           onCopiedToClipboard('局部裁剪失败，请重新框选后重试');
           return;
         }
-        onConfirmToChat({
+        await onConfirmToChat({
           dataUrl: cropped.dataUrl,
           tag: target.tag,
           roi: norm,

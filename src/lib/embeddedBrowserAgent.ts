@@ -86,14 +86,30 @@ export function registerEmbeddedBrowserHost(host: EmbeddedBrowserHostAdapter): (
   };
 }
 
-/** Wait, with a bound, for the browser child to register after a cold-path navigate. */
-async function waitForHostMounted(timeoutMs = 3000): Promise<boolean> {
+const EMBEDDED_BROWSER_NOT_MOUNTED = 'is not mounted';
+
+/**
+ * Dispatch a native op, retrying while the child WebView2 reports it is not
+ * mounted. React host registration is not a readiness signal: the native child
+ * is created asynchronously and can lag the component mount. The "not mounted"
+ * branch is an early return with no side effects, so re-sending is safe; each
+ * attempt's success is its own confirmation, not a correction of a past failure.
+ */
+async function runNativeOpWhenReady(
+  op: EmbeddedBrowserAgentOp,
+  timeoutMs = 3000,
+): Promise<EmbeddedBrowserAgentResult> {
   const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (activeHost) return true;
-    await new Promise((r) => setTimeout(r, 80));
+  let result = await runEmbeddedBrowserAgentOp(op);
+  while (
+    !result.ok &&
+    result.error?.includes(EMBEDDED_BROWSER_NOT_MOUNTED) &&
+    Date.now() - start < timeoutMs
+  ) {
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    result = await runEmbeddedBrowserAgentOp(op);
   }
-  return Boolean(activeHost);
+  return result;
 }
 
 export function useEmbeddedBrowserAgentState(): EmbeddedBrowserAgentActivity {
@@ -178,27 +194,32 @@ async function waitForIframeReady(
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const iframe = getIframe();
-    // After a navigate the host swaps the iframe (React key change). Never
-    // accept the pre-navigation frame: its location/title belong to the page
-    // we are leaving, which would make a stale read look like a success.
-    if (iframe && iframe !== previousIframe) {
+    if (iframe) {
       try {
         const doc = iframe.contentDocument;
+        // Only the committed document location marks a page as loaded. `iframe.src`
+        // is set when navigation is requested, before the document commits, and
+        // `about:blank` is the initial placeholder — neither counts as success.
         const href = iframe.contentWindow?.location?.href || '';
-        const urlOk = !expectedUrlPart || href.includes(expectedUrlPart) || (iframe.src || '').includes(expectedUrlPart);
-        if (doc && doc.readyState !== 'loading' && doc.body && urlOk) {
+        const isBlank = !href || href === 'about:blank';
+        const urlOk = !expectedUrlPart || (!isBlank && href.includes(expectedUrlPart));
+        const loaded = Boolean(doc && doc.readyState !== 'loading' && doc.body);
+        // Accept any loaded frame whose committed URL matches the destination,
+        // whether the host swapped it or kept the same key (same-URL navigate).
+        // A frame still showing the previous page fails urlOk and keeps waiting.
+        if (loaded && urlOk) {
           return iframe;
         }
       } catch {
-        // Cross-origin frame cannot be inspected, but it is a freshly swapped
-        // frame so it is the navigation target, not the stale one.
-        return iframe;
+        // Cross-origin frame cannot be inspected. Only a freshly swapped frame
+        // is trustworthy; an unchanged frame's target cannot be verified.
+        if (iframe !== previousIframe) return iframe;
       }
     }
     await new Promise((r) => setTimeout(r, 80));
   }
-  // Timed out: do not fall back to the stale frame. Callers report an explicit
-  // failure instead of reading the previous page as if it were the target.
+  // Timed out: do not fall back to a frame whose committed URL never matched.
+  // Callers report an explicit failure instead of reading a stale document.
   return null;
 }
 
@@ -471,9 +492,7 @@ export async function executeEmbeddedBrowserAgentOp(
   });
 
   // Ensure a browser tab is open when navigating (lazy-import store to keep main.tsx cold-start light)
-  let openedTabForColdNavigate = false;
   if (op.action === 'navigate' && op.url && !activeHost) {
-    openedTabForColdNavigate = true;
     const { useWorkbenchStore } = await import('../stores/useWorkbenchStore');
     useWorkbenchStore
       .getState()
@@ -494,20 +513,13 @@ export async function executeEmbeddedBrowserAgentOp(
 
   try {
     if (isTauriRuntime()) {
-      // Cold-path first navigate: wait for the newly opened browser child to
-      // register before sending it work. Navigation to an already-mounted child
-      // is independent of this wait.
-      if (
-        op.action === 'navigate' && op.url && openedTabForColdNavigate && !activeHost &&
-        !(await waitForHostMounted())
-      ) {
-        result = { ok: false, action: 'navigate', error: 'embedded browser child did not mount in time' };
-      } else {
-        if (op.action === 'navigate' && op.url && activeHost) {
-          activeHost.navigate(op.url);
-        }
-        result = await runEmbeddedBrowserAgentOp(op);
+      // Sync the omnibox URL when a host is registered, then dispatch to the
+      // native child. runNativeOpWhenReady retries while the child reports it
+      // is not mounted, which is the real cold-start readiness signal.
+      if (op.action === 'navigate' && op.url && activeHost) {
+        activeHost.navigate(op.url);
       }
+      result = await runNativeOpWhenReady(op);
     } else {
       const outcome = await executeInIframe(op);
       result = outcome.result;

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { isTauriRuntime, runEmbeddedBrowserAgentOp } from '../api/workbenchCommands';
 import {
   executeEmbeddedBrowserAgentOp,
   getEmbeddedBrowserAgentApi,
@@ -7,7 +8,7 @@ import {
 } from './embeddedBrowserAgent';
 
 vi.mock('../api/workbenchCommands', () => ({
-  isTauriRuntime: () => false,
+  isTauriRuntime: vi.fn(() => false),
   runEmbeddedBrowserAgentOp: vi.fn(),
 }));
 
@@ -195,4 +196,79 @@ describe('embeddedBrowserAgent', () => {
       unregister();
     }
   }, 6000);
+
+  it('accepts a same-URL navigate without requiring an iframe swap', async () => {
+    const target = 'http://127.0.0.1:4173/same-page';
+    const doc = {
+      readyState: 'complete',
+      title: 'Same Page',
+      body: { textContent: 'same' },
+    };
+    // Host preserves the iframe key for the same destination; only src is set
+    // while the document is already committed at the target location.
+    const iframe = {
+      src: target,
+      contentDocument: doc,
+      contentWindow: { location: { href: target } },
+    } as unknown as HTMLIFrameElement;
+    const unregister = registerEmbeddedBrowserHost({
+      getIframe: () => iframe,
+      getCurrentUrl: () => target,
+      navigate: () => undefined,
+    });
+    try {
+      const result = await executeEmbeddedBrowserAgentOp({ action: 'navigate', url: target });
+      expect(result.ok).toBe(true);
+      expect(result.url).toBe(target);
+      expect(result.title).toBe('Same Page');
+    } finally {
+      unregister();
+    }
+  }, 6000);
+
+  it('rejects an about:blank frame whose src matches the target but is not committed', async () => {
+    const target = 'http://127.0.0.1:4173/pending-page';
+    const blankIframe = {
+      src: target,
+      contentDocument: { readyState: 'complete', title: '', body: { textContent: '' } },
+      contentWindow: { location: { href: 'about:blank' } },
+    } as unknown as HTMLIFrameElement;
+    const unregister = registerEmbeddedBrowserHost({
+      getIframe: () => blankIframe,
+      getCurrentUrl: () => 'about:blank',
+      navigate: () => undefined,
+    });
+    try {
+      const result = await executeEmbeddedBrowserAgentOp({ action: 'navigate', url: target });
+      expect(result.ok).toBe(false);
+    } finally {
+      unregister();
+    }
+  }, 6000);
+
+  describe('native op readiness (Tauri)', () => {
+    beforeEach(() => {
+      vi.mocked(isTauriRuntime).mockReturnValue(true);
+      vi.mocked(runEmbeddedBrowserAgentOp).mockReset();
+    });
+
+    it('retries while the native child reports it is not mounted', async () => {
+      vi.mocked(runEmbeddedBrowserAgentOp)
+        .mockResolvedValueOnce({ ok: false, action: 'status', error: 'embedded_standard_browser is not mounted' })
+        .mockResolvedValueOnce({ ok: true, action: 'status' });
+      const result = await executeEmbeddedBrowserAgentOp({ action: 'status' });
+      expect(result.ok).toBe(true);
+      expect(runEmbeddedBrowserAgentOp).toHaveBeenCalledTimes(2);
+      vi.mocked(isTauriRuntime).mockReturnValue(false);
+    });
+
+    it('does not retry an unrelated failure', async () => {
+      vi.mocked(runEmbeddedBrowserAgentOp)
+        .mockResolvedValueOnce({ ok: false, action: 'status', error: 'some other error' });
+      const result = await executeEmbeddedBrowserAgentOp({ action: 'status' });
+      expect(result.ok).toBe(false);
+      expect(runEmbeddedBrowserAgentOp).toHaveBeenCalledTimes(1);
+      vi.mocked(isTauriRuntime).mockReturnValue(false);
+    });
+  });
 });

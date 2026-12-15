@@ -345,6 +345,57 @@ describe('Live call environment switching, automated voice loop & thread schedul
     expect(useLiveCallStore.getState().activeSessionId).toBe('sess_new');
   });
 
+  it('retains an earlier successful PATCH when a newer overlapping PATCH fails', async () => {
+    const fakeVoice = createFakeVoiceDeps();
+    type Ack = { callId: string; sessionId?: string | null };
+    const patchCalls: Array<{ sessionId: string | null | undefined; settle: (ok: boolean) => void }> = [];
+    configureLiveCallTransportForTest({
+      voiceDeps: fakeVoice.voiceDeps,
+      getLiveConfig: async () => ({
+        approval: { mode: 'auto', voice_max_risk: 'read', always_ui: [] },
+        execution_model: 'hunyuan-4-flash',
+        execution_effort: 'medium',
+        voice: 'alloy',
+        voice_model: 'realtime-v1',
+      }),
+      startLiveSession: async () => ({
+        callId: 'call_seq_01',
+        sessionId: 'sess_0',
+        agentId: 'voxy-lead',
+        provider: 'openai',
+        voice: 'alloy',
+        voiceModel: 'realtime-v1',
+        model: 'hunyuan-4-flash',
+        effort: 'medium',
+        sdp: 'v=0\r\no=- 6 6 IN IP4 127.0.0.1\r\n',
+        eventsUrl: '/api/v1/live/sessions/call_seq_01/events',
+      }),
+      updateLiveSession: async (callId, body) => new Promise<Ack | null>((resolve, reject) => {
+        patchCalls.push({
+          sessionId: body.sessionId,
+          settle: (ok) => {
+            if (ok) resolve({ callId, sessionId: body.sessionId ?? 'sess_0' });
+            else reject(new Error('newer PATCH rejected'));
+          },
+        });
+      }),
+      subscribeLiveEvents: () => () => undefined,
+      deleteLiveSession: async () => undefined,
+    });
+
+    await useLiveCallStore.getState().toggleCall({ sessionId: 'sess_0' });
+    const b1 = useLiveCallStore.getState().syncEnvironmentContext({ sessionId: 'sess_1' });
+    const b2 = useLiveCallStore.getState().syncEnvironmentContext({ sessionId: 'sess_2' });
+    await Promise.resolve();
+    expect(patchCalls).toHaveLength(2);
+
+    // First PATCH succeeds, second fails: the settled identity must be sess_1.
+    patchCalls[0].settle(true);
+    patchCalls[1].settle(false);
+    await Promise.all([b1, b2]);
+    expect(useLiveCallStore.getState().activeSessionId).toBe('sess_1');
+  });
+
   it('releases late resources when hang-up cancels a pending call start', async () => {
     const fakeVoice = createFakeVoiceDeps();
     type Started = {
