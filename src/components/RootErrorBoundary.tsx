@@ -11,6 +11,61 @@ interface RootErrorBoundaryState {
   copied: boolean;
 }
 
+interface BoundaryCopy {
+  title: string;
+  description: string;
+  copy: string;
+  copied: string;
+  retry: string;
+  reload: string;
+}
+
+const BOUNDARY_COPY: Record<'en' | 'zh' | 'ja', BoundaryCopy> = {
+  en: {
+    title: 'Render error intercepted to prevent a blank screen',
+    description:
+      'An unhandled UI or reconnect state error occurred. You can retry rendering or reload the workbench.',
+    copy: 'Copy diagnostics',
+    copied: 'Diagnostics copied',
+    retry: 'Retry render',
+    reload: 'Reload UI',
+  },
+  zh: {
+    title: '界面渲染异常，已自动拦截以防黑屏',
+    description:
+      '后端服务或组件状态在切换/断联过程中触发了未捕获错误。可直接尝试恢复渲染或重新加载工作台。',
+    copy: '复制诊断信息',
+    copied: '已复制诊断信息',
+    retry: '尝试恢复渲染',
+    reload: '重新加载界面',
+  },
+  ja: {
+    title: '描画エラーを捕捉し、黒画面を防止しました',
+    description:
+      '接続切り替えや状態更新中に未処理エラーが発生しました。再描画または再読み込みを試してください。',
+    copy: '診断情報をコピー',
+    copied: '診断情報をコピーしました',
+    retry: '描画を再試行',
+    reload: '画面を再読み込み',
+  },
+};
+
+function resolveBoundaryCopy(): BoundaryCopy {
+  try {
+    const raw =
+      (typeof document !== 'undefined' && document.documentElement?.lang) ||
+      (typeof window !== 'undefined' && window.localStorage?.getItem('dcc_locale')) ||
+      (typeof navigator !== 'undefined' && navigator.language) ||
+      'en';
+    const lower = raw.toLowerCase();
+    if (lower.startsWith('zh')) return BOUNDARY_COPY.zh;
+    if (lower.startsWith('ja')) return BOUNDARY_COPY.ja;
+  } catch {
+    // Fallback to English copy when DOM or storage is unavailable.
+  }
+  return BOUNDARY_COPY.en;
+}
+
 /**
  * Top-level React error boundary preventing unhandled render exceptions or
  * malformed disconnect snapshots from unmounting `#root` into an empty dark
@@ -76,56 +131,89 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
       return this.props.children;
     }
 
+    const copy = resolveBoundaryCopy();
+    const compact = this.props.surface === 'pet';
+
     return (
       <div
         role="alert"
         data-testid="root-error-boundary"
-        className="flex h-full w-full items-center justify-center bg-[var(--dcc-canvas)] p-6 text-[var(--dcc-text)]"
+        className={`flex h-full w-full overflow-auto bg-[var(--dcc-canvas)] text-[var(--dcc-text)] ${
+          compact ? 'items-start justify-center p-2' : 'items-center justify-center p-6'
+        }`}
       >
-        <div className="w-full max-w-[520px] rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-5 shadow-lg">
-          <div className="flex items-start gap-3">
+        <div
+          className={`w-full rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] shadow-lg ${
+            compact ? 'max-w-full p-2.5' : 'max-w-[520px] p-5'
+          }`}
+        >
+          <div className={`flex items-start ${compact ? 'gap-2' : 'gap-3'}`}>
             <span
               aria-hidden="true"
-              className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-[var(--dcc-failed)] text-[13px] font-semibold text-[var(--dcc-failed)]"
+              className={`mt-0.5 inline-flex shrink-0 items-center justify-center rounded-full border border-[var(--dcc-failed)] font-semibold text-[var(--dcc-failed)] ${
+                compact ? 'h-5 w-5 text-[11px]' : 'h-7 w-7 text-[13px]'
+              }`}
             >
               !
             </span>
-            <div className="min-w-0 flex-1 space-y-1.5">
-              <h1 className="m-0 text-[15px] font-semibold text-[var(--dcc-text)]">
-                界面渲染异常，已自动拦截以防黑屏
+            <div className="min-w-0 flex-1 space-y-1">
+              <h1
+                className={`m-0 font-semibold text-[var(--dcc-text)] ${
+                  compact ? 'text-[12px] leading-snug' : 'text-[15px]'
+                }`}
+              >
+                {copy.title}
               </h1>
-              <p className="m-0 text-[12.5px] leading-[1.55] text-[var(--dcc-secondary)]">
-                后端服务或组件状态在切换/断联过程中触发了未捕获错误。可直接尝试恢复渲染或重新加载工作台。
-              </p>
+              {!compact && (
+                <p className="m-0 text-[12.5px] leading-[1.55] text-[var(--dcc-secondary)]">
+                  {copy.description}
+                </p>
+              )}
             </div>
           </div>
 
-          <pre className="mt-3 max-h-[160px] overflow-auto rounded-[10px] border border-[var(--dcc-divider)] bg-[var(--dcc-inset)] p-3 font-mono text-[11.5px] leading-[1.5] text-[var(--dcc-failed)] whitespace-pre-wrap break-words">
+          <pre
+            className={`overflow-auto rounded-[10px] border border-[var(--dcc-divider)] bg-[var(--dcc-inset)] font-mono text-[var(--dcc-failed)] whitespace-pre-wrap break-words ${
+              compact
+                ? 'mt-2 max-h-[58px] p-2 text-[10px] leading-[1.35]'
+                : 'mt-3 max-h-[160px] p-3 text-[11.5px] leading-[1.5]'
+            }`}
+          >
             {error.name}: {error.message}
             {componentStack ? `\n${componentStack}` : ''}
           </pre>
 
-          <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => void this.handleCopyDiagnostics()}
-              className="inline-flex h-[32px] shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-divider)] bg-transparent px-3 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-            >
-              {copied ? '已复制诊断信息' : '复制诊断信息'}
-            </button>
+          <div
+            className={`flex flex-wrap items-center justify-end ${
+              compact ? 'mt-2 gap-1.5' : 'mt-4 gap-2'
+            }`}
+          >
+            {!compact && (
+              <button
+                type="button"
+                onClick={() => void this.handleCopyDiagnostics()}
+                className="inline-flex h-[32px] shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-divider)] bg-transparent px-3 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+              >
+                {copied ? copy.copied : copy.copy}
+              </button>
+            )}
             <button
               type="button"
               onClick={this.handleReset}
-              className="inline-flex h-[32px] shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-elevated)] px-3.5 text-[12px] font-medium text-[var(--dcc-text)] hover:opacity-90"
+              className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-elevated)] font-medium text-[var(--dcc-text)] hover:opacity-90 ${
+                compact ? 'h-[26px] px-2.5 text-[11px]' : 'h-[32px] px-3.5 text-[12px]'
+              }`}
             >
-              尝试恢复渲染
+              {copy.retry}
             </button>
             <button
               type="button"
               onClick={this.handleReload}
-              className="inline-flex h-[32px] shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+              className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 ${
+                compact ? 'h-[26px] px-2.5 text-[11px]' : 'h-[32px] px-3.5 text-[12px]'
+              }`}
             >
-              重新加载界面
+              {copy.reload}
             </button>
           </div>
         </div>

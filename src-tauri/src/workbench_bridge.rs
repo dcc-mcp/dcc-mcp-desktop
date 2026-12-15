@@ -643,6 +643,15 @@ pub(crate) async fn register_endpoint_in_gateway(
     gateway_base_url: &str,
     ep: &LiveDccEndpoint,
 ) -> bool {
+    // Only MCP endpoints should be registered as `mcp_url` in the gateway;
+    // direct Unreal `/exec` HTTP bridges are served directly without MCP routing.
+    if ep.transport.eq_ignore_ascii_case("ue_http")
+        || Url::parse(ep.endpoint_url.trim())
+            .ok()
+            .is_some_and(|u| u.path().ends_with("/exec"))
+    {
+        return false;
+    }
     let base = gateway_base_url.trim().trim_end_matches('/');
     let url = format!("{base}/v1/instances/register");
     let Ok((parsed, _)) = validate_loopback_http_url(&url) else {
@@ -894,16 +903,65 @@ pub(crate) async fn probe_custom_dcc_endpoint(
     })
 }
 
-fn push_unique_endpoint(endpoints: &mut Vec<LiveDccEndpoint>, candidate: LiveDccEndpoint) {
-    let dup = endpoints.iter().any(|existing| {
-        existing
-            .endpoint_url
-            .eq_ignore_ascii_case(&candidate.endpoint_url)
-            || (existing.dcc_app == candidate.dcc_app && existing.port == candidate.port)
-    });
-    if !dup {
-        endpoints.push(candidate);
+fn endpoint_host_and_port(ep: &LiveDccEndpoint) -> Option<(String, u16)> {
+    let parsed = Url::parse(ep.endpoint_url.trim()).ok()?;
+    let host = parsed
+        .host_str()?
+        .trim_matches(['[', ']'])
+        .to_ascii_lowercase();
+    let normalized_host = if host == "localhost" || host == "::1" {
+        "127.0.0.1".to_string()
+    } else {
+        host
+    };
+    let port = parsed.port_or_known_default().unwrap_or(ep.port);
+    Some((normalized_host, port))
+}
+
+fn endpoints_match(a: &LiveDccEndpoint, b: &LiveDccEndpoint) -> bool {
+    if a.endpoint_url.eq_ignore_ascii_case(&b.endpoint_url) {
+        return true;
     }
+    if a.dcc_app == b.dcc_app && a.port == b.port {
+        match (endpoint_host_and_port(a), endpoint_host_and_port(b)) {
+            (Some(ha), Some(hb)) => ha == hb,
+            _ => false,
+        }
+    } else {
+        false
+    }
+}
+
+fn merge_worker_lineage(target: &mut LiveDccEndpoint, fallback: &LiveDccEndpoint) {
+    if target.pid.is_none() {
+        target.pid = fallback.pid;
+    }
+    if target.host_pid.is_none() {
+        target.host_pid = fallback.host_pid;
+    }
+    if target.parent_pid.is_none() {
+        target.parent_pid = fallback.parent_pid;
+    }
+    if target.launch_id.is_none() {
+        target.launch_id = fallback.launch_id.clone();
+    }
+    if target.instance_type == "gui" && fallback.instance_type != "gui" {
+        target.instance_type = fallback.instance_type.clone();
+    }
+    if target.role.is_none() && fallback.role.is_some() {
+        target.role = fallback.role.clone();
+    }
+}
+
+fn push_unique_endpoint(endpoints: &mut Vec<LiveDccEndpoint>, candidate: LiveDccEndpoint) {
+    if let Some(existing) = endpoints
+        .iter_mut()
+        .find(|e| endpoints_match(e, &candidate))
+    {
+        merge_worker_lineage(existing, &candidate);
+        return;
+    }
+    endpoints.push(candidate);
 }
 
 #[tauri::command]
@@ -911,8 +969,7 @@ pub async fn register_gateway_dcc_endpoint(
     app: AppHandle<Wry>,
     endpoint: CustomDccProbeInput,
 ) -> Result<GatewayRegistrationOutcome, String> {
-    let args = crate::sidecar::GatewayArguments::for_app(&app)?;
-    let gateway_base = format!("http://{}:{}", args.host, args.port);
+    let gateway_base = commands::active_gateway_endpoint(&app)?;
     let Some(live) = probe_custom_dcc_endpoint(&endpoint).await else {
         return Ok(GatewayRegistrationOutcome {
             registered_in_gateway: false,
@@ -944,8 +1001,7 @@ pub async fn deregister_gateway_dcc_endpoint(
     endpoint_url: String,
     instance_id: Option<String>,
 ) -> Result<bool, String> {
-    let args = crate::sidecar::GatewayArguments::for_app(&app)?;
-    let gateway_base = format!("http://{}:{}", args.host, args.port);
+    let gateway_base = commands::active_gateway_endpoint(&app)?;
     let id = instance_id
         .as_deref()
         .map(str::trim)
@@ -961,7 +1017,7 @@ pub async fn discover_live_dccs(
     custom_endpoints: Option<Vec<CustomDccProbeInput>>,
 ) -> Result<Vec<LiveDccEndpoint>, String> {
     let args = crate::sidecar::GatewayArguments::for_app(&app)?;
-    let gateway_base = format!("http://{}:{}", args.host, args.port);
+    let gateway_base = commands::active_gateway_endpoint(&app)?;
     let plane = commands::control_plane_for(&app)?;
     let mut endpoints = match plane.list_instances().await {
         Ok(payload) => parse_gateway_instances_payload(&payload),
@@ -980,10 +1036,9 @@ pub async fn discover_live_dccs(
             continue;
         };
         for mut ep in parse_gateway_instances_payload(&payload) {
-            let already_known = endpoints.iter().any(|existing| {
-                existing.endpoint_url.eq_ignore_ascii_case(&ep.endpoint_url)
-                    || (existing.dcc_app == ep.dcc_app && existing.port == ep.port)
-            });
+            let already_known = endpoints
+                .iter()
+                .any(|existing| endpoints_match(existing, &ep));
             if !already_known {
                 ep.protocol = ep.protocol.replacen("gateway · ", "registry · ", 1);
                 secondary_candidates.push(ep);

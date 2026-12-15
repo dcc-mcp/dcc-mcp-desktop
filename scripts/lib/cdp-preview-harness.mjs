@@ -190,7 +190,7 @@ export async function startDistPreviewServer(distDir = path.resolve(process.cwd(
   };
 }
 
-async function waitForJson(url, timeoutMs = 20000) {
+async function waitForJson(url, timeoutMs = 35000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
@@ -312,42 +312,52 @@ export async function launchHeadlessCdp({ width = 1440, height = 900, port = 922
   }
   browserArgs.push('about:blank');
 
-  const proc = spawn(browser, browserArgs, { stdio: 'ignore' });
-  try {
-    const targets = await waitForJson(`http://127.0.0.1:${port}/json/list`);
-    const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
-    const cdp = new CdpSession(pageTarget.webSocketDebuggerUrl, { onException });
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
-      width,
-      height,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    return {
-      browser,
-      cdp,
-      close: () => {
-        cdp.close();
-        try {
-          proc.kill();
-        } catch {
-          // ignore
-        }
-        try {
-          fs.rmSync(userDataDir, { recursive: true, force: true });
-        } catch {
-          // ignore
-        }
-      },
-    };
-  } catch (err) {
+  const launchOnce = async () => {
+    const proc = spawn(browser, browserArgs, { stdio: 'ignore' });
     try {
-      proc.kill();
-    } catch {
-      // ignore
+      const targets = await waitForJson(`http://127.0.0.1:${port}/json/list`, 35000);
+      const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
+      const cdp = new CdpSession(pageTarget.webSocketDebuggerUrl, { onException });
+      await cdp.send('Page.enable');
+      await cdp.send('Runtime.enable');
+      await cdp.send('Emulation.setDeviceMetricsOverride', {
+        width,
+        height,
+        deviceScaleFactor: 1,
+        mobile: false,
+      });
+      return {
+        browser,
+        cdp,
+        close: () => {
+          cdp.close();
+          try {
+            proc.kill();
+          } catch {
+            // ignore
+          }
+          try {
+            fs.rmSync(userDataDir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+        },
+      };
+    } catch (err) {
+      try {
+        proc.kill();
+      } catch {
+        // ignore
+      }
+      throw err;
     }
-    throw err;
+  };
+
+  try {
+    return await launchOnce();
+  } catch {
+    // Retry once on cold Linux CI runners where headless Chrome occasionally stalls binding CDP.
+    await new Promise((r) => setTimeout(r, 800));
+    return launchOnce();
   }
 }

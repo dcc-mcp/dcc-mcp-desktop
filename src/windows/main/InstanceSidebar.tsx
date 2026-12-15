@@ -231,6 +231,23 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     );
   }
 
+  const onlineFiltered = useMemo(() => {
+    const q = dccFilter.trim().toLowerCase();
+    return instances.filter((inst) => {
+      if (!q) return true;
+      return (
+        inst.name.toLowerCase().includes(q) ||
+        inst.dccApp.toLowerCase().includes(q) ||
+        inst.scene.toLowerCase().includes(q)
+      );
+    });
+  }, [instances, dccFilter]);
+
+  const onlineGroups = useMemo(
+    () => groupDccInstancesByParent(onlineFiltered),
+    [onlineFiltered],
+  );
+
   // 2. Clean, scalable 43-DCC Gateway Context Drawer for `files` view (except studio unified sidebar),
   // active DCC setup cards, or the mobile workstation tab. Primary chat sidebar is rendered by WorkspaceModeSidebar.
   if (
@@ -240,21 +257,6 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
   ) {
     return null;
   }
-
-  const onlineFiltered = instances.filter((inst) => {
-    const q = dccFilter.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      inst.name.toLowerCase().includes(q) ||
-      inst.dccApp.toLowerCase().includes(q) ||
-      inst.scene.toLowerCase().includes(q)
-    );
-  });
-
-  const onlineGroups = useMemo(
-    () => groupDccInstancesByParent(onlineFiltered),
-    [onlineFiltered],
-  );
 
   const unregisteredRunningWindows = runningDccWindows.filter((win) => {
     const matchedInGateway = instances.some((inst) => {

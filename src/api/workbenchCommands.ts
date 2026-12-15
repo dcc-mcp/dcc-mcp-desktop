@@ -965,16 +965,26 @@ export async function discoverLiveDccs(
     (ep) => ep && ep.enabled !== false && Boolean(ep.endpoint_url?.trim()),
   );
 
+  const fetchWithDeadline = (url: string, timeoutMs = 4500) => {
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+    return fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    }).finally(() => globalThis.clearTimeout(timer));
+  };
+
   // In packaged Tauri Desktop, use the native control-plane command first: it respects
   // the active gateway profile / DCC_MCP_REGISTRY_DIR, checks standard dcc-mcp-core
   // fallback registries with live liveness verification, and probes user-configured
-  // custom loopback MCP endpoints.
+  // custom loopback MCP endpoints. If native returns empty, still check the Studio
+  // Bridge so direct non-gateway adapters remain discoverable.
   if (isTauriRuntime()) {
     try {
       const native = await invoke<LiveDccEndpoint[]>('discover_live_dccs', {
         customEndpoints: customEndpoints.length > 0 ? customEndpoints : null,
       });
-      if (Array.isArray(native)) {
+      if (Array.isArray(native) && native.length > 0) {
         return native;
       }
     } catch {
@@ -989,9 +999,7 @@ export async function discoverLiveDccs(
 
   for (const bridgeOrigin of bridgeCandidates) {
     try {
-      const resp = await fetch(`${bridgeOrigin}/api/live/dccs`, {
-        headers: { Accept: 'application/json' },
-      });
+      const resp = await fetchWithDeadline(`${bridgeOrigin}/api/live/dccs`);
       if (resp.ok) {
         const list = (await resp.json()) as LiveDccEndpoint[];
         if (Array.isArray(list) && list.length > 0) {
@@ -1005,9 +1013,7 @@ export async function discoverLiveDccs(
 
   const gatewayOrigin = normalizeGatewayOrigin(options?.gatewayUrl);
   try {
-    const gwResp = await fetch(`${gatewayOrigin}/instances`, {
-      headers: { Accept: 'application/json' },
-    });
+    const gwResp = await fetchWithDeadline(`${gatewayOrigin}/instances`);
     if (gwResp.ok) {
       const gwData = (await gwResp.json()) as {
         instances?: Array<{

@@ -241,6 +241,18 @@ pub fn register_gateway_profile(
         .map_err(|error| error.to_string())
 }
 
+pub(crate) fn active_gateway_endpoint<R: Runtime>(app: &AppHandle<R>) -> Result<String, String> {
+    let args = sidecar::GatewayArguments::for_app(app)?;
+    let local_url = format!("http://{}:{}", args.host, args.port);
+    let profile_path = dcc_mcp_sdk::control_plane::default_profile_path();
+    let store = dcc_mcp_sdk::control_plane::GatewayProfileStore::load(&profile_path)
+        .map_err(|error| format!("failed to load gateway profiles: {error}"))?;
+    let target = store
+        .resolve(None, None)
+        .map_err(|error| format!("failed to resolve active gateway profile: {error}"))?;
+    Ok(target.endpoint_or_default(&local_url).base_url)
+}
+
 pub(crate) fn control_plane_for<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<dcc_mcp_sdk::control_plane::DccControlPlane, String> {
