@@ -510,6 +510,8 @@ fn run() {
             workbench_bridge::trigger_p0_capture_gate,
             workbench_bridge::toggle_pet_window,
             workbench_bridge::discover_live_dccs,
+            workbench_bridge::register_gateway_dcc_endpoint,
+            workbench_bridge::deregister_gateway_dcc_endpoint,
             workbench_bridge::open_external_url,
             workbench_bridge::cuemesh_workbench_fetch,
             workbench_bridge::discover_host_models,

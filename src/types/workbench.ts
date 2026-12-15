@@ -192,6 +192,8 @@ export interface BotChannelBinding {
   lastTriggeredAt?: string | null;
 }
 
+export type DccInstanceType = 'gui' | 'standalone' | 'headless' | 'worker';
+
 export interface BuddyInstance {
   id: string;
   name: string;
@@ -201,6 +203,13 @@ export interface BuddyInstance {
   protocol: string;
   port: string;
   pid?: number;
+  hostPid?: number;
+  parentPid?: number;
+  launchId?: string;
+  instanceType?: DccInstanceType;
+  role?: string;
+  displayName?: string;
+  source?: string;
   transport?: 'mcp' | 'ue_http' | 'cuemesh_gateway';
   endpointUrl?: string;
   gatewayId?: string;
@@ -221,6 +230,19 @@ export interface LiveDccEndpoint {
   transport: 'mcp' | 'ue_http';
   online: boolean;
   pid?: number;
+  host_pid?: number;
+  parent_pid?: number;
+  launch_id?: string;
+  instance_type?: DccInstanceType;
+  role?: string;
+  display_name?: string;
+  source?: string;
+}
+
+export interface GatewayRegistrationOutcome {
+  registered_in_gateway: boolean;
+  endpoint: LiveDccEndpoint | null;
+  message: string;
 }
 
 export interface RunningDccWindow {

@@ -26,6 +26,7 @@ import type {
   FeedDispatchReport,
   FeedPreferences,
   FeedResponse,
+  GatewayRegistrationOutcome,
   HydratedSkill,
   LiveDccEndpoint,
   RunningDccWindow,
@@ -927,6 +928,36 @@ export async function listRunningDccWindows(): Promise<RunningDccWindow[]> {
   }
 }
 
+export async function registerGatewayDccEndpoint(
+  endpoint: CustomDccEndpointConfig,
+): Promise<GatewayRegistrationOutcome | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<GatewayRegistrationOutcome>('register_gateway_dcc_endpoint', {
+      endpoint,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function deregisterGatewayDccEndpoint(params: {
+  dccApp: string;
+  endpointUrl: string;
+  instanceId?: string;
+}): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    return await invoke<boolean>('deregister_gateway_dcc_endpoint', {
+      dccApp: params.dccApp,
+      endpointUrl: params.endpointUrl,
+      instanceId: params.instanceId ?? null,
+    });
+  } catch {
+    return false;
+  }
+}
+
 export async function discoverLiveDccs(
   options?: DiscoverLiveDccsOptions,
 ): Promise<LiveDccEndpoint[]> {
@@ -987,8 +1018,14 @@ export async function discoverLiveDccs(
           port?: number;
           pid?: number;
           host_pid?: number;
+          parent_pid?: number;
+          launch_id?: string;
+          role?: string;
+          display_name?: string;
+          source?: string;
           scene?: string;
           mcp_url?: string;
+          metadata?: Record<string, unknown>;
           stale?: boolean;
           diagnostics?: { probe_failure?: unknown };
         }>;
@@ -999,10 +1036,27 @@ export async function discoverLiveDccs(
           const host = i.host || '127.0.0.1';
           const port = Number(i.port);
           const app = String(i.dcc_type).toLowerCase();
-          const pid = Number(i.host_pid ?? i.pid ?? 0);
+          const hostPid = Number(i.host_pid ?? 0);
+          const rawPid = Number(i.pid ?? 0);
+          const parentPid = Number(i.parent_pid ?? i.metadata?.parent_pid ?? 0);
+          const pid = rawPid || hostPid;
+          const rawInstType = String(i.metadata?.dcc_mcp_instance_type ?? '').toLowerCase();
+          const role = String(i.role ?? i.metadata?.dcc_mcp_role ?? '').trim() || undefined;
+          const instance_type: LiveDccEndpoint['instance_type'] =
+            rawInstType === 'standalone'
+              ? 'standalone'
+              : rawInstType === 'headless' || rawInstType === 'batch'
+                ? 'headless'
+                : rawInstType === 'worker' || rawInstType === 'farm'
+                  ? 'worker'
+                  : parentPid > 0 && !hostPid
+                    ? 'standalone'
+                    : 'gui';
           return {
             id: i.instance_id || `${app}-${port}`,
-            name: `${app.charAt(0).toUpperCase() + app.slice(1)} ${i.version || ''}`.trim(),
+            name:
+              i.display_name?.trim() ||
+              `${app.charAt(0).toUpperCase() + app.slice(1)} ${i.version || ''}`.trim(),
             dcc_app: app,
             version: i.version || '',
             scene: i.scene || 'connected',
@@ -1011,7 +1065,14 @@ export async function discoverLiveDccs(
             endpoint_url: i.mcp_url || `http://${host}:${port}/mcp`,
             transport: 'mcp' as const,
             online: true,
+            instance_type,
             ...(pid > 0 ? { pid } : {}),
+            ...(hostPid > 0 ? { host_pid: hostPid } : {}),
+            ...(parentPid > 0 ? { parent_pid: parentPid } : {}),
+            ...(i.launch_id ? { launch_id: i.launch_id } : {}),
+            ...(role ? { role } : {}),
+            ...(i.display_name ? { display_name: i.display_name } : {}),
+            ...(i.source ? { source: i.source } : {}),
           };
         });
       if (valid.length > 0) return valid;

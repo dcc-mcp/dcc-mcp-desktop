@@ -73,6 +73,11 @@ import { isProactiveThread } from '../../lib/autonomy';
 import { isOrphanEmptySideThread } from '../../lib/threadLifecycle';
 import { resolveThreadStatusGlyph } from '../../lib/workbenchNavigation';
 import { useTimelineSynchronizedAnimations } from '../../lib/animationTimelineSync';
+import {
+  formatInstanceTypeBadge,
+  groupDccInstancesByParent,
+  resolveGuiWindowPid,
+} from '../../lib/dccTopology';
 import type { CueMeshAgentProfile } from '../../types/workbench';
 
 function useBusyThreads() {
@@ -437,38 +442,76 @@ function MuseSidebar({
             </div>
 
             <div className="space-y-0.5">
-              {instances.slice(0, 8).map((inst) => (
-                <button
-                  key={inst.id}
-                  type="button"
-                  onClick={() => {
-                    setRailView('home');
-                    const pidMatch = inst.name.match(/\bpid\s+(\d+)\b/i);
-                    openDccLiveViewportTab(
-                      inst.dccApp,
-                      inst.name,
-                      inst.pid ?? (pidMatch ? Number(pidMatch[1]) : undefined),
-                    );
-                  }}
-                  title={`${inst.name} · ${inst.scene || '在线工作区'}`}
-                  className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <DccBrandLogo dccApp={inst.dccApp} size={13.5} />
-                    <span className="truncate">{inst.name}</span>
-                  </span>
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#22c55e]" />
-                </button>
-              ))}
+              {groupDccInstancesByParent(instances)
+                .slice(0, 8)
+                .map(({ root: inst, children }) => {
+                  const rootBadge = formatInstanceTypeBadge(inst);
+                  return (
+                    <div key={inst.id} className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRailView('home');
+                          openDccLiveViewportTab(
+                            inst.dccApp,
+                            inst.name,
+                            resolveGuiWindowPid(inst),
+                          );
+                        }}
+                        title={`${inst.name} · ${inst.scene || '在线工作区'}`}
+                        className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <DccBrandLogo dccApp={inst.dccApp} size={13.5} />
+                          <span className="truncate">{inst.name}</span>
+                          {rootBadge && (
+                            <span className="shrink-0 rounded border border-[var(--dcc-divider)] px-1 font-mono-tabular text-[9px] text-[var(--dcc-muted)]">
+                              {rootBadge}
+                            </span>
+                          )}
+                          {children.length > 0 && (
+                            <span className="shrink-0 rounded border border-[var(--dcc-divider)] px-1 font-mono-tabular text-[9px] text-[var(--dcc-muted)]">
+                              +{children.length}
+                            </span>
+                          )}
+                        </span>
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)]" />
+                      </button>
+
+                      {children.slice(0, 4).map((child) => (
+                        <button
+                          key={child.id}
+                          type="button"
+                          onClick={() => {
+                            setRailView('home');
+                            openDccLiveViewportTab(child.dccApp, child.name, child.pid);
+                          }}
+                          title={`${child.name} · ${formatInstanceTypeBadge(child) || 'Standalone'} (PID ${child.pid ?? '-'}, :${child.port})`}
+                          className="ml-4 flex w-[calc(100%-16px)] items-center justify-between gap-1.5 rounded-[7px] border-l border-[var(--dcc-divider)] px-2 py-1 text-left text-[11px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="shrink-0 font-mono-tabular text-[9px] uppercase opacity-80">
+                              {formatInstanceTypeBadge(child) || 'Standalone'}
+                            </span>
+                            <span className="truncate font-mono-tabular">
+                              {child.scene !== 'connected' ? child.scene : `:${child.port}`}
+                            </span>
+                          </span>
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)] opacity-80" />
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })}
 
               {runningDccWindows
                 .filter(
                   (win) =>
-                    !instances.some(
-                      (inst) =>
-                        inst.dccApp.toLowerCase() === win.dccApp.toLowerCase() &&
-                        (inst.pid == null || inst.pid === win.pid),
-                    ),
+                    !instances.some((inst) => {
+                      if (inst.dccApp.toLowerCase() !== win.dccApp.toLowerCase()) return false;
+                      const guiPid = resolveGuiWindowPid(inst);
+                      return guiPid == null || guiPid === win.pid;
+                    }),
                 )
                 .slice(0, 6)
                 .map((win) => (
