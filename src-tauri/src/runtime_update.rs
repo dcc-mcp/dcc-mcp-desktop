@@ -43,7 +43,7 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
                 .ok()
                 .map(|path| path.to_string_lossy().into_owned()),
             status: "installed".to_string(),
-            managed_by: "Desktop updater".to_string(),
+            managed_by: "DCC Buddy updater".to_string(),
             update_supported: true,
         },
         ComponentVersionStatus {
@@ -61,7 +61,7 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
             version: server.0,
             path: server.1,
             status: server.2,
-            managed_by: "Desktop sidecar release".to_string(),
+            managed_by: "DCC Buddy sidecar release".to_string(),
             update_supported: false,
         },
         ComponentVersionStatus {
@@ -70,16 +70,16 @@ pub async fn component_versions<R: Runtime>(app: &AppHandle<R>) -> Vec<Component
             version: cli.0,
             path: cli.1,
             status: cli.2,
-            managed_by: "Desktop sidecar release".to_string(),
+            managed_by: "DCC Buddy sidecar release".to_string(),
             update_supported: false,
         },
         ComponentVersionStatus {
             id: "agent-buddy-daemon".to_string(),
-            label: "Agent Buddy Daemon".to_string(),
+            label: "DCC Buddy Daemon".to_string(),
             version: buddy.0,
             path: buddy.1,
             status: buddy.2,
-            managed_by: "Desktop sidecar release".to_string(),
+            managed_by: "DCC Buddy sidecar release".to_string(),
             update_supported: false,
         },
         ComponentVersionStatus {

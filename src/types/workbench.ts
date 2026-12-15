@@ -1,4 +1,28 @@
-export type VoxySkin = 'classic' | 'fold';
+import type { Picture } from '../vendor/conversation/images';
+import type { PersonaState } from '../vendor/conversation/Persona';
+
+export const VOXY_SKINS = [
+  'classic', 'fold', 'chick', 'model', 'rig', 'skin', 'anim', 'param', 'lookdev', 'code',
+] as const;
+export type VoxySkin = (typeof VOXY_SKINS)[number];
+
+export interface AssistantAppearance {
+  skin: VoxySkin;
+  avatar?: string | null;
+  state: PersonaState;
+}
+
+export type CompanionIpcEvent = BuddyIpcEvent
+  | { type: 'assistant_requested' }
+  | { type: 'assistant_changed'; appearance: AssistantAppearance; revision: number };
+
+export function isVoxySkin(value: unknown): value is VoxySkin {
+  return VOXY_SKINS.some((id) => id === value);
+}
+
+export function nextVoxySkin(skin: VoxySkin): VoxySkin {
+  return VOXY_SKINS[(VOXY_SKINS.indexOf(skin) + 1) % VOXY_SKINS.length];
+}
 
 export type ChatSkinId =
   | 'muse-calm'
@@ -71,8 +95,16 @@ export interface CaptureGateAck {
   layers_cleared: boolean;
 }
 
-export interface CueMeshAgentProfile {
+/** CueMesh 0.8 separates admission from runtime discovery. Older servers omit these fields. */
+export interface CueMeshAgentAdmission {
+  can_chat?: boolean;
+  available?: boolean;
+  available_pending?: boolean;
+}
+
+export interface CueMeshAgentProfile extends CueMeshAgentAdmission {
   id: string;
+  profile?: string;
   type?: string;
   name: string;
   provider: string | null;
@@ -114,6 +146,7 @@ export interface ModelOptionItem {
 }
 
 export interface SessionModelCatalog {
+  preferenceScope?: ModelPreferenceScope;
   source: 'acp_options' | 'run_options' | 'default';
   models: ModelOptionItem[];
   currentModel: string;
@@ -123,6 +156,21 @@ export interface SessionModelCatalog {
   currentTier: string;
   modelConfigId?: string;
   effortConfigId?: string;
+}
+
+export interface ModelPreferenceScope {
+  agentId?: string | null;
+  backend?: string | null;
+  sessionId?: string | null;
+  userId?: string | null;
+  endpoint?: string | null;
+}
+
+export interface ModelPreferenceValues {
+  model?: string;
+  effort?: string;
+  tier?: string;
+  savedAt: number;
 }
 
 export interface BotChannelBinding {
@@ -218,18 +266,36 @@ export interface AttachedFeedRef {
   actionKind?: 'discuss' | 'do_it';
 }
 
+export interface GeneratedImageStepMeta {
+  prompt: string;
+  status: 'generating' | 'done' | 'failed';
+  model?: string;
+  aspectRatio?: string;
+  progressPct?: number;
+  stageLabel?: string;
+  imageUrl?: string;
+  width?: number;
+  height?: number;
+  targetDcc?: string;
+}
+
 export interface ExecutionStep {
   id: string;
   status: 'running' | 'done' | 'failed';
   text: string;
   /** Canonical MCP/runtime tool identifier when emitted by CueMesh events. */
   toolName?: string;
+  toolKind?: 'mcp' | 'cua' | 'image_gen' | 'native';
+  dccApp?: string;
   durationMs?: string;
+  generatedImage?: GeneratedImageStepMeta;
   file?: {
     id: string;
     name: string;
     path: string;
     tag: '</>' | 'M+';
+    added?: number;
+    removed?: number;
   };
 }
 
@@ -245,6 +311,9 @@ export interface ChatTurn {
   quotedText?: string;
   fileRefs: AttachedFileRef[];
   imageRefs: AttachedImageRef[];
+  referenceImageIds?: string[];
+  userPictures?: Picture[];
+  replyPictures?: Picture[];
   feedRefs?: AttachedFeedRef[];
   dccRefs: string[];
   skillChips: string[];
@@ -289,6 +358,12 @@ export interface WorkbenchThread {
   importSource?: string;
   threadKind?: 'chat' | 'voice';
   hasVoice?: boolean;
+  /** True when this coding or task thread was dispatched from the Personal Agent conversation. */
+  createdByPersonal?: boolean;
+  /** Back-link to the Personal Agent thread that originated this delegated task. */
+  dispatchedFromThreadId?: string;
+  /** Optional scheduled automation job identifier that triggered this thread. */
+  scheduledJobId?: string;
   sourceChannel?: ImBotPlatform;
   running: boolean;
   activeRunId?: string;
@@ -300,6 +375,7 @@ export interface WorkbenchThread {
 
 export interface QueuedPrompt {
   id: string;
+  threadId?: string;
   text: string;
   createdAt: string;
   thumbnailUrl?: string;
@@ -327,6 +403,7 @@ export interface RightTab {
   url?: string;
   filePath?: string;
   dccApp?: string;
+  dccPid?: number;
   artifactId?: string;
   gatewayReviewId?: string;
   markdown?: string;
@@ -380,6 +457,8 @@ export interface StudioRuntimeConfig {
   agentName: string;
   backend?: PersonalAgentBackend;
   replyLanguage?: ReplyLanguageMode;
+  /** Configurable Personal Agent data root (`DCC_BUDDY_HOME`, defaults to `~/.dcc-buddy`). */
+  personalAgentHomeDir?: string;
   studioWorkspaceDir?: string;
   dccAppPaths?: Record<string, string>;
   dccMcpGatewayUrl: string;
@@ -618,6 +697,8 @@ export interface DccLiveFramePayload {
   liveWindowFound: boolean;
   iconic?: boolean;
   pid?: number | null;
+  hwnd?: number | null;
+  frameMs?: number;
   windowTitle?: string;
   width?: number;
   height?: number;
@@ -626,6 +707,30 @@ export interface DccLiveFramePayload {
   frameUrl?: string | null;
   capturedAt?: string;
   error?: string;
+}
+
+export interface HeadlessServiceStatus {
+  ok: boolean;
+  service: string;
+  version: string;
+  mcpEndpoint: string;
+  skillEndpoint: string;
+  transport: string;
+  toolsCount: number;
+  tools: Array<{ name: string; description: string }>;
+  liveDccCount: number;
+  recentCallCount: number;
+  memoryFile: string;
+}
+
+export interface HeadlessExternalCallRecord {
+  id: string;
+  caller: string;
+  tool: string;
+  ok: boolean;
+  durationMs: number;
+  summary: string;
+  timestamp: string;
 }
 
 export interface GitDiffFileEntry {
@@ -706,6 +811,13 @@ export interface SnapshotGateCheck {
   detail: string;
 }
 
+export interface ScriptDispatchResult {
+  action: 'notify' | 'agent' | 'webhook' | string;
+  delivered: boolean;
+  transport: string;
+  detail: string;
+}
+
 export interface BuddyIpcEvent {
   type:
     | 'orav'
@@ -715,7 +827,11 @@ export interface BuddyIpcEvent {
     | 'typing'
     | 'skin_changed'
     | 'locale_changed'
-    | 'agent_renamed';
+    | 'agent_renamed'
+    | 'script_automation_event'
+    | 'script_automation_notification'
+    | 'script_automation_agent_wakeup'
+    | 'script_automation_dispatch_result';
   phase?: OraPhase;
   skin?: VoxySkin;
   locale?: string;
@@ -724,6 +840,11 @@ export interface BuddyIpcEvent {
   command?: string;
   agent?: string;
   message?: string;
+  taskId?: string;
+  taskName?: string;
+  events?: Array<Record<string, unknown>>;
+  prompt?: string;
+  dispatch?: ScriptDispatchResult;
 }
 
 export interface PersonalEpisodeSummary {

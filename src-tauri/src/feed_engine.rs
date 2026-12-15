@@ -5,7 +5,7 @@
 //! Canonical storage lives in `~/.dcc-buddy/` (overridable via `DCC_BUDDY_DATA_DIR`).
 //! When canonical files do not exist yet, previously collected `feed-cache.json`,
 //! `feed-preferences.json`, and `bot-bindings.json` are non-destructively inherited
-//! from legacy data directories (`~/.cuemesh/`, `P:/tmp/dcc-buddy-cuemesh/`).
+//! from an explicit legacy directory or the current user home under .cuemesh.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -335,15 +335,11 @@ fn data_dir() -> PathBuf {
 
 fn legacy_data_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(explicit) = std::env::var_os("DCC_BUDDY_LEGACY_DIR") {
+    if let Some(explicit) = std::env::var_os("DCC_BUDDY_LEGACY_DIR").filter(|p| !p.is_empty()) {
         dirs.push(PathBuf::from(explicit));
     }
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         dirs.push(PathBuf::from(home).join(".cuemesh"));
-    }
-    #[cfg(windows)]
-    {
-        dirs.push(PathBuf::from(r"P:\tmp\dcc-buddy-cuemesh"));
     }
     dirs
 }

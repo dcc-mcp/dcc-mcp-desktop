@@ -117,7 +117,13 @@ pub async fn get_ecosystem_status(
         tauri::async_runtime::spawn_blocking(move || {
             (gateway_manager.inspect(), buddy_manager.inspect())
         }),
-        cuemesh::cuemesh_discover(),
+        async {
+            if host_snapshot.online {
+                None
+            } else {
+                cuemesh::cuemesh_discover().await
+            }
+        },
     );
 
     let (gateway_inspection, buddy_status) =
@@ -245,7 +251,7 @@ pub async fn get_ecosystem_status(
         },
         buddy: ServiceProbe {
             id: "agent-buddy".to_string(),
-            name: "Agent Buddy".to_string(),
+            name: "DCC Buddy".to_string(),
             online: buddy_online,
             endpoint: buddy_endpoint,
             version: buddy_version,
@@ -292,7 +298,7 @@ pub async fn start_ecosystem_service(
                 .await
                 .map_err(|error| format!("Companion daemon startup failed to join: {error}"))??;
             Ok(format!(
-                "Agent Buddy daemon running ({})",
+                "DCC Buddy daemon running ({})",
                 status.http_addr.unwrap_or(status.endpoint)
             ))
         }
@@ -371,8 +377,8 @@ pub fn trigger_p0_capture_gate<R: Runtime>(
 }
 
 #[tauri::command]
-pub fn toggle_pet_window<R: Runtime>(app: AppHandle<R>, visible: Option<bool>) -> bool {
-    tray::toggle_pet_window(&app, visible)
+pub async fn toggle_pet_window<R: Runtime>(app: AppHandle<R>, visible: Option<bool>) -> bool {
+    tray::toggle_pet_window(&app, visible).await
 }
 
 fn format_dcc_display_name(dcc_app: &str, version: &str) -> String {
@@ -651,16 +657,7 @@ pub struct HostModelCatalog {
     pub efforts: Vec<HostModelOption>,
 }
 
-fn strip_windows_verbatim_prefix(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        trimmed.to_string()
-    }
-}
+use dcc_mcp_desktop::project_folder::{hidden_command, strip_windows_verbatim_prefix};
 
 #[derive(Debug, Default)]
 struct CodexHostConfig {
@@ -1189,79 +1186,9 @@ pub struct GitProjectInfo {
     pub worktrees: Vec<GitWorktreeItem>,
 }
 
-fn hidden_command(program: &str) -> Command {
-    #[allow(unused_mut)]
-    let mut cmd = Command::new(program);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    cmd
-}
-
 #[tauri::command]
 pub async fn pick_project_folder() -> Result<Option<String>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        #[cfg(target_os = "windows")]
-        {
-            let script = concat!(
-                "Add-Type -AssemblyName System.Windows.Forms; ",
-                "$d = New-Object System.Windows.Forms.FolderBrowserDialog; ",
-                "$d.Description = 'Select Project Workspace Folder'; ",
-                "$d.UseDescriptionForTitle = $true; ",
-                "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { ",
-                "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ",
-                "Write-Output $d.SelectedPath }"
-            );
-            let out = hidden_command("powershell")
-                .args(["-NoProfile", "-STA", "-Command", script])
-                .output()
-                .map_err(|e| format!("Failed to open folder dialog: {e}"))?;
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if path.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(strip_windows_verbatim_prefix(&path)))
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let out = hidden_command("osascript")
-                .args([
-                    "-e",
-                    "POSIX path of (choose folder with prompt \"Select Project Workspace Folder\")",
-                ])
-                .output()
-                .map_err(|e| format!("Failed to open folder dialog: {e}"))?;
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if path.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(path))
-            }
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let out = hidden_command("zenity")
-                .args([
-                    "--file-selection",
-                    "--directory",
-                    "--title=Select Project Workspace",
-                ])
-                .output()
-                .map_err(|e| format!("Failed to open folder dialog: {e}"))?;
-            let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if path.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(path))
-            }
-        }
-    })
-    .await
-    .map_err(|e| format!("Folder picker join error: {e}"))?
+    dcc_mcp_desktop::project_folder::pick_project_folder().await
 }
 
 #[tauri::command]

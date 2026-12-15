@@ -1,8 +1,8 @@
 {
   "name": "dcc-mcp-desktop",
-  "version": "0.1.5",
+  "version": "0.1.8",
   "private": true,
-  "description": "Cross-platform desktop control plane for the dcc-mcp gateway.",
+  "description": "DCC Buddy connects personal assistants to DCC applications through the DCC-MCP gateway.",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
@@ -13,7 +13,8 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "i18n:check": "node scripts/check-locales.mjs"
+    "i18n:check": "node scripts/check-locales.mjs",
+    "audit:ui": "node scripts/ai-ui-audit.mjs"
   },
   "dependencies": {
     "@assistant-ui/react": "0.15.38",

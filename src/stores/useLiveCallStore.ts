@@ -1,5 +1,5 @@
 /**
- * Persistent Live Call store (survives layout-mode switches across Codex+Dots,
+ * Persistent Live Call store (survives layout-mode switches across Studio Workbench,
  * Muse, GrokBot, Feed, and Settings without dropping audio or call state).
  */
 
@@ -37,11 +37,48 @@ import { describeLiveCallError } from '@dcc-mcp/live-call';
 import type { LiveCallPhase } from '@dcc-mcp/live-call/types';
 import { playUiSound } from '../lib/uiSounds';
 import { classifyTurnFailure, isDraftThreadId } from '../lib/threadLifecycle';
+import { logTelemetry } from '../lib/telemetryLogger';
 
 const browserVoiceDeps: VoiceDeps = {
   getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
   createPeerConnection: (config) => new RTCPeerConnection(config) as unknown as PeerConnectionLike,
 };
+
+/**
+ * Optional test/automation overrides so Vitest, CDP fake-audio capture harnesses,
+ * and StageCut demo drivers can exercise the full live-call state machine
+ * deterministically without accessing a physical microphone.
+ */
+export interface LiveCallTransportHooks {
+  voiceDeps?: VoiceDeps;
+  getLiveConfig?: typeof getCueMeshLiveConfig;
+  startLiveSession?: typeof startCueMeshLiveSession;
+  updateLiveSession?: typeof updateCueMeshLiveSession;
+  deleteLiveSession?: typeof deleteCueMeshLiveSession;
+  postLiveUtterance?: typeof postCueMeshLiveUtterance;
+  subscribeLiveEvents?: typeof subscribeCueMeshLiveEvents;
+}
+
+let transportHooks: LiveCallTransportHooks | null = null;
+
+export function configureLiveCallTransportForTest(hooks: LiveCallTransportHooks | null): void {
+  transportHooks = hooks;
+}
+
+function resolveVoiceDeps(): VoiceDeps {
+  return transportHooks?.voiceDeps ?? browserVoiceDeps;
+}
+
+function resolveLiveClient() {
+  return {
+    getConfig: transportHooks?.getLiveConfig ?? getCueMeshLiveConfig,
+    startSession: transportHooks?.startLiveSession ?? startCueMeshLiveSession,
+    updateSession: transportHooks?.updateLiveSession ?? updateCueMeshLiveSession,
+    deleteSession: transportHooks?.deleteLiveSession ?? deleteCueMeshLiveSession,
+    postUtterance: transportHooks?.postLiveUtterance ?? postCueMeshLiveUtterance,
+    subscribeEvents: transportHooks?.subscribeLiveEvents ?? subscribeCueMeshLiveEvents,
+  };
+}
 
 function readSavedRingback(): RingbackStyle {
   if (typeof window === 'undefined') return 'classic';
@@ -142,6 +179,15 @@ export interface LiveCallRunOptionsSync {
   permissionMode?: string | null;
 }
 
+export interface LiveCallEnvironmentSync {
+  sessionId?: string | null;
+  environmentLabel?: string | null;
+  projectDir?: string | null;
+  dccApp?: string | null;
+  railView?: string | null;
+  context?: string | null;
+}
+
 export interface LiveCallTranscriptTurn {
   id: string;
   role: 'user' | 'assistant';
@@ -153,6 +199,10 @@ export interface LiveCallTranscriptTurn {
 interface LiveCallStoreState {
   phase: LiveCallPhase;
   activeSessionId: string | null;
+  activeEnvironmentLabel: string | null;
+  activeProjectDir: string | null;
+  activeDccApp: string | null;
+  activeRailView: string | null;
   muted: boolean;
   speakerMuted: boolean;
   expanded: boolean;
@@ -172,6 +222,7 @@ interface LiveCallStoreState {
   elapsedSec: number;
   toggleCall: (options?: StartCallOptions) => Promise<void>;
   syncRunOptions: (options: LiveCallRunOptionsSync) => Promise<void>;
+  syncEnvironmentContext: (env: LiveCallEnvironmentSync) => Promise<void>;
   hangUp: () => Promise<void>;
   toggleMute: () => void;
   toggleSpeakerMute: () => void;
@@ -269,7 +320,7 @@ function submitUtterance(rawText: string) {
       ? `utt_${crypto.randomUUID()}`
       : `utt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const targetOpts = desiredRunOptions;
-  void postCueMeshLiveUtterance(callId, {
+  void resolveLiveClient().postUtterance(callId, {
     text,
     utteranceId,
     final: true,
@@ -287,6 +338,10 @@ function submitUtterance(rawText: string) {
 export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   phase: 'idle',
   activeSessionId: null,
+  activeEnvironmentLabel: null,
+  activeProjectDir: null,
+  activeDccApp: null,
+  activeRailView: null,
   muted: false,
   speakerMuted: false,
   expanded: false,
@@ -348,7 +403,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         const targetOpts = { ...desiredRunOptions };
         const callId = activeCallId;
         try {
-          const ack = await updateCueMeshLiveSession(callId, {
+          const ack = await resolveLiveClient().updateSession(callId, {
             model: targetOpts.model ?? 'default',
             effort: targetOpts.effort,
             permissionMode: targetOpts.permissionMode,
@@ -400,7 +455,88 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     }
   },
 
+  syncEnvironmentContext: async (env) => {
+    const prev = get();
+    const nextSessionId =
+      env.sessionId !== undefined
+        ? isDraftThreadId(env.sessionId)
+          ? prev.activeSessionId
+          : env.sessionId?.trim() || prev.activeSessionId
+        : prev.activeSessionId;
+    const nextLabel =
+      env.environmentLabel !== undefined
+        ? env.environmentLabel?.trim() || null
+        : prev.activeEnvironmentLabel;
+    const nextProjectDir =
+      env.projectDir !== undefined ? env.projectDir?.trim() || null : prev.activeProjectDir;
+    const nextDccApp = env.dccApp !== undefined ? env.dccApp?.trim() || null : prev.activeDccApp;
+    const nextRailView =
+      env.railView !== undefined ? env.railView?.trim() || null : prev.activeRailView;
+
+    const changed =
+      nextSessionId !== prev.activeSessionId ||
+      nextLabel !== prev.activeEnvironmentLabel ||
+      nextProjectDir !== prev.activeProjectDir ||
+      nextDccApp !== prev.activeDccApp ||
+      nextRailView !== prev.activeRailView;
+
+    if (!changed && !env.context) return;
+
+    set({
+      activeSessionId: nextSessionId,
+      activeEnvironmentLabel: nextLabel,
+      activeProjectDir: nextProjectDir,
+      activeDccApp: nextDccApp,
+      activeRailView: nextRailView,
+    });
+
+    logTelemetry({
+      category: 'live-call',
+      action: 'live.environment.switched',
+      meta: {
+        callId: activeCallId,
+        sessionId: nextSessionId,
+        environmentLabel: nextLabel,
+        projectDir: nextProjectDir,
+        dccApp: nextDccApp,
+        railView: nextRailView,
+      },
+    });
+
+    if (!activeCallId) return;
+    const contextParts = [
+      env.context?.trim(),
+      nextLabel ? `Environment: ${nextLabel}` : null,
+      nextProjectDir ? `Project: ${nextProjectDir}` : null,
+      nextDccApp ? `DCC: ${nextDccApp}` : null,
+      nextRailView ? `View: ${nextRailView}` : null,
+    ].filter(Boolean);
+
+    try {
+      await resolveLiveClient().updateSession(activeCallId, {
+        sessionId: nextSessionId,
+        context: contextParts.join(' · ') || undefined,
+      });
+    } catch (cause) {
+      // Non-fatal: older CueMesh backends may not accept sessionId/context on PATCH.
+      logTelemetry({
+        category: 'live-call',
+        level: 'warn',
+        action: 'live.environment.sync_fallback',
+        meta: {
+          callId: activeCallId,
+          error: cause instanceof Error ? cause.message : String(cause),
+        },
+      });
+    }
+  },
+
   hangUp: async () => {
+    logTelemetry({
+      category: 'live-call',
+      action: 'live.hangup',
+      meta: { callId: activeCallId, elapsedSec: get().elapsedSec },
+    });
     if (utteranceTimer !== null && typeof window !== 'undefined') {
       window.clearTimeout(utteranceTimer);
       utteranceTimer = null;
@@ -431,6 +567,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     set({
       phase: 'idle',
       activeSessionId: null,
+      activeEnvironmentLabel: null,
+      activeProjectDir: null,
+      activeDccApp: null,
+      activeRailView: null,
       muted: false,
       speakerMuted: false,
       expanded: false,
@@ -445,7 +585,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       elapsedSec: 0,
     });
     if (callId) {
-      await deleteCueMeshLiveSession(callId);
+      await resolveLiveClient().deleteSession(callId);
     }
   },
 
@@ -477,7 +617,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     }
 
     try {
-      const dialed = await dialVoiceCall(browserVoiceDeps, {
+      const dialed = await dialVoiceCall(resolveVoiceDeps(), {
         onRemoteTrack: (track) => {
           const el = ensureAudioElement();
           if (!el) return;
@@ -554,7 +694,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       activeDial = dialed;
       set({ audioStream: dialed.stream as unknown as MediaStream });
 
-      const liveCfg = await getCueMeshLiveConfig().catch(() => null);
+      const liveCfg = await resolveLiveClient().getConfig().catch(() => null);
       const requestedModel =
         options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
           ? options.model.trim()
@@ -570,7 +710,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       const effectiveVoiceModel = options.voiceModel?.trim() || liveCfg?.voice_model?.trim() || null;
 
       const safeSessionId = isDraftThreadId(options.sessionId) ? null : (options.sessionId ?? null);
-      const started = await startCueMeshLiveSession({
+      const started = await resolveLiveClient().startSession({
         sdp: dialed.offerSdp,
         sessionId: safeSessionId,
         agentId: options.agentId ?? null,
@@ -641,7 +781,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         }
       };
 
-      activeEventsStop = subscribeCueMeshLiveEvents(started.callId, (ev) => {
+      activeEventsStop = resolveLiveClient().subscribeEvents(started.callId, (ev) => {
         if (ev.event === 'live.run.progress') {
           const tool = typeof ev.data.tool === 'string' ? ev.data.tool : '';
           const status = typeof ev.data.status === 'string' ? ev.data.status : '';

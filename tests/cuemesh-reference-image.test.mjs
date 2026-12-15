@@ -14,7 +14,7 @@ const fixture = {
     builder.onResolve({ filter: /^lucide-react$/ }, () => ({ path: 'icons', namespace: 'fixture' }));
     builder.onResolve({ filter: /^\.\/client$/ }, () => ({ path: 'client', namespace: 'fixture' }));
     builder.onLoad({ filter: /.*/, namespace: 'fixture' }, ({ path }) => ({ loader: 'js', contents: path === 'icons'
-      ? 'export const ImagePlus = () => null; export const X = () => null;'
+      ? 'export const ImagePlus = () => null; export const Image = () => null; export const X = () => null;'
       : 'export const errorMessage = String; export const read = () => Promise.reject(new Error("unexpected"));' }));
   },
 };

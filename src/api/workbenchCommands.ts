@@ -19,7 +19,7 @@ import { cuemeshClient } from './cuemeshClient';
 import type { MarketplaceSource } from '../types/marketplace';
 import type {
   BotChannelBinding,
-  BuddyIpcEvent,
+  CompanionIpcEvent,
   CaptureGateAck,
   EcosystemStatus,
   FeedDispatchReport,
@@ -39,7 +39,7 @@ export function isTauriRuntime(): boolean {
 
 let browserPetVisible = false;
 
-function broadcastBrowserEvent(payload: BuddyIpcEvent): void {
+function broadcastBrowserEvent(payload: CompanionIpcEvent): void {
   if (typeof BroadcastChannel !== 'undefined') {
     const ch = new BroadcastChannel(BROWSER_CHANNEL);
     ch.postMessage(payload);
@@ -176,7 +176,7 @@ export async function getEcosystemStatus(): Promise<EcosystemStatus> {
     },
     buddy: {
       id: 'agent-buddy',
-      name: 'Agent Buddy',
+      name: 'DCC Buddy',
       online: bridgeOnline,
       endpoint: `${LIVE_BRIDGE_HTTP}`,
       version: 'v0.3.0',
@@ -501,7 +501,7 @@ export async function hydrateSkill(skillId: string): Promise<HydratedSkill> {
   throw new Error(`Skill ${clean} not found on disk`);
 }
 
-export async function emitBuddyEvent(payload: BuddyIpcEvent): Promise<boolean> {
+export async function emitBuddyEvent(payload: CompanionIpcEvent): Promise<boolean> {
   broadcastBrowserEvent(payload);
   if (isTauriRuntime()) {
     return invoke<boolean>('emit_buddy_event', { payload });
@@ -575,20 +575,63 @@ export async function discoverHostModelsNative(
   }
 }
 
+export async function getDccViewportStreamUrlNative(
+  dcc: string,
+  pid?: number | null,
+  fps = 60,
+  maxWidth = 1080,
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke<string | null>('get_dcc_viewport_stream_url', {
+      dcc,
+      pid: pid ?? null,
+      fps: Math.min(60, Math.max(1, Math.round(fps))),
+      maxWidth: Math.min(1440, Math.max(320, Math.round(maxWidth))),
+    });
+  } catch {
+    return null;
+  }
+}
+
 export async function captureDccLiveFrameNative(
   dcc: string,
+  pid?: number | null,
+  maxWidth?: number | null,
+  quality?: number | null,
 ): Promise<{
   ok: boolean;
   dcc: string;
   liveWindowFound: boolean;
+  iconic?: boolean;
   source: 'win32_dwm' | 'snapshot_fallback' | 'none';
   windowTitle?: string;
   pid?: number;
+  width?: number;
+  height?: number;
+  frameMs?: number;
   frameUrl?: string;
 } | null> {
   if (!isTauriRuntime()) return null;
   try {
-    return await invoke('capture_dcc_live_frame', { dcc });
+    return await invoke('capture_dcc_live_frame', {
+      dcc,
+      pid: pid ?? null,
+      maxWidth: maxWidth ?? null,
+      quality: quality ?? null,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function wakeDccWindowBehindNative(
+  dcc: string,
+  pid?: number | null,
+): Promise<{ ok: boolean; dcc: string; mode?: string; title?: string; reason?: string } | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await invoke('wake_dcc_window_behind', { dcc, pid: pid ?? null });
   } catch {
     return null;
   }
@@ -750,6 +793,9 @@ export async function invokeNativeDispatchFeedToChannels(params?: {
   });
 }
 
+// The native directory is rooted at the user's home. Keep that prefix out of UI text.
+export const BROWSER_PROFILE_DISPLAY_PATH = '~/.dcc-buddy/browser-profile';
+
 export interface BrowserAuthLiveStatus {
   ok?: boolean;
   webviewProfileDir: string;
@@ -793,7 +839,7 @@ export async function fetchBrowserAuthLiveStatus(): Promise<BrowserAuthLiveStatu
     }
   }
   return {
-    webviewProfileDir: bridgeData.webviewProfileDir || '~/.dcc-buddy/browser-profile',
+    webviewProfileDir: bridgeData.webviewProfileDir || BROWSER_PROFILE_DISPLAY_PATH,
     webviewCookiesPresent: Boolean(bridgeData.webviewCookiesPresent),
     cdpProfileDir: bridgeData.cdpProfileDir || '~/.dcc-buddy/cdp-chrome-profile',
     cdpOnline: Boolean(bridgeData.cdpOnline),
@@ -818,18 +864,25 @@ export async function launchSharedCdpBrowser(
 }
 
 export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
-  try {
-    const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/live/dccs`, {
-      headers: { Accept: 'application/json' },
-    });
-    if (resp.ok) {
-      const list = (await resp.json()) as LiveDccEndpoint[];
-      if (Array.isArray(list) && list.length > 0) {
-        return list;
+  const preferredBridge = cuemeshClient.getStudioBridgeUrl() || LIVE_BRIDGE_HTTP;
+  const bridgeCandidates = preferredBridge === LIVE_BRIDGE_HTTP
+    ? [LIVE_BRIDGE_HTTP]
+    : [preferredBridge, LIVE_BRIDGE_HTTP];
+
+  for (const bridgeOrigin of bridgeCandidates) {
+    try {
+      const resp = await fetch(`${bridgeOrigin}/api/live/dccs`, {
+        headers: { Accept: 'application/json' },
+      });
+      if (resp.ok) {
+        const list = (await resp.json()) as LiveDccEndpoint[];
+        if (Array.isArray(list) && list.length > 0) {
+          return list;
+        }
       }
+    } catch {
+      // Try next bridge candidate or direct Gateway (:9765) discovery
     }
-  } catch {
-    // Fall through to direct DCC-MCP Gateway (:9765) discovery so online DCCs never falsely show offline!
   }
 
   try {
@@ -881,6 +934,12 @@ export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
   return [];
 }
 
+/** Clears the embedded browser's cookies, cache and site data. alse = browser not open. */
+export async function clearEmbeddedBrowserData(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>('clear_embedded_browser_data');
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   if (isTauriRuntime()) {
     return invoke<void>('open_external_url', { url });
@@ -904,20 +963,20 @@ export async function quitApp(): Promise<void> {
 }
 
 export async function subscribeBuddyEvents(
-  handler: (event: BuddyIpcEvent) => void,
+  handler: (event: CompanionIpcEvent) => void,
 ): Promise<UnlistenFn> {
   let ch: BroadcastChannel | null = null;
   if (typeof BroadcastChannel !== 'undefined') {
     ch = new BroadcastChannel(BROWSER_CHANNEL);
     ch.onmessage = (ev) => {
       if (ev.data && typeof ev.data === 'object') {
-        handler(ev.data as BuddyIpcEvent);
+        handler(ev.data as CompanionIpcEvent);
       }
     };
   }
 
   if (isTauriRuntime()) {
-    const unlistenTauri = await listen<BuddyIpcEvent>('buddy-event', (ev) => {
+    const unlistenTauri = await listen<CompanionIpcEvent>('buddy-event', (ev) => {
       handler(ev.payload);
     });
     return () => {

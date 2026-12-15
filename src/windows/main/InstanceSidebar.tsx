@@ -210,7 +210,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
                   >
                     <span
                       style={{ backgroundColor: plugin.iconBg, color: plugin.iconFg }}
-                      className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-[5px] font-mono-tabular text-[9px] font-semibold"
+                      className="grid h-[20px] w-[20px] shrink-0 place-items-center rounded-[5px] font-mono-tabular text-[10px] font-semibold"
                     >
                       {plugin.monogram}
                     </span>
@@ -225,9 +225,13 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     );
   }
 
-  // 2. Clean, scalable 43-DCC Gateway Context Drawer for `files` view, active DCC setup cards,
-  // or the mobile workstation tab. Primary chat sidebar is rendered by WorkspaceModeSidebar.
-  if (!forceGatewayDrawer && (sidebarCollapsed || (railView !== 'files' && !dccSetupTargetId))) {
+  // 2. Clean, scalable 43-DCC Gateway Context Drawer for `files` view (except studio unified sidebar),
+  // active DCC setup cards, or the mobile workstation tab. Primary chat sidebar is rendered by WorkspaceModeSidebar.
+  if (
+    !forceGatewayDrawer &&
+    (sidebarCollapsed ||
+      (!dccSetupTargetId && (railView !== 'files' || workspaceMode === 'studio')))
+  ) {
     return null;
   }
 
@@ -297,7 +301,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
             value={dccFilter}
             onChange={(e) => setDccFilter(e.target.value)}
             placeholder="筛选在线实例或 43 款 DCC…"
-            className="w-full bg-transparent text-[11.5px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)]"
+            className="h-[22px] w-full bg-transparent text-[11.5px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)]"
           />
         </div>
       </div>

@@ -12,6 +12,27 @@ use crate::sidecar::{
 };
 use crate::tray;
 
+/// Only the main workbench can publish display defaults. Native Assistant
+/// panels cannot invoke this command or modify their execution permissions.
+#[tauri::command]
+pub async fn sync_assistant_preferences(
+    webview: tauri::Webview,
+    preferences: serde_json::Value,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Assistant defaults belong to the main workbench".into());
+    }
+    #[cfg(windows)]
+    {
+        dcc_mcp_desktop::embedded_assistant::preferences::publish(preferences).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = preferences;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GatewayRuntimeStatus {
     pub sidecar: SidecarStatus,
@@ -145,6 +166,17 @@ pub async fn query_buddy_snapshot(
     tauri::async_runtime::spawn_blocking(move || manager.query_snapshot(session))
         .await
         .map_err(|error| format!("Buddy snapshot query failed to join: {error}"))?
+}
+
+#[tauri::command]
+pub async fn emit_buddy_daemon_event(
+    manager: State<'_, Arc<BuddySidecarManager<Wry>>>,
+    event: agent_buddy_protocol::BuddyEvent,
+) -> Result<bool, String> {
+    let manager = Arc::clone(manager.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.emit_daemon_event(event))
+        .await
+        .map_err(|error| format!("Buddy event emit failed to join: {error}"))?
 }
 
 #[tauri::command]
