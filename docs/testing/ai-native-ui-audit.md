@@ -34,11 +34,14 @@ Traditional E2E UI tests (hand-written Playwright/Cypress selectors per feature)
 ## Quick Usage
 
 ```bash
-# 1. Start the desktop frontend preview
-npm run dev
+# 1. One-command CI-equivalent audit (builds dist/, serves a local preview + mock CueMesh,
+#    runs headless CDP UI self-audit and Bombadil chaos invariants)
+vx just test-ai-ui-audit .audit-output
 
-# 2. Run the autonomous zero-boilerplate UI/UX audit
+# 2. Or run against an already running dev server
+npm run dev
 npm run audit:ui -- --url http://127.0.0.1:1420 --out ./.audit-output
+node scripts/bombadil-chaos-verify.mjs --url http://127.0.0.1:1420 --out ./.audit-output/bombadil-report.json
 ```
 
 ## 5. Automated Voice Call Testing & StageCut Audio-Visual Recording

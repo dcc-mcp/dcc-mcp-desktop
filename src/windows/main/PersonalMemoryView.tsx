@@ -78,8 +78,8 @@ export function PersonalMemoryView() {
 
   useEffect(() => {
     if (selectedFilePath === 'MEMORY.md' && personalMemory) {
-      setEditorText(personalMemory.memory_md);
-      setEditorHash(personalMemory.hash);
+      setEditorText(personalMemory.memory_md ?? '');
+      setEditorHash(personalMemory.hash ?? '');
     }
   }, [selectedFilePath, personalMemory]);
 
@@ -336,12 +336,12 @@ export function PersonalMemoryView() {
                 { id: 'core', label: '核心索引 (MEMORY.md)', icon: BookOpen },
                 {
                   id: 'topics',
-                  label: `专题节点 (${personalMemory?.topics.length ?? 0})`,
+                  label: `专题节点 (${personalMemory?.topics?.length ?? 0})`,
                   icon: Layers,
                 },
                 {
                   id: 'rollouts',
-                  label: `两阶段分集与日志 (${personalMemory?.episodes.length ?? 0})`,
+                  label: `两阶段分集与日志 (${personalMemory?.episodes?.length ?? 0})`,
                   icon: Clock,
                 },
                 {

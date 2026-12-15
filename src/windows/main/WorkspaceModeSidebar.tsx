@@ -2300,7 +2300,7 @@ function EngineeringSidebar({
               <FileDiff size={15} strokeWidth={1.65} className="shrink-0 opacity-85" />
               <span className="truncate">代码审查</span>
             </span>
-            {gitDiff && gitDiff.files.length > 0 && (
+            {gitDiff && Array.isArray(gitDiff.files) && gitDiff.files.length > 0 && (
               <span className="inline-flex shrink-0 items-center gap-1 font-mono-tabular text-[10.5px]">
                 <span className="text-[var(--dcc-connected)]">+{gitDiff.totalAdded}</span>
                 <span className="text-[var(--dcc-failed)]">-{gitDiff.totalRemoved}</span>

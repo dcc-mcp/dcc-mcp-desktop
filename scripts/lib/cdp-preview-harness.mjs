@@ -1,0 +1,329 @@
+#!/usr/bin/env node
+/**
+ * Shared cross-platform, zero-dependency Chromium/Edge CDP + static dist preview harness
+ * for AI-native UI audit and Bombadil chaos invariant verification in local & GitHub Actions CI.
+ */
+
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.woff2': 'font/woff2',
+};
+
+export function findBrowserBinary() {
+  const envBin = process.env.CHROME_BIN || process.env.CHROMIUM_BIN || process.env.EDGE_BIN;
+  if (envBin && fs.existsSync(envBin)) return envBin;
+
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+        ]
+      : process.platform === 'darwin'
+        ? [
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+            '/Applications/Chromium.app/Contents/MacOS/Chromium',
+            '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+          ]
+        : [
+            '/usr/bin/google-chrome',
+            '/usr/bin/google-chrome-stable',
+            '/usr/bin/chromium',
+            '/usr/bin/chromium-browser',
+            '/snap/bin/chromium',
+            '/usr/bin/microsoft-edge',
+          ];
+
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+
+  if (process.platform !== 'win32') {
+    for (const cmd of ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge']) {
+      try {
+        const resolved = execFileSync('which', [cmd], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+        if (resolved && fs.existsSync(resolved)) return resolved;
+      } catch {
+        // continue
+      }
+    }
+  }
+  return null;
+}
+
+export async function startDistPreviewServer(distDir = path.resolve(process.cwd(), 'dist')) {
+  const resolvedDist = path.resolve(distDir);
+  if (!fs.existsSync(path.join(resolvedDist, 'index.html'))) {
+    throw new Error(`dist/index.html not found at ${resolvedDist}. Run \`npm run build\` first.`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const sessions = [
+    {
+      id: 'personal_voxy-lead',
+      agent_id: 'voxy-lead',
+      title: 'DCC Buddy · Personal Agent',
+      pinned: true,
+      updated_at: nowIso,
+    },
+  ];
+
+  const sendJson = (req, res, payload, status = 200) => {
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': req.headers.origin || '*',
+      'Access-Control-Allow-Credentials': 'true',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || 'Content-Type, Authorization',
+    });
+    res.end(JSON.stringify(payload));
+  };
+
+  const server = http.createServer((req, res) => {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': req.headers.origin || '*',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || 'Content-Type, Authorization',
+      });
+      res.end();
+      return;
+    }
+
+    const u = new URL(req.url || '/', 'http://127.0.0.1');
+    const p = u.pathname;
+
+    if (p === '/health' || p === '/api/health') return sendJson(req, res, { status: 'ok', service: 'cuemesh', version: '0.4.2' });
+    if (p === '/api/v1/runtime') return sendJson(req, res, { product: 'cuemesh', status: 'ok', api_version: '1', version: '0.4.2' });
+    if (p === '/api/v1/gateway') return sendJson(req, res, { status: 'ok', version: '0.22.5', online: true });
+    if (p === '/api/v1/agents') {
+      return sendJson(req, res, {
+        agents: [{ id: 'voxy-lead', name: 'DCC Buddy', avatar: 'fold', role: 'lead', online: true }],
+      });
+    }
+    if (p === '/api/v1/sessions') return sendJson(req, res, { sessions });
+    if (p === '/api/v1/personal/voxy-lead/timeline') {
+      return sendJson(req, res, {
+        identity_name: 'DCC Buddy',
+        session: sessions[0],
+        messages: [],
+        total_messages: 0,
+        has_more: false,
+        event_cursor: 0,
+        episodes: [],
+      });
+    }
+    if (p === '/api/v1/personal/voxy-lead/lanes') return sendJson(req, res, { active: [], recent: [] });
+    if (p === '/api/v1/personal/voxy-lead/memory') {
+      return sendJson(req, res, {
+        workspace_path: '~/.dcc-buddy/memory',
+        memory_md: '# DCC Buddy Memory\n\n- Active profile: Studio Pipeline\n',
+        hash: 'mock-hash-v1',
+        topics: [],
+        episodes: [],
+        logs: [],
+        gauge: { used_bytes: 128, max_bytes: 65536, ratio: 0.002 },
+      });
+    }
+    if (p === '/api/workspace/git-diff') {
+      return sendJson(req, res, { files: [], totalAdded: 0, totalRemoved: 0 });
+    }
+    if (p === '/api/live/dccs') return sendJson(req, res, []);
+    if (p === '/api/v1/artifacts/events' || p === '/api/v1/surface/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+      res.write(': ok\n\n');
+      req.on('close', () => res.end());
+      return;
+    }
+    if (p.startsWith('/api/')) {
+      return sendJson(req, res, { ok: true, items: [], instances: [], artifacts: [], tasks: [], schedules: [], approvals: [], events: [], messages: [] });
+    }
+
+    const rel = decodeURIComponent(p === '/' ? '/index.html' : p);
+    let target = path.join(resolvedDist, rel);
+    if (!target.startsWith(resolvedDist) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+      target = path.join(resolvedDist, 'index.html');
+    }
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[path.extname(target).toLowerCase()] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+    });
+    fs.createReadStream(target).pipe(res);
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  const port = typeof addr === 'object' && addr ? addr.port : 0;
+  const origin = `http://127.0.0.1:${port}`;
+  return {
+    origin,
+    url: `${origin}/?cuemesh=${encodeURIComponent(origin)}`,
+    close: () =>
+      new Promise((resolve) => {
+        const timer = setTimeout(resolve, 1500);
+        timer.unref?.();
+        server.close(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+        server.closeIdleConnections?.();
+        server.closeAllConnections?.();
+      }),
+  };
+}
+
+async function waitForJson(url, timeoutMs = 20000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return await res.json();
+    } catch {
+      // retry
+    }
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+export class CdpSession {
+  constructor(wsUrl, { onException } = {}) {
+    this.ws = new WebSocket(wsUrl);
+    this.nextId = 1;
+    this.pending = new Map();
+    this.ready = new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', reject, { once: true });
+    });
+    this.ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.method === 'Runtime.exceptionThrown' && onException) {
+        const details = msg.params?.exceptionDetails;
+        const raw = `${details?.url || ''} ${details?.exception?.description || ''} ${details?.text || ''}`;
+        if (!raw.includes('chrome-extension://') && !raw.includes('extension://')) {
+          onException(details);
+        }
+      }
+      if (msg.id && this.pending.has(msg.id)) {
+        const { resolve, reject } = this.pending.get(msg.id);
+        this.pending.delete(msg.id);
+        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      }
+    });
+  }
+
+  async send(method, params = {}) {
+    await this.ready;
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async evalJs(expression) {
+    const res = await this.send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.text || 'JS evaluation failed');
+    }
+    return res.result?.value;
+  }
+
+  async screenshot(outFile) {
+    const res = await this.send('Page.captureScreenshot', { format: 'png' });
+    fs.writeFileSync(outFile, Buffer.from(res.data, 'base64'));
+  }
+
+  close() {
+    try {
+      this.ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function launchHeadlessCdp({ width = 1440, height = 900, port = 9229, userDataDir, onException }) {
+  const browser = findBrowserBinary();
+  if (!browser) {
+    throw new Error('No Chromium/Chrome/Edge binary found for headless CDP verification.');
+  }
+  fs.mkdirSync(userDataDir, { recursive: true });
+  const browserArgs = [
+    '--headless=new',
+    `--remote-debugging-port=${port}`,
+    `--user-data-dir=${userDataDir}`,
+    `--window-size=${width},${height}`,
+    '--disable-gpu',
+    '--disable-extensions',
+    '--disable-component-extensions-with-background-pages',
+    '--no-first-run',
+    '--no-default-browser-check',
+  ];
+  if (process.platform === 'linux') {
+    browserArgs.push('--no-sandbox', '--disable-dev-shm-usage');
+  }
+  browserArgs.push('about:blank');
+
+  const proc = spawn(browser, browserArgs, { stdio: 'ignore' });
+  try {
+    const targets = await waitForJson(`http://127.0.0.1:${port}/json/list`);
+    const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
+    const cdp = new CdpSession(pageTarget.webSocketDebuggerUrl, { onException });
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    return {
+      browser,
+      cdp,
+      close: () => {
+        cdp.close();
+        try {
+          proc.kill();
+        } catch {
+          // ignore
+        }
+        try {
+          fs.rmSync(userDataDir, { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      },
+    };
+  } catch (err) {
+    try {
+      proc.kill();
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}

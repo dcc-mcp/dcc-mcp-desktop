@@ -2,175 +2,74 @@
 /**
  * AI-Native Zero-Boilerplate UI/UX Self-Audit Explorer (`scripts/ai-ui-audit.mjs`).
  *
- * Connects to a running DCC Buddy web/desktop preview via headless Chrome/Edge CDP
- * (zero Playwright installation required), automatically crawls workspace modes,
- * views, themes, and viewports, runs `window.__DCC_UI_AUDIT__.runFullAudit()`,
- * exports `window.__DCC_TELEMETRY__`, captures full-resolution PNGs, and emits
- * StageCut-compatible `annotations.json` for any detected visual/UX defect.
+ * Connects to a running DCC Buddy web/desktop preview (or serves `dist/` locally via
+ * `--serve-dist`) over headless Chrome/Chromium/Edge CDP with zero external dependencies,
+ * crawls key workbench views, runs `window.__DCC_UI_AUDIT__.runFullAudit()`, exports
+ * `window.__DCC_TELEMETRY__`, captures full-resolution PNGs, and emits StageCut-compatible
+ * `annotations.json` for any detected visual/UX defect.
  *
  * Usage:
- *   node scripts/ai-ui-audit.mjs --url http://127.0.0.1:1420 --out ./audit-output
+ *   node scripts/ai-ui-audit.mjs --serve-dist --out ./.audit-output
+ *   node scripts/ai-ui-audit.mjs --url http://127.0.0.1:1420 --out ./.audit-output
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { launchHeadlessCdp, startDistPreviewServer } from './lib/cdp-preview-harness.mjs';
 
 function parseArgs(argv) {
   const args = {
     url: 'http://127.0.0.1:1420',
+    serveDist: false,
+    distDir: path.resolve(process.cwd(), 'dist'),
     out: path.resolve(process.cwd(), '.audit-output'),
     width: 1280,
     height: 720,
     port: 9229,
+    failOnError: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--url' && argv[i + 1]) args.url = argv[++i];
-    else if (a === '--out' && argv[i + 1]) args.out = path.resolve(argv[++i]);
+    else if (a === '--serve-dist') args.serveDist = true;
+    else if (a === '--dist' && argv[i + 1]) {
+      args.serveDist = true;
+      args.distDir = path.resolve(argv[++i]);
+    } else if (a === '--out' && argv[i + 1]) args.out = path.resolve(argv[++i]);
     else if (a === '--width' && argv[i + 1]) args.width = Number(argv[++i]);
     else if (a === '--height' && argv[i + 1]) args.height = Number(argv[++i]);
     else if (a === '--port' && argv[i + 1]) args.port = Number(argv[++i]);
+    else if (a === '--fail-on-error') args.failOnError = true;
   }
   return args;
 }
 
-function findBrowserBinary() {
-  const candidates =
-    process.platform === 'win32'
-      ? [
-          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-          'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-          'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-          'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-        ]
-      : process.platform === 'darwin'
-        ? [
-            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
-            '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-          ]
-        : ['google-chrome', 'chromium', 'chromium-browser', 'microsoft-edge'];
-  for (const c of candidates) {
-    if (fs.existsSync(c)) return c;
-  }
-  return null;
-}
-
-async function waitForJson(url, timeoutMs = 15000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(url);
-      if (res.ok) return await res.json();
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 250));
-  }
-  throw new Error(`Timed out waiting for ${url}`);
-}
-
-class CdpSession {
-  constructor(wsUrl) {
-    this.ws = new WebSocket(wsUrl);
-    this.nextId = 1;
-    this.pending = new Map();
-    this.ready = new Promise((resolve, reject) => {
-      this.ws.addEventListener('open', resolve, { once: true });
-      this.ws.addEventListener('error', reject, { once: true });
-    });
-    this.ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(String(ev.data));
-      if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
-        this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
-        else resolve(msg.result);
-      }
-    });
-  }
-
-  async send(method, params = {}) {
-    await this.ready;
-    const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
-  }
-
-  async evalJs(expression) {
-    const res = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise: true,
-      returnByValue: true,
-    });
-    if (res.exceptionDetails) {
-      throw new Error(res.exceptionDetails.text || 'JS evaluation failed');
-    }
-    return res.result?.value;
-  }
-
-  async screenshot(outFile) {
-    const res = await this.send('Page.captureScreenshot', { format: 'png' });
-    fs.writeFileSync(outFile, Buffer.from(res.data, 'base64'));
-  }
-
-  close() {
-    try {
-      this.ws.close();
-    } catch {
-      // ignore
-    }
-  }
-}
-
 async function main() {
   const args = parseArgs(process.argv.slice(2));
-  const browser = findBrowserBinary();
-  if (!browser) {
-    console.error('No Chromium/Edge binary found for CDP audit.');
-    process.exit(1);
-  }
-
   fs.mkdirSync(args.out, { recursive: true });
-  const userDataDir = path.join(args.out, '.cdp-profile');
-  fs.mkdirSync(userDataDir, { recursive: true });
 
-  const proc = spawn(
-    browser,
-    [
-      '--headless=new',
-      `--remote-debugging-port=${args.port}`,
-      `--user-data-dir=${userDataDir}`,
-      `--window-size=${args.width},${args.height}`,
-      '--disable-gpu',
-      '--no-first-run',
-      '--no-default-browser-check',
-      'about:blank',
-    ],
-    { stdio: 'ignore' },
-  );
+  const previewServer = args.serveDist ? await startDistPreviewServer(args.distDir) : null;
+  const targetUrl = previewServer ? previewServer.url : args.url;
+  const userDataDir = path.join(args.out, '.cdp-audit-profile');
+  const pageErrors = [];
 
-  let cdp = null;
+  let session = null;
   try {
-    const targets = await waitForJson(`http://127.0.0.1:${args.port}/json/list`);
-    const pageTarget = targets.find((t) => t.type === 'page') || targets[0];
-    cdp = new CdpSession(pageTarget.webSocketDebuggerUrl);
-
-    await cdp.send('Page.enable');
-    await cdp.send('Runtime.enable');
-    await cdp.send('Emulation.setDeviceMetricsOverride', {
+    session = await launchHeadlessCdp({
       width: args.width,
       height: args.height,
-      deviceScaleFactor: 1,
-      mobile: false,
+      port: args.port,
+      userDataDir,
+      onException: (details) => {
+        pageErrors.push(details?.exception?.description || details?.text || 'Uncaught exception');
+      },
     });
+    const { cdp } = session;
 
-    await cdp.send('Page.navigate', { url: args.url });
+    await cdp.send('Page.navigate', { url: targetUrl });
 
     // Wait for both __DCC_UI_AUDIT__ and the mounted personal workbench shell
-    for (let i = 0; i < 50; i += 1) {
+    for (let i = 0; i < 60; i += 1) {
       const ready = await cdp.evalJs(
         'Boolean(window.__DCC_UI_AUDIT__ && document.querySelector(".dcc-personal-workbench"))',
       );
@@ -184,21 +83,24 @@ async function main() {
       { id: '02-feed-view', label: 'Feed View', clickTexts: ['灵感动态'] },
       { id: '03-memory-view', label: 'Memory View', clickTexts: ['互通记忆'] },
       { id: '04-automations-view', label: 'Automations View', clickTexts: ['日程与触发'] },
-      { id: '05-plugins-view', label: 'Plugins & Gateway View', clickTexts: ['工具与插件'] },
-      { id: '06-back-home', label: 'Back to Home', clickTexts: ['自定义', '主对话'] },
+      { id: '05-plugins-view', label: 'Plugins & Gateway View', clickTexts: ['插件与网关', '工具与插件'] },
+      { id: '06-back-home', label: 'Back to Home', clickTexts: ['返回主对话', '主对话'] },
     ];
 
     const results = [];
     for (const sc of scenarios) {
       for (const clickText of sc.clickTexts) {
-        await cdp.evalJs(`(() => {
+        const clicked = await cdp.evalJs(`(() => {
           const btn = Array.from(document.querySelectorAll('button')).find(
-            (b) => (b.textContent || '').trim().includes(${JSON.stringify(clickText)})
+            (b) => (b.textContent || '').trim().includes(${JSON.stringify(clickText)}) || (b.title || '').includes(${JSON.stringify(clickText)})
           );
           if (btn) btn.click();
           return Boolean(btn);
         })()`);
-        await new Promise((r) => setTimeout(r, 600));
+        if (clicked) {
+          await new Promise((r) => setTimeout(r, 550));
+          break;
+        }
       }
 
       const report = await cdp.evalJs(
@@ -247,9 +149,10 @@ async function main() {
       'window.__DCC_TELEMETRY__ ? JSON.parse(window.__DCC_TELEMETRY__.exportJson()) : null',
     );
 
+    const totalErrors = results.reduce((acc, r) => acc + (r.counts?.error ?? 0), 0);
     const bundle = {
       generatedAt: new Date().toISOString(),
-      targetUrl: args.url,
+      targetUrl,
       viewport: { width: args.width, height: args.height },
       overallScore:
         results.length > 0
@@ -257,6 +160,8 @@ async function main() {
               results.reduce((acc, r) => acc + (r.score ?? 100), 0) / results.length,
             )
           : 0,
+      totalErrors,
+      pageErrors,
       scenarios: results,
       telemetry,
     };
@@ -268,6 +173,8 @@ async function main() {
         {
           bundlePath,
           overallScore: bundle.overallScore,
+          totalErrors,
+          pageErrorCount: pageErrors.length,
           scenarios: results.map((r) => ({
             scenario: r.scenario,
             score: r.score,
@@ -278,14 +185,13 @@ async function main() {
         2,
       ),
     );
-  } finally {
-    cdp?.close();
-    proc.kill();
-    try {
-      fs.rmSync(userDataDir, { recursive: true, force: true });
-    } catch {
-      // ignore cleanup errors
+
+    if (pageErrors.length > 0 || (args.failOnError && totalErrors > 0)) {
+      process.exitCode = 1;
     }
+  } finally {
+    session?.close();
+    if (previewServer) await previewServer.close();
   }
 }
 

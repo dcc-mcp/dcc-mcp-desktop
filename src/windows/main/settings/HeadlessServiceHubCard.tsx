@@ -108,6 +108,9 @@ export function HeadlessServiceHubCard() {
       });
       await refresh();
       showToast('✓ 已完成 WorkBuddy → DCC Buddy Headless MCP 跨 Agent 联调');
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      showToast(`Headless MCP 服务暂不可达（${endpoint}）：${reason}`);
     } finally {
       setProbing(false);
     }
