@@ -2090,6 +2090,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               <div className="relative shrink-0">
                 <button
                   type="button"
+                  data-testid="composer-skin-btn"
                   onClick={() => {
                     setSkinPopoverOpen((v) => !v);
                     setPlusMenuOpen(false);
