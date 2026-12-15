@@ -2027,10 +2027,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       stepped.entry.threadId !== get().activeThreadId &&
       get().threads.some((t) => t.id === stepped.entry.threadId)
     ) {
-      const idxBefore = stepped.state.index;
-      const entriesBefore = stepped.state.entries;
+      // Do not restore the pre-load snapshot: selectThread's own nav push is a
+      // no-op here, and an older completion must not overwrite newer navigation.
       await get().selectThread(stepped.entry.threadId);
-      set({ navHistory: entriesBefore, navHistoryIndex: idxBefore });
     }
   },
 
@@ -2049,10 +2048,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       stepped.entry.threadId !== get().activeThreadId &&
       get().threads.some((t) => t.id === stepped.entry.threadId)
     ) {
-      const idxBefore = stepped.state.index;
-      const entriesBefore = stepped.state.entries;
+      // Do not restore the pre-load snapshot: selectThread's own nav push is a
+      // no-op here, and an older completion must not overwrite newer navigation.
       await get().selectThread(stepped.entry.threadId);
-      set({ navHistory: entriesBefore, navHistoryIndex: idxBefore });
     }
   },
 
