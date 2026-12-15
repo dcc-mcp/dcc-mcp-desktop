@@ -2,7 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    # Include the stacked feature branch so stacked PRs targeting it (e.g. the
+    # AI-native UI audit chain) actually run these gates before merging to main.
+    branches: [main, feat/dcc-buddy-60fps-viewport-and-studio-ux]
   push:
     branches: [main]
 
