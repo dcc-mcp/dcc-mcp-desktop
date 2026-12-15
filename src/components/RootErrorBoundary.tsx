@@ -191,6 +191,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
             {!compact && (
               <button
                 type="button"
+                data-testid="root-error-boundary-copy"
                 onClick={() => void this.handleCopyDiagnostics()}
                 className="inline-flex h-[32px] shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-divider)] bg-transparent px-3 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
               >
@@ -199,6 +200,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
             )}
             <button
               type="button"
+              data-testid="root-error-boundary-retry"
               onClick={this.handleReset}
               className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-elevated)] font-medium text-[var(--dcc-text)] hover:opacity-90 ${
                 compact ? 'h-[26px] px-2.5 text-[11px]' : 'h-[32px] px-3.5 text-[12px]'
@@ -208,6 +210,7 @@ export class RootErrorBoundary extends Component<RootErrorBoundaryProps, RootErr
             </button>
             <button
               type="button"
+              data-testid="root-error-boundary-reload"
               onClick={this.handleReload}
               className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 ${
                 compact ? 'h-[26px] px-2.5 text-[11px]' : 'h-[32px] px-3.5 text-[12px]'
