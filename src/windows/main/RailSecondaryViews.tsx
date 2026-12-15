@@ -66,8 +66,8 @@ export function RailSecondaryView() {
     return (
       <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] p-4 sm:p-6">
         <div className="mx-auto max-w-[900px] space-y-6">
-          <div className="flex items-start justify-between gap-4">
-            <div>
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
               <h1 className="text-[19px] font-semibold text-[var(--dcc-text)]">
                 实时场景模型跳转（dcc://）与工作区资产
               </h1>
@@ -78,26 +78,26 @@ export function RailSecondaryView() {
             <button
               type="button"
               onClick={() => void refreshSceneOutliner(sceneOutlinerDcc)}
-              className="inline-flex h-[32px] items-center gap-1.5 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[12px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+              className="inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[12px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
             >
-              <RefreshCw size={13} />
+              <RefreshCw size={13} className="shrink-0" />
               <span>刷新场景物体</span>
             </button>
           </div>
 
-          <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
+          <section className="space-y-3 overflow-hidden rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--dcc-text)]">
-                <Layers size={15} className="text-[var(--dcc-secondary)]" />
-                <span>在线软件场景大纲（点击即跳转高亮选中）</span>
+              <div className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-[var(--dcc-text)]">
+                <Layers size={15} className="shrink-0 text-[var(--dcc-secondary)]" />
+                <span className="truncate">在线软件场景大纲（点击即跳转高亮选中）</span>
               </div>
-              <div className="flex gap-1.5">
+              <div className="flex flex-wrap gap-1.5">
                 {instances.map((inst) => (
                   <button
                     key={inst.id}
                     type="button"
                     onClick={() => void refreshSceneOutliner(inst.dccApp)}
-                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] ${
+                    className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11.5px] ${
                       sceneOutlinerDcc === inst.dccApp
                         ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                         : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
@@ -115,19 +115,25 @@ export function RailSecondaryView() {
                 当前 {sceneOutlinerDcc.toUpperCase()} 场景中暂无可枚举对象
               </div>
             ) : (
-              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(168px,1fr))] gap-2">
                 {sceneOutlinerObjects.slice(0, 24).map((obj) => (
                   <button
                     key={obj.uri}
                     type="button"
                     onClick={() => void triggerDccDeepLink(obj.uri)}
-                    className="group flex items-center justify-between gap-2 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                    className="group flex min-w-0 items-center justify-between gap-2 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
                   >
                     <div className="min-w-0">
-                      <div className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)] group-hover:text-[var(--dcc-link)]">
+                      <div
+                        title={obj.name}
+                        className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)] group-hover:text-[var(--dcc-link)]"
+                      >
                         {obj.name}
                       </div>
-                      <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                      <div
+                        title={obj.uri}
+                        className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]"
+                      >
                         {obj.uri}
                       </div>
                     </div>
@@ -146,28 +152,28 @@ export function RailSecondaryView() {
               {workspaceFiles.slice(0, 32).map((f) => (
                 <div
                   key={f.path}
-                  className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-2.5"
+                  className="flex min-w-0 items-center justify-between gap-3 overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5"
                 >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <FileCode2 size={17} className="shrink-0 text-[var(--dcc-link)]" />
-                    <div className="min-w-0">
-                      <div className="truncate font-mono-tabular text-[13px] font-medium text-[var(--dcc-text)]">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <FileCode2 size={16} className="shrink-0 text-[var(--dcc-link)]" />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-mono-tabular text-[12.5px] font-medium text-[var(--dcc-text)]">
                         {f.relativePath}
                       </div>
-                      <div className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+                      <div className="truncate font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
                         {(f.sizeBytes / 1024).toFixed(1)} KB · {f.language}
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
                         void openFileInRightPane(f.path, f.name);
                         setRailView('home');
                       }}
-                      className="rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1 text-[12px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+                      className="shrink-0 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                     >
                       {t('views.viewCode')}
                     </button>
@@ -177,7 +183,7 @@ export function RailSecondaryView() {
                         void attachWorkspaceFile(f);
                         setRailView('home');
                       }}
-                      className="rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 py-1 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+                      className="shrink-0 whitespace-nowrap rounded-[8px] bg-[var(--dcc-ink-btn)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
                     >
                       {t('views.attachFile')}
                     </button>

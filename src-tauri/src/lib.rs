@@ -45,9 +45,13 @@ pub fn parse_gateway_port(value: Option<&str>) -> Result<u16, String> {
         })
 }
 
-pub fn resolve_cuemesh_home() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("CUEMESH_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(explicit);
+/// Resolve the canonical DCC Buddy data root (`DCC_BUDDY_HOME` -> `DCC_BUDDY_DATA_DIR` -> `~/.dcc-buddy`).
+/// Subsystems keep isolated subdirectories underneath (`cuemesh/`, `feed/`, `profiles/`, `logs/`, `artifacts/`).
+pub fn resolve_dcc_buddy_home() -> PathBuf {
+    for key in ["DCC_BUDDY_HOME", "DCC_BUDDY_DATA_DIR"] {
+        if let Some(explicit) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+            return PathBuf::from(explicit);
+        }
     }
     let home = if cfg!(windows) {
         std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
@@ -57,7 +61,13 @@ pub fn resolve_cuemesh_home() -> PathBuf {
     home.map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join(".dcc-buddy")
-        .join("cuemesh")
+}
+
+pub fn resolve_cuemesh_home() -> PathBuf {
+    if let Some(explicit) = std::env::var_os("CUEMESH_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(explicit);
+    }
+    resolve_dcc_buddy_home().join("cuemesh")
 }
 
 /// Resolve a program name the way a shell would. On Windows `codex` is usually a

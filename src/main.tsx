@@ -1,6 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { resolveWorkbenchEntrySurface, setDesktopCueMeshOrigin } from './platform/platformAdapter';
+import { installTelemetryBridge } from './lib/telemetryLogger';
+import { installUiAuditBridge } from './lib/uiAuditRuntime';
+import { installAppContractBridge } from './lib/appContract';
+
+installTelemetryBridge();
+installUiAuditBridge();
+installAppContractBridge();
 
 const navigationMs = () => Math.round(performance.now());
 const entryMs = navigationMs();

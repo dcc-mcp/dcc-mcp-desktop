@@ -27,7 +27,7 @@ agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", rev
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["admin-persist-sqlite"] }
 dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", rev = "b4a43959623d0e74b9e644834e7be4de170edea8", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
 hmac = "0.12"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -45,6 +45,7 @@ uuid = { version = "1", features = ["v4"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+windows-capture = "2.0.1"
 windows-core = "0.62"
 winreg = "0.56"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_LibraryLoader", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

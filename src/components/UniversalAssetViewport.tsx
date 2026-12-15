@@ -989,7 +989,7 @@ export function UniversalAssetViewport({
             srcDoc={!file.mediaUrl ? file.content : undefined}
             title={file.name}
             sandbox="allow-scripts allow-same-origin"
-            className="h-full w-full flex-1 border-0 bg-white"
+            className="h-full w-full flex-1 border-0 bg-[var(--dcc-canvas)]"
           />
         )}
       </div>

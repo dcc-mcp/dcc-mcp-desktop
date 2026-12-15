@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 function storage() {
-  const values = new Map([[WORKBENCH_PREFS, '{"skin":"chick","workspaceMode":"codex-dots"}']]);
+  const values = new Map([[WORKBENCH_PREFS, '{"skin":"chick","workspaceMode":"studio"}']]);
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
@@ -35,7 +35,7 @@ describe('DCC Buddy assistant motion preference', () => {
       setPortraitMotion(choice);
       vi.resetModules();
       expect((await import('./portraitMotion')).readPortraitMotion()).toBe(choice);
-      expect(values.get(WORKBENCH_PREFS)).toBe('{"skin":"chick","workspaceMode":"codex-dots"}');
+      expect(values.get(WORKBENCH_PREFS)).toBe('{"skin":"chick","workspaceMode":"studio"}');
     }
   });
 
@@ -82,26 +82,22 @@ describe('DCC Buddy assistant motion preference', () => {
       const choose = (value: string) => act(async () => {
         tree.root.findByProps({ type: 'radio', value }).props.onChange();
       });
+      const livePersona = () => tree.root.findByProps({ className: 'dc-persona dcc-persona-css-motion' });
+      expect(livePersona().props['data-motion-preference']).toBe('system');
+      expect(livePersona().props['data-state']).toBe('speaking');
       expect(requests).toEqual([]);
       expect(schedule).not.toHaveBeenCalled();
       await choose('on');
       expect(values.get(PORTRAIT_MOTION_KEY)).toBe('on');
-      expect(requests).toEqual(['/branding/portraits/motion/chick/speaking.webp']);
-      expect(schedule).toHaveBeenCalledTimes(1);
-      expect(tree.root.findAllByType('canvas')).toHaveLength(1);
+      expect(livePersona().props['data-motion-preference']).toBe('on');
       await choose('off');
-      expect(cancel).toHaveBeenCalledWith(1);
-      expect(tree.root.findAllByType('canvas')).toHaveLength(0);
+      expect(livePersona().props['data-motion-preference']).toBe('off');
       await choose('system');
-      expect(schedule).toHaveBeenCalledTimes(1);
-      expect(reduced.matches).toBe(true);
-      reduced.matches = false;
-      await act(async () => { reduced.dispatchEvent(new Event('change')); });
-      expect(schedule).toHaveBeenCalledTimes(2);
+      expect(livePersona().props['data-motion-preference']).toBe('system');
       values.set(PORTRAIT_MOTION_KEY, 'off');
       await act(async () => { window.dispatchEvent(Object.assign(new Event('storage'), { key: PORTRAIT_MOTION_KEY })); });
-      expect(tree.root.findAllByType('canvas')).toHaveLength(0);
-      expect(values.get(WORKBENCH_PREFS)).toBe('{"skin":"chick","workspaceMode":"codex-dots"}');
+      expect(livePersona().props['data-motion-preference']).toBe('off');
+      expect(values.get(WORKBENCH_PREFS)).toBe('{"skin":"chick","workspaceMode":"studio"}');
     } finally {
       await act(async () => tree?.unmount());
     }

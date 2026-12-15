@@ -3,13 +3,20 @@
 //! Zero iframe `X-Frame-Options` restrictions, shared persistent profile cookies, full WebGL/media.
 
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "windows")]
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+#[cfg(target_os = "windows")]
+use std::time::Duration;
 use tauri::webview::{Color, WebviewBuilder};
 #[cfg(target_os = "windows")]
 use tauri::Emitter;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, Wry};
+
+static AGENT_OP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const EMBEDDED_BROWSER_LABEL: &str = "embedded_standard_browser";
 /// Fixed UUID (`dcc-embed-browser-store`) identifying the embedded browser's own
@@ -65,6 +72,26 @@ pub struct EmbeddedBrowserState {
     last_url: Mutex<String>,
     last_theme: Mutex<String>,
     last_bounds: Mutex<Option<(i32, i32, i32, i32)>>,
+    #[cfg(target_os = "windows")]
+    pending_agent_ops: Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EmbeddedBrowserAgentOp {
+    pub action: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub selector: Option<String>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub delta_y: Option<f64>,
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[cfg(target_os = "windows")]
@@ -118,9 +145,20 @@ fn attach_comment_bridge(webview: &tauri::Webview<Wry>, app: AppHandle<Wry>) {
             if args.TryGetWebMessageAsString(&mut raw).is_ok() && !raw.is_null() {
                 let text = take_pwstr(raw);
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                    if val.get("type").and_then(|v| v.as_str()) == Some("dcc-browser-comment") {
+                    let msg_type = val.get("type").and_then(|v| v.as_str());
+                    if msg_type == Some("dcc-browser-comment") {
                         if let Ok(payload) = serde_json::from_value::<BrowserElementCommentPayload>(val) {
                             let _ = app_msg.emit(BROWSER_ELEMENT_COMMENT_EVENT, payload);
+                        }
+                    } else if msg_type == Some("dcc-browser-agent-result") {
+                        if let Some(op_id) = val.get("opId").and_then(|v| v.as_str()) {
+                            if let Some(st) = app_msg.try_state::<EmbeddedBrowserState>() {
+                                if let Ok(mut pending) = st.pending_agent_ops.lock() {
+                                    if let Some(tx) = pending.remove(op_id) {
+                                        let _ = tx.send(val);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1027,6 +1065,186 @@ pub async fn embedded_browser_action(app: AppHandle<Wry>, action: String) -> Res
         .map_err(|error| format!("browser action '{action}' failed: {error}"))
 }
 
+/// Executes a structured Agent automation operation inside the native embedded browser
+/// (`navigate`, `click`, `fill`, `press`, `scroll`, `highlight`, `extract`, `status`) with
+/// visible in-page Agent Buddy visual target feedback and verified DOM readback.
+#[tauri::command]
+pub async fn embedded_browser_agent_op(
+    app: AppHandle<Wry>,
+    op: EmbeddedBrowserAgentOp,
+) -> Result<serde_json::Value, String> {
+    let Some(webview) = app.get_webview(EMBEDDED_BROWSER_LABEL) else {
+        return Ok(serde_json::json!({
+            "ok": false,
+            "action": op.action,
+            "error": "embedded_standard_browser is not mounted"
+        }));
+    };
+
+    if op.action == "navigate" {
+        let target = op.url.as_deref().unwrap_or("").trim();
+        if target.is_empty() {
+            return Ok(serde_json::json!({
+                "ok": false,
+                "action": "navigate",
+                "error": "url is required"
+            }));
+        }
+        let normalized = if target.starts_with("http://")
+            || target.starts_with("https://")
+            || target.starts_with("about:")
+        {
+            target.to_string()
+        } else {
+            format!("https://{target}")
+        };
+        let parsed = Url::parse(&normalized)
+            .map_err(|error| format!("invalid embedded browser url: {error}"))?;
+        webview
+            .navigate(parsed)
+            .map_err(|error| format!("embedded browser navigate failed: {error}"))?;
+        if let Some(st) = app.try_state::<EmbeddedBrowserState>() {
+            if let Ok(mut guard) = st.last_url.lock() {
+                *guard = normalized.clone();
+            }
+        }
+        return Ok(serde_json::json!({
+            "ok": true,
+            "action": "navigate",
+            "url": normalized
+        }));
+    }
+
+    let op_id = format!("bop_{}", AGENT_OP_SEQ.fetch_add(1, Ordering::Relaxed));
+    let op_json = serde_json::to_string(&op).unwrap_or_else(|_| "{}".to_string());
+    let op_id_json = serde_json::to_string(&op_id).unwrap_or_else(|_| "\"\"".to_string());
+
+    let script = format!(
+        r#"(function(){{
+  const op = {op_json};
+  const opId = {op_id_json};
+  const post = (payload) => {{
+    try {{
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {{
+        window.chrome.webview.postMessage(JSON.stringify(Object.assign({{ type: 'dcc-browser-agent-result', opId }}, payload)));
+      }}
+    }} catch (_e) {{}}
+  }};
+  const showBuddyCue = (el, label) => {{
+    try {{
+      if (!el || !el.getBoundingClientRect) return;
+      el.scrollIntoView({{ behavior: 'instant', block: 'center' }});
+      const r = el.getBoundingClientRect();
+      const ring = document.createElement('div');
+      ring.setAttribute('data-dcc-agent-cue', 'true');
+      ring.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #16B9E6;background:rgba(22,185,230,0.14);border-radius:6px;transition:opacity 320ms ease;';
+      ring.style.left = Math.max(0, r.left - 3) + 'px';
+      ring.style.top = Math.max(0, r.top - 3) + 'px';
+      ring.style.width = Math.max(12, r.width + 6) + 'px';
+      ring.style.height = Math.max(12, r.height + 6) + 'px';
+      const tag = document.createElement('div');
+      tag.textContent = label || 'DCC Buddy';
+      tag.style.cssText = 'position:absolute;top:-24px;left:0;background:#111318;color:#f4f4f5;border:1px solid #16B9E6;border-radius:999px;padding:1px 8px;font:600 11px/1.5 -apple-system,Segoe UI,sans-serif;white-space:nowrap;';
+      ring.appendChild(tag);
+      document.documentElement.appendChild(ring);
+      setTimeout(() => {{ ring.style.opacity = '0'; }}, 950);
+      setTimeout(() => {{ ring.remove(); }}, 1350);
+    }} catch (_e) {{}}
+  }};
+  try {{
+    const action = op.action || 'status';
+    const sel = op.selector || '';
+    const el = sel ? document.querySelector(sel) : null;
+    if ((action === 'click' || action === 'fill' || action === 'highlight') && !el) {{
+      post({{ ok: false, action, selector: sel, error: 'Element not found: ' + sel, url: location.href, title: document.title }});
+      return;
+    }}
+    if (action === 'click' && el) {{
+      showBuddyCue(el, op.label || 'Agent Click');
+      el.focus && el.focus();
+      el.click();
+      post({{ ok: true, action, selector: sel, tag: el.tagName, text: (el.innerText || el.textContent || '').trim().slice(0, 240), url: location.href, title: document.title }});
+      return;
+    }}
+    if (action === 'fill' && el) {{
+      showBuddyCue(el, op.label || 'Agent Type');
+      const val = op.text || '';
+      el.focus && el.focus();
+      const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      if (setter) setter.call(el, val); else el.value = val;
+      el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+      el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+      post({{ ok: true, action, selector: sel, value: el.value, url: location.href, title: document.title }});
+      return;
+    }}
+    if (action === 'press') {{
+      const target = el || document.activeElement || document.body;
+      const key = op.key || 'Enter';
+      target.dispatchEvent(new KeyboardEvent('keydown', {{ key, bubbles: true }}));
+      target.dispatchEvent(new KeyboardEvent('keyup', {{ key, bubbles: true }}));
+      post({{ ok: true, action, key, url: location.href, title: document.title }});
+      return;
+    }}
+    if (action === 'scroll') {{
+      const dy = typeof op.deltaY === 'number' ? op.deltaY : 320;
+      window.scrollBy({{ top: dy, behavior: 'instant' }});
+      post({{ ok: true, action, scrollY: Math.round(window.scrollY), scrollHeight: document.documentElement.scrollHeight, url: location.href, title: document.title }});
+      return;
+    }}
+    if (action === 'highlight' && el) {{
+      showBuddyCue(el, op.label || 'Agent Focus');
+      post({{ ok: true, action, selector: sel, url: location.href, title: document.title }});
+      return;
+    }}
+    const node = el || document.body;
+    const text = ((node && (node.innerText || node.textContent)) || '').replace(/\s+/g, ' ').trim().slice(0, 1200);
+    const headings = Array.from(document.querySelectorAll('h1,h2,h3')).slice(0, 8).map((h) => (h.textContent || '').trim()).filter(Boolean);
+    const interactiveCount = document.querySelectorAll('a,button,input,textarea,select,[role="button"]').length;
+    post({{ ok: true, action, selector: sel || null, url: location.href, title: document.title, text, headings, interactiveCount, scrollY: Math.round(window.scrollY) }});
+  }} catch (err) {{
+    post({{ ok: false, action: op.action, error: String(err && err.message ? err.message : err), url: location.href }});
+  }}
+}})();"#
+    );
+
+    #[cfg(target_os = "windows")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let state = app.state::<EmbeddedBrowserState>();
+        {
+            let mut pending = state
+                .pending_agent_ops
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            pending.insert(op_id.clone(), tx);
+        }
+        if let Err(error) = webview.eval(&script) {
+            if let Ok(mut pending) = state.pending_agent_ops.lock() {
+                pending.remove(&op_id);
+            }
+            return Err(format!("embedded browser agent eval failed: {error}"));
+        }
+        match tokio::time::timeout(Duration::from_secs(4), rx).await {
+            Ok(Ok(val)) => Ok(val),
+            _ => {
+                if let Ok(mut pending) = state.pending_agent_ops.lock() {
+                    pending.remove(&op_id);
+                }
+                Ok(agent_op_timeout_result(&op.action))
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        webview
+            .eval(&script)
+            .map_err(|error| format!("embedded browser agent eval failed: {error}"))?;
+        Ok(agent_op_unsupported_result(&op.action))
+    }
+}
+
 /// Tear down the embedded child WebView2 / WKWebView cleanly before application exit
 /// so sub-processes release `~/.dcc-buddy/browser-profile` locks cleanly.
 pub fn destroy_embedded_browser<R: tauri::Runtime>(app: &AppHandle<R>) {
@@ -1085,6 +1303,34 @@ fn clear_data_recv_result(
             Err("browsing data clear callback was lost; result is unknown".to_string())
         }
     }
+}
+
+/// Turns a timed-out embedded-browser operation readback into an explicit
+/// "result unknown" outcome. A timeout must never be reported as success:
+/// callers record success telemetry and Buddy completion from `ok`, so a false
+/// success would mark an unread operation as done.
+/// Only the Windows readback path can time out waiting on the WebView2 bridge.
+#[cfg(target_os = "windows")]
+fn agent_op_timeout_result(action: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ok": false,
+        "action": action,
+        "error": "embedded browser readback timed out; result is unknown",
+        "timedOutReadback": true
+    })
+}
+
+/// Result for an operation whose readback bridge is unavailable on the current
+/// platform. The WebView2 postMessage bridge only exists on Windows, so on
+/// macOS/Linux the operation's actual outcome cannot be inspected; report that
+/// honestly instead of claiming success.
+#[cfg(not(target_os = "windows"))]
+fn agent_op_unsupported_result(action: &str) -> serde_json::Value {
+    serde_json::json!({
+        "ok": false,
+        "action": action,
+        "error": "embedded browser agent result readback is only supported on Windows"
+    })
 }
 
 /// Clears cookies, cache and site storage of the embedded browser webview.
@@ -1273,6 +1519,10 @@ pub async fn clear_embedded_browser_data(app: AppHandle<Wry>) -> Result<bool, St
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "windows")]
+    use super::agent_op_timeout_result;
+    #[cfg(not(target_os = "windows"))]
+    use super::agent_op_unsupported_result;
     use super::{
         clear_data_recv_result, macos_version_supports_isolated_store, CLEAR_DATA_TIMEOUT,
     };
@@ -1354,5 +1604,30 @@ mod tests {
         drop(tx);
         let error = clear_data_recv_result(rx.recv_timeout(CLEAR_DATA_TIMEOUT)).unwrap_err();
         assert!(error.contains("unknown"));
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn agent_op_timeout_is_not_reported_as_success() {
+        let result = agent_op_timeout_result("extract");
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["action"], "extract");
+        assert_eq!(result["timedOutReadback"], true);
+        assert!(result["error"]
+            .as_str()
+            .map(|e| e.contains("unknown"))
+            .unwrap_or(false));
+    }
+
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn agent_op_unsupported_platform_is_not_reported_as_success() {
+        let result = agent_op_unsupported_result("status");
+        assert_eq!(result["ok"], false);
+        assert_eq!(result["action"], "status");
+        assert!(result["error"]
+            .as_str()
+            .map(|e| !e.is_empty())
+            .unwrap_or(false));
     }
 }

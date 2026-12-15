@@ -14,7 +14,7 @@ import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
 /**
  * Goals & Ongoing Autonomous Tasks Drawer
- * Shared by Muse mode (Goals) and Codex + Dots mode (Active Goals),
+ * Shared by Companion Focus mode (Goals) and Studio Workbench mode (Active Goals),
  * backed directly by CueMesh `/api/v1/personal/{id}/autonomy/tasks` and Cron automations.
  */
 export function MuseGoalsDrawer() {

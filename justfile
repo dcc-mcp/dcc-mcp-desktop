@@ -21,6 +21,12 @@ build-frontend: install
 
 test-frontend: install
     vx node --test tests/*.test.mjs
+    vx node node_modules/vitest/vitest.mjs run
+    vx node scripts/check-locales.mjs
+
+test-ai-ui-audit out=".audit-output": build-frontend
+    vx node scripts/ai-ui-audit.mjs --serve-dist --fail-on-error --out "{{out}}"
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --out "{{out}}/bombadil-report.json"
 
 test-assistant-web:
     vx python -B scripts/tests/test_stage_assistant_web.py

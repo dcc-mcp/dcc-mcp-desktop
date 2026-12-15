@@ -298,7 +298,7 @@
       (function () {
         var PREFS_KEY = 'dcc_buddy_workbench_prefs_v2';
         var LOCALE_KEY = 'dcc_buddy_locale_v1';
-        var skin = 'classic';
+        var skin = 'fold';
         var customImage;
         var supported = ['classic','fold','chick','model','rig','skin','anim','param','lookdev','code'];
         var theme = 'dark';
@@ -358,12 +358,11 @@
         var skinPill = document.getElementById('skin-pill');
         var heroSubtitle = document.getElementById('hero-subtitle');
         if (mascotSlot) {
-          var icon = new Image(52, 52);
+          var icon = new Image(54, 54);
           icon.alt = '';
+          icon.className = 'mascot-bob';
           icon.referrerPolicy = 'no-referrer';
-          var fallback = ['classic', 'fold', 'chick'].includes(skin)
-            ? '/branding/portraits/' + skin + '.webp'
-            : '/branding/voxy/' + skin + '/idle.svg';
+          var fallback = '/branding/voxy/' + skin + '/idle.svg';
           if (customImage) icon.onerror = function () { icon.onerror = null; icon.src = fallback; };
           icon.src = customImage || fallback;
           mascotSlot.replaceChildren(icon);

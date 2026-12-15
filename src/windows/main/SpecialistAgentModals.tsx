@@ -53,7 +53,7 @@ export function CreateSpecialistAgentModal() {
   const [description, setDescription] = useState('');
   const [instructions, setInstructions] = useState('');
   const [templateId, setTemplateId] = useState('dcc-main');
-  const [avatar, setAvatar] = useState<VoxySkin>('classic');
+  const [avatar, setAvatar] = useState<VoxySkin>('fold');
   const [bindPlatform, setBindPlatform] = useState<ImBotPlatform | 'none'>('none');
   const [botName, setBotName] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');

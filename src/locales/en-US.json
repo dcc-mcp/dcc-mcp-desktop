@@ -47,10 +47,10 @@
     "background": "Background tasks ({{count}})"
   },
   "personas": {
-    "classic": "Xiao L",
-    "classicDesc": "Code and debug",
-    "fold": "Xiao X",
-    "foldDesc": "Sketch and plan",
+    "classic": "Classic Voxy",
+    "classicDesc": "Cube lead for code and debug",
+    "fold": "Mochi Fold",
+    "foldDesc": "White dumpling companion for sketch and plan",
     "chick": "Xiao C",
     "chickDesc": "Listen for feedback",
     "model": "Topology Cube",

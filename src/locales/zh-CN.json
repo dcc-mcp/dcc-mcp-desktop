@@ -47,10 +47,10 @@
     "background": "后台任务（{{count}}）"
   },
   "personas": {
-    "classic": "小L",
-    "classicDesc": "写代码，查问题",
-    "fold": "小X",
-    "foldDesc": "画草图，跟进度",
+    "classic": "经典 Voxy",
+    "classicDesc": "方糖主控，写代码、查问题",
+    "fold": "白色团子",
+    "foldDesc": "折角团伙伴，画草图、跟进度",
     "chick": "小C",
     "chickDesc": "侧耳听反馈",
     "model": "拓扑方糖",

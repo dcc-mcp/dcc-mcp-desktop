@@ -1,5 +1,13 @@
 import { isVoxySkin } from '../../types/workbench';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { registerAppContractReader } from '../../lib/appContract';
+import { installEmbeddedBrowserAgentGlobal } from '../../lib/embeddedBrowserAgent';
+
+installEmbeddedBrowserAgentGlobal();
+import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { useBuddyStore } from '../../stores/useBuddyStore';
+import { configureBuddyBridgeEndpoint } from '../../lib/buddyDispatchBridge';
+import { cuemeshClient } from '../../api/cuemeshClient';
 import { useTrayPublisher } from './useTrayPublisher';
 import {
   QUICK_PANEL_SNAPSHOT_VERSION,
@@ -43,7 +51,10 @@ import {
 import { MobileConversationBar } from '../../components/mobile/MobileConversationBar';
 import { UpdateReleaseModal } from '../../components/updater/UpdateReleaseModal';
 import { WorkbenchAvatar, selectWorkbenchAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
-import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
+import {
+  normalizeWorkspaceModeId,
+  resolveEffectiveLayoutConfig,
+} from '../../config/workspaceModes';
 import { detectPlatformCapabilities, isTauriShell } from '../../platform/platformAdapter';
 import { publishConversationPreferences } from './publishConversationPreferences';
 import { isStartFreshShortcut } from '../../lib/threadLifecycle';
@@ -73,6 +84,7 @@ import { AgentBotBindingDrawer, CreateSpecialistAgentModal } from './SpecialistA
 import { ActivityRail, CustomTitlebar } from './TitlebarAndRail';
 import { WorkspaceFilePickerModal } from './WorkspaceFilePickerModal';
 import { WorkspaceModeSidebar } from './WorkspaceModeSidebar';
+import { GlobalLiveCallHost } from './GlobalLiveCallHost';
 import { useDockTheme } from '../../platform/dockTheme';
 import '../../vendor/conversation/host.css';
 
@@ -128,6 +140,7 @@ export default function MainWorkbench() {
     feedItems,
     instances,
     rightTabs,
+    activeRightTabId,
   } = useWorkbenchStore();
 
   useEffect(() => {
@@ -140,9 +153,12 @@ export default function MainWorkbench() {
   const activeAppearance = useWorkbenchAppearance(activeAgentId || leadAgentId);
   useEffect(() => { publishCompanion(); }, [leadAppearance]);
   useEffect(() => {
+    configureBuddyBridgeEndpoint(cuemeshClient.getStudioBridgeUrl() || null);
+    const stopBuddy = useBuddyStore.getState().connectBuddy();
     const reset = () => publishCompanion(true);
     window.addEventListener('pagehide', reset);
     return () => {
+      stopBuddy();
       window.removeEventListener('pagehide', reset);
       reset();
     };
@@ -203,8 +219,10 @@ export default function MainWorkbench() {
 
   useTrayPublisher(isTauriRuntime(), quickPanelSnapshot, trayFeedHeadlines);
 
-  // Responsive percentage split (0.28..0.62) + live viewport breakpoint observer across 360px..4K
-  const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.46);
+  // Responsive percentage split (0.28..0.74) + wide preview focus state
+  const [rightSplitRatio, setRightSplitRatio] = useState<number>(0.50);
+  const [rightExpandedWide, setRightExpandedWide] = useState(false);
+  const sidebarRestorableRef = useRef(false);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobilePrimaryTab>('chat');
   const [mobileThreads, setMobileThreads] = useState(false);
@@ -472,9 +490,9 @@ export default function MainWorkbench() {
             break;
           }
           case 'switch_workspace_mode': {
-            const mode = params.mode;
-            if (mode === 'muse' || mode === 'grok-bots' || mode === 'codex-dots') {
-              st.setWorkspaceMode(mode, { applyDefaults: true });
+            const normalized = normalizeWorkspaceModeId(params.mode);
+            if (normalized) {
+              st.setWorkspaceMode(normalized, { applyDefaults: true });
             }
             break;
           }
@@ -604,6 +622,22 @@ export default function MainWorkbench() {
         } else useWorkbenchStore.getState().toggleRightPane();
         return;
       }
+      if (ev.altKey && !mod && !ev.shiftKey && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
+        const targetEl = ev.target as HTMLElement | null;
+        const isEditable =
+          targetEl?.tagName === 'INPUT' ||
+          targetEl?.tagName === 'TEXTAREA' ||
+          targetEl?.isContentEditable;
+        if (!isEditable) {
+          ev.preventDefault();
+          if (ev.key === 'ArrowLeft') {
+            void useWorkbenchStore.getState().navigateBack();
+          } else {
+            void useWorkbenchStore.getState().navigateForward();
+          }
+          return;
+        }
+      }
       if (ev.key === 'Escape') {
         closeDesktopExitModal();
         const st = useWorkbenchStore.getState();
@@ -682,7 +716,7 @@ export default function MainWorkbench() {
     const onMove = (ev: MouseEvent) => {
       const vw = Math.max(800, window.innerWidth);
       const ratio = (vw - ev.clientX) / vw;
-      setRightSplitRatio(Math.max(0.28, Math.min(0.64, ratio)));
+      setRightSplitRatio(Math.max(0.28, Math.min(0.74, ratio)));
     };
     const onUp = () => setDraggingSplit(false);
     window.addEventListener('mousemove', onMove);
@@ -692,6 +726,25 @@ export default function MainWorkbench() {
       window.removeEventListener('mouseup', onUp);
     };
   }, [draggingSplit]);
+
+  const handleToggleRightExpandedWide = useCallback(() => {
+    setRightExpandedWide((prev) => {
+      const next = !prev;
+      const st = useWorkbenchStore.getState();
+      if (next) {
+        if (!st.sidebarCollapsed) {
+          sidebarRestorableRef.current = true;
+          st.toggleSidebar();
+        } else {
+          sidebarRestorableRef.current = false;
+        }
+      } else if (sidebarRestorableRef.current && st.sidebarCollapsed) {
+        sidebarRestorableRef.current = false;
+        st.toggleSidebar();
+      }
+      return next;
+    });
+  }, []);
 
   const showRightSplit =
     !rightPaneCollapsed &&
@@ -727,25 +780,88 @@ export default function MainWorkbench() {
     botDrawerAgentId || lightboxImageUrl || filePickerOpen || overlayOcclusionCount > 0,
   );
 
+  // Publish live deterministic state snapshot for Bombadil & CI invariant contracts (`window.__DCC_CONTRACT__`).
+  const overlayOccludingRef = useRef(overlayOccluding);
+  overlayOccludingRef.current = overlayOccluding;
+  useEffect(() => {
+    registerAppContractReader(() => {
+      const st = useWorkbenchStore.getState();
+      const activeTh = st.threads.find((th) => th.id === st.activeThreadId) ?? null;
+      const threadIds = new Set(st.threads.map((th) => th.id));
+      const allQueuedThreadsValid = st.queuedPrompts.every(
+        (q) => !q.threadId || threadIds.has(q.threadId),
+      );
+      const turnIds = activeTh ? activeTh.turns.map((tr) => tr.id) : [];
+      const activeTurnHasDuplicateIds = new Set(turnIds).size !== turnIds.length;
+      const activeRight = st.rightTabs.find((tb) => tb.id === st.activeRightTabId) ?? st.rightTabs[0] ?? null;
+      return {
+        workspaceMode: st.workspaceMode,
+        railView: st.railView,
+        theme: st.theme,
+        activeThreadId: st.activeThreadId,
+        activeThreadRunning: Boolean(activeTh?.running),
+        boundProjectDir: activeTh?.projectDir ?? null,
+        queuedPromptsCount: st.queuedPrompts.length,
+        allQueuedThreadsValid,
+        liveCallState: useLiveCallStore.getState().phase ?? 'idle',
+        rightPaneCollapsed: st.rightPaneCollapsed,
+        activeRightTabKind: activeRight?.kind ?? null,
+        activeRightTabDcc: activeRight?.dccApp ?? null,
+        autoFollowDccViewport: st.autoFollowDccViewport,
+        onlineDccCount: st.instances.filter((i) => i.online).length,
+        overlayOccluding: overlayOccludingRef.current,
+        activeTurnHasDuplicateIds,
+      };
+    });
+    return () => registerAppContractReader(null);
+  }, []);
+
+  const compactRailFallbackPx =
+    !host.isEmbeddedDcc && sidebarCollapsed && !showIconRail && railView !== 'settings' && railView !== 'plugins'
+      ? workspaceMode === 'grok-bots'
+        ? 56
+        : 52
+      : 0;
+  const effectiveDockedSidebarPx = showRightSplit
+    ? Math.max(198, effectiveLayout.sidebarWidthPx - 28)
+    : effectiveLayout.sidebarWidthPx;
   const dockedLeftWidth =
     railWidthPx +
+    compactRailFallbackPx +
     (primarySidebarEligible && !isSidebarOverlay
-      ? effectiveLayout.sidebarWidthPx
+      ? effectiveDockedSidebarPx
       : 0);
   const dockedProfileWidth = showDockedAgentProfile && !isProfileOverlay ? 344 : 0;
-  const minCenterBreathPx = viewportWidth >= 1200 ? 400 : 350;
+  const minCenterBreathPx = viewportWidth >= 1200 ? 340 : 300;
   const maxAllowedDockedRightPx = Math.max(
-    310,
+    320,
     viewportWidth - dockedLeftWidth - dockedProfileWidth - minCenterBreathPx - 7,
   );
+  const activeRightTab = rightTabs.find((tb) => tb.id === activeRightTabId) ?? rightTabs[0] ?? null;
+  const targetRightRatio = rightExpandedWide
+    ? 0.68
+    : activeRightTab?.kind === 'dcc-viewport'
+      ? Math.max(rightSplitRatio, 0.54)
+      : rightSplitRatio;
   const clampedDockedRightPx = Math.max(
-    310,
-    Math.min(Math.round(viewportWidth * rightSplitRatio), maxAllowedDockedRightPx),
+    320,
+    Math.min(Math.round(viewportWidth * targetRightRatio), maxAllowedDockedRightPx),
   );
 
   useEffect(() => {
     if (!mobileConversation) setMobileThreads(false);
   }, [mobileConversation]);
+
+  // Auto-collapse primary sidebar cleanly when desktop window shrinks below 900px
+  // so narrow/minimized companion windows never open with a jammed overlay drawer.
+  const prevNarrowRef = useRef<boolean>(viewportWidth < 900);
+  useEffect(() => {
+    const isNowNarrow = viewportWidth < 900;
+    if (isNowNarrow && !prevNarrowRef.current && !sidebarCollapsed && !host.isEmbeddedDcc) {
+      toggleSidebar();
+    }
+    prevNarrowRef.current = isNowNarrow;
+  }, [viewportWidth, sidebarCollapsed, host.isEmbeddedDcc, toggleSidebar]);
 
   if (isMobileHttpLayout) {
     return (
@@ -871,7 +987,12 @@ export default function MainWorkbench() {
   return (
     <div {...dock?.attributes} data-dcc-embedded={host.isEmbeddedDcc || undefined}
       data-dcc-compact={dock && viewportWidth < dock.policy.compactBelow ? true : undefined}
-      className="dcc-personal-workbench flex h-full w-full flex-col overflow-hidden bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
+      data-dcc-compact-desktop={isCompactViewport && !host.isEmbeddedDcc ? 'true' : undefined}
+      className={`dcc-personal-workbench flex h-full w-full flex-col overflow-hidden text-[var(--dcc-text)] ${
+        workspaceMode === 'studio' && !host.isEmbeddedDcc
+          ? 'bg-[var(--dcc-sidebar)]'
+          : 'bg-[var(--dcc-canvas)]'
+      }`}>
       {host.isEmbeddedDcc ? (
         <header data-dcc-slot="header" className="dcc-dock-bar flex shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-2 select-none">
           <button type="button" onClick={() => setAgentProfileOpen(!agentProfileOpen)}
@@ -955,7 +1076,7 @@ export default function MainWorkbench() {
                   style={{ left: railWidthPx, boxShadow: 'var(--dcc-shadow-pop)' }}
                   className="absolute bottom-0 top-0 z-30 flex"
                 >
-                  {railView === 'files' || Boolean(dccSetupTargetId) ? (
+                  {(railView === 'files' && workspaceMode !== 'studio') || Boolean(dccSetupTargetId) ? (
                     <InstanceSidebar />
                   ) : (
                     <WorkspaceModeSidebar />
@@ -984,6 +1105,13 @@ export default function MainWorkbench() {
           </>
         )}
 
+        <div
+          className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${
+            workspaceMode === 'studio' && !host.isEmbeddedDcc
+              ? 'bg-[var(--dcc-canvas)] md:my-1.5 md:mr-1.5 md:rounded-[14px] md:border md:border-[var(--dcc-divider)]'
+              : ''
+          }`}
+        >
         {railView === 'home' ? (
           <CenterChatPane embedded={host.isEmbeddedDcc} submitMode={dock?.submitMode} bottomDock={dock?.policy.dock === 'bottom'} />
         ) : railView === 'feed' ? (
@@ -993,6 +1121,7 @@ export default function MainWorkbench() {
         ) : (
           <RailSecondaryView />
         )}
+        </div>
 
         {/* Right-Docked or Adaptive Slide-Over Personal Agent Profile & Activity Column */}
         {showDockedAgentProfile &&
@@ -1063,6 +1192,8 @@ export default function MainWorkbench() {
               <RightMultiTabPane
                 widthPx={clampedDockedRightPx}
                 maxWidthPx={maxAllowedDockedRightPx}
+                expandedWide={rightExpandedWide}
+                onToggleExpandedWide={handleToggleRightExpandedWide}
                 overlayOccluding={overlayOccluding}
               />
             </>
@@ -1079,6 +1210,7 @@ export default function MainWorkbench() {
       <WorkspaceFilePickerModal />
       <DesktopExitPromptModal />
       <AppLifecycleOverlay />
+      <GlobalLiveCallHost embedded={host.isEmbeddedDcc} />
 
       {/* Full-Resolution Inline Render Lightbox */}
       {lightboxImageUrl && (

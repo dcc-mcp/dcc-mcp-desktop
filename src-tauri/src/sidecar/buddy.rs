@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
-    config_env, config_flag, resolve_discovery_path, resolve_endpoint, DaemonSnapshot,
+    config_env, config_flag, resolve_discovery_path, resolve_endpoint, BuddyEvent, DaemonSnapshot,
     DEFAULT_HTTP_ADDR, ENV_DISABLE, ENV_HTTP_ADDR,
 };
 use reqwest::blocking::Client;
@@ -397,6 +397,7 @@ struct BuddyRuntimeState {
     status: BuddySidecarStatus,
     child: Option<CommandChild>,
     lifecycle: Option<GatewayLifecycleGuard>,
+    emitter: Option<BuddyClient>,
     generation: u64,
     logs: VecDeque<SidecarLog>,
 }
@@ -424,6 +425,7 @@ impl<R: Runtime> BuddySidecarManager<R> {
                 status: initial,
                 child: None,
                 lifecycle: None,
+                emitter: None,
                 generation: 0,
                 logs: VecDeque::new(),
             })),
@@ -748,6 +750,43 @@ impl<R: Runtime> BuddySidecarManager<R> {
             endpoint,
             format!("agent-buddy-daemon did not become ready on {endpoint}"),
         )
+    }
+
+    pub fn emit_daemon_event(&self, event: BuddyEvent) -> Result<bool, String> {
+        if is_buddy_disabled_by_env() {
+            return Ok(false);
+        }
+        let endpoint = {
+            let state = lock(&self.state);
+            if state.status.endpoint.trim().is_empty() {
+                resolve_endpoint()
+            } else {
+                state.status.endpoint.clone()
+            }
+        };
+        let client = {
+            let mut state = lock(&self.state);
+            let existing_ok = state
+                .emitter
+                .as_ref()
+                .is_some_and(BuddyClient::is_connected);
+            if !existing_ok {
+                let fresh = BuddyClient::try_connect_to(&endpoint);
+                if fresh.is_connected() {
+                    state.emitter = Some(fresh.clone());
+                    Some(fresh)
+                } else {
+                    state.emitter = None;
+                    None
+                }
+            } else {
+                state.emitter.clone()
+            }
+        };
+        match client {
+            Some(c) => Ok(c.emit(event)),
+            None => Ok(false),
+        }
     }
 
     pub fn query_snapshot(&self, session: Option<String>) -> Result<DaemonSnapshot, String> {

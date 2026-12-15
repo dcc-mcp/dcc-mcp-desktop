@@ -807,8 +807,8 @@ export function FeedView() {
           </div>
 
           {/* Dynamic Customizable Topic Tabs + Tag Editor Trigger */}
-          <div className="flex items-center gap-1 pr-2">
-            <nav className="flex min-w-0 flex-1 items-center overflow-x-auto select-none">
+          <div className="flex items-center gap-2 pr-2">
+            <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto select-none">
               {visibleTopicTabs.map((tab) => {
                 const active = activeTopic === tab.id;
                 return (
@@ -816,7 +816,7 @@ export function FeedView() {
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTopic(tab.id)}
-                    className={`relative flex-1 whitespace-nowrap px-3 py-2.5 text-center text-[13px] transition-colors hover:bg-[var(--dcc-hover)] ${
+                    className={`relative shrink-0 whitespace-nowrap px-3 py-2.5 text-center text-[13px] transition-colors hover:bg-[var(--dcc-hover)] ${
                       active
                         ? 'font-bold text-[var(--dcc-text)]'
                         : 'font-medium text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]'
@@ -838,7 +838,7 @@ export function FeedView() {
               type="button"
               onClick={() => setTagManagerOpen((v) => !v)}
               title="动态添加、编辑或删除主题标签"
-              className={`inline-flex h-[26px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] transition-colors ${
+              className={`inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] transition-colors ${
                 tagManagerOpen
                   ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-ink-btn)] font-medium text-[var(--dcc-ink-btn-fg)]'
                   : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'

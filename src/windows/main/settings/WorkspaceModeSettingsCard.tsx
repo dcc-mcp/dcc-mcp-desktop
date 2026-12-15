@@ -33,12 +33,12 @@ const LAYOUT_TOGGLE_ITEMS: ReadonlyArray<{
   },
   {
     key: 'minimalPersonalHeader',
-    label: 'Muse 极简个人助理顶栏',
+    label: '极简个人助理顶栏',
     desc: '居中沉静头像与微状态，隐藏冗余统计胶囊，专注主线对话',
   },
   {
     key: 'showSpacesShelf',
-    label: 'Muse Spaces 空间货架',
+    label: 'Spaces 空间货架',
     desc: '在侧栏展示 CueMesh Magpie Artifacts 与在线 DCC 空间入口',
   },
   {
@@ -63,7 +63,7 @@ const LAYOUT_TOGGLE_ITEMS: ReadonlyArray<{
   },
   {
     key: 'showBotGeometricAvatars',
-    label: 'Grok 几何 Bot 身份徽标',
+    label: '几何 Bot 身份徽标',
     desc: '使用哑光几何图形徽标与运行动态点区分多智能体名册成员',
   },
 ];
@@ -160,7 +160,7 @@ function ModeLayoutPreview({ mode, active }: { mode: WorkspaceModeId; active: bo
     );
   }
 
-  // `codex-dots`: Slim Icon Rail + Personal Sidebar + Stream w/ Ongoing Goal Bar + Open Right Split
+  // `studio`: Slim Icon Rail + Personal Sidebar + Stream w/ Ongoing Goal Bar + Open Right Split
   return (
     <div
       aria-hidden="true"

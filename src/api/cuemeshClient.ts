@@ -14,6 +14,7 @@ import {
   discoverHostModelsNative,
   sendDccViewportInputNative,
   snapDccWindowNative,
+  wakeDccWindowBehindNative,
   type DccRemoteInputEventNative,
 } from './workbenchCommands';
 import {
@@ -43,6 +44,8 @@ import type {
   FeedDispatchReport,
   FeedPreferences,
   FeedResponse,
+  HeadlessExternalCallRecord,
+  HeadlessServiceStatus,
   ImBotPlatform,
   LoadedWorkspaceFile,
   ModelOptionItem,
@@ -317,6 +320,10 @@ export class CueMeshClient {
 
   getBaseUrl(): string {
     return this.baseUrl;
+  }
+
+  getStudioBridgeUrl(): string {
+    return this.studioBridgeUrl;
   }
 
   private preferenceAccount?: Promise<string | null>;
@@ -875,12 +882,31 @@ export class CueMeshClient {
     };
     const fromAgent = async () => {
       const { data } = await this.requestJson<{
-        models?: string[]; model_labels?: Record<string,string>; efforts?: string[]; tiers?: string[];
+        models?: Array<string | { value?: string; label?: string }>;
+        model_labels?: Record<string, string>;
+        efforts?: Array<string | { value?: string; label?: string }>;
+        tiers?: string[];
       }>(`/api/v1/agents/${encodeURIComponent(agentId)}/run-options`);
       if (!data?.models?.length) return null;
-      const models = data.models.map((value) => ({ value, label: data.model_labels?.[value] || value }));
-      const efforts = (data.efforts?.length ? data.efforts : ['low', 'medium', 'high'])
-        .map((value) => ({ value, label: value }));
+      const models = data.models
+        .map((entry) => {
+          if (typeof entry === 'string') {
+            return { value: entry, label: data.model_labels?.[entry] || entry };
+          }
+          const value = typeof entry?.value === 'string' ? entry.value : '';
+          const label = typeof entry?.label === 'string' && entry.label ? entry.label : data.model_labels?.[value] || value;
+          return { value, label };
+        })
+        .filter((item) => Boolean(item.value));
+      if (!models.length) return null;
+      const rawEfforts = data.efforts?.length ? data.efforts : ['low', 'medium', 'high'];
+      const efforts = rawEfforts
+        .map((entry) =>
+          typeof entry === 'string'
+            ? { value: entry, label: entry }
+            : { value: String(entry?.value ?? ''), label: String(entry?.label ?? entry?.value ?? '') },
+        )
+        .filter((item) => Boolean(item.value));
       const tiers = data.tiers?.length ? data.tiers : ['standard'];
       return remember({
         source: 'run_options', models, currentModel: models[0].value,
@@ -2331,21 +2357,98 @@ export class CueMeshClient {
     return data;
   }
 
-  async getDccLiveFrame(dcc: string): Promise<DccLiveFramePayload> {
-    const native = await captureDccLiveFrameNative(dcc);
+  async getDccLiveFrame(
+    dcc: string,
+    pid?: number | null,
+    maxWidth?: number | null,
+  ): Promise<DccLiveFramePayload> {
+    const quality = maxWidth && maxWidth <= 680 ? 72 : 78;
+    const native = await captureDccLiveFrameNative(dcc, pid, maxWidth ?? null, quality);
     if (native && (native.liveWindowFound || native.ok)) {
       return native;
     }
     try {
-      const resp = await fetch(
-        `${this.studioBridgeUrl}/api/dcc/live-frame?dcc=${encodeURIComponent(dcc)}`,
-      );
+      const qs = new URLSearchParams({ dcc });
+      if (pid && pid > 0) qs.set('pid', String(pid));
+      if (maxWidth && maxWidth >= 320) qs.set('w', String(Math.min(1440, Math.round(maxWidth))));
+      const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/live-frame?${qs.toString()}`);
       if (!resp.ok) {
         return { ok: false, dcc, liveWindowFound: false, source: 'none' };
       }
       return (await resp.json()) as DccLiveFramePayload;
     } catch {
       return { ok: false, dcc, liveWindowFound: false, source: 'none' };
+    }
+  }
+
+  getDccLiveStreamUrl(
+    dcc: string,
+    pid?: number | null,
+    fps = 60,
+    maxWidth?: number | null,
+  ): string | null {
+    if (!this.studioBridgeUrl) return null;
+    const qs = new URLSearchParams({
+      dcc,
+      fps: String(Math.min(60, Math.max(1, Math.round(fps)))),
+    });
+    if (pid && pid > 0) qs.set('pid', String(pid));
+    if (maxWidth && maxWidth >= 320) qs.set('w', String(Math.min(1440, Math.round(maxWidth))));
+    return `${this.studioBridgeUrl}/api/dcc/live-stream?${qs.toString()}`;
+  }
+
+  async wakeDccWindowBehind(
+    dcc: string,
+    pid?: number | null,
+  ): Promise<{ ok: boolean; dcc: string; mode?: string; title?: string; reason?: string }> {
+    const native = await wakeDccWindowBehindNative(dcc, pid);
+    if (native) return native;
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/wake-behind`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dcc, pid: pid ?? null }),
+      });
+      return (await resp.json()) as { ok: boolean; dcc: string; mode?: string; title?: string; reason?: string };
+    } catch (err) {
+      return { ok: false, dcc, reason: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async getHeadlessServiceStatus(): Promise<HeadlessServiceStatus | null> {
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/headless/status`, {
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!resp.ok) return null;
+      return (await resp.json()) as HeadlessServiceStatus;
+    } catch {
+      return null;
+    }
+  }
+
+  async listHeadlessExternalCalls(): Promise<HeadlessExternalCallRecord[]> {
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/headless/calls`, {
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!resp.ok) return [];
+      const data = (await resp.json()) as { calls?: HeadlessExternalCallRecord[] };
+      return Array.isArray(data.calls) ? data.calls : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async getHeadlessSkillMarkdown(): Promise<string | null> {
+    try {
+      const resp = await fetch(`${this.studioBridgeUrl}/api/headless/skill-md`, {
+        signal: AbortSignal.timeout(2500),
+      });
+      if (!resp.ok) return null;
+      return await resp.text();
+    } catch {
+      return null;
     }
   }
 
@@ -2802,6 +2905,7 @@ export class CueMeshClient {
       agentName: buddyName(patch?.agentName ?? saved.agentName),
       backend: patch?.backend ?? saved.backend ?? 'claude-code',
       replyLanguage: patch?.replyLanguage ?? saved.replyLanguage ?? 'zh-CN',
+      personalAgentHomeDir: patch?.personalAgentHomeDir ?? saved.personalAgentHomeDir ?? '~/.dcc-buddy',
       studioWorkspaceDir: patch?.studioWorkspaceDir ?? saved.studioWorkspaceDir ?? '',
       dccAppPaths: { ...(saved.dccAppPaths ?? {}), ...(patch?.dccAppPaths ?? {}) },
       dccMcpGatewayUrl: gwUrl,

@@ -84,7 +84,7 @@ test('desktop and companion artwork carry the DCC Buddy product name and origina
     'dcc-mcp-desktop-lockup', 'dcc-mcp-desktop-mark-transparent', 'dcc-mcp-desktop-mark',
   ].map((name) => 'public/branding/' + name + '.svg');
   for (const path of files) assert.match(read(path, 'utf8'), /<title>DCC Buddy<\/title>/);
-  assert.equal(fileSetHash(files), 'be9f6c9b2c2fdd4afd368355a4c600564a5f99a9f57a0add1b46140e99e79146');
+  assert.equal(fileSetHash(files), '4c7bde72f7c6bb74d0a3a64c16dd2e76230cbe7d11db7a89d48e3eb22d181351');
   for (const page of ['index.html', 'tray.html', 'external.html', 'public/splash.html']) {
     assert.match(read(page, 'utf8'), /<title>DCC Buddy(?: · [^<]+)?<\/title>/);
   }

@@ -58,14 +58,16 @@ async function bundleTsModule(entryRel) {
   return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 }
 
-test('workspaceModes defaults to muse and defines distinct faithful presets for muse, grok-bots, and codex-dots', async () => {
+test('workspaceModes defaults to muse and defines distinct faithful presets for muse, grok-bots, and studio', async () => {
   const mod = await bundleTsModule('src/config/workspaceModes.ts');
 
   assert.equal(mod.DEFAULT_WORKSPACE_MODE, 'muse');
   assert.deepEqual(
     mod.WORKSPACE_MODE_LIST.map((m) => m.id),
-    ['muse', 'grok-bots', 'codex-dots'],
+    ['muse', 'grok-bots', 'studio'],
   );
+  assert.equal(mod.normalizeWorkspaceModeId('codex-dots'), 'studio');
+  assert.equal(mod.normalizeWorkspaceModeId('studio'), 'studio');
 
   // Muse default: calm single personal agent, Spaces + Side Chats, no icon rail
   const muse = mod.resolveEffectiveLayoutConfig('muse');
@@ -82,13 +84,13 @@ test('workspaceModes defaults to muse and defines distinct faithful presets for 
   assert.equal(grok.showIconRail, false);
   assert.equal(grok.minimalPersonalHeader, false);
 
-  // Codex + Dots: slim icon rail, docked ongoing goal bar, context gauge, open right split
-  const codex = mod.resolveEffectiveLayoutConfig('codex-dots');
-  assert.equal(codex.showIconRail, true);
-  assert.equal(codex.defaultRightPaneOpen, true);
-  assert.equal(codex.showOngoingGoalBar, true);
-  assert.equal(codex.showComposerContextGauge, true);
-  assert.equal(codex.recommendedChatSkin, 'codex-minimal');
+  // Studio Workbench: single unified sidebar (no redundant left icon rail), ongoing goal bar, context gauge, open right split
+  const studio = mod.resolveEffectiveLayoutConfig('studio');
+  assert.equal(studio.showIconRail, false);
+  assert.equal(studio.defaultRightPaneOpen, true);
+  assert.equal(studio.showOngoingGoalBar, true);
+  assert.equal(studio.showComposerContextGauge, true);
+  assert.equal(studio.recommendedChatSkin, 'codex-minimal');
 
   // User overrides layer cleanly over mode defaults and ignore undefined fields
   const custom = mod.resolveEffectiveLayoutConfig('muse', {
@@ -168,15 +170,15 @@ test('WorkspaceModeSettingsCard renders all 3 modes and granular sidebar/layout 
   const html = renderToStaticMarkup(React.createElement(WorkspaceModeSettingsCard));
   assert.match(html, /data-mode-card="muse"/);
   assert.match(html, /data-mode-card="grok-bots"/);
-  assert.match(html, /data-mode-card="codex-dots"/);
-  assert.match(html, /Muse 极简个人助理/);
-  assert.match(html, /Grok Bots 多智能体名册/);
+  assert.match(html, /data-mode-card="studio"/);
+  assert.match(html, /极简个人助理/);
+  assert.match(html, /多专员名册工作台/);
   assert.match(html, /DCC Buddy 研发工作台/);
   assert.match(html, /role="switch"/);
   assert.match(html, /研发工作台输入框上方「进行中的目标」条/);
 });
 
-test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts cleanly', async () => {
+test('WorkspaceModeSidebar renders Companion, Roster, and Studio layouts cleanly', async () => {
   // Bundle store + sidebar together so both share the same Zustand store instance
   const entryCode = `
     export { useWorkbenchStore } from './src/stores/useWorkbenchStore.ts';
@@ -265,9 +267,9 @@ test('WorkspaceModeSidebar renders Muse, Grok Bots, and Codex+Dots layouts clean
   assert.match(grokTree, /全部 Bots/);
   assert.match(grokTree, /Connect Apps/);
 
-  // 3. Codex + Dots sidebar with priority thread
+  // 3. Studio Workbench sidebar with priority thread
   act(() => {
-    mod.useWorkbenchStore.getState().setWorkspaceMode('codex-dots');
+    mod.useWorkbenchStore.getState().setWorkspaceMode('studio');
     mod.useWorkbenchStore.setState({
       sidebarCollapsed: false,
       railView: 'home',

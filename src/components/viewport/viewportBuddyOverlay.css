@@ -1,0 +1,462 @@
+/*
+ * CSP-safe bundled stylesheet for container-scoped `BrowserSwarmOverlay`
+ * (`useLightDom: true`) inside DCC viewports and embedded browser surfaces.
+ *
+ * Bundled by Vite into `dist/assets/*.css` so Tauri's strict production CSP
+ * (`style-src 'self' 'sha256-...'`) never blocks overlay geometry or animations.
+ */
+
+.dcc-swarm-light-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 20;
+  overflow: hidden;
+  user-select: none;
+}
+
+.dcc-swarm-light-host .stage {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.dcc-swarm-light-host .svg-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.dcc-swarm-light-host .frame-border {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 280ms cubic-bezier(0.2, 0.8, 0.3, 1);
+  border: 2px solid color-mix(in srgb, var(--skin-primary, var(--dcc-running)) 68%, transparent);
+  box-shadow: inset 0 0 22px color-mix(in srgb, var(--skin-primary, var(--dcc-running)) 24%, transparent);
+  border-radius: 6px;
+}
+
+.dcc-swarm-light-host .frame-border[data-visible="true"] {
+  opacity: 1;
+  animation: dccSwarmFrameBreathe 2.4s ease-in-out infinite;
+}
+
+.dcc-swarm-light-host .wait-dots {
+  position: absolute;
+  top: -10px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  display: none;
+}
+
+.dcc-swarm-light-host .wait-dots[data-active="true"] {
+  display: flex;
+  gap: 4px;
+}
+
+.dcc-swarm-light-host .wait-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--c, var(--dcc-running));
+  animation: dccSwarmHoldPulse 0.9s ease-in-out infinite alternate;
+}
+
+.dcc-swarm-light-host .wait-dots span:nth-child(2) {
+  animation-delay: 0.25s;
+}
+
+.dcc-swarm-light-host .wait-dots span:nth-child(3) {
+  animation-delay: 0.5s;
+}
+
+.dcc-swarm-light-host .hud {
+  position: absolute;
+  top: 10px;
+  right: 12px;
+  display: none;
+  align-items: center;
+  gap: 7px;
+  padding: calc(4px * var(--font-scale, 1)) calc(11px * var(--font-scale, 1));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dcc-pane) 90%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid color-mix(in srgb, var(--skin-primary, var(--dcc-running)) 55%, var(--dcc-border-strong));
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--dcc-canvas) 65%, transparent);
+  color: var(--dcc-text);
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.dcc-swarm-light-host .hud-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  background: var(--skin-primary, var(--dcc-running));
+  flex-shrink: 0;
+}
+
+.dcc-swarm-light-host .cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  will-change: transform, opacity;
+  pointer-events: none;
+}
+
+.dcc-swarm-light-host .voxy-wrap {
+  position: relative;
+  width: 54px;
+  height: 54px;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.dcc-swarm-light-host .custom-fx-layer {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 180px;
+  height: 180px;
+  transform: translate(-50%, -50%);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.dcc-swarm-light-host .voxy-svg {
+  width: 54px;
+  height: 54px;
+  flex-shrink: 0;
+  display: block;
+  overflow: visible;
+  filter: drop-shadow(0 4px 6px color-mix(in srgb, var(--dcc-canvas) 70%, transparent));
+}
+
+.dcc-swarm-light-host .custom-sprite {
+  width: 52px;
+  height: 52px;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  transition: transform 120ms ease-out;
+  filter: drop-shadow(0 4px 6px color-mix(in srgb, var(--dcc-canvas) 65%, transparent));
+}
+
+.dcc-swarm-light-host .atlas-sprite {
+  background-repeat: no-repeat;
+  pointer-events: none;
+  user-select: none;
+  image-rendering: auto;
+}
+
+.dcc-swarm-light-host .sprite-ring {
+  position: absolute;
+  inset: -4px;
+  border-radius: 999px;
+  border: 1.5px solid var(--c, var(--dcc-running));
+  opacity: 0.62;
+  pointer-events: none;
+}
+
+.dcc-swarm-light-host .done-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  font-size: 9.5px;
+  font-weight: 800;
+  color: var(--dcc-send-fg);
+  border: 1.5px solid var(--dcc-pane);
+  pointer-events: none;
+}
+
+.dcc-swarm-light-host .done-badge[data-badge="check_orb"] {
+  display: flex;
+  background: var(--dcc-connected);
+}
+
+.dcc-swarm-light-host .done-badge[data-badge="star_orb"] {
+  display: flex;
+  background: var(--dcc-warning);
+}
+
+.dcc-swarm-light-host .done-badge[data-badge="halo_ring"] {
+  display: block;
+  inset: -7px;
+  width: auto;
+  height: auto;
+  background: transparent;
+  border: 1.8px solid var(--dcc-connected);
+}
+
+.dcc-swarm-light-host .aura {
+  position: absolute;
+  inset: -7px;
+  border-radius: 16px;
+  pointer-events: none;
+  display: none;
+}
+
+.dcc-swarm-light-host .aura[data-mode="type"] {
+  display: block;
+  border-right: 2.5px solid var(--dcc-text);
+  inset: 6px -9px 6px 0;
+  border-radius: 0;
+  animation: dccSwarmCaret 0.8s steps(2) infinite;
+}
+
+.dcc-swarm-light-host .aura[data-mode="scan"] {
+  display: block;
+  border-top: 2px solid var(--dcc-text);
+  animation: dccSwarmScan 1.1s linear infinite;
+}
+
+.dcc-swarm-light-host .aura[data-mode="wire"] {
+  display: block;
+  border: 1.5px dashed color-mix(in srgb, var(--dcc-text) 78%, transparent);
+}
+
+.dcc-swarm-light-host .aura[data-mode="mirror"] {
+  display: block;
+  border-right: 2px dashed var(--c, var(--dcc-running));
+  right: -10px;
+}
+
+.dcc-swarm-light-host .aura[data-mode="ring"] {
+  display: block;
+  border-radius: 999px;
+  border: 1.5px solid var(--c, var(--dcc-running));
+  opacity: 0.68;
+}
+
+.dcc-swarm-light-host .aura[data-mode="corners"] {
+  display: block;
+  border: 1.5px dashed var(--c, var(--dcc-running));
+  border-radius: 8px;
+}
+
+.dcc-swarm-light-host .aura[data-mode="warn"] {
+  display: block;
+  border: 2px solid var(--dcc-warning);
+}
+
+.dcc-swarm-light-host .aura[data-mode="permission"] {
+  display: block;
+  border: 2px solid var(--dcc-danger);
+  border-radius: 12px;
+  animation: dccSwarmHoldPulse 0.55s ease-in-out infinite alternate;
+}
+
+.dcc-swarm-light-host .aura[data-mode="glitch"] {
+  display: block;
+  border: 1.8px dashed var(--c, var(--dcc-running));
+}
+
+.dcc-swarm-light-host .aura[data-mode="liquify"] {
+  display: block;
+  inset: auto -14px -8px -14px;
+  height: 12px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c, var(--dcc-running)) 70%, transparent);
+  border: 1.2px solid var(--dcc-pane);
+}
+
+.dcc-swarm-light-host .aura[data-mode="sim"] {
+  display: block;
+  border-radius: 999px;
+  border: 1.8px dashed var(--c, var(--dcc-running));
+  animation: dccSwarmAuraSpin 1.1s linear infinite;
+}
+
+.dcc-swarm-light-host .aura[data-mode="wait"] {
+  display: block;
+  border-radius: 999px;
+  border: 1.8px solid transparent;
+  border-top-color: var(--c, var(--dcc-running));
+  border-right-color: color-mix(in srgb, var(--c, var(--dcc-running)) 38%, transparent);
+  animation: dccSwarmAuraSpin 1.2s linear infinite;
+}
+
+.dcc-swarm-light-host .aura[data-mode="web"] {
+  display: block;
+  border-radius: 999px;
+  border: 1.8px solid var(--c, var(--dcc-running));
+  animation: dccSwarmRingPop 1.3s ease-out infinite;
+}
+
+.dcc-swarm-light-host .aura[data-mode="hold"] {
+  display: block;
+  border-radius: 999px;
+  border: 2px solid var(--c, var(--dcc-running));
+  animation: dccSwarmHoldPulse 0.6s ease-in-out infinite alternate;
+}
+
+.dcc-swarm-light-host .laser-beam {
+  animation: dccSwarmLaserFade 0.46s cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
+}
+
+.dcc-swarm-light-host .pill {
+  position: absolute;
+  left: 50%;
+  top: 28px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: calc(3px * var(--font-scale, 1)) calc(9px * var(--font-scale, 1)) calc(4px * var(--font-scale, 1));
+  border-radius: 999px;
+  background: var(--pill-bg, color-mix(in srgb, var(--dcc-pane) 92%, transparent));
+  backdrop-filter: blur(8px);
+  border: 1px solid color-mix(in srgb, var(--c, var(--dcc-running)) 58%, var(--dcc-border-strong));
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--dcc-canvas) 65%, transparent);
+  color: var(--pill-fg, var(--dcc-text));
+  font-size: calc(11px * var(--font-scale, 1));
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.dcc-swarm-light-host .pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--c, var(--dcc-running));
+  flex-shrink: 0;
+}
+
+.dcc-swarm-light-host .bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--dcc-text) 16%, transparent);
+  overflow: hidden;
+  display: none;
+}
+
+.dcc-swarm-light-host .bar-fill {
+  height: 100%;
+  background: var(--c, var(--dcc-running));
+  border-radius: 2px;
+  width: 0%;
+}
+
+.dcc-swarm-light-host .detail {
+  position: absolute;
+  left: 50%;
+  top: -34px;
+  transform: translate(-50%, -100%);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dcc-pane) 92%, transparent);
+  backdrop-filter: blur(8px);
+  border: 1px solid color-mix(in srgb, var(--c, var(--dcc-running)) 50%, var(--dcc-border-strong));
+  color: var(--dcc-text);
+  font-size: calc(10px * var(--font-scale, 1));
+  font-weight: 500;
+  white-space: nowrap;
+  display: none;
+}
+
+.dcc-swarm-light-host .highlight {
+  position: absolute;
+  border-radius: 8px;
+  pointer-events: none;
+  display: none;
+  transition: all 80ms ease-out;
+}
+
+.dcc-swarm-light-host .voxel-burst {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--c, var(--dcc-running));
+  pointer-events: none;
+  animation: dccSwarmVoxelPop 0.48s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
+}
+
+.dcc-swarm-light-host .voxel-burst[data-kind="rings"] {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: transparent;
+  border: 2px solid var(--c, var(--dcc-running));
+  animation: dccSwarmRingPop 0.52s ease-out forwards;
+}
+
+.dcc-swarm-light-host .voxel-burst[data-kind="sparks"] {
+  width: 9px;
+  height: 2.5px;
+  border-radius: 2px;
+}
+
+.dcc-swarm-light-host .voxel-burst[data-kind="stars"] {
+  width: 8px;
+  height: 8px;
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
+@keyframes dccSwarmFrameBreathe {
+  0%, 100% { opacity: 0.52; }
+  50% { opacity: 0.88; }
+}
+
+@keyframes dccSwarmHoldPulse {
+  from { transform: scale(0.94); opacity: 0.74; }
+  to { transform: scale(1.08); opacity: 1; }
+}
+
+@keyframes dccSwarmLaserFade {
+  0% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@keyframes dccSwarmAuraSpin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes dccSwarmCaret {
+  50% { opacity: 0; }
+}
+
+@keyframes dccSwarmScan {
+  0% { transform: translateY(4px); }
+  100% { transform: translateY(38px); }
+}
+
+@keyframes dccSwarmVoxelPop {
+  from { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+  to { transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(0.2); opacity: 0; }
+}
+
+@keyframes dccSwarmRingPop {
+  from { transform: translate(-50%, -50%) scale(0.7); opacity: 0.95; }
+  to { transform: translate(-50%, -50%) scale(3.2); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dcc-swarm-light-host .frame-border[data-visible="true"],
+  .dcc-swarm-light-host .wait-dots span,
+  .dcc-swarm-light-host .aura,
+  .dcc-swarm-light-host .voxel-burst {
+    animation: none !important;
+  }
+}

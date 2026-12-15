@@ -6,8 +6,11 @@ import {
   AppWindow,
   ArrowLeft,
   Bug,
+  Copy,
   Download,
+  FolderOpen,
   Globe,
+  HardDrive,
   LayoutTemplate,
   MessageSquareShare,
   MonitorCog,
@@ -15,12 +18,15 @@ import {
   Mic,
   Palette,
   Plug,
+  RotateCcw,
   Search,
   Smartphone,
   Sparkles,
   Timer,
   X,
 } from 'lucide-react';
+import { pickProjectFolderNative } from '../../../api/workbenchCommands';
+import { exportTelemetryJson, getTelemetryPerfSnapshot, getTelemetrySummary } from '../../../lib/telemetryLogger';
 import { DesktopCloseBehaviorCard } from '../../../components/shell/DesktopExitPrompt';
 import { AssistantAvatar } from '../../../components/AssistantAvatar';
 import { getAvailableLocales } from '../../../i18n';
@@ -46,6 +52,7 @@ import { MobileHttpAccessCard } from './MobileHttpAccessCard';
 import { RingtoneCard } from './RingtoneCard';
 import { VoiceModelsConfigCard } from './VoiceModelsConfigCard';
 import { WorkspaceModeSettingsCard } from './WorkspaceModeSettingsCard';
+import { HeadlessServiceHubCard } from './HeadlessServiceHubCard';
 
 const ComputerControlPage = lazy(() =>
   import('./ComputerControlSettings').then((m) => ({ default: m.ComputerControlPage })),
@@ -357,6 +364,8 @@ export function CodexSettingsWorkspace() {
           {activeTab === 'general' && (
             <div className="space-y-5">
               <WorkspaceModeSettingsCard />
+              <PersonalAgentStorageCard />
+              <HeadlessServiceHubCard />
               <ConversationDisplayCard
                 mode={reasoningDisplayMode}
                 onChange={setReasoningDisplayMode}
@@ -524,7 +533,7 @@ export function CodexSettingsWorkspace() {
                           : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] hover:bg-[var(--dcc-hover)]'
                       }`}
                     >
-                      <AssistantAvatar skin={sk} size={40} />
+                      <AssistantAvatar skin={sk} size={40} animate={skin === sk} />
                       <div className="min-w-0">
                         <div className="truncate text-[13px] font-semibold text-[var(--dcc-text)]">
                           {t(`personas.${sk}`)}
@@ -740,5 +749,128 @@ export function CodexSettingsWorkspace() {
         </div>
       </main>
     </div>
+  );
+}
+
+function PersonalAgentStorageCard() {
+  const { runtimeConfig, saveRuntimeConfig, showToast } = useWorkbenchStore();
+  const [homeDraft, setHomeDraft] = useState(
+    () => runtimeConfig?.personalAgentHomeDir || '~/.dcc-buddy',
+  );
+  const [saving, setSaving] = useState(false);
+
+  const summary = getTelemetrySummary();
+  const perf = getTelemetryPerfSnapshot();
+
+  const handleSave = async (nextDir: string) => {
+    const clean = nextDir.trim() || '~/.dcc-buddy';
+    setHomeDraft(clean);
+    setSaving(true);
+    try {
+      await saveRuntimeConfig({ personalAgentHomeDir: clean });
+      showToast(`已更新 Personal Agent 数据主目录 (DCC_BUDDY_HOME): ${clean}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBrowse = async () => {
+    const picked = await pickProjectFolderNative();
+    if (picked) {
+      await handleSave(picked);
+    }
+  };
+
+  const handleCopyTraceBundle = async () => {
+    const json = exportTelemetryJson();
+    await navigator.clipboard.writeText(json).catch(() => undefined);
+    showToast(`已复制客户端链路追踪包 (${summary.buffered} 条日志 · P95 ${perf.p95SpanMs}ms)`);
+  };
+
+  return (
+    <section
+      data-testid="personal-agent-storage-card"
+      className="space-y-4 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--dcc-text)]">
+            <HardDrive size={15} className="shrink-0 text-[var(--dcc-link)]" />
+            <span>Personal Agent 数据主目录 (DCC_BUDDY_HOME)</span>
+          </div>
+          <p className="mt-1 text-[12px] leading-[1.55] text-[var(--dcc-muted)]">
+            参照独立主目录规范，将数据按职责分层存储并支持自定义路径或环境变量 <code className="font-mono-tabular text-[var(--dcc-secondary)]">DCC_BUDDY_HOME</code> 覆盖。
+          </p>
+        </div>
+
+        <button
+          type="button"
+          data-testid="copy-trace-bundle-btn"
+          onClick={() => void handleCopyTraceBundle()}
+          className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+        >
+          <Copy size={12} className="shrink-0" />
+          <span>复制 Trace 诊断包</span>
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          value={homeDraft}
+          onChange={(e) => setHomeDraft(e.target.value)}
+          placeholder="~/.dcc-buddy 或自定义磁盘目录"
+          className="h-[34px] min-w-[220px] flex-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
+        />
+        <button
+          type="button"
+          onClick={() => void handleBrowse()}
+          className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+        >
+          <FolderOpen size={13} className="shrink-0" />
+          <span>选择目录</span>
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void handleSave(homeDraft)}
+          className="inline-flex h-[34px] shrink-0 items-center whitespace-nowrap rounded-[9px] bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-45"
+        >
+          保存路径
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleSave('~/.dcc-buddy')}
+          title="恢复默认路径 ~/.dcc-buddy"
+          aria-label="恢复默认路径"
+          className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+        >
+          <RotateCcw size={13} />
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+        {[
+          { dir: 'cuemesh/', role: '会话、记忆与目标' },
+          { dir: 'feed/', role: '动态热点与标签缓存' },
+          { dir: 'profiles/', role: '内置浏览器隔离配置' },
+          { dir: 'logs/', role: '脱敏接口与 Trace 日志' },
+          { dir: 'artifacts/', role: '工作台生成产物与渲染' },
+          {
+            dir: `Trace · ${summary.buffered}`,
+            role: `DOM ${perf.domNodes} · P95 ${perf.p95SpanMs}ms`,
+          },
+        ].map((slot) => (
+          <div
+            key={slot.dir}
+            className="rounded-[9px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2.5 py-2"
+          >
+            <div className="truncate font-mono-tabular text-[11px] font-medium text-[var(--dcc-text)]">
+              {slot.dir}
+            </div>
+            <div className="truncate text-[10.5px] text-[var(--dcc-muted)]">{slot.role}</div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

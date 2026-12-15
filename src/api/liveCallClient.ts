@@ -225,31 +225,44 @@ export async function updateCueMeshLiveSession(
     model?: string | null;
     effort?: string | null;
     permissionMode?: string | null;
+    sessionId?: string | null;
+    context?: string | null;
   },
 ): Promise<{
   callId: string;
+  sessionId?: string | null;
   model?: string | null;
   effort?: string | null;
   permissionMode?: string | null;
+  context?: string | null;
 } | null> {
   const origin = resolveCueMeshOrigin();
+  const payload: Record<string, unknown> = {
+    model: params.model !== undefined ? (params.model?.trim() || 'default') : undefined,
+    effort: params.effort?.trim() || undefined,
+    permissionMode: params.permissionMode?.trim() || undefined,
+  };
+  if (params.sessionId !== undefined && params.sessionId?.trim()) {
+    payload.sessionId = params.sessionId.trim();
+  }
+  if (params.context !== undefined && params.context?.trim()) {
+    payload.context = params.context.trim();
+  }
   const response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}`, {
     method: 'PATCH',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({
-      model: params.model !== undefined ? (params.model?.trim() || 'default') : undefined,
-      effort: params.effort?.trim() || undefined,
-      permissionMode: params.permissionMode?.trim() || undefined,
-    }),
+    body: JSON.stringify(payload),
   });
   if (!response.ok) {
     throw await parseError(response);
   }
   return (await response.json()) as {
     callId: string;
+    sessionId?: string | null;
     model?: string | null;
     effort?: string | null;
     permissionMode?: string | null;
+    context?: string | null;
   };
 }
 

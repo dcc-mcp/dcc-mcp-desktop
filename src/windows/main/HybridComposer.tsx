@@ -43,7 +43,10 @@ import {
   normalizeDccKey,
   resolveDccReferenceMeta,
 } from '../../components/DccBrandLogo';
-import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
+import {
+  resolveEffectiveLayoutConfig,
+  resolvePersonalSessionId,
+} from '../../config/workspaceModes';
 import {
   resolveAgentDisplayName,
   useWorkbenchStore,
@@ -52,6 +55,7 @@ import type { ChatFontPreset as ChatFontPresetId, ChatSkinId } from '../../types
 import type { TFunction } from 'i18next';
 import { LiveCallBar } from './LiveCallBar';
 import { ProjectContextBar } from './ProjectContextBar';
+import { resolveProjectContextBarMode } from '../../lib/workbenchNavigation';
 import { ModelProviderLogo } from '../../components/ModelProviderLogo';
 import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
 import { formatCompactTokens } from '../../api/contextBudgetClient';
@@ -133,16 +137,38 @@ function getEffortMeta(value: string): { hint: string; level: number } {
 }
 
 function EffortSignalBars({ level }: { level: number }) {
+  const clamped = Math.max(1, Math.min(5, level));
+  const barTone =
+    clamped >= 5
+      ? 'bg-[var(--dcc-deferred)]'
+      : clamped >= 4
+        ? 'bg-[var(--dcc-running)]'
+        : clamped >= 3
+          ? 'bg-[var(--dcc-brand-cyan)]'
+          : 'bg-[var(--dcc-text)]';
   return (
-    <span className="inline-flex items-end gap-[2px]" aria-hidden="true">
-      {[1, 2, 3, 4].map((bar) => {
-        const active = level >= bar;
-        const h = bar === 1 ? 'h-[5px]' : bar === 2 ? 'h-[7px]' : bar === 3 ? 'h-[9px]' : 'h-[11px]';
+    <span
+      data-effort-level={clamped}
+      className="inline-flex items-end gap-[2px]"
+      aria-hidden="true"
+    >
+      {[1, 2, 3, 4, 5].map((bar) => {
+        const active = clamped >= bar;
+        const h =
+          bar === 1
+            ? 'h-[4px]'
+            : bar === 2
+              ? 'h-[6px]'
+              : bar === 3
+                ? 'h-[8px]'
+                : bar === 4
+                  ? 'h-[10px]'
+                  : 'h-[12px]';
         return (
           <span
             key={bar}
-            className={`w-[2px] rounded-[1px] transition-colors ${h} ${
-              active ? 'bg-current opacity-90' : 'bg-current opacity-25'
+            className={`w-[2.5px] rounded-full transition-all duration-200 ${h} ${
+              active ? `${barTone} opacity-95` : 'bg-current opacity-20'
             }`}
           />
         );
@@ -224,6 +250,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     refreshSessionsList,
     refreshSessionApprovals,
     pendingApprovalsBySession,
+    activeAgentId,
+    dispatchCodingTaskFromPersonal,
     showToast,
   } = useWorkbenchStore();
 
@@ -233,6 +261,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [effortPopoverOpen, setEffortPopoverOpen] = useState(false);
   const [skinPopoverOpen, setSkinPopoverOpen] = useState(false);
+  const [workspaceBarExpanded, setWorkspaceBarExpanded] = useState(false);
+  const [continuousMode, setContinuousMode] = useState<boolean>(() => {
+    try {
+      return (
+        window.localStorage.getItem('dcc.execution.continuous') === '1' ||
+        window.localStorage.getItem('dcc.codex.continuous') === '1'
+      );
+    } catch {
+      return false;
+    }
+  });
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
@@ -251,6 +290,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     expanded: liveExpanded,
     provider: liveProvider,
     activeSessionId: liveActiveSessionId,
+    activeEnvironmentLabel: liveEnvironmentLabel,
     voiceModel: liveVoiceModel,
     activeModelLabel: liveActiveModelLabel,
     heard: liveHeard,
@@ -292,6 +332,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     threads.find((th) => th.id === activeThreadId) ??
     threads.find((th) => th.id === 'personal_voxy-lead') ??
     null;
+  const visibleQueuedPrompts = useMemo(
+    () =>
+      queuedPrompts.filter(
+        (qp) => !qp.threadId || !activeThread?.id || qp.threadId === activeThread.id,
+      ),
+    [queuedPrompts, activeThread?.id],
+  );
   const isRunning = Boolean(activeThread?.running);
   useOverlayOcclusion(plusMenuOpen || modelPopoverOpen || effortPopoverOpen || skinPopoverOpen || moreOpen);
 
@@ -539,6 +586,21 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       return;
     }
 
+    if (
+      !embedded &&
+      isRunning &&
+      canSend &&
+      submitMode !== 'ctrlEnter' &&
+      ev.key === 'Enter' &&
+      (ev.ctrlKey || ev.metaKey) &&
+      !ev.shiftKey &&
+      !ev.altKey
+    ) {
+      ev.preventDefault();
+      void steerActiveTurn(undefined, 'preempt');
+      return;
+    }
+
     const action = submitAction(ev.nativeEvent, submitMode);
     if (action) {
       ev.preventDefault();
@@ -692,11 +754,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     const base = !q
       ? modelCatalog.models
       : modelCatalog.models.filter(
-          (m) => m.label.toLowerCase().includes(q) || m.value.toLowerCase().includes(q),
+          (m) =>
+            String(m?.label ?? '').toLowerCase().includes(q) ||
+            String(m?.value ?? '').toLowerCase().includes(q),
         );
 
     const isRoutingEntry = (m: { value: string; label: string }) =>
-      m.value.toLowerCase().startsWith('auto/') || /routing\s*group/i.test(m.label);
+      String(m?.value ?? '').toLowerCase().startsWith('auto/') ||
+      /routing\s*group/i.test(String(m?.label ?? ''));
 
     const scoreNativeModel = (m: { value: string; label: string }) => {
       const hay = `${m.value} ${m.label}`.toLowerCase();
@@ -734,14 +799,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   return (
     <div ref={rootContainerRef} className="dcc-composer shrink-0 px-3 pb-4 pt-1 sm:px-5 lg:px-6">
       <div className="relative mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px]">
-        {/* Queued Messages Card */}
-        {queuedPrompts.length > 0 && (
+        {/* Queued Messages Card (strictly scoped to the active thread) */}
+        {visibleQueuedPrompts.length > 0 && (
           <div className="mb-2.5 overflow-hidden rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[12px]">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-[var(--dcc-text)]">排队消息</span>
                 <span className="grid h-[18px] min-w-[18px] place-items-center rounded-full bg-[var(--dcc-active)] px-1.5 font-mono-tabular text-[11px] font-medium text-[var(--dcc-text)]">
-                  {queuedPrompts.length}
+                  {visibleQueuedPrompts.length}
                 </span>
                 <span className="text-[11.5px] text-[var(--dcc-muted)]">
                   {isRunning ? '当前回复完成后自动顺序执行' : '待发送'}
@@ -762,7 +827,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
             {!queueCollapsed && (
               <div className="mt-2 space-y-1.5">
-                {queuedPrompts.map((qp) => (
+                {visibleQueuedPrompts.map((qp) => (
                   <div
                     key={qp.id}
                     className="flex items-center justify-between gap-3 rounded-[10px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2.5 py-2"
@@ -785,9 +850,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                         type="button"
                         onClick={() => {
                           removeQueuedPrompt(qp.id);
-                          void steerActiveTurn(qp.text);
+                          void steerActiveTurn(qp.text, 'preempt');
                         }}
-                        title="立即插队发送"
+                        title="立即插队打断当前回复并发送"
                         className="grid h-7 w-7 place-items-center rounded-lg hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                       >
                         <ArrowRight size={13.5} />
@@ -902,7 +967,33 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           </div>
         )}
 
-        <ProjectContextBar />
+        {(() => {
+          const personalSessionId = resolvePersonalSessionId(threads, leadAgentId);
+          const isPersonalThread =
+            activeAgentId === leadAgentId &&
+            (!activeThreadId || activeThreadId === personalSessionId);
+          const hasBoundProject = Boolean(
+            (activeThread?.projectDir || useWorkbenchStore.getState().draftProjectDir || '').trim(),
+          );
+          const barMode = resolveProjectContextBarMode({
+            workspaceMode,
+            hasBoundProject,
+            explicitlyExpanded: workspaceBarExpanded,
+            isPersonalThread,
+          });
+          if (barMode === 'hidden') return null;
+          return (
+            <ProjectContextBar
+              mode={barMode}
+              onRequestExpand={() => setWorkspaceBarExpanded(true)}
+              onDismiss={
+                isPersonalThread || workspaceMode !== 'studio'
+                  ? () => setWorkspaceBarExpanded(false)
+                  : undefined
+              }
+            />
+          );
+        })()}
 
         <LiveCallBar
           phase={livePhase}
@@ -915,6 +1006,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             liveActiveModelLabel ||
             (modelCatalog.currentModel !== 'default' ? currentModelObj?.label ?? modelCatalog.currentModel : null)
           }
+          environmentLabel={liveEnvironmentLabel}
           pendingApprovalCount={(() => {
             const targetSession = liveActiveSessionId || activeThread?.cuemeshSessionId || '';
             return targetSession ? (pendingApprovalsBySession[targetSession]?.length ?? 0) : 0;
@@ -950,7 +1042,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           onOpenWebLink={(url, label) => openBrowserTab(url, label)}
         />
 
-        {/* Unified Single-Surface Composer Box (Skin-aware radius, ZERO inner focus rectangle, ZERO empty scrollbar thumb!) */}
+        {/* Unified Single-Surface Composer Box (Skin-aware radius, smooth pill geometry on compact single-line engineering mode) */}
         <div
           style={
             showDockedOngoingGoal
@@ -960,7 +1052,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   borderBottomLeftRadius: 'var(--dcc-composer-radius, 20px)',
                   borderBottomRightRadius: 'var(--dcc-composer-radius, 20px)',
                 }
-              : { borderRadius: 'var(--dcc-composer-radius, 20px)' }
+              : workspaceMode === 'studio' &&
+                  !composerText.includes('\n') &&
+                  pendingFiles.length === 0 &&
+                  pendingImages.length === 0 &&
+                  pendingFeedRefs.length === 0 &&
+                  pendingThreadRefs.length === 0 &&
+                  pendingDccRefs.length === 0 &&
+                  pendingSkillIds.length === 0 &&
+                  !quotedSelection
+                ? { borderRadius: '24px' }
+                : { borderRadius: 'var(--dcc-composer-radius, 20px)' }
           }
           data-dcc-slot="composer"
           className="dcc-composer-box relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
@@ -1230,14 +1332,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     setEffortPopoverOpen(false);
                     setSkinPopoverOpen(false);
                   }}
-                  className={`grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
+                  className={`grid h-[30px] w-[30px] place-items-center rounded-full transition-all active:scale-[0.95] ${
                     plusMenuOpen
                       ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                       : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                   }`}
                   title={t('composer.plusFiles')}
                 >
-                  <Plus size={15.5} />
+                  <Plus size={15} strokeWidth={1.75} />
                 </button>
 
                 {plusMenuOpen && (
@@ -1250,6 +1352,25 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                         <div className="px-2.5 pb-1 pt-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
                           {t('composer.plusAddSection', 'Add')}
                         </div>
+
+                        {workspaceMode !== 'studio' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPlusMenuOpen(false);
+                              setWorkspaceBarExpanded((v) => !v);
+                            }}
+                            className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                          >
+                            <FolderOpen size={14} className="shrink-0 text-[var(--dcc-link)]" />
+                            <span className="min-w-0 flex-1 truncate">
+                              {workspaceBarExpanded ? '隐藏代码项目工作区条' : '绑定代码项目目录 (Coding)…'}
+                            </span>
+                            <span className="shrink-0 text-[10.5px] text-[var(--dcc-muted)]">
+                              Git
+                            </span>
+                          </button>
+                        )}
 
                         <button
                           type="button"
@@ -1293,6 +1414,41 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                           <ImagePlus size={14} className="shrink-0" />
                           <span className="min-w-0 flex-1 truncate">
                             {t('composer.plusUploadImage', 'Upload reference screenshot / image...')}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="composer-dispatch-coding-task"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            void dispatchCodingTaskFromPersonal({
+                              prompt: composerText.trim() || undefined,
+                            });
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <FileCode2 size={14} className="shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">
+                            派发为研发任务{' '}
+                            <span className="ml-1 text-[11px] text-[var(--dcc-muted)]">
+                              独立项目目录、代码 Diff 与日志
+                            </span>
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-testid="composer-bind-workspace-btn"
+                          onClick={() => {
+                            setPlusMenuOpen(false);
+                            setWorkspaceBarExpanded((v) => !v);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <FolderOpen size={14} className="shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">
+                            {workspaceBarExpanded ? '收起项目目录栏' : '绑定项目目录 / Git 分支…'}
                           </span>
                         </button>
 
@@ -1608,7 +1764,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     setSkinPopoverOpen(false);
                   }}
                   title="切换智能体后端 (Claude Code / Codex) 与模型"
-                  className={`inline-flex h-[28px] max-w-full min-w-0 items-center gap-1 rounded-full border px-2 text-[12px] transition-colors ${
+                  className={`inline-flex h-[30px] max-w-full min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-all active:scale-[0.98] ${
                     modelPopoverOpen
                       ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                       : 'border-transparent text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
@@ -1618,7 +1774,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     modelId={currentModelObj?.value || modelCatalog.currentModel || activeBackend}
                     size={13.5}
                   />
-                  <span className="min-w-0 max-w-[136px] truncate font-medium">
+                  <span className="dcc-toolbar-model-label min-w-0 max-w-[136px] truncate font-medium">
                     {(currentModelObj?.label || modelCatalog.currentModel).replace(
                       /\s*\(Default Alias\)/i,
                       '',
@@ -1775,10 +1931,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 )}
               </div>
 
-              {/* 2. Independent Reasoning Effort Pill (Compact vertical menu with 4-bar meter) */}
+              {/* 2. Independent Reasoning Effort Energy Bar Pill */}
               <div className="relative shrink-0">
                 <button
                   type="button"
+                  data-testid="composer-effort-btn"
                   onClick={() => {
                     setEffortPopoverOpen((v) => !v);
                     setPlusMenuOpen(false);
@@ -1786,24 +1943,50 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     setSkinPopoverOpen(false);
                   }}
                   title={`${t('composer.effortPopoverTitle')}: ${shortEffort} (${t(activeEffortMeta.hint)})`}
-                  className={`inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[11.5px] transition-colors ${
+                  className={`inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] transition-all active:scale-[0.98] ${
                     effortPopoverOpen
                       ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                       : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                   }`}
                 >
                   <EffortSignalBars level={activeEffortMeta.level} />
-                  <span className="hidden font-medium 2xl:inline">{shortEffort}</span>
+                  <span className="dcc-toolbar-secondary-label font-medium">{shortEffort}</span>
                   <ChevronDown size={11} className="shrink-0 opacity-70" />
                 </button>
 
                 {effortPopoverOpen && (
                   <div
-                    className="dcc-composer-popover absolute bottom-[36px] left-0 z-40 w-[216px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
+                    data-testid="effort-energy-popover"
+                    className="dcc-composer-popover absolute bottom-[36px] left-0 z-40 w-[240px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                     style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
                   >
-                    <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                      {t('composer.effortPopoverTitle')}
+                    <div className="flex items-center justify-between px-1.5 pb-1.5 pt-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                      <span>{t('composer.effortPopoverTitle')}</span>
+                      <span className="font-mono-tabular text-[var(--dcc-text)]">
+                        {Math.min(100, activeEffortMeta.level * 20)}%
+                      </span>
+                    </div>
+                    {/* Segmented Reasoning Energy Meter Track */}
+                    <div className="mb-2 grid grid-cols-5 gap-1 px-1.5">
+                      {[1, 2, 3, 4, 5].map((seg) => {
+                        const lit = activeEffortMeta.level >= seg;
+                        const tone =
+                          activeEffortMeta.level >= 5
+                            ? 'bg-[var(--dcc-deferred)]'
+                            : activeEffortMeta.level >= 4
+                              ? 'bg-[var(--dcc-running)]'
+                              : activeEffortMeta.level >= 3
+                                ? 'bg-[var(--dcc-brand-cyan)]'
+                                : 'bg-[var(--dcc-text)]';
+                        return (
+                          <span
+                            key={seg}
+                            className={`h-[5px] rounded-full transition-all duration-200 ${
+                              lit ? tone : 'bg-[var(--dcc-divider)]'
+                            }`}
+                          />
+                        );
+                      })}
                     </div>
                     <div className="space-y-0.5">
                       {modelCatalog.efforts.map((ef) => {
@@ -1839,10 +2022,75 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 )}
               </div>
 
+              {/* 2b. Unified Cross-Runtime Execution Strategy Pill (auto -> plan -> continuous)
+                  Unifies vendor-specific terminology (Claude Code Plan Mode, Codex Continuous Run, CueMesh Autonomy) */}
+              {(() => {
+                const modeKey =
+                  continuousMode
+                    ? 'continuous'
+                    : permissionMode === 'approval'
+                      ? 'plan'
+                      : 'auto';
+                const cycleUnifiedExecutionMode = () => {
+                  if (modeKey === 'auto') {
+                    setPermissionMode('approval');
+                    setContinuousMode(false);
+                    try { window.localStorage.setItem('dcc.execution.continuous', '0'); } catch {}
+                    showToast(
+                      `执行策略：计划审批 · ${activeBackend === 'claude-code' ? 'Claude Plan Mode' : 'Codex Plan Gate'}`,
+                    );
+                  } else if (modeKey === 'plan') {
+                    setPermissionMode('auto');
+                    setContinuousMode(true);
+                    try { window.localStorage.setItem('dcc.execution.continuous', '1'); } catch {}
+                    showToast(
+                      `执行策略：持续推进 · ${activeBackend === 'codex' ? 'Codex Continuous' : 'CueMesh Goal Loop'}`,
+                    );
+                  } else {
+                    setPermissionMode('auto');
+                    setContinuousMode(false);
+                    try { window.localStorage.setItem('dcc.execution.continuous', '0'); } catch {}
+                    showToast('执行策略：标准自动执行');
+                  }
+                };
+                return (
+                  <button
+                    type="button"
+                    data-testid="unified-execution-mode-toggle"
+                    data-execution-mode={modeKey}
+                    onClick={cycleUnifiedExecutionMode}
+                    title={
+                      modeKey === 'continuous'
+                        ? '统一执行策略：持续推进（映射 Codex Continuous / CueMesh 自主推进 · 点击切换）'
+                        : modeKey === 'plan'
+                          ? '统一执行策略：计划审批（映射 Claude Plan Mode / 写入前确认 · 点击切换）'
+                          : '统一执行策略：标准执行（点击切换 计划审批 / 持续推进）'
+                    }
+                    className={`inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11px] transition-all active:scale-[0.98] ${
+                      modeKey === 'continuous'
+                        ? 'border-[var(--dcc-running)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-running)]'
+                        : modeKey === 'plan'
+                          ? 'border-[var(--dcc-brand-cyan)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-brand-cyan)]'
+                          : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                    }`}
+                  >
+                    {modeKey === 'continuous' ? (
+                      <Zap size={12.5} strokeWidth={1.7} className="shrink-0" />
+                    ) : (
+                      <Lightbulb size={12.5} strokeWidth={1.7} className="shrink-0" />
+                    )}
+                    <span className="dcc-toolbar-secondary-label">
+                      {modeKey === 'continuous' ? '持续推进' : modeKey === 'plan' ? '计划审批' : '标准'}
+                    </span>
+                  </button>
+                );
+              })()}
+
               {/* 3. Quick Chat Skin & Font Weight Popover (Antigravity + Codex + DCC Presets) */}
               <div className="relative shrink-0">
                 <button
                   type="button"
+                  data-testid="composer-skin-btn"
                   onClick={() => {
                     setSkinPopoverOpen((v) => !v);
                     setPlusMenuOpen(false);
@@ -1850,13 +2098,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     setEffortPopoverOpen(false);
                   }}
                   title={`${t('chatSkins.title')}: ${skinLabel(t, activeSkinPreset)}`}
-                  className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2 text-[11.5px] transition-colors ${
+                  className={`inline-flex h-[30px] items-center gap-1.5 rounded-full border px-2 text-[11.5px] transition-all active:scale-[0.96] ${
                     skinPopoverOpen
                       ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
                       : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                   }`}
                 >
-                  <Palette size={13} />
+                  <Palette size={14} strokeWidth={1.65} />
                   <span className="hidden 2xl:inline">{skinShortLabel(t, activeSkinPreset)}</span>
                 </button>
 
@@ -1988,15 +2236,15 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   onClick={() =>
                     setPermissionMode(permissionMode === 'auto' ? 'approval' : 'auto')
                   }
-                  className="grid h-[28px] w-[28px] place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  className="grid h-[30px] w-[30px] place-items-center rounded-full text-[var(--dcc-muted)] transition-all hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.95]"
                   title={
                     permissionMode === 'auto' ? t('composer.permAuto') : t('composer.permApproval')
                   }
                 >
                   {permissionMode === 'auto' ? (
-                    <Shield size={14} />
+                    <Shield size={14.5} strokeWidth={1.65} />
                   ) : (
-                    <ShieldAlert size={14} className="text-[var(--dcc-warning)]" />
+                    <ShieldAlert size={14.5} strokeWidth={1.65} className="text-[var(--dcc-warning)]" />
                   )}
                 </button>
 
@@ -2004,24 +2252,24 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   <button
                     type="button"
                     onClick={enqueueComposerPrompt}
-                    className="grid h-[28px] w-[28px] place-items-center rounded-full text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                    className="grid h-[30px] w-[30px] place-items-center rounded-full text-[var(--dcc-muted)] transition-all hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.95]"
                     title="加入排队消息 (Alt+Enter)"
                   >
-                    <ListPlus size={14} />
+                    <ListPlus size={14.5} strokeWidth={1.65} />
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={() => void toggleVoice()}
-                  className={`grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
+                  className={`grid h-[30px] w-[30px] place-items-center rounded-full transition-all active:scale-[0.95] ${
                     voiceListening
                       ? 'bg-[color-mix(in_srgb,var(--dcc-failed)_15%,transparent)] text-[var(--dcc-failed)]'
                       : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                   }`}
                   title={t('composer.micTooltip')}
                 >
-                  <Mic size={14} />
+                  <Mic size={14.5} strokeWidth={1.65} />
                 </button>
 
                 {/* Live call: CueMesh owns the upstream realtime session and
@@ -2029,7 +2277,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 <button
                   type="button"
                   onClick={() => void toggleLiveCall()}
-                  className={`relative grid h-[28px] w-[28px] place-items-center rounded-full transition-colors ${
+                  className={`relative grid h-[30px] w-[30px] place-items-center rounded-full transition-all active:scale-[0.95] ${
                     livePhase === 'connecting'
                       ? 'bg-[color-mix(in_srgb,var(--dcc-warning)_12%,transparent)] text-[var(--dcc-warning)]'
                       : isLiveCallActive(livePhase)
@@ -2041,16 +2289,25 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   {livePhase === 'connecting' && (
                     <span className="pointer-events-none absolute inset-0 animate-ping rounded-full border border-[color-mix(in_srgb,var(--dcc-warning)_40%,transparent)]" />
                   )}
-                  {isLiveCallActive(livePhase) ? <AudioLines size={14} /> : <PhoneCall size={14} />}
+                  {isLiveCallActive(livePhase) ? (
+                    <AudioLines size={14.5} strokeWidth={1.65} />
+                  ) : (
+                    <PhoneCall size={14.5} strokeWidth={1.65} />
+                  )}
                 </button>
               </div>
+
+              <span
+                className="mx-0.5 h-[16px] w-[1px] shrink-0 bg-[var(--dcc-divider)]"
+                aria-hidden="true"
+              />
 
               {isRunning && canSend && (
                 <button
                   type="button"
                   onClick={() => void steerActiveTurn(undefined, 'preempt')}
                   aria-label={t('composer.steer')}
-                  className="dcc-steer inline-flex h-[30px] shrink-0 items-center whitespace-nowrap gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
+                  className="dcc-steer inline-flex h-[30px] shrink-0 items-center whitespace-nowrap gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-all hover:bg-[var(--dcc-active)] active:scale-[0.96]"
                   title="实时打断当前任务并按最新输入调整方向"
                 >
                   <Zap size={11.5} className="text-[var(--dcc-warning)]" />
@@ -2064,7 +2321,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   onClick={() => void cancelActiveRun()}
                   data-dcc-slot="stop"
                   aria-label={t('composer.stopTooltip')}
-                  className="dcc-stop grid h-[30px] w-[30px] place-items-center rounded-full bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-85"
+                  className="dcc-stop grid h-[30px] w-[30px] place-items-center rounded-full bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] transition-all hover:opacity-85 active:scale-[0.94]"
                   title={t('composer.stopTooltip')}
                 >
                   <Square size={10.5} fill="currentColor" />
@@ -2076,7 +2333,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   onClick={() => void sendPrompt()}
                   data-dcc-slot="send"
                   aria-label={sendTitle}
-                  className={`dcc-send inline-flex h-[30px] shrink-0 items-center whitespace-nowrap justify-center rounded-full transition-all ${
+                  className={`dcc-send inline-flex h-[30px] shrink-0 items-center whitespace-nowrap justify-center rounded-full transition-all active:scale-[0.94] ${
                     chatSkin === 'antigravity-studio' || (isRunning && canSend)
                       ? 'gap-1 px-3'
                       : 'w-[30px]'

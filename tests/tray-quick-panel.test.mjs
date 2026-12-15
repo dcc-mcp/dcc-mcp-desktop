@@ -123,7 +123,7 @@ test('recent Agent view keeps one main context and opens exact session rows', as
     assert.equal(renderer.root.findAll((node) => node.props.className === 'tray-agent-row').length, 1);
     assert.equal(renderer.root.findAll((node) => node.props.className === 'tray-session-row').length, 2);
     assert.equal(renderer.root.findByProps({ className: 'dc-persona-frame' }).props.src,
-      '/branding/portraits/classic-thinking.webp');
+      '/branding/voxy/fold/look.svg');
     assert.match(textContent(renderer.root.findByProps({ 'aria-label': '最近的 Agent' })), /Personal Agent/);
 
     const main = renderer.root.findByProps({ className: 'tray-agent-row' });

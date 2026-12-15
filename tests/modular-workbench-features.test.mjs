@@ -135,7 +135,7 @@ test('assistant portraits stay visible while thinking, with exact phase labels f
     assert.doesNotMatch(html, /dcc-paw-loop/);
     assert.ok(html.includes(`data-state="${state}"`));
     assert.equal(html.includes('/branding/voxy/classic/work.svg'), state === 'mcp' || state === 'cua');
-    if (state === 'thinking') assert.match(html, /\/branding\/portraits\/classic-thinking\.webp/);
+    if (state === 'thinking') assert.match(html, /\/branding\/voxy\/classic\/look\.svg/);
     assert.deepEqual(resolveMuseMicroStatus(state), phase ? { label: 'personaStatus.' + state, phase } : null);
   }
   assert.deepEqual(resolveMuseMicroStatus('idle', 2), { label: 'personaStatus.background', phase: 'thinking' });

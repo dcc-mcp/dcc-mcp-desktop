@@ -169,6 +169,17 @@ pub async fn query_buddy_snapshot(
 }
 
 #[tauri::command]
+pub async fn emit_buddy_daemon_event(
+    manager: State<'_, Arc<BuddySidecarManager<Wry>>>,
+    event: agent_buddy_protocol::BuddyEvent,
+) -> Result<bool, String> {
+    let manager = Arc::clone(manager.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.emit_daemon_event(event))
+        .await
+        .map_err(|error| format!("Buddy event emit failed to join: {error}"))?
+}
+
+#[tauri::command]
 pub fn get_gateway_logs(manager: State<'_, Arc<SidecarManager<Wry>>>) -> Vec<SidecarLog> {
     manager.logs()
 }

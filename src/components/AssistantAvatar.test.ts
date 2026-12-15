@@ -18,12 +18,12 @@ afterEach(() => {
 });
 
 describe('DCC Buddy assistant surfaces', () => {
-  it.each(['classic', 'fold', 'chick'] as const)('renders every %s expression and reserves work art for mcp/cua', (skin) => {
+  it.each(['classic', 'fold', 'chick'] as const)('renders every %s mascot pose and reserves work art for mcp/cua', (skin) => {
     const states: PersonaState[] = ['idle', 'thinking', 'speaking', 'waiting', 'success', 'failed', 'searching', 'executing', 'mcp', 'cua'];
     for (const state of states) {
       const pet = state === 'mcp' || state === 'cua';
-      const suffix = state === 'idle' ? '' : '-' + state;
-      const source = pet ? '/branding/voxy/' + skin + '/work.svg' : '/branding/portraits/' + skin + suffix + '.webp';
+      const frame = pet ? 'work' : state === 'success' ? 'happy' : state === 'failed' ? 'warn' : state === 'idle' ? 'idle' : 'look';
+      const source = `/branding/voxy/${skin}/${frame}.svg`;
       const appearance = { skin, state };
       for (const node of [
         createElement(AssistantAvatar, { ...appearance, size: 28 }),
@@ -32,8 +32,8 @@ describe('DCC Buddy assistant surfaces', () => {
       ]) {
         const markup = renderToStaticMarkup(node);
         expect(markup).toContain('src="' + source + '"');
-        expect(markup.includes('<canvas')).toBe(node.type === VoxyDeskScene);
-        expect(markup.includes('/branding/voxy/')).toBe(pet);
+        expect(markup.includes('<canvas')).toBe(false);
+        expect(markup.includes('/work.svg')).toBe(pet);
       }
     }
   });
@@ -46,7 +46,7 @@ describe('DCC Buddy assistant surfaces', () => {
       expect(markup).toContain('src="' + avatar + '"');
       expect(markup).not.toContain('/branding/');
     }
-    expect(renderToStaticMarkup(createElement(CueMeshAvatar, { working: true }))).toContain('classic.webp');
+    expect(renderToStaticMarkup(createElement(CueMeshAvatar, { working: true }))).toContain('fold/idle.svg');
     expect(renderToStaticMarkup(createElement(AssistantAvatar, { avatar: 'rig', state: 'failed' }))).toContain('rig/warn.svg');
     expect(renderToStaticMarkup(createElement(AssistantAvatar, { avatar: 'code', state: 'idle' }))).toContain('code/idle.svg');
   });
@@ -61,9 +61,9 @@ describe('DCC Buddy assistant surfaces', () => {
     expect(JSON.parse(prefs.get(WORKBENCH_PREFS)!)).toEqual({ skin: 'fold', theme: 'light' });
     prefs.set(WORKBENCH_PREFS, JSON.stringify({ skin: 'chick' }));
     expect(readCompanionSkin(true)).toBe('chick');
-    expect(renderToStaticMarkup(createElement(CueMeshAvatar, { working: true }))).toContain('chick.webp');
+    expect(renderToStaticMarkup(createElement(CueMeshAvatar, { working: true }))).toContain('chick/idle.svg');
     prefs.set(WORKBENCH_PREFS, '{broken');
-    expect(readCompanionSkin(true)).toBe('classic');
+    expect(readCompanionSkin(true)).toBe('fold');
     expect(prefs.get(WORKBENCH_PREFS)).toBe('{broken');
   });
 

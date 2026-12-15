@@ -1,4 +1,3 @@
-import assets from '../lib/portraitAssets.json';
 import { usePortraitMotion } from '../lib/portraitMotion';
 import { memo } from 'react';
 import { Persona, type PersonaProps } from '../vendor/conversation/Persona';
@@ -9,22 +8,15 @@ import { isVoxySkin, type AssistantAppearance, type VoxySkin } from '../types/wo
 type PortraitPose = Parameters<PersonaProps['portrait']>[0];
 
 function portrait(skin: VoxySkin, pose: PortraitPose) {
-  if (skin === 'classic' || skin === 'fold' || skin === 'chick') {
-    const suffix = pose === 'idle' ? '' : `-${pose}`;
-    return `/branding/portraits/${skin}${suffix}.webp`;
-  }
-  // Explicit specialist picks have five SVG poses and no blink frames.
+  // All built-in Voxy skins render their crisp five-pose vector mascot artwork.
   const frame = pose === 'success' ? 'happy' : pose === 'failed' ? 'warn'
     : pose === 'idle' || pose === 'blink' ? 'idle' : 'look';
   return `/branding/voxy/${skin}/${frame}.svg`;
 }
 
-function motionSource(skin: VoxySkin): PersonaProps['motion'] {
-  if (!assets.motion || (skin !== 'classic' && skin !== 'fold' && skin !== 'chick')) return;
-  return state => {
-    const path = `motion/${skin}/${state}.webp`;
-    return Object.hasOwn(assets.sha256, path) ? '/branding/portraits/' + path : undefined;
-  };
+function motionSource(_skin: VoxySkin): PersonaProps['motion'] {
+  // Vector Voxy mascots use GPU-accelerated multi-state CSS motion (dcc-persona-css-motion).
+  return undefined;
 }
 
 // Only visible live candidates subscribe. History and custom art never mount a player.
@@ -34,7 +26,7 @@ function LivePortrait(props: PersonaProps) {
 }
 
 export const AssistantAvatar = memo(function AssistantAvatar({
-  skin = 'classic', state = 'idle', avatar, size = 24, className, history = false, animate = false,
+  skin = 'fold', state = 'idle', avatar, size = 24, className, history = false, animate = false,
 }: Partial<AssistantAppearance> & { size?: number; className?: string; history?: boolean; animate?: boolean }) {
   const value = typeof avatar === 'string' ? avatar.trim() : '';
   const profile = profileSkin(value);
@@ -46,14 +38,18 @@ export const AssistantAvatar = memo(function AssistantAvatar({
       </span>
     );
   }
-  const selected = profile ?? (isVoxySkin(skin) ? skin : 'classic');
+  const selected = profile ?? (isVoxySkin(skin) ? skin : 'fold');
   if (history) {
     return <img src={portrait(selected, state === 'failed' ? 'failed' : 'idle')}
       className={className} width={size} height={size} loading="lazy" alt="" aria-hidden="true" draggable={false} />;
   }
   const motion = animate ? motionSource(selected) : undefined;
-  const Portrait = motion ? LivePortrait : Persona;
-  return <Portrait state={state} size={size} className={className}
+  const useCssStateMotion = Boolean(animate && !motion);
+  const Portrait = motion || useCssStateMotion ? LivePortrait : Persona;
+  const combinedClassName = useCssStateMotion
+    ? [className, 'dcc-persona-css-motion'].filter(Boolean).join(' ')
+    : className;
+  return <Portrait state={state} size={size} className={combinedClassName}
     motion={motion}
     portrait={(pose) => portrait(selected, pose)}
     workPet={`/branding/voxy/${selected}/work.svg`} />;
