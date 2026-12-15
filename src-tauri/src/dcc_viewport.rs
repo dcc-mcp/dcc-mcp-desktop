@@ -207,6 +207,7 @@ pub async fn send_dcc_viewport_input(
 
 struct DccWindowMatcher {
     canonical_id: &'static str,
+    #[cfg_attr(not(windows), allow(dead_code))]
     aliases: &'static [&'static str],
     exe_patterns: &'static [&'static str],
     title_patterns: &'static [&'static str],

@@ -157,11 +157,13 @@ pub fn clamp_maximized_client_rect(
 }
 
 /// Bounded sliding-window rate limiter preventing infinite WebView2 auto-reload loops.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Debug, Default)]
 pub struct WebView2RecoveryLimiter {
     timestamps_ms: Vec<u64>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl WebView2RecoveryLimiter {
     pub const WINDOW_MS: u64 = 30_000;
     pub const MAX_ATTEMPTS: usize = 3;
