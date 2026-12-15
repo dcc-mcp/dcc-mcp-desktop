@@ -128,13 +128,20 @@ export function sanitizeUrl(rawUrl: string): string {
  * explicit value-level redaction.
  */
 export function sanitizeMessage(message: string): string {
-  const redacted = message
+  // Bound the input before matching. A pathological long message (e.g. thousands
+  // of dashes) makes the key/value pattern rescan overlapping suffixes in both
+  // global error hooks, which runs synchronously and can freeze the UI.
+  const bounded = message.length > 320 ? message.slice(0, 320) : message;
+  const redacted = bounded
     // `?token=abc`, `&api_key=abc`, `?access-token=abc` (URL query parameters)
     .replace(/([?&])([a-z0-9_-]+)=([^\s&"']+)/gi, (whole, sep, key) =>
       SENSITIVE_KEY_RE.test(key) ? `${sep}${key}=[REDACTED]` : whole,
     )
-    // `token=abc`, `authorization: Bearer abc` (free-form key/value pairs)
-    .replace(/\b([a-z0-9_-]+)\s*[:=]\s*([^\s,;"']+)/gi, (whole, key) =>
+    // `token=abc`, `authorization: Bearer abc` (free-form key/value pairs).
+    // Capture a leading `Bearer <token>` as part of the sensitive key's value so
+    // the whole credential is removed; otherwise the generic pass only replaces
+    // up to the first space and leaves the token for the bearer pass to miss.
+    .replace(/\b([a-z0-9_-]+)\s*[:=]\s*(Bearer\s+[a-z0-9._~+/=-]+|[^\s,;"']+)/gi, (whole, key) =>
       SENSITIVE_KEY_RE.test(key) ? `${key}=[REDACTED]` : whole,
     )
     .replace(/\b(bearer)\s+[a-z0-9._~+/=-]+/gi, '$1 [REDACTED]');

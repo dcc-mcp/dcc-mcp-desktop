@@ -47,6 +47,10 @@ export function extractTurnEditedFiles(steps: ExecutionStep[] | undefined): Turn
   if (!Array.isArray(steps) || steps.length === 0) return [];
   const byKey = new Map<string, TurnEditedFileSummary>();
   for (const step of steps) {
+    // A `write_file` start populates `step.file` before the write succeeds. Only
+    // steps that completed are confirmed edits; a failed/running attempt must
+    // not be reported as if the file were actually changed.
+    if (step.status !== 'done') continue;
     const file = step.file;
     if (!file || (!file.path && !file.name)) continue;
     const key = (file.path || file.name).trim();

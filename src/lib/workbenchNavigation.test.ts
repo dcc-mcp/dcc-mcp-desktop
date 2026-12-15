@@ -174,4 +174,30 @@ describe('workbenchNavigation', () => {
       { id: 'f2', name: 'b.tsx', path: 'src/b.tsx', added: 30, removed: 0 },
     ]);
   });
+
+  it('excludes unconfirmed (running/failed) writes from the edited file summary', () => {
+    const files = extractTurnEditedFiles([
+      {
+        id: 's1',
+        status: 'running',
+        text: 'write pending',
+        file: { id: 'f1', name: 'pending.ts', path: 'src/pending.ts', tag: '</>', added: 9, removed: 0 },
+      },
+      {
+        id: 's2',
+        status: 'failed',
+        text: 'write failed',
+        file: { id: 'f2', name: 'failed.ts', path: 'src/failed.ts', tag: '</>', added: 5, removed: 0 },
+      },
+      {
+        id: 's3',
+        status: 'done',
+        text: 'write done',
+        file: { id: 'f3', name: 'done.ts', path: 'src/done.ts', tag: '</>', added: 3, removed: 1 },
+      },
+    ]);
+    expect(files).toEqual([
+      { id: 'f3', name: 'done.ts', path: 'src/done.ts', added: 3, removed: 1 },
+    ]);
+  });
 });
