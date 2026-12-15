@@ -33,6 +33,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     layoutOverrides,
     sidebarCollapsed,
     instances,
+    runningDccWindows,
     activeBoundDccId,
     sceneOutlinerDcc,
     sceneOutlinerObjects,
@@ -243,6 +244,18 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
       inst.dccApp.toLowerCase().includes(q) ||
       inst.scene.toLowerCase().includes(q)
     );
+  });
+
+  const unregisteredRunningWindows = runningDccWindows.filter((win) => {
+    const matchedInGateway = instances.some(
+      (inst) =>
+        normalizeDccKey(inst.dccApp) === normalizeDccKey(win.dccApp) &&
+        (inst.pid == null || inst.pid === win.pid),
+    );
+    if (matchedInGateway) return false;
+    const q = dccFilter.trim().toLowerCase();
+    if (!q) return true;
+    return win.dccApp.toLowerCase().includes(q) || win.title.toLowerCase().includes(q);
   });
 
   return (
@@ -552,6 +565,44 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {unregisteredRunningWindows.length > 0 && (
+            <div className="space-y-1 pt-1.5">
+              <div className="px-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                本机运行中 · 未接入当前网关 ({unregisteredRunningWindows.length})
+              </div>
+              {unregisteredRunningWindows.map((win) => (
+                <div
+                  key={`local-${win.dccApp}-${win.pid}`}
+                  className="flex items-center justify-between gap-2 rounded-[9px] border border-dashed border-[var(--dcc-card-border)] bg-[var(--dcc-card)]/60 px-2.5 py-1.5"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <DccBrandLogo dccApp={win.dccApp} size={14} />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--dcc-text)]">
+                        <span className="truncate">{win.dccApp.toUpperCase()}</span>
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-deferred)]" />
+                      </div>
+                      <div
+                        title={`${win.title} (PID ${win.pid}) — 可能使用了独立的 DCC_MCP_REGISTRY_DIR 或尚未注册到当前网关`}
+                        className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]"
+                      >
+                        PID {win.pid} · {win.title}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void openDccSetupDrawer(win.dccApp)}
+                    title="打开配置面板绑定自定义 MCP 端点或安装官方适配器"
+                    className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--dcc-link)] hover:bg-[var(--dcc-hover)]"
+                  >
+                    绑定
+                  </button>
+                </div>
+              ))}
             </div>
           )}
         </section>

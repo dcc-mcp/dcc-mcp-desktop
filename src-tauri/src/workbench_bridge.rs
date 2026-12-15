@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use reqwest::redirect::Policy;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, Runtime, State, Url, Wry};
 
@@ -53,6 +53,25 @@ pub struct LiveDccEndpoint {
     pub endpoint_url: String,
     pub transport: String,
     pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CustomDccProbeInput {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub dcc_app: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub endpoint_url: String,
+    #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
 }
 
 fn find_executable_on_path(binary_stem: &str) -> Option<PathBuf> {
@@ -461,6 +480,12 @@ pub(crate) fn parse_gateway_instances_payload(payload: &Value) -> Vec<LiveDccEnd
         } else {
             "mcp".to_string()
         };
+        let pid = item
+            .get("host_pid")
+            .or_else(|| item.get("pid"))
+            .and_then(Value::as_u64)
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| *value > 0);
 
         endpoints.push(LiveDccEndpoint {
             id,
@@ -473,18 +498,277 @@ pub(crate) fn parse_gateway_instances_payload(payload: &Value) -> Vec<LiveDccEnd
             endpoint_url,
             transport,
             online: true,
+            pid,
         });
     }
     endpoints
 }
 
-#[tauri::command]
-pub async fn discover_live_dccs(app: AppHandle<Wry>) -> Result<Vec<LiveDccEndpoint>, String> {
-    let plane = commands::control_plane_for(&app)?;
-    match plane.list_instances().await {
-        Ok(payload) => Ok(parse_gateway_instances_payload(&payload)),
-        Err(_) => Ok(Vec::new()),
+fn dcc_probe_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .connect_timeout(Duration::from_millis(250))
+            .timeout(Duration::from_millis(500))
+            .build()
+            .expect("failed to initialize DCC loopback probe HTTP client")
+    })
+}
+
+pub(crate) fn infer_dcc_app_from_server_name(server_name: &str) -> Option<String> {
+    let clean = server_name.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        return None;
     }
+    let stripped = clean
+        .strip_prefix("dcc-mcp-")
+        .or_else(|| clean.strip_prefix("dcc_mcp_"))
+        .unwrap_or(&clean)
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric());
+    if stripped.is_empty() || matches!(stripped, "server" | "gateway" | "http" | "core") {
+        return None;
+    }
+    Some(stripped.to_string())
+}
+
+fn secondary_core_registry_files(active_registry_dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    let core_temp_dir = std::env::temp_dir().join("dcc-mcp-registry");
+    if core_temp_dir != active_registry_dir {
+        candidates.push(core_temp_dir.join("services.json"));
+    }
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+        let local_reg = PathBuf::from(local_app_data)
+            .join("dcc-mcp")
+            .join("registry");
+        if local_reg != active_registry_dir && local_reg != core_temp_dir {
+            candidates.push(local_reg.join("services.json"));
+        }
+    }
+    candidates
+}
+
+async fn probe_dcc_loopback_endpoint(
+    endpoint_url: &str,
+) -> Option<(Option<String>, Option<String>)> {
+    let (parsed, base_origin) = validate_loopback_http_url(endpoint_url).ok()?;
+    let client = dcc_probe_http_client();
+
+    if !parsed.path().ends_with("/exec") {
+        let init_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "dcc-mcp-desktop", "version": env!("CARGO_PKG_VERSION") }
+            }
+        });
+        if let Ok(resp) = client
+            .post(parsed.clone())
+            .header("Accept", "application/json, text/event-stream")
+            .header("Content-Type", "application/json")
+            .json(&init_body)
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    let parsed_json = serde_json::from_str::<Value>(&text).ok().or_else(|| {
+                        text.lines().find_map(|line| {
+                            line.strip_prefix("data:")
+                                .and_then(|raw| serde_json::from_str::<Value>(raw.trim()).ok())
+                        })
+                    });
+                    if let Some(value) = parsed_json {
+                        let server_info = value.pointer("/result/serverInfo");
+                        let name = server_info
+                            .and_then(|s| s.get("name"))
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        let version = server_info
+                            .and_then(|s| s.get("version"))
+                            .and_then(Value::as_str)
+                            .map(ToOwned::to_owned);
+                        if name.is_some() || value.get("result").is_some() {
+                            return Some((name, version));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let health_url = format!("{base_origin}/health");
+    if let Ok(resp) = client.get(&health_url).send().await {
+        if resp.status().is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            if let Ok(value) = serde_json::from_str::<Value>(&body) {
+                let service = value.get("service").and_then(Value::as_str).unwrap_or("");
+                let ok = value.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                if ok && service != "dcc-mcp-gateway" {
+                    let version = value
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .map(ToOwned::to_owned);
+                    return Some((None, version));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+pub(crate) async fn probe_custom_dcc_endpoint(
+    input: &CustomDccProbeInput,
+) -> Option<LiveDccEndpoint> {
+    if input.enabled == Some(false) {
+        return None;
+    }
+    let trimmed = input.endpoint_url.trim();
+    let (parsed, _) = validate_loopback_http_url(trimmed).ok()?;
+    let host = parsed.host_str().unwrap_or("127.0.0.1").to_string();
+    let port = parsed.port_or_known_default().unwrap_or(80);
+
+    let (server_name, server_version) = probe_dcc_loopback_endpoint(trimmed).await?;
+    let inferred_app = server_name
+        .as_deref()
+        .and_then(infer_dcc_app_from_server_name);
+    let dcc_app = if !input.dcc_app.trim().is_empty() {
+        input.dcc_app.trim().to_ascii_lowercase()
+    } else {
+        inferred_app.unwrap_or_else(|| "dcc".to_string())
+    };
+    let version = input
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .or(server_version)
+        .unwrap_or_default();
+    let transport = input
+        .transport
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| {
+            if parsed.path().ends_with("/exec") {
+                "ue_http".to_string()
+            } else {
+                "mcp".to_string()
+            }
+        });
+    let id = input
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format!("direct-{dcc_app}-{port}"));
+    let name = input
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| format_dcc_display_name(&dcc_app, &version));
+
+    Some(LiveDccEndpoint {
+        id,
+        name,
+        dcc_app,
+        version,
+        scene: "direct".to_string(),
+        protocol: format!("direct · {host}:{port}"),
+        port,
+        endpoint_url: parsed.to_string(),
+        transport,
+        online: true,
+        pid: None,
+    })
+}
+
+fn push_unique_endpoint(endpoints: &mut Vec<LiveDccEndpoint>, candidate: LiveDccEndpoint) {
+    let dup = endpoints.iter().any(|existing| {
+        existing
+            .endpoint_url
+            .eq_ignore_ascii_case(&candidate.endpoint_url)
+            || (existing.dcc_app == candidate.dcc_app && existing.port == candidate.port)
+    });
+    if !dup {
+        endpoints.push(candidate);
+    }
+}
+
+#[tauri::command]
+pub async fn discover_live_dccs(
+    app: AppHandle<Wry>,
+    custom_endpoints: Option<Vec<CustomDccProbeInput>>,
+) -> Result<Vec<LiveDccEndpoint>, String> {
+    let args = crate::sidecar::GatewayArguments::for_app(&app)?;
+    let plane = commands::control_plane_for(&app)?;
+    let mut endpoints = match plane.list_instances().await {
+        Ok(payload) => parse_gateway_instances_payload(&payload),
+        Err(_) => Vec::new(),
+    };
+
+    // Fallback to standard dcc-mcp-core registry locations (e.g. <temp>/dcc-mcp-registry)
+    // when distinct from the desktop gateway's active registry_dir, verifying liveness
+    // over loopback before exposing any entry so dead registry ghosts never leak through.
+    let mut secondary_candidates = Vec::new();
+    for path in secondary_core_registry_files(&args.registry_dir) {
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(payload) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        for mut ep in parse_gateway_instances_payload(&payload) {
+            let already_known = endpoints.iter().any(|existing| {
+                existing.endpoint_url.eq_ignore_ascii_case(&ep.endpoint_url)
+                    || (existing.dcc_app == ep.dcc_app && existing.port == ep.port)
+            });
+            if !already_known {
+                ep.protocol = ep.protocol.replacen("gateway · ", "registry · ", 1);
+                secondary_candidates.push(ep);
+            }
+        }
+    }
+
+    let mut probe_tasks = tokio::task::JoinSet::new();
+    for ep in secondary_candidates {
+        probe_tasks.spawn(async move {
+            let live = probe_dcc_loopback_endpoint(&ep.endpoint_url).await?;
+            let mut verified = ep;
+            if verified.version.is_empty() {
+                if let Some(ver) = live.1 {
+                    verified.version = ver;
+                    verified.name = format_dcc_display_name(&verified.dcc_app, &verified.version);
+                }
+            }
+            Some(verified)
+        });
+    }
+
+    if let Some(custom_list) = custom_endpoints {
+        for item in custom_list {
+            probe_tasks.spawn(async move { probe_custom_dcc_endpoint(&item).await });
+        }
+    }
+
+    while let Some(joined) = probe_tasks.join_next().await {
+        if let Ok(Some(ep)) = joined {
+            push_unique_endpoint(&mut endpoints, ep);
+        }
+    }
+
+    Ok(endpoints)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1291,7 +1575,17 @@ mod tests {
                     "version": "5.1.1",
                     "host": "127.0.0.1",
                     "port": 51091,
+                    "pid": 41234,
                     "scene": "hero_asset.blend"
+                },
+                {
+                    "dcc_type": "houdini",
+                    "instance_id": "houdini-live",
+                    "version": "21.0.440",
+                    "host": "127.0.0.1",
+                    "port": 8765,
+                    "host_pid": 105136,
+                    "scene": "WillowReview.hip"
                 },
                 {
                     "dcc_type": "houdini",
@@ -1302,12 +1596,84 @@ mod tests {
             ]
         });
         let parsed = parse_gateway_instances_payload(&payload);
-        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].dcc_app, "blender");
         assert_eq!(parsed[0].name, "Blender 5.1.1");
         assert_eq!(parsed[0].endpoint_url, "http://127.0.0.1:51091/mcp");
         assert_eq!(parsed[0].transport, "mcp");
+        assert_eq!(parsed[0].pid, Some(41234));
         assert!(parsed[0].online);
+        assert_eq!(parsed[1].dcc_app, "houdini");
+        assert_eq!(parsed[1].name, "Houdini 21.0.440");
+        assert_eq!(parsed[1].pid, Some(105136));
+    }
+
+    #[test]
+    fn infers_dcc_app_from_mcp_server_name() {
+        assert_eq!(
+            infer_dcc_app_from_server_name("dcc-mcp-houdini").as_deref(),
+            Some("houdini")
+        );
+        assert_eq!(
+            infer_dcc_app_from_server_name("dcc_mcp_maya").as_deref(),
+            Some("maya")
+        );
+        assert_eq!(infer_dcc_app_from_server_name("dcc-mcp-gateway"), None);
+        assert_eq!(infer_dcc_app_from_server_name("dcc-mcp-server"), None);
+    }
+
+    #[tokio::test]
+    async fn probes_loopback_custom_mcp_endpoint_and_rejects_remote_hosts() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_task = tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"jsonrpc":"2.0","id":1,"result":{"serverInfo":{"name":"dcc-mcp-houdini","version":"0.16.2"}}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let live = probe_custom_dcc_endpoint(&CustomDccProbeInput {
+            id: None,
+            name: None,
+            dcc_app: String::new(),
+            version: None,
+            endpoint_url: format!("http://127.0.0.1:{}/mcp", addr.port()),
+            transport: None,
+            enabled: Some(true),
+        })
+        .await
+        .expect("custom loopback MCP endpoint should be discovered");
+
+        assert_eq!(live.dcc_app, "houdini");
+        assert_eq!(live.version, "0.16.2");
+        assert_eq!(live.port, addr.port());
+        assert_eq!(live.protocol, format!("direct · 127.0.0.1:{}", addr.port()));
+        assert!(live.online);
+
+        let rejected = probe_custom_dcc_endpoint(&CustomDccProbeInput {
+            id: None,
+            name: None,
+            dcc_app: "houdini".to_string(),
+            version: None,
+            endpoint_url: "http://192.168.1.50:8765/mcp".to_string(),
+            transport: None,
+            enabled: Some(true),
+        })
+        .await;
+        assert!(rejected.is_none());
+
+        let _ = server_task.await;
     }
 
     #[test]

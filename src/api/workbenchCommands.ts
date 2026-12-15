@@ -21,12 +21,14 @@ import type {
   BotChannelBinding,
   CompanionIpcEvent,
   CaptureGateAck,
+  CustomDccEndpointConfig,
   EcosystemStatus,
   FeedDispatchReport,
   FeedPreferences,
   FeedResponse,
   HydratedSkill,
   LiveDccEndpoint,
+  RunningDccWindow,
   SkillStub,
 } from '../types/workbench';
 
@@ -899,7 +901,56 @@ export async function launchSharedCdpBrowser(
   return `chrome.exe --remote-debugging-port=${port} --user-data-dir="%USERPROFILE%\\.dcc-buddy\\cdp-chrome-profile"`;
 }
 
-export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
+export interface DiscoverLiveDccsOptions {
+  gatewayUrl?: string;
+  customEndpoints?: CustomDccEndpointConfig[];
+}
+
+function normalizeGatewayOrigin(gatewayUrl?: string): string {
+  const raw = (gatewayUrl || '').trim();
+  if (!raw) return 'http://127.0.0.1:9765';
+  try {
+    const parsed = new URL(raw.startsWith('http://') || raw.startsWith('https://') ? raw : `http://${raw}`);
+    return parsed.origin;
+  } catch {
+    return 'http://127.0.0.1:9765';
+  }
+}
+
+export async function listRunningDccWindows(): Promise<RunningDccWindow[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const rows = await invoke<RunningDccWindow[]>('list_running_dcc_windows');
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function discoverLiveDccs(
+  options?: DiscoverLiveDccsOptions,
+): Promise<LiveDccEndpoint[]> {
+  const customEndpoints = (options?.customEndpoints ?? []).filter(
+    (ep) => ep && ep.enabled !== false && Boolean(ep.endpoint_url?.trim()),
+  );
+
+  // In packaged Tauri Desktop, use the native control-plane command first: it respects
+  // the active gateway profile / DCC_MCP_REGISTRY_DIR, checks standard dcc-mcp-core
+  // fallback registries with live liveness verification, and probes user-configured
+  // custom loopback MCP endpoints.
+  if (isTauriRuntime()) {
+    try {
+      const native = await invoke<LiveDccEndpoint[]>('discover_live_dccs', {
+        customEndpoints: customEndpoints.length > 0 ? customEndpoints : null,
+      });
+      if (Array.isArray(native)) {
+        return native;
+      }
+    } catch {
+      // Fall through to HTTP gateway / studio bridge discovery
+    }
+  }
+
   const preferredBridge = cuemeshClient.getStudioBridgeUrl() || LIVE_BRIDGE_HTTP;
   const bridgeCandidates = preferredBridge === LIVE_BRIDGE_HTTP
     ? [LIVE_BRIDGE_HTTP]
@@ -917,12 +968,13 @@ export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
         }
       }
     } catch {
-      // Try next bridge candidate or direct Gateway (:9765) discovery
+      // Try next bridge candidate or direct Gateway discovery
     }
   }
 
+  const gatewayOrigin = normalizeGatewayOrigin(options?.gatewayUrl);
   try {
-    const gwResp = await fetch('http://127.0.0.1:9765/instances', {
+    const gwResp = await fetch(`${gatewayOrigin}/instances`, {
       headers: { Accept: 'application/json' },
     });
     if (gwResp.ok) {
@@ -933,6 +985,8 @@ export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
           version?: string;
           host?: string;
           port?: number;
+          pid?: number;
+          host_pid?: number;
           scene?: string;
           mcp_url?: string;
           stale?: boolean;
@@ -945,6 +999,7 @@ export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
           const host = i.host || '127.0.0.1';
           const port = Number(i.port);
           const app = String(i.dcc_type).toLowerCase();
+          const pid = Number(i.host_pid ?? i.pid ?? 0);
           return {
             id: i.instance_id || `${app}-${port}`,
             name: `${app.charAt(0).toUpperCase() + app.slice(1)} ${i.version || ''}`.trim(),
@@ -956,17 +1011,15 @@ export async function discoverLiveDccs(): Promise<LiveDccEndpoint[]> {
             endpoint_url: i.mcp_url || `http://${host}:${port}/mcp`,
             transport: 'mcp' as const,
             online: true,
+            ...(pid > 0 ? { pid } : {}),
           };
         });
       if (valid.length > 0) return valid;
     }
   } catch {
-    // Fall through to native Tauri loopback TCP probe
+    // Gateway unavailable in current browser session
   }
 
-  if (isTauriRuntime()) {
-    return invoke<LiveDccEndpoint[]>('discover_live_dccs');
-  }
   return [];
 }
 

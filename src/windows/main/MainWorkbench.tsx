@@ -572,6 +572,43 @@ export default function MainWorkbench() {
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  // Periodic visibility-aware DCC discovery so newly launched or closed hosts
+  // (e.g. Houdini, Maya, Blender, Unreal, SpeedTree) reflect live without manual refresh.
+  useEffect(() => {
+    let inFlight = false;
+    let disposed = false;
+    const pollLiveDccs = () => {
+      if (disposed || inFlight) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      inFlight = true;
+      void useWorkbenchStore
+        .getState()
+        .refreshLiveDccs()
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight = false;
+        });
+    };
+    const intervalId = globalThis.setInterval(pollLiveDccs, 5000);
+    const onFocusOrVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        pollLiveDccs();
+      }
+    };
+    window.addEventListener?.('focus', onFocusOrVisible);
+    if (typeof document !== 'undefined') {
+      document.addEventListener?.('visibilitychange', onFocusOrVisible);
+    }
+    return () => {
+      disposed = true;
+      globalThis.clearInterval(intervalId);
+      window.removeEventListener?.('focus', onFocusOrVisible);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener?.('visibilitychange', onFocusOrVisible);
+      }
+    };
+  }, []);
+
   const host = useMemo(resolveWorkbenchHost, []);
   const dock = useDockTheme(host.hostId);
 
