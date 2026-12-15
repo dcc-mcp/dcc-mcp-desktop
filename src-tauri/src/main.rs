@@ -358,7 +358,8 @@ fn run() {
                         if let Some(ww) = window.app_handle().get_webview_window("main") {
                             let app = window.app_handle();
                             let _ = app.run_on_main_thread(move || {
-                                window_frame::fit_window_to_monitor(&ww)
+                                window_frame::fit_window_to_monitor(&ww);
+                                window_frame::refresh_webview2_after_restore(&ww);
                             });
                         }
                     }
@@ -422,6 +423,7 @@ fn run() {
             if let Some(window) = app.get_webview_window("main") {
                 webview_permissions::install(&window);
                 window_frame::install_windows_maximize_fix(&window);
+                window_frame::install_webview2_recovery(&window);
                 window_frame::fit_window_to_monitor(&window);
             }
             await_startup_reveal(app.handle(), startup_receiver);

@@ -61,9 +61,12 @@ if (container) {
       import('./styles/tokens.css'),
       import('react'),
       import('react-dom/client'),
+      import('./components/RootErrorBoundary'),
       import('./windows/pet/PetApp'),
-    ]).then(([, React, ReactDOM, { default: PetApp }]) => {
-      ReactDOM.createRoot(container).render(React.createElement(PetApp));
+    ]).then(([, React, ReactDOM, { RootErrorBoundary }, { default: PetApp }]) => {
+      ReactDOM.createRoot(container).render(
+        React.createElement(RootErrorBoundary, { surface: 'pet' }, React.createElement(PetApp)),
+      );
     });
   } else if (entrySurface === 'personal') {
     emitStartupProgress('modules', 'Loading core modules and workspace state...', 38);
@@ -73,15 +76,20 @@ if (container) {
       import('./i18n'),
       import('react'),
       import('react-dom/client'),
+      import('./components/RootErrorBoundary'),
       import('./windows/main/StartupCommit'),
       prepareLocalOrigin().then(() => import('./windows/main/MainWorkbench')),
     ])
-      .then(([, , React, ReactDOM, { StartupCommit }, { default: MainWorkbench }]) => {
+      .then(([, , React, ReactDOM, { RootErrorBoundary }, { StartupCommit }, { default: MainWorkbench }]) => {
         emitStartupProgress('workspace', 'Opening workspace...', 85);
         // MainWorkbench loads runtime data after mounting the cached shell.
         renderMs = navigationMs();
         ReactDOM.createRoot(container).render(
-          React.createElement(StartupCommit, { onCommit: revealMainWindow }, React.createElement(MainWorkbench)),
+          React.createElement(
+            StartupCommit,
+            { onCommit: revealMainWindow },
+            React.createElement(RootErrorBoundary, { surface: 'personal' }, React.createElement(MainWorkbench)),
+          ),
         );
       })
       .catch(reportStartupFailure);
