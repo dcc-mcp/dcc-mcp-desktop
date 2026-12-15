@@ -91,6 +91,7 @@ export function resolveCurrentSurfaceSource(): string {
 }
 import {
   discoverLiveDccs,
+  deregisterGatewayDccEndpoint,
   emitBuddyEvent,
   getEcosystemStatus,
   hydrateSkill,
@@ -105,6 +106,7 @@ import {
   listProgressiveSkills,
   listRunningDccWindows,
   provisionAgent,
+  registerGatewayDccEndpoint,
   scanLocalAgents,
   startEcosystemService,
   togglePetWindow,
@@ -2559,6 +2561,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         protocol: ep.protocol,
         port: String(ep.port),
         pid: ep.pid,
+        hostPid: ep.host_pid,
+        parentPid: ep.parent_pid,
+        launchId: ep.launch_id,
+        instanceType: ep.instance_type,
+        role: ep.role,
+        displayName: ep.display_name,
+        source: ep.source,
         transport: ep.transport,
         endpointUrl: ep.endpoint_url,
         online: true,
@@ -2580,6 +2589,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           item.dccApp === next.dccApp &&
           item.port === next.port &&
           item.pid === next.pid &&
+          item.hostPid === next.hostPid &&
+          item.parentPid === next.parentPid &&
+          item.instanceType === next.instanceType &&
           item.scene === next.scene &&
           item.protocol === next.protocol &&
           item.online === next.online
@@ -2649,6 +2661,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         protocol: ep.protocol,
         port: String(ep.port),
         pid: ep.pid,
+        hostPid: ep.host_pid,
+        parentPid: ep.parent_pid,
+        launchId: ep.launch_id,
+        instanceType: ep.instance_type,
+        role: ep.role,
+        displayName: ep.display_name,
+        source: ep.source,
         transport: ep.transport,
         endpointUrl: ep.endpoint_url,
         online: true,
@@ -4162,6 +4181,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             protocol: ep.protocol,
             port: String(ep.port),
             pid: ep.pid,
+            hostPid: ep.host_pid,
+            parentPid: ep.parent_pid,
+            launchId: ep.launch_id,
+            instanceType: ep.instance_type,
+            role: ep.role,
+            displayName: ep.display_name,
+            source: ep.source,
             transport: ep.transport,
             endpointUrl: ep.endpoint_url,
             online: true,
@@ -5769,14 +5795,38 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   configureDccHostApp: async (params) => {
     set({ dccSetupLoading: true });
     try {
+      const previousCustom = (get().runtimeConfig?.customDccEndpoints || []).find(
+        (ep) => ep.dcc_app.toLowerCase() === params.dcc.toLowerCase(),
+      );
       const updated = await cuemeshClient.configureDccApp(params);
       set((s) => ({
         dccSetupLoading: false,
         dccSetupStatuses: { ...s.dccSetupStatuses, [updated.dccId]: updated },
       }));
+      const trimmedUrl = (params.customEndpointUrl || '').trim();
+      let gwSyncSuffix = '';
+      if (trimmedUrl) {
+        const reg = await registerGatewayDccEndpoint({
+          dcc_app: params.dcc,
+          endpoint_url: trimmedUrl,
+          transport: params.transport,
+          enabled: true,
+        });
+        if (reg?.registered_in_gateway) {
+          gwSyncSuffix = '（已全局注册至 DCC-MCP 网关）';
+        } else if (reg?.endpoint) {
+          gwSyncSuffix = '（直连探活成功，等待网关接管）';
+        }
+      } else if (previousCustom?.endpoint_url) {
+        await deregisterGatewayDccEndpoint({
+          dccApp: params.dcc,
+          endpointUrl: previousCustom.endpoint_url,
+          instanceId: previousCustom.id,
+        });
+      }
       await get().refreshRuntimeConfig();
       await get().refreshLiveDccsAndFiles();
-      get().showToast(`已保存 ${updated.displayName} 本机路径与接入配置`);
+      get().showToast(`已保存 ${updated.displayName} 本机路径与接入配置${gwSyncSuffix}`);
     } catch (err) {
       set({ dccSetupLoading: false });
       get().showToast(err instanceof Error ? err.message : String(err));
