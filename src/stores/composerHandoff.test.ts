@@ -78,12 +78,63 @@ describe('async image handoff isolation', () => {
     });
     // The user edited the composer while resolution was in flight.
     useWorkbenchStore.getState().setComposerText('my newer draft');
-    useWorkbenchStore.getState().flushStagedImageHandoffs('thread_a');
+    const outcome = useWorkbenchStore.getState().flushStagedImageHandoffs('thread_a');
 
     const s = useWorkbenchStore.getState();
+    expect(outcome).toBe('discarded');
     expect(s.composerText).toBe('my newer draft');
     expect(s.pendingImages).toHaveLength(0);
     expect(s.stagedImageHandoffs).toHaveLength(0);
+  });
+
+  it('applies two successive handoffs staged against the same user-edit revision', () => {
+    // Both images resolve while the user has not edited the draft. Applying the
+    // first handoff must NOT advance the user-edit watermark, otherwise the
+    // second handoff (staged at the same revision) is wrongly treated as stale.
+    useWorkbenchStore.getState().stageImageHandoff({
+      threadId: 'thread_a',
+      revision: 0,
+      image: makeImage('concept_first'),
+      prompt: 'first concept',
+    });
+    useWorkbenchStore.getState().stageImageHandoff({
+      threadId: 'thread_a',
+      revision: 0,
+      image: makeImage('concept_second'),
+      prompt: 'second concept',
+    });
+
+    const firstOutcome = useWorkbenchStore.getState().flushStagedImageHandoffs('thread_a');
+    expect(firstOutcome).toBe('applied');
+    expect(useWorkbenchStore.getState().composerRevision['thread_a']).toBeUndefined();
+
+    // A second handoff resolving later at the same revision still applies.
+    useWorkbenchStore.getState().stageImageHandoff({
+      threadId: 'thread_a',
+      revision: 0,
+      image: makeImage('concept_late'),
+      prompt: 'late concept',
+    });
+    const secondOutcome = useWorkbenchStore.getState().flushStagedImageHandoffs('thread_a');
+    const s = useWorkbenchStore.getState();
+    expect(secondOutcome).toBe('applied');
+    expect(s.pendingImages.map((i) => i.id)).toEqual([
+      'concept_first', 'concept_second', 'concept_late',
+    ]);
+    expect(s.composerText).toContain('late concept');
+  });
+
+  it('reports staged when the originating thread is not active', () => {
+    useWorkbenchStore.getState().stageImageHandoff({
+      threadId: 'thread_a',
+      revision: 0,
+      image: makeImage('background'),
+      prompt: 'background concept',
+    });
+    useWorkbenchStore.setState({ activeThreadId: 'thread_b' });
+    const outcome = useWorkbenchStore.getState().flushStagedImageHandoffs('thread_a');
+    expect(outcome).toBe('staged');
+    expect(useWorkbenchStore.getState().stagedImageHandoffs).toHaveLength(1);
   });
 });
 

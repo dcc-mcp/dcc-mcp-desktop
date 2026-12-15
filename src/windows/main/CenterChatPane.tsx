@@ -635,9 +635,16 @@ const TurnItem = memo(function TurnItem({
                       // only; do not inject unrelated geometry or extra DCC targets.
                       const handoffPrompt = `参考这张概念设计稿，在 ${targetDcc.toUpperCase()} 中继续制作：${prompt.slice(0, 120)}`;
                       store.stageImageHandoff({ threadId, revision, image, prompt: handoffPrompt });
-                      store.flushStagedImageHandoffs(threadId);
+                      const outcome = useWorkbenchStore.getState().flushStagedImageHandoffs(threadId);
                       useWorkbenchStore.getState().openDccLiveViewportTab(targetDcc, `${targetDcc.toUpperCase()} 实时视口`);
-                      showToast(`已将概念设计稿注入输入框并开启 ${targetDcc.toUpperCase()} 实时视口`);
+                      const viewportLabel = `${targetDcc.toUpperCase()} 实时视口`;
+                      if (outcome === 'applied') {
+                        showToast(`已将概念设计稿注入输入框并开启 ${viewportLabel}`);
+                      } else if (outcome === 'staged') {
+                        showToast(`概念设计稿已暂存，切回该会话后注入；已开启 ${viewportLabel}`);
+                      } else {
+                        showToast(`草稿已被编辑，概念设计稿未注入；已开启 ${viewportLabel}`);
+                      }
                     })();
                   }}
                 />
@@ -848,14 +855,19 @@ const TurnItem = memo(function TurnItem({
                 type="button"
                 data-testid="turn-dispatch-coding-btn"
                 onClick={() => {
-                  // Carry the user request AND the assistant plan so requests like
-                  // "Implement the plan we discussed" reach the new task with the
-                  // context they refer to (the new thread starts with no history).
+                  // Carry the user request AND the full assistant plan so requests
+                  // like "Implement the plan we discussed" reach the new task with
+                  // all steps intact (the new thread starts with no history). The
+                  // source thread is also referenced so the full discussion stays
+                  // searchable. Do not truncate the plan: later steps were lost
+                  // when it was cut to 2400 characters.
                   const userRequest = cleanUserText.trim();
-                  const plan = turn.replyMarkdown.trim().slice(0, 2400);
+                  const plan = turn.replyMarkdown.trim();
+                  const sourceRef = sessionId ? `sourceThread: ${sessionId}` : '';
                   const parts = [
                     userRequest ? `User request: ${userRequest}` : '',
                     plan ? `Assistant plan / reply:\n${plan}` : '',
+                    sourceRef ? `Source conversation: ${sourceRef}` : '',
                   ].filter(Boolean);
                   const specification = parts.join('\n\n') || '基于与 DCC Buddy 的讨论继续推进研发实现';
                   void dispatchCodingTaskFromPersonal({

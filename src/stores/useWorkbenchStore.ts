@@ -997,6 +997,12 @@ export interface WorkbenchState {
   // are staged against their originating thread/revision and only committed to
   // the active composer when that draft is still current. This prevents a slow
   // resolution from polluting a different thread's draft after a switch.
+  //
+  // `composerRevision` records USER EDITS ONLY (advanced by setComposerText).
+  // Applying a staged handoff is not a user edit and MUST NOT advance it,
+  // otherwise a second pending handoff staged against the same revision is
+  // mistaken for a stale draft and silently dropped. Handoff application and
+  // user-edit invalidation are therefore tracked separately.
   stagedImageHandoffs: Array<{ threadId: string; revision: number; image: AttachedImageRef; prompt: string }>;
   composerRevision: Record<string, number>;
   quotedSelection: string | null;
@@ -1207,7 +1213,12 @@ export interface WorkbenchState {
   // Composer, File Picker & Streaming Run Actions
   setComposerText: (text: string) => void;
   stageImageHandoff: (entry: { threadId: string; revision: number; image: AttachedImageRef; prompt: string }) => void;
-  flushStagedImageHandoffs: (threadId: string) => void;
+  // Returns how the handoff resolved so callers can report accurately:
+  // 'applied' when images/prompt were committed to the active draft,
+  // 'staged' when the originating thread is not currently active (it will be
+  // applied on switching back), 'discarded' when the draft was edited after
+  // staging or nothing was pending for this thread.
+  flushStagedImageHandoffs: (threadId: string) => 'applied' | 'staged' | 'discarded';
   setQuotedSelection: (text: string | null) => void;
   setFilePickerOpen: (open: boolean) => void;
   searchFiles: (query: string) => Promise<void>;
@@ -3738,17 +3749,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }),
   stageImageHandoff: (entry) =>
     set((s) => ({ stagedImageHandoffs: [...s.stagedImageHandoffs, entry] })),
-  flushStagedImageHandoffs: (threadId) =>
+  flushStagedImageHandoffs: (threadId) => {
+    let outcome: 'applied' | 'staged' | 'discarded' = 'discarded';
     set((s) => {
       // Only apply when the originating thread is active, so a resolution that
       // finished after a thread switch can never touch a different draft.
-      if (s.activeThreadId !== threadId) return {};
+      if (s.activeThreadId !== threadId) {
+        outcome = s.stagedImageHandoffs.some((e) => e.threadId === threadId) ? 'staged' : 'discarded';
+        return {};
+      }
       const matching = s.stagedImageHandoffs.filter((entry) => entry.threadId === threadId);
       if (matching.length === 0) return {};
       const currentRevision = s.composerRevision[threadId] ?? 0;
       // Drop handoffs whose draft was edited after they were staged; applying
       // them would overwrite a newer user edit.
       const applicable = matching.filter((entry) => entry.revision === currentRevision);
+      outcome = applicable.length > 0 ? 'applied' : 'discarded';
       const images = applicable.map((e) => e.image);
       const prompt = applicable.length > 0 ? applicable[applicable.length - 1].prompt : '';
       const baseText = s.composerText;
@@ -3761,9 +3777,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         composerText: mergedText,
         draftsByThreadId: nextDrafts,
         pendingImages: images.length > 0 ? [...s.pendingImages, ...images] : s.pendingImages,
-        composerRevision: { ...s.composerRevision, [threadId]: currentRevision + (prompt ? 1 : 0) },
+        // Do NOT advance composerRevision here. It is the user-edit watermark
+        // used for stale detection; advancing it on handoff made a second
+        // handoff staged at the same revision look stale and get dropped.
       };
-    }),
+    });
+    return outcome;
+  },
   setQuotedSelection: (quotedSelection) => set({ quotedSelection }),
   setFilePickerOpen: (filePickerOpen) => {
     set({ filePickerOpen });
