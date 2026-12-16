@@ -231,6 +231,10 @@ desktop-preview-windows-assistant cuemesh output archive sha256: install (fetch-
 verify-bundle platform target="":
     vx node scripts/ci/verify-bundle.mjs {{platform}} {{target}}
 
+# Verify a built macOS bundle passes codesign, stapling and Gatekeeper (macOS only).
+verify-macos-gatekeeper bundle_dir="" identifier="dev.dcc-mcp.desktop":
+    vx node scripts/ci/verify-macos-gatekeeper.mjs "{{bundle_dir}}" "{{identifier}}"
+
 contract-check:
     @vx just --list
     @vx node scripts/ci/check-repo-contract.mjs

@@ -143,7 +143,9 @@
           "x": 480,
           "y": 210
         }
-      }
+      },
+      "hardenedRuntime": true,
+      "entitlements": "entitlements.plist"
     }
   },
   "plugins": {

@@ -62,6 +62,8 @@ The first release is a Tauri v2 desktop shell around the real `dcc-mcp` gateway:
 
 Linux Desktop targets Ubuntu 22.04 x86-64 (glibc 2.35) and compatible newer systems. The bundle pins the Ubuntu 22.04 server and CLI assets from their respective official releases. Native packaging CI starts each executable on Ubuntu 22.04 and checks its version.
 
+Official macOS DMGs are Developer ID signed, hardened, notarized, and stapled so they open under the default Gatekeeper policy. See [macOS Gatekeeper verification](docs/macos-gatekeeper.md) for checksum/signature verification commands and the workaround for older ad-hoc signed builds.
+
 ## Windows portable preview
 
 For an opt-in preview of a reviewed DCC Buddy web release, see
