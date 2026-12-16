@@ -24,6 +24,15 @@ This repository is the Tauri v2 desktop control plane for `dcc-mcp`.
 
 Use the `vx` + `just` ecosystem as the single source of truth for local and CI tasks. Run `vx just validate` for the complete local gate. `vx.toml` declares tool versions only; all recipes live in the lowercase `justfile`.
 
+### Deterministic Guardrails (Assay)
+
+This repository ships a public-safe `assay.toml` (`loonghao/assaykit`) defining `secrets`, `local-paths`, `public-boundary`, `code-review`, and `en-comments` guardrails, the `WRAP-VX` toolchain wrapper rule, and path-triggered verification gates:
+
+- Run `assay doctor --path .` before starting work to verify Git state, disk headroom, and toolchain presence.
+- Run `assay guard --path . --staged --check-identity` before committing to block secrets, machine-local paths, non-English source comments, and common Rust/JS anti-patterns locally in milliseconds.
+- Run `assay verify --path . --since-ref main --receipt .assay/receipt.json` to execute only the gates matching changed paths and generate a tamper-evident verification receipt bound to `HEAD` and the diff fingerprint.
+- Keep machine-local overrides out of `assay.toml`; use `.assay.local.toml` (gitignored) or `~/.config/assay/policy.d/*.toml`. Agents can install the `assaykit` skill via `npx skills add loonghao/assaykit`.
+
 ### DCC test instance lifecycle
 
 - Check the Core registry and local process inventory before starting a host. Reuse the exact registered instance or wait for a still-starting process to register.
