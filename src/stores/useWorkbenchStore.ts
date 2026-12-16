@@ -1253,7 +1253,15 @@ export interface WorkbenchState {
   cancelActiveRun: () => Promise<void>;
   cancelLaneRun: (runId: string) => Promise<void>;
   refreshActiveLanes: () => Promise<void>;
-  steerActiveTurn: (note?: string, mode?: 'preempt' | 'steer') => Promise<void>;
+  steerActiveTurn: (
+    note?: string,
+    mode?: 'preempt' | 'steer',
+    opts?: {
+      targetThreadId?: string;
+      fallbackComposerText?: string;
+      onAborted?: () => void;
+    },
+  ) => Promise<void>;
   enqueueComposerPrompt: () => void;
   editQueuedPrompt: (id: string) => void;
   removeQueuedPrompt: (id: string) => void;
@@ -4767,18 +4775,47 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  steerActiveTurn: async (note, mode = 'preempt') => {
+  steerActiveTurn: async (note, mode = 'preempt', opts) => {
+    const initiatingThreadId = opts?.targetThreadId ?? get().activeThreadId;
     const text = (note ?? get().composerText).trim();
     if (!text) return;
-    const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
-    const targetRunId = activeThread?.activeRunId || get().activeLanes[0]?.run_id;
-    if (targetRunId && isSuppressed(targetRunId)) return;
+    const activeThread = get().threads.find((t) => t.id === initiatingThreadId);
+    const restoreOriginatingDraft = () => {
+      const restoreText = opts?.fallbackComposerText ?? text;
+      set((s) => {
+        const nextDrafts = { ...s.draftsByThreadId };
+        if (initiatingThreadId) {
+          if (restoreText) nextDrafts[initiatingThreadId] = restoreText;
+        }
+        return {
+          draftsByThreadId: nextDrafts,
+          composerText:
+            !note && !s.composerText && s.activeThreadId === initiatingThreadId
+              ? restoreText
+              : s.composerText,
+        };
+      });
+      opts?.onAborted?.();
+    };
+    if (!activeThread) {
+      restoreOriginatingDraft();
+      return;
+    }
+    const targetRunId =
+      activeThread.activeRunId ||
+      (activeThread.cuemeshSessionId?.startsWith('personal_')
+        ? get().activeLanes[0]?.run_id
+        : undefined);
+    if (targetRunId && isSuppressed(targetRunId)) {
+      restoreOriginatingDraft();
+      return;
+    }
     logTelemetry({
       category: 'thread',
       action: 'thread.run.steer',
       meta: {
-        threadId: activeThread?.id,
-        sessionId: activeThread?.cuemeshSessionId,
+        threadId: activeThread.id,
+        sessionId: activeThread.cuemeshSessionId,
         targetRunId,
         mode,
         textLength: text.length,
@@ -4787,12 +4824,34 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!note) {
       set((s) => {
         const nextDrafts = { ...s.draftsByThreadId };
-        if (s.activeThreadId) delete nextDrafts[s.activeThreadId];
-        return { composerText: '', draftsByThreadId: nextDrafts };
+        if (initiatingThreadId) delete nextDrafts[initiatingThreadId];
+        return {
+          composerText: s.activeThreadId === initiatingThreadId ? '' : s.composerText,
+          draftsByThreadId: nextDrafts,
+        };
       });
     }
-    if (!targetRunId || !activeThread?.cuemeshSessionId?.startsWith('personal_')) {
-      await get().cancelActiveRun();
+    if (!targetRunId || !activeThread.cuemeshSessionId?.startsWith('personal_')) {
+      if (targetRunId) {
+        await get().cancelLaneRun(targetRunId);
+      }
+      // Keep the steer bound to the originating thread: if the user switched away or the
+      // thread can no longer accept the follow-up, preserve the draft on the original thread.
+      const currentState = get();
+      const targetAfterCancel = currentState.threads.find((t) => t.id === activeThread.id);
+      const targetChatUnsupported =
+        currentState.cuemeshAgents.find(
+          (agent) => agent.id === (targetAfterCancel?.agentId || currentState.leadAgentId),
+        )?.can_chat === false;
+      if (
+        currentState.activeThreadId !== activeThread.id ||
+        !targetAfterCancel ||
+        targetAfterCancel.running ||
+        targetChatUnsupported
+      ) {
+        restoreOriginatingDraft();
+        return;
+      }
       await get().sendPrompt(text);
       return;
     }
@@ -4935,11 +4994,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     } catch (err) {
       if (!accepted) {
         if (mode === 'preempt') pendingStops.delete(targetRunId);
-        set(s => ({
-          threads: s.threads.map(t => t.id !== 'personal_voxy-lead' ? t
-            : updateThreadTurns(t, t.turns.filter(turn => turn !== optimisticTurn))),
-          composerText: !note && !s.composerText && s.activeThreadId === activeThread.id ? text : s.composerText,
+        set((s) => ({
+          threads: s.threads.map((t) =>
+            t.id !== personalId
+              ? t
+              : updateThreadTurns(
+                  t,
+                  t.turns.filter((turn) => turn !== optimisticTurn),
+                ),
+          ),
         }));
+        restoreOriginatingDraft();
         settleOraPhase();
       }
       get().showToast(err instanceof Error ? err.message : String(err));

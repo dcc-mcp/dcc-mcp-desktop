@@ -25,6 +25,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Shield,
   ShieldAlert,
@@ -61,7 +62,11 @@ import {
   externalSourceLabel,
   normalizeExternalSourceId,
 } from '../../components/ExternalSourceIcon';
-import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
+import {
+  resolveExternalRefDraftKey,
+  useExternalSessionsStore,
+} from '../../stores/useExternalSessionsStore';
+import type { PendingExternalSessionRef } from '../../types/externalSessions';
 import { resolveProjectContextBarMode } from '../../lib/workbenchNavigation';
 import { ModelProviderLogo } from '../../components/ModelProviderLogo';
 import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
@@ -268,14 +273,19 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const [extMentionOpen, setExtMentionOpen] = useState(false);
   const [extMentionSource, setExtMentionSource] = useState<string>('all');
   const [extMentionQuery, setExtMentionQuery] = useState('');
-  const {
-    sessions: extSessions,
-    pendingExternalRefs,
-    refreshSessions: refreshExtSessions,
-    attachExternalRef,
-    removeExternalRef,
-    clearExternalRefs,
-  } = useExternalSessionsStore();
+  const externalRefDraftKey = resolveExternalRefDraftKey(activeThreadId);
+  const extSessions = useExternalSessionsStore((s) => s.sessions);
+  const pendingExternalRefsByDraft = useExternalSessionsStore((s) => s.pendingExternalRefsByDraft);
+  const pendingExternalRefs = useMemo<PendingExternalSessionRef[]>(
+    () => pendingExternalRefsByDraft[externalRefDraftKey] ?? [],
+    [pendingExternalRefsByDraft, externalRefDraftKey],
+  );
+  const refreshExtSessions = useExternalSessionsStore((s) => s.refreshSessions);
+  const attachExternalRef = useExternalSessionsStore((s) => s.attachExternalRef);
+  const retryExternalRef = useExternalSessionsStore((s) => s.retryExternalRef);
+  const removeExternalRef = useExternalSessionsStore((s) => s.removeExternalRef);
+  const restoreExternalRefs = useExternalSessionsStore((s) => s.restoreExternalRefs);
+  const clearExternalRefs = useExternalSessionsStore((s) => s.clearExternalRefs);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [effortPopoverOpen, setEffortPopoverOpen] = useState(false);
   const [skinPopoverOpen, setSkinPopoverOpen] = useState(false);
@@ -583,7 +593,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               : `${sess.message_count} 条记录 · 压缩注入上下文`,
             iconSource: sess.source,
             onSelect: () => {
-              void attachExternalRef(sess);
+              const draftKey = resolveExternalRefDraftKey(useWorkbenchStore.getState().activeThreadId);
+              void attachExternalRef(sess, draftKey);
               showToast(`已引用 ${externalSourceLabel(sess.source)}：${sess.title.slice(0, 24)}`);
             },
           });
@@ -649,37 +660,50 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
   const chatUnsupported = cuemeshAgents.find(agent => agent.id === (activeThread?.agentId || leadAgentId))?.can_chat === false;
   const externalRefsLoading = pendingExternalRefs.some((r) => Boolean(r.loading));
+  const externalRefsFailed = pendingExternalRefs.some((r) => Boolean(r.failed));
   const canSend =
     !chatUnsupported &&
     !externalRefsLoading &&
+    !externalRefsFailed &&
     (composerText.trim().length > 0 ||
       pendingFiles.length > 0 ||
       pendingImages.length > 0 ||
       pendingFeedRefs.length > 0 ||
       pendingExternalRefs.length > 0);
 
-  const preparePromptWithExternalRefs = useCallback((): {
-    ready: boolean;
-    combinedText?: string;
-  } => {
-    const liveRefs = useExternalSessionsStore.getState().pendingExternalRefs;
-    if (liveRefs.some((r) => Boolean(r.loading))) {
-      showToast('正在压缩跨端会话引用，请稍候…');
-      return { ready: false };
-    }
-    if (liveRefs.length === 0) {
-      return { ready: true };
-    }
-    const digestPrefix = liveRefs.map((r) => r.promptContext).join('\n\n');
-    const userBody = useWorkbenchStore.getState().composerText.trim();
-    const combinedText = userBody ? `${digestPrefix}\n\n${userBody}` : digestPrefix;
-    clearExternalRefs();
-    return { ready: true, combinedText };
-  }, [clearExternalRefs, showToast]);
+  const preparePromptWithExternalRefs = useCallback(
+    (
+      draftKey: string,
+    ): {
+      ready: boolean;
+      combinedText?: string;
+      consumedRefs: PendingExternalSessionRef[];
+    } => {
+      const liveRefs = useExternalSessionsStore.getState().getExternalRefsForDraft(draftKey);
+      if (liveRefs.some((r) => Boolean(r.loading))) {
+        showToast('正在压缩跨端会话引用，请稍候…');
+        return { ready: false, consumedRefs: [] };
+      }
+      if (liveRefs.some((r) => Boolean(r.failed))) {
+        showToast('存在压缩失败的跨端会话引用，请重试或移除后再发送');
+        return { ready: false, consumedRefs: [] };
+      }
+      if (liveRefs.length === 0) {
+        return { ready: true, consumedRefs: [] };
+      }
+      const digestPrefix = liveRefs.map((r) => r.promptContext).join('\n\n');
+      const userBody = useWorkbenchStore.getState().composerText.trim();
+      const combinedText = userBody ? `${digestPrefix}\n\n${userBody}` : digestPrefix;
+      clearExternalRefs(draftKey);
+      return { ready: true, combinedText, consumedRefs: liveRefs };
+    },
+    [clearExternalRefs, showToast],
+  );
 
   const handleSubmitWithExternalRefs = useCallback(async () => {
     if (chatUnsupported) return;
-    const prepared = preparePromptWithExternalRefs();
+    const draftKey = resolveExternalRefDraftKey(useWorkbenchStore.getState().activeThreadId);
+    const prepared = preparePromptWithExternalRefs(draftKey);
     if (!prepared.ready) return;
     if (prepared.combinedText !== undefined) {
       setComposerText(prepared.combinedText);
@@ -690,7 +714,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
   const handleQueueWithExternalRefs = useCallback(() => {
     if (chatUnsupported) return;
-    const prepared = preparePromptWithExternalRefs();
+    const draftKey = resolveExternalRefDraftKey(useWorkbenchStore.getState().activeThreadId);
+    const prepared = preparePromptWithExternalRefs(draftKey);
     if (!prepared.ready) return;
     if (prepared.combinedText !== undefined) {
       setComposerText(prepared.combinedText);
@@ -700,13 +725,30 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
   const handleSteerWithExternalRefs = useCallback(async () => {
     if (chatUnsupported) return;
-    const prepared = preparePromptWithExternalRefs();
+    const initiatingThreadId = useWorkbenchStore.getState().activeThreadId;
+    const draftKey = resolveExternalRefDraftKey(initiatingThreadId);
+    const originalUserBody = useWorkbenchStore.getState().composerText;
+    const prepared = preparePromptWithExternalRefs(draftKey);
     if (!prepared.ready) return;
     if (prepared.combinedText !== undefined) {
       setComposerText(prepared.combinedText);
     }
-    await steerActiveTurn(undefined, 'preempt');
-  }, [chatUnsupported, preparePromptWithExternalRefs, setComposerText, steerActiveTurn]);
+    await steerActiveTurn(undefined, 'preempt', {
+      targetThreadId: initiatingThreadId ?? undefined,
+      fallbackComposerText: originalUserBody,
+      onAborted: () => {
+        if (prepared.consumedRefs.length > 0) {
+          restoreExternalRefs(prepared.consumedRefs, draftKey);
+        }
+      },
+    });
+  }, [
+    chatUnsupported,
+    preparePromptWithExternalRefs,
+    setComposerText,
+    steerActiveTurn,
+    restoreExternalRefs,
+  ]);
 
   useEffect(() => {
     if (pendingFeedRefs.length > 0) {
@@ -1139,7 +1181,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     type="button"
                     data-testid={`mention-ext-row-${idx}`}
                     onClick={() => {
-                      void attachExternalRef(sess);
+                      void attachExternalRef(sess, externalRefDraftKey);
                       setExtMentionOpen(false);
                       showToast(`已压缩引用 ${externalSourceLabel(sess.source)} 会话`);
                       window.setTimeout(() => textareaRef.current?.focus(), 30);
@@ -1440,19 +1482,43 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             <div className="mb-2 flex flex-wrap items-center gap-2">
               {pendingExternalRefs.map((eref) => (
                 <div
-                  key={eref.key}
+                  key={`${eref.key}:${eref.requestId}`}
                   data-testid="pending-ext-ref-pill"
-                  title={`${externalSourceLabel(eref.source)} · ${eref.summary}`}
-                  className="inline-flex h-[28px] max-w-[340px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-pr-ready-border)] bg-[var(--dcc-pr-ready-bg)] pl-2 pr-1.5 text-[11.5px] text-[var(--dcc-text)]"
+                  data-ref-status={eref.failed ? 'failed' : eref.loading ? 'loading' : 'ready'}
+                  title={
+                    eref.failed
+                      ? `${externalSourceLabel(eref.source)} · 压缩失败：${eref.error || '未知错误'}`
+                      : `${externalSourceLabel(eref.source)} · ${eref.summary}`
+                  }
+                  className={`inline-flex h-[28px] max-w-[360px] items-center gap-1.5 rounded-[8px] border pl-2 pr-1.5 text-[11.5px] ${
+                    eref.failed
+                      ? 'border-[var(--dcc-pr-error-border)] bg-[var(--dcc-pr-error-bg)] text-[var(--dcc-pr-error-fg)]'
+                      : 'border-[var(--dcc-pr-ready-border)] bg-[var(--dcc-pr-ready-bg)] text-[var(--dcc-text)]'
+                  }`}
                 >
                   <ExternalSourceIcon source={eref.source} size={13.5} />
                   <span className="truncate font-medium">{eref.title}</span>
-                  <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                    {eref.loading ? '压缩中…' : `~${eref.estimatedTokens}t`}
+                  <span
+                    className={`shrink-0 font-mono-tabular text-[10px] ${
+                      eref.failed ? 'text-[var(--dcc-pr-error-fg)]' : 'text-[var(--dcc-muted)]'
+                    }`}
+                  >
+                    {eref.failed ? '压缩失败' : eref.loading ? '压缩中…' : `~${eref.estimatedTokens}t`}
                   </span>
+                  {eref.failed && (
+                    <button
+                      type="button"
+                      data-testid="retry-ext-ref-btn"
+                      onClick={() => void retryExternalRef(eref.key, externalRefDraftKey)}
+                      title="重试压缩跨端会话引用"
+                      className="rounded p-0.5 text-[var(--dcc-pr-error-fg)] hover:opacity-80"
+                    >
+                      <RotateCcw size={11} />
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => removeExternalRef(eref.key)}
+                    onClick={() => removeExternalRef(eref.key, externalRefDraftKey)}
                     title="移除跨端会话引用"
                     className="rounded p-0.5 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
                   >

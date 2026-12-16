@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   CheckCircle2,
@@ -89,6 +89,10 @@ export function AssayUsageSettingsPage() {
 
   const [hookModeSaving, setHookModeSaving] = useState(false);
   const [auditFilter, setAuditFilter] = useState<'blocked' | 'all'>('blocked');
+  // Monotonic counters prevent stale snapshot refreshes from reverting newer mode writes.
+  const modeRevisionRef = useRef(0);
+  const confirmedModeRef = useRef<AssayHookMode | null>(null);
+  const snapshotReqRef = useRef(0);
 
   // PR quick action hooks
   const [prHooks, setPrHooks] = useState<PrActionHookConfig[]>(() => loadPrActionHooks());
@@ -103,16 +107,28 @@ export function AssayUsageSettingsPage() {
   useEffect(() => subscribePrActionHooks(setPrHooks), []);
 
   const loadSnapshot = useCallback(async (force = false) => {
+    const reqId = ++snapshotReqRef.current;
+    const startModeRev = modeRevisionRef.current;
     try {
       if (force) setRefreshing(true);
       const data = await fetchAssayTelemetrySnapshot({
         includeLocalScan: true,
         forceRefresh: force,
       });
-      setSnapshot(data);
+      if (snapshotReqRef.current !== reqId) return;
+      setSnapshot((prev) => {
+        if (modeRevisionRef.current !== startModeRev) {
+          const preservedMode = confirmedModeRef.current ?? prev?.hook_mode ?? data.hook_mode;
+          return { ...data, hook_mode: preservedMode };
+        }
+        confirmedModeRef.current = data.hook_mode;
+        return data;
+      });
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (snapshotReqRef.current === reqId) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
   }, []);
 
@@ -285,15 +301,23 @@ export function AssayUsageSettingsPage() {
 
   const handleModeChange = async (mode: AssayHookMode) => {
     if (!snapshot || snapshot.hook_mode === mode || hookModeSaving) return;
-    const prev = snapshot.hook_mode;
+    const prevMode = snapshot.hook_mode;
+    const writeRev = ++modeRevisionRef.current;
     setHookModeSaving(true);
-    setSnapshot({ ...snapshot, hook_mode: mode });
+    setSnapshot((prev) => (prev ? { ...prev, hook_mode: mode } : prev));
     try {
       await updateAssayHookMode(mode);
+      if (modeRevisionRef.current === writeRev) {
+        confirmedModeRef.current = mode;
+        setSnapshot((prev) => (prev ? { ...prev, hook_mode: mode } : prev));
+      }
       const label = GUARD_MODES.find((m) => m.id === mode)?.label ?? mode;
       showToast(`命令保护已切换为：${label}`);
     } catch (err) {
-      setSnapshot({ ...snapshot, hook_mode: prev });
+      if (modeRevisionRef.current === writeRev) {
+        const revertMode = confirmedModeRef.current ?? prevMode;
+        setSnapshot((prev) => (prev ? { ...prev, hook_mode: revertMode } : prev));
+      }
       showToast(`切换失败：${String((err as Error)?.message || err)}`);
     } finally {
       setHookModeSaving(false);

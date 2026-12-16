@@ -139,13 +139,18 @@ fn extract_text_from_content_val(val: &Value) -> String {
     String::new()
 }
 
-fn parse_buddy_jsonl_file(
+fn is_safe_path_segment(segment: &str) -> bool {
+    !segment.is_empty() && segment != "." && segment != ".." && !segment.contains(['/', '\\', '\0'])
+}
+
+fn parse_buddy_jsonl_from_file(
+    file: &mut File,
     path: &Path,
+    mtime: u64,
     source: &str,
     load_messages: bool,
 ) -> Option<(LiveExternalSessionSummary, Vec<LiveExternalMessage>)> {
-    let raw = read_bounded_jsonl(path, load_messages)?;
-    let mtime = file_mtime_epoch(path);
+    let raw = read_bounded_jsonl_from_file(file, load_messages)?;
     let mut session_id = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -165,6 +170,9 @@ fn parse_buddy_jsonl_file(
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+        if !v.is_object() {
+            continue;
+        }
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
         if kind == "session-meta" {
             if let Some(sid) = v.get("sessionId").and_then(Value::as_str) {
@@ -232,12 +240,12 @@ fn parse_buddy_jsonl_file(
     ))
 }
 
-fn read_bounded_jsonl(path: &Path, load_messages: bool) -> Option<String> {
-    let mut file = File::open(path).ok()?;
+fn read_bounded_jsonl_from_file(file: &mut File, load_messages: bool) -> Option<String> {
     let meta = file.metadata().ok()?;
     if !meta.is_file() {
         return None;
     }
+    file.seek(SeekFrom::Start(0)).ok()?;
     let size = meta.len();
     let max_whole: u64 = if load_messages {
         3 * 1024 * 1024
@@ -246,7 +254,7 @@ fn read_bounded_jsonl(path: &Path, load_messages: bool) -> Option<String> {
     };
     if size <= max_whole {
         let mut buf = Vec::with_capacity(size as usize);
-        (&file).take(max_whole).read_to_end(&mut buf).ok()?;
+        (&*file).take(max_whole).read_to_end(&mut buf).ok()?;
         return Some(String::from_utf8_lossy(&buf).into_owned());
     }
     // Keep detail head window at least as large as listing head window (192 KiB)
@@ -259,7 +267,7 @@ fn read_bounded_jsonl(path: &Path, load_messages: bool) -> Option<String> {
     };
     let head_cap = head_len.min(size as usize);
     let mut head_buf = Vec::with_capacity(head_cap);
-    (&file)
+    (&*file)
         .take(head_cap as u64)
         .read_to_end(&mut head_buf)
         .ok()?;
@@ -271,7 +279,7 @@ fn read_bounded_jsonl(path: &Path, load_messages: bool) -> Option<String> {
     let tail_offset = size.saturating_sub(tail_len);
     file.seek(SeekFrom::Start(tail_offset)).ok()?;
     let mut tail_buf = Vec::with_capacity((size - tail_offset).min(tail_len) as usize);
-    (&file).take(tail_len).read_to_end(&mut tail_buf).ok()?;
+    (&*file).take(tail_len).read_to_end(&mut tail_buf).ok()?;
     let mut tail_str = String::from_utf8_lossy(&tail_buf).into_owned();
     if let Some(first_nl) = tail_str.find('\n') {
         tail_str = tail_str[first_nl + 1..].to_string();
@@ -279,12 +287,13 @@ fn read_bounded_jsonl(path: &Path, load_messages: bool) -> Option<String> {
     Some(format!("{head_str}\n{tail_str}"))
 }
 
-fn parse_claude_file(
+fn parse_claude_from_file(
+    file: &mut File,
     path: &Path,
+    mtime: u64,
     load_messages: bool,
 ) -> Option<(LiveExternalSessionSummary, Vec<LiveExternalMessage>)> {
-    let raw = read_bounded_jsonl(path, load_messages)?;
-    let mtime = file_mtime_epoch(path);
+    let raw = read_bounded_jsonl_from_file(file, load_messages)?;
     let mut session_id = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -305,6 +314,9 @@ fn parse_claude_file(
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+        if !v.is_object() {
+            continue;
+        }
         if let Some(sid) = v.get("sessionId").and_then(Value::as_str) {
             if !sid.is_empty() {
                 session_id = sid.to_string();
@@ -386,6 +398,9 @@ fn load_codex_index(codex_root: &Path) -> HashMap<String, String> {
     if let Ok(raw) = fs::read_to_string(idx_path) {
         for line in raw.lines() {
             if let Ok(v) = serde_json::from_str::<Value>(line) {
+                if !v.is_object() {
+                    continue;
+                }
                 if let (Some(id), Some(name)) = (
                     v.get("id").and_then(Value::as_str),
                     v.get("thread_name").and_then(Value::as_str),
@@ -400,13 +415,14 @@ fn load_codex_index(codex_root: &Path) -> HashMap<String, String> {
     map
 }
 
-fn parse_codex_file(
+fn parse_codex_from_file(
+    file: &mut File,
     path: &Path,
+    mtime: u64,
     index_titles: &HashMap<String, String>,
     load_messages: bool,
 ) -> Option<(LiveExternalSessionSummary, Vec<LiveExternalMessage>)> {
-    let raw = read_bounded_jsonl(path, load_messages)?;
-    let mtime = file_mtime_epoch(path);
+    let raw = read_bounded_jsonl_from_file(file, load_messages)?;
     let mut session_id = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -427,6 +443,9 @@ fn parse_codex_file(
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+        if !v.is_object() {
+            continue;
+        }
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
         if kind == "session_meta" {
             if let Some(sid) = v
@@ -517,13 +536,14 @@ fn parse_codex_file(
     Some((summary, messages))
 }
 
-fn parse_antigravity_file(
+fn parse_antigravity_from_file(
+    file: &mut File,
     path: &Path,
+    mtime: u64,
     conv_id: &str,
     load_messages: bool,
 ) -> Option<(LiveExternalSessionSummary, Vec<LiveExternalMessage>)> {
-    let raw = read_bounded_jsonl(path, load_messages)?;
-    let mtime = file_mtime_epoch(path);
+    let raw = read_bounded_jsonl_from_file(file, load_messages)?;
     let mut title = String::new();
     let mut preview = String::new();
     let mut messages: Vec<LiveExternalMessage> = Vec::new();
@@ -537,6 +557,9 @@ fn parse_antigravity_file(
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+        if !v.is_object() {
+            continue;
+        }
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
         if kind == "USER_INPUT" {
             let content = v.get("content").and_then(Value::as_str).unwrap_or("");
@@ -635,19 +658,60 @@ fn provider_root(home: &Path, canon: &str) -> Option<PathBuf> {
     }
 }
 
-fn resolve_confined_jsonl(candidate: &Path, root: &Path) -> Option<PathBuf> {
+fn open_confined_regular_file(candidate: &Path, root: &Path) -> Option<(File, PathBuf, u64)> {
     let root_canon = fs::canonicalize(root).ok()?;
     let file_canon = fs::canonicalize(candidate).ok()?;
     if !file_canon.starts_with(&root_canon) {
         return None;
     }
-    if !fs::metadata(&file_canon).ok()?.is_file() {
-        return None;
-    }
     if file_canon.extension().and_then(|e| e.to_str()) != Some("jsonl") {
         return None;
     }
-    Some(file_canon)
+    let pre_meta = fs::symlink_metadata(&file_canon).ok()?;
+    if !pre_meta.is_file() {
+        return None;
+    }
+
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT prevents transparently following a swapped final reparse point.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+
+    let file = opts.open(&file_canon).ok()?;
+    let fd_meta = file.metadata().ok()?;
+    if !fd_meta.is_file() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (fd_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return None;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if pre_meta.dev() != fd_meta.dev() || pre_meta.ino() != fd_meta.ino() {
+            return None;
+        }
+    }
+    if fs::canonicalize(&file_canon).ok().as_ref() != Some(&file_canon) {
+        return None;
+    }
+    let mtime = fd_meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Some((file, file_canon, mtime))
 }
 
 fn parse_openmausbot_row(
@@ -658,6 +722,9 @@ fn parse_openmausbot_row(
     record_raw: Option<String>,
 ) -> Option<LiveExternalSessionSummary> {
     let rec: Value = serde_json::from_str(record_raw.as_deref().unwrap_or("{}")).ok()?;
+    if !rec.is_object() {
+        return None;
+    }
     let fallback_title = format!(
         "Bot Thread {}",
         thread_id.chars().take(8).collect::<String>()
@@ -785,21 +852,48 @@ fn read_openmausbot_session_from_db(
     Ok((summary, vec![msg]))
 }
 
-fn collect_recent_jsonl(root: &Path, max_depth: usize, out: &mut Vec<(u64, PathBuf)>) {
-    if max_depth == 0 || !root.is_dir() {
+fn collect_recent_jsonl_in_root(
+    dir: &Path,
+    root_canon: &Path,
+    max_depth: usize,
+    out: &mut Vec<(u64, PathBuf)>,
+) {
+    if max_depth == 0 || !dir.is_dir() {
         return;
     }
-    let Ok(entries) = fs::read_dir(root) else {
+    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        // Never traverse symlinks during discovery so directories/files outside the root are ignored.
+        if ft.is_symlink() {
+            continue;
+        }
         let p = entry.path();
-        if p.is_dir() {
-            collect_recent_jsonl(&p, max_depth - 1, out);
-        } else if p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-            out.push((file_mtime_epoch(&p), p));
+        if ft.is_dir() {
+            if let Ok(canon_dir) = fs::canonicalize(&p) {
+                if canon_dir.starts_with(root_canon) {
+                    collect_recent_jsonl_in_root(&canon_dir, root_canon, max_depth - 1, out);
+                }
+            }
+        } else if ft.is_file() && p.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            if let Ok(canon_file) = fs::canonicalize(&p) {
+                if canon_file.starts_with(root_canon) {
+                    out.push((file_mtime_epoch(&canon_file), canon_file));
+                }
+            }
         }
     }
+}
+
+fn collect_recent_jsonl(root: &Path, max_depth: usize, out: &mut Vec<(u64, PathBuf)>) {
+    let Ok(root_canon) = fs::canonicalize(root) else {
+        return;
+    };
+    collect_recent_jsonl_in_root(&root_canon, &root_canon, max_depth, out);
 }
 
 #[tauri::command]
@@ -819,57 +913,97 @@ pub async fn list_live_external_sessions(limit: Option<usize>) -> Result<Value, 
         claude_files.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut claude_ok = 0usize;
         for (_, p) in claude_files.into_iter().take(per_source_scan * 2) {
-            if let Some((s, _)) = parse_claude_file(&p, false) {
-                sessions.push(s);
-                claude_ok += 1;
-                if claude_ok >= per_source_scan {
-                    break;
+            if let Some((mut file, canon_path, mtime)) =
+                open_confined_regular_file(&p, &claude_root)
+            {
+                if let Some((s, _)) = parse_claude_from_file(&mut file, &canon_path, mtime, false) {
+                    sessions.push(s);
+                    claude_ok += 1;
+                    if claude_ok >= per_source_scan {
+                        break;
+                    }
                 }
             }
         }
 
         // 2. Codex App / CLI
         let codex_root = home.join(".codex");
+        let codex_sessions_root = codex_root.join("sessions");
         let codex_index = load_codex_index(&codex_root);
         let mut codex_files = Vec::new();
-        collect_recent_jsonl(&codex_root.join("sessions"), 4, &mut codex_files);
+        collect_recent_jsonl(&codex_sessions_root, 4, &mut codex_files);
         codex_files.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut codex_ok = 0usize;
         for (_, p) in codex_files.into_iter().take(per_source_scan * 2) {
-            if let Some((s, _)) = parse_codex_file(&p, &codex_index, false) {
-                sessions.push(s);
-                codex_ok += 1;
-                if codex_ok >= per_source_scan {
-                    break;
+            if let Some((mut file, canon_path, mtime)) =
+                open_confined_regular_file(&p, &codex_sessions_root)
+            {
+                if let Some((s, _)) =
+                    parse_codex_from_file(&mut file, &canon_path, mtime, &codex_index, false)
+                {
+                    sessions.push(s);
+                    codex_ok += 1;
+                    if codex_ok >= per_source_scan {
+                        break;
+                    }
                 }
             }
         }
 
         // 3. Antigravity
         let agy_root = home.join(".gemini").join("antigravity").join("brain");
-        if let Ok(entries) = fs::read_dir(&agy_root) {
-            let mut agy_files: Vec<(u64, String, PathBuf)> = Vec::new();
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    let transcript = p
+        if let Ok(agy_root_canon) = fs::canonicalize(&agy_root) {
+            if let Ok(entries) = fs::read_dir(&agy_root_canon) {
+                let mut agy_files: Vec<(u64, String, PathBuf)> = Vec::new();
+                for entry in entries.flatten() {
+                    let Ok(ft) = entry.file_type() else {
+                        continue;
+                    };
+                    if ft.is_symlink() || !ft.is_dir() {
+                        continue;
+                    }
+                    let id = entry.file_name().to_string_lossy().into_owned();
+                    if !is_safe_path_segment(&id) {
+                        continue;
+                    }
+                    let transcript = entry
+                        .path()
                         .join(".system_generated")
                         .join("logs")
                         .join("transcript.jsonl");
-                    if transcript.is_file() {
-                        let id = entry.file_name().to_string_lossy().into_owned();
-                        agy_files.push((file_mtime_epoch(&transcript), id, transcript));
+                    if let Ok(canon_transcript) = fs::canonicalize(&transcript) {
+                        if canon_transcript.starts_with(&agy_root_canon)
+                            && fs::symlink_metadata(&canon_transcript)
+                                .map(|m| m.is_file())
+                                .unwrap_or(false)
+                        {
+                            agy_files.push((
+                                file_mtime_epoch(&canon_transcript),
+                                id,
+                                canon_transcript,
+                            ));
+                        }
                     }
                 }
-            }
-            agy_files.sort_by_key(|a| std::cmp::Reverse(a.0));
-            let mut agy_ok = 0usize;
-            for (_, conv_id, p) in agy_files.into_iter().take(per_source_scan * 2) {
-                if let Some((s, _)) = parse_antigravity_file(&p, &conv_id, false) {
-                    sessions.push(s);
-                    agy_ok += 1;
-                    if agy_ok >= per_source_scan {
-                        break;
+                agy_files.sort_by_key(|a| std::cmp::Reverse(a.0));
+                let mut agy_ok = 0usize;
+                for (_, conv_id, p) in agy_files.into_iter().take(per_source_scan * 2) {
+                    if let Some((mut file, canon_path, mtime)) =
+                        open_confined_regular_file(&p, &agy_root_canon)
+                    {
+                        if let Some((s, _)) = parse_antigravity_from_file(
+                            &mut file,
+                            &canon_path,
+                            mtime,
+                            &conv_id,
+                            false,
+                        ) {
+                            sessions.push(s);
+                            agy_ok += 1;
+                            if agy_ok >= per_source_scan {
+                                break;
+                            }
+                        }
                     }
                 }
             }
@@ -877,16 +1011,23 @@ pub async fn list_live_external_sessions(limit: Option<usize>) -> Result<Value, 
 
         // 4. CodeBuddy (`~/.codebuddy/projects`) & 5. WorkBuddy (`~/.workbuddy/projects`)
         for (source, dotdir) in [("codebuddy", ".codebuddy"), ("workbuddy", ".workbuddy")] {
+            let buddy_root = home.join(dotdir).join("projects");
             let mut buddy_files = Vec::new();
-            collect_recent_jsonl(&home.join(dotdir).join("projects"), 3, &mut buddy_files);
+            collect_recent_jsonl(&buddy_root, 3, &mut buddy_files);
             buddy_files.sort_by_key(|a| std::cmp::Reverse(a.0));
             let mut ok = 0usize;
             for (_, p) in buddy_files.into_iter().take(per_source_scan * 3) {
-                if let Some((s, _)) = parse_buddy_jsonl_file(&p, source, false) {
-                    sessions.push(s);
-                    ok += 1;
-                    if ok >= per_source_scan {
-                        break;
+                if let Some((mut file, canon_path, mtime)) =
+                    open_confined_regular_file(&p, &buddy_root)
+                {
+                    if let Some((s, _)) =
+                        parse_buddy_jsonl_from_file(&mut file, &canon_path, mtime, source, false)
+                    {
+                        sessions.push(s);
+                        ok += 1;
+                        if ok >= per_source_scan {
+                            break;
+                        }
                     }
                 }
             }
@@ -917,19 +1058,21 @@ pub async fn list_live_external_sessions(limit: Option<usize>) -> Result<Value, 
     .map_err(|err| format!("list external sessions failed: {err}"))?
 }
 
-fn parse_provider_jsonl(
+fn parse_provider_jsonl_from_file(
     canon: &str,
+    file: &mut File,
     path: &Path,
+    mtime: u64,
     external_id: &str,
     codex_index: &HashMap<String, String>,
     load_messages: bool,
 ) -> Option<(LiveExternalSessionSummary, Vec<LiveExternalMessage>)> {
     match canon {
-        "claude-code" => parse_claude_file(path, load_messages),
-        "codex" => parse_codex_file(path, codex_index, load_messages),
-        "antigravity" => parse_antigravity_file(path, external_id, load_messages),
-        "codebuddy" => parse_buddy_jsonl_file(path, "codebuddy", load_messages),
-        "workbuddy" => parse_buddy_jsonl_file(path, "workbuddy", load_messages),
+        "claude-code" => parse_claude_from_file(file, path, mtime, load_messages),
+        "codex" => parse_codex_from_file(file, path, mtime, codex_index, load_messages),
+        "antigravity" => parse_antigravity_from_file(file, path, mtime, external_id, load_messages),
+        "codebuddy" => parse_buddy_jsonl_from_file(file, path, mtime, "codebuddy", load_messages),
+        "workbuddy" => parse_buddy_jsonl_from_file(file, path, mtime, "workbuddy", load_messages),
         _ => None,
     }
 }
@@ -957,7 +1100,7 @@ fn find_indexed_provider_session(
     };
 
     if canon == "antigravity" {
-        if external_id.contains(['/', '\\']) || external_id == "." || external_id == ".." {
+        if !is_safe_path_segment(external_id) {
             return Err("invalid external session id".to_string());
         }
         let expected = root
@@ -965,18 +1108,24 @@ fn find_indexed_provider_session(
             .join(".system_generated")
             .join("logs")
             .join("transcript.jsonl");
-        let confined = resolve_confined_jsonl(&expected, &root)
+        let (mut file, canon_path, mtime) = open_confined_regular_file(&expected, &root)
             .ok_or_else(|| "external session not found".to_string())?;
-        return parse_antigravity_file(&confined, external_id, true)
+        return parse_antigravity_from_file(&mut file, &canon_path, mtime, external_id, true)
             .ok_or_else(|| "failed to parse external session".to_string());
     }
 
-    // Check caller hint only if it canonicalizes inside the provider root and matches external_id.
+    // Check caller hint only by opening a confined regular file handle inside the provider root.
     if !hint_path.as_os_str().is_empty() {
-        if let Some(confined) = resolve_confined_jsonl(hint_path, &root) {
-            if let Some((summary, messages)) =
-                parse_provider_jsonl(canon, &confined, external_id, &codex_index, true)
-            {
+        if let Some((mut file, canon_path, mtime)) = open_confined_regular_file(hint_path, &root) {
+            if let Some((summary, messages)) = parse_provider_jsonl_from_file(
+                canon,
+                &mut file,
+                &canon_path,
+                mtime,
+                external_id,
+                &codex_index,
+                true,
+            ) {
                 if summary.external_id == external_id {
                     return Ok((summary, messages));
                 }
@@ -984,21 +1133,36 @@ fn find_indexed_provider_session(
         }
     }
 
-    // Fallback: locate matching transcript strictly within the canonical provider root.
+    // Fallback: locate matching transcript strictly within the canonical provider root using opened handles.
     let max_depth = if canon == "codex" { 4 } else { 3 };
     let mut files = Vec::new();
     collect_recent_jsonl(&root, max_depth, &mut files);
     files.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, candidate) in files.into_iter().take(160) {
-        let Some(confined) = resolve_confined_jsonl(&candidate, &root) else {
+        let Some((mut file, canon_path, mtime)) = open_confined_regular_file(&candidate, &root)
+        else {
             continue;
         };
-        if let Some((summary, _)) =
-            parse_provider_jsonl(canon, &confined, external_id, &codex_index, false)
-        {
+        if let Some((summary, _)) = parse_provider_jsonl_from_file(
+            canon,
+            &mut file,
+            &canon_path,
+            mtime,
+            external_id,
+            &codex_index,
+            false,
+        ) {
             if summary.external_id == external_id {
-                return parse_provider_jsonl(canon, &confined, external_id, &codex_index, true)
-                    .ok_or_else(|| "failed to parse external session".to_string());
+                return parse_provider_jsonl_from_file(
+                    canon,
+                    &mut file,
+                    &canon_path,
+                    mtime,
+                    external_id,
+                    &codex_index,
+                    true,
+                )
+                .ok_or_else(|| "failed to parse external session".to_string());
             }
         }
     }
@@ -1179,8 +1343,10 @@ mod tests {
         }
         f.flush().expect("flush");
 
-        let listed = parse_claude_file(&transcript, false).expect("list parse");
-        let detail = parse_claude_file(&transcript, true).expect("detail parse");
+        let (mut file, canon, mtime) =
+            open_confined_regular_file(&transcript, dir.path()).expect("open confined");
+        let listed = parse_claude_from_file(&mut file, &canon, mtime, false).expect("list parse");
+        let detail = parse_claude_from_file(&mut file, &canon, mtime, true).expect("detail parse");
         assert_eq!(listed.0.title, "Recoverable large session title");
         assert_eq!(detail.0.title, "Recoverable large session title");
         assert!(!detail.1.is_empty());
@@ -1195,13 +1361,22 @@ mod tests {
         fs::create_dir_all(&outside).expect("mkdir outside");
         let inside_file = root.join("ok.jsonl");
         let outside_file = outside.join("secret.jsonl");
-        fs::write(&inside_file, "{}\n").expect("write inside");
+        fs::write(
+            &inside_file,
+            "null\n42\n[\"arr\"]\n{\"type\":\"user\",\"sessionId\":\"ok\",\"message\":{\"content\":\"Clean line\"}}\n",
+        )
+        .expect("write inside");
         fs::write(&outside_file, "{}\n").expect("write outside");
 
-        assert!(resolve_confined_jsonl(&inside_file, &root).is_some());
-        assert!(resolve_confined_jsonl(&outside_file, &root).is_none());
+        let (mut opened, canon, mtime) =
+            open_confined_regular_file(&inside_file, &root).expect("inside file opens");
+        let (summary, msgs) =
+            parse_claude_from_file(&mut opened, &canon, mtime, true).expect("skip non-objects");
+        assert_eq!(summary.title, "Clean line");
+        assert_eq!(msgs.len(), 1);
+        assert!(open_confined_regular_file(&outside_file, &root).is_none());
         let traversal = root.join("..").join("outside").join("secret.jsonl");
-        assert!(resolve_confined_jsonl(&traversal, &root).is_none());
+        assert!(open_confined_regular_file(&traversal, &root).is_none());
     }
 
     #[test]

@@ -29,9 +29,41 @@ import {
   externalSourceLabel,
   normalizeExternalSourceId,
 } from '../../components/ExternalSourceIcon';
-import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
+import {
+  resolveExternalRefDraftKey,
+  useExternalSessionsStore,
+} from '../../stores/useExternalSessionsStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
-import type { LiveExternalSource } from '../../types/externalSessions';
+import type {
+  LiveExternalSessionSummary,
+  LiveExternalSource,
+  ResolvedContinuePlan,
+} from '../../types/externalSessions';
+
+export function buildExternalContinuationRunContext(params: {
+  session: LiveExternalSessionSummary;
+  plan: ResolvedContinuePlan;
+  projectDir?: string | null;
+  gitBranch?: string | null;
+}) {
+  return {
+    kind: 'other' as const,
+    app: params.plan.target_backend,
+    origin_source: 'desktop',
+    attrs: {
+      continuation_kind: 'external_continuation',
+      continuation_mode: params.plan.mode,
+      bidirectional: params.plan.bidirectional,
+      external_source: normalizeExternalSourceId(params.session.source),
+      external_session_id: params.session.external_id,
+      external_title: params.session.title,
+      target_backend: params.plan.target_backend,
+      resume_command: params.session.resume_command ?? null,
+      project_dir: params.projectDir || null,
+      git_branch: params.gitBranch || null,
+    },
+  };
+}
 
 const TARGET_ENGINES: Array<{ id: string; label: string }> = [
   { id: 'codex', label: 'Codex' },
@@ -69,6 +101,7 @@ export function ExternalSessionLiveView() {
     activeSession,
     activeMessages,
     detailLoading,
+    detailLoaded,
     detailError,
     localContinuations,
     customSpaces,
@@ -83,30 +116,27 @@ export function ExternalSessionLiveView() {
     cuemeshOnline,
     activeAgentId,
     leadAgentId,
-    setDraftProjectContext,
     refreshSessionsList,
     showToast,
   } = useWorkbenchStore();
 
-  const [replyDraft, setReplyDraft] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [targetBackend, setTargetBackend] = useState<string>('native');
+  // Scope drafts, submission state, errors, and target engine strictly per external session ID.
+  const [replyDraftsBySession, setReplyDraftsBySession] = useState<Record<string, string>>({});
+  const [submittingBySession, setSubmittingBySession] = useState<Record<string, boolean>>({});
+  const [submitErrorsBySession, setSubmitErrorsBySession] = useState<Record<string, string | null>>(
+    {},
+  );
+  const [targetBackendBySession, setTargetBackendBySession] = useState<Record<string, string>>({});
   const [spaceEditing, setSpaceEditing] = useState(false);
   const [spaceNameInput, setSpaceNameInput] = useState('');
   const [spaceDirInput, setSpaceDirInput] = useState('');
   const [copiedCmd, setCopiedCmd] = useState(false);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
-  // Default target engine to the session's native source when switching sessions
+  // Close inline space editor when switching sessions so drafts never bleed across sessions.
   useEffect(() => {
-    if (!activeSession) return;
-    const norm = normalizeExternalSourceId(activeSession.source);
-    setTargetBackend(
-      TARGET_ENGINES.some((e) => e.id === norm) ? norm : 'cuemesh',
-    );
-    setSubmitError(null);
-  }, [activeSession?.id, activeSession?.source]);
+    setSpaceEditing(false);
+  }, [activeSession?.id]);
 
   // Live read-only poll while viewing this external conversation
   useEffect(() => {
@@ -142,6 +172,22 @@ export function ExternalSessionLiveView() {
 
   if (!activeSession) return null;
 
+  const sessionKey = activeSession.id;
+  const defaultTargetBackend = (() => {
+    const norm = normalizeExternalSourceId(activeSession.source);
+    return TARGET_ENGINES.some((e) => e.id === norm) ? norm : 'cuemesh';
+  })();
+  const targetBackend = targetBackendBySession[sessionKey] ?? defaultTargetBackend;
+  const replyDraft = replyDraftsBySession[sessionKey] ?? '';
+  const submitting = Boolean(submittingBySession[sessionKey]);
+  const submitError = submitErrorsBySession[sessionKey] ?? null;
+  const detailReady = detailLoaded && !detailLoading && !detailError;
+
+  const setSessionReplyDraft = (value: string) =>
+    setReplyDraftsBySession((prev) => ({ ...prev, [sessionKey]: value }));
+  const setSessionTargetBackend = (engineId: string) =>
+    setTargetBackendBySession((prev) => ({ ...prev, [sessionKey]: engineId }));
+
   const continuePlan = resolveContinuePlanLocal(
     activeSession.source,
     targetBackend,
@@ -167,13 +213,6 @@ export function ExternalSessionLiveView() {
       projectDir: cleanDir,
       gitBranch: effectiveSpace.gitBranch,
     });
-    if (cleanDir) {
-      setDraftProjectContext({
-        projectDir: cleanDir,
-        gitBranch: effectiveSpace.gitBranch,
-        worktreePath: '',
-      });
-    }
     setSpaceEditing(false);
     showToast(inferredName ? `空间已更新为 ${inferredName}` : '已清除空间绑定');
   };
@@ -201,31 +240,41 @@ export function ExternalSessionLiveView() {
   };
 
   const citeInMainChat = async () => {
-    await attachExternalRef(activeSession);
+    const draftKey = resolveExternalRefDraftKey(useWorkbenchStore.getState().activeThreadId);
+    await attachExternalRef(activeSession, draftKey);
     closeExternalSession();
     showToast(`已将「${activeSession.title}」压缩为 @ 引用胶囊`);
   };
 
   const handleContinueSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
-    const text = replyDraft.trim();
-    if (!text || submitting) return;
+    const sessionSnapshot = activeSession;
+    const keySnapshot = sessionSnapshot.id;
+    const text = (replyDraftsBySession[keySnapshot] ?? '').trim();
+    if (!text || Boolean(submittingBySession[keySnapshot])) return;
+
+    if (!detailReady) {
+      const notReadyMsg = detailError
+        ? '会话详情读取失败，请先点击重试加载后再继续对话（已保留输入内容）。'
+        : '正在加载完整会话上下文，请等待加载完成后再提交（已保留输入内容）。';
+      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: notReadyMsg }));
+      showToast(notReadyMsg);
+      return;
+    }
 
     if (!cuemeshOnline) {
-      const offlineMsg = activeSession.resume_command
-        ? `CueMesh 离线，无法派发续聊。请先连接 CueMesh 或复制原端命令：${activeSession.resume_command}`
+      const offlineMsg = sessionSnapshot.resume_command
+        ? `CueMesh 离线，无法派发续聊。请先连接 CueMesh 或复制原端命令：${sessionSnapshot.resume_command}`
         : 'CueMesh 离线，无法派发续聊或分叉，请先连接服务后再重试。';
-      setSubmitError(offlineMsg);
+      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: offlineMsg }));
       showToast(offlineMsg);
       return;
     }
 
-    const sessionSnapshot = activeSession;
     const planSnapshot = continuePlan;
     const spaceSnapshot = effectiveSpace;
     const messagesSnapshot = activeMessages;
     const nativeResume = planSnapshot.mode === 'resume';
-    const canonicalSource = normalizeExternalSourceId(sessionSnapshot.source);
     const agentId = activeAgentId || leadAgentId || 'voxy-lead';
 
     const recentSnippet = messagesSnapshot
@@ -236,8 +285,8 @@ export function ExternalSessionLiveView() {
       spaceSnapshot.spaceName ? ` · 空间 ${spaceSnapshot.spaceName}` : ''
     } · 目标引擎 ${planSnapshot.target_backend}]\n${recentSnippet ? `近期上下文：\n${recentSnippet}\n\n` : ''}继续对话：${text}`;
 
-    setSubmitting(true);
-    setSubmitError(null);
+    setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: true }));
+    setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: null }));
     try {
       const createdSession = await cuemeshClient.createSession(agentId, {
         title: `${nativeResume ? '续聊' : 'Fork'} · ${sessionSnapshot.title}`,
@@ -247,34 +296,16 @@ export function ExternalSessionLiveView() {
       const run = await cuemeshClient.startSessionRun({
         sessionId: createdSession.id,
         content: handoffPrompt,
-        context: {
-          kind: 'external_continuation',
-          app: planSnapshot.target_backend,
-          origin_source: 'desktop',
-          attrs: {
-            continuation_mode: planSnapshot.mode,
-            bidirectional: planSnapshot.bidirectional,
-            external_source: canonicalSource,
-            external_session_id: sessionSnapshot.external_id,
-            external_title: sessionSnapshot.title,
-            target_backend: planSnapshot.target_backend,
-            resume_command: sessionSnapshot.resume_command ?? null,
-            project_dir: spaceSnapshot.projectDir || null,
-            git_branch: spaceSnapshot.gitBranch || null,
-          },
-        },
+        context: buildExternalContinuationRunContext({
+          session: sessionSnapshot,
+          plan: planSnapshot,
+          projectDir: spaceSnapshot.projectDir || null,
+          gitBranch: spaceSnapshot.gitBranch || null,
+        }),
       });
 
-      if (spaceSnapshot.projectDir) {
-        setDraftProjectContext({
-          projectDir: spaceSnapshot.projectDir,
-          gitBranch: spaceSnapshot.gitBranch,
-          worktreePath: '',
-        });
-      }
-
       const nowIso = new Date().toISOString();
-      appendLocalContinuation(sessionSnapshot.id, {
+      appendLocalContinuation(keySnapshot, {
         id: `u-${Date.now()}`,
         role: 'user',
         text,
@@ -291,7 +322,7 @@ export function ExternalSessionLiveView() {
             spaceSnapshot.spaceName ? `（空间 \`${spaceSnapshot.spaceName}\`）` : ''
           }，目标引擎 **${externalSourceLabel(planSnapshot.target_backend)}**。`;
 
-      appendLocalContinuation(sessionSnapshot.id, {
+      appendLocalContinuation(keySnapshot, {
         id: `a-${run.id}`,
         role: 'assistant',
         text: ackBody,
@@ -300,9 +331,7 @@ export function ExternalSessionLiveView() {
         targetBackend: planSnapshot.target_backend,
       });
 
-      if (useExternalSessionsStore.getState().activeSession?.id === sessionSnapshot.id) {
-        setReplyDraft('');
-      }
+      setReplyDraftsBySession((prev) => ({ ...prev, [keySnapshot]: '' }));
       void refreshSessionsList();
       showToast(
         nativeResume
@@ -311,10 +340,10 @@ export function ExternalSessionLiveView() {
       );
     } catch (err) {
       const errMsg = `派发失败（已保留输入内容）：${err instanceof Error ? err.message : String(err)}`;
-      setSubmitError(errMsg);
+      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: errMsg }));
       showToast(errMsg);
     } finally {
-      setSubmitting(false);
+      setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: false }));
     }
   };
 
@@ -563,7 +592,7 @@ export function ExternalSessionLiveView() {
                       key={eng.id}
                       type="button"
                       data-testid={`engine-pick-${eng.id}`}
-                      onClick={() => setTargetBackend(eng.id)}
+                      onClick={() => setSessionTargetBackend(eng.id)}
                       title={`使用 ${eng.label} 继续`}
                       className={`inline-flex h-[24px] items-center gap-1 rounded-[6px] px-1.5 transition-colors ${
                         active
@@ -620,7 +649,7 @@ export function ExternalSessionLiveView() {
               rows={2}
               value={replyDraft}
               disabled={submitting}
-              onChange={(e) => setReplyDraft(e.target.value)}
+              onChange={(e) => setSessionReplyDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
@@ -638,7 +667,7 @@ export function ExternalSessionLiveView() {
             <button
               type="submit"
               data-testid="external-continue-send"
-              disabled={!replyDraft.trim() || submitting}
+              disabled={!replyDraft.trim() || submitting || !detailReady}
               aria-label="继续对话"
               className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:opacity-35"
             >

@@ -79,7 +79,10 @@ import {
   groupDccInstancesByParent,
   resolveGuiWindowPid,
 } from '../../lib/dccTopology';
-import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
+import {
+  resolveExternalRefDraftKey,
+  useExternalSessionsStore,
+} from '../../stores/useExternalSessionsStore';
 import {
   ExternalSourceIcon,
   externalSourceLabel,
@@ -370,7 +373,10 @@ function UnifiedExternalTimeline({
                       data-testid={`ext-cite-row-${idx}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void attachExternalRef(sess);
+                        const draftKey = resolveExternalRefDraftKey(
+                          useWorkbenchStore.getState().activeThreadId,
+                        );
+                        void attachExternalRef(sess, draftKey);
                         showToast(`已引用 @${externalSourceLabel(sess.source)}: ${sess.title.slice(0, 22)}`);
                       }}
                       title="压缩为 @ 上下文引用到主对话"

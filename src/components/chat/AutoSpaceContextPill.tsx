@@ -33,7 +33,10 @@ export function AutoSpaceContextPill({
   useEffect(() => {
     const clean = composerText.trim();
     if (clean.length < 3 || boundProjectDir) {
-      if (!boundProjectDir && clean.length < 3) setAutoResult(null);
+      if (!boundProjectDir && clean.length < 3) {
+        lastQueriedRef.current = '';
+        setAutoResult(null);
+      }
       return;
     }
     if (clean === lastQueriedRef.current) return;
@@ -102,6 +105,7 @@ export function AutoSpaceContextPill({
     if (isAuto && autoResult?.space_name) {
       setDismissedTextKey(autoResult.space_name);
     }
+    lastQueriedRef.current = '';
     setAutoResult(null);
     setCustomSpaceLabel('');
     setDraftProjectContext({ projectDir: '', gitBranch: '', worktreePath: '' });

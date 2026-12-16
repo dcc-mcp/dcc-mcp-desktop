@@ -25,6 +25,13 @@ export interface LocalContinuationTurn {
   targetBackend: string;
 }
 
+export const DEFAULT_EXTERNAL_REF_DRAFT_KEY = '__new__';
+
+export function resolveExternalRefDraftKey(threadId?: string | null): string {
+  const clean = threadId?.trim();
+  return clean || DEFAULT_EXTERNAL_REF_DRAFT_KEY;
+}
+
 interface ExternalSessionsState {
   providers: ExternalProviderDescriptor[];
   sessions: LiveExternalSessionSummary[];
@@ -34,10 +41,12 @@ interface ExternalSessionsState {
   activeSession: LiveExternalSessionSummary | null;
   activeMessages: LiveExternalMessage[];
   detailLoading: boolean;
+  detailLoaded: boolean;
+  detailRefreshing: boolean;
   detailError: string | null;
   localContinuations: Record<string, LocalContinuationTurn[]>;
   customSpaces: Record<string, { spaceName: string; projectDir: string; gitBranch?: string }>;
-  pendingExternalRefs: PendingExternalSessionRef[];
+  pendingExternalRefsByDraft: Record<string, PendingExternalSessionRef[]>;
 
   refreshProviders: () => Promise<void>;
   refreshSessions: () => Promise<void>;
@@ -50,13 +59,18 @@ interface ExternalSessionsState {
     sessionId: string,
     patch: { spaceName: string; projectDir: string; gitBranch?: string },
   ) => void;
-  attachExternalRef: (session: LiveExternalSessionSummary) => Promise<void>;
-  removeExternalRef: (key: string) => void;
-  clearExternalRefs: () => void;
+  getExternalRefsForDraft: (draftKey?: string | null) => PendingExternalSessionRef[];
+  attachExternalRef: (session: LiveExternalSessionSummary, draftKey?: string | null) => Promise<void>;
+  retryExternalRef: (key: string, draftKey?: string | null) => Promise<void>;
+  removeExternalRef: (key: string, draftKey?: string | null) => void;
+  restoreExternalRefs: (refs: PendingExternalSessionRef[], draftKey?: string | null) => void;
+  clearExternalRefs: (draftKey?: string | null) => void;
 }
 
 // Monotonic request generation token rejecting superseded open/refresh/error writes.
 let detailRequestToken = 0;
+// Monotonic attachment request token preventing stale digest completions from clobbering re-attachments.
+let nextExternalRefRequestId = 0;
 
 export const useExternalSessionsStore = create<ExternalSessionsState>((set, get) => ({
   providers: [],
@@ -67,10 +81,12 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
   activeSession: null,
   activeMessages: [],
   detailLoading: false,
+  detailLoaded: false,
+  detailRefreshing: false,
   detailError: null,
   localContinuations: {},
   customSpaces: {},
-  pendingExternalRefs: [],
+  pendingExternalRefsByDraft: {},
 
   refreshProviders: async () => {
     try {
@@ -107,6 +123,8 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
       activeSession: session,
       activeMessages: [],
       detailLoading: true,
+      detailLoaded: false,
+      detailRefreshing: false,
       detailError: null,
     });
     try {
@@ -120,6 +138,8 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
         activeSession: detail.session,
         activeMessages: detail.messages ?? [],
         detailLoading: false,
+        detailLoaded: true,
+        detailRefreshing: false,
         detailError: null,
       });
     } catch (err) {
@@ -127,6 +147,8 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
       set({
         activeMessages: [],
         detailLoading: false,
+        detailLoaded: false,
+        detailRefreshing: false,
         detailError: err instanceof Error ? err.message : String(err),
       });
     }
@@ -134,8 +156,10 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
 
   refreshActiveSession: async () => {
     const cur = get().activeSession;
-    if (!cur || get().detailLoading) return;
+    // Single-flight guard: do not let a periodic poll cancel an already in-flight detail read.
+    if (!cur || get().detailLoading || get().detailRefreshing) return;
     const reqToken = ++detailRequestToken;
+    set({ detailRefreshing: true });
     try {
       const detail = await fetchLiveExternalSessionDetail({
         source: cur.source,
@@ -148,11 +172,13 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
       set({
         activeSession: detail.session,
         activeMessages: detail.messages ?? [],
+        detailLoaded: true,
+        detailRefreshing: false,
         detailError: null,
       });
     } catch {
       if (detailRequestToken !== reqToken) return;
-      // Ignore transient polling errors
+      set({ detailRefreshing: false });
     }
   },
 
@@ -162,6 +188,8 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
       activeSession: null,
       activeMessages: [],
       detailLoading: false,
+      detailLoaded: false,
+      detailRefreshing: false,
       detailError: null,
     });
   },
@@ -182,11 +210,22 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
       },
     })),
 
-  attachExternalRef: async (session) => {
+  getExternalRefsForDraft: (draftKey) => {
+    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    return get().pendingExternalRefsByDraft[scopeKey] ?? [];
+  },
+
+  attachExternalRef: async (session, draftKey) => {
+    const scopeKey = resolveExternalRefDraftKey(draftKey);
     const key = `${normalizeExternalSourceId(session.source)}:${session.external_id}`;
-    if (get().pendingExternalRefs.some((r) => r.key === key)) return;
+    const existingList = get().pendingExternalRefsByDraft[scopeKey] ?? [];
+    const existing = existingList.find((r) => r.key === key);
+    if (existing && !existing.failed) return;
+
+    const requestId = ++nextExternalRefRequestId;
     const placeholder: PendingExternalSessionRef = {
       key,
+      requestId,
       source: session.source,
       iconId: session.icon_id || 'Codex',
       externalId: session.external_id,
@@ -197,36 +236,115 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
       promptContext: `[跨端会话 · ${session.source}: ${session.title}]`,
       estimatedTokens: 60,
       loading: true,
+      failed: false,
+      error: undefined,
+      sourceSession: session,
     };
-    set((s) => ({ pendingExternalRefs: [...s.pendingExternalRefs, placeholder] }));
+
+    set((s) => {
+      const curList = s.pendingExternalRefsByDraft[scopeKey] ?? [];
+      const nextList = existing
+        ? curList.map((r) => (r.key === key ? placeholder : r))
+        : [...curList, placeholder];
+      return {
+        pendingExternalRefsByDraft: {
+          ...s.pendingExternalRefsByDraft,
+          [scopeKey]: nextList,
+        },
+      };
+    });
+
     try {
       const digest = await fetchExternalSessionDigest(session, 4200);
-      set((s) => ({
-        pendingExternalRefs: s.pendingExternalRefs.map((r) =>
-          r.key === key
-            ? {
-                ...r,
-                summary: digest.summary,
-                promptContext: digest.prompt_context,
-                estimatedTokens: digest.estimated_tokens,
-                loading: false,
-              }
-            : r,
-        ),
-      }));
-    } catch {
-      set((s) => ({
-        pendingExternalRefs: s.pendingExternalRefs.map((r) =>
-          r.key === key ? { ...r, loading: false } : r,
-        ),
-      }));
+      set((s) => {
+        const curList = s.pendingExternalRefsByDraft[scopeKey];
+        if (!curList) return s;
+        return {
+          pendingExternalRefsByDraft: {
+            ...s.pendingExternalRefsByDraft,
+            [scopeKey]: curList.map((r) =>
+              r.key === key && r.requestId === requestId
+                ? {
+                    ...r,
+                    summary: digest.summary,
+                    promptContext: digest.prompt_context,
+                    estimatedTokens: digest.estimated_tokens,
+                    loading: false,
+                    failed: false,
+                    error: undefined,
+                  }
+                : r,
+            ),
+          },
+        };
+      });
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      set((s) => {
+        const curList = s.pendingExternalRefsByDraft[scopeKey];
+        if (!curList) return s;
+        return {
+          pendingExternalRefsByDraft: {
+            ...s.pendingExternalRefsByDraft,
+            [scopeKey]: curList.map((r) =>
+              r.key === key && r.requestId === requestId
+                ? {
+                    ...r,
+                    loading: false,
+                    failed: true,
+                    error: errMsg,
+                  }
+                : r,
+            ),
+          },
+        };
+      });
     }
   },
 
-  removeExternalRef: (key) =>
-    set((s) => ({
-      pendingExternalRefs: s.pendingExternalRefs.filter((r) => r.key !== key),
-    })),
+  retryExternalRef: async (key, draftKey) => {
+    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    const existing = (get().pendingExternalRefsByDraft[scopeKey] ?? []).find((r) => r.key === key);
+    if (!existing?.sourceSession) return;
+    await get().attachExternalRef(existing.sourceSession, scopeKey);
+  },
 
-  clearExternalRefs: () => set({ pendingExternalRefs: [] }),
+  removeExternalRef: (key, draftKey) => {
+    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    set((s) => {
+      const curList = s.pendingExternalRefsByDraft[scopeKey];
+      if (!curList) return s;
+      const nextList = curList.filter((r) => r.key !== key);
+      const nextMap = { ...s.pendingExternalRefsByDraft };
+      if (nextList.length > 0) nextMap[scopeKey] = nextList;
+      else delete nextMap[scopeKey];
+      return { pendingExternalRefsByDraft: nextMap };
+    });
+  },
+
+  restoreExternalRefs: (refs, draftKey) => {
+    if (!refs.length) return;
+    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    set((s) => {
+      const existing = s.pendingExternalRefsByDraft[scopeKey] ?? [];
+      const existingKeys = new Set(existing.map((r) => r.key));
+      const merged = [...refs.filter((r) => !existingKeys.has(r.key)), ...existing];
+      return {
+        pendingExternalRefsByDraft: {
+          ...s.pendingExternalRefsByDraft,
+          [scopeKey]: merged,
+        },
+      };
+    });
+  },
+
+  clearExternalRefs: (draftKey) => {
+    const scopeKey = resolveExternalRefDraftKey(draftKey);
+    set((s) => {
+      if (!(scopeKey in s.pendingExternalRefsByDraft)) return s;
+      const nextMap = { ...s.pendingExternalRefsByDraft };
+      delete nextMap[scopeKey];
+      return { pendingExternalRefsByDraft: nextMap };
+    });
+  },
 }));

@@ -8,10 +8,17 @@ import {
   classifyPrNode,
   installAssayMiddleware,
   isValidTokensSummary,
+  loadGuardrailStats,
   validateBridgeRequest,
 } from '../scripts/assayDevBridge.mjs';
 import {
+  discoverProviderSessions,
   listExternalProviders,
+  openConfinedRegularFile,
+  parseAntigravityFile,
+  parseBuddyJsonlFile,
+  parseClaudeFile,
+  parseCodexFile,
   readBoundedJsonl,
   readLiveExternalSession,
   resolveConfinedRegularFile,
@@ -386,7 +393,144 @@ test('external sessions bridge enforces regular files, 192 KiB detail head, prov
       () => readLiveExternalSession('claude-code', 'unindexed-secret-id', outsideFile),
       /not found|outside/i,
     );
+
+    // Handle-bound openConfinedRegularFile allows inside files and rejects outside/traversal paths.
+    const opened = openConfinedRegularFile(insideFile, root, '.jsonl');
+    assert.ok(opened && typeof opened.fd === 'number');
+    fs.closeSync(opened.fd);
+    assert.equal(openConfinedRegularFile(outsideFile, root, '.jsonl'), null);
+    assert.equal(
+      openConfinedRegularFile(path.join(root, '..', 'outside', 'secret.jsonl'), root, '.jsonl'),
+      null,
+    );
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('audit log and transcript parsers skip non-object JSONL lines and isolate unreadable files', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsonl-nonobj-test-'));
+  const prevAudit = process.env.ASSAY_AUDIT_LOG;
+  try {
+    // 1. Audit log with non-object lines still parses valid events cleanly.
+    const auditFile = path.join(tmpDir, 'hook-audit.jsonl');
+    fs.writeFileSync(
+      auditFile,
+      [
+        'null',
+        '123',
+        '"hello"',
+        '["array"]',
+        JSON.stringify({ allow: true, latency_ms: 4, ts: '2026-12-16T10:00:00Z' }),
+        JSON.stringify({
+          allow: false,
+          enforced: true,
+          rule_id: 'no-rm-rf',
+          latency_ms: 8,
+          ts: '2026-12-16T10:01:00Z',
+        }),
+      ].join('\n'),
+    );
+    process.env.ASSAY_AUDIT_LOG = auditFile;
+    const stats = loadGuardrailStats(tmpDir);
+    assert.equal(stats.total_calls, 2);
+    assert.equal(stats.allowed, 1);
+    assert.equal(stats.denied, 1);
+    assert.equal(stats.enforced_denies, 1);
+
+    // Unreadable audit path (directory) returns empty stats instead of throwing 500.
+    process.env.ASSAY_AUDIT_LOG = tmpDir;
+    const fallbackStats = loadGuardrailStats(tmpDir);
+    assert.equal(fallbackStats.total_calls, 0);
+
+    // 2. All 4 transcript parsers skip primitive/null/array JSONL lines safely.
+    const noisePrefix = 'null\n42\n"str"\n[1,2,3]\n';
+    const claudeFile = path.join(tmpDir, 'claude.jsonl');
+    fs.writeFileSync(
+      claudeFile,
+      `${noisePrefix}${JSON.stringify({
+        type: 'user',
+        sessionId: 'c1',
+        message: { content: 'Claude clean title' },
+      })}\n`,
+    );
+    assert.equal(parseClaudeFile(claudeFile, true, tmpDir)?.session.title, 'Claude clean title');
+
+    const codexFile = path.join(tmpDir, 'codex.jsonl');
+    fs.writeFileSync(
+      codexFile,
+      `${noisePrefix}${JSON.stringify({
+        type: 'session_meta',
+        payload: { session_id: 'x1' },
+      })}\n${JSON.stringify({
+        type: 'response_item',
+        payload: { type: 'message', role: 'user', content: 'Codex clean title' },
+      })}\n`,
+    );
+    assert.equal(
+      parseCodexFile(codexFile, new Map(), true, tmpDir)?.session.title,
+      'Codex clean title',
+    );
+
+    const agyFile = path.join(tmpDir, 'agy.jsonl');
+    fs.writeFileSync(
+      agyFile,
+      `${noisePrefix}${JSON.stringify({
+        type: 'USER_INPUT',
+        content: '<USER_REQUEST>Antigravity clean title</USER_REQUEST>',
+      })}\n`,
+    );
+    assert.equal(
+      parseAntigravityFile(agyFile, 'conv-1', true, tmpDir)?.session.title,
+      'Antigravity clean title',
+    );
+
+    const buddyFile = path.join(tmpDir, 'buddy.jsonl');
+    fs.writeFileSync(
+      buddyFile,
+      `${noisePrefix}${JSON.stringify({
+        type: 'message',
+        role: 'user',
+        content: 'Buddy clean title',
+      })}\n`,
+    );
+    assert.equal(
+      parseBuddyJsonlFile(buddyFile, 'codebuddy', 'CodeBuddy', null, true, tmpDir)?.session.title,
+      'Buddy clean title',
+    );
+
+    // 3. Antigravity discovery enforces provider-root containment.
+    const fakeHome = path.join(tmpDir, 'home');
+    const brainRoot = path.join(fakeHome, '.gemini', 'antigravity', 'brain');
+    const validLogs = path.join(brainRoot, 'conv-ok', '.system_generated', 'logs');
+    fs.mkdirSync(validLogs, { recursive: true });
+    fs.writeFileSync(
+      path.join(validLogs, 'transcript.jsonl'),
+      `${JSON.stringify({ type: 'USER_INPUT', content: 'Contained Agy session' })}\n`,
+    );
+    const outsideTarget = path.join(tmpDir, 'escaped-transcript.jsonl');
+    fs.writeFileSync(
+      outsideTarget,
+      `${JSON.stringify({ type: 'USER_INPUT', content: 'Escaped secret transcript' })}\n`,
+    );
+    const escapedLogs = path.join(brainRoot, 'conv-escape', '.system_generated', 'logs');
+    fs.mkdirSync(escapedLogs, { recursive: true });
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(outsideTarget, path.join(escapedLogs, 'transcript.jsonl'));
+      symlinkCreated = true;
+    } catch {
+      // Symlink creation may require Developer Mode/privileges on Windows; skip link assertion if unavailable.
+    }
+
+    const discovered = await discoverProviderSessions(fakeHome, 'antigravity', 10);
+    assert.equal(discovered.some((s) => s.external_id === 'conv-ok'), true);
+    if (symlinkCreated) {
+      assert.equal(discovered.some((s) => s.external_id === 'conv-escape'), false);
+    }
+  } finally {
+    if (prevAudit === undefined) delete process.env.ASSAY_AUDIT_LOG;
+    else process.env.ASSAY_AUDIT_LOG = prevAudit;
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

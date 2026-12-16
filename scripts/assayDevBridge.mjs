@@ -104,31 +104,45 @@ export function isValidTokensSummary(val) {
   return true;
 }
 
-function loadGuardrailStats(stateDir) {
-  const auditPath =
-    (process.env.ASSAY_AUDIT_LOG && fs.existsSync(process.env.ASSAY_AUDIT_LOG)
-      ? process.env.ASSAY_AUDIT_LOG
-      : null) ||
-    (stateDir && fs.existsSync(path.join(stateDir, 'hook-audit.jsonl'))
-      ? path.join(stateDir, 'hook-audit.jsonl')
-      : null);
+export function loadGuardrailStats(stateDir) {
+  const emptyStats = {
+    total_calls: 0,
+    allowed: 0,
+    denied: 0,
+    enforced_denies: 0,
+    p50_ms: 0,
+    p95_ms: 0,
+    self_correction_pct: 100,
+    est_tokens_saved: 0,
+    top_rules: [],
+    recent_events: [],
+  };
 
-  if (!auditPath) {
-    return {
-      total_calls: 0,
-      allowed: 0,
-      denied: 0,
-      enforced_denies: 0,
-      p50_ms: 0,
-      p95_ms: 0,
-      self_correction_pct: 100,
-      est_tokens_saved: 0,
-      top_rules: [],
-      recent_events: [],
-    };
+  let auditPath = null;
+  try {
+    auditPath =
+      (process.env.ASSAY_AUDIT_LOG && fs.existsSync(process.env.ASSAY_AUDIT_LOG)
+        ? process.env.ASSAY_AUDIT_LOG
+        : null) ||
+      (stateDir && fs.existsSync(path.join(stateDir, 'hook-audit.jsonl'))
+        ? path.join(stateDir, 'hook-audit.jsonl')
+        : null);
+  } catch {
+    return emptyStats;
   }
 
-  const lines = fs.readFileSync(auditPath, 'utf8').split(/\r?\n/);
+  if (!auditPath) {
+    return emptyStats;
+  }
+
+  let rawAudit;
+  try {
+    rawAudit = fs.readFileSync(auditPath, 'utf8');
+  } catch {
+    return emptyStats;
+  }
+
+  const lines = rawAudit.split(/\r?\n/);
   let totalCalls = 0;
   let allowed = 0;
   let denied = 0;
@@ -150,6 +164,7 @@ function loadGuardrailStats(stateDir) {
     } catch {
       continue;
     }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
     totalCalls += 1;
     const isAllow = v.allow !== false;
     const isEnforced = Boolean(v.enforced);
@@ -385,12 +400,17 @@ export function classifyPrNode(node) {
   };
 }
 
-async function hydrateOpenPrPages(node) {
+const PR_PAGINATION_TOTAL_BUDGET_MS = 15_000;
+const PR_PAGINATION_PER_PR_BUDGET_MS = 4_000;
+const PR_PAGINATION_MIN_CALL_MS = 400;
+
+async function hydrateOpenPrPages(node, overallDeadlineMs) {
   if (String(node?.state || 'OPEN').toUpperCase() !== 'OPEN') return node;
   const repo = node?.repository?.nameWithOwner;
   const number = Number(node?.number);
   if (!repo || !repo.includes('/') || !Number.isFinite(number)) return node;
   const [owner, name] = repo.split('/');
+  const prDeadlineMs = Math.min(overallDeadlineMs, Date.now() + PR_PAGINATION_PER_PR_BUDGET_MS);
 
   let threadCursor = node?.reviewThreads?.pageInfo?.hasNextPage
     ? node.reviewThreads.pageInfo.endCursor
@@ -407,21 +427,27 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
   }
 }`;
   for (let i = 0; i < 5 && threadCursor; i += 1) {
+    const remainingMs = prDeadlineMs - Date.now();
+    if (remainingMs < PR_PAGINATION_MIN_CALL_MS) break;
     try {
-      const raw = await runHidden('gh', [
-        'api',
-        'graphql',
-        '-f',
-        `query=${threadPageQuery}`,
-        '-f',
-        `owner=${owner}`,
-        '-f',
-        `name=${name}`,
-        '-F',
-        `number=${number}`,
-        '-f',
-        `after=${threadCursor}`,
-      ]);
+      const raw = await runHidden(
+        'gh',
+        [
+          'api',
+          'graphql',
+          '-f',
+          `query=${threadPageQuery}`,
+          '-f',
+          `owner=${owner}`,
+          '-f',
+          `name=${name}`,
+          '-F',
+          `number=${number}`,
+          '-f',
+          `after=${threadCursor}`,
+        ],
+        Math.min(PR_PAGINATION_PER_PR_BUDGET_MS, remainingMs),
+      );
       const page = JSON.parse(raw)?.data?.repository?.pullRequest?.reviewThreads;
       if (!page) break;
       if (Array.isArray(page.nodes) && Array.isArray(node.reviewThreads?.nodes)) {
@@ -455,21 +481,27 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
   }
 }`;
   for (let i = 0; i < 5 && checkCursor; i += 1) {
+    const remainingMs = prDeadlineMs - Date.now();
+    if (remainingMs < PR_PAGINATION_MIN_CALL_MS) break;
     try {
-      const raw = await runHidden('gh', [
-        'api',
-        'graphql',
-        '-f',
-        `query=${checkPageQuery}`,
-        '-f',
-        `owner=${owner}`,
-        '-f',
-        `name=${name}`,
-        '-F',
-        `number=${number}`,
-        '-f',
-        `after=${checkCursor}`,
-      ]);
+      const raw = await runHidden(
+        'gh',
+        [
+          'api',
+          'graphql',
+          '-f',
+          `query=${checkPageQuery}`,
+          '-f',
+          `owner=${owner}`,
+          '-f',
+          `name=${name}`,
+          '-F',
+          `number=${number}`,
+          '-f',
+          `after=${checkCursor}`,
+        ],
+        Math.min(PR_PAGINATION_PER_PR_BUDGET_MS, remainingMs),
+      );
       const page =
         JSON.parse(raw)?.data?.repository?.pullRequest?.commits?.nodes?.[0]?.commit
           ?.statusCheckRollup?.contexts;
@@ -556,9 +588,11 @@ query($openQ: String!, $mergedQ: String!) {
   const parsed = JSON.parse(raw);
   const openNodes = parsed?.data?.openPrs?.nodes || [];
   const mergedNodes = parsed?.data?.mergedPrs?.nodes || [];
+  const paginationDeadlineMs = Date.now() + PR_PAGINATION_TOTAL_BUDGET_MS;
   for (const node of openNodes) {
+    if (Date.now() + PR_PAGINATION_MIN_CALL_MS >= paginationDeadlineMs) break;
     if (node && typeof node.number === 'number') {
-      await hydrateOpenPrPages(node);
+      await hydrateOpenPrPages(node, paginationDeadlineMs);
     }
   }
   const items = [...openNodes, ...mergedNodes]

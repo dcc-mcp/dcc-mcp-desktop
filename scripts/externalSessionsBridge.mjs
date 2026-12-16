@@ -212,8 +212,28 @@ function extractTextFromContent(val) {
   return '';
 }
 
-function collectRecentJsonl(root, maxDepth, out = []) {
+function isSafePathSegment(segment) {
+  return (
+    typeof segment === 'string' &&
+    segment.length > 0 &&
+    segment !== '.' &&
+    segment !== '..' &&
+    !segment.includes('/') &&
+    !segment.includes('\\') &&
+    !segment.includes('\0')
+  );
+}
+
+function collectRecentJsonl(root, maxDepth, canonicalRoot = null, out = []) {
   if (maxDepth <= 0 || !fs.existsSync(root)) return out;
+  let rootReal = canonicalRoot;
+  if (!rootReal) {
+    try {
+      rootReal = fs.realpathSync(root);
+    } catch {
+      return out;
+    }
+  }
   let entries;
   try {
     entries = fs.readdirSync(root, { withFileTypes: true });
@@ -221,13 +241,24 @@ function collectRecentJsonl(root, maxDepth, out = []) {
     return out;
   }
   for (const ent of entries) {
+    // Never traverse symbolic links during discovery to avoid escaping provider roots.
+    if (ent.isSymbolicLink()) continue;
     const full = path.join(root, ent.name);
     if (ent.isDirectory()) {
-      collectRecentJsonl(full, maxDepth - 1, out);
-    } else if (ent.isFile() && ent.name.endsWith('.jsonl')) {
       try {
-        const st = fs.statSync(full);
-        if (st.size > 400) out.push({ mtimeMs: st.mtimeMs, path: full });
+        const dirReal = fs.realpathSync(full);
+        const cmpRoot = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal;
+        const cmpDir = process.platform === 'win32' ? dirReal.toLowerCase() : dirReal;
+        const rel = path.relative(cmpRoot, cmpDir);
+        if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+        collectRecentJsonl(dirReal, maxDepth - 1, rootReal, out);
+      } catch {}
+    } else if (ent.isFile() && ent.name.endsWith('.jsonl')) {
+      const confined = resolveConfinedRegularFile(full, rootReal, '.jsonl');
+      if (!confined) continue;
+      try {
+        const st = fs.statSync(confined);
+        if (st.isFile() && st.size > 400) out.push({ mtimeMs: st.mtimeMs, path: confined });
       } catch {}
     }
   }
@@ -276,7 +307,7 @@ export function resolveConfinedRegularFile(candidatePath, rootDir, requiredExt =
     return null;
   }
   try {
-    const st = fs.statSync(fileReal);
+    const st = fs.lstatSync(fileReal);
     if (!st.isFile()) return null;
   } catch {
     return null;
@@ -285,6 +316,59 @@ export function resolveConfinedRegularFile(candidatePath, rootDir, requiredExt =
     return null;
   }
   return fileReal;
+}
+
+export function openConfinedRegularFile(candidatePath, rootDir, requiredExt = '.jsonl') {
+  const fileReal = resolveConfinedRegularFile(candidatePath, rootDir, requiredExt);
+  if (!fileReal) return null;
+  let preStat;
+  try {
+    preStat = fs.lstatSync(fileReal);
+  } catch {
+    return null;
+  }
+  if (!preStat.isFile()) return null;
+
+  const openFlags =
+    fs.constants.O_RDONLY |
+    (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+  let fd;
+  try {
+    fd = fs.openSync(fileReal, openFlags);
+  } catch {
+    return null;
+  }
+  try {
+    const fdStat = fs.fstatSync(fd);
+    if (!fdStat.isFile()) {
+      fs.closeSync(fd);
+      return null;
+    }
+    if (
+      (typeof preStat.dev === 'number' &&
+        typeof fdStat.dev === 'number' &&
+        preStat.dev !== fdStat.dev) ||
+      (typeof preStat.ino === 'number' &&
+        typeof fdStat.ino === 'number' &&
+        preStat.ino !== 0 &&
+        fdStat.ino !== 0 &&
+        preStat.ino !== fdStat.ino)
+    ) {
+      fs.closeSync(fd);
+      return null;
+    }
+    // Re-verify canonical containment after opening the handle.
+    if (resolveConfinedRegularFile(fileReal, rootDir, requiredExt) !== fileReal) {
+      fs.closeSync(fd);
+      return null;
+    }
+    return { fd, stat: fdStat, realPath: fileReal };
+  } catch {
+    try {
+      fs.closeSync(fd);
+    } catch {}
+    return null;
+  }
 }
 
 function readExactBytes(fd, byteCount, position) {
@@ -298,38 +382,58 @@ function readExactBytes(fd, byteCount, position) {
   return buf.subarray(0, offset);
 }
 
-export function readBoundedJsonl(filePath, loadMessages = false) {
-  const preStat = fs.statSync(filePath);
-  if (!preStat.isFile()) {
+function readBoundedJsonlFromFd(fd, st, loadMessages = false) {
+  if (!st.isFile()) {
     throw makeHttpError(400, 'session transcript must be a regular file');
   }
   const maxWhole = loadMessages ? 3 * 1024 * 1024 : 256 * 1024;
   // Keep detail header window at least as large as listing window (192 KiB).
   const headLen = 192 * 1024;
   const tailLen = loadMessages ? 3 * 1024 * 1024 : 64 * 1024;
-  const fd = fs.openSync(filePath, 'r');
+  const size = st.size;
+  if (size <= maxWhole) {
+    const whole = readExactBytes(fd, size, 0);
+    return { mtimeMs: st.mtimeMs, raw: whole.toString('utf8') };
+  }
+  const headBytes = Math.min(headLen, size);
+  let headStr = readExactBytes(fd, headBytes, 0).toString('utf8');
+  const lastNl = headStr.lastIndexOf('\n');
+  if (lastNl > 0) headStr = headStr.slice(0, lastNl);
+
+  const tailOffset = Math.max(0, size - tailLen);
+  const tailBytes = Math.min(tailLen, size - tailOffset);
+  let tailStr = readExactBytes(fd, tailBytes, tailOffset).toString('utf8');
+  const firstNl = tailStr.indexOf('\n');
+  if (firstNl >= 0) tailStr = tailStr.slice(firstNl + 1);
+
+  return { mtimeMs: st.mtimeMs, raw: `${headStr}\n${tailStr}` };
+}
+
+function readConfinedBoundedJsonl(candidatePath, rootDir, loadMessages = false) {
+  const opened = openConfinedRegularFile(candidatePath, rootDir, '.jsonl');
+  if (!opened) {
+    throw makeHttpError(403, 'external session path outside provider root');
+  }
+  try {
+    const res = readBoundedJsonlFromFd(opened.fd, opened.stat, loadMessages);
+    return { ...res, realPath: opened.realPath };
+  } finally {
+    fs.closeSync(opened.fd);
+  }
+}
+
+export function readBoundedJsonl(filePath, loadMessages = false) {
+  const preStat = fs.statSync(filePath);
+  if (!preStat.isFile()) {
+    throw makeHttpError(400, 'session transcript must be a regular file');
+  }
+  const openFlags =
+    fs.constants.O_RDONLY |
+    (typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0);
+  const fd = fs.openSync(filePath, openFlags);
   try {
     const st = fs.fstatSync(fd);
-    if (!st.isFile()) {
-      throw makeHttpError(400, 'session transcript must be a regular file');
-    }
-    const size = st.size;
-    if (size <= maxWhole) {
-      const whole = readExactBytes(fd, size, 0);
-      return { mtimeMs: st.mtimeMs, raw: whole.toString('utf8') };
-    }
-    const headBytes = Math.min(headLen, size);
-    let headStr = readExactBytes(fd, headBytes, 0).toString('utf8');
-    const lastNl = headStr.lastIndexOf('\n');
-    if (lastNl > 0) headStr = headStr.slice(0, lastNl);
-
-    const tailOffset = Math.max(0, size - tailLen);
-    const tailBytes = Math.min(tailLen, size - tailOffset);
-    let tailStr = readExactBytes(fd, tailBytes, tailOffset).toString('utf8');
-    const firstNl = tailStr.indexOf('\n');
-    if (firstNl >= 0) tailStr = tailStr.slice(firstNl + 1);
-
-    return { mtimeMs: st.mtimeMs, raw: `${headStr}\n${tailStr}` };
+    return readBoundedJsonlFromFd(fd, st, loadMessages);
   } finally {
     fs.closeSync(fd);
   }
@@ -344,7 +448,9 @@ function loadCodexIndex(codexRoot) {
       if (!line.trim()) continue;
       try {
         const obj = JSON.parse(line);
-        if (obj.id && obj.thread_name) map.set(String(obj.id), String(obj.thread_name).trim());
+        if (obj && typeof obj === 'object' && !Array.isArray(obj) && obj.id && obj.thread_name) {
+          map.set(String(obj.id), String(obj.thread_name).trim());
+        }
       } catch {}
     }
   } catch {}
@@ -395,6 +501,7 @@ async function listOpenMausBotSessions(home, limit) {
         } catch {
           continue;
         }
+        if (!rec || typeof rec !== 'object' || Array.isArray(rec)) continue;
         const title = cleanTitle(rec.title || `Bot Thread ${String(row.thread_id).slice(0, 8)}`, 56);
         const rawTs = Number(rec.updatedAt || rec.createdAt || 0);
         const epochSec = rawTs > 10_000_000_000 ? Math.floor(rawTs / 1000) : rawTs > 0 ? rawTs : Math.floor(mtimeMs / 1000);
@@ -426,14 +533,20 @@ async function listOpenMausBotSessions(home, limit) {
   }
 }
 
-function parseClaudeFile(filePath, loadMessages = false) {
+export function parseClaudeFile(filePath, loadMessages = false, rootDir = null) {
   let raw, mtimeMs;
+  let effectivePath = filePath;
   try {
-    ({ raw, mtimeMs } = readBoundedJsonl(filePath, loadMessages));
+    const res = rootDir
+      ? readConfinedBoundedJsonl(filePath, rootDir, loadMessages)
+      : readBoundedJsonl(filePath, loadMessages);
+    raw = res.raw;
+    mtimeMs = res.mtimeMs;
+    if (res.realPath) effectivePath = res.realPath;
   } catch {
     return null;
   }
-  let sessionId = path.basename(filePath, '.jsonl');
+  let sessionId = path.basename(effectivePath, '.jsonl');
   let cwd = null;
   let gitBranch = null;
   let title = '';
@@ -445,7 +558,12 @@ function parseClaudeFile(filePath, loadMessages = false) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     let v;
-    try { v = JSON.parse(trimmed); } catch { continue; }
+    try {
+      v = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
     if (v.sessionId) sessionId = String(v.sessionId);
     if (!cwd) cwd = v.cwd || v?.attachment?.snapshot?.workingDirectory || null;
     if (!gitBranch && v.gitBranch) gitBranch = String(v.gitBranch);
@@ -482,7 +600,7 @@ function parseClaudeFile(filePath, loadMessages = false) {
       updated_at: new Date(mtimeMs).toISOString(),
       updated_epoch: Math.floor(mtimeMs / 1000),
       message_count: msgCount,
-      file_path: filePath,
+      file_path: effectivePath,
       can_native_resume: true,
       native_resume_mode: 'cli_resume',
       resume_command: `claude --resume ${sessionId}`,
@@ -491,14 +609,20 @@ function parseClaudeFile(filePath, loadMessages = false) {
   };
 }
 
-function parseCodexFile(filePath, indexTitles, loadMessages = false) {
+export function parseCodexFile(filePath, indexTitles, loadMessages = false, rootDir = null) {
   let raw, mtimeMs;
+  let effectivePath = filePath;
   try {
-    ({ raw, mtimeMs } = readBoundedJsonl(filePath, loadMessages));
+    const res = rootDir
+      ? readConfinedBoundedJsonl(filePath, rootDir, loadMessages)
+      : readBoundedJsonl(filePath, loadMessages);
+    raw = res.raw;
+    mtimeMs = res.mtimeMs;
+    if (res.realPath) effectivePath = res.realPath;
   } catch {
     return null;
   }
-  let sessionId = path.basename(filePath, '.jsonl');
+  let sessionId = path.basename(effectivePath, '.jsonl');
   let cwd = null;
   let gitBranch = null;
   let title = '';
@@ -510,7 +634,12 @@ function parseCodexFile(filePath, indexTitles, loadMessages = false) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     let v;
-    try { v = JSON.parse(trimmed); } catch { continue; }
+    try {
+      v = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
     if (v.type === 'session_meta') {
       if (v?.payload?.session_id || v?.payload?.id) sessionId = String(v.payload.session_id || v.payload.id);
       if (!cwd && v?.payload?.cwd) cwd = String(v.payload.cwd);
@@ -528,7 +657,7 @@ function parseCodexFile(filePath, indexTitles, loadMessages = false) {
       }
     }
   }
-  if (indexTitles.has(sessionId)) title = cleanTitle(indexTitles.get(sessionId), 56);
+  if (indexTitles && indexTitles.has(sessionId)) title = cleanTitle(indexTitles.get(sessionId), 56);
   if (!msgCount || !title) return null;
   return {
     session: {
@@ -544,7 +673,7 @@ function parseCodexFile(filePath, indexTitles, loadMessages = false) {
       updated_at: new Date(mtimeMs).toISOString(),
       updated_epoch: Math.floor(mtimeMs / 1000),
       message_count: msgCount,
-      file_path: filePath,
+      file_path: effectivePath,
       can_native_resume: true,
       native_resume_mode: 'acp_thread_resume',
       resume_command: `codex resume ${sessionId}`,
@@ -553,10 +682,16 @@ function parseCodexFile(filePath, indexTitles, loadMessages = false) {
   };
 }
 
-function parseAntigravityFile(filePath, convId, loadMessages = false) {
+export function parseAntigravityFile(filePath, convId, loadMessages = false, rootDir = null) {
   let raw, mtimeMs;
+  let effectivePath = filePath;
   try {
-    ({ raw, mtimeMs } = readBoundedJsonl(filePath, loadMessages));
+    const res = rootDir
+      ? readConfinedBoundedJsonl(filePath, rootDir, loadMessages)
+      : readBoundedJsonl(filePath, loadMessages);
+    raw = res.raw;
+    mtimeMs = res.mtimeMs;
+    if (res.realPath) effectivePath = res.realPath;
   } catch {
     return null;
   }
@@ -569,7 +704,12 @@ function parseAntigravityFile(filePath, convId, loadMessages = false) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     let v;
-    try { v = JSON.parse(trimmed); } catch { continue; }
+    try {
+      v = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
     if (v.type === 'USER_INPUT') {
       const cleaned = extractUserRequest(v.content);
       if (isBoilerplate(cleaned)) continue;
@@ -610,7 +750,7 @@ function parseAntigravityFile(filePath, convId, loadMessages = false) {
       updated_at: new Date(mtimeMs).toISOString(),
       updated_epoch: Math.floor(mtimeMs / 1000),
       message_count: msgCount,
-      file_path: filePath,
+      file_path: effectivePath,
       can_native_resume: false,
       native_resume_mode: 'child_conversation',
       resume_command: `conversation://${convId}`,
@@ -619,14 +759,27 @@ function parseAntigravityFile(filePath, convId, loadMessages = false) {
   };
 }
 
-function parseBuddyJsonlFile(filePath, source, iconId, titleIndex, loadMessages = false) {
+export function parseBuddyJsonlFile(
+  filePath,
+  source,
+  iconId,
+  titleIndex,
+  loadMessages = false,
+  rootDir = null,
+) {
   let raw, mtimeMs;
+  let effectivePath = filePath;
   try {
-    ({ raw, mtimeMs } = readBoundedJsonl(filePath, loadMessages));
+    const res = rootDir
+      ? readConfinedBoundedJsonl(filePath, rootDir, loadMessages)
+      : readBoundedJsonl(filePath, loadMessages);
+    raw = res.raw;
+    mtimeMs = res.mtimeMs;
+    if (res.realPath) effectivePath = res.realPath;
   } catch {
     return null;
   }
-  let sessionId = path.basename(filePath, '.jsonl');
+  let sessionId = path.basename(effectivePath, '.jsonl');
   let cwd = null;
   let title = '';
   let preview = '';
@@ -637,7 +790,12 @@ function parseBuddyJsonlFile(filePath, source, iconId, titleIndex, loadMessages 
     const trimmed = line.trim();
     if (!trimmed) continue;
     let v;
-    try { v = JSON.parse(trimmed); } catch { continue; }
+    try {
+      v = JSON.parse(trimmed);
+    } catch {
+      continue;
+    }
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
     if (v.type === 'session-meta' && v.sessionId) {
       sessionId = String(v.sessionId);
     } else if (v.type === 'file-history-snapshot' && !cwd && v.cwd) {
@@ -676,7 +834,7 @@ function parseBuddyJsonlFile(filePath, source, iconId, titleIndex, loadMessages 
       updated_at: new Date(mtimeMs).toISOString(),
       updated_epoch: Math.floor(mtimeMs / 1000),
       message_count: msgCount,
-      file_path: filePath,
+      file_path: effectivePath,
       can_native_resume: true,
       native_resume_mode: 'cli_resume',
       resume_command: `codebuddy --resume ${sessionId}`,
@@ -701,35 +859,37 @@ export function listExternalProviders() {
 let cachedAllSessions = null;
 let cachedAllAt = 0;
 
-async function discoverProviderSessions(home, canon, perSource = 12) {
+export async function discoverProviderSessions(home, canon, perSource = 12) {
   const collected = [];
   if (canon === 'codex') {
     const codexRoot = path.join(home, '.codex');
+    const sessionsRoot = path.join(codexRoot, 'sessions');
     const codexIdx = loadCodexIndex(codexRoot);
-    const codexFiles = collectRecentJsonl(path.join(codexRoot, 'sessions'), 4).sort(
-      (a, b) => b.mtimeMs - a.mtimeMs,
-    );
+    const codexFiles = collectRecentJsonl(sessionsRoot, 4).sort((a, b) => b.mtimeMs - a.mtimeMs);
     let n = 0;
     for (const f of codexFiles.slice(0, perSource * 2)) {
-      const parsed = parseCodexFile(f.path, codexIdx, false);
-      if (parsed) {
-        collected.push(parsed.session);
-        if (++n >= perSource) break;
-      }
+      try {
+        const parsed = parseCodexFile(f.path, codexIdx, false, sessionsRoot);
+        if (parsed) {
+          collected.push(parsed.session);
+          if (++n >= perSource) break;
+        }
+      } catch {}
     }
     return collected;
   }
   if (canon === 'claude-code') {
-    const claudeFiles = collectRecentJsonl(path.join(home, '.claude', 'projects'), 3).sort(
-      (a, b) => b.mtimeMs - a.mtimeMs,
-    );
+    const claudeRoot = path.join(home, '.claude', 'projects');
+    const claudeFiles = collectRecentJsonl(claudeRoot, 3).sort((a, b) => b.mtimeMs - a.mtimeMs);
     let n = 0;
     for (const f of claudeFiles.slice(0, perSource * 2)) {
-      const parsed = parseClaudeFile(f.path, false);
-      if (parsed) {
-        collected.push(parsed.session);
-        if (++n >= perSource) break;
-      }
+      try {
+        const parsed = parseClaudeFile(f.path, false, claudeRoot);
+        if (parsed) {
+          collected.push(parsed.session);
+          if (++n >= perSource) break;
+        }
+      } catch {}
     }
     return collected;
   }
@@ -739,54 +899,58 @@ async function discoverProviderSessions(home, canon, perSource = 12) {
       const agyFiles = [];
       try {
         for (const ent of fs.readdirSync(agyRoot, { withFileTypes: true })) {
-          if (!ent.isDirectory()) continue;
+          if (ent.isSymbolicLink() || !ent.isDirectory() || !isSafePathSegment(ent.name)) continue;
           const t = path.join(agyRoot, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
-          if (fs.existsSync(t)) {
-            try {
-              const st = fs.statSync(t);
-              if (st.isFile()) agyFiles.push({ mtimeMs: st.mtimeMs, id: ent.name, path: t });
-            } catch {}
-          }
+          const confined = resolveConfinedRegularFile(t, agyRoot, '.jsonl');
+          if (!confined) continue;
+          try {
+            const st = fs.statSync(confined);
+            if (st.isFile()) agyFiles.push({ mtimeMs: st.mtimeMs, id: ent.name, path: confined });
+          } catch {}
         }
       } catch {}
       agyFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
       let n = 0;
       for (const f of agyFiles.slice(0, perSource * 2)) {
-        const parsed = parseAntigravityFile(f.path, f.id, false);
-        if (parsed) {
-          collected.push(parsed.session);
-          if (++n >= perSource) break;
-        }
+        try {
+          const parsed = parseAntigravityFile(f.path, f.id, false, agyRoot);
+          if (parsed) {
+            collected.push(parsed.session);
+            if (++n >= perSource) break;
+          }
+        } catch {}
       }
     }
     return collected;
   }
   if (canon === 'codebuddy') {
-    const cbFiles = collectRecentJsonl(path.join(home, '.codebuddy', 'projects'), 3).sort(
-      (a, b) => b.mtimeMs - a.mtimeMs,
-    );
+    const cbRoot = path.join(home, '.codebuddy', 'projects');
+    const cbFiles = collectRecentJsonl(cbRoot, 3).sort((a, b) => b.mtimeMs - a.mtimeMs);
     let n = 0;
     for (const f of cbFiles.slice(0, perSource * 3)) {
-      const parsed = parseBuddyJsonlFile(f.path, 'codebuddy', 'CodeBuddy', null, false);
-      if (parsed) {
-        collected.push(parsed.session);
-        if (++n >= perSource) break;
-      }
+      try {
+        const parsed = parseBuddyJsonlFile(f.path, 'codebuddy', 'CodeBuddy', null, false, cbRoot);
+        if (parsed) {
+          collected.push(parsed.session);
+          if (++n >= perSource) break;
+        }
+      } catch {}
     }
     return collected;
   }
   if (canon === 'workbuddy') {
+    const wbRoot = path.join(home, '.workbuddy', 'projects');
     const wbIndex = await loadWorkbuddyTitleIndex(home);
-    const wbFiles = collectRecentJsonl(path.join(home, '.workbuddy', 'projects'), 3).sort(
-      (a, b) => b.mtimeMs - a.mtimeMs,
-    );
+    const wbFiles = collectRecentJsonl(wbRoot, 3).sort((a, b) => b.mtimeMs - a.mtimeMs);
     let n = 0;
     for (const f of wbFiles.slice(0, perSource * 3)) {
-      const parsed = parseBuddyJsonlFile(f.path, 'workbuddy', 'WorkBuddy', wbIndex, false);
-      if (parsed) {
-        collected.push(parsed.session);
-        if (++n >= perSource) break;
-      }
+      try {
+        const parsed = parseBuddyJsonlFile(f.path, 'workbuddy', 'WorkBuddy', wbIndex, false, wbRoot);
+        if (parsed) {
+          collected.push(parsed.session);
+          if (++n >= perSource) break;
+        }
+      } catch {}
     }
     return collected;
   }
@@ -794,6 +958,14 @@ async function discoverProviderSessions(home, canon, perSource = 12) {
     return listOpenMausBotSessions(home, Math.min(perSource, 60));
   }
   return collected;
+}
+
+async function safeDiscoverProviderSessions(home, canon, perSource) {
+  try {
+    return await discoverProviderSessions(home, canon, perSource);
+  } catch {
+    return [];
+  }
 }
 
 export async function listLiveExternalSessions(opts = 36) {
@@ -810,12 +982,12 @@ export async function listLiveExternalSessions(opts = 36) {
     const home = os.homedir();
     const perSource = 12;
     const collected = [
-      ...(await discoverProviderSessions(home, 'codex', perSource)),
-      ...(await discoverProviderSessions(home, 'claude-code', perSource)),
-      ...(await discoverProviderSessions(home, 'antigravity', perSource)),
-      ...(await discoverProviderSessions(home, 'codebuddy', perSource)),
-      ...(await discoverProviderSessions(home, 'workbuddy', perSource)),
-      ...(await discoverProviderSessions(home, 'openmausbot', 8)),
+      ...(await safeDiscoverProviderSessions(home, 'codex', perSource)),
+      ...(await safeDiscoverProviderSessions(home, 'claude-code', perSource)),
+      ...(await safeDiscoverProviderSessions(home, 'antigravity', perSource)),
+      ...(await safeDiscoverProviderSessions(home, 'codebuddy', perSource)),
+      ...(await safeDiscoverProviderSessions(home, 'workbuddy', perSource)),
+      ...(await safeDiscoverProviderSessions(home, 'openmausbot', 8)),
     ];
 
     collected.sort((a, b) => b.updated_epoch - a.updated_epoch);
@@ -876,6 +1048,10 @@ export async function readLiveExternalSession(source, externalId, _filePath) {
     };
   }
 
+  if (canon === 'antigravity' && !isSafePathSegment(cleanId)) {
+    throw makeHttpError(400, 'invalid external_id');
+  }
+
   const providerRoot = getProviderRoot(home, canon);
   if (!providerRoot || !fs.existsSync(providerRoot)) {
     throw makeHttpError(404, 'external session not found');
@@ -898,22 +1074,36 @@ export async function readLiveExternalSession(source, externalId, _filePath) {
     throw makeHttpError(404, 'external session not found');
   }
 
-  const confinedPath = resolveConfinedRegularFile(indexed.file_path, providerRoot, '.jsonl');
-  if (!confinedPath) {
-    throw makeHttpError(403, 'external session path outside provider root');
-  }
-
   let parsed = null;
-  if (canon === 'claude-code') parsed = parseClaudeFile(confinedPath, true);
+  if (canon === 'claude-code') parsed = parseClaudeFile(indexed.file_path, true, providerRoot);
   else if (canon === 'codex') {
-    parsed = parseCodexFile(confinedPath, loadCodexIndex(path.join(home, '.codex')), true);
+    parsed = parseCodexFile(
+      indexed.file_path,
+      loadCodexIndex(path.join(home, '.codex')),
+      true,
+      providerRoot,
+    );
   } else if (canon === 'antigravity') {
-    parsed = parseAntigravityFile(confinedPath, cleanId, true);
+    const expectedPath = path.join(
+      providerRoot,
+      cleanId,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    );
+    parsed = parseAntigravityFile(expectedPath, cleanId, true, providerRoot);
   } else if (canon === 'codebuddy') {
-    parsed = parseBuddyJsonlFile(confinedPath, 'codebuddy', 'CodeBuddy', null, true);
+    parsed = parseBuddyJsonlFile(indexed.file_path, 'codebuddy', 'CodeBuddy', null, true, providerRoot);
   } else if (canon === 'workbuddy') {
     const wbIndex = await loadWorkbuddyTitleIndex(home);
-    parsed = parseBuddyJsonlFile(confinedPath, 'workbuddy', 'WorkBuddy', wbIndex, true);
+    parsed = parseBuddyJsonlFile(
+      indexed.file_path,
+      'workbuddy',
+      'WorkBuddy',
+      wbIndex,
+      true,
+      providerRoot,
+    );
   }
   if (!parsed || parsed.session.external_id !== cleanId) {
     throw makeHttpError(404, 'unable to parse external session');

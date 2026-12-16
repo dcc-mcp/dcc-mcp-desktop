@@ -1,8 +1,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -12,25 +13,89 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn run_hidden(program: &str, args: &[&str]) -> Result<String, String> {
+const DEFAULT_SUBPROCESS_TIMEOUT: Duration = Duration::from_secs(20);
+const PR_PAGINATION_TOTAL_BUDGET: Duration = Duration::from_secs(15);
+const PR_PAGINATION_PER_PR_BUDGET: Duration = Duration::from_secs(4);
+const PR_PAGINATION_MIN_CALL_BUDGET: Duration = Duration::from_millis(400);
+
+fn run_hidden_with_timeout(
+    program: &str,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, String> {
     let mut cmd = Command::new(program);
-    cmd.args(args);
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
-    let output = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|err| format!("failed to spawn {program}: {err}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
+
+    let stdout_handle = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
+                    return Err(format!(
+                        "{program} timed out after {}ms",
+                        timeout.as_millis()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("failed waiting on {program}: {err}"));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr_bytes = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    if !status.success() {
+        let stderr = String::from_utf8_lossy(&stderr_bytes);
+        let stdout = String::from_utf8_lossy(&stdout_bytes);
         return Err(format!(
-            "{program} exited with {}: {} {}",
-            output.status,
+            "{program} exited with {status}: {} {}",
             stderr.trim(),
             stdout.trim()
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&stdout_bytes).into_owned())
+}
+
+fn run_hidden(program: &str, args: &[&str]) -> Result<String, String> {
+    run_hidden_with_timeout(program, args, DEFAULT_SUBPROCESS_TIMEOUT)
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -209,6 +274,9 @@ fn load_guardrail_stats(state_dir: Option<&Path>) -> AssayGuardrailStats {
         let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
             continue;
         };
+        if !v.is_object() {
+            continue;
+        }
         total_calls += 1;
         let is_allow = v.get("allow").and_then(Value::as_bool).unwrap_or(true);
         let is_enforced = v.get("enforced").and_then(Value::as_bool).unwrap_or(false);
@@ -796,7 +864,7 @@ fn classify_pr_node(node: &Value) -> Value {
     })
 }
 
-fn hydrate_open_pr_pages(node: &mut Value) {
+fn hydrate_open_pr_pages(node: &mut Value, overall_deadline: Instant) {
     let raw_state = node
         .get("state")
         .and_then(Value::as_str)
@@ -819,7 +887,9 @@ fn hydrate_open_pr_pages(node: &mut Value) {
         return;
     };
 
-    // Paginate remaining reviewThreads pages (up to 5 extra pages)
+    let pr_deadline = overall_deadline.min(Instant::now() + PR_PAGINATION_PER_PR_BUDGET);
+
+    // Paginate remaining reviewThreads pages (up to 5 extra pages within budget)
     let mut thread_cursor = if node
         .pointer("/reviewThreads/pageInfo/hasNextPage")
         .and_then(Value::as_bool)
@@ -849,7 +919,11 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
         let Some(cursor) = thread_cursor.take() else {
             break;
         };
-        let Ok(raw) = run_hidden(
+        let remaining = pr_deadline.saturating_duration_since(Instant::now());
+        if remaining < PR_PAGINATION_MIN_CALL_BUDGET {
+            break;
+        }
+        let Ok(raw) = run_hidden_with_timeout(
             "gh",
             &[
                 "api",
@@ -865,6 +939,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
                 "-f",
                 &format!("after={cursor}"),
             ],
+            remaining,
         ) else {
             break;
         };
@@ -899,7 +974,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
         }
     }
 
-    // Paginate remaining statusCheckRollup contexts pages (up to 5 extra pages)
+    // Paginate remaining statusCheckRollup contexts pages (up to 5 extra pages within budget)
     let mut check_cursor = if node
         .pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/pageInfo/hasNextPage")
         .and_then(Value::as_bool)
@@ -940,7 +1015,11 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
         let Some(cursor) = check_cursor.take() else {
             break;
         };
-        let Ok(raw) = run_hidden(
+        let remaining = pr_deadline.saturating_duration_since(Instant::now());
+        if remaining < PR_PAGINATION_MIN_CALL_BUDGET {
+            break;
+        }
+        let Ok(raw) = run_hidden_with_timeout(
             "gh",
             &[
                 "api",
@@ -956,6 +1035,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
                 "-f",
                 &format!("after={cursor}"),
             ],
+            remaining,
         ) else {
             break;
         };
@@ -1111,13 +1191,17 @@ query($openQ: String!, $mergedQ: String!) {
         serde_json::from_str(&raw).map_err(|err| format!("invalid gh graphql json: {err}"))?;
 
     let mut items: Vec<Value> = Vec::new();
+    let pagination_deadline = Instant::now() + PR_PAGINATION_TOTAL_BUDGET;
     for path in ["/data/openPrs/nodes", "/data/mergedPrs/nodes"] {
         if let Some(nodes) = parsed.pointer(path).and_then(Value::as_array) {
             for node in nodes {
                 if node.get("number").is_some() {
                     let mut hydrated = node.clone();
-                    if path == "/data/openPrs/nodes" {
-                        hydrate_open_pr_pages(&mut hydrated);
+                    if path == "/data/openPrs/nodes"
+                        && pagination_deadline.saturating_duration_since(Instant::now())
+                            >= PR_PAGINATION_MIN_CALL_BUDGET
+                    {
+                        hydrate_open_pr_pages(&mut hydrated, pagination_deadline);
                     }
                     items.push(classify_pr_node(&hydrated));
                 }

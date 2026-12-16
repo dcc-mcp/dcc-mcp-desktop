@@ -91,6 +91,7 @@ export interface ExternalSessionDigest {
 
 export interface PendingExternalSessionRef {
   key: string;
+  requestId: number;
   source: LiveExternalSource;
   iconId: string;
   externalId: string;
@@ -101,6 +102,9 @@ export interface PendingExternalSessionRef {
   promptContext: string;
   estimatedTokens: number;
   loading?: boolean;
+  failed?: boolean;
+  error?: string;
+  sourceSession?: LiveExternalSessionSummary;
 }
 
 export interface ResolvedContinuePlan {
