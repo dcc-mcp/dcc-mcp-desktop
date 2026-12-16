@@ -2,6 +2,7 @@
 
 mod agent_workspace;
 mod app_updater;
+mod assay_bridge;
 mod browser_webview;
 mod commands;
 mod computer_control;
@@ -11,6 +12,7 @@ mod dcc_viewport;
 mod debug_bridge;
 mod debug_commands;
 mod desktop_lifecycle;
+mod external_sessions;
 #[cfg(windows)]
 use dcc_mcp_desktop::embedded_assistant;
 use dcc_mcp_desktop::startup_diagnostic;
@@ -551,6 +553,12 @@ fn run() {
             script_automation::script_automation_run_now,
             script_automation::script_automation_logs,
             script_automation::script_automation_channels,
+            assay_bridge::get_assay_telemetry_snapshot,
+            assay_bridge::set_assay_hook_mode,
+            assay_bridge::get_live_pr_statuses,
+            external_sessions::list_live_external_sessions,
+            external_sessions::read_live_external_session,
+            external_sessions::resolve_workspace_context,
         ]))
         .build(context)
         .unwrap_or_else(|error| {

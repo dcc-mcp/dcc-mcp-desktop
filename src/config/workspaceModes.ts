@@ -30,6 +30,10 @@ export interface WorkspaceLayoutConfig {
   showSpacesShelf: boolean;
   /** Render the Muse-style Side Chats breakout threads section. */
   showSideChats: boolean;
+  /** Render federated cross-app conversations in the left sidebar (customizable). */
+  showExternalSessions: boolean;
+  /** Render the Codex-style Code Review (PR) entry in the left sidebar (customizable). */
+  showCodeReview: boolean;
   /** Render the engineering docked Ongoing Goal bar directly above the composer. */
   showOngoingGoalBar: boolean;
   /** Render the Codex-style circular context/memory gauge ring in the composer footer. */
@@ -92,6 +96,8 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
       minimalPersonalHeader: true,
       showSpacesShelf: true,
       showSideChats: true,
+      showExternalSessions: true,
+      showCodeReview: true,
       showOngoingGoalBar: false,
       showComposerContextGauge: false,
       showDccGatewayStrip: true,
@@ -129,6 +135,8 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
       minimalPersonalHeader: false,
       showSpacesShelf: false,
       showSideChats: false,
+      showExternalSessions: false,
+      showCodeReview: true,
       showOngoingGoalBar: false,
       showComposerContextGauge: false,
       showDccGatewayStrip: true,
@@ -166,6 +174,8 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
       minimalPersonalHeader: false,
       showSpacesShelf: false,
       showSideChats: true,
+      showExternalSessions: true,
+      showCodeReview: true,
       showOngoingGoalBar: true,
       showComposerContextGauge: true,
       showDccGatewayStrip: true,

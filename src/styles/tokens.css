@@ -301,7 +301,33 @@ select:focus-visible {
   animation: dcc-progress-glide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+@keyframes dcc-pr-merge-burst {
+  0% {
+    background-color: rgba(16, 185, 129, 0.28);
+    border-color: rgba(16, 185, 129, 0.7);
+    color: #34d399;
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55);
+    transform: scale(1.06);
+  }
+  42% {
+    background-color: rgba(139, 92, 246, 0.34);
+    border-color: rgba(167, 139, 250, 0.85);
+    color: #ddd6fe;
+    box-shadow: 0 0 0 9px rgba(139, 92, 246, 0.2);
+    transform: scale(1.04);
+  }
+  100% {
+    box-shadow: 0 0 0 16px rgba(139, 92, 246, 0);
+    transform: scale(1);
+  }
+}
+
+.dcc-pr-merge-burst {
+  animation: dcc-pr-merge-burst 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .dcc-pr-merge-burst,
   .magpie-panel,
   .magpie-tab-view,
   .dcc-route-flow,
@@ -377,6 +403,46 @@ html[data-theme="dark"] {
   --dcc-feed-header-bg: rgba(24, 24, 27, 0.9);
   --dcc-feed-overlay-bg: rgba(20, 20, 23, 0.86);
   --dcc-feed-overlay-fg: #f4f4f6;
+  --dcc-pr-ready: #10b981;
+  --dcc-pr-ready-fg: #34d399;
+  --dcc-pr-ready-bg: rgba(16, 185, 129, 0.14);
+  --dcc-pr-ready-bg-hover: rgba(16, 185, 129, 0.22);
+  --dcc-pr-ready-border: rgba(16, 185, 129, 0.42);
+  --dcc-pr-merged: #8b5cf6;
+  --dcc-pr-merged-fg: #c4b5fd;
+  --dcc-pr-merged-bg: rgba(139, 92, 246, 0.16);
+  --dcc-pr-merged-bg-hover: rgba(139, 92, 246, 0.25);
+  --dcc-pr-merged-border: rgba(139, 92, 246, 0.46);
+  --dcc-pr-warn: #f59e0b;
+  --dcc-pr-warn-fg: #fbbf24;
+  --dcc-pr-warn-bg: rgba(245, 158, 11, 0.14);
+  --dcc-pr-warn-border: rgba(245, 158, 11, 0.40);
+  --dcc-pr-thread: #f97316;
+  --dcc-pr-thread-fg: #fb923c;
+  --dcc-pr-thread-bg: rgba(249, 115, 22, 0.14);
+  --dcc-pr-thread-border: rgba(249, 115, 22, 0.40);
+  --dcc-pr-error: #ef4444;
+  --dcc-pr-error-fg: #f87171;
+  --dcc-pr-error-bg: rgba(239, 68, 68, 0.14);
+  --dcc-pr-error-border: rgba(239, 68, 68, 0.40);
+  --dcc-assay-claude: #60a5fa;
+  --dcc-assay-codex: #34d399;
+  --dcc-assay-exec: rgba(16, 185, 129, 0.86);
+  --dcc-assay-exec-hover: #34d399;
+  --dcc-assay-ctrl: rgba(245, 158, 11, 0.86);
+  --dcc-assay-ctrl-hover: #fbbf24;
+  --dcc-assay-disabled: #71717a;
+  --dcc-heat-0: rgba(255, 255, 255, 0.045);
+  --dcc-heat-1: rgba(129, 140, 248, 0.24);
+  --dcc-heat-2: rgba(129, 140, 248, 0.45);
+  --dcc-heat-3: rgba(129, 140, 248, 0.70);
+  --dcc-heat-4: #a5b4fc;
+  --dcc-src-claude-fg: #fb923c;
+  --dcc-src-claude-bg: rgba(251, 146, 60, 0.14);
+  --dcc-src-codex-fg: #34d399;
+  --dcc-src-codex-bg: rgba(52, 211, 153, 0.14);
+  --dcc-src-agy-fg: #a5b4fc;
+  --dcc-src-agy-bg: rgba(165, 180, 252, 0.16);
 }
 
 html[data-theme="light"] {
@@ -433,6 +499,46 @@ html[data-theme="light"] {
   --dcc-feed-header-bg: rgba(255, 255, 255, 0.92);
   --dcc-feed-overlay-bg: rgba(255, 255, 255, 0.92);
   --dcc-feed-overlay-fg: #141413;
+  --dcc-pr-ready: #059669;
+  --dcc-pr-ready-fg: #047857;
+  --dcc-pr-ready-bg: rgba(5, 150, 105, 0.12);
+  --dcc-pr-ready-bg-hover: rgba(5, 150, 105, 0.20);
+  --dcc-pr-ready-border: rgba(5, 150, 105, 0.36);
+  --dcc-pr-merged: #7c3aed;
+  --dcc-pr-merged-fg: #6d28d9;
+  --dcc-pr-merged-bg: rgba(124, 58, 237, 0.12);
+  --dcc-pr-merged-bg-hover: rgba(124, 58, 237, 0.20);
+  --dcc-pr-merged-border: rgba(124, 58, 237, 0.38);
+  --dcc-pr-warn: #d97706;
+  --dcc-pr-warn-fg: #b45309;
+  --dcc-pr-warn-bg: rgba(217, 119, 6, 0.12);
+  --dcc-pr-warn-border: rgba(217, 119, 6, 0.36);
+  --dcc-pr-thread: #ea580c;
+  --dcc-pr-thread-fg: #c2410c;
+  --dcc-pr-thread-bg: rgba(234, 88, 12, 0.12);
+  --dcc-pr-thread-border: rgba(234, 88, 12, 0.36);
+  --dcc-pr-error: #dc2626;
+  --dcc-pr-error-fg: #b91c1c;
+  --dcc-pr-error-bg: rgba(220, 38, 38, 0.12);
+  --dcc-pr-error-border: rgba(220, 38, 38, 0.36);
+  --dcc-assay-claude: #2563eb;
+  --dcc-assay-codex: #059669;
+  --dcc-assay-exec: rgba(5, 150, 105, 0.85);
+  --dcc-assay-exec-hover: #059669;
+  --dcc-assay-ctrl: rgba(217, 119, 6, 0.85);
+  --dcc-assay-ctrl-hover: #d97706;
+  --dcc-assay-disabled: #71717a;
+  --dcc-heat-0: rgba(15, 23, 42, 0.06);
+  --dcc-heat-1: rgba(79, 70, 229, 0.20);
+  --dcc-heat-2: rgba(79, 70, 229, 0.42);
+  --dcc-heat-3: rgba(79, 70, 229, 0.68);
+  --dcc-heat-4: #4f46e5;
+  --dcc-src-claude-fg: #c2410c;
+  --dcc-src-claude-bg: rgba(234, 88, 12, 0.12);
+  --dcc-src-codex-fg: #047857;
+  --dcc-src-codex-bg: rgba(5, 150, 105, 0.12);
+  --dcc-src-agy-fg: #4338ca;
+  --dcc-src-agy-bg: rgba(79, 70, 229, 0.12);
 }
 
 :root {

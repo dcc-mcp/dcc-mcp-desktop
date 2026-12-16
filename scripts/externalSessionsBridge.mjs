@@ -1,0 +1,903 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+let sqliteModulePromise = null;
+async function getSqliteSync() {
+  if (!sqliteModulePromise) {
+    sqliteModulePromise = import('node:sqlite')
+      .then((m) => m.DatabaseSync)
+      .catch(() => null);
+  }
+  return sqliteModulePromise;
+}
+
+const PROVIDERS = [
+  {
+    id: 'codex',
+    aliases: ['openai-codex'],
+    display_name: 'Codex',
+    icon_id: 'Codex',
+    data_roots: ['.codex/sessions', '.codex'],
+    capabilities: {
+      can_list: true,
+      can_read: true,
+      can_search: true,
+      can_digest: true,
+      can_native_resume: true,
+      can_fork: true,
+      native_resume_mode: 'acp_thread_resume',
+    },
+  },
+  {
+    id: 'claude-code',
+    aliases: ['claude'],
+    display_name: 'Claude Code',
+    icon_id: 'ClaudeCode',
+    data_roots: ['.claude/projects', '.claude'],
+    capabilities: {
+      can_list: true,
+      can_read: true,
+      can_search: true,
+      can_digest: true,
+      can_native_resume: true,
+      can_fork: true,
+      native_resume_mode: 'cli_resume',
+    },
+  },
+  {
+    id: 'antigravity',
+    aliases: ['agy', '反重力'],
+    display_name: '反重力',
+    icon_id: 'Antigravity',
+    data_roots: ['.gemini/antigravity/brain'],
+    capabilities: {
+      can_list: true,
+      can_read: true,
+      can_search: true,
+      can_digest: true,
+      can_native_resume: false,
+      can_fork: true,
+      native_resume_mode: 'child_conversation',
+    },
+  },
+  {
+    id: 'codebuddy',
+    aliases: ['codebuddy-code'],
+    display_name: 'CodeBuddy',
+    icon_id: 'CodeBuddy',
+    data_roots: ['.codebuddy/projects', '.codebuddy'],
+    capabilities: {
+      can_list: true,
+      can_read: true,
+      can_search: true,
+      can_digest: true,
+      can_native_resume: true,
+      can_fork: true,
+      native_resume_mode: 'cli_resume',
+    },
+  },
+  {
+    id: 'workbuddy',
+    aliases: ['workbuddy-code'],
+    display_name: 'WorkBuddy',
+    icon_id: 'WorkBuddy',
+    data_roots: ['.workbuddy/projects', '.workbuddy/workbuddy.db'],
+    capabilities: {
+      can_list: true,
+      can_read: true,
+      can_search: true,
+      can_digest: true,
+      can_native_resume: true,
+      can_fork: true,
+      native_resume_mode: 'cli_resume',
+    },
+  },
+  {
+    id: 'openmausbot',
+    aliases: ['mausbot'],
+    display_name: 'OpenMausBot',
+    icon_id: 'OpenClaw',
+    data_roots: ['.openmausbot/registry.db', '.openmausbot'],
+    capabilities: {
+      can_list: true,
+      can_read: true,
+      can_search: true,
+      can_digest: true,
+      can_native_resume: false,
+      can_fork: true,
+      native_resume_mode: 'fork_only',
+    },
+  },
+  {
+    id: 'grok-bot',
+    aliases: ['grok', 'grokbot'],
+    display_name: 'Grok Bot',
+    icon_id: 'GrokBot',
+    data_roots: ['.grokbot', '.grok'],
+    capabilities: {
+      can_list: true,
+      can_read: true,
+      can_search: true,
+      can_digest: true,
+      can_native_resume: false,
+      can_fork: true,
+      native_resume_mode: 'fork_only',
+    },
+  },
+  {
+    id: 'dsh',
+    aliases: ['deepseek-harness'],
+    display_name: 'DeepSeek Harness',
+    icon_id: 'DeepSeek',
+    data_roots: ['.dsh/sessions', '.dsh'],
+    capabilities: {
+      can_list: true,
+      can_read: true,
+      can_search: true,
+      can_digest: true,
+      can_native_resume: true,
+      can_fork: true,
+      native_resume_mode: 'cli_resume',
+    },
+  },
+];
+
+function canonicalSource(raw) {
+  const k = String(raw || '').trim().toLowerCase();
+  if (!k || k === 'all') return 'all';
+  for (const p of PROVIDERS) {
+    if (p.id === k || p.aliases.some((a) => a.toLowerCase() === k || a === String(raw || '').trim())) {
+      return p.id;
+    }
+  }
+  return k;
+}
+
+function folderBasename(p) {
+  const clean = String(p || '').trim().replace(/[\\/]+$/, '');
+  const parts = clean.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || clean;
+}
+
+function cleanTitle(raw, maxChars = 56) {
+  const single = String(raw || '')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (single.length <= maxChars) return single;
+  return `${single.slice(0, maxChars)}…`;
+}
+
+function stripSystemReminders(text) {
+  return String(text || '')
+    .replace(/<system-reminder[\s\S]*?<\/system-reminder>/gi, '')
+    .trim();
+}
+
+function extractUserRequest(content) {
+  const str = String(content || '');
+  const start = str.indexOf('<USER_REQUEST>');
+  if (start >= 0) {
+    const after = str.slice(start + '<USER_REQUEST>'.length);
+    const end = after.indexOf('</USER_REQUEST>');
+    return (end >= 0 ? after.slice(0, end) : after).trim();
+  }
+  return stripSystemReminders(str);
+}
+
+function isBoilerplate(text) {
+  const t = String(text || '').trim();
+  if (!t) return true;
+  return (
+    t.startsWith('<app-context>') ||
+    t.startsWith('<developer_instructions>') ||
+    t.startsWith('<environment_context>') ||
+    t.startsWith('<INSTRUCTIONS>') ||
+    t.startsWith('# AGENTS.md') ||
+    t.startsWith('The following is a <SYSTEM_MESSAGE>') ||
+    t.startsWith('<CONTEXT_SUMMARY>')
+  );
+}
+
+function extractTextFromContent(val) {
+  if (typeof val === 'string') return stripSystemReminders(val);
+  if (Array.isArray(val)) {
+    return val
+      .filter((item) => item && ['text', 'input_text', 'output_text'].includes(item.type) && item.text)
+      .map((item) => stripSystemReminders(String(item.text)))
+      .filter(Boolean)
+      .join('\n\n');
+  }
+  return '';
+}
+
+function collectRecentJsonl(root, maxDepth, out = []) {
+  if (maxDepth <= 0 || !fs.existsSync(root)) return out;
+  let entries;
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const ent of entries) {
+    const full = path.join(root, ent.name);
+    if (ent.isDirectory()) {
+      collectRecentJsonl(full, maxDepth - 1, out);
+    } else if (ent.isFile() && ent.name.endsWith('.jsonl')) {
+      try {
+        const st = fs.statSync(full);
+        if (st.size > 400) out.push({ mtimeMs: st.mtimeMs, path: full });
+      } catch {}
+    }
+  }
+  return out;
+}
+
+function readBoundedJsonl(filePath, loadMessages = false) {
+  const st = fs.statSync(filePath);
+  const size = st.size;
+  const maxWhole = loadMessages ? 3 * 1024 * 1024 : 256 * 1024;
+  if (size <= maxWhole) {
+    return { mtimeMs: st.mtimeMs, raw: fs.readFileSync(filePath, 'utf8') };
+  }
+  const headLen = loadMessages ? 96 * 1024 : 192 * 1024;
+  const tailLen = loadMessages ? 3 * 1024 * 1024 : 64 * 1024;
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const headBuf = Buffer.alloc(Math.min(headLen, size));
+    const hRead = fs.readSync(fd, headBuf, 0, headBuf.length, 0);
+    let headStr = headBuf.subarray(0, hRead).toString('utf8');
+    const lastNl = headStr.lastIndexOf('\n');
+    if (lastNl > 0) headStr = headStr.slice(0, lastNl);
+
+    const tailOffset = Math.max(0, size - tailLen);
+    const tailBuf = Buffer.alloc(size - tailOffset);
+    const tRead = fs.readSync(fd, tailBuf, 0, tailBuf.length, tailOffset);
+    let tailStr = tailBuf.subarray(0, tRead).toString('utf8');
+    const firstNl = tailStr.indexOf('\n');
+    if (firstNl >= 0) tailStr = tailStr.slice(firstNl + 1);
+
+    return { mtimeMs: st.mtimeMs, raw: `${headStr}\n${tailStr}` };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function loadCodexIndex(codexRoot) {
+  const map = new Map();
+  const idxPath = path.join(codexRoot, 'session_index.jsonl');
+  if (!fs.existsSync(idxPath)) return map;
+  try {
+    for (const line of fs.readFileSync(idxPath, 'utf8').split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      try {
+        const obj = JSON.parse(line);
+        if (obj.id && obj.thread_name) map.set(String(obj.id), String(obj.thread_name).trim());
+      } catch {}
+    }
+  } catch {}
+  return map;
+}
+
+async function loadWorkbuddyTitleIndex(home) {
+  const map = new Map();
+  const dbPath = path.join(home, '.workbuddy', 'workbuddy.db');
+  if (!fs.existsSync(dbPath)) return map;
+  try {
+    const DatabaseSync = await getSqliteSync();
+    if (!DatabaseSync) return map;
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = db
+        .prepare(
+          "SELECT id, COALESCE(NULLIF(custom_title, ''), title) AS t, cwd FROM sessions WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 600",
+        )
+        .all();
+      for (const r of rows) {
+        if (r.id && r.t) map.set(String(r.id), { title: String(r.t).trim(), cwd: r.cwd ? String(r.cwd) : null });
+      }
+    } finally {
+      db.close();
+    }
+  } catch {}
+  return map;
+}
+
+async function listOpenMausBotSessions(home, limit) {
+  const dbPath = path.join(home, '.openmausbot', 'registry.db');
+  if (!fs.existsSync(dbPath)) return [];
+  try {
+    const DatabaseSync = await getSqliteSync();
+    if (!DatabaseSync) return [];
+    const mtimeMs = fs.statSync(dbPath).mtimeMs;
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      const rows = db
+        .prepare('SELECT thread_id, owner_kind, record FROM threads ORDER BY rowid DESC LIMIT ?')
+        .all(limit);
+      const out = [];
+      for (const row of rows) {
+        let rec;
+        try {
+          rec = JSON.parse(String(row.record || '{}'));
+        } catch {
+          continue;
+        }
+        const title = cleanTitle(rec.title || `Bot Thread ${String(row.thread_id).slice(0, 8)}`, 56);
+        const rawTs = Number(rec.updatedAt || rec.createdAt || 0);
+        const epochSec = rawTs > 10_000_000_000 ? Math.floor(rawTs / 1000) : rawTs > 0 ? rawTs : Math.floor(mtimeMs / 1000);
+        out.push({
+          id: `ext:openmausbot:${row.thread_id}`,
+          source: 'openmausbot',
+          icon_id: 'OpenClaw',
+          external_id: String(row.thread_id),
+          title,
+          preview: `${row.owner_kind || 'bot'} · ${title}`,
+          project_dir: null,
+          space_name: null,
+          git_branch: null,
+          updated_at: new Date(epochSec * 1000).toISOString(),
+          updated_epoch: epochSec,
+          message_count: 1,
+          file_path: dbPath,
+          can_native_resume: false,
+          native_resume_mode: 'fork_only',
+          resume_command: null,
+        });
+      }
+      return out;
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
+}
+
+function parseClaudeFile(filePath, loadMessages = false) {
+  let raw, mtimeMs;
+  try {
+    ({ raw, mtimeMs } = readBoundedJsonl(filePath, loadMessages));
+  } catch {
+    return null;
+  }
+  let sessionId = path.basename(filePath, '.jsonl');
+  let cwd = null;
+  let gitBranch = null;
+  let title = '';
+  let preview = '';
+  let msgCount = 0;
+  const messages = [];
+
+  for (const [i, line] of raw.split(/\r?\n/).entries()) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let v;
+    try { v = JSON.parse(trimmed); } catch { continue; }
+    if (v.sessionId) sessionId = String(v.sessionId);
+    if (!cwd) cwd = v.cwd || v?.attachment?.snapshot?.workingDirectory || null;
+    if (!gitBranch && v.gitBranch) gitBranch = String(v.gitBranch);
+
+    if (v.type === 'user' || v.type === 'assistant') {
+      const text = extractTextFromContent(v?.message?.content);
+      if (isBoilerplate(text)) continue;
+      msgCount += 1;
+      if (v.type === 'user' && !title) title = cleanTitle(text, 56);
+      preview = cleanTitle(text, 96);
+      if (loadMessages) {
+        messages.push({
+          id: `claude-${i}`,
+          role: v.type,
+          text,
+          timestamp: v.timestamp || null,
+          model: v?.message?.model || null,
+        });
+      }
+    }
+  }
+  if (!msgCount || !title) return null;
+  return {
+    session: {
+      id: `ext:claude-code:${sessionId}`,
+      source: 'claude-code',
+      icon_id: 'ClaudeCode',
+      external_id: sessionId,
+      title,
+      preview,
+      project_dir: cwd,
+      space_name: cwd ? folderBasename(cwd) : null,
+      git_branch: gitBranch,
+      updated_at: new Date(mtimeMs).toISOString(),
+      updated_epoch: Math.floor(mtimeMs / 1000),
+      message_count: msgCount,
+      file_path: filePath,
+      can_native_resume: true,
+      native_resume_mode: 'cli_resume',
+      resume_command: `claude --resume ${sessionId}`,
+    },
+    messages,
+  };
+}
+
+function parseCodexFile(filePath, indexTitles, loadMessages = false) {
+  let raw, mtimeMs;
+  try {
+    ({ raw, mtimeMs } = readBoundedJsonl(filePath, loadMessages));
+  } catch {
+    return null;
+  }
+  let sessionId = path.basename(filePath, '.jsonl');
+  let cwd = null;
+  let gitBranch = null;
+  let title = '';
+  let preview = '';
+  let msgCount = 0;
+  const messages = [];
+
+  for (const [i, line] of raw.split(/\r?\n/).entries()) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let v;
+    try { v = JSON.parse(trimmed); } catch { continue; }
+    if (v.type === 'session_meta') {
+      if (v?.payload?.session_id || v?.payload?.id) sessionId = String(v.payload.session_id || v.payload.id);
+      if (!cwd && v?.payload?.cwd) cwd = String(v.payload.cwd);
+      if (!gitBranch && v?.payload?.git?.branch) gitBranch = String(v.payload.git.branch);
+    } else if (v.type === 'response_item' && v?.payload?.type === 'message') {
+      const role = v.payload.role;
+      if (role !== 'user' && role !== 'assistant') continue;
+      const text = extractTextFromContent(v.payload.content);
+      if (isBoilerplate(text)) continue;
+      msgCount += 1;
+      if (role === 'user' && !title) title = cleanTitle(text, 56);
+      preview = cleanTitle(text, 96);
+      if (loadMessages) {
+        messages.push({ id: `codex-${i}`, role, text, timestamp: v.timestamp || null, model: null });
+      }
+    }
+  }
+  if (indexTitles.has(sessionId)) title = cleanTitle(indexTitles.get(sessionId), 56);
+  if (!msgCount || !title) return null;
+  return {
+    session: {
+      id: `ext:codex:${sessionId}`,
+      source: 'codex',
+      icon_id: 'Codex',
+      external_id: sessionId,
+      title,
+      preview,
+      project_dir: cwd,
+      space_name: cwd ? folderBasename(cwd) : null,
+      git_branch: gitBranch,
+      updated_at: new Date(mtimeMs).toISOString(),
+      updated_epoch: Math.floor(mtimeMs / 1000),
+      message_count: msgCount,
+      file_path: filePath,
+      can_native_resume: true,
+      native_resume_mode: 'acp_thread_resume',
+      resume_command: `codex resume ${sessionId}`,
+    },
+    messages,
+  };
+}
+
+function parseAntigravityFile(filePath, convId, loadMessages = false) {
+  let raw, mtimeMs;
+  try {
+    ({ raw, mtimeMs } = readBoundedJsonl(filePath, loadMessages));
+  } catch {
+    return null;
+  }
+  let title = '';
+  let preview = '';
+  let msgCount = 0;
+  const messages = [];
+
+  for (const [i, line] of raw.split(/\r?\n/).entries()) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let v;
+    try { v = JSON.parse(trimmed); } catch { continue; }
+    if (v.type === 'USER_INPUT') {
+      const cleaned = extractUserRequest(v.content);
+      if (isBoilerplate(cleaned)) continue;
+      msgCount += 1;
+      if (!title) title = cleanTitle(cleaned, 56);
+      preview = cleanTitle(cleaned, 96);
+      if (loadMessages) {
+        messages.push({ id: `agy-${i}`, role: 'user', text: cleaned, timestamp: v.created_at || null, model: null });
+      }
+    } else if (v.type === 'PLANNER_RESPONSE' && typeof v.content === 'string' && v.content.trim()) {
+      const reply = v.content.trim();
+      msgCount += 1;
+      preview = cleanTitle(reply, 96);
+      if (loadMessages) {
+        messages.push({
+          id: `agy-${i}`,
+          role: 'assistant',
+          text: reply,
+          timestamp: v.created_at || null,
+          model: v.model || null,
+        });
+      }
+    }
+  }
+  if (!title && preview) title = cleanTitle(preview, 56);
+  if (!msgCount || !title) return null;
+  return {
+    session: {
+      id: `ext:antigravity:${convId}`,
+      source: 'antigravity',
+      icon_id: 'Antigravity',
+      external_id: convId,
+      title,
+      preview,
+      project_dir: null,
+      space_name: null,
+      git_branch: null,
+      updated_at: new Date(mtimeMs).toISOString(),
+      updated_epoch: Math.floor(mtimeMs / 1000),
+      message_count: msgCount,
+      file_path: filePath,
+      can_native_resume: false,
+      native_resume_mode: 'child_conversation',
+      resume_command: `conversation://${convId}`,
+    },
+    messages,
+  };
+}
+
+function parseBuddyJsonlFile(filePath, source, iconId, titleIndex, loadMessages = false) {
+  let raw, mtimeMs;
+  try {
+    ({ raw, mtimeMs } = readBoundedJsonl(filePath, loadMessages));
+  } catch {
+    return null;
+  }
+  let sessionId = path.basename(filePath, '.jsonl');
+  let cwd = null;
+  let title = '';
+  let preview = '';
+  let msgCount = 0;
+  const messages = [];
+
+  for (const [i, line] of raw.split(/\r?\n/).entries()) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let v;
+    try { v = JSON.parse(trimmed); } catch { continue; }
+    if (v.type === 'session-meta' && v.sessionId) {
+      sessionId = String(v.sessionId);
+    } else if (v.type === 'file-history-snapshot' && !cwd && v.cwd) {
+      cwd = String(v.cwd);
+    } else if (v.type === 'message' && (v.role === 'user' || v.role === 'assistant')) {
+      const text = extractTextFromContent(v.content);
+      if (isBoilerplate(text)) continue;
+      msgCount += 1;
+      if (v.role === 'user' && !title) title = cleanTitle(text, 56);
+      preview = cleanTitle(text, 96);
+      if (loadMessages) {
+        const ts = typeof v.timestamp === 'number'
+          ? new Date(v.timestamp).toISOString()
+          : (v.timestamp || null);
+        messages.push({ id: `${source}-${i}`, role: v.role, text, timestamp: ts, model: null });
+      }
+    }
+  }
+  if (titleIndex && titleIndex.has(sessionId)) {
+    const entry = titleIndex.get(sessionId);
+    if (entry.title) title = cleanTitle(entry.title, 56);
+    if (!cwd && entry.cwd) cwd = entry.cwd;
+  }
+  if (!msgCount || !title) return null;
+  return {
+    session: {
+      id: `ext:${source}:${sessionId}`,
+      source,
+      icon_id: iconId,
+      external_id: sessionId,
+      title,
+      preview,
+      project_dir: cwd,
+      space_name: cwd ? folderBasename(cwd) : null,
+      git_branch: null,
+      updated_at: new Date(mtimeMs).toISOString(),
+      updated_epoch: Math.floor(mtimeMs / 1000),
+      message_count: msgCount,
+      file_path: filePath,
+      can_native_resume: true,
+      native_resume_mode: 'cli_resume',
+      resume_command: `codebuddy --resume ${sessionId}`,
+    },
+    messages,
+  };
+}
+
+export function listExternalProviders() {
+  const home = os.homedir();
+  return {
+    contract_version: 'cuemesh.external-sessions.v1',
+    providers: PROVIDERS.map((p) => ({
+      ...p,
+      available: p.data_roots.some((rel) => fs.existsSync(path.join(home, rel))),
+    })),
+  };
+}
+
+let cachedAllSessions = null;
+let cachedAllAt = 0;
+
+export async function listLiveExternalSessions(opts = 36) {
+  const params = typeof opts === 'number' ? { limit: opts } : (opts || {});
+  const maxItems = Math.max(6, Math.min(80, Number(params.limit) || 40));
+  const sourceFilter = canonicalSource(params.source || 'all');
+  const qLow = String(params.q || '').trim().toLowerCase();
+  const spaceLow = String(params.space || '').trim().toLowerCase();
+
+  let allSessions;
+  if (cachedAllSessions && Date.now() - cachedAllAt < 10_000) {
+    allSessions = cachedAllSessions;
+  } else {
+    const home = os.homedir();
+    const perSource = 12;
+    const collected = [];
+
+    // 1. Codex
+    const codexRoot = path.join(home, '.codex');
+    const codexIdx = loadCodexIndex(codexRoot);
+    const codexFiles = collectRecentJsonl(path.join(codexRoot, 'sessions'), 4).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    let n = 0;
+    for (const f of codexFiles.slice(0, perSource * 2)) {
+      const parsed = parseCodexFile(f.path, codexIdx, false);
+      if (parsed) { collected.push(parsed.session); if (++n >= perSource) break; }
+    }
+
+    // 2. Claude Code
+    const claudeFiles = collectRecentJsonl(path.join(home, '.claude', 'projects'), 3).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    n = 0;
+    for (const f of claudeFiles.slice(0, perSource * 2)) {
+      const parsed = parseClaudeFile(f.path, false);
+      if (parsed) { collected.push(parsed.session); if (++n >= perSource) break; }
+    }
+
+    // 3. Antigravity
+    const agyRoot = path.join(home, '.gemini', 'antigravity', 'brain');
+    if (fs.existsSync(agyRoot)) {
+      const agyFiles = [];
+      try {
+        for (const ent of fs.readdirSync(agyRoot, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue;
+          const t = path.join(agyRoot, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
+          if (fs.existsSync(t)) {
+            try { agyFiles.push({ mtimeMs: fs.statSync(t).mtimeMs, id: ent.name, path: t }); } catch {}
+          }
+        }
+      } catch {}
+      agyFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      n = 0;
+      for (const f of agyFiles.slice(0, perSource * 2)) {
+        const parsed = parseAntigravityFile(f.path, f.id, false);
+        if (parsed) { collected.push(parsed.session); if (++n >= perSource) break; }
+      }
+    }
+
+    // 4. CodeBuddy
+    const cbFiles = collectRecentJsonl(path.join(home, '.codebuddy', 'projects'), 3).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    n = 0;
+    for (const f of cbFiles.slice(0, perSource * 3)) {
+      const parsed = parseBuddyJsonlFile(f.path, 'codebuddy', 'CodeBuddy', null, false);
+      if (parsed) { collected.push(parsed.session); if (++n >= perSource) break; }
+    }
+
+    // 5. WorkBuddy
+    const wbIndex = await loadWorkbuddyTitleIndex(home);
+    const wbFiles = collectRecentJsonl(path.join(home, '.workbuddy', 'projects'), 3).sort((a, b) => b.mtimeMs - a.mtimeMs);
+    n = 0;
+    for (const f of wbFiles.slice(0, perSource * 3)) {
+      const parsed = parseBuddyJsonlFile(f.path, 'workbuddy', 'WorkBuddy', wbIndex, false);
+      if (parsed) { collected.push(parsed.session); if (++n >= perSource) break; }
+    }
+
+    // 6. OpenMausBot
+    const omb = await listOpenMausBotSessions(home, 8);
+    collected.push(...omb);
+
+    collected.sort((a, b) => b.updated_epoch - a.updated_epoch);
+    cachedAllSessions = collected;
+    cachedAllAt = Date.now();
+    allSessions = collected;
+  }
+
+  let filtered = allSessions;
+  if (sourceFilter !== 'all') {
+    filtered = filtered.filter((s) => canonicalSource(s.source) === sourceFilter);
+  }
+  if (qLow) {
+    filtered = filtered.filter(
+      (s) =>
+        s.title.toLowerCase().includes(qLow) ||
+        s.preview.toLowerCase().includes(qLow) ||
+        (s.space_name || '').toLowerCase().includes(qLow) ||
+        s.source.toLowerCase().includes(qLow),
+    );
+  }
+  if (spaceLow) {
+    filtered = filtered.filter((s) => (s.space_name || '').toLowerCase().includes(spaceLow));
+  }
+
+  const trimmed = filtered.slice(0, maxItems);
+  const counts = {};
+  for (const s of allSessions) counts[s.source] = (counts[s.source] || 0) + 1;
+  return { generated_at: new Date().toISOString(), sessions: trimmed, counts };
+}
+
+export async function readLiveExternalSession(source, externalId, filePath) {
+  const canon = canonicalSource(source);
+  const home = os.homedir();
+  if (canon === 'openmausbot') {
+    const list = await listOpenMausBotSessions(home, 60);
+    const hit = list.find((s) => s.external_id === externalId);
+    if (!hit) throw new Error('openmausbot session not found');
+    return {
+      session: hit,
+      messages: [
+        {
+          id: `openmausbot-meta-${externalId}`,
+          role: 'assistant',
+          text: `OpenMausBot 线程：**${hit.title}**\n\n（只读索引自本地 \`registry.db\`，支持跨端分叉继续或通过 \`@\` 引用到主对话。）`,
+          timestamp: hit.updated_at,
+          model: 'openmausbot',
+        },
+      ],
+    };
+  }
+  if (!filePath || !fs.existsSync(filePath)) {
+    throw new Error('external session file not found');
+  }
+  let parsed = null;
+  if (canon === 'claude-code') parsed = parseClaudeFile(filePath, true);
+  else if (canon === 'codex') parsed = parseCodexFile(filePath, loadCodexIndex(path.join(home, '.codex')), true);
+  else if (canon === 'antigravity') parsed = parseAntigravityFile(filePath, externalId, true);
+  else if (canon === 'codebuddy') parsed = parseBuddyJsonlFile(filePath, 'codebuddy', 'CodeBuddy', null, true);
+  else if (canon === 'workbuddy') {
+    const wbIndex = await loadWorkbuddyTitleIndex(home);
+    parsed = parseBuddyJsonlFile(filePath, 'workbuddy', 'WorkBuddy', wbIndex, true);
+  }
+  if (!parsed) throw new Error('unable to parse external session');
+  return {
+    session: parsed.session,
+    messages: parsed.messages.slice(-80),
+  };
+}
+
+export async function buildExternalSessionDigest(source, externalId, filePath, maxChars = 4200) {
+  const detail = await readLiveExternalSession(source, externalId, filePath);
+  const s = detail.session;
+  const recent = detail.messages.slice(-6).map((m) => ({
+    ...m,
+    text: cleanTitle(m.text, 320),
+  }));
+  const headerParts = [`来源: ${s.source}`, `标题: ${s.title}`];
+  if (s.space_name) headerParts.push(`空间: ${s.space_name}${s.git_branch ? ` (${s.git_branch})` : ''}`);
+  let text = `[跨端会话摘要 · ${headerParts.join(' | ')}]\n`;
+  if (s.project_dir) text += `项目路径: ${s.project_dir}\n`;
+  for (const m of recent) {
+    text += `- ${m.role === 'user' ? '用户' : '助手'}: ${m.text}\n`;
+  }
+  if (text.length > maxChars) text = `${text.slice(0, maxChars)}…`;
+  return {
+    session: s,
+    digest: {
+      source: s.source,
+      icon_id: s.icon_id || 'Codex',
+      external_id: s.external_id,
+      title: s.title,
+      space_name: s.space_name,
+      project_dir: s.project_dir,
+      git_branch: s.git_branch,
+      summary: s.preview || s.title,
+      recent_turns: recent,
+      prompt_context: text,
+      message_count: s.message_count,
+      estimated_tokens: Math.max(1, Math.round(text.length / 2)),
+    },
+  };
+}
+
+export function resolveContinuePlan(source, targetBackend, summary) {
+  const srcCanon = canonicalSource(source);
+  const tgtCanon = canonicalSource(targetBackend || source);
+  const prov = PROVIDERS.find((p) => p.id === srcCanon);
+  const sameEngine = tgtCanon === srcCanon;
+  const canResume = Boolean(prov?.capabilities?.can_native_resume);
+  if (sameEngine && canResume) {
+    return {
+      mode: 'resume',
+      bidirectional: true,
+      source: srcCanon,
+      target_backend: tgtCanon,
+      reason: `原线续聊（双向同步回 ${prov.display_name}，切回原端可继续）`,
+    };
+  }
+  return {
+    mode: 'fork',
+    bidirectional: false,
+    source: srcCanon,
+    target_backend: tgtCanon,
+    reason: sameEngine
+      ? `${prov?.display_name || srcCanon} 为只读来源，将在 DCC Buddy 拉出独立分支（Fork）继续`
+      : `跨引擎切换，将以分叉（Fork）方式在 DCC Buddy 继续，不修改原端记录`,
+  };
+}
+
+function readGitBranch(repoPath) {
+  try {
+    const gitEntry = path.join(repoPath, '.git');
+    let headPath;
+    if (fs.statSync(gitEntry).isDirectory()) {
+      headPath = path.join(gitEntry, 'HEAD');
+    } else {
+      const txt = fs.readFileSync(gitEntry, 'utf8').trim();
+      const rel = txt.replace(/^gitdir:\s*/i, '').trim();
+      headPath = path.join(path.isAbsolute(rel) ? rel : path.resolve(repoPath, rel), 'HEAD');
+    }
+    const head = fs.readFileSync(headPath, 'utf8').trim();
+    return head.replace(/^ref:\s*refs\/heads\//, '').slice(0, 40);
+  } catch {
+    return null;
+  }
+}
+
+export function resolveWorkspaceContext(projectDir, prompt, recentPaths = []) {
+  const text = String(prompt || '').trim();
+  if (text.length < 3) return { matched: false };
+  const low = text.toLowerCase();
+
+  const roots = [
+    path.resolve(projectDir, '..'),
+    'f:\\github',
+    'G:\\PycharmProjects\\github',
+    'P:\\monica\\repos',
+  ].filter((r) => fs.existsSync(r));
+
+  const seen = new Set();
+  const candidates = [];
+  for (const rp of recentPaths || []) {
+    if (rp && fs.existsSync(rp)) {
+      const name = folderBasename(rp);
+      if (!seen.has(name.toLowerCase())) {
+        seen.add(name.toLowerCase());
+        candidates.push({ name, dir: rp });
+      }
+    }
+  }
+  for (const r of roots) {
+    try {
+      for (const ent of fs.readdirSync(r, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const full = path.join(r, ent.name);
+        if (fs.existsSync(path.join(full, '.git')) && !seen.has(ent.name.toLowerCase())) {
+          seen.add(ent.name.toLowerCase());
+          candidates.push({ name: ent.name, dir: full });
+        }
+      }
+    } catch {}
+  }
+
+  candidates.sort((a, b) => b.name.length - a.name.length);
+  for (const c of candidates) {
+    if (c.name.length < 3) continue;
+    if (low.includes(c.name.toLowerCase())) {
+      return {
+        matched: true,
+        project_dir: c.dir,
+        space_name: c.name,
+        git_branch: readGitBranch(c.dir),
+        confidence: 0.92,
+        reason: `自动识别到空间 ${c.name}`,
+      };
+    }
+  }
+  return { matched: false };
+}

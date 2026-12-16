@@ -3,6 +3,7 @@ import { VOXY_SKINS } from '../../../types/workbench';
 import { lazy, Suspense, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  Activity,
   AppWindow,
   ArrowLeft,
   Bug,
@@ -63,9 +64,14 @@ const BrowserSettingsPage = lazy(() =>
 const ScriptAutomationSettingsPage = lazy(() =>
   import('./ScriptAutomationSettings').then((m) => ({ default: m.ScriptAutomationSettings })),
 );
+const AssayUsageSettingsPage = lazy(() =>
+  import('./AssayUsageSettingsPage').then((m) => ({ default: m.AssayUsageSettingsPage })),
+);
+import { consumePendingSettingsTab } from '../CodeReviewPrView';
 
 export type CodexSettingsTabId =
   | 'general'
+  | 'usage'
   | 'appearance'
   | 'language'
   | 'voice'
@@ -104,6 +110,13 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         desc: '切换 研发工作台 / Muse / GrokBot 工作台布局与对话展示密度',
         keywords: 'mode layout codex muse grokbot sidebar reasoning display',
         icon: LayoutTemplate,
+      },
+      {
+        id: 'usage',
+        label: '用量统计',
+        desc: '查看 Token 消耗、模型分布、PR 快捷动作与命令保护',
+        keywords: 'token usage cuemesh cost model heatmap stagecut pr hook guard',
+        icon: Activity,
       },
       {
         id: 'appearance',
@@ -241,7 +254,15 @@ export function CodexSettingsWorkspace() {
     openStandalonePet,
   } = useWorkbenchStore();
 
-  const [activeTab, setActiveTab] = useState<CodexSettingsTabId>('general');
+  const [activeTab, setActiveTab] = useState<CodexSettingsTabId>(() => {
+    const pending = consumePendingSettingsTab();
+    if (pending === 'usage') return 'usage';
+    if (typeof window !== 'undefined') {
+      const qTab = new URLSearchParams(window.location.search).get('tab');
+      if (qTab === 'usage') return 'usage';
+    }
+    return 'general';
+  });
   const [searchQuery, setSearchQuery] = useState('');
 
   const filteredGroups = useMemo(() => {
@@ -351,7 +372,11 @@ export function CodexSettingsWorkspace() {
 
       {/* Right Clean Detail Canvas */}
       <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] px-5 py-6 sm:px-9 sm:py-8">
-        <div className="mx-auto max-w-[740px] space-y-5 pb-12">
+        <div
+          className={`mx-auto space-y-5 pb-12 ${
+            activeTab === 'usage' ? 'max-w-[980px]' : 'max-w-[740px]'
+          }`}
+        >
           <header className="border-b border-[var(--dcc-divider)] pb-4">
             <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
               {currentTabMeta.label}
@@ -742,6 +767,12 @@ export function CodexSettingsWorkspace() {
           {activeTab === 'automations' && (
             <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
               <ScriptAutomationSettingsPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'usage' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <AssayUsageSettingsPage />
             </Suspense>
           )}
 

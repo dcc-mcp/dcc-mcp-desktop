@@ -68,6 +68,8 @@ import { useTranslation } from 'react-i18next';
 import type { RailViewId } from '../../types/workbench';
 import PetApp from '../pet/PetApp';
 import { CenterChatPane } from './CenterChatPane';
+import { ExternalSessionLiveView } from './ExternalSessionLiveView';
+import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
 import { FeedView } from './FeedView';
 import { InstanceSidebar } from './InstanceSidebar';
 import { MuseGoalsDrawer } from './MuseGoalsDrawer';
@@ -142,6 +144,14 @@ export default function MainWorkbench() {
     rightTabs,
     activeRightTabId,
   } = useWorkbenchStore();
+  const activeExternalSession = useExternalSessionsStore((s) => s.activeSession);
+  const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
+
+  useEffect(() => {
+    if (railView !== 'home' && activeExternalSession) {
+      closeExternalSession();
+    }
+  }, [railView, activeExternalSession, closeExternalSession]);
 
   useEffect(() => {
     if (isTauriShell()) {
@@ -732,6 +742,7 @@ export default function MainWorkbench() {
         memory: 'memory',
         agents: 'memory',
         topology: 'memory',
+        assay: 'assay',
         plugins: 'plugins',
         files: 'files',
         automations: 'automations',
@@ -739,6 +750,15 @@ export default function MainWorkbench() {
       };
       setRailView(mapping[route] ?? 'home');
     });
+
+    if (typeof window !== 'undefined') {
+      const initialView = new URLSearchParams(window.location.search).get('view');
+      if (initialView === 'assay' || initialView === 'review') {
+        setRailView('assay');
+      } else if (initialView === 'settings') {
+        setRailView('settings');
+      }
+    }
 
     const unlistenCloseRequestedPromise = subscribeCloseRequestedEvents(() => {
       requestDesktopWindowClose();
@@ -817,7 +837,7 @@ export default function MainWorkbench() {
     !host.isEmbeddedDcc &&
     !sidebarCollapsed &&
     railView !== 'plugins' &&
-    (railView === 'home' || railView === 'files' || !effectiveLayout.showIconRail);
+    (railView === 'home' || railView === 'files' || railView === 'assay' || !effectiveLayout.showIconRail);
 
   const isCompactViewport = viewportWidth < 960 || host.isEmbeddedDcc;
   const isSidebarOverlay =
@@ -985,6 +1005,8 @@ export default function MainWorkbench() {
             <PersonalMemoryView />
           ) : railView === 'automations' ? (
             <RailSecondaryView />
+          ) : activeExternalSession ? (
+            <ExternalSessionLiveView />
           ) : (
             <CenterChatPane mobile />
           )}
@@ -1165,7 +1187,11 @@ export default function MainWorkbench() {
           }`}
         >
         {railView === 'home' ? (
-          <CenterChatPane embedded={host.isEmbeddedDcc} submitMode={dock?.submitMode} bottomDock={dock?.policy.dock === 'bottom'} />
+          activeExternalSession ? (
+            <ExternalSessionLiveView />
+          ) : (
+            <CenterChatPane embedded={host.isEmbeddedDcc} submitMode={dock?.submitMode} bottomDock={dock?.policy.dock === 'bottom'} />
+          )
         ) : railView === 'feed' ? (
           <FeedView />
         ) : railView === 'memory' ? (

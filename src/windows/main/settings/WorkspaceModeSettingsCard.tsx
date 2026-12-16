@@ -42,6 +42,16 @@ const LAYOUT_TOGGLE_ITEMS: ReadonlyArray<{
     desc: '在侧栏展示 CueMesh Magpie Artifacts 与在线 DCC 空间入口',
   },
   {
+    key: 'showExternalSessions',
+    label: '跨端对话流 (Codex / Claude / 反重力 / Buddy)',
+    desc: '在左侧栏以品牌图标实时展示本机其他客户端对话；隐藏后仍可通过输入框 @ 引用',
+  },
+  {
+    key: 'showCodeReview',
+    label: '侧栏「代码审查」入口',
+    desc: '在左侧栏展示三栏 Pull Request 审查与 stagecut 演示录制快捷入口',
+  },
+  {
     key: 'showSideChats',
     label: '支线对话列表 (Side Chats)',
     desc: '允许从长期主线分叉独立主题讨论并在侧栏分组管理',

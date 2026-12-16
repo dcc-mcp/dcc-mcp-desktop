@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { CodeReviewPrView } from './CodeReviewPrView';
 import { PluginsMarketplaceView } from './PluginsMarketplaceView';
 import { CodexSettingsWorkspace } from './settings/CodexSettingsWorkspace';
 import { PlatformPill } from './SpecialistAgentModals';
@@ -490,7 +491,12 @@ export function RailSecondaryView() {
     );
   }
 
-  // 3. Codex-style Customize (`plugins` / `skills` / `mcp`)
+  // 3. Codex-style Code Review & Hookable PR Status Workspace (`assay` / `review`)
+  if (railView === 'assay') {
+    return <CodeReviewPrView />;
+  }
+
+  // 4. Codex-style Customize (`plugins` / `skills` / `mcp`)
   if (railView === 'plugins') {
     return <PluginsMarketplaceView />;
   }

@@ -43,6 +43,7 @@ export type RailViewId =
   | 'agents'
   | 'files'
   | 'automations'
+  | 'assay'
   | 'plugins'
   | 'settings';
 
