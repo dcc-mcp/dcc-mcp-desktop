@@ -2,6 +2,13 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.10](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.9...v0.1.10) (2026-12-16)
+
+
+### Features
+
+* **desktop:** add cross-app session federation, @ mentions, customizable sidebar, code review PR hooks, and usage telemetry ([#82](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/82)) ([184f9a5](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/184f9a562e489e0aa58e25a06b5282aca1c03a95))
+
 ## [0.1.9](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.8...v0.1.9) (2026-12-15)
 
 
