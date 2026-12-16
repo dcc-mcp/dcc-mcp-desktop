@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img">
+<title>帧章 / warn</title>
+<g transform="translate(-3.2 25) scale(1.05 .78)"><g data-part="tab.L"><path fill="#DD708A" d="M48 19Q64 3 80 19L110 49Q126 65 110 81L80 111Q64 127 48 111L18 81Q2 65 18 49Z"/></g>
+<g data-part="body"><path fill="#F3B0BC" d="M48 19Q61 6 72 13L100 42Q114 56 100 70L67 103Q55 115 43 106L18 81Q2 65 18 49Z"/></g>
+<g data-part="face"><g transform="translate(60 57) scale(1)"><g transform="rotate(30 -15 0)"><ellipse cx="-15" cy="0" rx="3.7" ry="7.6" fill="#102544"/></g><g transform="rotate(-30 15 0)"><ellipse cx="15" cy="0" rx="3.7" ry="7.6" fill="#102544"/></g></g></g>
+</g>
+</svg>

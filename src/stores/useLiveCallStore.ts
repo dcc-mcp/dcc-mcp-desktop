@@ -1,5 +1,5 @@
 /**
- * Persistent Live Call store (survives layout-mode switches across Codex+Dots,
+ * Persistent Live Call store (survives layout-mode switches across Studio Workbench,
  * Muse, GrokBot, Feed, and Settings without dropping audio or call state).
  */
 
@@ -37,11 +37,48 @@ import { describeLiveCallError } from '@dcc-mcp/live-call';
 import type { LiveCallPhase } from '@dcc-mcp/live-call/types';
 import { playUiSound } from '../lib/uiSounds';
 import { classifyTurnFailure, isDraftThreadId } from '../lib/threadLifecycle';
+import { logTelemetry } from '../lib/telemetryLogger';
 
 const browserVoiceDeps: VoiceDeps = {
   getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
   createPeerConnection: (config) => new RTCPeerConnection(config) as unknown as PeerConnectionLike,
 };
+
+/**
+ * Optional test/automation overrides so Vitest, CDP fake-audio capture harnesses,
+ * and StageCut demo drivers can exercise the full live-call state machine
+ * deterministically without accessing a physical microphone.
+ */
+export interface LiveCallTransportHooks {
+  voiceDeps?: VoiceDeps;
+  getLiveConfig?: typeof getCueMeshLiveConfig;
+  startLiveSession?: typeof startCueMeshLiveSession;
+  updateLiveSession?: typeof updateCueMeshLiveSession;
+  deleteLiveSession?: typeof deleteCueMeshLiveSession;
+  postLiveUtterance?: typeof postCueMeshLiveUtterance;
+  subscribeLiveEvents?: typeof subscribeCueMeshLiveEvents;
+}
+
+let transportHooks: LiveCallTransportHooks | null = null;
+
+export function configureLiveCallTransportForTest(hooks: LiveCallTransportHooks | null): void {
+  transportHooks = hooks;
+}
+
+function resolveVoiceDeps(): VoiceDeps {
+  return transportHooks?.voiceDeps ?? browserVoiceDeps;
+}
+
+function resolveLiveClient() {
+  return {
+    getConfig: transportHooks?.getLiveConfig ?? getCueMeshLiveConfig,
+    startSession: transportHooks?.startLiveSession ?? startCueMeshLiveSession,
+    updateSession: transportHooks?.updateLiveSession ?? updateCueMeshLiveSession,
+    deleteSession: transportHooks?.deleteLiveSession ?? deleteCueMeshLiveSession,
+    postUtterance: transportHooks?.postLiveUtterance ?? postCueMeshLiveUtterance,
+    subscribeEvents: transportHooks?.subscribeLiveEvents ?? subscribeCueMeshLiveEvents,
+  };
+}
 
 function readSavedRingback(): RingbackStyle {
   if (typeof window === 'undefined') return 'classic';
@@ -82,6 +119,18 @@ function sameRunOptions(a: LiveRunOptionSnapshot, b: LiveRunOptionSnapshot): boo
 // Persistent non-React handles so unmounting HybridComposer across layout modes
 // never interrupts WebRTC audio, SSE streaming, or the elapsed call timer.
 let activeDial: VoiceDial | null = null;
+// Guards the whole dial/hang-up toggle. `activeDial` is only assigned after the
+// async dial resolves, so checking it alone lets two UI entries (header button
+// and composer button) each open a call that contends for the same handle.
+let callToggleInFlight = false;
+// Invalidates a pending start when hang-up cancels it, and stale environment
+// PATCH acknowledgments when a newer sync supersedes them.
+let callStartToken = 0;
+let sessionSyncToken = 0;
+// Highest sync token whose PATCH acknowledgement was actually committed. An
+// older success stays authoritative when a newer PATCH fails, while a stale
+// ack can never overwrite a newer confirmation.
+let confirmedSessionSyncToken = 0;
 let activeCallId: string | null = null;
 let activeEventsStop: (() => void) | null = null;
 let utteranceTimer: number | null = null;
@@ -142,6 +191,15 @@ export interface LiveCallRunOptionsSync {
   permissionMode?: string | null;
 }
 
+export interface LiveCallEnvironmentSync {
+  sessionId?: string | null;
+  environmentLabel?: string | null;
+  projectDir?: string | null;
+  dccApp?: string | null;
+  railView?: string | null;
+  context?: string | null;
+}
+
 export interface LiveCallTranscriptTurn {
   id: string;
   role: 'user' | 'assistant';
@@ -153,6 +211,10 @@ export interface LiveCallTranscriptTurn {
 interface LiveCallStoreState {
   phase: LiveCallPhase;
   activeSessionId: string | null;
+  activeEnvironmentLabel: string | null;
+  activeProjectDir: string | null;
+  activeDccApp: string | null;
+  activeRailView: string | null;
   muted: boolean;
   speakerMuted: boolean;
   expanded: boolean;
@@ -172,6 +234,7 @@ interface LiveCallStoreState {
   elapsedSec: number;
   toggleCall: (options?: StartCallOptions) => Promise<void>;
   syncRunOptions: (options: LiveCallRunOptionsSync) => Promise<void>;
+  syncEnvironmentContext: (env: LiveCallEnvironmentSync) => Promise<void>;
   hangUp: () => Promise<void>;
   toggleMute: () => void;
   toggleSpeakerMute: () => void;
@@ -269,7 +332,7 @@ function submitUtterance(rawText: string) {
       ? `utt_${crypto.randomUUID()}`
       : `utt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const targetOpts = desiredRunOptions;
-  void postCueMeshLiveUtterance(callId, {
+  void resolveLiveClient().postUtterance(callId, {
     text,
     utteranceId,
     final: true,
@@ -287,6 +350,10 @@ function submitUtterance(rawText: string) {
 export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   phase: 'idle',
   activeSessionId: null,
+  activeEnvironmentLabel: null,
+  activeProjectDir: null,
+  activeDccApp: null,
+  activeRailView: null,
   muted: false,
   speakerMuted: false,
   expanded: false,
@@ -348,7 +415,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         const targetOpts = { ...desiredRunOptions };
         const callId = activeCallId;
         try {
-          const ack = await updateCueMeshLiveSession(callId, {
+          const ack = await resolveLiveClient().updateSession(callId, {
             model: targetOpts.model ?? 'default',
             effort: targetOpts.effort,
             permissionMode: targetOpts.permissionMode,
@@ -400,7 +467,108 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     }
   },
 
+  syncEnvironmentContext: async (env) => {
+    const prev = get();
+    const nextSessionId =
+      env.sessionId !== undefined
+        ? isDraftThreadId(env.sessionId)
+          ? prev.activeSessionId
+          : env.sessionId?.trim() || prev.activeSessionId
+        : prev.activeSessionId;
+    const nextLabel =
+      env.environmentLabel !== undefined
+        ? env.environmentLabel?.trim() || null
+        : prev.activeEnvironmentLabel;
+    const nextProjectDir =
+      env.projectDir !== undefined ? env.projectDir?.trim() || null : prev.activeProjectDir;
+    const nextDccApp = env.dccApp !== undefined ? env.dccApp?.trim() || null : prev.activeDccApp;
+    const nextRailView =
+      env.railView !== undefined ? env.railView?.trim() || null : prev.activeRailView;
+
+    const changed =
+      nextSessionId !== prev.activeSessionId ||
+      nextLabel !== prev.activeEnvironmentLabel ||
+      nextProjectDir !== prev.activeProjectDir ||
+      nextDccApp !== prev.activeDccApp ||
+      nextRailView !== prev.activeRailView;
+
+    if (!changed && !env.context) return;
+
+    // Keep confirmed call identity separate from desired environment state.
+    // The session id is only committed after the backend acknowledges it, so a
+    // rejected PATCH never makes the UI claim an identity the backend has not
+    // accepted. Other environment labels update optimistically.
+    set({
+      activeEnvironmentLabel: nextLabel,
+      activeProjectDir: nextProjectDir,
+      activeDccApp: nextDccApp,
+      activeRailView: nextRailView,
+    });
+
+    logTelemetry({
+      category: 'live-call',
+      action: 'live.environment.switched',
+      meta: {
+        callId: activeCallId,
+        sessionId: nextSessionId,
+        environmentLabel: nextLabel,
+        projectDir: nextProjectDir,
+        dccApp: nextDccApp,
+        railView: nextRailView,
+      },
+    });
+
+    if (!activeCallId) {
+      // No backend session to acknowledge against: adopt the identity locally.
+      set({ activeSessionId: nextSessionId });
+      return;
+    }
+    const callId = activeCallId;
+    const token = ++sessionSyncToken;
+    const contextParts = [
+      env.context?.trim(),
+      nextLabel ? `Environment: ${nextLabel}` : null,
+      nextProjectDir ? `Project: ${nextProjectDir}` : null,
+      nextDccApp ? `DCC: ${nextDccApp}` : null,
+      nextRailView ? `View: ${nextRailView}` : null,
+    ].filter(Boolean);
+
+    try {
+      const ack = await resolveLiveClient().updateSession(callId, {
+        sessionId: nextSessionId,
+        context: contextParts.join(' · ') || undefined,
+      });
+      // Ignore acks for ended calls and stale acks that cannot improve on the
+      // last committed confirmation. A newer PATCH failing must not erase an
+      // earlier successful confirmation for the same call.
+      if (activeCallId !== callId || token <= confirmedSessionSyncToken) return;
+      confirmedSessionSyncToken = token;
+      set({ activeSessionId: ack?.sessionId ?? nextSessionId });
+    } catch (cause) {
+      // Non-fatal: older CueMesh backends may not accept sessionId/context on PATCH.
+      // Keep the last confirmed identity; a later environment change retries.
+      logTelemetry({
+        category: 'live-call',
+        level: 'warn',
+        action: 'live.environment.sync_fallback',
+        meta: {
+          callId,
+          error: cause instanceof Error ? cause.message : String(cause),
+        },
+      });
+    }
+  },
+
   hangUp: async () => {
+    // Invalidate any in-flight start. Resources that arrive after cancellation
+    // are closed by toggleCall's cancellation checks instead of opening a call
+    // the user already asked to stop.
+    callStartToken += 1;
+    logTelemetry({
+      category: 'live-call',
+      action: 'live.hangup',
+      meta: { callId: activeCallId, elapsedSec: get().elapsedSec },
+    });
     if (utteranceTimer !== null && typeof window !== 'undefined') {
       window.clearTimeout(utteranceTimer);
       utteranceTimer = null;
@@ -420,6 +588,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     desiredOptionsRevision = 0;
     confirmedOptionsRevision = 0;
     optionsSyncInFlight = false;
+    sessionSyncToken = 0;
+    confirmedSessionSyncToken = 0;
     ringback?.stop();
     playUiSound('call-end');
     if (persistentAudio) {
@@ -431,6 +601,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     set({
       phase: 'idle',
       activeSessionId: null,
+      activeEnvironmentLabel: null,
+      activeProjectDir: null,
+      activeDccApp: null,
+      activeRailView: null,
       muted: false,
       speakerMuted: false,
       expanded: false,
@@ -445,15 +619,29 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       elapsedSec: 0,
     });
     if (callId) {
-      await deleteCueMeshLiveSession(callId);
+      await resolveLiveClient().deleteSession(callId);
     }
   },
 
   toggleCall: async (options = {}) => {
+    // Hang-up must never be blocked by an in-flight start: the user must be
+    // able to stop a call that is still dialing. Check `activeDial` first, then
+    // serialize only duplicate starts while the dial is still pending.
     if (activeDial) {
-      await get().hangUp();
+      try {
+        await get().hangUp();
+      } finally {
+        callToggleInFlight = false;
+      }
       return;
     }
+    // Both the header and the composer entry call this action, and `activeDial`
+    // stays null until the async dial resolves, so a per-component busy flag
+    // cannot stop the other entry from opening a second contending call.
+    if (callToggleInFlight) return;
+    callToggleInFlight = true;
+    const startToken = callStartToken;
+    const cancelled = () => startToken !== callStartToken;
 
     const customTone = readCustomRingtone();
     const style = get().ringbackStyle;
@@ -477,7 +665,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     }
 
     try {
-      const dialed = await dialVoiceCall(browserVoiceDeps, {
+      const dialed = await dialVoiceCall(resolveVoiceDeps(), {
         onRemoteTrack: (track) => {
           const el = ensureAudioElement();
           if (!el) return;
@@ -551,10 +739,20 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         },
       });
 
+      if (cancelled()) {
+        // Hang-up arrived while dialing: close the mic/peer that arrived late.
+        dialed.close();
+        return;
+      }
+
       activeDial = dialed;
       set({ audioStream: dialed.stream as unknown as MediaStream });
 
-      const liveCfg = await getCueMeshLiveConfig().catch(() => null);
+      const liveCfg = await resolveLiveClient().getConfig().catch(() => null);
+      if (cancelled()) {
+        dialed.close();
+        return;
+      }
       const requestedModel =
         options.model && options.model.trim() && options.model.trim().toLowerCase() !== 'default'
           ? options.model.trim()
@@ -570,7 +768,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       const effectiveVoiceModel = options.voiceModel?.trim() || liveCfg?.voice_model?.trim() || null;
 
       const safeSessionId = isDraftThreadId(options.sessionId) ? null : (options.sessionId ?? null);
-      const started = await startCueMeshLiveSession({
+      const started = await resolveLiveClient().startSession({
         sdp: dialed.offerSdp,
         sessionId: safeSessionId,
         agentId: options.agentId ?? null,
@@ -584,6 +782,14 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         effort: effectiveEffort,
         permissionMode: requestedPerm,
       });
+
+      if (cancelled()) {
+        // A backend session was created after cancellation; release it so it
+        // does not linger. Hang-up already cleared local state.
+        if (started?.callId) void resolveLiveClient().deleteSession(started.callId);
+        dialed.close();
+        return;
+      }
 
       activeCallId = started.callId;
       const resolvedModel = started.model ?? effectiveModel;
@@ -624,6 +830,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       });
 
       await dialed.applyAnswer(started.sdp);
+      if (cancelled()) {
+        dialed.close();
+        return;
+      }
       ringback?.stop();
       startElapsedTimer();
       playUiSound('call-connect');
@@ -641,7 +851,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         }
       };
 
-      activeEventsStop = subscribeCueMeshLiveEvents(started.callId, (ev) => {
+      activeEventsStop = resolveLiveClient().subscribeEvents(started.callId, (ev) => {
         if (ev.event === 'live.run.progress') {
           const tool = typeof ev.data.tool === 'string' ? ev.data.tool : '';
           const status = typeof ev.data.status === 'string' ? ev.data.status : '';
@@ -800,6 +1010,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         phase: 'error',
         caption: describeLiveCallError(error),
       });
+    } finally {
+      callToggleInFlight = false;
     }
   },
 

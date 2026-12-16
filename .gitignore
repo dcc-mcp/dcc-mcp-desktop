@@ -11,3 +11,4 @@ src-tauri/binaries/*
 *.dSYM/
 .cargo-target-msvc/
 __pycache__/
+.audit-output/

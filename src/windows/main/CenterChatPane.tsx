@@ -1,3 +1,11 @@
+import { isBusyActivity } from '../../lib/assistantExecution';
+import { useConversationScroll } from '../../hooks/useConversationScroll';
+import { ActivityDots } from '../../vendor/conversation/ActivityDots';
+import { ConversationGallery } from '../../components/ConversationGallery';
+import { SessionImageGallery } from '../../components/SessionImageGallery';
+import '../../vendor/conversation/conversation.css';
+import '../../vendor/conversation/transcript.css';
+import '../../vendor/conversation/dialog.css';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -6,31 +14,44 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   CircleDot,
   Compass,
   Copy,
   CornerUpLeft,
+  Eye,
+  FileCode2,
+  FileDiff,
   GitFork,
+  Layers,
   Link2,
   MoreHorizontal,
   PanelLeft,
   PanelRight,
   PanelRightOpen,
+  Phone,
+  PhoneOff,
   Pin,
   PinOff,
   Plus,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
-  Terminal,
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { isLiveCallActive } from '@dcc-mcp/live-call/types';
+import { useLiveCallStore } from '../../stores/useLiveCallStore';
+import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
+import { isDraftThreadId } from '../../lib/threadLifecycle';
+import { extractTurnEditedFiles } from '../../lib/workbenchNavigation';
 import { playUiSound } from '../../lib/uiSounds';
 import { AttachedFileCardList } from '../../components/AgUiWidgets';
 import { BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { ActivityTraceDisclosure } from '../../components/chat/ActivityTraceDisclosure';
+import { GeneratedImageCard } from '../../components/chat/GeneratedImageCard';
 import { InlineApprovalCard } from '../../components/chat/InlineApprovalCard';
 import {
   DCC_ECOSYSTEM_CATALOG,
@@ -44,11 +65,15 @@ import {
   RichMarkdown,
 } from '../../components/RichMarkdown';
 import { AgentPresenceStatus } from '@auroraview/agent-ui';
+import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
+import { AssistantAvatar } from '../../components/AssistantAvatar';
 import {
-  resolveMuseMicroStatus,
-  resolveMusePresencePhase,
-  VoxyAvatar,
-} from '../../components/VoxyMascot';
+  FloatingAgentPill,
+  SurfaceActionPill,
+  SurfaceIconButton,
+} from '../../components/ui/WorkspacePrimitives';
+import { selectTurnAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
+import { useShallow } from 'zustand/react/shallow';
 import {
   resolveBotEmblemStyle,
   resolveEffectiveLayoutConfig,
@@ -62,6 +87,7 @@ import {
 } from '../../stores/useWorkbenchStore';
 import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { HybridComposer } from './HybridComposer';
+import type { SubmitMode } from '../../platform/dockTheme';
 import { isProactiveTurn } from '../../lib/autonomy';
 import { classifyTurnFailure } from '../../lib/threadLifecycle';
 
@@ -96,21 +122,43 @@ function formatSourceBadge(
   return { label: source };
 }
 
-function resolveAssistantSurfaceClass(chatSkin: ChatSkinId): string {
-  switch (chatSkin) {
-    case 'muse-calm':
-      return 'border-0 bg-transparent px-1 py-1.5';
-    case 'codex-minimal':
-      return 'border-0 bg-transparent px-1 py-1';
-    case 'graphite-dcc':
-      return 'rounded-[10px] border border-[var(--dcc-card-border)] border-l-2 border-l-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-4 py-3';
-    case 'compact-td':
-      return 'rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5';
-    case 'warm-editorial':
-      return 'rounded-[16px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3.5 sm:px-5';
-    case 'antigravity-studio':
-    default:
-      return 'rounded-[16px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3.5 sm:px-5 sm:py-4';
+/**
+ * Resolve a generated-image URL into the attachment shape consumed by `sendPrompt`.
+ * The upload loop only forwards images with `base64Data`, so resolve the payload
+ * (data URL or remote/local URL) before queueing the handoff; otherwise the
+ * selected image appears in the composer but is omitted from the request.
+ */
+async function resolveGeneratedImageAttachment(
+  imageUrl: string,
+): Promise<{ dataUrl: string; base64Data: string; mimeType: string } | null> {
+  const trim = (value: string) => value.trim();
+  if (/^data:image\/[^;]+;base64,/i.test(trim(imageUrl))) {
+    const commaIdx = imageUrl.indexOf(',');
+    return {
+      dataUrl: imageUrl,
+      base64Data: imageUrl.slice(commaIdx + 1),
+      mimeType: imageUrl.slice(5, imageUrl.indexOf(';')),
+    };
+  }
+  try {
+    const resp = await fetch(imageUrl);
+    if (!resp.ok) return null;
+    const blob = await resp.blob();
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image blob'));
+      reader.readAsDataURL(blob);
+    });
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx < 0) return null;
+    return {
+      dataUrl,
+      base64Data: dataUrl.slice(commaIdx + 1),
+      mimeType: blob.type || 'image/jpeg',
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -133,12 +181,25 @@ function resolveUserBubbleClass(chatSkin: ChatSkinId): string {
 
 const TurnItem = memo(function TurnItem({
   turn,
+  sessionId,
   showTimestamp,
+  latestPortrait,
+  outcome,
 }: {
+  latestPortrait: boolean;
+  outcome?: 'success' | 'failed';
   turn: ChatTurn;
+  sessionId: string;
   showTimestamp: boolean;
 }) {
   const { t } = useTranslation();
+  const appearance = useWorkbenchStore(useShallow((state) => selectTurnAppearance(state, turn, sessionId)));
+  const phase = turn.errorText ? 'failed' : outcome ?? appearance.state;
+  const busy = turn.streaming && isBusyActivity(phase);
+  const livePortrait = latestPortrait && (turn.streaming || !!outcome);
+  const agentName = useWorkbenchStore((state) => turn.agentId === state.leadAgentId
+    ? resolveAgentDisplayName(state)
+    : state.cuemeshAgents.find((agent) => agent.id === turn.agentId)?.name || turn.agentId);
   const {
     chatSkin,
     reasoningDisplayMode,
@@ -146,6 +207,8 @@ const TurnItem = memo(function TurnItem({
     setComposerText,
     setQuotedSelection,
     openFileInRightPane,
+    openCodeReviewDiffTab,
+    dispatchCodingTaskFromPersonal,
     openMediaInRightPane,
     openBrowserTab,
     openReportTab,
@@ -157,7 +220,27 @@ const TurnItem = memo(function TurnItem({
     retryFailedTurn,
     startFreshSession,
     showToast,
-  } = useWorkbenchStore();
+  } = useWorkbenchStore(useShallow((state) => ({
+    chatSkin: state.chatSkin,
+    reasoningDisplayMode: state.reasoningDisplayMode,
+    instances: state.instances,
+    setComposerText: state.setComposerText,
+    setQuotedSelection: state.setQuotedSelection,
+    openFileInRightPane: state.openFileInRightPane,
+    openCodeReviewDiffTab: state.openCodeReviewDiffTab,
+    dispatchCodingTaskFromPersonal: state.dispatchCodingTaskFromPersonal,
+    openMediaInRightPane: state.openMediaInRightPane,
+    openBrowserTab: state.openBrowserTab,
+    openReportTab: state.openReportTab,
+    openDccSetupDrawer: state.openDccSetupDrawer,
+    captureBrowserImageToChat: state.captureBrowserImageToChat,
+    setLightboxImageUrl: state.setLightboxImageUrl,
+    triggerDccDeepLink: state.triggerDccDeepLink,
+    sendPrompt: state.sendPrompt,
+    retryFailedTurn: state.retryFailedTurn,
+    startFreshSession: state.startFreshSession,
+    showToast: state.showToast,
+  })));
 
   const [copiedKind, setCopiedKind] = useState<'reply' | 'thought' | 'user' | null>(null);
   const classifiedFailure = useMemo(
@@ -172,18 +255,37 @@ const TurnItem = memo(function TurnItem({
     [turn.userText],
   );
 
+  const inlinePictures = useMemo(() => turn.imageRefs.length
+    ? turn.imageRefs.map((image) => ({ src: image.dataUrl, alt: image.name }))
+    : turn.userPictures ?? [], [turn.imageRefs, turn.userPictures]);
+  const referenceIds = turn.referenceImageIds ?? [];
   const [speakingReply, setSpeakingReply] = useState(false);
+  // Identity of the currently active utterance. Superseded/cancelled utterances
+  // must not flip `speakingReply` after a replacement has started speaking.
+  const activeUtteranceRef = useRef<SpeechSynthesisUtterance | null>(null);
+  const [speechRate, setSpeechRate] = useState<number>(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('dcc.tts.rate'));
+      return [0.85, 1, 1.25, 1.5, 2].includes(saved) ? saved : 1;
+    } catch {
+      return 1;
+    }
+  });
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [showAllEditedFiles, setShowAllEditedFiles] = useState(false);
+  const editedFiles = useMemo(() => extractTurnEditedFiles(turn.steps), [turn.steps]);
+  const editedTotals = useMemo(
+    () =>
+      editedFiles.reduce(
+        (acc, item) => ({ added: acc.added + item.added, removed: acc.removed + item.removed }),
+        { added: 0, removed: 0 },
+      ),
+    [editedFiles],
+  );
 
-  const toggleReadAloud = (rawText: string) => {
+  const speakAtRate = (rawText: string, rate: number) => {
     if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
       showToast('Read aloud is unavailable in this runtime');
-      return;
-    }
-    if (speakingReply) {
-      window.speechSynthesis.cancel();
-      setSpeakingReply(false);
-      playUiSound('speaker-off');
       return;
     }
     const clean = rawText
@@ -192,14 +294,52 @@ const TurnItem = memo(function TurnItem({
       .replace(/\s+/g, ' ')
       .trim();
     if (!clean) return;
+    // Cancel any in-flight utterance first; its late onend/onerror callbacks
+    // will be ignored once `activeUtteranceRef` points at the replacement.
     window.speechSynthesis.cancel();
     const utter = new SpeechSynthesisUtterance(clean.slice(0, 2400));
     utter.lang = /[\u4e00-\u9fff]/.test(clean) ? 'zh-CN' : 'en-US';
-    utter.onend = () => setSpeakingReply(false);
-    utter.onerror = () => setSpeakingReply(false);
-    playUiSound('speaker-on');
+    utter.rate = rate;
+    activeUtteranceRef.current = utter;
+    const clearIfCurrent = () => {
+      if (activeUtteranceRef.current === utter) {
+        activeUtteranceRef.current = null;
+        setSpeakingReply(false);
+      }
+    };
+    utter.onend = clearIfCurrent;
+    utter.onerror = clearIfCurrent;
     setSpeakingReply(true);
     window.speechSynthesis.speak(utter);
+  };
+
+  const toggleReadAloud = (rawText: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      showToast('Read aloud is unavailable in this runtime');
+      return;
+    }
+    if (speakingReply) {
+      window.speechSynthesis.cancel();
+      activeUtteranceRef.current = null;
+      setSpeakingReply(false);
+      playUiSound('speaker-off');
+      return;
+    }
+    playUiSound('speaker-on');
+    speakAtRate(rawText, speechRate);
+  };
+
+  const cycleSpeechRate = (rawText: string) => {
+    const rates = [0.85, 1, 1.25, 1.5, 2];
+    const next = rates[(rates.indexOf(speechRate) + 1) % rates.length] ?? 1;
+    setSpeechRate(next);
+    try {
+      window.localStorage.setItem('dcc.tts.rate', String(next));
+    } catch {}
+    showToast(`朗读倍速已切换为 ${next}x`);
+    if (speakingReply && rawText) {
+      speakAtRate(rawText, next);
+    }
   };
 
   const copyText = async (text: string, kind: 'reply' | 'thought' | 'user') => {
@@ -227,7 +367,7 @@ const TurnItem = memo(function TurnItem({
   }
 
   return (
-    <article className={`group ${chatSkin === 'compact-td' ? 'space-y-2' : 'space-y-3'}`}>
+    <article data-turn-anchor={turn.runId || turn.id} className={`group ${chatSkin === 'compact-td' ? 'space-y-2' : 'space-y-3'}`}>
       {showTimestamp && turn.timestamp && (
         <div className="py-1 text-center font-mono-tabular text-[11px] text-[var(--dcc-muted)] select-none">
           {turn.timestamp}
@@ -235,7 +375,7 @@ const TurnItem = memo(function TurnItem({
       )}
 
       {/* 1. User Message Card (Skin-aware tail geometry + clean RichMarkdown + Antigravity side quick-actions) */}
-      {cleanUserText && (
+      {(cleanUserText || inlinePictures.length > 0 || referenceIds.length > 0) && (
         <div className="group/user flex flex-col items-end gap-1.5">
           {sourceBadge && (
             <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[var(--dcc-secondary)]">
@@ -251,8 +391,18 @@ const TurnItem = memo(function TurnItem({
             </div>
           )}
 
-          {(turn.imageRefs.length > 0 ||
-            (turn.feedRefs && turn.feedRefs.length > 0) ||
+          {(inlinePictures.length > 0 || referenceIds.length > 0) && (
+            <div className="dcc-user-images w-full min-w-0 max-w-[min(92%,40rem)]">
+              {inlinePictures.length > 0
+                ? <ConversationGallery pictures={inlinePictures}
+                    actions={({ src, alt }) => <button type="button"
+                      onClick={() => openMediaInRightPane(src, alt, 'image')}>{t('chat.compareImage')}</button>} />
+                : <SessionImageGallery key={JSON.stringify([sessionId, referenceIds])} sessionId={sessionId}
+                    ids={referenceIds} compare={(src, alt) => openMediaInRightPane(src, alt, 'image')} />}
+            </div>
+          )}
+
+          {((turn.feedRefs && turn.feedRefs.length > 0) ||
             turn.dccRefs.length > 0 ||
             turn.fileRefs.length > 0 ||
             turn.skillChips.length > 0) && (
@@ -288,24 +438,13 @@ const TurnItem = memo(function TurnItem({
                         ? `${meta.displayName} 在线 · 点击查看实例与网关状态`
                         : `${meta.displayName} · 点击打开官方 dccmcp 安装与接入配置`
                     }
-                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-border-strong)]"
+                    className="inline-flex max-w-[260px] items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-border-strong)]"
                   >
                     <DccBrandLogo dccApp={normalizeDccKey(meta.dccId)} size={12.5} />
-                    <span>@{meta.displayName}</span>
+                    <span className="min-w-0 truncate">@{meta.displayName}</span>
                   </button>
                 );
               })}
-              {turn.imageRefs.map((img) => (
-                <button
-                  key={img.id}
-                  type="button"
-                  onClick={() => openMediaInRightPane(img.dataUrl, img.name, 'image')}
-                  className="h-[56px] w-[56px] overflow-hidden rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]"
-                  title={`${img.name}（点击在右侧容器查看）`}
-                >
-                  <img src={img.dataUrl} alt={img.name} className="h-full w-full object-cover" />
-                </button>
-              ))}
               {turn.skillChips.map((sk) => (
                 <span
                   key={sk}
@@ -325,7 +464,7 @@ const TurnItem = memo(function TurnItem({
             />
           )}
 
-          <div className="flex max-w-[92%] items-center justify-end gap-1.5 sm:max-w-[84%]">
+          {cleanUserText && <div className="flex max-w-[92%] items-center justify-end gap-1.5 sm:max-w-[84%]">
             <div className="hidden shrink-0 items-center gap-0.5 text-[var(--dcc-muted)] opacity-0 transition-opacity group-hover/user:opacity-100 sm:flex">
               <button
                 type="button"
@@ -347,7 +486,7 @@ const TurnItem = memo(function TurnItem({
 
             <div
               style={{ borderRadius: 'var(--dcc-user-radius, 16px)' }}
-              className={`min-w-0 ${resolveUserBubbleClass(chatSkin)}`}
+              data-dcc-slot="message" className={`min-w-0 ${resolveUserBubbleClass(chatSkin)}`}
             >
               <RichMarkdown
                 content={cleanUserText}
@@ -364,7 +503,7 @@ const TurnItem = memo(function TurnItem({
                 onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
               />
             </div>
-          </div>
+          </div>}
 
           {reasoningDisplayMode === 'hidden' && (
             <div role="status" aria-live="polite" className="min-h-0">
@@ -381,28 +520,58 @@ const TurnItem = memo(function TurnItem({
         </div>
       )}
 
-      {/* 2. Assistant Turn — IM Typing Bubble (`hidden`) or Collapsible Activity Trace (`minimal`/`steps_only`/`expanded`) */}
-      <div className="space-y-1.5">
-        {reasoningDisplayMode === 'hidden' ? (
-          turn.streaming && !turn.replyMarkdown && !turn.errorText ? (
-            <div
+      {/* 2. Assistant Turn — Guarded so interrupted/superseded empty turns never render ghost avatar rows */}
+      {(() => {
+        const hasVisibleTrace =
+          reasoningDisplayMode !== 'hidden' &&
+          (Boolean(turn.thoughtText?.trim()) || turn.steps.length > 0);
+        const hasFailedSteps = turn.steps.some((st) => st.status === 'failed');
+        const hasGeneratedImages = turn.steps.some((st) => Boolean(st.generatedImage));
+        const hasAssistantBody =
+          latestPortrait ||
+          turn.streaming ||
+          Boolean(outcome) ||
+          Boolean(turn.replyMarkdown?.trim()) ||
+          Boolean(turn.replyPictures?.length) ||
+          Boolean(turn.errorText) ||
+          hasVisibleTrace ||
+          hasFailedSteps ||
+          hasGeneratedImages;
+
+        if (!hasAssistantBody) {
+          return null;
+        }
+
+        return (
+      <div data-assistant-turn="true" className="min-w-0 space-y-2">
+        <div className="flex min-w-0 items-center gap-2 text-[12px] leading-4 text-[var(--dcc-secondary)]">
+          <AssistantAvatar {...appearance} state={phase} size={latestPortrait ? 36 : 28} animate={livePortrait} history={!turn.streaming && !outcome} className="shrink-0 object-contain" />
+          <span className="min-w-0 truncate text-[13px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)]">{agentName}</span>
+          {(turn.streaming || outcome) && phase !== 'idle' && (!busy || reasoningDisplayMode === 'hidden') && (
+            <span
               role="status"
-              aria-live="polite"
-              aria-label={t('chat.typingLabel', '对方正在输入…')}
-              data-testid="muse-typing-indicator"
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5 select-none"
+              data-turn-status={phase}
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-2 py-[1px] text-[10.5px] text-[var(--dcc-secondary)]"
             >
-              <span className="h-[6px] w-[6px] animate-pulse rounded-full bg-[var(--dcc-muted)]" />
-              <span
-                className="h-[6px] w-[6px] animate-pulse rounded-full bg-[var(--dcc-muted)]"
-                style={{ animationDelay: '180ms' }}
-              />
-              <span
-                className="h-[6px] w-[6px] animate-pulse rounded-full bg-[var(--dcc-muted)]"
-                style={{ animationDelay: '360ms' }}
-              />
+              {t(`personaStatus.${phase}`)}
+            </span>
+          )}
+          {!turn.streaming && turn.modelUsed && (
+            <span className="hidden min-w-0 truncate font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)] sm:inline">
+              {turn.modelUsed}
+            </span>
+          )}
+        </div>
+        {reasoningDisplayMode === 'hidden' ? (
+          busy && !turn.replyMarkdown && !turn.replyPictures?.length ? (
+            <div
+              aria-hidden="true"
+              data-testid="muse-typing-indicator"
+              className="inline-flex items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[var(--dcc-muted)] select-none"
+            >
+              <ActivityDots size="typing" />
             </div>
-          ) : !turn.streaming &&
+          ) : !turn.streaming && !outcome &&
             !turn.replyMarkdown &&
             !turn.errorText &&
             turn.steps.some((st) => st.status === 'failed') ? (
@@ -417,22 +586,74 @@ const TurnItem = memo(function TurnItem({
           ) : null
         ) : (
           <ActivityTraceDisclosure
+            sessionId={sessionId}
+            runKey={turn.runId || turn.id}
             thoughtText={turn.thoughtText}
             thoughtDurationSec={turn.thoughtDurationSec}
             steps={turn.steps}
+            activity={phase}
             streaming={turn.streaming}
-            hasReplyText={Boolean(turn.replyMarkdown)}
+            hasReplyText={Boolean(turn.replyMarkdown || turn.replyPictures?.length)}
             displayMode={reasoningDisplayMode}
             onOpenFile={(fp, name) => void openFileInRightPane(fp, name)}
             onOpenWebLink={(url, label) => openBrowserTab(url, label)}
           />
         )}
 
-        {(Boolean(turn.replyMarkdown) || Boolean(turn.errorText)) && (
-          <div className={`min-w-0 ${resolveAssistantSurfaceClass(chatSkin)}`}>
-            {turn.replyMarkdown && (
+        {(Boolean(turn.replyMarkdown) || Boolean(turn.replyPictures?.length) || Boolean(turn.errorText) || hasGeneratedImages) && (
+          <div data-dcc-slot="reply" className="min-w-0 w-full py-0.5">
+            {turn.steps
+              .filter((st) => Boolean(st.generatedImage))
+              .map((st) => (
+                <GeneratedImageCard
+                  key={`gen_img_${st.id}`}
+                  meta={st.generatedImage!}
+                  onZoom={(url) => setLightboxImageUrl(url)}
+                  onOpenInRightPane={(url, title) => openMediaInRightPane(url, title, 'image')}
+                  onSendToDcc={(url, prompt, targetDcc) => {
+                    void (async () => {
+                      // Capture the originating thread and its composer revision
+                      // before the async resolve; a slow fetch must not write into
+                      // a different thread's draft after the user switches.
+                      const store = useWorkbenchStore.getState();
+                      const threadId = store.activeThreadId ?? '';
+                      const revision = store.composerRevision[threadId] ?? 0;
+                      const resolved = await resolveGeneratedImageAttachment(url);
+                      if (!resolved) {
+                        showToast('概念设计稿读取失败，无法附加到请求');
+                        return;
+                      }
+                      const image = {
+                        id: `img_concept_${Date.now()}`,
+                        name: `${targetDcc}_concept_ref.${resolved.mimeType === 'image/png' ? 'png' : 'jpg'}`,
+                        mimeType: resolved.mimeType,
+                        dataUrl: resolved.dataUrl,
+                        base64Data: resolved.base64Data,
+                        kind: 'upload' as const,
+                      };
+                      // Build the prompt from the selected image task and target DCC
+                      // only; do not inject unrelated geometry or extra DCC targets.
+                      const handoffPrompt = `参考这张概念设计稿，在 ${targetDcc.toUpperCase()} 中继续制作：${prompt.slice(0, 120)}`;
+                      store.stageImageHandoff({ threadId, revision, image, prompt: handoffPrompt });
+                      const outcome = useWorkbenchStore.getState().flushStagedImageHandoffs(threadId);
+                      useWorkbenchStore.getState().openDccLiveViewportTab(targetDcc, `${targetDcc.toUpperCase()} 实时视口`);
+                      const viewportLabel = `${targetDcc.toUpperCase()} 实时视口`;
+                      if (outcome === 'applied') {
+                        showToast(`已将概念设计稿注入输入框并开启 ${viewportLabel}`);
+                      } else if (outcome === 'staged') {
+                        showToast(`概念设计稿已暂存，切回该会话后注入；已开启 ${viewportLabel}`);
+                      } else {
+                        showToast(`草稿已被编辑，概念设计稿未注入；已开启 ${viewportLabel}`);
+                      }
+                    })();
+                  }}
+                />
+              ))}
+
+            {Boolean(turn.replyMarkdown || turn.replyPictures?.length) && (
               <RichMarkdown
                 content={turn.replyMarkdown}
+                pictures={turn.replyPictures}
                 streaming={turn.streaming}
                 onOpenFile={async (filePath) => {
                   const media = resolvePreviewableMediaUrl(filePath);
@@ -494,11 +715,78 @@ const TurnItem = memo(function TurnItem({
               />
             )}
 
+            {editedFiles.length > 0 && (
+              <div
+                data-testid="turn-file-edits-card"
+                className="mt-3 overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)]"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3.5 py-2">
+                  <div className="flex min-w-0 items-center gap-2 text-[12px]">
+                    <FileCode2 size={14} strokeWidth={1.65} className="shrink-0 text-[var(--dcc-muted)]" />
+                    <span className="font-medium text-[var(--dcc-text)]">
+                      已编辑 {editedFiles.length} 个文件
+                    </span>
+                    {(editedTotals.added > 0 || editedTotals.removed > 0) && (
+                      <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px]">
+                        <span className="text-[var(--dcc-connected)]">+{editedTotals.added}</span>
+                        <span className="text-[var(--dcc-failed)]">-{editedTotals.removed}</span>
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="turn-view-diff-btn"
+                    onClick={() => openCodeReviewDiffTab()}
+                    className="inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-secondary)] transition-all hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] active:scale-[0.97]"
+                  >
+                    <FileDiff size={12} strokeWidth={1.65} className="shrink-0" />
+                    <span>查看变更</span>
+                  </button>
+                </div>
+                <div className="divide-y divide-[var(--dcc-divider)]/60">
+                  {(showAllEditedFiles ? editedFiles : editedFiles.slice(0, 4)).map((file) => (
+                    <button
+                      key={file.path}
+                      type="button"
+                      onClick={() => void openFileInRightPane(file.path, file.name)}
+                      className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--dcc-hover)]"
+                    >
+                      <span className="flex min-w-0 flex-1 items-center gap-2">
+                        <FileCode2 size={13} strokeWidth={1.6} className="shrink-0 text-[var(--dcc-muted)]" />
+                        <span className="min-w-0 truncate font-mono-tabular text-[11.5px] text-[var(--dcc-secondary)]">
+                          {file.path}
+                        </span>
+                      </span>
+                      <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-tabular text-[11px]">
+                        <span className="text-[var(--dcc-connected)]">+{file.added}</span>
+                        <span className="text-[var(--dcc-failed)]">-{file.removed}</span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+                {editedFiles.length > 4 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllEditedFiles((v) => !v)}
+                    className="flex w-full items-center gap-1 border-t border-[var(--dcc-divider)] px-3.5 py-1.5 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  >
+                    <span>
+                      {showAllEditedFiles ? '收起文件列表' : `再显示 ${editedFiles.length - 4} 个文件`}
+                    </span>
+                    <ChevronDown
+                      size={11}
+                      className={`transition-transform ${showAllEditedFiles ? 'rotate-180' : ''}`}
+                    />
+                  </button>
+                )}
+              </div>
+            )}
+
             {turn.errorText && classifiedFailure && (
               <div
                 data-testid="failed-turn-recovery-card"
                 role="alert"
-                className="mt-2 rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-pane)] px-3.5 py-2.5 text-[12.5px] text-[var(--dcc-text)]"
+                className="mt-2 rounded-[11px] border border-[var(--dcc-border-strong)] border-l-[3px] border-l-[var(--dcc-failed)] bg-[var(--dcc-pane)] px-3.5 py-2.5 text-[12.5px] text-[var(--dcc-text)]"
               >
                 <div className="flex items-start gap-2.5">
                   <AlertCircle size={15} className="mt-0.5 shrink-0 text-[#ef4444]" />
@@ -565,16 +853,83 @@ const TurnItem = memo(function TurnItem({
             {turn.replyMarkdown && (
               <button
                 type="button"
-                onClick={() => toggleReadAloud(turn.replyMarkdown)}
-                aria-pressed={speakingReply}
-                title={speakingReply ? '停止朗读' : '朗读回复'}
-                className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
-                  speakingReply
-                    ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                    : 'hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                }`}
+                data-testid="turn-dispatch-coding-btn"
+                onClick={() => {
+                  // Carry the user request AND the full assistant plan so requests
+                  // like "Implement the plan we discussed" reach the new task with
+                  // all steps intact (the new thread starts with no history). The
+                  // source thread is also referenced so the full discussion stays
+                  // searchable. Do not truncate the plan: later steps were lost
+                  // when it was cut to 2400 characters.
+                  const userRequest = cleanUserText.trim();
+                  const plan = turn.replyMarkdown.trim();
+                  const sourceRef = sessionId ? `sourceThread: ${sessionId}` : '';
+                  const parts = [
+                    userRequest ? `User request: ${userRequest}` : '',
+                    plan ? `Assistant plan / reply:\n${plan}` : '',
+                    sourceRef ? `Source conversation: ${sourceRef}` : '',
+                  ].filter(Boolean);
+                  const specification = parts.join('\n\n') || '基于与 DCC Buddy 的讨论继续推进研发实现';
+                  void dispatchCodingTaskFromPersonal({
+                    prompt: `基于与 DCC Buddy 的讨论继续推进研发实现：\n\n${specification}`,
+                    title: (userRequest || 'DCC Buddy 派发任务').slice(0, 28),
+                    // This is a historical-turn handoff: preserve the current
+                    // composer draft and its pending attachments/references.
+                    preserveDraft: true,
+                  });
+                }}
+                title="派发为独立研发任务线程（带独立项目目录与代码变更视图）"
+                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                {speakingReply ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                <FileCode2 size={12.5} />
+                <span className="hidden sm:inline">转交研发任务</span>
+              </button>
+            )}
+
+            {turn.replyMarkdown && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => toggleReadAloud(turn.replyMarkdown)}
+                  aria-pressed={speakingReply}
+                  title={speakingReply ? '停止朗读' : `原文朗读 (${speechRate}x)`}
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded-md transition-colors ${
+                    speakingReply
+                      ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                      : 'hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                >
+                  {speakingReply ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                </button>
+                <button
+                  type="button"
+                  data-testid="turn-tts-rate-btn"
+                  onClick={() => cycleSpeechRate(turn.replyMarkdown)}
+                  title="切换原文朗读速度 (0.85x / 1x / 1.25x / 1.5x / 2x)"
+                  className={`inline-flex h-6 items-center whitespace-nowrap rounded-md px-1.5 font-mono-tabular text-[10.5px] transition-colors ${
+                    speakingReply || speechRate !== 1
+                      ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                      : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                >
+                  {speechRate}x
+                </button>
+              </>
+            )}
+
+            {(turn.runId || sessionId) && (
+              <button
+                type="button"
+                data-testid="turn-copy-request-id"
+                onClick={() => {
+                  const idToCopy = turn.runId || sessionId;
+                  void navigator.clipboard.writeText(idToCopy).catch(() => undefined);
+                  showToast(`已复制 Request ID: ${idToCopy}`);
+                }}
+                title={`点击复制 Request ID (${turn.runId || sessionId}) 便于模型与链路排障`}
+                className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md px-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+              >
+                <span>ID {(turn.runId || sessionId).slice(-8)}</span>
               </button>
             )}
 
@@ -608,6 +963,29 @@ const TurnItem = memo(function TurnItem({
                   >
                     <GitFork size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
                     <span>分支到新聊天</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      const payload = JSON.stringify(
+                        {
+                          request_id: turn.runId || turn.id,
+                          session_id: sessionId || null,
+                          agent_id: turn.agentId,
+                          model: turn.modelUsed || null,
+                          effort: turn.effortUsed || null,
+                        },
+                        null,
+                        2,
+                      );
+                      void navigator.clipboard.writeText(payload).catch(() => undefined);
+                      showToast('已复制会话 Request ID / Session ID 调试信息');
+                    }}
+                    className="flex w-full items-center gap-2 whitespace-nowrap rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)]"
+                  >
+                    <Copy size={13} className="shrink-0 text-[var(--dcc-secondary)]" />
+                    <span>复制 Request / Session ID</span>
                   </button>
                   <button
                     type="button"
@@ -650,18 +1028,27 @@ const TurnItem = memo(function TurnItem({
           </div>
         )}
       </div>
+        );
+      })()}
     </article>
   );
 });
 
-export function CenterChatPane() {
+export function CenterChatPane({ embedded = false, mobile = false, submitMode, bottomDock }: {
+  mobile?: boolean;
+  embedded?: boolean;
+  submitMode?: SubmitMode;
+  bottomDock?: boolean;
+} = {}) {
   const { t } = useTranslation();
   const {
     workspaceMode,
     layoutOverrides,
-    skin,
     chatSkin,
-    oraPhase,
+    reasoningDisplayMode,
+    modelCatalog,
+    navHistory,
+    navHistoryIndex,
     threads,
     activeThreadId,
     instances,
@@ -673,13 +1060,20 @@ export function CenterChatPane() {
     leadAgentId,
     activeAgentId,
     agentProfileOpen,
+    lastResult,
     personalHasMore,
+    personalHistoryLoading,
     personalEpisodes,
     personalMemoryGauge,
     activeLanes,
     toggleSidebar,
     toggleRightPane,
     setRailView,
+    navigateBack,
+    navigateForward,
+    setReasoningDisplayMode,
+    forkThread,
+    showToast,
     setBotDrawerAgentId,
     setAgentProfileOpen,
     setGoalsPanelOpen,
@@ -697,8 +1091,6 @@ export function CenterChatPane() {
     resolvePendingApproval,
   } = useWorkbenchStore();
 
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
   const effectiveLayout = useMemo(
     () => resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides),
     [workspaceMode, layoutOverrides],
@@ -718,6 +1110,7 @@ export function CenterChatPane() {
     [cuemeshAgents, activeAgentId],
   );
   const isSpecialistActive = Boolean(activeAgentObj && activeAgentObj.id !== leadAgentId);
+  const chatAgentId = activeAgentObj?.id || activeThread?.agentId || leadAgentId;
   const turns = useMemo(
     () => (activeThread?.turns ?? []).filter((turn) => !isProactiveTurn(turn)),
     [activeThread?.turns],
@@ -728,19 +1121,9 @@ export function CenterChatPane() {
     [activeSessionId, pendingApprovalsBySession],
   );
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
-  const isAgentActive = Boolean(
-    activeThread?.running || latestTurn?.streaming || oraPhase !== 'idle' || activeLanes.length > 0,
-  );
-  const museStatus = useMemo(
-    () =>
-      resolveMuseMicroStatus({
-        running: Boolean(activeThread?.running),
-        oraPhase,
-        latestTurn,
-        activeLanes,
-      }),
-    [activeThread?.running, oraPhase, latestTurn, activeLanes],
-  );
+  const appearance = useWorkbenchAppearance(chatAgentId);
+  const isAgentActive = isBusyActivity(appearance.state);
+  const museStatus = resolveMuseMicroStatus(appearance.state, isSideChat ? 0 : activeLanes.length);
   const agentDisplayName = resolveAgentDisplayName({
     runtimeConfig,
     personalMemory,
@@ -754,6 +1137,77 @@ export function CenterChatPane() {
   const activeGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
     (t) => t.status !== 'completed',
   ).length;
+  const livePhase = useLiveCallStore((s) => s.phase);
+  const toggleStoreLiveCall = useLiveCallStore((s) => s.toggleCall);
+  const callActive = isLiveCallActive(livePhase);
+  // Serialize header call starts: the store guard only checks `activeDial`,
+  // which stays null while dialing, so two quick clicks could open two calls.
+  const headerCallBusyRef = useRef(false);
+  const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
+  useOverlayOcclusion(headerMoreOpen);
+  const canGoBack = navHistoryIndex > 0;
+  const canGoForward = navHistoryIndex < navHistory.length - 1;
+  const showFloatingAgentPill =
+    !embedded && !mobile && workspaceMode === 'studio' && turns.length > 0 && rightPaneCollapsed;
+
+  const handleHeaderToggleLiveCall = async () => {
+    // Guard before the first await and release in `finally`, covering draft
+    // materialization too. A second click during dialing is ignored.
+    if (headerCallBusyRef.current || livePhase === 'connecting') return;
+    headerCallBusyRef.current = true;
+    try {
+      const liveDccSummary =
+        instances.length > 0
+          ? `Online DCC instances: ${instances
+              .map((inst) => `${inst.dccApp}${inst.scene ? ` (${inst.scene})` : ''}`)
+              .join(', ')}`
+          : 'No DCC instances currently connected';
+      let sessionId = activeThread?.cuemeshSessionId ?? null;
+      if (
+        !callActive &&
+        activeThread &&
+        (activeThread.isDraft || isDraftThreadId(sessionId))
+      ) {
+        const materialized = await useWorkbenchStore
+          .getState()
+          .materializeDraftThread(activeThread.id);
+        sessionId = materialized ?? null;
+      }
+      await toggleStoreLiveCall({
+        agentId: activeThread?.agentId || leadAgentId || 'voxy-lead',
+        sessionId,
+        model: modelCatalog.currentModel || undefined,
+        effort: modelCatalog.currentEffort || undefined,
+        modelLabel:
+          modelCatalog.models.find((m) => m.value === modelCatalog.currentModel)?.label ||
+          modelCatalog.currentModel ||
+          undefined,
+        context: `Agent: ${agentDisplayName}. ${liveDccSummary}`,
+      }).catch((err: unknown) => {
+        showToast(err instanceof Error ? err.message : String(err));
+      });
+    } finally {
+      headerCallBusyRef.current = false;
+    }
+  };
+
+  const handleCopyFullTranscript = async () => {
+    const md = turns
+      .map((item) => {
+        const parts: string[] = [];
+        if (item.userText?.trim()) parts.push(`## User\n\n${item.userText.trim()}`);
+        if (item.replyMarkdown?.trim()) parts.push(`## ${agentDisplayName}\n\n${item.replyMarkdown.trim()}`);
+        return parts.join('\n\n');
+      })
+      .filter(Boolean)
+      .join('\n\n---\n\n');
+    if (!md) {
+      showToast('当前会话暂无可复制内容');
+      return;
+    }
+    await navigator.clipboard.writeText(md).catch(() => undefined);
+    showToast(t('toast.copied'));
+  };
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -769,53 +1223,10 @@ export function CenterChatPane() {
     void refreshSessionApprovals(activeSessionId);
   }, [activeSessionId, refreshSessionApprovals]);
 
-  const lastTurnReplyLen = turns[turns.length - 1]?.replyMarkdown.length ?? 0;
-  const prevTurnCountRef = useRef(turns.length);
-  const prevApprovalCountRef = useRef(pendingApprovals.length);
-  const prevThreadIdRef = useRef(activeThread?.id ?? null);
-  const pinnedToBottomRef = useRef(true);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return undefined;
-    const onScroll = () => {
-      const distanceFromBottom = el.scrollHeight - el.clientHeight - el.scrollTop;
-      pinnedToBottomRef.current = distanceFromBottom <= 88;
-    };
-    el.addEventListener('scroll', onScroll, { passive: true });
-    return () => el.removeEventListener('scroll', onScroll);
-  }, []);
-
-  // Keep pinned scrolling synchronized with delayed smooth-reveal height growth.
-  useEffect(() => {
-    const contentEl = contentRef.current;
-    if (!contentEl || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(() => {
-      const scrollEl = scrollRef.current;
-      if (scrollEl && pinnedToBottomRef.current) {
-        scrollEl.scrollTop = scrollEl.scrollHeight;
-      }
-    });
-    observer.observe(contentEl);
-    return () => observer.disconnect();
-  }, [activeThread?.id]);
-
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const currentThreadId = activeThread?.id ?? null;
-    const switchedThread = currentThreadId !== prevThreadIdRef.current;
-    const addedTurn = !switchedThread && turns.length > prevTurnCountRef.current;
-    const addedApproval =
-      !switchedThread && pendingApprovals.length > prevApprovalCountRef.current;
-    prevThreadIdRef.current = currentThreadId;
-    prevTurnCountRef.current = turns.length;
-    prevApprovalCountRef.current = pendingApprovals.length;
-    if (switchedThread || addedTurn || addedApproval || pinnedToBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-      pinnedToBottomRef.current = true;
-    }
-  }, [activeThread?.id, turns.length, lastTurnReplyLen, pendingApprovals.length]);
+  const { scrollRef, contentRef, beforePrepend } = useConversationScroll(
+    activeThread?.id, turns[0]?.id, turns.length, latestTurn?.replyMarkdown.length ?? 0,
+    pendingApprovals.length, personalHistoryLoading,
+  );
 
   const starters = useMemo(
     () =>
@@ -862,9 +1273,9 @@ export function CenterChatPane() {
   );
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
-      {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Codex + Dots Thread Bar */}
-      {effectiveLayout.minimalPersonalHeader ? (
+    <main className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
+      {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
+      {embedded || mobile ? null : effectiveLayout.minimalPersonalHeader ? (
         <header className="grid h-[58px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           {/* Left: Clean Sidebar Toggle + Back to Main Chat when inside a Side Chat */}
           <div className="flex min-w-0 items-center gap-1.5">
@@ -883,9 +1294,9 @@ export function CenterChatPane() {
               <button
                 type="button"
                 onClick={() => void selectThread(personalSessionId)}
-                className="inline-flex h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
               >
-                <ArrowLeft size={12} />
+                <ArrowLeft size={12} className="shrink-0" />
                 <span>返回主对话</span>
               </button>
             )}
@@ -900,7 +1311,7 @@ export function CenterChatPane() {
           >
             <span className="relative">
               <span
-                className={`grid h-[36px] w-[36px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-colors duration-200 ${
+                className={`grid h-[40px] w-[40px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-all duration-200 group-hover:scale-[1.04] ${
                   agentProfileOpen
                     ? 'border-[var(--dcc-focus-border)] ring-2 ring-[var(--dcc-active)]'
                     : isAgentActive
@@ -908,11 +1319,11 @@ export function CenterChatPane() {
                       : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
                 }`}
               >
-                <VoxyAvatar skin={skin} size={26} animated active={isAgentActive} />
+                <AssistantAvatar {...appearance} size={36} animate={chatAgentId === leadAgentId} />
               </span>
               <span
                 className={`absolute bottom-0 right-0 h-2 w-2 rounded-full border-[1.5px] border-[var(--dcc-canvas)] ${
-                  museStatus ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
+                  isAgentActive ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
                 }`}
               />
             </span>
@@ -927,7 +1338,7 @@ export function CenterChatPane() {
               {museStatus ? (
                 <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
                   <AgentPresenceStatus
-                    phase={resolveMusePresencePhase(museStatus)}
+                    phase={museStatus.phase}
                     detail={museStatus.label}
                     className="!px-2 !py-[1px] !text-[10px]"
                   />
@@ -957,9 +1368,9 @@ export function CenterChatPane() {
               type="button"
               onClick={() => void createNewThread(leadAgentId)}
               title="新建独立支线对话 (Side Chat)"
-              className="hidden h-[28px] items-center gap-1 rounded-full px-2.5 text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] sm:inline-flex"
+              className="hidden h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] sm:inline-flex"
             >
-              <Plus size={12.5} />
+              <Plus size={12.5} className="shrink-0" />
               <span>支线</span>
             </button>
 
@@ -973,13 +1384,13 @@ export function CenterChatPane() {
                 }
               }}
               title={rightPaneCollapsed ? '展开右侧 Spaces 与预览容器 (Ctrl+\\)' : '收起右侧容器 (Ctrl+\\)'}
-              className={`inline-flex h-[28px] items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] transition-colors ${
+              className={`inline-flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] transition-colors ${
                 !rightPaneCollapsed
                   ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                   : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              {rightPaneCollapsed ? <Sparkles size={12.5} /> : <PanelRight size={12.5} />}
+              {rightPaneCollapsed ? <Sparkles size={12.5} className="shrink-0" /> : <PanelRight size={12.5} className="shrink-0" />}
               <span className="hidden sm:inline">{rightPaneCollapsed ? 'Spaces' : '收起'}</span>
             </button>
           </div>
@@ -1004,9 +1415,9 @@ export function CenterChatPane() {
               title="点击展开/收起 Bot 详情与系统指令 (Ctrl+Shift+I)"
               className="group flex min-w-0 items-center gap-2.5 rounded-[10px] px-2 py-1 text-left transition-colors hover:bg-[var(--dcc-hover)]"
             >
-              {!isSpecialistActive && !effectiveLayout.showBotGeometricAvatars ? (
+              {!isSpecialistActive || activeAgentObj?.avatar || !effectiveLayout.showBotGeometricAvatars ? (
                 <span className="grid h-[32px] w-[32px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                  <VoxyAvatar skin={skin} size={23} animated active={isAgentActive} />
+                  <AssistantAvatar {...appearance} size={30} />
                 </span>
               ) : (
                 <BotGeometricAvatar
@@ -1039,149 +1450,245 @@ export function CenterChatPane() {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
+            <SurfaceActionPill
               onClick={() => setBotDrawerAgentId(activeAgentObj?.id || leadAgentId)}
               title="绑定飞书 / 钉钉 / 企微频道"
-              className="hidden h-[28px] items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] md:inline-flex"
-            >
-              <Link2 size={12} />
-              <span>频道</span>
-            </button>
-
-            <button
-              type="button"
+              icon={<Link2 size={12} />}
+              label="频道"
+              className="hidden md:inline-flex"
+            />
+            <SurfaceActionPill
+              active={agentProfileOpen}
               onClick={() => setAgentProfileOpen(!agentProfileOpen)}
               title="Bot 详情抽屉 (Ctrl+Shift+I)"
-              className={`inline-flex h-[28px] items-center gap-1 rounded-full border px-2.5 text-[11.5px] transition-colors ${
-                agentProfileOpen
-                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              <SlidersHorizontal size={12} />
-              <span className="hidden sm:inline">详情</span>
-            </button>
-
-            <button
-              type="button"
+              icon={<SlidersHorizontal size={12} />}
+              label={<span className="hidden sm:inline">详情</span>}
+            />
+            <SurfaceActionPill
+              active={!rightPaneCollapsed}
               onClick={toggleRightPane}
               title={rightPaneCollapsed ? '展开右侧内置容器 (Ctrl+\\)' : '收起右侧内置容器 (Ctrl+\\)'}
-              className={`inline-flex h-[28px] items-center gap-1 rounded-full border px-2.5 text-[11.5px] transition-colors ${
-                !rightPaneCollapsed
-                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              <PanelRight size={12.5} />
-              <span className="hidden sm:inline">容器</span>
-            </button>
+              icon={<PanelRight size={12.5} />}
+              label={<span className="hidden sm:inline">容器</span>}
+            />
           </div>
         </header>
-      ) : workspaceMode === 'codex-dots' ? (
-        <header className="flex h-[50px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
-          <div className="flex min-w-0 items-center gap-2">
+      ) : workspaceMode === 'studio' ? (
+        <header className="relative flex h-[50px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
+          <div className="flex min-w-0 items-center gap-1">
             {sidebarCollapsed && (
-              <button
-                type="button"
+              <SurfaceIconButton
                 onClick={toggleSidebar}
+                ariaLabel="展开会话侧栏"
                 title="展开会话侧栏 (Ctrl+B)"
-                className="grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[8px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 <PanelLeft size={14.5} />
-              </button>
+              </SurfaceIconButton>
             )}
+
+            <SurfaceIconButton
+              onClick={() => void navigateBack()}
+              disabled={!canGoBack}
+              ariaLabel="返回上一视图"
+              title="返回上一视图 (Alt+←)"
+            >
+              <ChevronLeft size={14.5} />
+            </SurfaceIconButton>
+            <SurfaceIconButton
+              onClick={() => void navigateForward()}
+              disabled={!canGoForward}
+              ariaLabel="前进下一视图"
+              title="前进下一视图 (Alt+→)"
+            >
+              <ChevronRight size={14.5} />
+            </SurfaceIconButton>
 
             <button
               type="button"
               onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-              className="flex min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-1 text-left transition-colors hover:bg-[var(--dcc-hover)]"
+              className="ml-0.5 flex min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-1 text-left transition-colors hover:bg-[var(--dcc-hover)]"
             >
-              {isSideChat ? (
-                <Terminal size={14} className="shrink-0 text-[var(--dcc-muted)]" />
-              ) : (
-                <span className="grid h-[22px] w-[22px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                  <VoxyAvatar skin={skin} size={16} animated active={isAgentActive} />
-                </span>
+              {!showFloatingAgentPill && (isSideChat || turns.length > 0) && (
+                <AssistantAvatar
+                  {...appearance}
+                  size={30}
+                  animate={chatAgentId === leadAgentId && (sidebarCollapsed || isSideChat)}
+                />
               )}
-              <span className="truncate text-[13px] font-semibold text-[var(--dcc-text)]">
-                {isSideChat ? activeThread?.title || '会话线程' : `${agentDisplayName} · Dots`}
+              <span className="flex min-w-0 flex-col">
+                <span className="max-w-[260px] truncate text-[13.5px] font-semibold leading-5 text-[var(--dcc-text)]">
+                  {isSideChat ? activeThread?.title || '会话线程' : agentDisplayName}
+                </span>
+                {!showFloatingAgentPill && (
+                  <span
+                    data-testid="voxy-muse-micro-status"
+                    data-dcc-status={appearance.state}
+                    className="truncate text-[11px] leading-4 text-[var(--dcc-secondary)]"
+                  >
+                    {museStatus?.label ?? t('personaStatus.idle')}
+                  </span>
+                )}
               </span>
-              {museStatus && (
-                <span
-                  data-testid="voxy-muse-micro-status"
-                  className="hidden shrink-0 rounded-full bg-[var(--dcc-card)] px-2 py-0.5 text-[10.5px] text-[var(--dcc-secondary)] sm:inline"
-                >
-                  {museStatus.label}
-                </span>
-              )}
             </button>
 
-            {isSideChat && activeThread && (
+            {isSideChat && activeThread?.createdByPersonal && (
               <button
                 type="button"
+                data-testid="dispatched-back-to-personal-btn"
+                onClick={() => void selectThread(personalSessionId)}
+                title="此研发任务由 DCC Buddy 派发 · 点击返回个人主对话"
+                className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+              >
+                <Sparkles size={11} className="shrink-0 text-[var(--dcc-link)]" />
+                <span>由 {agentDisplayName} 派发</span>
+              </button>
+            )}
+
+            {isSideChat && activeThread && (
+              <SurfaceIconButton
                 onClick={() => togglePinThread(activeThread.id)}
+                ariaLabel={activeThread.pinned ? '移出优先事项' : '置顶为优先事项'}
                 title={activeThread.pinned ? '移出优先事项' : '置顶为优先事项'}
-                className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                active={Boolean(activeThread.pinned)}
               >
                 {activeThread.pinned ? <PinOff size={12.5} /> : <Pin size={12.5} />}
-              </button>
+              </SurfaceIconButton>
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="relative flex shrink-0 items-center gap-1">
+            <SurfaceIconButton
+              active={callActive}
+              badgeDot={callActive ? 'connected' : null}
+              disabled={livePhase === 'connecting'}
+              onClick={() => void handleHeaderToggleLiveCall()}
+              ariaLabel={callActive ? '结束实时语音通话' : '开启实时语音通话'}
+              title={livePhase === 'connecting' ? '实时语音通话连接中…' : callActive ? '实时语音通话中 · 点击挂断' : '开启实时语音通话（支持通话中切换环境）'}
+              className={callActive ? '!text-[var(--dcc-connected)]' : ''}
+            >
+              {callActive ? <PhoneOff size={13.5} /> : <Phone size={13.5} />}
+            </SurfaceIconButton>
             {activeThread && !activeThread.isDraft && turns.length > 0 && !activeThread.running && (
-              <button
-                type="button"
+              <SurfaceIconButton
                 onClick={() => void startFreshSession(activeThread.id)}
+                ariaLabel={t('chat.startFreshBtn', 'Start Fresh')}
                 title={t('chat.startFreshTooltip', 'Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)')}
-                className="hidden h-[27px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] lg:inline-flex"
               >
-                <RotateCcw size={11.5} className="shrink-0" />
-                <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
-              </button>
+                <RotateCcw size={13.5} />
+              </SurfaceIconButton>
             )}
-            <button
-              type="button"
+            <SurfaceIconButton
               onClick={() => setGoalsPanelOpen(true)}
+              ariaLabel="目标"
               title="查看进行中的目标与自主推进任务"
-              className="hidden h-[27px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] sm:inline-flex"
+              badgeDot={activeGoalsCount > 0 ? 'running' : null}
             >
-              <CircleDot size={11.5} />
-              <span>目标</span>
-              {activeGoalsCount > 0 && (
-                <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                  {activeGoalsCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-              title="打开 Dots 伴随体面板 (Ctrl+Shift+I)"
-              className={`hidden h-[27px] items-center gap-1 rounded-full border px-2.5 text-[11px] transition-colors md:inline-flex ${
-                agentProfileOpen
-                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-              }`}
+              <CircleDot size={14} />
+            </SurfaceIconButton>
+            <SurfaceIconButton
+              active={headerMoreOpen}
+              onClick={() => setHeaderMoreOpen((v) => !v)}
+              ariaLabel="更多线程操作"
+              title="更多线程操作"
             >
-              <span>Dots</span>
-            </button>
-
-            <button
-              type="button"
+              <MoreHorizontal size={14.5} />
+            </SurfaceIconButton>
+            {headerMoreOpen && (
+              <div
+                data-testid="chat-header-more-menu"
+                className="absolute right-8 top-[36px] z-40 w-[216px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px] text-[var(--dcc-secondary)]"
+                style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderMoreOpen(false);
+                    setAgentProfileOpen(!agentProfileOpen);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                >
+                  <SlidersHorizontal size={12.5} className="shrink-0" />
+                  <span className="truncate">个人助理档案与设置</span>
+                </button>
+                {activeThread && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHeaderMoreOpen(false);
+                      void forkThread(activeThread.id);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  >
+                    <GitFork size={12.5} className="shrink-0" />
+                    <span className="truncate">从当前线程分叉支线</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderMoreOpen(false);
+                    void handleCopyFullTranscript();
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                >
+                  <Copy size={12.5} className="shrink-0" />
+                  <span className="truncate">复制完整对话 Markdown</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderMoreOpen(false);
+                    const nextMode =
+                      reasoningDisplayMode === 'hidden'
+                        ? 'minimal'
+                        : reasoningDisplayMode === 'minimal'
+                          ? 'expanded'
+                          : 'hidden';
+                    setReasoningDisplayMode(nextMode);
+                    showToast(
+                      nextMode === 'hidden'
+                        ? '思考过程：隐藏'
+                        : nextMode === 'minimal'
+                          ? '思考过程：精简摘要'
+                          : '思考过程：完整展开',
+                    );
+                  }}
+                  className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <Eye size={12.5} className="shrink-0" />
+                    <span className="truncate">思考过程显示</span>
+                  </span>
+                  <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+                    {reasoningDisplayMode === 'hidden'
+                      ? '隐藏'
+                      : reasoningDisplayMode === 'minimal'
+                        ? '精简'
+                        : '完整'}
+                  </span>
+                </button>
+                <div className="my-1 border-t border-[var(--dcc-divider)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHeaderMoreOpen(false);
+                    setRailView('files');
+                  }}
+                  className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                >
+                  <Layers size={12.5} className="shrink-0" />
+                  <span className="truncate">打开 DCC 实时场景与文件</span>
+                </button>
+              </div>
+            )}
+            <SurfaceIconButton
+              active={!rightPaneCollapsed}
               onClick={toggleRightPane}
+              ariaLabel={rightPaneCollapsed ? '展开右侧容器' : '收起右侧容器'}
               title={rightPaneCollapsed ? '展开右侧 Diff/预览容器 (Ctrl+\\)' : '收起右侧容器 (Ctrl+\\)'}
-              className={`inline-flex h-[27px] items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
-                !rightPaneCollapsed
-                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-              }`}
             >
-              <PanelRight size={12.5} />
-              <span className="hidden sm:inline">Diff / 容器</span>
-            </button>
+              <PanelRight size={14.5} />
+            </SurfaceIconButton>
           </div>
         </header>
       ) : (
@@ -1216,7 +1723,7 @@ export function CenterChatPane() {
           >
             <span className="relative">
               <span
-                className={`grid h-[42px] w-[42px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-colors duration-200 ${
+                className={`grid h-[46px] w-[46px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-colors duration-200 ${
                   agentProfileOpen
                     ? 'border-[var(--dcc-focus-border)] ring-2 ring-[var(--dcc-active)]'
                     : isAgentActive
@@ -1224,11 +1731,11 @@ export function CenterChatPane() {
                       : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
                 }`}
               >
-                <VoxyAvatar skin={skin} size={31} animated active={isAgentActive} />
+                <AssistantAvatar {...appearance} size={42} animate={chatAgentId === leadAgentId} />
               </span>
               <span
                 className={`absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full border-2 border-[var(--dcc-canvas)] ${
-                  museStatus ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
+                  isAgentActive ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
                 }`}
               />
             </span>
@@ -1241,7 +1748,7 @@ export function CenterChatPane() {
               {museStatus ? (
                 <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
                   <AgentPresenceStatus
-                    phase={resolveMusePresencePhase(museStatus)}
+                    phase={museStatus.phase}
                     detail={museStatus.label}
                     className="!px-2 !py-[1px] !text-[10.5px]"
                   />
@@ -1295,26 +1802,48 @@ export function CenterChatPane() {
       )}
 
       {/* Single Infinite Personal Conversation Stream (Fluid Responsive Widths + ZERO Horizontal Scrollbar!) */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        {/* Floating Dynamic Agent Avatar Pill perched calmly above the thread */}
+        {showFloatingAgentPill && (
+          <FloatingAgentPill
+            appearance={appearance}
+            displayName={agentDisplayName}
+            statusLabel={museStatus?.label ?? t('personaStatus.idle')}
+            isActive={isAgentActive}
+            animate={chatAgentId === leadAgentId}
+            onClick={() => setAgentProfileOpen(!agentProfileOpen)}
+          />
+        )}
+
       <div
         ref={scrollRef}
-        className="flex-1 overflow-y-auto overflow-x-hidden px-3 py-4 sm:px-5 sm:py-5 lg:px-7"
+        data-dcc-slot="thread"
+        className={`dcc-chat-scroll flex-1 overflow-y-auto overflow-x-hidden ${
+          !rightPaneCollapsed ? 'px-3 sm:px-4 lg:px-5' : 'px-3 sm:px-5 lg:px-7'
+        } ${
+          showFloatingAgentPill
+            ? 'pb-5 pt-[92px] sm:pb-6 sm:pt-[92px]'
+            : 'py-4 sm:py-5'
+        }`}
       >
         <div
           ref={contentRef}
-          className={`mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px] 2xl:max-w-[1000px] ${
-            chatSkin === 'compact-td' ? 'space-y-3.5' : 'space-y-5'
+          className={`dcc-chat-turns mx-auto w-full max-w-[min(780px,96%)] xl:max-w-[820px] ${
+            chatSkin === 'compact-td' ? 'space-y-4' : 'space-y-6'
           }`}
         >
-          {(personalHasMore || (personalEpisodes?.length ?? 0) > 0) && (
+          {activeThread?.cuemeshSessionId === 'personal_voxy-lead' && (personalHasMore || (personalEpisodes?.length ?? 0) > 0) && (
             <div className="flex flex-col items-center gap-2 pb-1">
               {personalHasMore && (
                 <button
                   type="button"
-                  onClick={() => void loadOlderPersonalTurns()}
+                  disabled={personalHistoryLoading}
+                  aria-busy={personalHistoryLoading}
+                  onClick={() => { beforePrepend(); void loadOlderPersonalTurns(); }}
                   className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
                 >
                   <ChevronUp size={13} />
-                  <span>加载更早历史消息</span>
+                  <span>{personalHistoryLoading ? t('conversationNav.loading') : t('conversationNav.older')}</span>
                 </button>
               )}
 
@@ -1345,18 +1874,18 @@ export function CenterChatPane() {
           )}
 
           {turns.length === 0 && (
-            <div className="flex flex-col items-center justify-center pt-10 pb-6 text-center">
-              <div className="mb-3 grid h-[52px] w-[52px] place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                <VoxyAvatar skin={skin} size={32} />
+            <div className="dcc-chat-welcome flex flex-col items-center justify-center pt-8 pb-6 text-center">
+              <div className="mb-4 grid h-[112px] w-[112px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] shadow-sm">
+                <AssistantAvatar {...appearance} state="idle" size={96} animate />
               </div>
-              <h1 className="text-[19px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
-                你好，我是 {agentDisplayName}
+              <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
+                你好，我是 {isSpecialistActive ? activeAgentObj?.name : agentDisplayName}
               </h1>
               <p className="mt-1.5 max-w-[460px] text-[13.5px] leading-[1.6] text-[var(--dcc-secondary)]">
                 你的跨端个人 AI 助手。由 DCC-MCP 网关动态识别本机与局域网的 40+ 款创作软件，点击消息中的链接或报告将优先在右侧内置容器中对照展示。
               </p>
 
-              <div className="mt-6 grid w-full max-w-[660px] gap-2.5 sm:grid-cols-3">
+              <div className="dcc-chat-suggestions mt-6 grid w-full max-w-[660px] gap-2.5 sm:grid-cols-3">
                 {starters.map((item) => (
                   <button
                     key={item.title}
@@ -1379,7 +1908,10 @@ export function CenterChatPane() {
           {turns.map((turn, idx) => {
             const prevTs = idx > 0 ? turns[idx - 1]?.timestamp : '';
             const showTimestamp = idx === 0 || (Boolean(turn.timestamp) && turn.timestamp !== prevTs);
-            return <TurnItem key={turn.id} turn={turn} showTimestamp={showTimestamp} />;
+            return <TurnItem key={turn.id} turn={turn} sessionId={activeSessionId} showTimestamp={showTimestamp}
+              latestPortrait={turn === latestTurn && turn.agentId === leadAgentId}
+              outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&
+                lastResult.sessionId === activeSessionId ? lastResult.state : undefined} />;
           })}
 
           {pendingApprovals.length > 0 && activeSessionId && (
@@ -1398,9 +1930,10 @@ export function CenterChatPane() {
           )}
         </div>
       </div>
+      </div>
 
       {/* Bottom Calm Composer */}
-      <HybridComposer />
+      <HybridComposer embedded={embedded} submitMode={submitMode} bottomDock={bottomDock} />
     </main>
   );
 }

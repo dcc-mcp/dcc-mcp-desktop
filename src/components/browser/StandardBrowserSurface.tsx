@@ -18,10 +18,11 @@ import {
   formatBrowserAnnotationMessage,
   type BrowserElementAnnotation,
 } from '../../lib/richRefs';
-import { VoxyAvatar } from '../VoxyMascot';
+import { WorkbenchAvatar } from '../WorkbenchAvatar';
 import {
   type BrowserAuthLiveStatus,
   embeddedBrowserAction,
+  BROWSER_PROFILE_DISPLAY_PATH,
   fetchBrowserAuthLiveStatus,
   isTauriRuntime,
   launchSharedCdpBrowser,
@@ -30,7 +31,21 @@ import {
   syncEmbeddedBrowser,
 } from '../../api/workbenchCommands';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { useBrowserSettingsStore } from '../../stores/useBrowserSettingsStore';
+import { formatOmniboxUrl } from '../../lib/omnibox';
+import {
+  registerEmbeddedBrowserHost,
+  toBrowserBuddyDispatch,
+  useEmbeddedBrowserAgentState,
+} from '../../lib/embeddedBrowserAgent';
+import { ViewportBuddyOverlay } from '../viewport/ViewportBuddyOverlay';
 import type { RightTab } from '../../types/workbench';
+
+interface NativeHistory {
+  location: string;
+  canGoBack: boolean;
+  canGoForward: boolean;
+}
 
 function normalizeNavigationInput(raw: string): string {
   const trimmed = raw.trim();
@@ -69,19 +84,21 @@ export function StandardBrowserSurface({
   const { t } = useTranslation();
   const {
     theme,
-    skin,
     rightPaneCollapsed,
     runtimeConfig,
     composerText,
     setComposerText,
     openBrowserTab,
+    navigateActiveBrowserTab,
     setQuotedSelection,
     showToast,
   } = useWorkbenchStore();
 
   const activeUrl = tab.url || 'https://github.com/dcc-mcp/dcc-mcp-desktop';
+  const [nativeHistory, setNativeHistory] = useState<NativeHistory>();
   const [addressInput, setAddressInput] = useState(activeUrl);
   const [addressFocused, setAddressFocused] = useState(false);
+  const showFullUrl = useBrowserSettingsStore((state) => state.showFullUrl);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [historyStack, setHistoryStack] = useState<string[]>([activeUrl]);
   const [historyIdx, setHistoryIdx] = useState(0);
@@ -91,9 +108,15 @@ export function StandardBrowserSurface({
   const [pageLoading, setPageLoading] = useState(true);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const browserAgentState = useEmbeddedBrowserAgentState();
+  const activeBrowserDispatch = useMemo(
+    () => toBrowserBuddyDispatch(browserAgentState),
+    [browserAgentState],
+  );
 
   useEffect(() => {
     setAddressInput(activeUrl);
+    setNativeHistory(undefined);
     setHistoryStack((prev) => {
       if (prev[historyIdx] === activeUrl) return prev;
       const next = [...prev.slice(0, historyIdx + 1), activeUrl];
@@ -281,46 +304,64 @@ export function StandardBrowserSurface({
 
   useEffect(() => {
     if (!isTauriRuntime()) return undefined;
-    const unlistenPromise = listen<{ loading?: boolean }>(
+    let mounted = true;
+    const unlistenPromise = listen<Partial<NativeHistory> & { loading?: boolean }>(
       'embedded-browser://nav-state',
       ({ payload }) => {
-        setPageLoading(Boolean(payload?.loading));
+        if (!mounted) return;
+        if (typeof payload?.loading === 'boolean') setPageLoading(payload.loading);
+        const {location, canGoBack, canGoForward} = payload ?? {};
+        if (typeof location === 'string' && /^https?:\/\//i.test(location)
+            && typeof canGoBack === 'boolean' && typeof canGoForward === 'boolean') {
+          setNativeHistory({location, canGoBack, canGoForward});
+        }
       },
     );
     return () => {
+      mounted = false;
       void unlistenPromise.then((fn) => fn());
     };
   }, []);
 
-  const navigateTo = (rawTarget: string) => {
-    const normalized = normalizeNavigationInput(rawTarget);
-    const shortTitle = normalized
-      .replace(/^https?:\/\//i, '')
-      .replace(/\/$/, '')
-      .slice(0, 28);
-    openBrowserTab(normalized, shortTitle || '网页');
-  };
+  const navigateTo = useCallback(
+    (rawTarget: string) => {
+      const normalized = normalizeNavigationInput(rawTarget);
+      if (typeof navigateActiveBrowserTab === 'function') {
+        navigateActiveBrowserTab(normalized);
+        return;
+      }
+      const shortTitle = normalized
+        .replace(/^https?:\/\//i, '')
+        .replace(/\/$/, '')
+        .slice(0, 28);
+      openBrowserTab(normalized, shortTitle || '网页');
+    },
+    [navigateActiveBrowserTab, openBrowserTab],
+  );
 
-  const handleBack = () => {
-    if (isTauriRuntime()) {
-      void embeddedBrowserAction('back');
-    }
-    if (historyIdx > 0) {
-      const prevUrl = historyStack[historyIdx - 1]!;
-      setHistoryIdx(historyIdx - 1);
-      openBrowserTab(prevUrl, prevUrl.replace(/^https?:\/\//i, '').slice(0, 28));
-    }
-  };
+  // Register this mounted StandardBrowserSurface with the Agent Embedded Browser Controller
+  const activeUrlRef = useRef(activeUrl);
+  activeUrlRef.current = activeUrl;
+  useEffect(() => {
+    return registerEmbeddedBrowserHost({
+      getIframe: () => iframeRef.current,
+      getCurrentUrl: () => activeUrlRef.current,
+      navigate: (url) => navigateTo(url),
+    });
+  }, [navigateTo]);
 
-  const handleForward = () => {
-    if (isTauriRuntime()) {
-      void embeddedBrowserAction('forward');
+  const moveHistory = (action: 'back' | 'forward') => {
+    if (shouldMountNativeKernel) {
+      // The child owns its redirects and in-page navigation. Only its history
+      // event can confirm the destination. Never issue a second tab request.
+      void embeddedBrowserAction(action);
+      return;
     }
-    if (historyIdx + 1 < historyStack.length) {
-      const nextUrl = historyStack[historyIdx + 1]!;
-      setHistoryIdx(historyIdx + 1);
-      openBrowserTab(nextUrl, nextUrl.replace(/^https?:\/\//i, '').slice(0, 28));
-    }
+    const next = historyIdx + (action === 'back' ? -1 : 1);
+    const url = historyStack[next];
+    if (!url) return;
+    setHistoryIdx(next);
+    openBrowserTab(url, url.replace(/^https?:\/\//i, '').slice(0, 28));
   };
 
   const handleReload = () => {
@@ -330,11 +371,9 @@ export function StandardBrowserSurface({
     setReloadNonce((n) => n + 1);
   };
 
-  const displayOmnibox = addressFocused
-    ? addressInput
-    : addressInput.replace(/^https?:\/\//i, '').replace(/\/$/, '');
-
-  const isHttps = /^https:\/\//i.test(activeUrl);
+  const pageUrl = !isImageUrl && !isVideoUrl && nativeHistory ? nativeHistory.location : activeUrl;
+  const displayOmnibox = formatOmniboxUrl(addressFocused ? addressInput : pageUrl, addressFocused, showFullUrl);
+  const isHttps = /^https:\/\//i.test(pageUrl) && (!addressFocused || addressInput === pageUrl);
 
   // In non-Tauri browser preview mode, loopback renders directly; external sites pass through full HTML/CSS/JS web-proxy so X-Frame-Options never blocks standard rendering
   const standardFrameSrc = isLoopbackUrl
@@ -347,8 +386,8 @@ export function StandardBrowserSurface({
       <div className="relative flex h-[40px] shrink-0 items-center gap-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2.5 text-[12px] select-none">
         <button
           type="button"
-          disabled={!isTauriRuntime() && historyIdx <= 0}
-          onClick={handleBack}
+          disabled={shouldMountNativeKernel ? nativeHistory?.canGoBack === false : historyIdx <= 0}
+          onClick={() => moveHistory('back')}
           title="后退"
           className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-35"
         >
@@ -357,8 +396,8 @@ export function StandardBrowserSurface({
 
         <button
           type="button"
-          disabled={!isTauriRuntime() && historyIdx + 1 >= historyStack.length}
-          onClick={handleForward}
+          disabled={shouldMountNativeKernel ? nativeHistory?.canGoForward === false : historyIdx + 1 >= historyStack.length}
+          onClick={() => moveHistory('forward')}
           title="前进"
           className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-35"
         >
@@ -383,7 +422,7 @@ export function StandardBrowserSurface({
             'browser.askElementHint',
             'Point to a webpage element to comment or ask Agent (Ctrl+Shift+.)',
           )}
-          className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
+          className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
             pickerActive
               ? 'border-[#3b82f6] bg-[#1e3a5f] text-[#dbeafe]'
               : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
@@ -409,13 +448,35 @@ export function StandardBrowserSurface({
           <input
             type="text"
             value={displayOmnibox}
-            onFocus={() => setAddressFocused(true)}
+            onFocus={(e) => {
+              setAddressInput(pageUrl);
+              setAddressFocused(true);
+              e?.currentTarget?.select?.();
+            }}
             onBlur={() => setAddressFocused(false)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setAddressInput(pageUrl);
+                setAddressFocused(false);
+                e.currentTarget?.blur?.();
+              }
+            }}
             onChange={(e) => setAddressInput(e.target.value)}
             placeholder="输入网址或搜索内容…"
             className="w-full min-w-0 bg-transparent font-mono-tabular text-[12px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)]"
           />
         </form>
+
+        {/* Active Agent Browser Control Indicator Pill */}
+        {browserAgentState.running && (
+          <div
+            data-testid="embedded-browser-agent-pill"
+            className="inline-flex h-[24px] max-w-[180px] shrink-0 items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--dcc-running)_48%,transparent)] bg-[color-mix(in_srgb,var(--dcc-running)_14%,transparent)] px-2 text-[10.5px] font-medium text-[var(--dcc-running)]"
+          >
+            <span className="dcc-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-running)]" />
+            <span className="truncate">{browserAgentState.label || 'Agent 操控中'}</span>
+          </div>
+        )}
 
         {/* Persistent Login Profile & Session Popover */}
         <div className="relative">
@@ -448,7 +509,7 @@ export function StandardBrowserSurface({
                   </span>
                 </div>
                 <div className="mt-0.5 truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                  {authStatus?.webviewProfileDir || '~/.dcc-buddy/browser-profile'}
+                  {BROWSER_PROFILE_DISPLAY_PATH}
                 </div>
               </div>
 
@@ -462,7 +523,7 @@ export function StandardBrowserSurface({
                 <button
                   type="button"
                   onClick={async () => {
-                    const msg = await launchSharedCdpBrowser('chrome', 9222, activeUrl);
+                    const msg = await launchSharedCdpBrowser('chrome', 9222, pageUrl);
                     if (!isTauriRuntime()) {
                       await navigator.clipboard.writeText(msg).catch(() => undefined);
                       showToast('已复制 Chrome CDP 登录态桥接命令');
@@ -496,8 +557,8 @@ export function StandardBrowserSurface({
           type="button"
           onClick={() => {
             const a = document.createElement('a');
-            a.href = activeUrl;
-            a.download = activeUrl.split('?')[0]!.split('/').pop() || 'download';
+            a.href = pageUrl;
+            a.download = pageUrl.split('?')[0]!.split('/').pop() || 'download';
             a.target = '_blank';
             a.rel = 'noreferrer';
             a.click();
@@ -511,7 +572,7 @@ export function StandardBrowserSurface({
         <button
           type="button"
           onClick={() => {
-            setQuotedSelection(`[网页上下文: ${activeUrl}]`);
+            setQuotedSelection(`[网页上下文: ${pageUrl}]`);
             showToast('已引用当前浏览器网址到对话框');
           }}
           title="引用当前网页到对话"
@@ -522,7 +583,7 @@ export function StandardBrowserSurface({
 
         <button
           type="button"
-          onClick={() => void openExternalUrl(activeUrl)}
+          onClick={() => void openExternalUrl(pageUrl)}
           title="在系统默认浏览器中打开"
           className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
         >
@@ -550,12 +611,12 @@ export function StandardBrowserSurface({
           >
             <div className="flex items-center gap-3">
               <div className="dcc-mascot-float grid h-9 w-9 shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-                <VoxyAvatar skin={skin} size={22} animated active={pageLoading} />
+                <WorkbenchAvatar size={22} live={false} />
               </div>
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="truncate text-[12px] font-medium text-[var(--dcc-secondary)]">
                   {t('browser.loadingPage', 'Loading {{host}}…', {
-                    host: activeUrl.replace(/^https?:\/\//i, '').split('/')[0] || activeUrl,
+                    host: pageUrl.replace(/^https?:\/\//i, '').split('/')[0] || pageUrl,
                   })}
                 </div>
                 <div className="dcc-skeleton-bar h-[8px] w-2/5 rounded" />
@@ -595,15 +656,19 @@ export function StandardBrowserSurface({
           </div>
         ) : (
           !shouldMountNativeKernel && !isTauriRuntime() && (
-            <iframe
-              ref={iframeRef}
-              key={`${activeUrl}-${reloadNonce}`}
-              src={standardFrameSrc}
-              title={tab.title}
-              onLoad={() => setPageLoading(false)}
-              allow="autoplay; clipboard-read; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-              className="relative z-10 h-full w-full border-0 bg-[var(--dcc-canvas)]"
-            />
+            <>
+              <iframe
+                ref={iframeRef}
+                data-testid="embedded-browser-iframe"
+                key={`${activeUrl}-${reloadNonce}`}
+                src={standardFrameSrc}
+                title={tab.title}
+                onLoad={() => setPageLoading(false)}
+                allow="autoplay; clipboard-read; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+                className="relative z-10 h-full w-full border-0 bg-[var(--dcc-canvas)]"
+              />
+              <ViewportBuddyOverlay dispatch={activeBrowserDispatch} />
+            </>
           )
         )}
       </div>

@@ -10,7 +10,11 @@ const require = createRequire(import.meta.url);
 
 test('Skill completion follows the cursor and ignores ordinary dollar signs', async () => {
   const result = await build({
-    entryPoints: ['try-auroraview/auroraview-agent-ui/src/composer-targets.tsx'],
+    stdin: {
+      contents: `export { matchSkill } from '@auroraview/agent-ui/composer-targets';`,
+      resolveDir: process.cwd(),
+      loader: 'js',
+    },
     bundle: true, platform: 'node', format: 'esm', write: false, logLevel: 'silent',
     plugins: [{ name: 'external-react', setup(builder) {
       builder.onResolve({ filter: /^(react(?:\/jsx-runtime)?|@assistant-ui\/react)$/ }, (args) => ({
@@ -28,7 +32,11 @@ test('Skill completion follows the cursor and ignores ordinary dollar signs', as
 
 test('Skill suggestions filter permitted items and respect selection limits', async () => {
   const result = await build({
-    entryPoints: ['try-auroraview/auroraview-agent-ui/src/composer-targets.tsx'],
+    stdin: {
+      contents: `export { ComposerSkillMenu } from '@auroraview/agent-ui/composer-targets';`,
+      resolveDir: process.cwd(),
+      loader: 'js',
+    },
     bundle: true, platform: 'node', format: 'esm', write: false, logLevel: 'silent',
     plugins: [{ name: 'composer-fixture', setup(builder) {
       builder.onResolve({ filter: /^react(?:\/jsx-runtime)?$/ }, (args) => ({

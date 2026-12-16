@@ -14,7 +14,9 @@
 //! (with a 2px escape inset when the Windows taskbar is set to auto-hide) and
 //! provides pure geometry helpers for startup monitor fitting.
 
-use tauri::{PhysicalPosition, PhysicalSize, Runtime, Size, WebviewWindow};
+use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalSize, Runtime, Size, WebviewWindow};
+
+const WORK_AREA_MARGIN_PX: u32 = 48;
 
 /// Pure geometry result for fitting a window cleanly inside a monitor work area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +98,11 @@ pub enum AutoHideTaskbarEdge {
 /// Clamp a maximized `WM_NCCALCSIZE` client rectangle strictly to the monitor's
 /// work area (`rcWork`), reserving a 2px hover strip if an auto-hide taskbar
 /// lives on an edge where `rcWork == rcMonitor`.
+///
+/// Invariant: the returned rectangle is always contained within `proposed`.
+/// If `work_area` does not cover at least half of `proposed` (for example,
+/// during an intermediate cross-monitor transition), `proposed` is returned
+/// unchanged instead of teleporting the client area onto another monitor.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn clamp_maximized_client_rect(
     proposed: PixelRect,
@@ -110,18 +117,38 @@ pub fn clamp_maximized_client_rect(
         bottom: proposed.bottom.min(work_area.bottom),
     };
 
-    // Guard against degenerate rectangles if a driver sends unexpected bounds.
-    if clamped.right <= clamped.left || clamped.bottom <= clamped.top {
-        clamped = work_area;
+    let prop_w = proposed.right.saturating_sub(proposed.left);
+    let prop_h = proposed.bottom.saturating_sub(proposed.top);
+    let clamped_w = clamped.right.saturating_sub(clamped.left);
+    let clamped_h = clamped.bottom.saturating_sub(clamped.top);
+
+    // Guard against disjoint or sliver intersections (e.g., stale monitor info
+    // while moving a maximized window across monitors). Never jump the client
+    // rect outside `proposed`, which shifts WRY_WEBVIEW off-screen and leaves
+    // the top-level window black.
+    if clamped_w <= 0
+        || clamped_h <= 0
+        || (prop_w > 0 && clamped_w < prop_w / 2)
+        || (prop_h > 0 && clamped_h < prop_h / 2)
+    {
+        return proposed;
     }
 
     // Reserve a 2px strip on the auto-hide taskbar edge so pointer hover still reveals it.
     if work_area == monitor_area {
         match auto_hide_edge {
-            AutoHideTaskbarEdge::Left => clamped.left = clamped.left.saturating_add(2),
-            AutoHideTaskbarEdge::Top => clamped.top = clamped.top.saturating_add(2),
-            AutoHideTaskbarEdge::Right => clamped.right = clamped.right.saturating_sub(2),
-            AutoHideTaskbarEdge::Bottom => clamped.bottom = clamped.bottom.saturating_sub(2),
+            AutoHideTaskbarEdge::Left => {
+                clamped.left = clamped.left.saturating_add(2).min(clamped.right - 1);
+            }
+            AutoHideTaskbarEdge::Top => {
+                clamped.top = clamped.top.saturating_add(2).min(clamped.bottom - 1);
+            }
+            AutoHideTaskbarEdge::Right => {
+                clamped.right = clamped.right.saturating_sub(2).max(clamped.left + 1);
+            }
+            AutoHideTaskbarEdge::Bottom => {
+                clamped.bottom = clamped.bottom.saturating_sub(2).max(clamped.top + 1);
+            }
             AutoHideTaskbarEdge::None => {}
         }
     }
@@ -129,9 +156,31 @@ pub fn clamp_maximized_client_rect(
     clamped
 }
 
-/// Fit the main window cleanly inside its current monitor work area at startup,
-/// accounting for non-client frame delta so high-DPI displays never clip the right edge.
-pub fn fit_main_window_to_monitor<R: Runtime>(window: &WebviewWindow<R>) {
+/// Bounded sliding-window rate limiter preventing infinite WebView2 auto-reload loops.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[derive(Debug, Default)]
+pub struct WebView2RecoveryLimiter {
+    timestamps_ms: Vec<u64>,
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+impl WebView2RecoveryLimiter {
+    pub const WINDOW_MS: u64 = 30_000;
+    pub const MAX_ATTEMPTS: usize = 3;
+
+    pub fn allow(&mut self, now_ms: u64) -> bool {
+        self.timestamps_ms
+            .retain(|&ts| now_ms.saturating_sub(ts) <= Self::WINDOW_MS);
+        if self.timestamps_ms.len() >= Self::MAX_ATTEMPTS {
+            return false;
+        }
+        self.timestamps_ms.push(now_ms);
+        true
+    }
+}
+
+/// Fit a window to its current monitor's work area, accounting for its native frame.
+pub fn fit_window_to_monitor<R: Runtime>(window: &WebviewWindow<R>) {
     let Ok(Some(monitor)) = window.current_monitor() else {
         return;
     };
@@ -141,12 +190,48 @@ pub fn fit_main_window_to_monitor<R: Runtime>(window: &WebviewWindow<R>) {
     };
     let inner_size = window.inner_size().unwrap_or(outer_size);
 
+    // Configured minimums are logical. Clamp them before resizing on a monitor
+    // whose available logical area is smaller than the desktop default.
+    if let Some(config) = window
+        .app_handle()
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|config| config.label == window.label())
+    {
+        if let (Some(min_width), Some(min_height)) = (config.min_width, config.min_height) {
+            let frame_width = outer_size.width.saturating_sub(inner_size.width);
+            let frame_height = outer_size.height.saturating_sub(inner_size.height);
+            let available = PhysicalSize::new(
+                work_area
+                    .size
+                    .width
+                    .saturating_sub(frame_width + WORK_AREA_MARGIN_PX)
+                    .max(1),
+                work_area
+                    .size
+                    .height
+                    .saturating_sub(frame_height + WORK_AREA_MARGIN_PX)
+                    .max(1),
+            )
+            .to_logical::<f64>(monitor.scale_factor());
+            let _ = window.set_min_size(Some(LogicalSize::new(
+                min_width.min(available.width),
+                min_height.min(available.height),
+            )));
+        }
+    }
+    if window.is_maximized().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+
     let Some(fitted) = compute_fitted_window_geometry(
         (outer_size.width, outer_size.height),
         (inner_size.width, inner_size.height),
         (work_area.position.x, work_area.position.y),
         (work_area.size.width, work_area.size.height),
-        48,
+        WORK_AREA_MARGIN_PX,
     ) else {
         return;
     };
@@ -242,6 +327,99 @@ pub fn refresh_webview2_after_restore(window: &WebviewWindow<tauri::Wry>) {
 
 #[cfg(not(windows))]
 pub fn refresh_webview2_after_restore(_window: &WebviewWindow<tauri::Wry>) {}
+
+/// Subscribes to WebView2 `ProcessFailed` events so GPU TDR resets or renderer
+/// crashes after sleep/wake automatically recover instead of leaving a black
+/// surface indefinitely.
+#[cfg(windows)]
+pub fn install_webview2_recovery(window: &WebviewWindow<tauri::Wry>) {
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+        COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+    };
+    use webview2_com::ProcessFailedEventHandler;
+
+    let limiter = Arc::new(Mutex::new(WebView2RecoveryLimiter::default()));
+    let started_at = Instant::now();
+    let window_for_gpu = window.clone();
+
+    let _ = window.with_webview(move |platform| unsafe {
+        let controller = platform.controller();
+        let Ok(core) = controller.CoreWebView2() else {
+            return;
+        };
+        let mut token = 0i64;
+        let limiter_cb = Arc::clone(&limiter);
+        let handler = ProcessFailedEventHandler::create(Box::new(move |sender, args| {
+            let Some(args) = args else {
+                return Ok(());
+            };
+            let mut kind = Default::default();
+            if args.ProcessFailedKind(&mut kind).is_err() {
+                return Ok(());
+            }
+            let is_gpu = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED;
+            let is_renderer = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED
+                || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE;
+            let is_browser_exit = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED;
+            if is_browser_exit {
+                // `BROWSER_PROCESS_EXITED` closes the WebView2 controller; `Reload()` cannot
+                // revive a closed browser instance. Log clearly without burning renderer quota.
+                dcc_mcp_desktop::startup_diagnostic(
+                    "webview2 browser process exited; reload skipped (new webview required)",
+                );
+                return Ok(());
+            }
+            if !is_gpu && !is_renderer {
+                dcc_mcp_desktop::startup_diagnostic(&format!(
+                    "webview2 auxiliary process failed kind={} (ignored by recovery limiter)",
+                    kind.0
+                ));
+                return Ok(());
+            }
+            let now_ms = started_at.elapsed().as_millis() as u64;
+            let allowed = limiter_cb
+                .lock()
+                .map(|mut guard| guard.allow(now_ms))
+                .unwrap_or(false);
+            dcc_mcp_desktop::startup_diagnostic(&format!(
+                "webview2 process failed kind={} auto_recover={allowed}",
+                kind.0
+            ));
+            if !allowed {
+                return Ok(());
+            }
+            if is_gpu {
+                // Re-attach DirectComposition swapchain after GPU process restart.
+                let ww = window_for_gpu.clone();
+                let _ = window_for_gpu.run_on_main_thread(move || {
+                    let _ = ww.with_webview(|p| {
+                        let ctrl = p.controller();
+                        let _ = ctrl.SetIsVisible(false);
+                        let _ = ctrl.SetIsVisible(true);
+                        let _ = ctrl.NotifyParentWindowPositionChanged();
+                    });
+                    refresh_webview2_after_restore(&ww);
+                });
+            } else if is_renderer {
+                if let Some(webview) = sender {
+                    let _ = webview.Reload();
+                }
+            }
+            Ok(())
+        }));
+        let _ = core.add_ProcessFailed(&handler, &mut token);
+    });
+}
+
+#[cfg(not(windows))]
+pub fn install_webview2_recovery(_window: &WebviewWindow<tauri::Wry>) {}
 
 /// Enables WebView2 Chrome DevTools Protocol (CDP) in debug builds (default port
 /// 9222, overridable via `DCC_MCP_CDP_PORT`, set `0` to disable) before Tauri
@@ -415,16 +593,34 @@ unsafe extern "system" fn frameless_maximize_subclass_proc(
     _ref_data: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
     use windows_sys::Win32::Graphics::Gdi::{
-        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        IsZoomed, MINMAXINFO, NCCALCSIZE_PARAMS, WM_GETMINMAXINFO, WM_NCCALCSIZE, WM_NCDESTROY,
+        IsZoomed, SetWindowPos, MINMAXINFO, NCCALCSIZE_PARAMS, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_DISPLAYCHANGE, WM_GETMINMAXINFO, WM_NCCALCSIZE,
+        WM_NCDESTROY,
     };
 
     if msg == WM_NCDESTROY {
         let _ = RemoveWindowSubclass(hwnd, Some(frameless_maximize_subclass_proc), subclass_id);
         return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
+
+    if msg == WM_DISPLAYCHANGE {
+        let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if IsZoomed(hwnd) != 0 {
+            let _ = SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+        return res;
     }
 
     if msg == WM_GETMINMAXINFO && lparam != 0 {
@@ -463,13 +659,17 @@ unsafe extern "system" fn frameless_maximize_subclass_proc(
     if msg == WM_NCCALCSIZE && wparam != 0 && lparam != 0 {
         let res = DefSubclassProc(hwnd, msg, wparam, lparam);
         if IsZoomed(hwnd) != 0 {
-            let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
+            let r = params.rgrc[0];
+            // Resolve the destination monitor from the PROPOSED rect `r` rather
+            // than `MonitorFromWindow(hwnd)`, because Windows has not moved
+            // `hwnd` yet during WM_NCCALCSIZE when a maximized window transitions
+            // across monitors (e.g. Win+Shift+Left/Right or display wake).
+            let monitor = MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST);
             if !monitor.is_null() {
                 let mut info: MONITORINFO = std::mem::zeroed();
                 info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
                 if GetMonitorInfoW(monitor, &mut info) != 0 {
-                    let params = &mut *(lparam as *mut NCCALCSIZE_PARAMS);
-                    let r = params.rgrc[0];
                     let proposed = PixelRect {
                         left: r.left,
                         top: r.top,
@@ -601,5 +801,97 @@ mod tests {
     fn headless_console_guard_is_safe_to_call_when_console_attached() {
         let status = ensure_windows_headless_console();
         assert_ne!(status, HeadlessConsoleStatus::Failed);
+    }
+
+    #[test]
+    fn keeps_proposed_rect_when_maximized_across_monitors_instead_of_clamping_to_old_monitor() {
+        // Reproduces the exact 3-monitor bug captured live on Windows:
+        // Window moved maximized from DISPLAY2 (-2560..0) to DISPLAY1 (0..2560),
+        // while stale MonitorFromWindow still returned DISPLAY2 work_area (-2560..0).
+        let display2_work = PixelRect {
+            left: -2560,
+            top: 0,
+            right: 0,
+            bottom: 1392,
+        };
+        let display2_mon = PixelRect {
+            left: -2560,
+            top: 0,
+            right: 0,
+            bottom: 1440,
+        };
+
+        // Case A: proposed is on DISPLAY1 with 7px thick-frame overhang (-7..2568).
+        // Old code collapsed width to 7px (-7..0); must stay inside proposed without collapsing!
+        let proposed_with_frame = PixelRect {
+            left: -7,
+            top: -7,
+            right: 2568,
+            bottom: 1400,
+        };
+        let clamped_a = clamp_maximized_client_rect(
+            proposed_with_frame,
+            display2_work,
+            display2_mon,
+            AutoHideTaskbarEdge::None,
+        );
+        assert_eq!(clamped_a, proposed_with_frame);
+
+        // Case B: proposed starts cleanly at DISPLAY1 (0..2560).
+        // Old code fell back to `display2_work` (-2560..0), teleporting WRY_WEBVIEW
+        // 2560px off-screen and turning the entire top-level window solid black!
+        let proposed_clean = PixelRect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1400,
+        };
+        let clamped_b = clamp_maximized_client_rect(
+            proposed_clean,
+            display2_work,
+            display2_mon,
+            AutoHideTaskbarEdge::None,
+        );
+        assert_eq!(clamped_b, proposed_clean);
+    }
+
+    #[test]
+    fn clamps_maximized_rect_cleanly_on_left_and_right_secondary_monitors() {
+        // Left monitor DISPLAY2 (-2560..0) and right monitor DISPLAY3 (2560..5120).
+        for offset in [-2560, 0, 2560] {
+            let proposed = PixelRect {
+                left: offset - 7,
+                top: -7,
+                right: offset + 2568,
+                bottom: 1400,
+            };
+            let work = PixelRect {
+                left: offset,
+                top: 0,
+                right: offset + 2560,
+                bottom: 1392,
+            };
+            let mon = PixelRect {
+                left: offset,
+                top: 0,
+                right: offset + 2560,
+                bottom: 1440,
+            };
+            let clamped =
+                clamp_maximized_client_rect(proposed, work, mon, AutoHideTaskbarEdge::None);
+            assert_eq!(clamped, work);
+            assert!(clamped.left >= proposed.left && clamped.right <= proposed.right);
+            assert!(clamped.top >= proposed.top && clamped.bottom <= proposed.bottom);
+        }
+    }
+
+    #[test]
+    fn webview2_recovery_limiter_bounds_retries_within_sliding_window() {
+        let mut limiter = WebView2RecoveryLimiter::default();
+        assert!(limiter.allow(1_000));
+        assert!(limiter.allow(5_000));
+        assert!(limiter.allow(10_000));
+        assert!(!limiter.allow(15_000));
+        assert!(limiter.allow(32_000));
     }
 }

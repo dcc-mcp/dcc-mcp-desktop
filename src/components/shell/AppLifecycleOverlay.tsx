@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { VoxyAvatar } from '../VoxyMascot';
+import { WorkbenchAvatar } from '../WorkbenchAvatar';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import {
   resolveAgentDisplayName,
@@ -8,18 +8,17 @@ import {
 } from '../../stores/useWorkbenchStore';
 
 /**
- * Cohesive App Lifecycle Overlay (Startup Entrance Skeleton + Pet-style Goodbye):
+ * Cohesive App Lifecycle Overlay (startup skeleton and goodbye):
  * - On cold start before CueMesh answers (when no cached threads exist), displays
  *   a matte skeleton workbench silhouette with the Agent mascot popping in gently.
  * - When cold-start cache is already rendered while CueMesh reconciles live state,
  *   shows a calm non-blocking syncing pill at the top center.
  * - On app quit, hides native WebView2 via `useOverlayOcclusion` and plays a
- *   pet-style wave & fade-out goodbye transition during service teardown.
+ *   fade-out transition during service teardown.
  */
 export const AppLifecycleOverlay = memo(function AppLifecycleOverlay() {
   const { t } = useTranslation();
   const {
-    skin,
     bootstrapPhase,
     exitingState,
     threads,
@@ -53,12 +52,10 @@ export const AppLifecycleOverlay = memo(function AppLifecycleOverlay() {
         <div className="dcc-mascot-goodbye flex flex-col items-center gap-3.5">
           <div className="relative grid h-[92px] w-[92px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] shadow-lg">
             <span className="pointer-events-none absolute -inset-1.5 rounded-full border border-[var(--dcc-divider)] opacity-70" />
-            <VoxyAvatar skin={skin} size={76} animated active />
+            <WorkbenchAvatar size={76} live={false} />
           </div>
           <div className="text-[16px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
-            {skin === 'fold'
-              ? t('lifecycle.goodbyeTitleOrb', 'Orb is taking a break — see you next time')
-              : t('lifecycle.goodbyeTitle', 'See you next time', { agent: agentName })}
+            {t('lifecycle.goodbyeTitle', 'See you next time', { agent: agentName })}
           </div>
           <div className="text-[12px] text-[var(--dcc-muted)]">
             {t(
@@ -100,7 +97,7 @@ export const AppLifecycleOverlay = memo(function AppLifecycleOverlay() {
         <div className="relative flex flex-1 flex-col items-center justify-center px-6">
           <div className="dcc-mascot-enter flex flex-col items-center text-center">
             <div className="dcc-mascot-float grid h-[88px] w-[88px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]">
-              <VoxyAvatar skin={skin} size={74} animated active />
+              <WorkbenchAvatar size={74} live={false} />
             </div>
             <h2 className="mt-4 text-[16px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
               {t('lifecycle.startingTitle', 'Waking up {{agent}}…', { agent: agentName })}
@@ -141,7 +138,7 @@ export const AppLifecycleOverlay = memo(function AppLifecycleOverlay() {
         className="pointer-events-none fixed left-1/2 top-[44px] z-[45] -translate-x-1/2"
       >
         <div className="dcc-mascot-enter inline-flex items-center gap-2 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] px-3 py-1 text-[11px] text-[var(--dcc-secondary)] shadow-md">
-          <VoxyAvatar skin={skin} size={16} animated active />
+          <WorkbenchAvatar size={16} live={false} />
           <span className="whitespace-nowrap">
             {t('lifecycle.syncingBanner', 'Syncing latest sessions & workspace…')}
           </span>

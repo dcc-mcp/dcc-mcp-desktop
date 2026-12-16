@@ -21,6 +21,12 @@ build-frontend: install
 
 test-frontend: install
     vx node --test tests/*.test.mjs
+    vx node node_modules/vitest/vitest.mjs run
+    vx node scripts/check-locales.mjs
+
+test-ai-ui-audit out=".audit-output": build-frontend
+    vx node scripts/ai-ui-audit.mjs --serve-dist --fail-on-error --out "{{out}}"
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --out "{{out}}/bombadil-report.json"
 
 test-assistant-web:
     vx python -B scripts/tests/test_stage_assistant_web.py
@@ -150,8 +156,7 @@ test-agent-ui-comparison:
     vx node scripts/agent-ui-comparison/verify.mjs
 
 test-auroraview-agent-ui:
-    vx node node_modules/typescript/bin/tsc -p try-auroraview/auroraview-agent-ui/tsconfig.json
-    vx node --test try-auroraview/auroraview-agent-ui/tests/*.test.mjs
+    vx node --test tests/agent-ui-dependency.test.mjs tests/agent-ui-composer-availability.test.mjs tests/auroraview-agent-activity.test.mjs tests/cuemesh-skill-completion.test.mjs tests/cuemesh-target-button.test.mjs
 
 test-cuemesh-main-plugin cuemesh:
     vx node scripts/tests/cuemesh-main-plugin-smoke.mjs "{{cuemesh}}"

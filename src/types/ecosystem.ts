@@ -83,8 +83,10 @@ export interface EcosystemComponentCard {
   installed_version?: string | null;
   latest_version?: string | null;
   installed_path?: string | null;
+  release_url?: string | null;
+  check_error?: string | null;
   managed_by: string;
-  status: 'up_to_date' | 'update_available' | 'not_installed' | string;
+  status: 'up_to_date' | 'update_available' | 'installed' | 'not_installed' | string;
   update_available: boolean;
   auto_upgrade: boolean;
   upgrade_method: string;
@@ -93,6 +95,21 @@ export interface EcosystemComponentCard {
 export interface EcosystemComponentsSnapshot {
   policy: EcosystemUpdatePolicy;
   components: EcosystemComponentCard[];
+  check_errors?: Record<string, string>;
+}
+
+export interface EcosystemUpgradeResult extends EcosystemComponentsSnapshot {
+  ok: boolean;
+  component_id?: string;
+  executed: boolean;
+  upgraded?: boolean;
+  previous_version?: string | null;
+  installed_version?: string | null;
+  latest_version?: string | null;
+  restart_required?: boolean;
+  restarted?: boolean;
+  message?: string;
+  error?: string | null;
 }
 
 export type DccMcpBindingMode = 'auto' | 'external' | 'managed';

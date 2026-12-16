@@ -1,9 +1,10 @@
 import {
   Children,
+  Fragment,
   isValidElement,
   memo,
-  useDeferredValue,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -13,7 +14,6 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
   AlertTriangle,
-  Box,
   CalendarCheck2,
   Check,
   Copy,
@@ -22,7 +22,6 @@ import {
   ExternalLink,
   FileCode2,
   Film,
-  FolderOpen,
   GitPullRequest,
   ImagePlus,
   Info,
@@ -35,7 +34,6 @@ import {
   Plug,
   Scan,
   Sparkles,
-  Sun,
   WrapText,
 } from 'lucide-react';
 import { useOverlayOcclusion } from '../lib/useOverlayOcclusion';
@@ -45,18 +43,24 @@ import {
   openExternalUrl,
 } from '../api/workbenchCommands';
 import { parseRichRefUri } from '../lib/richRefs';
-import { useSmoothStreamedText } from '../hooks/useSmoothStreamedText';
-import { useThrottledStreamingValue } from '../hooks/useThrottledStreamingValue';
+import { parseFileReference, safeMarkdownUrlTransform } from '../lib/fileUri';
+import { FileReferenceChip } from './ui/WorkspacePrimitives';
+import { markdownParts, useMarkdownSnapshot } from './richMarkdownStream';
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
 import {
   AgUiInteractiveCard,
   DocumentPreviewCard,
   type AgUiBlockPayload,
 } from './AgUiWidgets';
+import { ConversationGallery } from './ConversationGallery';
+import type { Picture } from '../vendor/conversation/images';
+import { useTranslation } from 'react-i18next';
 import { DccBrandLogo } from './DccBrandLogo';
 
 export interface RichMarkdownProps {
   content: string;
+  /** Only host-projected raster previews belong here. */
+  pictures?: readonly Picture[];
   variant?: 'assistant' | 'user';
   streaming?: boolean;
   onOpenFile?: (filePath: string) => void;
@@ -159,55 +163,48 @@ export function FloatingLinkContextMenu({
 export function resolvePreviewableMediaUrl(
   rawSrc: string,
 ): { url: string; kind: 'image' | 'video' } | null {
-  const trimmed = rawSrc.trim().replace(/^file:\/\/\/?/i, '');
-  if (!trimmed) return null;
+  const rawTrimmed = rawSrc.trim();
+  if (!rawTrimmed) return null;
 
-  if (/^data:image\//i.test(trimmed)) {
-    return { url: trimmed, kind: 'image' };
+  if (/^data:image\//i.test(rawTrimmed)) {
+    return { url: rawTrimmed, kind: 'image' };
   }
-  if (/^https?:\/\/.+\.(mp4|webm|mov)(\?.*)?$/i.test(trimmed)) {
-    return { url: trimmed, kind: 'video' };
+  if (/^https?:\/\/.+\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(rawTrimmed)) {
+    return { url: rawTrimmed, kind: 'video' };
   }
-  if (/^https?:\/\/.+\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i.test(trimmed)) {
-    return { url: trimmed, kind: 'image' };
+  if (/^https?:\/\/.+\.(png|jpe?g|webp|gif|svg|bmp|avif)(\?.*)?$/i.test(rawTrimmed)) {
+    return { url: rawTrimmed, kind: 'image' };
   }
-  if (/^https?:\/\/127\.0\.0\.1:17475\/api\/(?:media|image-preview)\?/i.test(trimmed)) {
-    const isVid = /\.(mp4|webm|mov)(?:$|&)/i.test(decodeURIComponent(trimmed));
-    return { url: trimmed, kind: isVid ? 'video' : 'image' };
+  if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/(?:media|image-preview)\?/i.test(rawTrimmed)) {
+    const isVid = /\.(mp4|webm|mov|m4v)(?:$|&)/i.test(new URL(rawTrimmed).searchParams.get('path') || rawTrimmed);
+    return { url: rawTrimmed, kind: isVid ? 'video' : 'image' };
   }
-  if (/^[a-zA-Z]:[/\\].+\.(mp4|webm|mov)$/i.test(trimmed)) {
-    const normalized = trimmed.replace(/\\/g, '/');
+  if (/^\/api\/(?:media|image-preview)\?/i.test(rawTrimmed)) {
+    const isVid = /\.(mp4|webm|mov|m4v)(?:$|&)/i.test(rawTrimmed);
+    return { url: `${LIVE_BRIDGE_HTTP}${rawTrimmed}`, kind: isVid ? 'video' : 'image' };
+  }
+  if (/^\/artifacts\/.+\.(mp4|webm|mov|m4v)(\?.*)?$/i.test(rawTrimmed)) {
+    return { url: `${LIVE_BRIDGE_HTTP}${rawTrimmed}`, kind: 'video' };
+  }
+  if (/^\/artifacts\/.+\.(png|jpe?g|webp|gif|svg|bmp|avif)(\?.*)?$/i.test(rawTrimmed)) {
+    return { url: `${LIVE_BRIDGE_HTTP}${rawTrimmed}`, kind: 'image' };
+  }
+
+  // Handle `file://`, `vscode://file/`, Windows `C:\...`, POSIX `/Users/...`, and trailing `:line`
+  const parsed = parseFileReference(rawTrimmed);
+  if (parsed && (parsed.mediaKind === 'image' || parsed.mediaKind === 'video') && parsed.isAbsolute) {
+    const normalized = parsed.path;
     if (normalized.toLowerCase().startsWith('p:/tmp/dcc_buddy_e2e/')) {
       const base = normalized.split('/').pop()!;
       return {
         url: `${LIVE_BRIDGE_HTTP}/artifacts/${encodeURIComponent(base)}`,
-        kind: 'video',
+        kind: parsed.mediaKind,
       };
     }
     return {
       url: `${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(normalized)}`,
-      kind: 'video',
+      kind: parsed.mediaKind,
     };
-  }
-  if (/^[a-zA-Z]:[/\\].+\.(png|jpe?g|webp|gif|svg)$/i.test(trimmed)) {
-    const normalized = trimmed.replace(/\\/g, '/');
-    if (normalized.toLowerCase().startsWith('p:/tmp/dcc_buddy_e2e/')) {
-      const base = normalized.split('/').pop()!;
-      return {
-        url: `${LIVE_BRIDGE_HTTP}/artifacts/${encodeURIComponent(base)}`,
-        kind: 'image',
-      };
-    }
-    return {
-      url: `${LIVE_BRIDGE_HTTP}/api/media?path=${encodeURIComponent(normalized)}`,
-      kind: 'image',
-    };
-  }
-  if (/^\/artifacts\/.+\.(mp4|webm|mov)(\?.*)?$/i.test(trimmed)) {
-    return { url: `${LIVE_BRIDGE_HTTP}${trimmed}`, kind: 'video' };
-  }
-  if (/^\/artifacts\/.+\.(png|jpe?g|webp|gif|svg)(\?.*)?$/i.test(trimmed)) {
-    return { url: `${LIVE_BRIDGE_HTTP}${trimmed}`, kind: 'image' };
   }
   return null;
 }
@@ -217,12 +214,17 @@ export function resolvePreviewableImageUrl(rawSrc: string): string | null {
   return media?.kind === 'image' ? media.url : null;
 }
 
-function parseDccUriMeta(uri: string): { dcc: string; target: string } {
+function parseDccUriMeta(uri: string): { dcc: string; target: string | null } {
   const body = uri.replace(/^dcc:\/\//i, '').split('?')[0];
   const segs = body.split('/').filter(Boolean);
   const dcc = segs[0] || 'maya';
-  const target = decodeURIComponent(segs.slice(2).join('/') || segs[1] || '');
-  return { dcc, target };
+  try {
+    const target = decodeURIComponent(segs.slice(2).join('/') || segs[1] || '');
+    return { dcc, target };
+  } catch {
+    // A stream can stop in the middle of an encoded character.
+    return { dcc, target: null };
+  }
 }
 
 function stripLeadingSlopEmoji(label: string): string {
@@ -307,18 +309,7 @@ function renderHighlightedCodeLine(line: string): ReactNode[] {
 }
 
 function safeUrlTransform(url: string): string {
-  const trimmed = (url || '').trim();
-  if (
-    /^(https?:|mailto:|dcc:|file:|web-el:|region:|skill:|mcp-app:|plugin:|\/artifacts\/|data:image\/|[a-zA-Z]:[/\\])/i.test(
-      trimmed,
-    )
-  ) {
-    return trimmed;
-  }
-  if (!trimmed.includes(':')) {
-    return trimmed;
-  }
-  return '';
+  return safeMarkdownUrlTransform(url);
 }
 
 /**
@@ -361,108 +352,20 @@ function preprocessMarkdownForAst(raw: string): string {
     .join('');
 }
 
-function InlineRenderEchoCard({
-  src,
-  caption,
-  onZoomImage,
-  onPinImageToBrowser,
-  onQuoteImageToChat,
-}: {
-  src: string;
-  caption?: string;
-  onZoomImage?: (url: string) => void;
-  onPinImageToBrowser?: (url: string, title?: string) => void;
-  onQuoteImageToChat?: (url: string, label?: string) => void;
-}) {
-  const [failed, setFailed] = useState(false);
-
-  const cleanName =
-    decodeURIComponent(src.split('?')[0].split('/').pop() || '') || caption || 'viewport_render.png';
-  const isGif = /\.gif(?:$|[?#])/i.test(src) || /\.gif$/i.test(cleanName);
-
-  if (failed) {
-    return (
-      <span className="my-2 inline-flex items-center gap-2 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 py-1.5 text-[12px] text-[var(--dcc-secondary)]">
-        <span className="truncate font-mono-tabular">{cleanName}</span>
-        {onPinImageToBrowser && (
-          <button
-            type="button"
-            onClick={() => onPinImageToBrowser(src, cleanName)}
-            className="text-[var(--dcc-link)] hover:underline"
-          >
-            在右侧打开
-          </button>
-        )}
-      </span>
-    );
-  }
-
-  return (
-    <span className="my-3 block overflow-hidden rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-      <span
-        onClick={() => {
-          if (onPinImageToBrowser) {
-            onPinImageToBrowser(src, cleanName);
-          } else {
-            onZoomImage?.(src);
-          }
-        }}
-        title="点击在右侧内置容器中打开高清视图"
-        className="group/img relative flex max-h-[360px] cursor-pointer items-center justify-center overflow-hidden bg-[#111114] p-2"
-      >
-        {isGif && (
-          <span className="pointer-events-none absolute left-3 top-3 z-10 rounded-full bg-black/70 px-2 py-0.5 font-mono-tabular text-[10px] font-semibold tracking-wider text-white">
-            GIF · ANIMATED
-          </span>
-        )}
-        <img
-          src={src}
-          alt={caption || cleanName}
-          onError={() => setFailed(true)}
-          className="max-h-[344px] w-auto max-w-full rounded-[9px] object-contain transition-transform duration-150 group-hover/img:scale-[1.008]"
-        />
-      </span>
-
-      <span className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--dcc-divider)] px-3.5 py-1.5 text-[11.5px] text-[var(--dcc-muted)]">
-        <span className="truncate font-mono-tabular text-[var(--dcc-secondary)]">
-          {caption && caption !== cleanName ? `${caption} · ${cleanName}` : cleanName}
-        </span>
-
-        <span className="flex shrink-0 items-center gap-1">
-          {onZoomImage && (
-            <button
-              type="button"
-              onClick={() => onZoomImage(src)}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            >
-              <Maximize2 size={11} />
-              <span>放大</span>
-            </button>
-          )}
-          {onPinImageToBrowser && (
-            <button
-              type="button"
-              onClick={() => onPinImageToBrowser(src, cleanName)}
-              className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            >
-              <PanelRightOpen size={11} />
-              <span>右侧对比</span>
-            </button>
-          )}
-          {onQuoteImageToChat && (
-            <button
-              type="button"
-              onClick={() => onQuoteImageToChat(src, cleanName)}
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-hover)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
-            >
-              <ImagePlus size={11} />
-              <span>引用微调</span>
-            </button>
-          )}
-        </span>
-      </span>
-    </span>
-  );
+function RenderGallery({ pictures, onZoomImage, onPinImageToBrowser, onQuoteImageToChat }: {
+  pictures: readonly Picture[];
+} & Pick<RichMarkdownProps, 'onZoomImage' | 'onPinImageToBrowser' | 'onQuoteImageToChat'>) {
+  return <ConversationGallery pictures={pictures} actions={({ src, alt }) => <>
+    {onZoomImage && !src.startsWith('data:') && <button type="button" onClick={() => onZoomImage(src)}>
+      <Maximize2 size={12} />全屏
+    </button>}
+    {onPinImageToBrowser && <button type="button" onClick={() => onPinImageToBrowser(src, alt)}>
+      <PanelRightOpen size={12} />右侧对比
+    </button>}
+    {onQuoteImageToChat && <button type="button" onClick={() => onQuoteImageToChat(src, alt)}>
+      <ImagePlus size={12} />引用微调
+    </button>}
+  </>} />;
 }
 
 function InlineVideoEchoCard({
@@ -478,8 +381,7 @@ function InlineVideoEchoCard({
   const [hoverPreviewEnabled, setHoverPreviewEnabled] = useState(false);
   const [durationLabel, setDurationLabel] = useState<string>('');
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const cleanName =
-    decodeURIComponent(src.split('?')[0].split('/').pop() || '') || caption || 'animation.mp4';
+  const cleanName = src.split('?')[0].split('/').pop() || caption || 'animation.mp4';
 
   return (
     <span
@@ -526,7 +428,7 @@ function InlineVideoEchoCard({
           src={src}
           controls
           playsInline
-          preload="metadata"
+          preload="none"
           onPlay={() => setIsPlaying(true)}
           onPause={() => setIsPlaying(false)}
           onEnded={() => setIsPlaying(false)}
@@ -616,14 +518,12 @@ function DccObjectToken({
 function CodeBlockCard({
   lang,
   code,
-  streaming = false,
   onSelectAgUiChoice,
   onOpenFile,
   onOpenWebLink,
 }: {
   lang: string;
   code: string;
-  streaming?: boolean;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
   onOpenFile?: (filePath: string) => void;
   onOpenWebLink?: (url: string, label?: string) => void;
@@ -631,8 +531,7 @@ function CodeBlockCard({
   const [copied, setCopied] = useState(false);
   const [wrapLines, setWrapLines] = useState(true);
   const lowLang = lang.toLowerCase();
-  const displayCode = useThrottledStreamingValue(code, streaming, 160);
-  const lines = useMemo(() => displayCode.split('\n'), [displayCode]);
+  const lines = useMemo(() => code.split('\n'), [code]);
   const showLineNumbers = lines.length >= 4;
 
   if (lowLang.startsWith('gfm-callout-')) {
@@ -797,46 +696,39 @@ function flattenChildrenText(children: ReactNode): string {
   return parts.join('');
 }
 
+// Keep the parser behind a memo boundary. Parent updates (including new callback
+// identities) must not parse an unchanged snapshot or an already sealed part.
+const MarkdownPart = memo(function MarkdownPart({ text, components }: {
+  text: string;
+  components: Components;
+}) {
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={safeUrlTransform} components={components}>
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps) {
   const {
     content,
     variant = 'assistant',
     streaming = false,
-    onOpenFile,
+    pictures,
     onOpenWebLink,
-    onDccDeepLink,
     onZoomImage,
     onPinImageToBrowser,
     onQuoteImageToChat,
-    onSelectAgUiChoice,
   } = props;
 
-  const smoothContent = useSmoothStreamedText(content || '', streaming);
-  const deferredContent = useDeferredValue(smoothContent);
-  const renderContent = streaming ? deferredContent : content;
-  const streamingRef = useRef(streaming);
-  streamingRef.current = streaming;
+  const { t } = useTranslation();
+  const openImageLabel = t('chat.openImage');
+  const canOpenImage = Boolean(onZoomImage || onPinImageToBrowser);
+  const renderContent = useMarkdownSnapshot(content || '', streaming);
 
-  // Keep callback handlers in a mutable ref so `components` inside `useMemo(..., [])` NEVER changes reference
-  // across parent re-renders — preventing ReactMarkdown from unmounting/remounting `<video>` and `<img>` cards!
-  const cbRef = useRef({
-    onOpenFile,
-    onOpenWebLink,
-    onDccDeepLink,
-    onZoomImage,
-    onPinImageToBrowser,
-    onQuoteImageToChat,
-    onSelectAgUiChoice,
-  });
-  cbRef.current = {
-    onOpenFile,
-    onOpenWebLink,
-    onDccDeepLink,
-    onZoomImage,
-    onPinImageToBrowser,
-    onQuoteImageToChat,
-    onSelectAgUiChoice,
-  };
+  // Keep renderers stable across token updates so media and focus survive streaming.
+  const cbRef = useRef(props);
+  useLayoutEffect(() => { cbRef.current = props; }, [props]);
 
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
 
@@ -851,60 +743,8 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
     [renderContent],
   );
 
-  const autoEchoImages = useMemo(() => {
-    if (!content) return [];
-    const explicitMdImages = new Set<string>();
-    const mdImgRegex = /!\[[^\]]*\]\(([^)]+)\)/g;
-    let m: RegExpExecArray | null;
-    while ((m = mdImgRegex.exec(content)) !== null) {
-      const u = resolvePreviewableImageUrl(m[1]) || m[1];
-      explicitMdImages.add(u.split('?')[0]);
-    }
-    const found: string[] = [];
-    const pathMentionRegex =
-      /(?:https?:\/\/127\.0\.0\.1:17475\/artifacts\/[^\s)`'"]+\.(?:png|jpe?g|webp)|[a-zA-Z]:[/\\][^\s)`'"]+\.(?:png|jpe?g|webp))/gi;
-    let pm: RegExpExecArray | null;
-    while ((pm = pathMentionRegex.exec(content)) !== null) {
-      const resolved = resolvePreviewableImageUrl(pm[0]);
-      if (resolved) {
-        const baseKey = resolved.split('?')[0];
-        if (!explicitMdImages.has(baseKey) && !found.some((x) => x.split('?')[0] === baseKey)) {
-          found.push(`${resolved}${resolved.includes('?') ? '&' : '?'}echo=1`);
-        }
-      }
-    }
-    return found;
-  }, [content]);
-
-  const autoEchoVideos = useMemo(() => {
-    if (!content) return [];
-    // Collect any video URLs already rendered inline via `[label](video.mp4)` or `![alt](video.mp4)` so we never duplicate them!
-    const inlineMdVideoSet = new Set<string>();
-    const mdLinkRe = /!?\[[^\]]*\]\(([^)\s]+\.(?:mp4|webm|mov)(?:\?[^)\s]*)?)\)/gi;
-    let ml: RegExpExecArray | null;
-    while ((ml = mdLinkRe.exec(content)) !== null) {
-      const r = resolvePreviewableMediaUrl(ml[1]);
-      if (r) inlineMdVideoSet.add(r.url.split('?')[0]);
-    }
-
-    const found: string[] = [];
-    const videoRegex =
-      /(?:https?:\/\/[^\s)`'"]+\.(?:mp4|webm|mov)|[a-zA-Z]:[/\\][^\s)`'"]+\.(?:mp4|webm|mov)|\/artifacts\/[^\s)`'"]+\.(?:mp4|webm|mov))/gi;
-    let vm: RegExpExecArray | null;
-    while ((vm = videoRegex.exec(content)) !== null) {
-      const resolved = resolvePreviewableMediaUrl(vm[0]);
-      if (resolved && resolved.kind === 'video') {
-        const baseKey = resolved.url.split('?')[0];
-        if (
-          !inlineMdVideoSet.has(baseKey) &&
-          !found.some((x) => x.split('?')[0] === baseKey)
-        ) {
-          found.push(resolved.url);
-        }
-      }
-    }
-    return found;
-  }, [content]);
+  // Completion flushes the text, but must not move cards to a different React parent.
+  const parts = useMemo(() => markdownParts(normalizedContent), [normalizedContent]);
 
   const components = useMemo<Components>(
     () => ({
@@ -921,7 +761,6 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             <CodeBlockCard
               lang={lang}
               code={rawCode}
-              streaming={streamingRef.current}
               onSelectAgUiChoice={(v, m) => cbRef.current.onSelectAgUiChoice?.(v, m)}
               onOpenFile={(fp) => cbRef.current.onOpenFile?.(fp)}
               onOpenWebLink={(u, l) => cbRef.current.onOpenWebLink?.(u, l)}
@@ -976,58 +815,13 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         }
 
         const trimmedInner = inner.trim();
-        const is3dOrSceneExt =
-          /\.(fbx|glb|gltf|obj|mtl|stl|ply|dae|3ds|usd|usda|usdc|usdz|abc|vdb|ma|mb|hip|hiplc|hipnc|blend|max|c4d|nk|kra|psd)$/i.test(
-            trimmedInner,
-          );
-        const isHdrExt = /\.(exr|hdr)$/i.test(trimmedInner);
-        const looksLikeFolder =
-          !/[<>]/.test(trimmedInner) &&
-          !/^https?:\/\//i.test(trimmedInner) &&
-          (/^[a-zA-Z]:[/\\][^\s<>|"*?]+$/i.test(trimmedInner) ||
-            (/^(?:\.{1,2}\/|\/|[a-zA-Z0-9_.-]+\/)[a-zA-Z0-9_./-]+\/$/.test(trimmedInner) &&
-              trimmedInner.length >= 4)) &&
-          !/\.[a-zA-Z0-9]{1,8}$/.test(trimmedInner.replace(/[/\\]+$/, ''));
-
-        const looksLikeFile =
-          !/[<>]/.test(trimmedInner) &&
-          !/^https?:\/\//i.test(trimmedInner) &&
-          (is3dOrSceneExt ||
-            isHdrExt ||
-            /\.(py|tsx?|jsx?|mjs|cjs|rs|toml|json|jsonl|xml|ya?ml|ini|cfg|md|mdx|txt|log|csv|tsv|pdf|docx?|css|html?|sh|ps1|bat|cpp|h|cs|mel|vex|png|jpe?g|webp|gif|svg|bmp|tga|tiff?|mp4|webm|mov|m4v|mp3|wav|flac|ogg|m4a)$/i.test(
-              trimmedInner,
-            ));
-
-        if (looksLikeFile || looksLikeFolder) {
-          const segments = trimmedInner.replace(/\\/g, '/').split('/').filter(Boolean);
-          const compactLabel =
-            trimmedInner.length > 44 && segments.length >= 3
-              ? `…/${segments.slice(-2).join('/')}`
-              : inner;
+        const parsedInlineFile = parseFileReference(trimmedInner);
+        if (parsedInlineFile) {
           return (
-            <button
-              type="button"
-              onClick={() => cbRef.current.onOpenFile?.(trimmedInner)}
-              title={`${trimmedInner}\n${
-                is3dOrSceneExt
-                  ? '点击在右侧内置 3D 视口中交互预览模型/工程资产'
-                  : looksLikeFolder
-                    ? '点击在右侧内置容器中浏览目录资产画廊'
-                    : '点击在右侧内置容器中预览文件'
-              }`}
-              className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-[5px] border border-[var(--dcc-divider)] bg-[var(--dcc-code-pill)] px-1.5 py-0.5 align-baseline font-mono-tabular text-[12.2px] leading-[1.45] text-[var(--dcc-file-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)]"
-            >
-              {looksLikeFolder ? (
-                <FolderOpen size={11} className="shrink-0 text-[#f59e0b]" />
-              ) : is3dOrSceneExt ? (
-                <Box size={11} className="shrink-0 text-[#38bdf8]" />
-              ) : isHdrExt ? (
-                <Sun size={11} className="shrink-0 text-[#f59e0b]" />
-              ) : (
-                <FileCode2 size={11} className="shrink-0 opacity-75" />
-              )}
-              <span className="truncate">{compactLabel}</span>
-            </button>
+            <FileReferenceChip
+              fileRef={parsedInlineFile}
+              onOpen={(cleanPath) => cbRef.current.onOpenFile?.(cleanPath)}
+            />
           );
         }
 
@@ -1053,6 +847,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
               />
             );
           }
+          if (target === null) return <span>{children}</span>;
         }
 
         // Canonical Rich Reference deep-link pills (`web-el://`, `region://`, `skill://`, `mcp-app://`, `plugin://`, `thread://`)
@@ -1150,15 +945,68 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           );
         }
 
-        // Render `.md`/`.docx`/`.pdf`/`.csv` document links as Document Preview Cards.
+        // Parse `file://`, `vscode://file/`, `cursor://file/`, local, and relative `:line` links cleanly
+        const parsedLinkFile = parseFileReference(cleanHref);
+        if (parsedLinkFile) {
+          const media = resolvePreviewableMediaUrl(cleanHref);
+          if (media) {
+            return (
+              <button
+                type="button"
+                onClick={() =>
+                  cbRef.current.onPinImageToBrowser?.(
+                    media.url,
+                    textLabel || parsedLinkFile.basename,
+                  )
+                }
+                title={`${parsedLinkFile.path}\n点击在右侧内置媒体容器中预览`}
+                className="mx-0.5 inline-flex max-w-full items-center gap-1 rounded-[6px] border border-[var(--dcc-divider)] bg-[var(--dcc-code-pill)] px-2 py-0.5 font-mono-tabular text-[12.2px] text-[var(--dcc-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)]"
+              >
+                {media.kind === 'video' ? <Film size={10.5} className="shrink-0" /> : <PanelRightOpen size={10.5} className="shrink-0" />}
+                <span className="min-w-0 truncate">{children}</span>
+              </button>
+            );
+          }
+
+          if (parsedLinkFile.mediaKind === 'document' && !parsedLinkFile.line) {
+            const isCompactSheet = /\.(csv|tsv|xlsx?)$/i.test(parsedLinkFile.ext);
+            return (
+              <DocumentPreviewCard
+                name={textLabel || parsedLinkFile.basename}
+                path={parsedLinkFile.path}
+                compact={isCompactSheet}
+                onOpen={(fp) => cbRef.current.onOpenFile?.(fp)}
+              />
+            );
+          }
+
+          return (
+            <FileReferenceChip
+              fileRef={parsedLinkFile}
+              titleOverride={
+                !parsedLinkFile.line && !parsedLinkFile.isAbsolute && !parsedLinkFile.isEllipsisTruncated
+                  ? '点击在右侧内置容器中打开文件'
+                  : undefined
+              }
+              displayOverride={
+                textLabel && textLabel !== cleanHref && !textLabel.endsWith(`:${parsedLinkFile.line ?? ''}`)
+                  ? textLabel
+                  : undefined
+              }
+              onOpen={(cleanPath) => cbRef.current.onOpenFile?.(cleanPath)}
+            />
+          );
+        }
+
+        // Render loopback `/artifacts/*.md|docx|pdf|csv` document links as Document Preview Cards.
         if (
           cleanHref &&
-          !/^https?:\/\/(?!127\.0\.0\.1|localhost)/i.test(cleanHref) &&
-          /\.(md|mdx|docx?|pdf|csv|tsv)$/i.test(cleanHref.split('?')[0])
+          /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/artifacts\//i.test(cleanHref) &&
+          /\.(md|mdx|docx?|pdf|csv|tsv)$/i.test(cleanHref.split(/[?#]/)[0])
         ) {
           const cleanPath = cleanHref
-            .replace(/^file:\/\/\/?/, '')
-            .replace(/^https?:\/\/127\.0\.0\.1:17475\/artifacts\//i, 'P:/tmp/dcc_buddy_e2e/');
+            .split(/[?#]/)[0]
+            .replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/artifacts\//i, 'P:/tmp/dcc_buddy_e2e/');
           const isCompactSheet = /\.(csv|tsv)$/i.test(cleanPath);
           return (
             <DocumentPreviewCard
@@ -1170,39 +1018,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           );
         }
 
-        if (cleanHref.startsWith('file://')) {
-          const cleanPath = cleanHref.replace(/^file:\/\/\/?/, '');
-          const media = resolvePreviewableMediaUrl(cleanPath);
-          if (media) {
-            return (
-              <button
-                type="button"
-                onClick={() =>
-                  cbRef.current.onPinImageToBrowser?.(
-                    media.url,
-                    textLabel || cleanPath.split('/').pop(),
-                  )
-                }
-                className="mx-0.5 inline-flex items-center gap-1 rounded-[5px] bg-[var(--dcc-code-pill)] px-2 py-0.5 font-mono-tabular text-[12.2px] text-[var(--dcc-link)] hover:underline"
-              >
-                {media.kind === 'video' ? <Film size={10.5} /> : <PanelRightOpen size={10.5} />}
-                <span>{children}</span>
-              </button>
-            );
-          }
-          return (
-            <button
-              type="button"
-              onClick={() => cbRef.current.onOpenFile?.(cleanPath)}
-              className="mx-0.5 inline-flex items-center gap-1 rounded-[5px] bg-[var(--dcc-code-pill)] px-2 py-0.5 font-mono-tabular text-[12.2px] text-[var(--dcc-file-link)] hover:underline"
-            >
-              <FileCode2 size={11} />
-              <span>{children}</span>
-            </button>
-          );
-        }
-
-        // Relative or drive-letter code/scene file links in Markdown (`[RichMarkdown.tsx](src/components/RichMarkdown.tsx)`)
+        // Fallback relative links not matched by known extensions
         if (cleanHref && !/^(https?:|mailto:|dcc:|#|javascript:)/i.test(cleanHref)) {
           return (
             <button
@@ -1327,22 +1143,24 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             />
           );
         }
-        const resolved = media?.url || src;
-        return (
-          <InlineRenderEchoCard
-            src={resolved}
-            caption={alt}
-            onZoomImage={(u) => cbRef.current.onZoomImage?.(u)}
-            onPinImageToBrowser={(u, t) => cbRef.current.onPinImageToBrowser?.(u, t)}
-            onQuoteImageToChat={(u, l) => cbRef.current.onQuoteImageToChat?.(u, l)}
-          />
-        );
+        // An image path in Markdown is a link, never permission to read a file.
+        // Keep explicit navigation separate from the host's published gallery.
+        const label = alt || openImageLabel;
+        if (!media || /^data:/i.test(src) || /\.svg(?:[?#]|$)/i.test(src)) return <span>{label}</span>;
+        if (!canOpenImage) return <span>{label}</span>;
+        return <button type="button" className="inline-flex max-w-full items-center gap-1 text-[var(--dcc-link)] hover:underline"
+          title={openImageLabel} onClick={() => {
+            if (cbRef.current.onZoomImage) cbRef.current.onZoomImage(media.url);
+            else cbRef.current.onPinImageToBrowser?.(media.url, label);
+          }}>
+          <Maximize2 className="shrink-0" size={13} /><span className="truncate">{label}</span>
+        </button>;
       },
 
       table({ children }) {
         return (
           <div className="my-3.5 w-full overflow-x-auto rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)]">
-            <table className="w-full min-w-[320px] border-collapse text-left text-[13.5px] leading-[1.58]">
+            <table className="w-full min-w-[460px] border-collapse text-left text-[13px] leading-[1.55]">
               {children}
             </table>
           </div>
@@ -1449,20 +1267,19 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [],
+    [openImageLabel, canOpenImage],
   );
 
-  if (!content) return null;
+  if (!content && !pictures?.length) return null;
 
   return (
-    <div className={`dcc-prose ${variant === 'user' ? 'dcc-prose-user' : ''}`}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        urlTransform={safeUrlTransform}
-        components={components}
-      >
-        {normalizedContent}
-      </ReactMarkdown>
+    <div className={`dcc-prose ${variant === 'user' ? 'dcc-prose-user' : 'dc-prose'}`} aria-busy={streaming}>
+      {parts.map((text, index) => (
+        <Fragment key={index}>
+          {index > 0 && '\n'}
+          <MarkdownPart text={text} components={components} />
+        </Fragment>
+      ))}
 
       <FloatingLinkContextMenu
         menu={ctxMenu}
@@ -1470,33 +1287,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         onOpenInContainer={onOpenWebLink}
       />
 
-      {autoEchoVideos.length > 0 && (
-        <div className="mt-3 space-y-2">
-          {autoEchoVideos.map((vidUrl) => (
-            <InlineVideoEchoCard
-              key={vidUrl}
-              src={vidUrl}
-              caption="视口动画视频回显"
-              onPinToContainer={onPinImageToBrowser}
-            />
-          ))}
-        </div>
-      )}
-
-      {autoEchoImages.length > 0 && (
-        <div className="mt-3 space-y-2">
-          {autoEchoImages.map((imgUrl) => (
-            <InlineRenderEchoCard
-              key={imgUrl}
-              src={imgUrl}
-              caption="视口截图回显"
-              onZoomImage={onZoomImage}
-              onPinImageToBrowser={onPinImageToBrowser}
-              onQuoteImageToChat={onQuoteImageToChat}
-            />
-          ))}
-        </div>
-      )}
+      {Boolean(pictures?.length) && <RenderGallery pictures={pictures}
+        onZoomImage={onZoomImage} onPinImageToBrowser={onPinImageToBrowser}
+        onQuoteImageToChat={onQuoteImageToChat} />}
     </div>
   );
 });

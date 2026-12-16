@@ -49,54 +49,54 @@
     {
       "name": "agent-buddy-daemon",
       "repository": "dcc-mcp/agent-buddy",
-      "releaseTag": "v0.3.0",
+      "releaseTag": "v0.3.7",
       "targets": {
         "x86_64-pc-windows-msvc": {
           "asset": "agent-buddy-daemon-windows-x86_64.exe",
-          "sha256": "a66b4569ee3e7884436c186f0159b325416df865010b73d07274cf3fd2ef6c67"
+          "sha256": "0df50d58db4dc4b735bcac5694ba4c150042467e6726f72a776bce0f2432ebf3"
         },
         "aarch64-apple-darwin": {
           "asset": "agent-buddy-daemon-macos-universal2",
-          "sha256": "3d75b38e35af10765ab75703c47becdc2c0cb923d05d28770dda51988163717a"
+          "sha256": "0aa37a0dc6a725535f5646aa238f8e79f1d328edc186652db2c208d7c357fe0a"
         },
         "x86_64-apple-darwin": {
           "asset": "agent-buddy-daemon-macos-universal2",
-          "sha256": "3d75b38e35af10765ab75703c47becdc2c0cb923d05d28770dda51988163717a"
+          "sha256": "0aa37a0dc6a725535f5646aa238f8e79f1d328edc186652db2c208d7c357fe0a"
         },
         "x86_64-unknown-linux-gnu": {
           "asset": "agent-buddy-daemon-linux-x86_64",
-          "sha256": "61796329e8c74c2c78ba99bf8fa4d14628302bb46124cd4eef8fe95c4a8644b6"
+          "sha256": "284b88c66f1e63e7feee507684aca78f11867bad0d7f0347e3512953ebf1f5f0"
         }
       }
     },
     {
       "name": "dcc-cua",
       "repository": "dcc-mcp/dcc-cua",
-      "releaseTag": "v1.25.0",
+      "releaseTag": "v1.29.0",
       "targets": {
         "x86_64-pc-windows-msvc": {
-          "asset": "dcc-cua-1.25.0-x86_64-pc-windows-msvc.zip",
-          "archiveSha256": "371223dcbfbfaa47dfd4eea7960ada3d65fc61f1e94641ce6aa5f4782638e455",
+          "asset": "dcc-cua-1.29.0-x86_64-pc-windows-msvc.zip",
+          "archiveSha256": "68d9aff444ca1d739aba1067108e1831b10e420bc796ad29705a55a991d62d76",
           "archiveMember": "dcc-cua.exe",
-          "sha256": "bd945dd27b0db28422e710f4654c45e6fc6911ecff5e20517de6abba23420c21"
+          "sha256": "3dce95b07d4154ef5904b92b1561a9c8ebd3cea44870ec3ce4e9639e685ae9eb"
         },
         "aarch64-apple-darwin": {
-          "asset": "dcc-cua-1.25.0-aarch64-apple-darwin.tar.gz",
-          "archiveSha256": "3afcfc25521af6e004e434cd0368498dc2c5dea09483fb84bad764b9411a2566",
+          "asset": "dcc-cua-1.29.0-aarch64-apple-darwin.tar.gz",
+          "archiveSha256": "d76740cbac6f5e54493d19e4cde0c4972528f4dac8623d8d7d8b29103aece9b6",
           "archiveMember": "dcc-cua",
-          "sha256": "2c10973672fcc6db5b6ca8f4c38ae87ee986cd2416588ca9ff7b17444b559026"
+          "sha256": "96d94505eb29e3aaf24475ed748efde17feeee9571f43ea19e7c575007f809ff"
         },
         "x86_64-apple-darwin": {
-          "asset": "dcc-cua-1.25.0-x86_64-apple-darwin.tar.gz",
-          "archiveSha256": "de520795817f6d74aea0c08a92c583d28a3058ae788470094987a6e1b5aa8df1",
+          "asset": "dcc-cua-1.29.0-x86_64-apple-darwin.tar.gz",
+          "archiveSha256": "f652666a85f6e411a84a46c76f3121c25b115910893e072bacba5b631f8f3d08",
           "archiveMember": "dcc-cua",
-          "sha256": "433bf2ef963bedec963613078fa4e860776d273eafa364fc576f953d0472d437"
+          "sha256": "419fa5a4316a72b8e483ef9acfdc0286e307b5e901ac7005786cec887fddb143"
         },
         "x86_64-unknown-linux-gnu": {
-          "asset": "dcc-cua-1.25.0-x86_64-unknown-linux-gnu.tar.gz",
-          "archiveSha256": "c96b560258e1b6a3979ee065b609ef0a9087e5529c36247de9409f6bf6eec591",
+          "asset": "dcc-cua-1.29.0-x86_64-unknown-linux-gnu.tar.gz",
+          "archiveSha256": "cba03034f561f5d879a9b6a8db780c127398fa630dbde0231bd60d4c6317f1be",
           "archiveMember": "dcc-cua",
-          "sha256": "c96f809675d093618fd3007bc91247608b18d5ac9d95b967a9d375cc6c4e0cf8"
+          "sha256": "8ae2e2ebdc39d654dfc135a2e4cb0a31e91a543c25ed98cf4914c622a094ee84"
         }
       }
     }
