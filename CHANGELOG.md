@@ -2,6 +2,14 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.9](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.8...v0.1.9) (2026-12-15)
+
+
+### Features
+
+* **desktop:** add 60 FPS live DCC viewports, reused swarm overlay, HTML report preview, and AI-native UI audit ([#76](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/76)) ([88e35e0](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/88e35e093efe7ee4063fbacc78f662e9bccfcd6d))
+* **desktop:** unify DCC discovery, global gateway worker hierarchy, dcc-cua sync, and canonical @auroraview/agent-ui v0.3.0 ([#79](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/79)) ([5673680](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/56736800fca316a3fbbe9584e46431608249082d))
+
 ## [0.1.8](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.7...v0.1.8) (2026-12-13)
 
 
