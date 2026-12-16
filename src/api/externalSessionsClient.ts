@@ -245,7 +245,7 @@ export function resolveContinuePlanLocal(
   const sameEngine = tgtCanon === srcCanon;
   const supportsResume =
     canNativeResume ??
-    ['codex', 'claude-code', 'codebuddy', 'workbuddy', 'dsh'].includes(srcCanon);
+    ['codex', 'claude-code', 'codebuddy', 'workbuddy'].includes(srcCanon);
 
   if (sameEngine && supportsResume) {
     return {

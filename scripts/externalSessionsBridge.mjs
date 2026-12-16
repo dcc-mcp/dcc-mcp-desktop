@@ -116,12 +116,12 @@ const PROVIDERS = [
     icon_id: 'GrokBot',
     data_roots: ['.grokbot', '.grok'],
     capabilities: {
-      can_list: true,
-      can_read: true,
-      can_search: true,
-      can_digest: true,
+      can_list: false,
+      can_read: false,
+      can_search: false,
+      can_digest: false,
       can_native_resume: false,
-      can_fork: true,
+      can_fork: false,
       native_resume_mode: 'fork_only',
     },
   },
@@ -132,13 +132,13 @@ const PROVIDERS = [
     icon_id: 'DeepSeek',
     data_roots: ['.dsh/sessions', '.dsh'],
     capabilities: {
-      can_list: true,
-      can_read: true,
-      can_search: true,
-      can_digest: true,
-      can_native_resume: true,
-      can_fork: true,
-      native_resume_mode: 'cli_resume',
+      can_list: false,
+      can_read: false,
+      can_search: false,
+      can_digest: false,
+      can_native_resume: false,
+      can_fork: false,
+      native_resume_mode: 'fork_only',
     },
   },
 ];
@@ -234,27 +234,98 @@ function collectRecentJsonl(root, maxDepth, out = []) {
   return out;
 }
 
-function readBoundedJsonl(filePath, loadMessages = false) {
-  const st = fs.statSync(filePath);
-  const size = st.size;
-  const maxWhole = loadMessages ? 3 * 1024 * 1024 : 256 * 1024;
-  if (size <= maxWhole) {
-    return { mtimeMs: st.mtimeMs, raw: fs.readFileSync(filePath, 'utf8') };
+function makeHttpError(statusCode, message) {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  return err;
+}
+
+function getProviderRoot(home, canon) {
+  switch (canon) {
+    case 'codex':
+      return path.join(home, '.codex', 'sessions');
+    case 'claude-code':
+      return path.join(home, '.claude', 'projects');
+    case 'antigravity':
+      return path.join(home, '.gemini', 'antigravity', 'brain');
+    case 'codebuddy':
+      return path.join(home, '.codebuddy', 'projects');
+    case 'workbuddy':
+      return path.join(home, '.workbuddy', 'projects');
+    case 'openmausbot':
+      return path.join(home, '.openmausbot');
+    default:
+      return null;
   }
-  const headLen = loadMessages ? 96 * 1024 : 192 * 1024;
+}
+
+export function resolveConfinedRegularFile(candidatePath, rootDir, requiredExt = '.jsonl') {
+  if (!candidatePath || !rootDir) return null;
+  let rootReal;
+  let fileReal;
+  try {
+    rootReal = fs.realpathSync(rootDir);
+    fileReal = fs.realpathSync(candidatePath);
+  } catch {
+    return null;
+  }
+  const cmpRoot = process.platform === 'win32' ? rootReal.toLowerCase() : rootReal;
+  const cmpFile = process.platform === 'win32' ? fileReal.toLowerCase() : fileReal;
+  const rel = path.relative(cmpRoot, cmpFile);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return null;
+  }
+  try {
+    const st = fs.statSync(fileReal);
+    if (!st.isFile()) return null;
+  } catch {
+    return null;
+  }
+  if (requiredExt && !fileReal.toLowerCase().endsWith(requiredExt.toLowerCase())) {
+    return null;
+  }
+  return fileReal;
+}
+
+function readExactBytes(fd, byteCount, position) {
+  const buf = Buffer.alloc(byteCount);
+  let offset = 0;
+  while (offset < byteCount) {
+    const n = fs.readSync(fd, buf, offset, byteCount - offset, position + offset);
+    if (n <= 0) break;
+    offset += n;
+  }
+  return buf.subarray(0, offset);
+}
+
+export function readBoundedJsonl(filePath, loadMessages = false) {
+  const preStat = fs.statSync(filePath);
+  if (!preStat.isFile()) {
+    throw makeHttpError(400, 'session transcript must be a regular file');
+  }
+  const maxWhole = loadMessages ? 3 * 1024 * 1024 : 256 * 1024;
+  // Keep detail header window at least as large as listing window (192 KiB).
+  const headLen = 192 * 1024;
   const tailLen = loadMessages ? 3 * 1024 * 1024 : 64 * 1024;
   const fd = fs.openSync(filePath, 'r');
   try {
-    const headBuf = Buffer.alloc(Math.min(headLen, size));
-    const hRead = fs.readSync(fd, headBuf, 0, headBuf.length, 0);
-    let headStr = headBuf.subarray(0, hRead).toString('utf8');
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) {
+      throw makeHttpError(400, 'session transcript must be a regular file');
+    }
+    const size = st.size;
+    if (size <= maxWhole) {
+      const whole = readExactBytes(fd, size, 0);
+      return { mtimeMs: st.mtimeMs, raw: whole.toString('utf8') };
+    }
+    const headBytes = Math.min(headLen, size);
+    let headStr = readExactBytes(fd, headBytes, 0).toString('utf8');
     const lastNl = headStr.lastIndexOf('\n');
     if (lastNl > 0) headStr = headStr.slice(0, lastNl);
 
     const tailOffset = Math.max(0, size - tailLen);
-    const tailBuf = Buffer.alloc(size - tailOffset);
-    const tRead = fs.readSync(fd, tailBuf, 0, tailBuf.length, tailOffset);
-    let tailStr = tailBuf.subarray(0, tRead).toString('utf8');
+    const tailBytes = Math.min(tailLen, size - tailOffset);
+    let tailStr = readExactBytes(fd, tailBytes, tailOffset).toString('utf8');
     const firstNl = tailStr.indexOf('\n');
     if (firstNl >= 0) tailStr = tailStr.slice(firstNl + 1);
 
@@ -620,13 +691,110 @@ export function listExternalProviders() {
     contract_version: 'cuemesh.external-sessions.v1',
     providers: PROVIDERS.map((p) => ({
       ...p,
-      available: p.data_roots.some((rel) => fs.existsSync(path.join(home, rel))),
+      available:
+        Boolean(p.capabilities.can_list) &&
+        p.data_roots.some((rel) => fs.existsSync(path.join(home, rel))),
     })),
   };
 }
 
 let cachedAllSessions = null;
 let cachedAllAt = 0;
+
+async function discoverProviderSessions(home, canon, perSource = 12) {
+  const collected = [];
+  if (canon === 'codex') {
+    const codexRoot = path.join(home, '.codex');
+    const codexIdx = loadCodexIndex(codexRoot);
+    const codexFiles = collectRecentJsonl(path.join(codexRoot, 'sessions'), 4).sort(
+      (a, b) => b.mtimeMs - a.mtimeMs,
+    );
+    let n = 0;
+    for (const f of codexFiles.slice(0, perSource * 2)) {
+      const parsed = parseCodexFile(f.path, codexIdx, false);
+      if (parsed) {
+        collected.push(parsed.session);
+        if (++n >= perSource) break;
+      }
+    }
+    return collected;
+  }
+  if (canon === 'claude-code') {
+    const claudeFiles = collectRecentJsonl(path.join(home, '.claude', 'projects'), 3).sort(
+      (a, b) => b.mtimeMs - a.mtimeMs,
+    );
+    let n = 0;
+    for (const f of claudeFiles.slice(0, perSource * 2)) {
+      const parsed = parseClaudeFile(f.path, false);
+      if (parsed) {
+        collected.push(parsed.session);
+        if (++n >= perSource) break;
+      }
+    }
+    return collected;
+  }
+  if (canon === 'antigravity') {
+    const agyRoot = path.join(home, '.gemini', 'antigravity', 'brain');
+    if (fs.existsSync(agyRoot)) {
+      const agyFiles = [];
+      try {
+        for (const ent of fs.readdirSync(agyRoot, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue;
+          const t = path.join(agyRoot, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
+          if (fs.existsSync(t)) {
+            try {
+              const st = fs.statSync(t);
+              if (st.isFile()) agyFiles.push({ mtimeMs: st.mtimeMs, id: ent.name, path: t });
+            } catch {}
+          }
+        }
+      } catch {}
+      agyFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      let n = 0;
+      for (const f of agyFiles.slice(0, perSource * 2)) {
+        const parsed = parseAntigravityFile(f.path, f.id, false);
+        if (parsed) {
+          collected.push(parsed.session);
+          if (++n >= perSource) break;
+        }
+      }
+    }
+    return collected;
+  }
+  if (canon === 'codebuddy') {
+    const cbFiles = collectRecentJsonl(path.join(home, '.codebuddy', 'projects'), 3).sort(
+      (a, b) => b.mtimeMs - a.mtimeMs,
+    );
+    let n = 0;
+    for (const f of cbFiles.slice(0, perSource * 3)) {
+      const parsed = parseBuddyJsonlFile(f.path, 'codebuddy', 'CodeBuddy', null, false);
+      if (parsed) {
+        collected.push(parsed.session);
+        if (++n >= perSource) break;
+      }
+    }
+    return collected;
+  }
+  if (canon === 'workbuddy') {
+    const wbIndex = await loadWorkbuddyTitleIndex(home);
+    const wbFiles = collectRecentJsonl(path.join(home, '.workbuddy', 'projects'), 3).sort(
+      (a, b) => b.mtimeMs - a.mtimeMs,
+    );
+    let n = 0;
+    for (const f of wbFiles.slice(0, perSource * 3)) {
+      const parsed = parseBuddyJsonlFile(f.path, 'workbuddy', 'WorkBuddy', wbIndex, false);
+      if (parsed) {
+        collected.push(parsed.session);
+        if (++n >= perSource) break;
+      }
+    }
+    return collected;
+  }
+  if (canon === 'openmausbot') {
+    return listOpenMausBotSessions(home, Math.min(perSource, 60));
+  }
+  return collected;
+}
 
 export async function listLiveExternalSessions(opts = 36) {
   const params = typeof opts === 'number' ? { limit: opts } : (opts || {});
@@ -641,67 +809,14 @@ export async function listLiveExternalSessions(opts = 36) {
   } else {
     const home = os.homedir();
     const perSource = 12;
-    const collected = [];
-
-    // 1. Codex
-    const codexRoot = path.join(home, '.codex');
-    const codexIdx = loadCodexIndex(codexRoot);
-    const codexFiles = collectRecentJsonl(path.join(codexRoot, 'sessions'), 4).sort((a, b) => b.mtimeMs - a.mtimeMs);
-    let n = 0;
-    for (const f of codexFiles.slice(0, perSource * 2)) {
-      const parsed = parseCodexFile(f.path, codexIdx, false);
-      if (parsed) { collected.push(parsed.session); if (++n >= perSource) break; }
-    }
-
-    // 2. Claude Code
-    const claudeFiles = collectRecentJsonl(path.join(home, '.claude', 'projects'), 3).sort((a, b) => b.mtimeMs - a.mtimeMs);
-    n = 0;
-    for (const f of claudeFiles.slice(0, perSource * 2)) {
-      const parsed = parseClaudeFile(f.path, false);
-      if (parsed) { collected.push(parsed.session); if (++n >= perSource) break; }
-    }
-
-    // 3. Antigravity
-    const agyRoot = path.join(home, '.gemini', 'antigravity', 'brain');
-    if (fs.existsSync(agyRoot)) {
-      const agyFiles = [];
-      try {
-        for (const ent of fs.readdirSync(agyRoot, { withFileTypes: true })) {
-          if (!ent.isDirectory()) continue;
-          const t = path.join(agyRoot, ent.name, '.system_generated', 'logs', 'transcript.jsonl');
-          if (fs.existsSync(t)) {
-            try { agyFiles.push({ mtimeMs: fs.statSync(t).mtimeMs, id: ent.name, path: t }); } catch {}
-          }
-        }
-      } catch {}
-      agyFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
-      n = 0;
-      for (const f of agyFiles.slice(0, perSource * 2)) {
-        const parsed = parseAntigravityFile(f.path, f.id, false);
-        if (parsed) { collected.push(parsed.session); if (++n >= perSource) break; }
-      }
-    }
-
-    // 4. CodeBuddy
-    const cbFiles = collectRecentJsonl(path.join(home, '.codebuddy', 'projects'), 3).sort((a, b) => b.mtimeMs - a.mtimeMs);
-    n = 0;
-    for (const f of cbFiles.slice(0, perSource * 3)) {
-      const parsed = parseBuddyJsonlFile(f.path, 'codebuddy', 'CodeBuddy', null, false);
-      if (parsed) { collected.push(parsed.session); if (++n >= perSource) break; }
-    }
-
-    // 5. WorkBuddy
-    const wbIndex = await loadWorkbuddyTitleIndex(home);
-    const wbFiles = collectRecentJsonl(path.join(home, '.workbuddy', 'projects'), 3).sort((a, b) => b.mtimeMs - a.mtimeMs);
-    n = 0;
-    for (const f of wbFiles.slice(0, perSource * 3)) {
-      const parsed = parseBuddyJsonlFile(f.path, 'workbuddy', 'WorkBuddy', wbIndex, false);
-      if (parsed) { collected.push(parsed.session); if (++n >= perSource) break; }
-    }
-
-    // 6. OpenMausBot
-    const omb = await listOpenMausBotSessions(home, 8);
-    collected.push(...omb);
+    const collected = [
+      ...(await discoverProviderSessions(home, 'codex', perSource)),
+      ...(await discoverProviderSessions(home, 'claude-code', perSource)),
+      ...(await discoverProviderSessions(home, 'antigravity', perSource)),
+      ...(await discoverProviderSessions(home, 'codebuddy', perSource)),
+      ...(await discoverProviderSessions(home, 'workbuddy', perSource)),
+      ...(await discoverProviderSessions(home, 'openmausbot', 8)),
+    ];
 
     collected.sort((a, b) => b.updated_epoch - a.updated_epoch);
     cachedAllSessions = collected;
@@ -732,18 +847,26 @@ export async function listLiveExternalSessions(opts = 36) {
   return { generated_at: new Date().toISOString(), sessions: trimmed, counts };
 }
 
-export async function readLiveExternalSession(source, externalId, filePath) {
+export async function readLiveExternalSession(source, externalId, _filePath) {
   const canon = canonicalSource(source);
+  const cleanId = String(externalId || '').trim();
+  if (!cleanId) {
+    throw makeHttpError(400, 'missing external_id');
+  }
+  const provider = PROVIDERS.find((p) => p.id === canon);
+  if (!provider || !provider.capabilities.can_read) {
+    throw makeHttpError(400, `unsupported source: ${source}`);
+  }
   const home = os.homedir();
   if (canon === 'openmausbot') {
     const list = await listOpenMausBotSessions(home, 60);
-    const hit = list.find((s) => s.external_id === externalId);
-    if (!hit) throw new Error('openmausbot session not found');
+    const hit = list.find((s) => s.external_id === cleanId);
+    if (!hit) throw makeHttpError(404, 'openmausbot session not found');
     return {
       session: hit,
       messages: [
         {
-          id: `openmausbot-meta-${externalId}`,
+          id: `openmausbot-meta-${cleanId}`,
           role: 'assistant',
           text: `OpenMausBot 线程：**${hit.title}**\n\n（只读索引自本地 \`registry.db\`，支持跨端分叉继续或通过 \`@\` 引用到主对话。）`,
           timestamp: hit.updated_at,
@@ -752,19 +875,49 @@ export async function readLiveExternalSession(source, externalId, filePath) {
       ],
     };
   }
-  if (!filePath || !fs.existsSync(filePath)) {
-    throw new Error('external session file not found');
+
+  const providerRoot = getProviderRoot(home, canon);
+  if (!providerRoot || !fs.existsSync(providerRoot)) {
+    throw makeHttpError(404, 'external session not found');
   }
+
+  // Strictly resolve against server-side indexed transcripts rather than trusting client file_path.
+  let indexed =
+    Array.isArray(cachedAllSessions)
+      ? cachedAllSessions.find(
+          (s) => canonicalSource(s.source) === canon && s.external_id === cleanId,
+        )
+      : null;
+
+  if (!indexed) {
+    const scanned = await discoverProviderSessions(home, canon, 120);
+    indexed = scanned.find((s) => s.external_id === cleanId) || null;
+  }
+
+  if (!indexed || !indexed.file_path) {
+    throw makeHttpError(404, 'external session not found');
+  }
+
+  const confinedPath = resolveConfinedRegularFile(indexed.file_path, providerRoot, '.jsonl');
+  if (!confinedPath) {
+    throw makeHttpError(403, 'external session path outside provider root');
+  }
+
   let parsed = null;
-  if (canon === 'claude-code') parsed = parseClaudeFile(filePath, true);
-  else if (canon === 'codex') parsed = parseCodexFile(filePath, loadCodexIndex(path.join(home, '.codex')), true);
-  else if (canon === 'antigravity') parsed = parseAntigravityFile(filePath, externalId, true);
-  else if (canon === 'codebuddy') parsed = parseBuddyJsonlFile(filePath, 'codebuddy', 'CodeBuddy', null, true);
-  else if (canon === 'workbuddy') {
+  if (canon === 'claude-code') parsed = parseClaudeFile(confinedPath, true);
+  else if (canon === 'codex') {
+    parsed = parseCodexFile(confinedPath, loadCodexIndex(path.join(home, '.codex')), true);
+  } else if (canon === 'antigravity') {
+    parsed = parseAntigravityFile(confinedPath, cleanId, true);
+  } else if (canon === 'codebuddy') {
+    parsed = parseBuddyJsonlFile(confinedPath, 'codebuddy', 'CodeBuddy', null, true);
+  } else if (canon === 'workbuddy') {
     const wbIndex = await loadWorkbuddyTitleIndex(home);
-    parsed = parseBuddyJsonlFile(filePath, 'workbuddy', 'WorkBuddy', wbIndex, true);
+    parsed = parseBuddyJsonlFile(confinedPath, 'workbuddy', 'WorkBuddy', wbIndex, true);
   }
-  if (!parsed) throw new Error('unable to parse external session');
+  if (!parsed || parsed.session.external_id !== cleanId) {
+    throw makeHttpError(404, 'unable to parse external session');
+  }
   return {
     session: parsed.session,
     messages: parsed.messages.slice(-80),

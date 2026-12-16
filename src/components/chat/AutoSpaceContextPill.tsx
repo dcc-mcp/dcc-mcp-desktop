@@ -85,10 +85,15 @@ export function AutoSpaceContextPill({
       cleanDir.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() ||
       '';
     setCustomSpaceLabel(label);
-    setDraftProjectContext({ projectDir: cleanDir, gitBranch: effectiveBranch || '' });
-    void updateActiveThreadProject({ projectDir: cleanDir, gitBranch: effectiveBranch || '' }).catch(
-      () => undefined,
-    );
+    const branchDirChanged = cleanDir !== effectiveDir;
+    const worktreeInvalidated = cleanDir !== boundProjectDir.trim() || !cleanDir;
+    const nextPatch = {
+      projectDir: cleanDir,
+      gitBranch: branchDirChanged || !cleanDir ? '' : effectiveBranch || '',
+      ...(worktreeInvalidated ? { worktreePath: '' } : {}),
+    };
+    setDraftProjectContext(nextPatch);
+    void updateActiveThreadProject(nextPatch).catch(() => undefined);
     setEditing(false);
     showToast(label ? `已关联空间：${label}` : '已回到纯对话模式');
   };
@@ -99,8 +104,10 @@ export function AutoSpaceContextPill({
     }
     setAutoResult(null);
     setCustomSpaceLabel('');
-    setDraftProjectContext({ projectDir: '', gitBranch: '' });
-    void updateActiveThreadProject({ projectDir: '', gitBranch: '' }).catch(() => undefined);
+    setDraftProjectContext({ projectDir: '', gitBranch: '', worktreePath: '' });
+    void updateActiveThreadProject({ projectDir: '', gitBranch: '', worktreePath: '' }).catch(
+      () => undefined,
+    );
     setEditing(false);
   };
 

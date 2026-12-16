@@ -59,7 +59,7 @@ async function runHidden(bin, args, timeoutMs = 20000) {
 }
 
 function readHookMode(stateDir) {
-  const explicit = process.env.ASSAY_HOOK_MODE_FILE;
+  const explicit = (process.env.ASSAY_HOOK_MODE_FILE || '').trim();
   const target = explicit || (stateDir ? path.join(stateDir, 'hook-mode.txt') : null);
   if (target && fs.existsSync(target)) {
     const raw = fs.readFileSync(target, 'utf8').trim().toLowerCase();
@@ -71,17 +71,37 @@ function readHookMode(stateDir) {
 function writeHookMode(stateDir, mode) {
   const normalized = String(mode || '').trim().toLowerCase();
   if (!['enforce', 'observe', 'disabled'].includes(normalized)) {
-    throw new Error(`invalid hook mode '${mode}'`);
+    const err = new Error(`invalid hook mode '${mode}'`);
+    err.statusCode = 400;
+    throw err;
   }
-  const target =
-    process.env.ASSAY_HOOK_MODE_FILE ||
-    (stateDir ? path.join(stateDir, 'hook-mode.txt') : null);
+  const explicit = (process.env.ASSAY_HOOK_MODE_FILE || '').trim();
+  const target = explicit || (stateDir ? path.join(stateDir, 'hook-mode.txt') : null);
   if (!target) {
     throw new Error('unable to locate Assay state directory for hook-mode.txt');
   }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, `${normalized}\n`, 'utf8');
   return { ok: true, hook_mode: normalized, path: target };
+}
+
+export function isValidTokensSummary(val) {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false;
+  if (!Array.isArray(val.windows)) return false;
+  for (const w of val.windows) {
+    if (!w || typeof w !== 'object' || Array.isArray(w)) return false;
+  }
+  if (!val.totals || typeof val.totals !== 'object' || Array.isArray(val.totals)) return false;
+  if (typeof val.totals.total_tokens !== 'number' || !Number.isFinite(val.totals.total_tokens)) {
+    return false;
+  }
+  for (const key of ['by_plane', 'by_runtime', 'by_model', 'per_task']) {
+    const field = val[key];
+    if (field !== undefined && field !== null && (typeof field !== 'object' || Array.isArray(field))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function loadGuardrailStats(stateDir) {
@@ -223,7 +243,7 @@ function loadGuardrailStats(stateDir) {
   };
 }
 
-function classifyPrNode(node) {
+export function classifyPrNode(node) {
   const rawState = String(node.state || 'OPEN').toUpperCase();
   const isDraft = Boolean(node.isDraft);
   const mergeable = String(node.mergeable || 'UNKNOWN');
@@ -234,32 +254,34 @@ function classifyPrNode(node) {
   let checksPending = 0;
   const checks = [];
 
-  const contexts =
-    node?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes || [];
+  const rollup = node?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+  const contexts = rollup?.contexts?.nodes || [];
   for (const ctx of contexts) {
     checksTotal += 1;
     const name = String(ctx.name || ctx.context || 'check');
     const detailsUrl = String(ctx.detailsUrl || ctx.targetUrl || '');
     const conclusion = String(ctx.conclusion || ctx.state || '').toUpperCase();
     const status = String(ctx.status || '').toUpperCase();
-    let bucket = 'passed';
-    if (['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(conclusion)) {
+    const isActiveStatus = ['IN_PROGRESS', 'QUEUED', 'PENDING', 'WAITING', 'REQUESTED'].includes(
+      status,
+    );
+    let bucket = 'pending';
+    if (isActiveStatus) {
+      checksPending += 1;
+      bucket = 'pending';
+    } else if (['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(conclusion)) {
       checksPassed += 1;
       bucket = 'passed';
     } else if (
-      ['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(conclusion)
+      ['FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'CANCELLED'].includes(
+        conclusion,
+      )
     ) {
       checksFailed += 1;
       bucket = 'failed';
-    } else if (
-      ['IN_PROGRESS', 'QUEUED', 'PENDING', 'WAITING'].includes(status) ||
-      ['PENDING', 'EXPECTED', ''].includes(conclusion)
-    ) {
+    } else {
       checksPending += 1;
       bucket = 'pending';
-    } else {
-      checksPassed += 1;
-      bucket = 'passed';
     }
     checks.push({ name, bucket, status, conclusion, details_url: detailsUrl });
   }
@@ -292,14 +314,23 @@ function classifyPrNode(node) {
     (t) => t && t.isResolved === false,
   ).length;
 
+  const threadsIncomplete = Boolean(node?.reviewThreads?.pageInfo?.hasNextPage);
+  const checksIncomplete = Boolean(rollup?.contexts?.pageInfo?.hasNextPage);
+  const rollupState = String(rollup?.state || '').toUpperCase();
+
   let normalizedState = 'open_ready';
   if (rawState === 'MERGED') normalizedState = 'merged';
   else if (rawState === 'CLOSED') normalizedState = 'closed';
   else if (isDraft) normalizedState = 'draft';
   else if (mergeable === 'CONFLICTING') normalizedState = 'conflicting';
-  else if (checksFailed > 0) normalizedState = 'ci_failed';
-  else if (unresolvedThreads > 0) normalizedState = 'needs_thread_fix';
-  else if (checksPending > 0) normalizedState = 'ci_running';
+  else if (
+    checksFailed > 0 ||
+    (checksIncomplete && (rollupState === 'FAILURE' || rollupState === 'ERROR'))
+  ) {
+    normalizedState = 'ci_failed';
+  } else if (unresolvedThreads > 0) normalizedState = 'needs_thread_fix';
+  else if (checksPending > 0 || checksIncomplete) normalizedState = 'ci_running';
+  else if (threadsIncomplete) normalizedState = 'needs_thread_fix';
 
   const repo = node?.repository?.nameWithOwner || 'unknown/repo';
   const org = repo.split('/')[0] || 'org';
@@ -310,8 +341,12 @@ function classifyPrNode(node) {
       checksTotal > 0 ? `${checksPassed}/${checksTotal} passed · merged` : 'Merged to default branch';
   } else if (checksFailed > 0) {
     ciSummary = `${checksFailed} failed / ${checksTotal} checks`;
+  } else if (checksIncomplete) {
+    ciSummary = `${checksPassed}/${checksTotal}+ checks (incomplete)`;
   } else if (checksPending > 0) {
     ciSummary = `${checksPending} running / ${checksTotal} checks`;
+  } else if (threadsIncomplete) {
+    ciSummary = `${checksPassed}/${checksTotal} checks green · review threads incomplete`;
   } else if (checksTotal > 0) {
     ciSummary = `${checksPassed}/${checksTotal} checks green`;
   }
@@ -334,6 +369,8 @@ function classifyPrNode(node) {
     checks_total: checksTotal,
     checks_failed: checksFailed,
     checks_pending: checksPending,
+    checks_incomplete: checksIncomplete,
+    threads_incomplete: threadsIncomplete,
     checks,
     reviewers,
     files,
@@ -346,6 +383,107 @@ function classifyPrNode(node) {
     deletions: Number(node.deletions) || 0,
     ci_summary: ciSummary,
   };
+}
+
+async function hydrateOpenPrPages(node) {
+  if (String(node?.state || 'OPEN').toUpperCase() !== 'OPEN') return node;
+  const repo = node?.repository?.nameWithOwner;
+  const number = Number(node?.number);
+  if (!repo || !repo.includes('/') || !Number.isFinite(number)) return node;
+  const [owner, name] = repo.split('/');
+
+  let threadCursor = node?.reviewThreads?.pageInfo?.hasNextPage
+    ? node.reviewThreads.pageInfo.endCursor
+    : null;
+  const threadPageQuery = `
+query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved }
+      }
+    }
+  }
+}`;
+  for (let i = 0; i < 5 && threadCursor; i += 1) {
+    try {
+      const raw = await runHidden('gh', [
+        'api',
+        'graphql',
+        '-f',
+        `query=${threadPageQuery}`,
+        '-f',
+        `owner=${owner}`,
+        '-f',
+        `name=${name}`,
+        '-F',
+        `number=${number}`,
+        '-f',
+        `after=${threadCursor}`,
+      ]);
+      const page = JSON.parse(raw)?.data?.repository?.pullRequest?.reviewThreads;
+      if (!page) break;
+      if (Array.isArray(page.nodes) && Array.isArray(node.reviewThreads?.nodes)) {
+        node.reviewThreads.nodes.push(...page.nodes);
+      }
+      node.reviewThreads.pageInfo = page.pageInfo || { hasNextPage: false };
+      threadCursor = page.pageInfo?.hasNextPage ? page.pageInfo.endCursor : null;
+    } catch {
+      break;
+    }
+  }
+
+  const rollup = node?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+  let checkCursor = rollup?.contexts?.pageInfo?.hasNextPage
+    ? rollup.contexts.pageInfo.endCursor
+    : null;
+  const checkPageQuery = `
+query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(last: 1) {
+        nodes { commit { statusCheckRollup { contexts(first: 100, after: $after) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            ... on CheckRun { name conclusion status detailsUrl }
+            ... on StatusContext { context state targetUrl }
+          }
+        } } } }
+      }
+    }
+  }
+}`;
+  for (let i = 0; i < 5 && checkCursor; i += 1) {
+    try {
+      const raw = await runHidden('gh', [
+        'api',
+        'graphql',
+        '-f',
+        `query=${checkPageQuery}`,
+        '-f',
+        `owner=${owner}`,
+        '-f',
+        `name=${name}`,
+        '-F',
+        `number=${number}`,
+        '-f',
+        `after=${checkCursor}`,
+      ]);
+      const page =
+        JSON.parse(raw)?.data?.repository?.pullRequest?.commits?.nodes?.[0]?.commit
+          ?.statusCheckRollup?.contexts;
+      if (!page) break;
+      if (Array.isArray(page.nodes) && Array.isArray(rollup?.contexts?.nodes)) {
+        rollup.contexts.nodes.push(...page.nodes);
+      }
+      rollup.contexts.pageInfo = page.pageInfo || { hasNextPage: false };
+      checkCursor = page.pageInfo?.hasNextPage ? page.pageInfo.endCursor : null;
+    } catch {
+      break;
+    }
+  }
+  return node;
 }
 
 let localScanCache = null;
@@ -374,9 +512,9 @@ query($openQ: String!, $mergedQ: String!) {
         latestReviews(first: 8) { nodes { state author { login } } }
         reviewRequests(first: 6) { nodes { requestedReviewer { ... on User { login } ... on Team { name } } } }
         files(first: 25) { nodes { path additions deletions changeType } }
-        reviewThreads(first: 20) { nodes { isResolved } }
+        reviewThreads(first: 100) { pageInfo { hasNextPage endCursor } nodes { isResolved } }
         commits(last: 1) {
-          nodes { commit { statusCheckRollup { contexts(first: 30) { nodes {
+          nodes { commit { statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage endCursor } nodes {
             ... on CheckRun { name conclusion status detailsUrl }
             ... on StatusContext { context state targetUrl }
           } } } } }
@@ -418,6 +556,11 @@ query($openQ: String!, $mergedQ: String!) {
   const parsed = JSON.parse(raw);
   const openNodes = parsed?.data?.openPrs?.nodes || [];
   const mergedNodes = parsed?.data?.mergedPrs?.nodes || [];
+  for (const node of openNodes) {
+    if (node && typeof node.number === 'number') {
+      await hydrateOpenPrPages(node);
+    }
+  }
   const items = [...openNodes, ...mergedNodes]
     .filter((n) => n && typeof n.number === 'number')
     .map(classifyPrNode)
@@ -456,7 +599,10 @@ async function buildSnapshot(projectDir, includeLocal = true, forceRefresh = fal
           '--format',
           'json',
         ]);
-        platformTokens = JSON.parse(raw);
+        const candidate = JSON.parse(raw);
+        if (isValidTokensSummary(candidate)) {
+          platformTokens = candidate;
+        }
       } catch {
         platformTokens = null;
       }
@@ -465,7 +611,10 @@ async function buildSnapshot(projectDir, includeLocal = true, forceRefresh = fal
       const summaryFile = path.join(stateDir, 'tokens-summary.json');
       if (fs.existsSync(summaryFile)) {
         try {
-          platformTokens = JSON.parse(fs.readFileSync(summaryFile, 'utf8'));
+          const candidate = JSON.parse(fs.readFileSync(summaryFile, 'utf8'));
+          if (isValidTokensSummary(candidate)) {
+            platformTokens = candidate;
+          }
         } catch {
           platformTokens = null;
         }
@@ -484,8 +633,11 @@ async function buildSnapshot(projectDir, includeLocal = true, forceRefresh = fal
           ['tokens', 'scan', '--since', '48h', '--format', 'json'],
           25000,
         );
-        localTokens = JSON.parse(raw);
-        localScanCache = { ts: Date.now(), data: localTokens };
+        const candidate = JSON.parse(raw);
+        if (isValidTokensSummary(candidate)) {
+          localTokens = candidate;
+          localScanCache = { ts: Date.now(), data: localTokens };
+        }
       } catch {
         localTokens = null;
       }
@@ -517,6 +669,104 @@ async function buildSnapshot(projectDir, includeLocal = true, forceRefresh = fal
   };
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function parseLoopbackHost(rawHost) {
+  if (typeof rawHost !== 'string') return null;
+  const trimmed = rawHost.trim().toLowerCase();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('[')) {
+    const m = trimmed.match(/^(\[::1\])(?::(\d{1,5}))?$/);
+    if (!m) return null;
+    const port = m[2] ? Number(m[2]) : null;
+    if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) return null;
+    return { hostname: m[1], port, host: trimmed };
+  }
+  const m = trimmed.match(/^([a-z0-9.-]+)(?::(\d{1,5}))?$/);
+  if (!m) return null;
+  const hostname = m[1];
+  if (!LOOPBACK_HOSTS.has(hostname)) return null;
+  const port = m[2] ? Number(m[2]) : null;
+  if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) return null;
+  return { hostname, port, host: trimmed };
+}
+
+export function validateBridgeRequest(req) {
+  const headers = req?.headers || {};
+  const parsedHost = parseLoopbackHost(headers.host);
+  if (!parsedHost) {
+    return { ok: false, status: 403, error: 'forbidden host' };
+  }
+
+  const secFetchSite =
+    typeof headers['sec-fetch-site'] === 'string'
+      ? headers['sec-fetch-site'].trim().toLowerCase()
+      : '';
+  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    return { ok: false, status: 403, error: 'cross-site request rejected' };
+  }
+
+  const rawOrigin = typeof headers.origin === 'string' ? headers.origin.trim() : '';
+  if (rawOrigin) {
+    let originUrl;
+    try {
+      originUrl = new URL(rawOrigin);
+    } catch {
+      return { ok: false, status: 403, error: 'invalid origin' };
+    }
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') {
+      return { ok: false, status: 403, error: 'untrusted origin protocol' };
+    }
+    if (!LOOPBACK_HOSTS.has(originUrl.hostname.toLowerCase())) {
+      return { ok: false, status: 403, error: 'untrusted origin host' };
+    }
+    const defaultPort = originUrl.protocol === 'https:' ? '443' : '80';
+    const originPort = originUrl.port || defaultPort;
+    const hostPort = parsedHost.port ? String(parsedHost.port) : defaultPort;
+    if (originUrl.hostname.toLowerCase() !== parsedHost.hostname || originPort !== hostPort) {
+      return { ok: false, status: 403, error: 'cross-origin request rejected' };
+    }
+  }
+
+  const method = String(req?.method || 'GET').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (!rawOrigin) {
+      return { ok: false, status: 403, error: 'missing trusted origin' };
+    }
+    const contentType =
+      typeof headers['content-type'] === 'string' ? headers['content-type'].trim() : '';
+    if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
+      return { ok: false, status: 415, error: 'Content-Type must be application/json' };
+    }
+  }
+
+  return { ok: true, host: parsedHost };
+}
+
+async function readJsonBody(req, maxBytes = 64 * 1024) {
+  let bytes = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    bytes += buf.length;
+    if (bytes > maxBytes) {
+      const err = new Error('request body too large');
+      err.statusCode = 413;
+      throw err;
+    }
+    chunks.push(buf);
+  }
+  const body = Buffer.concat(chunks).toString('utf8').trim();
+  if (!body) return {};
+  try {
+    return JSON.parse(body);
+  } catch {
+    const err = new Error('invalid JSON body');
+    err.statusCode = 400;
+    throw err;
+  }
+}
+
 function sendJson(res, status, payload) {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -524,11 +774,16 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload));
 }
 
-function installAssayMiddleware(middlewares, projectDir) {
+export function installAssayMiddleware(middlewares, projectDir) {
   middlewares.use(async (req, res, next) => {
     const urlStr = req.url || '';
     if (!urlStr.startsWith('/__assay/') && !urlStr.startsWith('/__external/')) {
       next();
+      return;
+    }
+    const guard = validateBridgeRequest(req);
+    if (!guard.ok) {
+      sendJson(res, guard.status, { error: guard.error });
       return;
     }
     const url = new URL(urlStr, 'http://127.0.0.1');
@@ -548,34 +803,29 @@ function installAssayMiddleware(middlewares, projectDir) {
       if (url.pathname === '/__external/session' && req.method === 'GET') {
         const source = url.searchParams.get('source') || '';
         const externalId = url.searchParams.get('external_id') || '';
-        const filePath = url.searchParams.get('file_path') || '';
-        sendJson(res, 200, await readLiveExternalSession(source, externalId, filePath));
+        sendJson(res, 200, await readLiveExternalSession(source, externalId));
         return;
       }
       if (url.pathname === '/__external/digest' && req.method === 'POST') {
-        let body = '';
-        for await (const chunk of req) body += chunk;
-        const parsed = body ? JSON.parse(body) : {};
+        const parsed = await readJsonBody(req);
         sendJson(
           res,
           200,
           await buildExternalSessionDigest(
             parsed.source || '',
             parsed.external_id || '',
-            parsed.file_path || '',
+            '',
             Number(parsed.max_chars) || 4200,
           ),
         );
         return;
       }
       if (url.pathname === '/__external/continue' && req.method === 'POST') {
-        let body = '';
-        for await (const chunk of req) body += chunk;
-        const parsed = body ? JSON.parse(body) : {};
+        const parsed = await readJsonBody(req);
         const digestPayload = await buildExternalSessionDigest(
           parsed.source || '',
           parsed.external_id || '',
-          parsed.file_path || '',
+          '',
           4200,
         );
         const plan = resolveContinuePlan(
@@ -587,9 +837,7 @@ function installAssayMiddleware(middlewares, projectDir) {
         return;
       }
       if (url.pathname === '/__external/resolve-context' && req.method === 'POST') {
-        let body = '';
-        for await (const chunk of req) body += chunk;
-        const parsed = body ? JSON.parse(body) : {};
+        const parsed = await readJsonBody(req);
         sendJson(
           res,
           200,
@@ -611,9 +859,7 @@ function installAssayMiddleware(middlewares, projectDir) {
         return;
       }
       if (url.pathname === '/__assay/hook-mode' && req.method === 'POST') {
-        let body = '';
-        for await (const chunk of req) body += chunk;
-        const parsed = body ? JSON.parse(body) : {};
+        const parsed = await readJsonBody(req);
         const stateDir = resolveStateDir(projectDir);
         const result = writeHookMode(stateDir, parsed.mode);
         sendJson(res, 200, result);
@@ -621,7 +867,8 @@ function installAssayMiddleware(middlewares, projectDir) {
       }
       sendJson(res, 404, { error: 'unknown assay endpoint' });
     } catch (err) {
-      sendJson(res, 500, { error: String(err?.message || err) });
+      const status = Number.isInteger(err?.statusCode) ? err.statusCode : 500;
+      sendJson(res, status, { error: String(err?.message || err) });
     }
   });
 }

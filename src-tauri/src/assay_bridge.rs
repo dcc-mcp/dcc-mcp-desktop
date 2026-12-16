@@ -91,9 +91,9 @@ fn resolve_state_dir() -> Option<PathBuf> {
 
 fn resolve_hook_mode_path() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("ASSAY_HOOK_MODE_FILE") {
-        let p = PathBuf::from(path.trim());
-        if p.parent().is_some_and(Path::is_dir) {
-            return Some(p);
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
         }
     }
     resolve_state_dir().map(|dir| dir.join("hook-mode.txt"))
@@ -348,7 +348,7 @@ fn load_guardrail_stats(state_dir: Option<&Path>) -> AssayGuardrailStats {
         .into_iter()
         .map(|(rule_id, count)| RuleCount { rule_id, count })
         .collect();
-    top_rules.sort_by(|a, b| b.count.cmp(&a.count));
+    top_rules.sort_by_key(|a| std::cmp::Reverse(a.count));
     top_rules.truncate(8);
 
     // Combine recent denies (priority) + latest allows, sorted newest first.
@@ -378,6 +378,35 @@ fn load_guardrail_stats(state_dir: Option<&Path>) -> AssayGuardrailStats {
     }
 }
 
+fn is_valid_tokens_summary(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+    let Some(windows) = obj.get("windows").and_then(Value::as_array) else {
+        return false;
+    };
+    if !windows.iter().all(Value::is_object) {
+        return false;
+    }
+    let Some(totals) = obj.get("totals").and_then(Value::as_object) else {
+        return false;
+    };
+    if !totals
+        .get("total_tokens")
+        .is_some_and(|n| n.as_f64().is_some_and(f64::is_finite))
+    {
+        return false;
+    }
+    for key in ["by_plane", "by_runtime", "by_model", "per_task"] {
+        if let Some(field) = obj.get(key) {
+            if !field.is_null() && !field.is_object() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn load_platform_tokens(assay_bin: &str, state_dir: Option<&Path>) -> Option<Value> {
     if let Some(dir) = state_dir {
         let cache_file = dir.join("assay-tokens-cache.json");
@@ -394,7 +423,9 @@ fn load_platform_tokens(assay_bin: &str, state_dir: Option<&Path>) -> Option<Val
                 ],
             ) {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&out) {
-                    return Some(parsed);
+                    if is_valid_tokens_summary(&parsed) {
+                        return Some(parsed);
+                    }
                 }
             }
         }
@@ -402,7 +433,9 @@ fn load_platform_tokens(assay_bin: &str, state_dir: Option<&Path>) -> Option<Val
         if summary_file.is_file() {
             if let Ok(raw) = std::fs::read_to_string(&summary_file) {
                 if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-                    return Some(parsed);
+                    if is_valid_tokens_summary(&parsed) {
+                        return Some(parsed);
+                    }
                 }
             }
         }
@@ -435,6 +468,9 @@ fn load_local_scan_tokens(assay_bin: &str, force_refresh: bool) -> Option<Value>
     )
     .ok()?;
     let parsed = serde_json::from_str::<Value>(&out).ok()?;
+    if !is_valid_tokens_summary(&parsed) {
+        return None;
+    }
     if let Ok(mut guard) = lock.lock() {
         *guard = Some(CachedValue {
             fetched_at: Instant::now(),
@@ -499,8 +535,10 @@ pub fn set_assay_hook_mode(mode: String) -> Result<Value, String> {
     let path = resolve_hook_mode_path()
         .ok_or_else(|| "unable to locate Assay state directory for hook-mode.txt".to_string())?;
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to prepare hook mode directory: {err}"))?;
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| format!("failed to prepare hook mode directory: {err}"))?;
+        }
     }
     std::fs::write(&path, format!("{normalized}\n"))
         .map_err(|err| format!("failed to persist hook mode: {err}"))?;
@@ -562,26 +600,28 @@ fn classify_pr_node(node: &Value) -> Value {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_ascii_uppercase();
-            let bucket = match conclusion.as_str() {
-                "SUCCESS" | "NEUTRAL" | "SKIPPED" => {
-                    checks_passed += 1;
-                    "passed"
-                }
-                "FAILURE" | "ERROR" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
-                    checks_failed += 1;
-                    "failed"
-                }
-                _ if matches!(
-                    status.as_str(),
-                    "IN_PROGRESS" | "QUEUED" | "PENDING" | "WAITING"
-                ) || matches!(conclusion.as_str(), "PENDING" | "EXPECTED" | "") =>
-                {
-                    checks_pending += 1;
-                    "pending"
-                }
-                _ => {
-                    checks_passed += 1;
-                    "passed"
+            let is_active_status = matches!(
+                status.as_str(),
+                "IN_PROGRESS" | "QUEUED" | "PENDING" | "WAITING" | "REQUESTED"
+            );
+            let bucket = if is_active_status {
+                checks_pending += 1;
+                "pending"
+            } else {
+                match conclusion.as_str() {
+                    "SUCCESS" | "NEUTRAL" | "SKIPPED" => {
+                        checks_passed += 1;
+                        "passed"
+                    }
+                    "FAILURE" | "ERROR" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE"
+                    | "CANCELLED" => {
+                        checks_failed += 1;
+                        "failed"
+                    }
+                    _ => {
+                        checks_pending += 1;
+                        "pending"
+                    }
                 }
             };
             checks_detail.push(json!({
@@ -659,6 +699,20 @@ fn classify_pr_node(node: &Value) -> Value {
         })
         .unwrap_or(0);
 
+    let threads_incomplete = node
+        .pointer("/reviewThreads/pageInfo/hasNextPage")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let checks_incomplete = node
+        .pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/pageInfo/hasNextPage")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let rollup_state = node
+        .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+
     let normalized_state = if raw_state == "MERGED" {
         "merged"
     } else if raw_state == "CLOSED" {
@@ -667,12 +721,16 @@ fn classify_pr_node(node: &Value) -> Value {
         "draft"
     } else if mergeable == "CONFLICTING" {
         "conflicting"
-    } else if checks_failed > 0 {
+    } else if checks_failed > 0
+        || (checks_incomplete && matches!(rollup_state.as_str(), "FAILURE" | "ERROR"))
+    {
         "ci_failed"
     } else if unresolved_threads > 0 {
         "needs_thread_fix"
-    } else if checks_pending > 0 {
+    } else if checks_pending > 0 || checks_incomplete {
         "ci_running"
+    } else if threads_incomplete {
+        "needs_thread_fix"
     } else {
         "open_ready"
     };
@@ -692,8 +750,12 @@ fn classify_pr_node(node: &Value) -> Value {
         }
     } else if checks_failed > 0 {
         format!("{checks_failed} failed / {checks_total} checks")
+    } else if checks_incomplete {
+        format!("{checks_passed}/{checks_total}+ checks (incomplete)")
     } else if checks_pending > 0 {
         format!("{checks_pending} running / {checks_total} checks")
+    } else if threads_incomplete {
+        format!("{checks_passed}/{checks_total} checks green · review threads incomplete")
     } else if checks_total > 0 {
         format!("{checks_passed}/{checks_total} checks green")
     } else {
@@ -718,6 +780,8 @@ fn classify_pr_node(node: &Value) -> Value {
         "checks_total": checks_total,
         "checks_failed": checks_failed,
         "checks_pending": checks_pending,
+        "checks_incomplete": checks_incomplete,
+        "threads_incomplete": threads_incomplete,
         "checks": checks_detail,
         "reviewers": reviewers,
         "files": files,
@@ -730,6 +794,205 @@ fn classify_pr_node(node: &Value) -> Value {
         "deletions": node.get("deletions").and_then(Value::as_u64).unwrap_or(0),
         "ci_summary": ci_summary,
     })
+}
+
+fn hydrate_open_pr_pages(node: &mut Value) {
+    let raw_state = node
+        .get("state")
+        .and_then(Value::as_str)
+        .unwrap_or("OPEN")
+        .to_ascii_uppercase();
+    if raw_state != "OPEN" {
+        return;
+    }
+    let Some(repo) = node
+        .pointer("/repository/nameWithOwner")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+    else {
+        return;
+    };
+    let Some((owner, name)) = repo.split_once('/') else {
+        return;
+    };
+    let Some(number) = node.get("number").and_then(Value::as_u64) else {
+        return;
+    };
+
+    // Paginate remaining reviewThreads pages (up to 5 extra pages)
+    let mut thread_cursor = if node
+        .pointer("/reviewThreads/pageInfo/hasNextPage")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        node.pointer("/reviewThreads/pageInfo/endCursor")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    } else {
+        None
+    };
+
+    const THREAD_PAGE_QUERY: &str = r#"
+query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { isResolved }
+      }
+    }
+  }
+}
+"#;
+
+    for _ in 0..5 {
+        let Some(cursor) = thread_cursor.take() else {
+            break;
+        };
+        let Ok(raw) = run_hidden(
+            "gh",
+            &[
+                "api",
+                "graphql",
+                "-f",
+                &format!("query={THREAD_PAGE_QUERY}"),
+                "-f",
+                &format!("owner={owner}"),
+                "-f",
+                &format!("name={name}"),
+                "-F",
+                &format!("number={number}"),
+                "-f",
+                &format!("after={cursor}"),
+            ],
+        ) else {
+            break;
+        };
+        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+            break;
+        };
+        let Some(page) = parsed.pointer("/data/repository/pullRequest/reviewThreads") else {
+            break;
+        };
+        if let (Some(target), Some(extra)) = (
+            node.pointer_mut("/reviewThreads/nodes")
+                .and_then(Value::as_array_mut),
+            page.get("nodes").and_then(Value::as_array),
+        ) {
+            target.extend(extra.iter().cloned());
+        }
+        let has_next = page
+            .pointer("/pageInfo/hasNextPage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if let Some(pi) = node.pointer_mut("/reviewThreads/pageInfo") {
+            *pi = page
+                .get("pageInfo")
+                .cloned()
+                .unwrap_or_else(|| json!({ "hasNextPage": false }));
+        }
+        if has_next {
+            thread_cursor = page
+                .pointer("/pageInfo/endCursor")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+        }
+    }
+
+    // Paginate remaining statusCheckRollup contexts pages (up to 5 extra pages)
+    let mut check_cursor = if node
+        .pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/pageInfo/hasNextPage")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        node.pointer("/commits/nodes/0/commit/statusCheckRollup/contexts/pageInfo/endCursor")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    } else {
+        None
+    };
+
+    const CHECK_PAGE_QUERY: &str = r#"
+query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(last: 1) {
+        nodes {
+          commit {
+            statusCheckRollup {
+              contexts(first: 100, after: $after) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  ... on CheckRun { name conclusion status detailsUrl }
+                  ... on StatusContext { context state targetUrl }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+"#;
+
+    for _ in 0..5 {
+        let Some(cursor) = check_cursor.take() else {
+            break;
+        };
+        let Ok(raw) = run_hidden(
+            "gh",
+            &[
+                "api",
+                "graphql",
+                "-f",
+                &format!("query={CHECK_PAGE_QUERY}"),
+                "-f",
+                &format!("owner={owner}"),
+                "-f",
+                &format!("name={name}"),
+                "-F",
+                &format!("number={number}"),
+                "-f",
+                &format!("after={cursor}"),
+            ],
+        ) else {
+            break;
+        };
+        let Ok(parsed) = serde_json::from_str::<Value>(&raw) else {
+            break;
+        };
+        let Some(page) = parsed.pointer(
+            "/data/repository/pullRequest/commits/nodes/0/commit/statusCheckRollup/contexts",
+        ) else {
+            break;
+        };
+        if let (Some(target), Some(extra)) = (
+            node.pointer_mut("/commits/nodes/0/commit/statusCheckRollup/contexts/nodes")
+                .and_then(Value::as_array_mut),
+            page.get("nodes").and_then(Value::as_array),
+        ) {
+            target.extend(extra.iter().cloned());
+        }
+        let has_next = page
+            .pointer("/pageInfo/hasNextPage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if let Some(pi) =
+            node.pointer_mut("/commits/nodes/0/commit/statusCheckRollup/contexts/pageInfo")
+        {
+            *pi = page
+                .get("pageInfo")
+                .cloned()
+                .unwrap_or_else(|| json!({ "hasNextPage": false }));
+        }
+        if has_next {
+            check_cursor = page
+                .pointer("/pageInfo/endCursor")
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+        }
+    }
 }
 
 fn fetch_live_prs_via_gh(orgs: &[String]) -> Result<Value, String> {
@@ -765,12 +1028,17 @@ query($openQ: String!, $mergedQ: String!) {
         latestReviews(first: 8) { nodes { state author { login } } }
         reviewRequests(first: 6) { nodes { requestedReviewer { ... on User { login } ... on Team { name } } } }
         files(first: 25) { nodes { path additions deletions changeType } }
-        reviewThreads(first: 20) { nodes { isResolved } }
+        reviewThreads(first: 100) {
+          pageInfo { hasNextPage endCursor }
+          nodes { isResolved }
+        }
         commits(last: 1) {
           nodes {
             commit {
               statusCheckRollup {
-                contexts(first: 30) {
+                state
+                contexts(first: 100) {
+                  pageInfo { hasNextPage endCursor }
                   nodes {
                     ... on CheckRun { name conclusion status detailsUrl }
                     ... on StatusContext { context state targetUrl }
@@ -847,7 +1115,11 @@ query($openQ: String!, $mergedQ: String!) {
         if let Some(nodes) = parsed.pointer(path).and_then(Value::as_array) {
             for node in nodes {
                 if node.get("number").is_some() {
-                    items.push(classify_pr_node(node));
+                    let mut hydrated = node.clone();
+                    if path == "/data/openPrs/nodes" {
+                        hydrate_open_pr_pages(&mut hydrated);
+                    }
+                    items.push(classify_pr_node(&hydrated));
                 }
             }
         }
@@ -913,4 +1185,146 @@ pub async fn get_live_pr_statuses(
     })
     .await
     .map_err(|err| format!("live pr status task failed: {err}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_tokens_summary_contract() {
+        assert!(!is_valid_tokens_summary(&json!({ "windows": {} })));
+        assert!(!is_valid_tokens_summary(&json!({
+            "windows": [],
+            "totals": {}
+        })));
+        assert!(!is_valid_tokens_summary(&json!({
+            "windows": ["bad"],
+            "totals": { "total_tokens": 100 }
+        })));
+        assert!(is_valid_tokens_summary(&json!({
+            "windows": [{ "bucket": "T-1", "total_tokens": 100 }],
+            "totals": { "total_tokens": 100 },
+            "by_runtime": {}
+        })));
+    }
+
+    #[test]
+    fn classify_pr_never_counts_cancelled_or_stale_as_passed() {
+        let pr = json!({
+            "number": 42,
+            "state": "OPEN",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "repository": { "nameWithOwner": "dcc-mcp/dcc-mcp-desktop" },
+            "reviewThreads": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
+            "commits": {
+                "nodes": [{
+                    "commit": {
+                        "statusCheckRollup": {
+                            "state": "FAILURE",
+                            "contexts": {
+                                "pageInfo": { "hasNextPage": false },
+                                "nodes": [
+                                    { "name": "ci", "status": "COMPLETED", "conclusion": "CANCELLED" },
+                                    { "name": "lint", "status": "COMPLETED", "conclusion": "STALE" },
+                                    { "name": "unit", "status": "COMPLETED", "conclusion": "SUCCESS" }
+                                ]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+        let out = classify_pr_node(&pr);
+        assert_eq!(out["checks_passed"], 1);
+        assert_eq!(out["checks_failed"], 1);
+        assert_eq!(out["checks_pending"], 1);
+        assert_eq!(out["state"], "ci_failed");
+    }
+
+    #[test]
+    fn classify_pr_refuses_open_ready_when_pages_are_incomplete() {
+        let incomplete_threads = json!({
+            "number": 82,
+            "state": "OPEN",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "repository": { "nameWithOwner": "dcc-mcp/dcc-mcp-desktop" },
+            "reviewThreads": {
+                "pageInfo": { "hasNextPage": true },
+                "nodes": [{ "isResolved": true }]
+            },
+            "commits": {
+                "nodes": [{
+                    "commit": {
+                        "statusCheckRollup": {
+                            "state": "SUCCESS",
+                            "contexts": {
+                                "pageInfo": { "hasNextPage": false },
+                                "nodes": [
+                                    { "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS" }
+                                ]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+        assert_ne!(classify_pr_node(&incomplete_threads)["state"], "open_ready");
+
+        let incomplete_checks = json!({
+            "number": 83,
+            "state": "OPEN",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "repository": { "nameWithOwner": "dcc-mcp/dcc-mcp-desktop" },
+            "reviewThreads": { "pageInfo": { "hasNextPage": false }, "nodes": [] },
+            "commits": {
+                "nodes": [{
+                    "commit": {
+                        "statusCheckRollup": {
+                            "state": "PENDING",
+                            "contexts": {
+                                "pageInfo": { "hasNextPage": true },
+                                "nodes": [
+                                    { "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS" }
+                                ]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+        assert_ne!(classify_pr_node(&incomplete_checks)["state"], "open_ready");
+
+        let complete_green = json!({
+            "number": 84,
+            "state": "OPEN",
+            "isDraft": false,
+            "mergeable": "MERGEABLE",
+            "repository": { "nameWithOwner": "dcc-mcp/dcc-mcp-desktop" },
+            "reviewThreads": {
+                "pageInfo": { "hasNextPage": false },
+                "nodes": [{ "isResolved": true }]
+            },
+            "commits": {
+                "nodes": [{
+                    "commit": {
+                        "statusCheckRollup": {
+                            "state": "SUCCESS",
+                            "contexts": {
+                                "pageInfo": { "hasNextPage": false },
+                                "nodes": [
+                                    { "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS" },
+                                    { "name": "opt", "status": "COMPLETED", "conclusion": "SKIPPED" }
+                                ]
+                            }
+                        }
+                    }
+                }]
+            }
+        });
+        assert_eq!(classify_pr_node(&complete_green)["state"], "open_ready");
+    }
 }

@@ -65,8 +65,7 @@ fn folder_basename(p: &str) -> String {
 
 fn clean_title(raw: &str, max_chars: usize) -> String {
     let single: String = raw
-        .replace('\r', " ")
-        .replace('\n', " ")
+        .replace(['\r', '\n'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
@@ -106,10 +105,7 @@ fn is_boilerplate_message(text: &str) -> bool {
 
 fn strip_system_reminders(raw: &str) -> String {
     let mut cur = raw.to_string();
-    loop {
-        let Some(start) = cur.find("<system-reminder") else {
-            break;
-        };
+    while let Some(start) = cur.find("<system-reminder") {
         if let Some(end_rel) = cur[start..].find("</system-reminder>") {
             let end = start + end_rel + "</system-reminder>".len();
             cur.replace_range(start..end, "");
@@ -237,7 +233,11 @@ fn parse_buddy_jsonl_file(
 }
 
 fn read_bounded_jsonl(path: &Path, load_messages: bool) -> Option<String> {
-    let meta = fs::metadata(path).ok()?;
+    let mut file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
     let size = meta.len();
     let max_whole: u64 = if load_messages {
         3 * 1024 * 1024
@@ -245,18 +245,24 @@ fn read_bounded_jsonl(path: &Path, load_messages: bool) -> Option<String> {
         256 * 1024
     };
     if size <= max_whole {
-        return fs::read_to_string(path).ok();
+        let mut buf = Vec::with_capacity(size as usize);
+        (&file).take(max_whole).read_to_end(&mut buf).ok()?;
+        return Some(String::from_utf8_lossy(&buf).into_owned());
     }
-    let head_len: usize = if load_messages { 96 * 1024 } else { 192 * 1024 };
+    // Keep detail head window at least as large as listing head window (192 KiB)
+    // so any listed session can always parse its opening user turn.
+    let head_len: usize = 192 * 1024;
     let tail_len: u64 = if load_messages {
         3 * 1024 * 1024
     } else {
         64 * 1024
     };
-    let mut file = File::open(path).ok()?;
-    let mut head_buf = vec![0u8; head_len.min(size as usize)];
-    let h_read = file.read(&mut head_buf).ok()?;
-    head_buf.truncate(h_read);
+    let head_cap = head_len.min(size as usize);
+    let mut head_buf = Vec::with_capacity(head_cap);
+    (&file)
+        .take(head_cap as u64)
+        .read_to_end(&mut head_buf)
+        .ok()?;
     let mut head_str = String::from_utf8_lossy(&head_buf).into_owned();
     if let Some(last_nl) = head_str.rfind('\n') {
         head_str.truncate(last_nl);
@@ -264,8 +270,8 @@ fn read_bounded_jsonl(path: &Path, load_messages: bool) -> Option<String> {
 
     let tail_offset = size.saturating_sub(tail_len);
     file.seek(SeekFrom::Start(tail_offset)).ok()?;
-    let mut tail_buf = Vec::with_capacity((size - tail_offset) as usize);
-    file.read_to_end(&mut tail_buf).ok()?;
+    let mut tail_buf = Vec::with_capacity((size - tail_offset).min(tail_len) as usize);
+    (&file).take(tail_len).read_to_end(&mut tail_buf).ok()?;
     let mut tail_str = String::from_utf8_lossy(&tail_buf).into_owned();
     if let Some(first_nl) = tail_str.find('\n') {
         tail_str = tail_str[first_nl + 1..].to_string();
@@ -605,6 +611,180 @@ fn parse_antigravity_file(
     Some((summary, messages))
 }
 
+fn canonical_provider_source(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => Some("claude-code"),
+        "codex" | "openai-codex" => Some("codex"),
+        "antigravity" | "agy" => Some("antigravity"),
+        "codebuddy" | "codebuddy-code" => Some("codebuddy"),
+        "workbuddy" | "workbuddy-code" => Some("workbuddy"),
+        "openmausbot" | "mausbot" => Some("openmausbot"),
+        _ => None,
+    }
+}
+
+fn provider_root(home: &Path, canon: &str) -> Option<PathBuf> {
+    match canon {
+        "claude-code" => Some(home.join(".claude").join("projects")),
+        "codex" => Some(home.join(".codex").join("sessions")),
+        "antigravity" => Some(home.join(".gemini").join("antigravity").join("brain")),
+        "codebuddy" => Some(home.join(".codebuddy").join("projects")),
+        "workbuddy" => Some(home.join(".workbuddy").join("projects")),
+        "openmausbot" => Some(home.join(".openmausbot")),
+        _ => None,
+    }
+}
+
+fn resolve_confined_jsonl(candidate: &Path, root: &Path) -> Option<PathBuf> {
+    let root_canon = fs::canonicalize(root).ok()?;
+    let file_canon = fs::canonicalize(candidate).ok()?;
+    if !file_canon.starts_with(&root_canon) {
+        return None;
+    }
+    if !fs::metadata(&file_canon).ok()?.is_file() {
+        return None;
+    }
+    if file_canon.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+        return None;
+    }
+    Some(file_canon)
+}
+
+fn parse_openmausbot_row(
+    db_path: &Path,
+    mtime: u64,
+    thread_id: String,
+    owner_kind: Option<String>,
+    record_raw: Option<String>,
+) -> Option<LiveExternalSessionSummary> {
+    let rec: Value = serde_json::from_str(record_raw.as_deref().unwrap_or("{}")).ok()?;
+    let fallback_title = format!(
+        "Bot Thread {}",
+        thread_id.chars().take(8).collect::<String>()
+    );
+    let title = clean_title(
+        rec.get("title")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&fallback_title),
+        56,
+    );
+    let raw_ts = rec
+        .get("updatedAt")
+        .or_else(|| rec.get("createdAt"))
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_f64().map(|f| f.max(0.0) as u64))
+                .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+        })
+        .unwrap_or(0);
+    let epoch_sec = if raw_ts > 10_000_000_000 {
+        raw_ts / 1000
+    } else if raw_ts > 0 {
+        raw_ts
+    } else {
+        mtime
+    };
+    let owner = owner_kind
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("bot");
+    Some(LiveExternalSessionSummary {
+        id: format!("ext:openmausbot:{thread_id}"),
+        source: "openmausbot".to_string(),
+        external_id: thread_id,
+        title: title.clone(),
+        preview: format!("{owner} · {title}"),
+        project_dir: None,
+        space_name: None,
+        git_branch: None,
+        updated_at: epoch_to_iso(epoch_sec),
+        updated_epoch: epoch_sec,
+        message_count: 1,
+        file_path: db_path.to_string_lossy().into_owned(),
+        resume_command: None,
+    })
+}
+
+fn list_openmausbot_sessions_from_db(
+    db_path: &Path,
+    limit: usize,
+) -> Vec<LiveExternalSessionSummary> {
+    if !db_path.is_file() {
+        return Vec::new();
+    }
+    let mtime = file_mtime_epoch(db_path);
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = rusqlite::Connection::open_with_flags(db_path, flags) else {
+        return Vec::new();
+    };
+    let Ok(mut stmt) = conn
+        .prepare("SELECT thread_id, owner_kind, record FROM threads ORDER BY rowid DESC LIMIT ?1")
+    else {
+        return Vec::new();
+    };
+    let Ok(rows) = stmt.query_map([limit as i64], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    }) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for row in rows.flatten() {
+        if let Some(summary) = parse_openmausbot_row(db_path, mtime, row.0, row.1, row.2) {
+            out.push(summary);
+        }
+    }
+    out
+}
+
+fn read_openmausbot_session_from_db(
+    db_path: &Path,
+    external_id: &str,
+) -> Result<(LiveExternalSessionSummary, Vec<LiveExternalMessage>), String> {
+    if !db_path.is_file() {
+        return Err("openmausbot registry.db not found".to_string());
+    }
+    let mtime = file_mtime_epoch(db_path);
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = rusqlite::Connection::open_with_flags(db_path, flags)
+        .map_err(|err| format!("failed to open openmausbot registry.db: {err}"))?;
+    let mut stmt = conn
+        .prepare("SELECT thread_id, owner_kind, record FROM threads WHERE thread_id = ?1 LIMIT 1")
+        .map_err(|err| format!("failed to query openmausbot threads: {err}"))?;
+    let row: Option<(String, Option<String>, Option<String>)> = stmt
+        .query_row([external_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .ok();
+    let Some((tid, owner, rec)) = row else {
+        return Err("openmausbot session not found".to_string());
+    };
+    let Some(summary) = parse_openmausbot_row(db_path, mtime, tid, owner, rec) else {
+        return Err("failed to parse openmausbot session record".to_string());
+    };
+    let msg = LiveExternalMessage {
+        id: format!("openmausbot-meta-{external_id}"),
+        role: "assistant".to_string(),
+        text: format!(
+            "OpenMausBot 线程：**{}**\n\n（只读索引自本地 `registry.db`，支持跨端分叉继续或通过 `@` 引用到主对话。）",
+            summary.title
+        ),
+        timestamp: Some(summary.updated_at.clone()),
+        model: Some("openmausbot".to_string()),
+    };
+    Ok((summary, vec![msg]))
+}
+
 fn collect_recent_jsonl(root: &Path, max_depth: usize, out: &mut Vec<(u64, PathBuf)>) {
     if max_depth == 0 || !root.is_dir() {
         return;
@@ -636,7 +816,7 @@ pub async fn list_live_external_sessions(limit: Option<usize>) -> Result<Value, 
         let claude_root = home.join(".claude").join("projects");
         let mut claude_files = Vec::new();
         collect_recent_jsonl(&claude_root, 3, &mut claude_files);
-        claude_files.sort_by(|a, b| b.0.cmp(&a.0));
+        claude_files.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut claude_ok = 0usize;
         for (_, p) in claude_files.into_iter().take(per_source_scan * 2) {
             if let Some((s, _)) = parse_claude_file(&p, false) {
@@ -653,7 +833,7 @@ pub async fn list_live_external_sessions(limit: Option<usize>) -> Result<Value, 
         let codex_index = load_codex_index(&codex_root);
         let mut codex_files = Vec::new();
         collect_recent_jsonl(&codex_root.join("sessions"), 4, &mut codex_files);
-        codex_files.sort_by(|a, b| b.0.cmp(&a.0));
+        codex_files.sort_by_key(|a| std::cmp::Reverse(a.0));
         let mut codex_ok = 0usize;
         for (_, p) in codex_files.into_iter().take(per_source_scan * 2) {
             if let Some((s, _)) = parse_codex_file(&p, &codex_index, false) {
@@ -682,7 +862,7 @@ pub async fn list_live_external_sessions(limit: Option<usize>) -> Result<Value, 
                     }
                 }
             }
-            agy_files.sort_by(|a, b| b.0.cmp(&a.0));
+            agy_files.sort_by_key(|a| std::cmp::Reverse(a.0));
             let mut agy_ok = 0usize;
             for (_, conv_id, p) in agy_files.into_iter().take(per_source_scan * 2) {
                 if let Some((s, _)) = parse_antigravity_file(&p, &conv_id, false) {
@@ -699,7 +879,7 @@ pub async fn list_live_external_sessions(limit: Option<usize>) -> Result<Value, 
         for (source, dotdir) in [("codebuddy", ".codebuddy"), ("workbuddy", ".workbuddy")] {
             let mut buddy_files = Vec::new();
             collect_recent_jsonl(&home.join(dotdir).join("projects"), 3, &mut buddy_files);
-            buddy_files.sort_by(|a, b| b.0.cmp(&a.0));
+            buddy_files.sort_by_key(|a| std::cmp::Reverse(a.0));
             let mut ok = 0usize;
             for (_, p) in buddy_files.into_iter().take(per_source_scan * 3) {
                 if let Some((s, _)) = parse_buddy_jsonl_file(&p, source, false) {
@@ -712,7 +892,14 @@ pub async fn list_live_external_sessions(limit: Option<usize>) -> Result<Value, 
             }
         }
 
-        sessions.sort_by(|a, b| b.updated_epoch.cmp(&a.updated_epoch));
+        // 6. OpenMausBot (`~/.openmausbot/registry.db`)
+        let openmausbot_db = home.join(".openmausbot").join("registry.db");
+        sessions.extend(list_openmausbot_sessions_from_db(
+            &openmausbot_db,
+            per_source_scan.min(12),
+        ));
+
+        sessions.sort_by_key(|a| std::cmp::Reverse(a.updated_epoch));
         sessions.truncate(max_items);
 
         let mut counts: HashMap<String, usize> = HashMap::new();
@@ -730,6 +917,95 @@ pub async fn list_live_external_sessions(limit: Option<usize>) -> Result<Value, 
     .map_err(|err| format!("list external sessions failed: {err}"))?
 }
 
+fn parse_provider_jsonl(
+    canon: &str,
+    path: &Path,
+    external_id: &str,
+    codex_index: &HashMap<String, String>,
+    load_messages: bool,
+) -> Option<(LiveExternalSessionSummary, Vec<LiveExternalMessage>)> {
+    match canon {
+        "claude-code" => parse_claude_file(path, load_messages),
+        "codex" => parse_codex_file(path, codex_index, load_messages),
+        "antigravity" => parse_antigravity_file(path, external_id, load_messages),
+        "codebuddy" => parse_buddy_jsonl_file(path, "codebuddy", load_messages),
+        "workbuddy" => parse_buddy_jsonl_file(path, "workbuddy", load_messages),
+        _ => None,
+    }
+}
+
+fn find_indexed_provider_session(
+    home: &Path,
+    canon: &str,
+    external_id: &str,
+    hint_path: &Path,
+) -> Result<(LiveExternalSessionSummary, Vec<LiveExternalMessage>), String> {
+    if canon == "openmausbot" {
+        let db_path = home.join(".openmausbot").join("registry.db");
+        return read_openmausbot_session_from_db(&db_path, external_id);
+    }
+
+    let root = provider_root(home, canon).ok_or_else(|| format!("unsupported source: {canon}"))?;
+    if !root.is_dir() {
+        return Err("external session not found".to_string());
+    }
+
+    let codex_index = if canon == "codex" {
+        load_codex_index(&home.join(".codex"))
+    } else {
+        HashMap::new()
+    };
+
+    if canon == "antigravity" {
+        if external_id.contains(['/', '\\']) || external_id == "." || external_id == ".." {
+            return Err("invalid external session id".to_string());
+        }
+        let expected = root
+            .join(external_id)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        let confined = resolve_confined_jsonl(&expected, &root)
+            .ok_or_else(|| "external session not found".to_string())?;
+        return parse_antigravity_file(&confined, external_id, true)
+            .ok_or_else(|| "failed to parse external session".to_string());
+    }
+
+    // Check caller hint only if it canonicalizes inside the provider root and matches external_id.
+    if !hint_path.as_os_str().is_empty() {
+        if let Some(confined) = resolve_confined_jsonl(hint_path, &root) {
+            if let Some((summary, messages)) =
+                parse_provider_jsonl(canon, &confined, external_id, &codex_index, true)
+            {
+                if summary.external_id == external_id {
+                    return Ok((summary, messages));
+                }
+            }
+        }
+    }
+
+    // Fallback: locate matching transcript strictly within the canonical provider root.
+    let max_depth = if canon == "codex" { 4 } else { 3 };
+    let mut files = Vec::new();
+    collect_recent_jsonl(&root, max_depth, &mut files);
+    files.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, candidate) in files.into_iter().take(160) {
+        let Some(confined) = resolve_confined_jsonl(&candidate, &root) else {
+            continue;
+        };
+        if let Some((summary, _)) =
+            parse_provider_jsonl(canon, &confined, external_id, &codex_index, false)
+        {
+            if summary.external_id == external_id {
+                return parse_provider_jsonl(canon, &confined, external_id, &codex_index, true)
+                    .ok_or_else(|| "failed to parse external session".to_string());
+            }
+        }
+    }
+
+    Err("external session not found".to_string())
+}
+
 #[tauri::command]
 pub async fn read_live_external_session(
     source: String,
@@ -737,25 +1013,15 @@ pub async fn read_live_external_session(
     file_path: String,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let path = PathBuf::from(&file_path);
-        if !path.is_file() {
-            return Err("external session file not found".to_string());
+        let ext_id = external_id.trim();
+        if ext_id.is_empty() {
+            return Err("missing external session id".to_string());
         }
-        let parsed = match source.as_str() {
-            "claude" | "claude-code" => parse_claude_file(&path, true),
-            "codex" => {
-                let codex_root = home_dir().map(|h| h.join(".codex")).unwrap_or_default();
-                let index = load_codex_index(&codex_root);
-                parse_codex_file(&path, &index, true)
-            }
-            "antigravity" => parse_antigravity_file(&path, &external_id, true),
-            "codebuddy" => parse_buddy_jsonl_file(&path, "codebuddy", true),
-            "workbuddy" => parse_buddy_jsonl_file(&path, "workbuddy", true),
-            _ => return Err(format!("unsupported source: {source}")),
-        };
-        let Some((summary, mut messages)) = parsed else {
-            return Err("failed to parse external session".to_string());
-        };
+        let canon = canonical_provider_source(&source)
+            .ok_or_else(|| format!("unsupported source: {source}"))?;
+        let home = home_dir().ok_or_else(|| "unable to resolve home directory".to_string())?;
+        let (summary, mut messages) =
+            find_indexed_provider_session(&home, canon, ext_id, Path::new(&file_path))?;
         if messages.len() > 80 {
             messages = messages.split_off(messages.len() - 80);
         }
@@ -859,7 +1125,7 @@ pub async fn resolve_workspace_context(
         candidates.extend(discover_local_repos());
 
         // Sort longest repo name first so `dcc-mcp-desktop` beats `dcc-mcp`
-        candidates.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
 
         for (name, path) in candidates {
             let nlow = name.to_ascii_lowercase();
@@ -883,4 +1149,91 @@ pub async fn resolve_workspace_context(
     })
     .await
     .map_err(|err| format!("resolve context failed: {err}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn detail_head_window_matches_listing_window_for_large_transcripts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let transcript = dir.path().join("sess-large.jsonl");
+        let mut f = File::create(&transcript).expect("create");
+        // Write 110 KiB of leading non-user lines so the first user turn lands around 110-128 KiB.
+        let filler = format!("{{\"type\":\"system\",\"pad\":\"{}\"}}\n", "x".repeat(1024));
+        for _ in 0..110 {
+            f.write_all(filler.as_bytes()).expect("write filler");
+        }
+        let user_line =
+            "{\"type\":\"user\",\"sessionId\":\"sess-large\",\"message\":{\"content\":\"Recoverable large session title\"}}\n";
+        f.write_all(user_line.as_bytes()).expect("write user");
+        // Pad to >4 MiB with assistant-only lines at the tail.
+        let tail_line = format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"content\":\"{}\"}}}}\n",
+            "a".repeat(2048)
+        );
+        for _ in 0..2100 {
+            f.write_all(tail_line.as_bytes()).expect("write tail");
+        }
+        f.flush().expect("flush");
+
+        let listed = parse_claude_file(&transcript, false).expect("list parse");
+        let detail = parse_claude_file(&transcript, true).expect("detail parse");
+        assert_eq!(listed.0.title, "Recoverable large session title");
+        assert_eq!(detail.0.title, "Recoverable large session title");
+        assert!(!detail.1.is_empty());
+    }
+
+    #[test]
+    fn confined_jsonl_rejects_paths_outside_provider_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(&root).expect("mkdir root");
+        fs::create_dir_all(&outside).expect("mkdir outside");
+        let inside_file = root.join("ok.jsonl");
+        let outside_file = outside.join("secret.jsonl");
+        fs::write(&inside_file, "{}\n").expect("write inside");
+        fs::write(&outside_file, "{}\n").expect("write outside");
+
+        assert!(resolve_confined_jsonl(&inside_file, &root).is_some());
+        assert!(resolve_confined_jsonl(&outside_file, &root).is_none());
+        let traversal = root.join("..").join("outside").join("secret.jsonl");
+        assert!(resolve_confined_jsonl(&traversal, &root).is_none());
+    }
+
+    #[test]
+    fn openmausbot_registry_discovery_and_detail_roundtrip() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("registry.db");
+        let conn = rusqlite::Connection::open(&db_path).expect("open sqlite");
+        conn.execute(
+            "CREATE TABLE threads (thread_id TEXT PRIMARY KEY, owner_kind TEXT, record TEXT)",
+            [],
+        )
+        .expect("create table");
+        conn.execute(
+            "INSERT INTO threads (thread_id, owner_kind, record) VALUES (?1, ?2, ?3)",
+            (
+                "omb-thread-1",
+                "maus",
+                r#"{"title":"Render queue triage","updatedAt":1765843200000}"#,
+            ),
+        )
+        .expect("insert");
+        drop(conn);
+
+        let listed = list_openmausbot_sessions_from_db(&db_path, 10);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].external_id, "omb-thread-1");
+        assert_eq!(listed[0].title, "Render queue triage");
+
+        let (summary, msgs) =
+            read_openmausbot_session_from_db(&db_path, "omb-thread-1").expect("read detail");
+        assert_eq!(summary.external_id, "omb-thread-1");
+        assert_eq!(msgs.len(), 1);
+        assert!(read_openmausbot_session_from_db(&db_path, "missing").is_err());
+    }
 }

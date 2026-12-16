@@ -34,6 +34,7 @@ interface ExternalSessionsState {
   activeSession: LiveExternalSessionSummary | null;
   activeMessages: LiveExternalMessage[];
   detailLoading: boolean;
+  detailError: string | null;
   localContinuations: Record<string, LocalContinuationTurn[]>;
   customSpaces: Record<string, { spaceName: string; projectDir: string; gitBranch?: string }>;
   pendingExternalRefs: PendingExternalSessionRef[];
@@ -54,6 +55,9 @@ interface ExternalSessionsState {
   clearExternalRefs: () => void;
 }
 
+// Monotonic request generation token rejecting superseded open/refresh/error writes.
+let detailRequestToken = 0;
+
 export const useExternalSessionsStore = create<ExternalSessionsState>((set, get) => ({
   providers: [],
   sessions: [],
@@ -63,6 +67,7 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
   activeSession: null,
   activeMessages: [],
   detailLoading: false,
+  detailError: null,
   localContinuations: {},
   customSpaces: {},
   pendingExternalRefs: [],
@@ -97,45 +102,69 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
   setSourceFilter: (sourceFilter) => set({ sourceFilter }),
 
   openExternalSession: async (session) => {
-    set({ activeSession: session, detailLoading: true });
+    const reqToken = ++detailRequestToken;
+    set({
+      activeSession: session,
+      activeMessages: [],
+      detailLoading: true,
+      detailError: null,
+    });
     try {
       const detail = await fetchLiveExternalSessionDetail({
         source: session.source,
         externalId: session.external_id,
         filePath: session.file_path,
       });
+      if (detailRequestToken !== reqToken) return;
       set({
         activeSession: detail.session,
         activeMessages: detail.messages ?? [],
         detailLoading: false,
+        detailError: null,
       });
-    } catch {
-      set({ detailLoading: false });
+    } catch (err) {
+      if (detailRequestToken !== reqToken) return;
+      set({
+        activeMessages: [],
+        detailLoading: false,
+        detailError: err instanceof Error ? err.message : String(err),
+      });
     }
   },
 
   refreshActiveSession: async () => {
     const cur = get().activeSession;
-    if (!cur) return;
+    if (!cur || get().detailLoading) return;
+    const reqToken = ++detailRequestToken;
     try {
       const detail = await fetchLiveExternalSessionDetail({
         source: cur.source,
         externalId: cur.external_id,
         filePath: cur.file_path,
       });
-      if (get().activeSession?.id === cur.id) {
-        set({
-          activeSession: detail.session,
-          activeMessages: detail.messages ?? [],
-        });
+      if (detailRequestToken !== reqToken || get().activeSession?.id !== cur.id) {
+        return;
       }
+      set({
+        activeSession: detail.session,
+        activeMessages: detail.messages ?? [],
+        detailError: null,
+      });
     } catch {
+      if (detailRequestToken !== reqToken) return;
       // Ignore transient polling errors
     }
   },
 
-  closeExternalSession: () =>
-    set({ activeSession: null, activeMessages: [], detailLoading: false }),
+  closeExternalSession: () => {
+    detailRequestToken += 1;
+    set({
+      activeSession: null,
+      activeMessages: [],
+      detailLoading: false,
+      detailError: null,
+    });
+  },
 
   appendLocalContinuation: (sessionId, turn) =>
     set((state) => ({

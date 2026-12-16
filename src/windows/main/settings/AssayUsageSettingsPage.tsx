@@ -128,7 +128,7 @@ export function AssayUsageSettingsPage() {
   }, [snapshot, tokenSource]);
 
   const filteredWindows = useMemo(() => {
-    const all = activeTokens?.windows ?? [];
+    const all = Array.isArray(activeTokens?.windows) ? activeTokens.windows : [];
     if (!all.length || timeRange === 'all') return all;
     if (timeRange === 'today') return all.slice(-6);
     if (timeRange === '24h') return all.slice(-12);
@@ -234,7 +234,7 @@ export function AssayUsageSettingsPage() {
     const cols = 24;
     const rows = 4;
     const totalCells = cols * rows;
-    const src = activeTokens?.windows ?? [];
+    const src = Array.isArray(activeTokens?.windows) ? activeTokens.windows : [];
     const values: Array<{ label: string; value: number; tasks: number }> = [];
     for (let i = 0; i < totalCells; i++) {
       const srcIdx = i - (totalCells - src.length);

@@ -648,24 +648,65 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   };
 
   const chatUnsupported = cuemeshAgents.find(agent => agent.id === (activeThread?.agentId || leadAgentId))?.can_chat === false;
-  const canSend = !chatUnsupported && (
-    composerText.trim().length > 0 ||
-    pendingFiles.length > 0 ||
-    pendingImages.length > 0 ||
-    pendingFeedRefs.length > 0 ||
-    pendingExternalRefs.length > 0
-  );
+  const externalRefsLoading = pendingExternalRefs.some((r) => Boolean(r.loading));
+  const canSend =
+    !chatUnsupported &&
+    !externalRefsLoading &&
+    (composerText.trim().length > 0 ||
+      pendingFiles.length > 0 ||
+      pendingImages.length > 0 ||
+      pendingFeedRefs.length > 0 ||
+      pendingExternalRefs.length > 0);
+
+  const preparePromptWithExternalRefs = useCallback((): {
+    ready: boolean;
+    combinedText?: string;
+  } => {
+    const liveRefs = useExternalSessionsStore.getState().pendingExternalRefs;
+    if (liveRefs.some((r) => Boolean(r.loading))) {
+      showToast('正在压缩跨端会话引用，请稍候…');
+      return { ready: false };
+    }
+    if (liveRefs.length === 0) {
+      return { ready: true };
+    }
+    const digestPrefix = liveRefs.map((r) => r.promptContext).join('\n\n');
+    const userBody = useWorkbenchStore.getState().composerText.trim();
+    const combinedText = userBody ? `${digestPrefix}\n\n${userBody}` : digestPrefix;
+    clearExternalRefs();
+    return { ready: true, combinedText };
+  }, [clearExternalRefs, showToast]);
 
   const handleSubmitWithExternalRefs = useCallback(async () => {
-    if (pendingExternalRefs.length > 0) {
-      const digestPrefix = pendingExternalRefs.map((r) => r.promptContext).join('\n\n');
-      const userBody = composerText.trim();
-      setComposerText(userBody ? `${digestPrefix}\n\n${userBody}` : digestPrefix);
-      clearExternalRefs();
+    if (chatUnsupported) return;
+    const prepared = preparePromptWithExternalRefs();
+    if (!prepared.ready) return;
+    if (prepared.combinedText !== undefined) {
+      setComposerText(prepared.combinedText);
       await Promise.resolve();
     }
     await sendPrompt();
-  }, [pendingExternalRefs, composerText, setComposerText, clearExternalRefs, sendPrompt]);
+  }, [chatUnsupported, preparePromptWithExternalRefs, setComposerText, sendPrompt]);
+
+  const handleQueueWithExternalRefs = useCallback(() => {
+    if (chatUnsupported) return;
+    const prepared = preparePromptWithExternalRefs();
+    if (!prepared.ready) return;
+    if (prepared.combinedText !== undefined) {
+      setComposerText(prepared.combinedText);
+    }
+    enqueueComposerPrompt();
+  }, [chatUnsupported, preparePromptWithExternalRefs, setComposerText, enqueueComposerPrompt]);
+
+  const handleSteerWithExternalRefs = useCallback(async () => {
+    if (chatUnsupported) return;
+    const prepared = preparePromptWithExternalRefs();
+    if (!prepared.ready) return;
+    if (prepared.combinedText !== undefined) {
+      setComposerText(prepared.combinedText);
+    }
+    await steerActiveTurn(undefined, 'preempt');
+  }, [chatUnsupported, preparePromptWithExternalRefs, setComposerText, steerActiveTurn]);
 
   useEffect(() => {
     if (pendingFeedRefs.length > 0) {
@@ -703,7 +744,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     if (!embedded && ev.key === 'Enter' && ev.altKey) {
       ev.preventDefault();
       if (canSend) {
-        enqueueComposerPrompt();
+        handleQueueWithExternalRefs();
       }
       return;
     }
@@ -719,7 +760,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       !ev.altKey
     ) {
       ev.preventDefault();
-      void steerActiveTurn(undefined, 'preempt');
+      void handleSteerWithExternalRefs();
       return;
     }
 
@@ -1249,6 +1290,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           if (barMode === 'hidden' || (barMode === 'bound-pill' && !workspaceBarExpanded)) {
             return (
               <AutoSpaceContextPill
+                key={`${activeThreadId ?? '__draft__'}::${activeAgentId ?? ''}`}
                 composerText={composerText}
                 boundProjectDir={boundDir}
                 boundBranch={boundBranch}
@@ -2547,7 +2589,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 {canSend && (
                   <button
                     type="button"
-                    onClick={enqueueComposerPrompt}
+                    onClick={handleQueueWithExternalRefs}
                     className="grid h-[30px] w-[30px] place-items-center rounded-full text-[var(--dcc-muted)] transition-all hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.95]"
                     title="加入排队消息 (Alt+Enter)"
                   >
@@ -2601,7 +2643,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               {isRunning && canSend && (
                 <button
                   type="button"
-                  onClick={() => void steerActiveTurn(undefined, 'preempt')}
+                  onClick={() => void handleSteerWithExternalRefs()}
                   aria-label={t('composer.steer')}
                   className="dcc-steer inline-flex h-[30px] shrink-0 items-center whitespace-nowrap gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-all hover:bg-[var(--dcc-active)] active:scale-[0.96]"
                   title="实时打断当前任务并按最新输入调整方向"

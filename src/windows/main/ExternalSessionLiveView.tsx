@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowUp,
   Check,
@@ -17,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { formatRelativeIso } from '../../api/assayClient';
+import { cuemeshClient } from '../../api/cuemeshClient';
 import {
   resolveContinuePlanLocal,
   sourceDisplayName,
@@ -67,8 +69,10 @@ export function ExternalSessionLiveView() {
     activeSession,
     activeMessages,
     detailLoading,
+    detailError,
     localContinuations,
     customSpaces,
+    openExternalSession,
     refreshActiveSession,
     closeExternalSession,
     appendLocalContinuation,
@@ -77,12 +81,16 @@ export function ExternalSessionLiveView() {
   } = useExternalSessionsStore();
   const {
     cuemeshOnline,
+    activeAgentId,
+    leadAgentId,
     setDraftProjectContext,
-    setComposerText,
+    refreshSessionsList,
     showToast,
   } = useWorkbenchStore();
 
   const [replyDraft, setReplyDraft] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [targetBackend, setTargetBackend] = useState<string>('native');
   const [spaceEditing, setSpaceEditing] = useState(false);
   const [spaceNameInput, setSpaceNameInput] = useState('');
@@ -97,6 +105,7 @@ export function ExternalSessionLiveView() {
     setTargetBackend(
       TARGET_ENGINES.some((e) => e.id === norm) ? norm : 'cuemesh',
     );
+    setSubmitError(null);
   }, [activeSession?.id, activeSession?.source]);
 
   // Live read-only poll while viewing this external conversation
@@ -159,7 +168,11 @@ export function ExternalSessionLiveView() {
       gitBranch: effectiveSpace.gitBranch,
     });
     if (cleanDir) {
-      setDraftProjectContext({ projectDir: cleanDir, gitBranch: effectiveSpace.gitBranch });
+      setDraftProjectContext({
+        projectDir: cleanDir,
+        gitBranch: effectiveSpace.gitBranch,
+        worktreePath: '',
+      });
     }
     setSpaceEditing(false);
     showToast(inferredName ? `空间已更新为 ${inferredName}` : '已清除空间绑定');
@@ -196,61 +209,113 @@ export function ExternalSessionLiveView() {
   const handleContinueSubmit = async (ev: React.FormEvent) => {
     ev.preventDefault();
     const text = replyDraft.trim();
-    if (!text) return;
+    if (!text || submitting) return;
 
-    const nowIso = new Date().toISOString();
-    appendLocalContinuation(activeSession.id, {
-      id: `u-${Date.now()}`,
-      role: 'user',
-      text,
-      timestamp: nowIso,
-      mode: continuePlan.mode,
-      targetBackend: continuePlan.target_backend,
-    });
-    setReplyDraft('');
-
-    if (effectiveSpace.projectDir) {
-      setDraftProjectContext({
-        projectDir: effectiveSpace.projectDir,
-        gitBranch: effectiveSpace.gitBranch,
-      });
+    if (!cuemeshOnline) {
+      const offlineMsg = activeSession.resume_command
+        ? `CueMesh 离线，无法派发续聊。请先连接 CueMesh 或复制原端命令：${activeSession.resume_command}`
+        : 'CueMesh 离线，无法派发续聊或分叉，请先连接服务后再重试。';
+      setSubmitError(offlineMsg);
+      showToast(offlineMsg);
+      return;
     }
 
-    const recentSnippet = activeMessages
+    const sessionSnapshot = activeSession;
+    const planSnapshot = continuePlan;
+    const spaceSnapshot = effectiveSpace;
+    const messagesSnapshot = activeMessages;
+    const nativeResume = planSnapshot.mode === 'resume';
+    const canonicalSource = normalizeExternalSourceId(sessionSnapshot.source);
+    const agentId = activeAgentId || leadAgentId || 'voxy-lead';
+
+    const recentSnippet = messagesSnapshot
       .slice(-4)
       .map((m) => `${m.role === 'user' ? '用户' : '助手'}: ${m.text.slice(0, 220)}`)
       .join('\n');
-    const handoffPrompt = `[${isNativeResume ? '原线续聊' : '跨端分叉 Fork'} · 来源 ${sourceDisplayName(activeSession.source)} · ${activeSession.title}${
-      effectiveSpace.spaceName ? ` · 空间 ${effectiveSpace.spaceName}` : ''
-    }]\n${recentSnippet ? `近期上下文：\n${recentSnippet}\n\n` : ''}继续对话：${text}`;
+    const handoffPrompt = `[${nativeResume ? '原线续聊' : '跨端分叉 Fork'} · 来源 ${sourceDisplayName(sessionSnapshot.source)} · ID ${sessionSnapshot.external_id} · ${sessionSnapshot.title}${
+      spaceSnapshot.spaceName ? ` · 空间 ${spaceSnapshot.spaceName}` : ''
+    } · 目标引擎 ${planSnapshot.target_backend}]\n${recentSnippet ? `近期上下文：\n${recentSnippet}\n\n` : ''}继续对话：${text}`;
 
-    if (cuemeshOnline) {
-      setComposerText(handoffPrompt);
-    }
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const createdSession = await cuemeshClient.createSession(agentId, {
+        title: `${nativeResume ? '续聊' : 'Fork'} · ${sessionSnapshot.title}`,
+        projectDir: spaceSnapshot.projectDir || undefined,
+        gitBranch: spaceSnapshot.gitBranch || undefined,
+      });
+      const run = await cuemeshClient.startSessionRun({
+        sessionId: createdSession.id,
+        content: handoffPrompt,
+        context: {
+          kind: 'external_continuation',
+          app: planSnapshot.target_backend,
+          origin_source: 'desktop',
+          attrs: {
+            continuation_mode: planSnapshot.mode,
+            bidirectional: planSnapshot.bidirectional,
+            external_source: canonicalSource,
+            external_session_id: sessionSnapshot.external_id,
+            external_title: sessionSnapshot.title,
+            target_backend: planSnapshot.target_backend,
+            resume_command: sessionSnapshot.resume_command ?? null,
+            project_dir: spaceSnapshot.projectDir || null,
+            git_branch: spaceSnapshot.gitBranch || null,
+          },
+        },
+      });
 
-    const ackBody = isNativeResume
-      ? `已按 **原线续聊（双向同步）** 模式对接 **${sourceDisplayName(activeSession.source)}**${
-          activeSession.resume_command ? `（\`${activeSession.resume_command}\`）` : ''
-        }。\n\n本轮完成后将同步回原客户端记录，切回原软件可无缝接着聊。`
-      : `已以 **跨端分叉（Fork 新分支）** 承接来自 **${sourceDisplayName(activeSession.source)}** 的 ${activeMessages.length} 条上下文${
-          effectiveSpace.spaceName ? `（空间 \`${effectiveSpace.spaceName}\`）` : ''
-        }，切换至 **${externalSourceLabel(continuePlan.target_backend)}** 独立演进，不修改原端会话。`;
+      if (spaceSnapshot.projectDir) {
+        setDraftProjectContext({
+          projectDir: spaceSnapshot.projectDir,
+          gitBranch: spaceSnapshot.gitBranch,
+          worktreePath: '',
+        });
+      }
 
-    window.setTimeout(() => {
-      appendLocalContinuation(activeSession.id, {
-        id: `a-${Date.now()}`,
+      const nowIso = new Date().toISOString();
+      appendLocalContinuation(sessionSnapshot.id, {
+        id: `u-${Date.now()}`,
+        role: 'user',
+        text,
+        timestamp: nowIso,
+        mode: planSnapshot.mode,
+        targetBackend: planSnapshot.target_backend,
+      });
+
+      const ackBody = nativeResume
+        ? `已派发 **原线续聊** 任务至 CueMesh（会话 \`${createdSession.id}\` · Run \`${run.id}\`），关联 **${sourceDisplayName(sessionSnapshot.source)}** 会话 \`${sessionSnapshot.external_id}\`${
+            sessionSnapshot.resume_command ? `（原端命令 \`${sessionSnapshot.resume_command}\`）` : ''
+          }。`
+        : `已派发 **跨端分叉（Fork 新分支）** 任务至 CueMesh（会话 \`${createdSession.id}\` · Run \`${run.id}\`），承接来自 **${sourceDisplayName(sessionSnapshot.source)}** 的 ${messagesSnapshot.length} 条上下文${
+            spaceSnapshot.spaceName ? `（空间 \`${spaceSnapshot.spaceName}\`）` : ''
+          }，目标引擎 **${externalSourceLabel(planSnapshot.target_backend)}**。`;
+
+      appendLocalContinuation(sessionSnapshot.id, {
+        id: `a-${run.id}`,
         role: 'assistant',
         text: ackBody,
         timestamp: new Date().toISOString(),
-        mode: continuePlan.mode,
-        targetBackend: continuePlan.target_backend,
+        mode: planSnapshot.mode,
+        targetBackend: planSnapshot.target_backend,
       });
-    }, 240);
-    showToast(
-      isNativeResume
-        ? `原线续聊 · 双向同步 (${sourceDisplayName(activeSession.source)})`
-        : `已分叉 (Fork) 至 ${externalSourceLabel(continuePlan.target_backend)}`,
-    );
+
+      if (useExternalSessionsStore.getState().activeSession?.id === sessionSnapshot.id) {
+        setReplyDraft('');
+      }
+      void refreshSessionsList();
+      showToast(
+        nativeResume
+          ? `已派发续聊任务 (${sourceDisplayName(sessionSnapshot.source)})`
+          : `已派发分叉任务至 ${externalSourceLabel(planSnapshot.target_backend)}`,
+      );
+    } catch (err) {
+      const errMsg = `派发失败（已保留输入内容）：${err instanceof Error ? err.message : String(err)}`;
+      setSubmitError(errMsg);
+      showToast(errMsg);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -391,6 +456,21 @@ export function ExternalSessionLiveView() {
               <Loader2 size={15} className="animate-spin" />
               <span>正在同步对话记录…</span>
             </div>
+          ) : detailError && activeMessages.length === 0 ? (
+            <div
+              data-testid="external-session-detail-error"
+              className="flex flex-col items-center justify-center gap-3 rounded-[12px] border border-[var(--dcc-pr-error-border)] bg-[var(--dcc-pr-error-bg)] px-5 py-8 text-center text-[12.5px] text-[var(--dcc-pr-error-fg)]"
+            >
+              <AlertCircle size={18} />
+              <div className="max-w-[460px] break-all">无法读取该跨端会话记录：{detailError}</div>
+              <button
+                type="button"
+                onClick={() => void openExternalSession(activeSession)}
+                className="rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3 py-1 text-[11.5px] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+              >
+                重试读取
+              </button>
+            </div>
           ) : (
             <>
               {activeMessages.map((msg) => (
@@ -525,10 +605,21 @@ export function ExternalSessionLiveView() {
             )}
           </div>
 
+          {submitError && (
+            <div
+              data-testid="external-continue-error"
+              className="flex items-center gap-2 rounded-[9px] border border-[var(--dcc-pr-error-border)] bg-[var(--dcc-pr-error-bg)] px-3 py-1.5 text-[11.5px] text-[var(--dcc-pr-error-fg)]"
+            >
+              <AlertCircle size={13} className="shrink-0" />
+              <span className="min-w-0 flex-1 break-all">{submitError}</span>
+            </div>
+          )}
+
           <div className="flex items-end gap-2 rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-2.5">
             <textarea
               rows={2}
               value={replyDraft}
+              disabled={submitting}
               onChange={(e) => setReplyDraft(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -542,16 +633,16 @@ export function ExternalSessionLiveView() {
                   ? `原线续聊（同步回 ${sourceDisplayName(activeSession.source)}）…`
                   : `分叉为新分支继续（不修改原 ${sourceDisplayName(activeSession.source)} 记录）…`
               }
-              className="max-h-[120px] min-h-[38px] min-w-0 flex-1 resize-none bg-transparent text-[13px] leading-[1.5] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:outline-none"
+              className="max-h-[120px] min-h-[38px] min-w-0 flex-1 resize-none bg-transparent text-[13px] leading-[1.5] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:outline-none disabled:opacity-60"
             />
             <button
               type="submit"
               data-testid="external-continue-send"
-              disabled={!replyDraft.trim()}
+              disabled={!replyDraft.trim() || submitting}
               aria-label="继续对话"
               className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:opacity-35"
             >
-              <ArrowUp size={15} />
+              {submitting ? <Loader2 size={14} className="animate-spin" /> : <ArrowUp size={15} />}
             </button>
           </div>
         </form>
