@@ -1,7 +1,7 @@
 import { useAui } from '@assistant-ui/react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { Mic, MicOff } from 'lucide-react';
+import { AgentVoiceButton } from '@auroraview/agent-ui/composer-controls';
 import { useEffect, useRef, useState } from 'react';
 import {
   appendTranscript,
@@ -423,13 +423,11 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
 
   const active = voiceState !== 'idle';
   return <span className="cm-voice-input">
-    <button type="button" data-voice-primary={true} className={active ? 'cm-voice-button is-listening' : 'cm-voice-button'}
-      disabled={disabled || voiceState === 'stopping' || (!supported && !nativeAvailable)} onClick={toggle} aria-pressed={active}
+    <AgentVoiceButton state={voiceState} className={active ? 'cm-voice-button is-listening' : 'cm-voice-button'}
+      disabled={disabled || voiceState === 'stopping' || (!supported && !nativeAvailable)} onClick={toggle}
       onKeyDown={(event) => { if (event.key === 'Escape' && webConsentPending) { setWebConsentPending(false); setNotice(''); } }}
-      aria-label={voiceState === 'starting' ? '取消启动语音输入' : voiceState === 'stopping' ? '正在停止语音输入' : voiceState === 'listening' ? '停止语音输入' : webConsentPending ? '使用浏览器语音，可能联网' : '语音输入'}
-      title={supported || nativeAvailable ? (active ? '停止语音输入' : webConsentPending ? '使用浏览器语音，可能联网' : nativeAvailable ? '使用 Windows 本地听写' : '语音输入') : '当前系统的 WebView 不支持语音识别'}>
-      {active ? <MicOff size={15} /> : <Mic size={15} />}
-    </button>
+      label={voiceState === 'starting' ? '取消启动语音输入' : voiceState === 'stopping' ? '正在停止语音输入' : voiceState === 'listening' ? '停止语音输入' : webConsentPending ? '使用浏览器语音，可能联网' : '语音输入'}
+      title={supported || nativeAvailable ? (active ? '停止语音输入' : webConsentPending ? '使用浏览器语音，可能联网' : nativeAvailable ? '使用 Windows 本地听写' : '语音输入') : '当前系统的 WebView 不支持语音识别'} />
     {voiceState === 'starting' && <span className="cm-voice-status" role="status">正在启动语音输入</span>}
     {voiceState === 'listening' && <span className="cm-voice-status" role="status">正在聆听</span>}
     {voiceState === 'stopping' && <span className="cm-voice-status" role="status">正在停止语音输入</span>}

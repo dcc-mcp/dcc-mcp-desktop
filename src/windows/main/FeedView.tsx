@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -28,7 +29,7 @@ import {
   FloatingLinkContextMenu,
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
-import { VoxyAvatar } from '../../components/VoxyMascot';
+import { WorkbenchAvatar } from '../../components/WorkbenchAvatar';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { FeedCuratedItem, FeedTopicTag } from '../../types/workbench';
 import {
@@ -159,7 +160,6 @@ function XTimelinePost({
   onOpenContainer: (url: string, title: string) => void;
   onContextLink: (e: React.MouseEvent, url: string, label: string) => void;
 }) {
-  const { skin } = useWorkbenchStore();
   const [avatarFailed, setAvatarFailed] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
   const [coverLoaded, setCoverLoaded] = useState(false);
@@ -196,7 +196,7 @@ function XTimelinePost({
         className="mt-0.5 flex h-[40px] w-[40px] shrink-0 items-center justify-center overflow-hidden rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-opacity hover:opacity-90"
       >
         {author.isVoxy ? (
-          <VoxyAvatar skin={skin} size={27} />
+          <WorkbenchAvatar size={27} live={false} />
         ) : author.avatarUrl && !avatarFailed ? (
           <img
             src={author.avatarUrl}
@@ -470,7 +470,6 @@ function RedNoteGridCard({
   onOpenExternal: (url: string, title: string) => void;
   onContextLink: (e: React.MouseEvent, url: string, label: string) => void;
 }) {
-  const { skin } = useWorkbenchStore();
   const [imgFailed, setImgFailed] = useState(false);
   const palette = useMemo(() => resolveFeedThemePalette(theme), [theme]);
 
@@ -532,7 +531,7 @@ function RedNoteGridCard({
 
         <div className="flex items-center justify-between gap-2 pt-1 text-[11.5px] text-[var(--dcc-muted)]">
           <div className="flex min-w-0 items-center gap-1.5">
-            <VoxyAvatar skin={skin} size={15} />
+            <WorkbenchAvatar size={15} live={false} />
             <span className="truncate">
               {(item.metrics.source || agentName).replace(/^Voxy\b/i, agentName)}
             </span>
@@ -606,7 +605,7 @@ export function FeedView() {
   const [activeTopic, setActiveTopic] = useState('全部');
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
   const isXLayout = feedPreferences.layout !== 'xiaohongshu';
 
   const handleContextLink = (e: React.MouseEvent, url: string, label: string) => {
@@ -808,8 +807,8 @@ export function FeedView() {
           </div>
 
           {/* Dynamic Customizable Topic Tabs + Tag Editor Trigger */}
-          <div className="flex items-center gap-1 pr-2">
-            <nav className="flex min-w-0 flex-1 items-center overflow-x-auto select-none">
+          <div className="flex items-center gap-2 pr-2">
+            <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto select-none">
               {visibleTopicTabs.map((tab) => {
                 const active = activeTopic === tab.id;
                 return (
@@ -817,7 +816,7 @@ export function FeedView() {
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveTopic(tab.id)}
-                    className={`relative flex-1 whitespace-nowrap px-3 py-2.5 text-center text-[13px] transition-colors hover:bg-[var(--dcc-hover)] ${
+                    className={`relative shrink-0 whitespace-nowrap px-3 py-2.5 text-center text-[13px] transition-colors hover:bg-[var(--dcc-hover)] ${
                       active
                         ? 'font-bold text-[var(--dcc-text)]'
                         : 'font-medium text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]'
@@ -839,7 +838,7 @@ export function FeedView() {
               type="button"
               onClick={() => setTagManagerOpen((v) => !v)}
               title="动态添加、编辑或删除主题标签"
-              className={`inline-flex h-[26px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11px] transition-colors ${
+              className={`inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] transition-colors ${
                 tagManagerOpen
                   ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-ink-btn)] font-medium text-[var(--dcc-ink-btn-fg)]'
                   : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'

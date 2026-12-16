@@ -45,7 +45,7 @@ jobs:
       - uses: googleapis/release-please-action@v4
         id: rp
         with:
-          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.PERSONAL_ACCESS_TOKEN || github.token }}
+          token: ${{ secrets.PERSONAL_ACCESS_TOKEN || github.token }}
           target-branch: main
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
@@ -198,8 +198,8 @@ jobs:
           ref: ${{ needs.prepare-notes.outputs.commit }}
       - uses: loonghao/vx@v0.9.39
         with:
-          version: "0.9.34"
-          cache-key-prefix: "vx-tools-v0.9.34"
+          version: "0.9.39"
+          cache-key-prefix: "vx-tools-v0.9.39"
           setup: "true"
       - name: Ensure target Rust toolchain on macOS cross-arch
         if: matrix.platform == 'x86_64-apple-darwin'
@@ -345,14 +345,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete "${{ needs.plan.outputs.tag }}" --yes --cleanup-tag || true
-      - name: Upload GitHub Release draft
+      - name: Upload GitHub Release assets
         if: needs.plan.outputs.should_publish == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.plan.outputs.tag }}
           target_commitish: ${{ needs.prepare-notes.outputs.commit }}
           name: ${{ needs.plan.outputs.channel == 'nightly' && 'DCC Buddy Nightly Preview' || format('DCC Buddy {0}', needs.plan.outputs.tag) }}
-          draft: true
+          draft: false
           prerelease: ${{ needs.plan.outputs.prerelease == 'true' }}
           # With no body input this preserves the existing release-please/manual body.
           # Regenerate technical notes only for a new, empty release below, not on retries.

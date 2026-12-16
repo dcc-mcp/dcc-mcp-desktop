@@ -24,6 +24,11 @@ import {
   type DccCatalogProduct,
 } from '../../components/DccBrandLogo';
 import { resolveEffectiveLayoutConfig } from '../../config/workspaceModes';
+import {
+  formatInstanceTypeBadge,
+  groupDccInstancesByParent,
+  resolveGuiWindowPid,
+} from '../../lib/dccTopology';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
 export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDrawer?: boolean } = {}) {
@@ -33,6 +38,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     layoutOverrides,
     sidebarCollapsed,
     instances,
+    runningDccWindows,
     activeBoundDccId,
     sceneOutlinerDcc,
     sceneOutlinerObjects,
@@ -210,7 +216,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
                   >
                     <span
                       style={{ backgroundColor: plugin.iconBg, color: plugin.iconFg }}
-                      className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-[5px] font-mono-tabular text-[9px] font-semibold"
+                      className="grid h-[20px] w-[20px] shrink-0 place-items-center rounded-[5px] font-mono-tabular text-[10px] font-semibold"
                     >
                       {plugin.monogram}
                     </span>
@@ -225,20 +231,43 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     );
   }
 
-  // 2. Clean, scalable 43-DCC Gateway Context Drawer for `files` view, active DCC setup cards,
-  // or the mobile workstation tab. Primary chat sidebar is rendered by WorkspaceModeSidebar.
-  if (!forceGatewayDrawer && (sidebarCollapsed || (railView !== 'files' && !dccSetupTargetId))) {
+  const onlineFiltered = useMemo(() => {
+    const q = dccFilter.trim().toLowerCase();
+    return instances.filter((inst) => {
+      if (!q) return true;
+      return (
+        inst.name.toLowerCase().includes(q) ||
+        inst.dccApp.toLowerCase().includes(q) ||
+        inst.scene.toLowerCase().includes(q)
+      );
+    });
+  }, [instances, dccFilter]);
+
+  const onlineGroups = useMemo(
+    () => groupDccInstancesByParent(onlineFiltered),
+    [onlineFiltered],
+  );
+
+  // 2. Clean, scalable 43-DCC Gateway Context Drawer for `files` view (except studio unified sidebar),
+  // active DCC setup cards, or the mobile workstation tab. Primary chat sidebar is rendered by WorkspaceModeSidebar.
+  if (
+    !forceGatewayDrawer &&
+    (sidebarCollapsed ||
+      (!dccSetupTargetId && (railView !== 'files' || workspaceMode === 'studio')))
+  ) {
     return null;
   }
 
-  const onlineFiltered = instances.filter((inst) => {
+  const unregisteredRunningWindows = runningDccWindows.filter((win) => {
+    const matchedInGateway = instances.some((inst) => {
+      if (normalizeDccKey(inst.dccApp) !== normalizeDccKey(win.dccApp)) return false;
+      const guiPid = resolveGuiWindowPid(inst);
+      return guiPid == null || guiPid === win.pid;
+    });
+    if (matchedInGateway) return false;
     const q = dccFilter.trim().toLowerCase();
     if (!q) return true;
-    return (
-      inst.name.toLowerCase().includes(q) ||
-      inst.dccApp.toLowerCase().includes(q) ||
-      inst.scene.toLowerCase().includes(q)
-    );
+    return win.dccApp.toLowerCase().includes(q) || win.title.toLowerCase().includes(q);
   });
 
   return (
@@ -297,7 +326,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
             value={dccFilter}
             onChange={(e) => setDccFilter(e.target.value)}
             placeholder="筛选在线实例或 43 款 DCC…"
-            className="w-full bg-transparent text-[11.5px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)]"
+            className="h-[22px] w-full bg-transparent text-[11.5px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)]"
           />
         </div>
       </div>
@@ -504,50 +533,150 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
             </div>
           ) : (
             <div className="space-y-1">
-              {onlineFiltered.map((inst) => {
+              {onlineGroups.map(({ root: inst, children }) => {
                 const selected = inst.id === activeBoundDccId;
+                const rootBadge = formatInstanceTypeBadge(inst);
                 return (
-                  <div
-                    key={inst.id}
-                    className={`flex items-center justify-between gap-2 rounded-[9px] border px-2.5 py-2 transition-colors ${
-                      selected
-                        ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]'
-                        : 'border-transparent hover:bg-[var(--dcc-hover)]'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveBoundDccId(inst.id);
-                        void refreshSceneOutliner(inst.dccApp, true);
-                      }}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                  <div key={inst.id} className="space-y-0.5">
+                    <div
+                      className={`flex items-center justify-between gap-2 rounded-[9px] border px-2.5 py-2 transition-colors ${
+                        selected
+                          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]'
+                          : 'border-transparent hover:bg-[var(--dcc-hover)]'
+                      }`}
                     >
-                      <DccBrandLogo dccApp={inst.dccApp} size={15} />
-                      <div className="min-w-0">
-                        <div className="truncate text-[12px] font-medium text-[var(--dcc-text)]">
-                          {inst.name}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveBoundDccId(inst.id);
+                          void refreshSceneOutliner(inst.dccApp, true);
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      >
+                        <DccBrandLogo dccApp={inst.dccApp} size={15} />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 truncate text-[12px] font-medium text-[var(--dcc-text)]">
+                            <span className="truncate">{inst.name}</span>
+                            {rootBadge && (
+                              <span className="shrink-0 rounded border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-1 py-0.2 font-mono-tabular text-[9px] text-[var(--dcc-secondary)]">
+                                {rootBadge}
+                              </span>
+                            )}
+                            {children.length > 0 && (
+                              <span
+                                title={`由主进程派生的 ${children.length} 个 Standalone/Worker 实例`}
+                                className="shrink-0 rounded border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-1 py-0.2 font-mono-tabular text-[9px] text-[var(--dcc-muted)]"
+                              >
+                                +{children.length}
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                            {inst.scene}
+                          </div>
                         </div>
-                        <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                          {inst.scene}
-                        </div>
-                      </div>
-                    </button>
+                      </button>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        togglePendingDccRef(inst.id);
-                        setRailView('home');
-                      }}
-                      title="引用该实例至对话框"
-                      className="rounded px-1.5 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]"
-                    >
-                      @引用
-                    </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          togglePendingDccRef(inst.id);
+                          setRailView('home');
+                        }}
+                        title="引用该实例至对话框"
+                        className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]"
+                      >
+                        @引用
+                      </button>
+                    </div>
+
+                    {children.length > 0 && (
+                      <div className="ml-4 space-y-0.5 border-l border-[var(--dcc-divider)] pl-2">
+                        {children.map((child) => {
+                          const childSelected = child.id === activeBoundDccId;
+                          const badge = formatInstanceTypeBadge(child) || 'Standalone';
+                          return (
+                            <div
+                              key={child.id}
+                              className={`flex items-center justify-between gap-1.5 rounded-[7px] border px-2 py-1 text-[11px] transition-colors ${
+                                childSelected
+                                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]'
+                                  : 'border-transparent hover:bg-[var(--dcc-hover)]'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveBoundDccId(child.id);
+                                  void refreshSceneOutliner(child.dccApp, true);
+                                }}
+                                title={`${child.name} · ${badge} (PID ${child.pid ?? '-'}, :${child.port})`}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                              >
+                                <span className="shrink-0 rounded border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-1 font-mono-tabular text-[9px] text-[var(--dcc-secondary)]">
+                                  {badge}
+                                </span>
+                                <span className="truncate font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+                                  {child.scene !== 'connected' ? child.scene : `:${child.port}`}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  togglePendingDccRef(child.id);
+                                  setRailView('home');
+                                }}
+                                title="引用该派生实例至对话框"
+                                className="shrink-0 whitespace-nowrap rounded px-1 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]"
+                              >
+                                @
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {unregisteredRunningWindows.length > 0 && (
+            <div className="space-y-1 pt-1.5">
+              <div className="px-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                本机运行中 · 未接入当前网关 ({unregisteredRunningWindows.length})
+              </div>
+              {unregisteredRunningWindows.map((win) => (
+                <div
+                  key={`local-${win.dccApp}-${win.pid}`}
+                  className="flex items-center justify-between gap-2 rounded-[9px] border border-dashed border-[var(--dcc-card-border)] bg-[var(--dcc-card)]/60 px-2.5 py-1.5"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                    <DccBrandLogo dccApp={win.dccApp} size={14} />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 truncate text-[11.5px] font-medium text-[var(--dcc-text)]">
+                        <span className="truncate">{win.dccApp.toUpperCase()}</span>
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-deferred)]" />
+                      </div>
+                      <div
+                        title={`${win.title} (PID ${win.pid}) — 可能使用了独立的 DCC_MCP_REGISTRY_DIR 或尚未注册到当前网关`}
+                        className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]"
+                      >
+                        PID {win.pid} · {win.title}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void openDccSetupDrawer(win.dccApp)}
+                    title="打开配置面板绑定自定义 MCP 端点或安装官方适配器"
+                    className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--dcc-link)] hover:bg-[var(--dcc-hover)]"
+                  >
+                    绑定
+                  </button>
+                </div>
+              ))}
             </div>
           )}
         </section>

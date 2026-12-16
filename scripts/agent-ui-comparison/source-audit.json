@@ -5,7 +5,7 @@
     "auroraview": {
       "name": "AuroraView Agent UI",
       "repository": "https://github.com/try-auroraview/auroraview-agent-ui",
-      "installedSnapshot": "0.1.0",
+      "version": "0.3.0",
       "license": "MIT",
       "mode": "native-component",
       "status": "available"
