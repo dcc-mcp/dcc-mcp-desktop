@@ -181,7 +181,7 @@ describe('CueMeshClient model catalog recovery', () => {
     expect(fresh.currentModel).toBe('hy-eval/hy4-flash');
   });
 
-  it('restores a valid saved choice from native discovery without starting a CLI', async () => {
+  it('restores a saved choice from native discovery when the agent advertises no run-options', async () => {
     const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
     store.set(
       prefKey(['local', 'http://127.0.0.1:7474', 'codex', 'agent-a', 'ses-a']),
@@ -193,6 +193,13 @@ describe('CueMeshClient model catalog recovery', () => {
       }),
     );
     store.set('dcc_selected_model_codex', 'old-codex-model');
+    // The agent is consulted first, but advertises no options; native discovery
+    // is the fallback that restores the saved choice.
+    mockFetch.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/run-options')) return jsonResponse({ models: [] });
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch);
     discoverHostModelsNative.mockResolvedValueOnce({
       backend: 'codex',
       defaultModel: 'gpt-5',
@@ -203,7 +210,55 @@ describe('CueMeshClient model catalog recovery', () => {
     const catalog = await client.discoverModelCatalog('agent-a', 'ses-a', 'codex');
     expect(catalog.currentModel).toBe('hy-eval/hy4-flash');
     expect(catalog.currentEffort).toBe('high');
-    expect(mockFetch).not.toHaveBeenCalled();
+    expect(discoverHostModelsNative).toHaveBeenCalled();
+  });
+
+  it('uses the Claude-CLI agent run-options despite a stale Codex backend override', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    // Reproduces the reported state: a saved local Codex model and an invalid
+    // "fast" tier, while the agent's ACP runtime only advertises Claude options.
+    store.set(
+      prefKey(['local', 'http://127.0.0.1:7474', 'codex', 'voxy-lead', 'personal_voxy-lead']),
+      JSON.stringify({
+        model: 'tencent/deepseek-v4.1-flash',
+        effort: 'medium',
+        tier: 'fast',
+        savedAt: Date.now(),
+      }),
+    );
+    // The host registry would otherwise present the unavailable local model.
+    discoverHostModelsNative.mockResolvedValueOnce({
+      backend: 'codex',
+      models: [{ value: 'tencent/deepseek-v4.1-flash', label: 'DeepSeek' }],
+      efforts: [{ value: 'medium', label: 'Medium' }],
+    });
+    mockFetch.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/agents/voxy-lead/run-options')) {
+        return jsonResponse({
+          models: ['claude-sonnet-4-6', 'claude-opus-4-6', 'sonnet'],
+          model_labels: { 'claude-sonnet-4-6': 'Sonnet 4.6' },
+          efforts: ['low', 'medium', 'high'],
+          tiers: ['standard'],
+          fast_models: [],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch);
+
+    const catalog = await client.discoverModelCatalog(
+      'voxy-lead', 'personal_voxy-lead', 'codex',
+    );
+
+    expect(catalog.source).toBe('run_options');
+    expect(catalog.models.map((m) => m.value)).toEqual([
+      'claude-sonnet-4-6', 'claude-opus-4-6', 'sonnet',
+    ]);
+    // The stale local model and unsupported tier are both filtered out.
+    expect(catalog.currentModel).toBe('claude-sonnet-4-6');
+    expect(catalog.currentTier).toBe('standard');
+    // The authoritative agent options short-circuit host discovery.
+    expect(discoverHostModelsNative).not.toHaveBeenCalled();
   });
 
   it('restores model, effort, and tier from the bridge catalog', async () => {
