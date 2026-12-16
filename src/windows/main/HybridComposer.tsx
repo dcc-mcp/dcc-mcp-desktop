@@ -25,6 +25,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RotateCcw,
   Search,
   Shield,
   ShieldAlert,
@@ -55,6 +56,17 @@ import type { ChatFontPreset as ChatFontPresetId, ChatSkinId } from '../../types
 import type { TFunction } from 'i18next';
 import { LiveCallBar } from './LiveCallBar';
 import { ProjectContextBar } from './ProjectContextBar';
+import { AutoSpaceContextPill } from '../../components/chat/AutoSpaceContextPill';
+import {
+  ExternalSourceIcon,
+  externalSourceLabel,
+  normalizeExternalSourceId,
+} from '../../components/ExternalSourceIcon';
+import {
+  resolveExternalRefDraftKey,
+  useExternalSessionsStore,
+} from '../../stores/useExternalSessionsStore';
+import type { PendingExternalSessionRef } from '../../types/externalSessions';
 import { resolveProjectContextBarMode } from '../../lib/workbenchNavigation';
 import { ModelProviderLogo } from '../../components/ModelProviderLogo';
 import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
@@ -258,6 +270,22 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [plusSubView, setPlusSubView] = useState<'root' | 'dcc'>('root');
   const [dccFilterQuery, setDccFilterQuery] = useState('');
+  const [extMentionOpen, setExtMentionOpen] = useState(false);
+  const [extMentionSource, setExtMentionSource] = useState<string>('all');
+  const [extMentionQuery, setExtMentionQuery] = useState('');
+  const externalRefDraftKey = resolveExternalRefDraftKey(activeThreadId);
+  const extSessions = useExternalSessionsStore((s) => s.sessions);
+  const pendingExternalRefsByDraft = useExternalSessionsStore((s) => s.pendingExternalRefsByDraft);
+  const pendingExternalRefs = useMemo<PendingExternalSessionRef[]>(
+    () => pendingExternalRefsByDraft[externalRefDraftKey] ?? [],
+    [pendingExternalRefsByDraft, externalRefDraftKey],
+  );
+  const refreshExtSessions = useExternalSessionsStore((s) => s.refreshSessions);
+  const attachExternalRef = useExternalSessionsStore((s) => s.attachExternalRef);
+  const retryExternalRef = useExternalSessionsStore((s) => s.retryExternalRef);
+  const removeExternalRef = useExternalSessionsStore((s) => s.removeExternalRef);
+  const restoreExternalRefs = useExternalSessionsStore((s) => s.restoreExternalRefs);
+  const clearExternalRefs = useExternalSessionsStore((s) => s.clearExternalRefs);
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false);
   const [effortPopoverOpen, setEffortPopoverOpen] = useState(false);
   const [skinPopoverOpen, setSkinPopoverOpen] = useState(false);
@@ -511,7 +539,71 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
         },
       }));
 
-    const combined = [...dccItems, ...catalogDccItems, ...fileItems];
+    const extShortcutItems = (() => {
+      const items: Array<{
+        key: string;
+        group: string;
+        label: string;
+        sub: string;
+        iconSource?: string;
+        isExtRoot?: boolean;
+        onSelect: () => void;
+      }> = [];
+
+      const wantsRoot =
+        !q || '跨端会话'.includes(q) || 'external'.includes(q) || 'sessions'.includes(q);
+      if (wantsRoot) {
+        items.push({
+          key: 'ext:root',
+          group: '跨端会话 ▸',
+          label: '跨端会话',
+          sub: `按来源图标筛选 Codex / Claude / 反重力 / CodeBuddy / WorkBuddy (${extSessions.length})`,
+          isExtRoot: true,
+          onSelect: () => {
+            if (extSessions.length === 0) void refreshExtSessions();
+            setExtMentionSource('all');
+            setExtMentionQuery('');
+            setExtMentionOpen(true);
+          },
+        });
+      }
+
+      if (q) {
+        const directMatches = extSessions
+          .filter((s) => {
+            const norm = normalizeExternalSourceId(s.source);
+            const label = externalSourceLabel(norm).toLowerCase();
+            return (
+              norm.includes(q) ||
+              label.includes(q) ||
+              (q === 'agy' && norm === 'antigravity') ||
+              (q === 'claude' && norm === 'claude-code') ||
+              s.title.toLowerCase().includes(q) ||
+              (s.space_name || '').toLowerCase().includes(q)
+            );
+          })
+          .slice(0, 5);
+        for (const sess of directMatches) {
+          items.push({
+            key: `ext-sess:${sess.source}:${sess.external_id}`,
+            group: externalSourceLabel(sess.source),
+            label: sess.title,
+            sub: sess.space_name
+              ? `${sess.space_name}${sess.git_branch ? ` · ${sess.git_branch}` : ''} · 压缩注入上下文`
+              : `${sess.message_count} 条记录 · 压缩注入上下文`,
+            iconSource: sess.source,
+            onSelect: () => {
+              const draftKey = resolveExternalRefDraftKey(useWorkbenchStore.getState().activeThreadId);
+              void attachExternalRef(sess, draftKey);
+              showToast(`已引用 ${externalSourceLabel(sess.source)}：${sess.title.slice(0, 24)}`);
+            },
+          });
+        }
+      }
+      return items;
+    })();
+
+    const combined = [...extShortcutItems, ...dccItems, ...catalogDccItems, ...fileItems];
     return combined.length > 0 ? combined : null;
   }, [
     composerText,
@@ -519,12 +611,41 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     instances,
     pendingDccRefs,
     workspaceFiles,
+    extSessions,
+    refreshExtSessions,
+    attachExternalRef,
+    showToast,
     t,
     togglePendingSkill,
     togglePendingDccRef,
     openDccSetupDrawer,
     attachWorkspaceFile,
   ]);
+
+  const extPickerSources = useMemo(() => {
+    const order = ['codex', 'claude-code', 'antigravity', 'codebuddy', 'workbuddy', 'openmausbot'];
+    const present = new Set(extSessions.map((s) => normalizeExternalSourceId(s.source)));
+    const list = order.filter((id) => present.has(id));
+    return list.length > 0 ? list : order.slice(0, 5);
+  }, [extSessions]);
+
+  const extPickerSessions = useMemo(() => {
+    const q = extMentionQuery.trim().toLowerCase();
+    return extSessions
+      .filter((s) => {
+        if (extMentionSource !== 'all' && normalizeExternalSourceId(s.source) !== extMentionSource) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          s.title.toLowerCase().includes(q) ||
+          (s.space_name || '').toLowerCase().includes(q) ||
+          (s.git_branch || '').toLowerCase().includes(q) ||
+          externalSourceLabel(s.source).toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 12);
+  }, [extSessions, extMentionSource, extMentionQuery]);
 
   const applyInlineItem = (index: number) => {
     if (!inlineMenu || !inlineMenu[index]) return;
@@ -538,12 +659,96 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   };
 
   const chatUnsupported = cuemeshAgents.find(agent => agent.id === (activeThread?.agentId || leadAgentId))?.can_chat === false;
-  const canSend = !chatUnsupported && (
-    composerText.trim().length > 0 ||
-    pendingFiles.length > 0 ||
-    pendingImages.length > 0 ||
-    pendingFeedRefs.length > 0
+  const externalRefsLoading = pendingExternalRefs.some((r) => Boolean(r.loading));
+  const externalRefsFailed = pendingExternalRefs.some((r) => Boolean(r.failed));
+  const canSend =
+    !chatUnsupported &&
+    !externalRefsLoading &&
+    !externalRefsFailed &&
+    (composerText.trim().length > 0 ||
+      pendingFiles.length > 0 ||
+      pendingImages.length > 0 ||
+      pendingFeedRefs.length > 0 ||
+      pendingExternalRefs.length > 0);
+
+  const preparePromptWithExternalRefs = useCallback(
+    (
+      draftKey: string,
+    ): {
+      ready: boolean;
+      combinedText?: string;
+      consumedRefs: PendingExternalSessionRef[];
+    } => {
+      const liveRefs = useExternalSessionsStore.getState().getExternalRefsForDraft(draftKey);
+      if (liveRefs.some((r) => Boolean(r.loading))) {
+        showToast('正在压缩跨端会话引用，请稍候…');
+        return { ready: false, consumedRefs: [] };
+      }
+      if (liveRefs.some((r) => Boolean(r.failed))) {
+        showToast('存在压缩失败的跨端会话引用，请重试或移除后再发送');
+        return { ready: false, consumedRefs: [] };
+      }
+      if (liveRefs.length === 0) {
+        return { ready: true, consumedRefs: [] };
+      }
+      const digestPrefix = liveRefs.map((r) => r.promptContext).join('\n\n');
+      const userBody = useWorkbenchStore.getState().composerText.trim();
+      const combinedText = userBody ? `${digestPrefix}\n\n${userBody}` : digestPrefix;
+      clearExternalRefs(draftKey);
+      return { ready: true, combinedText, consumedRefs: liveRefs };
+    },
+    [clearExternalRefs, showToast],
   );
+
+  const handleSubmitWithExternalRefs = useCallback(async () => {
+    if (chatUnsupported) return;
+    const draftKey = resolveExternalRefDraftKey(useWorkbenchStore.getState().activeThreadId);
+    const prepared = preparePromptWithExternalRefs(draftKey);
+    if (!prepared.ready) return;
+    if (prepared.combinedText !== undefined) {
+      setComposerText(prepared.combinedText);
+      await Promise.resolve();
+    }
+    await sendPrompt();
+  }, [chatUnsupported, preparePromptWithExternalRefs, setComposerText, sendPrompt]);
+
+  const handleQueueWithExternalRefs = useCallback(() => {
+    if (chatUnsupported) return;
+    const draftKey = resolveExternalRefDraftKey(useWorkbenchStore.getState().activeThreadId);
+    const prepared = preparePromptWithExternalRefs(draftKey);
+    if (!prepared.ready) return;
+    if (prepared.combinedText !== undefined) {
+      setComposerText(prepared.combinedText);
+    }
+    enqueueComposerPrompt();
+  }, [chatUnsupported, preparePromptWithExternalRefs, setComposerText, enqueueComposerPrompt]);
+
+  const handleSteerWithExternalRefs = useCallback(async () => {
+    if (chatUnsupported) return;
+    const initiatingThreadId = useWorkbenchStore.getState().activeThreadId;
+    const draftKey = resolveExternalRefDraftKey(initiatingThreadId);
+    const originalUserBody = useWorkbenchStore.getState().composerText;
+    const prepared = preparePromptWithExternalRefs(draftKey);
+    if (!prepared.ready) return;
+    if (prepared.combinedText !== undefined) {
+      setComposerText(prepared.combinedText);
+    }
+    await steerActiveTurn(undefined, 'preempt', {
+      targetThreadId: initiatingThreadId ?? undefined,
+      fallbackComposerText: originalUserBody,
+      onAborted: () => {
+        if (prepared.consumedRefs.length > 0) {
+          restoreExternalRefs(prepared.consumedRefs, draftKey);
+        }
+      },
+    });
+  }, [
+    chatUnsupported,
+    preparePromptWithExternalRefs,
+    setComposerText,
+    steerActiveTurn,
+    restoreExternalRefs,
+  ]);
 
   useEffect(() => {
     if (pendingFeedRefs.length > 0) {
@@ -581,7 +786,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     if (!embedded && ev.key === 'Enter' && ev.altKey) {
       ev.preventDefault();
       if (canSend) {
-        enqueueComposerPrompt();
+        handleQueueWithExternalRefs();
       }
       return;
     }
@@ -597,7 +802,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       !ev.altKey
     ) {
       ev.preventDefault();
-      void steerActiveTurn(undefined, 'preempt');
+      void handleSteerWithExternalRefs();
       return;
     }
 
@@ -606,7 +811,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       ev.preventDefault();
       if (embedded) ev.stopPropagation();
       if (action === 'send' && canSend) {
-        void sendPrompt();
+        void handleSubmitWithExternalRefs();
       }
     }
   };
@@ -884,29 +1089,171 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           </div>
         )}
 
-        {/* Inline @ / $ / / Autocomplete Menu */}
-        {inlineMenu && inlineMenu.length > 0 && (
+        {/* Cascading @ Cross-App Session Picker (Icon-First Source Filter + Search) */}
+        {extMentionOpen && (
           <div
+            data-testid="mention-ext-picker"
+            className="absolute bottom-full left-0 right-0 z-50 mb-2 rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2.5"
+            style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+          >
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setExtMentionOpen(false)}
+                  className="grid h-6 w-6 place-items-center rounded-[6px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  title="关闭"
+                >
+                  <ArrowLeft size={13} />
+                </button>
+                <span className="text-[12px] font-semibold text-[var(--dcc-text)]">
+                  引用跨端会话
+                </span>
+              </div>
+
+              {/* Icon-Only Client Filter Bar */}
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="mention-ext-filter-all"
+                  onClick={() => setExtMentionSource('all')}
+                  title="全部客户端"
+                  className={`rounded-[6px] px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                    extMentionSource === 'all'
+                      ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                      : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  }`}
+                >
+                  全部
+                </button>
+                {extPickerSources.map((srcId) => {
+                  const active = extMentionSource === srcId;
+                  return (
+                    <button
+                      key={srcId}
+                      type="button"
+                      data-testid={`mention-ext-filter-${srcId}`}
+                      onClick={() => setExtMentionSource(active ? 'all' : srcId)}
+                      title={externalSourceLabel(srcId)}
+                      className={`grid h-[24px] w-[24px] place-items-center rounded-[6px] transition-colors ${
+                        active
+                          ? 'bg-[var(--dcc-active)] ring-1 ring-[var(--dcc-border-strong)]'
+                          : 'opacity-75 hover:bg-[var(--dcc-hover)] hover:opacity-100'
+                      }`}
+                    >
+                      <ExternalSourceIcon source={srcId} size={14} />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="relative mb-2">
+              <Search
+                size={12.5}
+                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+              />
+              <input
+                autoFocus
+                data-testid="mention-ext-search"
+                value={extMentionQuery}
+                onChange={(e) => setExtMentionQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setExtMentionOpen(false);
+                    textareaRef.current?.focus();
+                  }
+                }}
+                placeholder="搜索跨端会话标题、仓库或分支…"
+                className="h-[30px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-3 text-[12px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:outline-none"
+              />
+            </div>
+
+            <div className="max-h-[210px] space-y-0.5 overflow-y-auto">
+              {extPickerSessions.length === 0 ? (
+                <div className="px-2.5 py-4 text-center text-[11.5px] text-[var(--dcc-muted)]">
+                  未找到匹配的跨端会话
+                </div>
+              ) : (
+                extPickerSessions.map((sess, idx) => (
+                  <button
+                    key={`${sess.source}:${sess.external_id}`}
+                    type="button"
+                    data-testid={`mention-ext-row-${idx}`}
+                    onClick={() => {
+                      void attachExternalRef(sess, externalRefDraftKey);
+                      setExtMentionOpen(false);
+                      showToast(`已压缩引用 ${externalSourceLabel(sess.source)} 会话`);
+                      window.setTimeout(() => textareaRef.current?.focus(), 30);
+                    }}
+                    className="flex w-full items-center justify-between gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)]"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <ExternalSourceIcon source={sess.source} size={15} showTooltip />
+                      <div className="min-w-0">
+                        <div className="truncate text-[12px] font-medium text-[var(--dcc-text)]">
+                          {sess.title}
+                        </div>
+                        {sess.space_name && (
+                          <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                            {sess.space_name}
+                            {sess.git_branch ? ` · ${sess.git_branch}` : ''}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                      {sess.message_count} 条
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Inline @ / $ / / Autocomplete Menu */}
+        {!extMentionOpen && inlineMenu && inlineMenu.length > 0 && (
+          <div
+            data-testid="composer-inline-mention-menu"
             className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[248px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5"
             style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
           >
             {inlineMenu.map((item, idx) => {
               const active = idx === acIndex % inlineMenu.length;
+              const typedItem = item as typeof item & { iconSource?: string; isExtRoot?: boolean };
               return (
                 <button
                   key={item.key}
                   type="button"
+                  data-testid={typedItem.isExtRoot ? 'mention-ext-root' : undefined}
                   onMouseEnter={() => setAcIndex(idx)}
                   onClick={() => applyInlineItem(idx)}
                   className={`flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-1.5 text-left transition-colors ${
                     active ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
                   }`}
                 >
-                  <div className="min-w-0">
-                    <div className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
-                      {item.label}
+                  <div className="flex min-w-0 items-center gap-2">
+                    {typedItem.isExtRoot ? (
+                      <span className="inline-flex shrink-0 items-center -space-x-1">
+                        {extPickerSources.slice(0, 4).map((sid) => (
+                          <span
+                            key={sid}
+                            className="inline-flex rounded-full bg-[var(--dcc-card)] p-[1px] ring-1 ring-[var(--dcc-divider)]"
+                          >
+                            <ExternalSourceIcon source={sid} size={12} />
+                          </span>
+                        ))}
+                      </span>
+                    ) : typedItem.iconSource ? (
+                      <ExternalSourceIcon source={typedItem.iconSource} size={14.5} />
+                    ) : null}
+                    <div className="min-w-0">
+                      <div className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
+                        {item.label}
+                      </div>
+                      <div className="truncate text-[11px] text-[var(--dcc-muted)]">{item.sub}</div>
                     </div>
-                    <div className="truncate text-[11px] text-[var(--dcc-muted)]">{item.sub}</div>
                   </div>
                   <span className="shrink-0 rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 text-[10px] text-[var(--dcc-muted)]">
                     {item.group}
@@ -972,16 +1319,26 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           const isPersonalThread =
             activeAgentId === leadAgentId &&
             (!activeThreadId || activeThreadId === personalSessionId);
-          const hasBoundProject = Boolean(
-            (activeThread?.projectDir || useWorkbenchStore.getState().draftProjectDir || '').trim(),
-          );
+          const storeState = useWorkbenchStore.getState();
+          const boundDir = (activeThread?.projectDir || storeState.draftProjectDir || '').trim();
+          const boundBranch = (activeThread?.gitBranch || storeState.draftGitBranch || '').trim();
+          const hasBoundProject = Boolean(boundDir);
           const barMode = resolveProjectContextBarMode({
             workspaceMode,
             hasBoundProject,
             explicitlyExpanded: workspaceBarExpanded,
             isPersonalThread,
           });
-          if (barMode === 'hidden') return null;
+          if (barMode === 'hidden' || (barMode === 'bound-pill' && !workspaceBarExpanded)) {
+            return (
+              <AutoSpaceContextPill
+                key={`${activeThreadId ?? '__draft__'}::${activeAgentId ?? ''}`}
+                composerText={composerText}
+                boundProjectDir={boundDir}
+                boundBranch={boundBranch}
+              />
+            );
+          }
           return (
             <ProjectContextBar
               mode={barMode}
@@ -1118,10 +1475,57 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           {(pendingImages.length > 0 ||
             pendingFeedRefs.length > 0 ||
             pendingThreadRefs.length > 0 ||
+            pendingExternalRefs.length > 0 ||
             pendingFiles.length > 0 ||
             pendingDccRefs.length > 0 ||
             pendingSkillIds.length > 0) && (
             <div className="mb-2 flex flex-wrap items-center gap-2">
+              {pendingExternalRefs.map((eref) => (
+                <div
+                  key={`${eref.key}:${eref.requestId}`}
+                  data-testid="pending-ext-ref-pill"
+                  data-ref-status={eref.failed ? 'failed' : eref.loading ? 'loading' : 'ready'}
+                  title={
+                    eref.failed
+                      ? `${externalSourceLabel(eref.source)} · 压缩失败：${eref.error || '未知错误'}`
+                      : `${externalSourceLabel(eref.source)} · ${eref.summary}`
+                  }
+                  className={`inline-flex h-[28px] max-w-[360px] items-center gap-1.5 rounded-[8px] border pl-2 pr-1.5 text-[11.5px] ${
+                    eref.failed
+                      ? 'border-[var(--dcc-pr-error-border)] bg-[var(--dcc-pr-error-bg)] text-[var(--dcc-pr-error-fg)]'
+                      : 'border-[var(--dcc-pr-ready-border)] bg-[var(--dcc-pr-ready-bg)] text-[var(--dcc-text)]'
+                  }`}
+                >
+                  <ExternalSourceIcon source={eref.source} size={13.5} />
+                  <span className="truncate font-medium">{eref.title}</span>
+                  <span
+                    className={`shrink-0 font-mono-tabular text-[10px] ${
+                      eref.failed ? 'text-[var(--dcc-pr-error-fg)]' : 'text-[var(--dcc-muted)]'
+                    }`}
+                  >
+                    {eref.failed ? '压缩失败' : eref.loading ? '压缩中…' : `~${eref.estimatedTokens}t`}
+                  </span>
+                  {eref.failed && (
+                    <button
+                      type="button"
+                      data-testid="retry-ext-ref-btn"
+                      onClick={() => void retryExternalRef(eref.key, externalRefDraftKey)}
+                      title="重试压缩跨端会话引用"
+                      className="rounded p-0.5 text-[var(--dcc-pr-error-fg)] hover:opacity-80"
+                    >
+                      <RotateCcw size={11} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => removeExternalRef(eref.key, externalRefDraftKey)}
+                    title="移除跨端会话引用"
+                    className="rounded p-0.5 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
               {pendingThreadRefs.map((tref) => (
                 <div
                   key={tref.sessionId}
@@ -2251,7 +2655,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 {canSend && (
                   <button
                     type="button"
-                    onClick={enqueueComposerPrompt}
+                    onClick={handleQueueWithExternalRefs}
                     className="grid h-[30px] w-[30px] place-items-center rounded-full text-[var(--dcc-muted)] transition-all hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.95]"
                     title="加入排队消息 (Alt+Enter)"
                   >
@@ -2305,7 +2709,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               {isRunning && canSend && (
                 <button
                   type="button"
-                  onClick={() => void steerActiveTurn(undefined, 'preempt')}
+                  onClick={() => void handleSteerWithExternalRefs()}
                   aria-label={t('composer.steer')}
                   className="dcc-steer inline-flex h-[30px] shrink-0 items-center whitespace-nowrap gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-all hover:bg-[var(--dcc-active)] active:scale-[0.96]"
                   title="实时打断当前任务并按最新输入调整方向"
@@ -2330,7 +2734,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 <button
                   type="button"
                   disabled={!canSend}
-                  onClick={() => void sendPrompt()}
+                  onClick={() => void handleSubmitWithExternalRefs()}
                   data-dcc-slot="send"
                   aria-label={sendTitle}
                   className={`dcc-send inline-flex h-[30px] shrink-0 items-center whitespace-nowrap justify-center rounded-full transition-all active:scale-[0.94] ${

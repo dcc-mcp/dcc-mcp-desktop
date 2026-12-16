@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Compass,
   Copy,
+  GitPullRequest,
   Layers,
   LayoutGrid,
   MessageCircle,
@@ -276,6 +277,21 @@ export function ActivityRail() {
           className={navBtnClass(railView === 'automations')}
         >
           <CalendarCheck2 size={16} strokeWidth={1.65} />
+        </button>
+
+        {/* #4b Codex-style Code Review & PR Status */}
+        <button
+          type="button"
+          data-testid="rail-nav-assay"
+          onClick={() => selectView('assay')}
+          title="代码审查：Pull Request 状态追踪与 StageCut Hook (Code Review)"
+          aria-label="代码审查"
+          className={navBtnClass(railView === 'assay')}
+        >
+          <GitPullRequest size={16} strokeWidth={1.65} />
+          {railView !== 'assay' && (
+            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-pr-ready)]" />
+          )}
         </button>
 
         {/* #5 Plugins & Gateway Center */}
