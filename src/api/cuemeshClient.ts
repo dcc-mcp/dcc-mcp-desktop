@@ -915,11 +915,15 @@ export class CueMeshClient {
       });
     };
 
-    // 0. If the selected agent is a CueMesh direct API / custom runtime (not Codex/Claude CLI)
-    //    and no CLI backend override was requested, query CueMesh run-options first so direct
-    //    OpenAI-compatible / Anthropic API / proxy agents expose their configured models.
+    // 0. The server validates personal runs against the agent's ACP-advertised
+    //    run-options, independent of the desktop's remembered runtime backend.
+    //    A stale `backendOverride` (e.g. "codex" left over from a prior session)
+    //    must not turn a Claude-CLI agent into a "CLI host" and replace its
+    //    options with the local host model catalog, which the server then rejects
+    //    with HTTP 400. Only the agent's identity decides whether host discovery
+    //    takes priority; the remembered backend never does. `remember()` drops
+    //    saved choices/tiers that are not in the authoritative run-options list.
     const isCliHostAgent =
-      Boolean(backendOverride) ||
       !agentId ||
       /codex|claude/i.test(agentId);
     if (!isCliHostAgent) {
