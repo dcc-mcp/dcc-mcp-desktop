@@ -112,6 +112,10 @@
         ],
         "startMenuFolder": "DCC Buddy"
       }
+    },
+    "macOS": {
+      "hardenedRuntime": true,
+      "entitlements": "entitlements.plist"
     }
   },
   "plugins": {
