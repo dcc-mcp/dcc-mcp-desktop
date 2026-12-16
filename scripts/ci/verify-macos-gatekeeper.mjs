@@ -4,8 +4,8 @@
 //
 // `bundle-dir` defaults to <CARGO_TARGET_DIR>/<triple>/release/bundle (or
 // src-tauri/target/release/bundle). It must contain a macos/ directory with
-// the built .app and .dmg. This mirrors the checks a user's Gatekeeper does.
-import { execFileSync } from 'node:child_process';
+// the built .app and a dmg/ directory with the .dmg. This mirrors the checks a
+// user's Gatekeeper does.
 import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -14,6 +14,7 @@ import {
   hasDeveloperIdAuthority,
   isGatekeeperAccepted,
   isTicketStapled,
+  run,
 } from './macos-gatekeeper-checks.mjs';
 
 const root = process.cwd();
@@ -26,18 +27,7 @@ const bundleDir = bundleArg
   ? path.resolve(root, bundleArg)
   : path.join(cargoTargetDir, 'release', 'bundle');
 const macosDir = path.join(bundleDir, 'macos');
-
-function run(command, args) {
-  try {
-    return execFileSync(command, args, {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }).trim();
-  } catch (error) {
-    const detail = `${error.stdout ?? ''}${error.stderr ?? ''}`.trim();
-    throw new Error(`${command} ${args.join(' ')} failed${detail ? `:\n${detail}` : ''}`);
-  }
-}
+const dmgDir = path.join(bundleDir, 'dmg');
 
 async function requireFile(file) {
   const details = await stat(file).catch(() => undefined);
@@ -45,16 +35,18 @@ async function requireFile(file) {
 }
 
 async function findBundle(extension) {
+  // Tauri writes .app bundles to bundle/macos but .dmg bundles to bundle/dmg.
+  const dir = extension === '.dmg' ? dmgDir : macosDir;
   let entries;
   try {
-    entries = await readdir(macosDir);
+    entries = await readdir(dir);
   } catch (error) {
-    if (error.code === 'ENOENT') throw new Error(`macOS bundle directory not found: ${macosDir}`);
+    if (error.code === 'ENOENT') throw new Error(`bundle directory not found: ${dir}`);
     throw error;
   }
   const found = entries.find((entry) => path.extname(entry).toLowerCase() === extension);
-  if (!found) throw new Error(`no ${extension} bundle found in ${macosDir}`);
-  return path.join(macosDir, found);
+  if (!found) throw new Error(`no ${extension} bundle found in ${dir}`);
+  return path.join(dir, found);
 }
 
 if (process.platform !== 'darwin') {
@@ -99,7 +91,8 @@ if (!isTicketStapled(stapler)) {
 }
 
 // Final Gatekeeper assessment: this is exactly what blocks "is damaged".
-const assessment = run('spctl', ['-a', '-vvv', '-t', 'install', app]);
+// Use -t execute because we are assessing an .app, not an installer package.
+const assessment = run('spctl', ['-a', '-vvv', '-t', 'execute', app]);
 if (!isGatekeeperAccepted(assessment)) {
   throw new Error(`Gatekeeper rejected the app:\n${assessment}`);
 }

@@ -6,6 +6,7 @@ import {
   hasDeveloperIdAuthority,
   isGatekeeperAccepted,
   isTicketStapled,
+  run,
 } from '../scripts/ci/macos-gatekeeper-checks.mjs';
 
 const developerIdDisplay = `Executable=/Applications/DCC Buddy.app/Contents/MacOS/dcc_mcp_desktop
@@ -50,4 +51,18 @@ test('Gatekeeper acceptance is recognized', () => {
   assert.equal(isGatekeeperAccepted('source=no usable signature'), false);
   assert.equal(isGatekeeperAccepted('rejected'), false);
   assert.equal(isGatekeeperAccepted('not accepted'), false);
+});
+
+test('run returns combined stdout and stderr on success', () => {
+  // codesign --display writes its details to stderr; the authority check needs them.
+  const script = "process.stdout.write('out:');process.stderr.write('err')";
+  assert.equal(run(process.execPath, ['-e', script]), 'out:err');
+});
+
+test('run throws with combined output on nonzero exit', () => {
+  const script = "process.stdout.write('bad stdout');process.stderr.write('bad stderr');process.exit(1)";
+  assert.throws(
+    () => run(process.execPath, ['-e', script]),
+    (error) => error.message.includes('bad stdout') && error.message.includes('bad stderr'),
+  );
 });

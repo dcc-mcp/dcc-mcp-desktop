@@ -17,7 +17,7 @@ codesign --display --verbose=4 /Applications/DCC\ Buddy.app
 xcrun stapler validate /Applications/DCC\ Buddy.app
 
 # Run the same Gatekeeper assessment the OS performs: expect "accepted".
-spctl -a -vvv -t install /Applications/DCC\ Buddy.app
+spctl -a -vvv -t execute /Applications/DCC\ Buddy.app
 ```
 
 If any of these fail, first re-download the installer from the official release page and compare its SHA-256 against the published `SHA256SUMS-aarch64-apple-darwin.txt` (or the Intel equivalent). A truncated or re-encoded download is a different failure than a signing problem.

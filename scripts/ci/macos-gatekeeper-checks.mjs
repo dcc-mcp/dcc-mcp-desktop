@@ -1,6 +1,25 @@
-// Pure predicates for the macOS Gatekeeper acceptance check. Kept separate so
-// they can be unit tested on any host, while verify-macos-gatekeeper.mjs drives
-// the actual codesign/stapler/spctl commands on macOS.
+// Host-independent helpers for the macOS Gatekeeper acceptance check. Kept
+// separate so they can be unit tested on any host, while
+// verify-macos-gatekeeper.mjs drives the actual bundle discovery on macOS.
+import { spawnSync } from 'node:child_process';
+
+// Run a command and return combined stdout + stderr on success. codesign
+// --display and spctl write their details to stderr, so returning only stdout
+// would leave the authority/assessment checks with empty input. Nonzero exits
+// still throw, and process-spawn errors propagate.
+export function run(command, args) {
+  const result = spawnSync(command, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (result.error) throw result.error;
+  const output = `${result.stdout ?? ''}${result.stderr ?? ''}`.trim();
+  if (result.status !== 0) {
+    throw new Error(`${command} ${args.join(' ')} failed${output ? `:\n${output}` : ''}`);
+  }
+  return output;
+}
+
 export function hasDeveloperIdAuthority(displayOutput) {
   return /Authority=Developer ID Application:/i.test(displayOutput);
 }

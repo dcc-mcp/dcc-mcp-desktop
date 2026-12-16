@@ -233,7 +233,7 @@ verify-bundle platform target="":
 
 # Verify a built macOS bundle passes codesign, stapling and Gatekeeper (macOS only).
 verify-macos-gatekeeper bundle_dir="" identifier="dev.dcc-mcp.desktop":
-    vx node scripts/ci/verify-macos-gatekeeper.mjs {{bundle_dir}} {{identifier}}
+    vx node scripts/ci/verify-macos-gatekeeper.mjs "{{bundle_dir}}" "{{identifier}}"
 
 contract-check:
     @vx just --list

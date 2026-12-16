@@ -245,6 +245,7 @@ jobs:
             vx node scripts/ci/check-version.mjs "${{ needs.plan.outputs.tag }}"
           fi
       - name: Build signed Tauri bundles
+        shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
@@ -254,7 +255,15 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           NO_STRIP: "true"
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
+        run: |
+          # GitHub injects unset secrets as empty strings. Tauri reads an empty
+          # APPLE_SIGNING_IDENTITY as an explicit identity and runs codesign -s "",
+          # which fails. Unset all Apple variables so credential-free builds stay
+          # ad-hoc; keep them when a Developer ID identity is configured.
+          if [[ -z "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+            unset APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
+          vx just desktop-bundle ${{ matrix.platform }} ${{ matrix.bundles }}
       - name: Start all pinned sidecars on the target OS
         if: matrix.platform != 'x86_64-apple-darwin'
         run: vx node scripts/ci/smoke-sidecars.mjs ${{ matrix.platform }}
