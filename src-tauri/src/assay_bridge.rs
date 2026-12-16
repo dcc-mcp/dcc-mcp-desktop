@@ -46,11 +46,10 @@ fn find_assay_bin() -> String {
         }
     }
     if let Some(home) = home_dir() {
-        let cargo_bin = home.join(".cargo").join("bin").join(if cfg!(windows) {
-            "assay.exe"
-        } else {
-            "assay"
-        });
+        let cargo_bin =
+            home.join(".cargo")
+                .join("bin")
+                .join(if cfg!(windows) { "assay.exe" } else { "assay" });
         if cargo_bin.is_file() {
             return cargo_bin.to_string_lossy().into_owned();
         }
@@ -154,7 +153,11 @@ fn load_guardrail_stats(state_dir: Option<&Path>) -> AssayGuardrailStats {
         .ok()
         .map(PathBuf::from)
         .filter(|p| p.is_file())
-        .or_else(|| state_dir.map(|d| d.join("hook-audit.jsonl")).filter(|p| p.is_file()));
+        .or_else(|| {
+            state_dir
+                .map(|d| d.join("hook-audit.jsonl"))
+                .filter(|p| p.is_file())
+        });
 
     let Some(path) = audit_path else {
         return AssayGuardrailStats {
@@ -228,7 +231,11 @@ fn load_guardrail_stats(state_dir: Option<&Path>) -> AssayGuardrailStats {
             if is_enforced {
                 enforced_denies += 1;
             }
-            if !session_last_denied.get(&session_key).copied().unwrap_or(false) {
+            if !session_last_denied
+                .get(&session_key)
+                .copied()
+                .unwrap_or(false)
+            {
                 correction_opportunities += 1;
                 session_last_denied.insert(session_key, true);
             }
@@ -299,10 +306,7 @@ fn load_guardrail_stats(state_dir: Option<&Path>) -> AssayGuardrailStats {
                 .chars()
                 .take(160)
                 .collect(),
-            findings_count: v
-                .get("findings_count")
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize,
+            findings_count: v.get("findings_count").and_then(Value::as_u64).unwrap_or(0) as usize,
             message: v
                 .get("message")
                 .or_else(|| v.get("reason"))
@@ -513,7 +517,10 @@ fn classify_pr_node(node: &Value) -> Value {
         .and_then(Value::as_str)
         .unwrap_or("OPEN")
         .to_ascii_uppercase();
-    let is_draft = node.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+    let is_draft = node
+        .get("isDraft")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mergeable = node
         .get("mergeable")
         .and_then(Value::as_str)
@@ -564,8 +571,10 @@ fn classify_pr_node(node: &Value) -> Value {
                     checks_failed += 1;
                     "failed"
                 }
-                _ if matches!(status.as_str(), "IN_PROGRESS" | "QUEUED" | "PENDING" | "WAITING")
-                    || matches!(conclusion.as_str(), "PENDING" | "EXPECTED" | "") =>
+                _ if matches!(
+                    status.as_str(),
+                    "IN_PROGRESS" | "QUEUED" | "PENDING" | "WAITING"
+                ) || matches!(conclusion.as_str(), "PENDING" | "EXPECTED" | "") =>
                 {
                     checks_pending += 1;
                     "pending"
@@ -587,7 +596,10 @@ fn classify_pr_node(node: &Value) -> Value {
 
     let mut reviewers: Vec<Value> = Vec::new();
     let mut seen_reviewers: std::collections::HashSet<String> = std::collections::HashSet::new();
-    if let Some(reviews) = node.pointer("/latestReviews/nodes").and_then(Value::as_array) {
+    if let Some(reviews) = node
+        .pointer("/latestReviews/nodes")
+        .and_then(Value::as_array)
+    {
         for rev in reviews {
             if let Some(login) = rev.pointer("/author/login").and_then(Value::as_str) {
                 if seen_reviewers.insert(login.to_string()) {
@@ -599,7 +611,10 @@ fn classify_pr_node(node: &Value) -> Value {
             }
         }
     }
-    if let Some(reqs) = node.pointer("/reviewRequests/nodes").and_then(Value::as_array) {
+    if let Some(reqs) = node
+        .pointer("/reviewRequests/nodes")
+        .and_then(Value::as_array)
+    {
         for req in reqs {
             if let Some(login) = req
                 .pointer("/requestedReviewer/login")

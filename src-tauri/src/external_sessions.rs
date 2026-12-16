@@ -338,8 +338,14 @@ fn parse_claude_file(
                     id: format!("claude-{idx}"),
                     role: kind.to_string(),
                     text,
-                    timestamp: v.get("timestamp").and_then(Value::as_str).map(ToString::to_string),
-                    model: v.pointer("/message/model").and_then(Value::as_str).map(ToString::to_string),
+                    timestamp: v
+                        .get("timestamp")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                    model: v
+                        .pointer("/message/model")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
                 });
             }
         }
@@ -437,11 +443,17 @@ fn parse_codex_file(
                     .map(ToString::to_string);
             }
         } else if kind == "response_item" {
-            let ptype = v.pointer("/payload/type").and_then(Value::as_str).unwrap_or("");
+            let ptype = v
+                .pointer("/payload/type")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if ptype != "message" {
                 continue;
             }
-            let role = v.pointer("/payload/role").and_then(Value::as_str).unwrap_or("");
+            let role = v
+                .pointer("/payload/role")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             if role != "user" && role != "assistant" {
                 continue;
             }
@@ -462,7 +474,10 @@ fn parse_codex_file(
                     id: format!("codex-{idx}"),
                     role: role.to_string(),
                     text,
-                    timestamp: v.get("timestamp").and_then(Value::as_str).map(ToString::to_string),
+                    timestamp: v
+                        .get("timestamp")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
                     model: None,
                 });
             }
@@ -533,7 +548,10 @@ fn parse_antigravity_file(
                     id: format!("agy-{idx}"),
                     role: "user".to_string(),
                     text: cleaned,
-                    timestamp: v.get("created_at").and_then(Value::as_str).map(ToString::to_string),
+                    timestamp: v
+                        .get("created_at")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
                     model: None,
                 });
             }
@@ -552,8 +570,14 @@ fn parse_antigravity_file(
                     id: format!("agy-{idx}"),
                     role: "assistant".to_string(),
                     text: trimmed_reply.to_string(),
-                    timestamp: v.get("created_at").and_then(Value::as_str).map(ToString::to_string),
-                    model: v.get("model").and_then(Value::as_str).map(ToString::to_string),
+                    timestamp: v
+                        .get("created_at")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                    model: v
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
                 });
             }
         }
@@ -648,7 +672,10 @@ pub async fn list_live_external_sessions(limit: Option<usize>) -> Result<Value, 
             for entry in entries.flatten() {
                 let p = entry.path();
                 if p.is_dir() {
-                    let transcript = p.join(".system_generated").join("logs").join("transcript.jsonl");
+                    let transcript = p
+                        .join(".system_generated")
+                        .join("logs")
+                        .join("transcript.jsonl");
                     if transcript.is_file() {
                         let id = entry.file_name().to_string_lossy().into_owned();
                         agy_files.push((file_mtime_epoch(&transcript), id, transcript));
@@ -754,7 +781,11 @@ fn discover_local_repos() -> Vec<(String, PathBuf)> {
             roots.push(PathBuf::from(r.trim()));
         }
     }
-    for candidate in ["f:\\github", "G:\\PycharmProjects\\github", "P:\\monica\\repos"] {
+    for candidate in [
+        "f:\\github",
+        "G:\\PycharmProjects\\github",
+        "P:\\monica\\repos",
+    ] {
         let p = PathBuf::from(candidate);
         if p.is_dir() {
             roots.push(p);
