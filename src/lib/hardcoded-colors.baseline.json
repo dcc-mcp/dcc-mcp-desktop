@@ -21,7 +21,7 @@
   "windows/external/ExternalGatewayApp.tsx": 74,
   "windows/main/AgentCanvasView.tsx": 216,
   "windows/main/AgentsView.tsx": 5,
-  "windows/main/CenterChatPane.tsx": 9,
+  "windows/main/CenterChatPane.tsx": 7,
   "windows/main/ComponentVersionsCard.tsx": 18,
   "windows/main/DccInventoryView.tsx": 42,
   "windows/main/DesktopApp.tsx": 16,

@@ -96,6 +96,7 @@ import {
   type AgentProjectSessionItem,
 } from '@auroraview/agent-ui/session-tree';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
+import { requestOpenSettingsTab } from './CodeReviewPrView';
 import type { CueMeshAgentProfile } from '../../types/workbench';
 
 const ICON_FILTER_ORDER: LiveExternalSource[] = [
@@ -115,7 +116,7 @@ const ICON_FILTER_ORDER: LiveExternalSource[] = [
  * and Footer Status directly from the sidebar header (persisted via layoutOverrides).
  */
 function SidebarCustomizeButton() {
-  const { workspaceMode, layoutOverrides, updateLayoutOverride } = useWorkbenchStore();
+  const { workspaceMode, layoutOverrides, updateLayoutOverride, setRailView } = useWorkbenchStore();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const effective = resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides);
@@ -189,8 +190,22 @@ function SidebarCustomizeButton() {
             </button>
           ))}
         </div>
-        <div className="mt-1.5 border-t border-[var(--dcc-divider)] px-2 pt-1.5 text-[10px] leading-[1.45] text-[var(--dcc-muted)]">
-          隐藏后仍可在输入框打 <span className="font-mono-tabular text-[var(--dcc-secondary)]">@</span> 引用跨端会话
+        <div className="mt-1.5 space-y-1.5 border-t border-[var(--dcc-divider)] px-2 pt-1.5 text-[11px] leading-[1.45] text-[var(--dcc-muted)]">
+          <div>
+            跨端会话默认收纳在设置中，主对话打 <span className="font-mono-tabular text-[var(--dcc-secondary)]">@</span> 即可引用
+          </div>
+          <button
+            type="button"
+            data-testid="sidebar-open-ext-settings"
+            onClick={() => {
+              setOpen(false);
+              requestOpenSettingsTab('external-sessions');
+              setRailView('settings');
+            }}
+            className="text-[11px] font-medium text-[var(--dcc-link)] hover:underline"
+          >
+            打开「设置 → 跨端会话」→
+          </button>
         </div>
       </AnchoredPopover>
     </div>
@@ -639,17 +654,17 @@ function MuseSidebar({
       className="flex h-full shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none"
     >
       {/* Calm Personal Brand Header */}
-      <div className="flex h-[52px] shrink-0 items-center justify-between px-3">
+      <div className="flex h-[48px] shrink-0 items-center justify-between px-3">
         <button
           type="button"
           onClick={() => setAgentProfileOpen(true)}
           title={`打开 ${agentName} 个人档案与主动巡检配置`}
-          className="flex min-w-0 items-center gap-2 rounded-[9px] px-1.5 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
+          className="flex min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
         >
-          <span className="relative grid h-[34px] w-[34px] shrink-0 place-items-center rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]">
-            <WorkbenchAvatar size={30} animate />
+          <span className="relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full bg-[var(--dcc-card)]">
+            <WorkbenchAvatar size={24} animate />
           </span>
-          <span className="truncate text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
+          <span className="truncate text-[13px] font-medium tracking-[-0.01em] text-[var(--dcc-text)]">
             {agentName}
           </span>
         </button>
@@ -669,7 +684,7 @@ function MuseSidebar({
       </div>
 
       {/* Scrollable Navigation + Spaces + Side Chats */}
-      <div className="flex-1 space-y-5 overflow-y-auto px-2.5 pb-3 pt-1">
+      <div className="flex-1 space-y-4 overflow-y-auto px-2.5 pb-3 pt-1">
         {/* Streamlined Primary Destinations (Unified Calm Shell) */}
         <nav className="space-y-0.5">
           <button
@@ -682,7 +697,7 @@ function MuseSidebar({
             className={navBtn(isPersonalSelected)}
           >
             <span className="flex items-center gap-2.5">
-              <MessageCircle size={15} strokeWidth={1.75} />
+              <MessageCircle size={14.5} strokeWidth={1.7} />
               <span>主对话</span>
             </span>
             {busyThreads.has(personalSessionId) && (
@@ -701,11 +716,8 @@ function MuseSidebar({
               className={navBtn(railView === 'assay')}
             >
               <span className="flex items-center gap-2.5">
-                <GitPullRequest size={15} strokeWidth={1.75} className="text-[var(--dcc-pr-ready)]" />
+                <GitPullRequest size={14.5} strokeWidth={1.7} />
                 <span>代码审查</span>
-              </span>
-              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--dcc-pr-ready-bg)] px-1.5 py-[1px] font-mono-tabular text-[9.5px] font-medium text-[var(--dcc-pr-ready-fg)]">
-                PR
               </span>
             </button>
           )}
@@ -720,11 +732,11 @@ function MuseSidebar({
             className={navBtn(railView === 'work')}
           >
             <span className="flex items-center gap-2.5">
-              <FolderKanban size={15} strokeWidth={1.75} />
-              <span>任务工单与审批</span>
+              <FolderKanban size={14.5} strokeWidth={1.7} />
+              <span>任务</span>
             </span>
             {needsYouCount > 0 && (
-              <span className="rounded-full bg-[color-mix(in_srgb,var(--dcc-warning)_18%,transparent)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--dcc-warning)]">
+              <span className="rounded-full bg-[color-mix(in_srgb,var(--dcc-warning)_18%,transparent)] px-1.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[var(--dcc-warning)]">
                 {needsYouCount}
               </span>
             )}
@@ -739,8 +751,8 @@ function MuseSidebar({
             className={navBtn(railView === 'files')}
           >
             <span className="flex items-center gap-2.5">
-              <Layers size={15} strokeWidth={1.75} />
-              <span>资源库 (Library)</span>
+              <Layers size={14.5} strokeWidth={1.7} />
+              <span>资源库</span>
             </span>
           </button>
 

@@ -322,7 +322,11 @@ interface NativeSessionSyncState {
   startedAtMs: number;
 }
 
-export function ExternalSessionLiveView() {
+export function ExternalSessionLiveView({
+  embeddedInSettings = false,
+}: {
+  embeddedInSettings?: boolean;
+} = {}) {
   const {
     sessions,
     activeSession,
@@ -352,6 +356,7 @@ export function ExternalSessionLiveView() {
     triggerDccDeepLink,
     setLightboxImageUrl,
     captureBrowserImageToChat,
+    setRailView,
   } = useWorkbenchStore();
 
   // Scope drafts, submission state, errors, and target engine strictly per external session ID.
@@ -748,6 +753,7 @@ export function ExternalSessionLiveView() {
     const draftKey = resolveExternalRefDraftKey(useWorkbenchStore.getState().activeThreadId);
     await attachExternalRef(activeSession, draftKey);
     closeExternalSession();
+    setRailView('home');
     showToast(`已将「${activeSession.title}」压缩为 @ 引用胶囊`);
   };
 
@@ -904,16 +910,18 @@ export function ExternalSessionLiveView() {
       className="flex h-full min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)] text-[var(--dcc-text)]"
     >
       {/* Minimal Header with Official Brand Icon, Sub-agent Badge, and Inspector Toggle */}
-      <header className="flex h-[50px] shrink-0 items-center justify-between gap-3 border-b border-[var(--dcc-divider)] px-5">
+      <header className="flex h-[48px] shrink-0 items-center justify-between gap-3 border-b border-[var(--dcc-divider)] px-5">
         <div className="flex min-w-0 items-center gap-2.5">
-          <button
-            type="button"
-            onClick={closeExternalSession}
-            title="返回主对话"
-            className="grid h-7 w-7 shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          >
-            <ArrowLeft size={14} />
-          </button>
+          {!embeddedInSettings && (
+            <button
+              type="button"
+              onClick={closeExternalSession}
+              title="返回主对话"
+              className="grid h-7 w-7 shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <ArrowLeft size={14} />
+            </button>
+          )}
 
           {activeSession.is_subagent && activeSession.agent_nickname ? (
             <span className="inline-flex shrink-0 items-center">
@@ -1141,7 +1149,7 @@ export function ExternalSessionLiveView() {
                                 </div>
                               )}
                               {msg.text.trim() && (
-                                <div className="max-w-[82%] min-w-0 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[13px] leading-[1.6] text-[var(--dcc-text)]">
+                                <div className="max-w-[82%] min-w-0 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[14px] leading-[1.6] text-[var(--dcc-text)]">
                                   <RichMarkdown
                                     content={msg.text}
                                     variant="user"
@@ -1410,7 +1418,7 @@ export function ExternalSessionLiveView() {
                       ? `原线续聊（同步回 ${sourceDisplayName(activeSession.source)}）…`
                       : `分叉为新分支继续（不修改原 ${sourceDisplayName(activeSession.source)} 记录）…`
                   }
-                  className="max-h-[120px] min-h-[38px] min-w-0 flex-1 resize-none bg-transparent text-[13px] leading-[1.5] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:outline-none disabled:opacity-60"
+                  className="max-h-[120px] min-h-[38px] min-w-0 flex-1 resize-none bg-transparent text-[14px] leading-[1.6] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:outline-none disabled:opacity-60"
                 />
                 <button
                   type="submit"

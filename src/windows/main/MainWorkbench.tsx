@@ -152,7 +152,7 @@ export default function MainWorkbench() {
   const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
 
   useEffect(() => {
-    if (railView !== 'home' && activeExternalSession) {
+    if (railView !== 'home' && railView !== 'settings' && activeExternalSession) {
       closeExternalSession();
     }
   }, [railView, activeExternalSession, closeExternalSession]);

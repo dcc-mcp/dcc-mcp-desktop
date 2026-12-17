@@ -18,8 +18,10 @@ html.dcc-theme-switching *::after {
 
 :root {
   color-scheme: dark;
-  font-family: 'Instrument Sans', 'Atkinson Hyperlegible Next', system-ui, sans-serif;
+  font-family: var(--dcc-font-sans);
   font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   --dcc-sidebar: #171719;
   --dcc-inset: #0e0e10;
@@ -542,15 +544,26 @@ html[data-theme="light"] {
 }
 
 :root {
-  --dcc-font-sans: 'Inter', 'Segoe UI Variable Text', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+  --dcc-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
   --dcc-font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
-  --dcc-chat-weight: 440;
+  --dcc-chat-weight: 400;
+  --dcc-type-xs: 11px;
+  --dcc-type-sm: 12px;
+  --dcc-type-ui: 13px;
+  --dcc-type-body: 14px;
+  --dcc-type-code: 13px;
+  --dcc-type-h3: 15px;
+  --dcc-type-h2: 16px;
+  --dcc-type-h1: 18px;
   --dcc-composer-radius: 20px;
   --dcc-reply-radius: 15px;
   --dcc-user-radius: 16px;
   font-family: var(--dcc-font-sans);
-  font-weight: 430;
-  font-synthesis: weight;
+  font-size: var(--dcc-type-body);
+  font-weight: 400;
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   --dcc-connected: #22c55e;
   --dcc-running: #3b82f6;
@@ -558,6 +571,24 @@ html[data-theme="light"] {
   --dcc-failed: #ef4444;
   --dcc-completed: #a1a1aa;
   --dcc-bright: 1;
+}
+
+/* Unified Codex & Antigravity font preset overrides (loaded after vendored typography.css) */
+html[data-chat-font="codex-sans"],
+html[data-chat-font="crisp-medium"],
+.cm-conversation[data-chat-font="codex-sans"],
+.cm-conversation[data-chat-font="crisp-medium"] {
+  --dcc-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --dcc-chat-weight: 400;
+}
+html[data-chat-font="antigravity-sans"],
+.cm-conversation[data-chat-font="antigravity-sans"] {
+  --dcc-font-sans: 'Google Sans', 'Plus Jakarta Sans', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --dcc-chat-weight: 400;
+}
+html[data-chat-font="crisp-medium"],
+.cm-conversation[data-chat-font="crisp-medium"] {
+  --dcc-chat-weight: 500;
 }
 
 /* ==========================================================================
@@ -701,17 +732,17 @@ button:focus-visible {
 
 .font-mono-tabular {
   font-family: var(--dcc-font-mono);
-  font-weight: 450;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
 
-/* Editorial GFM Prose Typography System (Codex / Claude Desktop / Linear standard) */
+/* Unified Editorial GFM Prose Typography (Codex & Antigravity integer-px standard) */
 .dcc-prose {
   font-family: var(--dcc-font-sans);
-  font-weight: var(--dcc-chat-weight, 440);
-  font-size: clamp(13.75px, 0.3vw + 13.1px, 14.5px);
+  font-weight: var(--dcc-chat-weight, 400);
+  font-size: var(--dcc-type-body, 14px);
   line-height: 1.68;
-  letter-spacing: 0.002em;
+  letter-spacing: 0;
   color: var(--dcc-text);
   overflow-wrap: anywhere;
   word-break: normal;
@@ -719,8 +750,8 @@ button:focus-visible {
 }
 
 .dcc-prose-user {
-  font-weight: var(--dcc-chat-weight, 440);
-  font-size: clamp(13.75px, 0.25vw + 13.1px, 14.25px);
+  font-weight: var(--dcc-chat-weight, 400);
+  font-size: var(--dcc-type-body, 14px);
   line-height: 1.6;
 }
 
@@ -733,12 +764,12 @@ button:focus-visible {
 }
 
 .dcc-prose p {
-  margin: 0.54em 0;
+  margin: 0.56em 0;
 }
 
 .dcc-prose h1 {
-  font-size: clamp(16px, 0.95vw + 12px, 18px);
-  font-weight: 680;
+  font-size: var(--dcc-type-h1, 18px);
+  font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.35;
   margin: 1.15em 0 0.5em;
@@ -747,17 +778,17 @@ button:focus-visible {
 }
 
 .dcc-prose h2 {
-  font-size: clamp(14.75px, 0.85vw + 11.4px, 16px);
-  font-weight: 650;
+  font-size: var(--dcc-type-h2, 16px);
+  font-weight: 600;
   letter-spacing: -0.015em;
   line-height: 1.38;
-  margin: 1.12em 0 0.44em;
+  margin: 1.1em 0 0.44em;
   padding-bottom: 0.28em;
   border-bottom: 1px solid var(--dcc-divider);
 }
 
 .dcc-prose h3 {
-  font-size: clamp(13.75px, 0.75vw + 10.8px, 14.75px);
+  font-size: var(--dcc-type-h3, 15px);
   font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.42;
@@ -765,7 +796,7 @@ button:focus-visible {
 }
 
 .dcc-prose h4 {
-  font-size: 13.5px;
+  font-size: var(--dcc-type-body, 14px);
   font-weight: 600;
   margin: 0.78em 0 0.28em;
   color: var(--dcc-secondary);

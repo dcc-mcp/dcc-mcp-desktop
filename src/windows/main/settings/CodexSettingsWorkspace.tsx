@@ -13,6 +13,7 @@ import {
   FolderOpen,
   Globe,
   HardDrive,
+  History,
   LayoutTemplate,
   MessageSquareShare,
   MonitorCog,
@@ -70,6 +71,11 @@ const ScriptAutomationSettingsPage = lazy(() =>
 const AssayUsageSettingsPage = lazy(() =>
   import('./AssayUsageSettingsPage').then((m) => ({ default: m.AssayUsageSettingsPage })),
 );
+const ExternalSessionsSettingsPage = lazy(() =>
+  import('./ExternalSessionsSettingsPage').then((m) => ({
+    default: m.ExternalSessionsSettingsPage,
+  })),
+);
 import { consumePendingSettingsTab } from '../CodeReviewPrView';
 
 export type CodexSettingsTabId =
@@ -78,6 +84,7 @@ export type CodexSettingsTabId =
   | 'appearance'
   | 'language'
   | 'voice'
+  | 'external-sessions'
   | 'mobile'
   | 'channels'
   | 'runtimes'
@@ -149,6 +156,13 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     id: 'integrations',
     title: '连接与集成',
     items: [
+      {
+        id: 'external-sessions',
+        label: '跨端会话',
+        desc: '浏览并原线续聊 Codex、Claude Code、Antigravity、CodeBuddy 与 WorkBuddy 会话',
+        keywords: 'external sessions codex claude antigravity codebuddy workbuddy resume 跨端对话 续聊 引用',
+        icon: History,
+      },
       {
         id: 'mobile',
         label: '手机扫码配对',
@@ -267,10 +281,10 @@ export function CodexSettingsWorkspace() {
 
   const [activeTab, setActiveTab] = useState<CodexSettingsTabId>(() => {
     const pending = consumePendingSettingsTab();
-    if (pending === 'usage') return 'usage';
+    if (pending === 'usage' || pending === 'external-sessions') return pending;
     if (typeof window !== 'undefined') {
       const qTab = new URLSearchParams(window.location.search).get('tab');
-      if (qTab === 'usage') return 'usage';
+      if (qTab === 'usage' || qTab === 'external-sessions') return qTab;
     }
     return 'general';
   });
@@ -382,6 +396,19 @@ export function CodexSettingsWorkspace() {
       </aside>
 
       {/* Right Clean Detail Canvas */}
+      {activeTab === 'external-sessions' ? (
+        <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]">
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center text-[13px] text-[var(--dcc-muted)]">
+                加载跨端会话…
+              </div>
+            }
+          >
+            <ExternalSessionsSettingsPage />
+          </Suspense>
+        </main>
+      ) : (
       <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] px-5 py-6 sm:px-9 sm:py-8">
         <div
           className={`mx-auto space-y-5 pb-12 ${
@@ -797,6 +824,7 @@ export function CodexSettingsWorkspace() {
           {activeTab === 'debug' && <DevBridgeCard />}
         </div>
       </main>
+      )}
     </div>
   );
 }

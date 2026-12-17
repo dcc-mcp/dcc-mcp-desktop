@@ -261,7 +261,7 @@ const XTimelinePost = memo(function XTimelinePost({
 
         {/* 2. Post Text */}
         <div
-          style={{ fontWeight: 'var(--dcc-chat-weight, 440)' }}
+          style={{ fontWeight: 'var(--dcc-chat-weight, 400)' }}
           className="mt-1 space-y-1.5 text-[14.75px] leading-[1.58] text-[var(--dcc-text)]"
         >
           <div className="font-semibold leading-[1.48] tracking-[-0.008em] text-[var(--dcc-text)]">
