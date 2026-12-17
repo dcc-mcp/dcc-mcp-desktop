@@ -1284,10 +1284,10 @@ fn validate_local_os_path(raw: &str) -> Result<std::path::PathBuf, String> {
 #[tauri::command]
 pub fn reveal_path_in_explorer(path: String) -> Result<(), String> {
     let target = validate_local_os_path(&path)?;
-    let target_str = target.to_string_lossy().to_string();
 
     #[cfg(target_os = "windows")]
     {
+        let target_str = target.to_string_lossy().to_string();
         let mut cmd = Command::new("explorer.exe");
         if target.is_dir() {
             cmd.arg(&target_str);
@@ -1299,6 +1299,7 @@ pub fn reveal_path_in_explorer(path: String) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
+        let target_str = target.to_string_lossy().to_string();
         Command::new("open")
             .args(["-R", &target_str])
             .spawn()
