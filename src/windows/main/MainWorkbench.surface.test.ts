@@ -20,6 +20,9 @@ vi.mock('../../api/artifactsClient', () => ({ subscribeArtifactWorkspaceEvents: 
 vi.mock('../../services/desktopUpdater', () => ({
   startDesktopAutoUpdateDaemon: () => {},
   consumePostUpdateHandoff: async () => null,
+  useDesktopUpdaterStore: {
+    getState: () => ({ updateModalOpen: false }),
+  },
 }));
 vi.mock('../../components/shell/DesktopExitPrompt', () => ({
   useDesktopExitModalOpen: () => false, DesktopExitPromptModal: () => null,

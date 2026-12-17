@@ -58,15 +58,16 @@ async function bundleTsModule(entryRel) {
   return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 }
 
-test('workspaceModes defaults to muse and defines distinct faithful presets for muse, grok-bots, and studio', async () => {
+test('workspaceModes defaults to muse and defines clean presets for muse and unified studio (migrating legacy grok-bots)', async () => {
   const mod = await bundleTsModule('src/config/workspaceModes.ts');
 
   assert.equal(mod.DEFAULT_WORKSPACE_MODE, 'muse');
   assert.deepEqual(
     mod.WORKSPACE_MODE_LIST.map((m) => m.id),
-    ['muse', 'grok-bots', 'studio'],
+    ['muse', 'studio'],
   );
   assert.equal(mod.normalizeWorkspaceModeId('codex-dots'), 'studio');
+  assert.equal(mod.normalizeWorkspaceModeId('grok-bots'), 'studio');
   assert.equal(mod.normalizeWorkspaceModeId('studio'), 'studio');
 
   // Muse default: calm single personal agent, Spaces + Side Chats, no icon rail
@@ -78,11 +79,11 @@ test('workspaceModes defaults to muse and defines distinct faithful presets for 
   assert.equal(muse.defaultRightPaneOpen, false);
   assert.equal(muse.recommendedChatSkin, 'muse-calm');
 
-  // Grok Bots: geometric avatars, persistent bot roster, no icon rail
+  // Legacy Grok Bots migrates cleanly into the unified Orca Studio workbench
   const grok = mod.resolveEffectiveLayoutConfig('grok-bots');
-  assert.equal(grok.showBotGeometricAvatars, true);
   assert.equal(grok.showIconRail, false);
   assert.equal(grok.minimalPersonalHeader, false);
+  assert.equal(grok.showComposerContextGauge, true);
 
   // Studio Workbench: single unified sidebar (no redundant left icon rail), ongoing goal bar, context gauge, open right split
   const studio = mod.resolveEffectiveLayoutConfig('studio');
@@ -163,22 +164,21 @@ test('BotGeometricAvatar renders deterministic matte SVG emblems and running ind
   assert.match(dotsHtml, /class="dc-activity-dots" data-size="regular" aria-hidden="true">(<span><\/span>){3}/);
 });
 
-test('WorkspaceModeSettingsCard renders all 3 modes and granular sidebar/layout switches', async () => {
+test('WorkspaceModeSettingsCard renders unified 2 modes (muse + Orca Bots & Projects studio) and granular switches', async () => {
   const { WorkspaceModeSettingsCard } = await bundleTsModule(
     'src/windows/main/settings/WorkspaceModeSettingsCard.tsx',
   );
   const html = renderToStaticMarkup(React.createElement(WorkspaceModeSettingsCard));
   assert.match(html, /data-mode-card="muse"/);
-  assert.match(html, /data-mode-card="grok-bots"/);
+  assert.doesNotMatch(html, /data-mode-card="grok-bots"/);
   assert.match(html, /data-mode-card="studio"/);
   assert.match(html, /极简个人助理/);
-  assert.match(html, /多专员名册工作台/);
-  assert.match(html, /DCC Buddy 研发工作台/);
+  assert.match(html, /Bots 与项目工作台/);
   assert.match(html, /role="switch"/);
   assert.match(html, /研发工作台输入框上方「进行中的目标」条/);
 });
 
-test('WorkspaceModeSidebar renders Companion, Roster, and Studio layouts cleanly', async () => {
+test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects Studio layouts cleanly', async () => {
   // Bundle store + sidebar together so both share the same Zustand store instance
   const entryCode = `
     export { useWorkbenchStore } from './src/stores/useWorkbenchStore.ts';
@@ -257,15 +257,16 @@ test('WorkspaceModeSidebar renders Companion, Roster, and Studio layouts cleanly
   assert.match(museTree, /Spaces 空间/);
   assert.match(museTree, /支线对话/);
 
-  // 2. Grok Bots sidebar
+  // 2. Legacy `grok-bots` mode migrates seamlessly into unified Orca Studio sidebar (Bots above Projects)
   act(() => {
     mod.useWorkbenchStore.getState().setWorkspaceMode('grok-bots');
     mod.useWorkbenchStore.setState({ sidebarCollapsed: false, railView: 'home' });
   });
-  const grokTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
-  assert.match(grokTree, /Grok Bots Roster Sidebar/);
-  assert.match(grokTree, /全部 Bots/);
-  assert.match(grokTree, /Connect Apps/);
+  assert.equal(mod.useWorkbenchStore.getState().workspaceMode, 'studio');
+  const unifiedTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
+  assert.match(unifiedTree, /DCC Buddy Threads Sidebar/);
+  assert.match(unifiedTree, /studio-orca-bots-section/);
+  assert.match(unifiedTree, /项目/);
 
   // 3. Studio Workbench sidebar with priority thread
   act(() => {

@@ -12,13 +12,16 @@ import {
   CircleDot,
   Compass,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileDiff,
+  Folder,
   FolderKanban,
   FolderPlus,
   GitBranch,
   GitPullRequest,
+  HelpCircle,
   History,
   Layers,
   LayoutGrid,
@@ -30,6 +33,7 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -76,9 +80,7 @@ import { isOrphanEmptySideThread } from '../../lib/threadLifecycle';
 import { resolveThreadStatusGlyph } from '../../lib/workbenchNavigation';
 import { useTimelineSynchronizedAnimations } from '../../lib/animationTimelineSync';
 import {
-  formatInstanceTypeBadge,
-  groupDccInstancesByParent,
-  resolveGuiWindowPid,
+  groupSpacesDccEntries,
 } from '../../lib/dccTopology';
 import {
   resolveExternalRefDraftKey,
@@ -97,6 +99,24 @@ import {
 } from '@auroraview/agent-ui/session-tree';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { requestOpenSettingsTab } from './CodeReviewPrView';
+import {
+  loadProjectAliases,
+  normalizeProjectKey,
+  resolveProjectDisplayName,
+  resolveThreadPlatformBadge,
+  saveProjectAlias,
+  type ProjectAliasMap,
+} from '../../lib/projectAliases';
+import { openExternalUrl } from '../../api/workbenchCommands';
+import { DESKTOP_OFFICIAL_DOWNLOAD_URL } from '../../config/platformDownloads';
+import { executeGuidanceAction } from '../../lib/guidanceActions';
+import { getBundledAppVersion } from '../../services/showcaseRegistry';
+import { useGuidanceStore } from '../../stores/useGuidanceStore';
+import {
+  ChecklistProgressRing,
+  SidebarOnboardingChecklistCard,
+  useDerivedChecklistMilestones,
+} from '../../components/guidance/OnboardingChecklistCard';
 import type { CueMeshAgentProfile } from '../../types/workbench';
 
 const ICON_FILTER_ORDER: LiveExternalSource[] = [
@@ -208,6 +228,150 @@ function SidebarCustomizeButton() {
           </button>
         </div>
       </AnchoredPopover>
+    </div>
+  );
+}
+
+/**
+ * Orca-style quiet `?` Help & New Features popover anchored in the sidebar footer.
+ * Gives persistent replay access to Onboarding, Micro-Tour, Checklist, What's New, and Official Downloads.
+ */
+function SidebarGuidanceHelpButton() {
+  const [open, setOpen] = useState(false);
+  const { lastSeenShowcaseVersion, openWizard, openWhatsNew } = useGuidanceStore();
+  const checklist = useDerivedChecklistMilestones();
+  const bundledVersion = getBundledAppVersion();
+  const hasUnreadWhatsNew = lastSeenShowcaseVersion !== bundledVersion;
+
+  useOverlayOcclusion(open);
+
+  return (
+    <div className="relative shrink-0">
+      <button
+        type="button"
+        data-testid="sidebar-guidance-help-btn"
+        aria-expanded={open}
+        aria-label="帮助、入门引导与本版新功能"
+        title={`帮助与 v${bundledVersion} 新功能`}
+        onClick={() => setOpen((v) => !v)}
+        className={`relative grid h-7 w-7 shrink-0 place-items-center rounded-[7px] transition-colors ${
+          open
+            ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+            : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+        }`}
+      >
+        <HelpCircle size={13.5} />
+        {hasUnreadWhatsNew && (
+          <span
+            aria-hidden="true"
+            className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-[var(--dcc-link)]"
+          />
+        )}
+      </button>
+
+      {open && (
+        <div
+          data-testid="sidebar-guidance-menu"
+          className="absolute bottom-[34px] right-0 z-50 w-[214px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px] text-[var(--dcc-secondary)]"
+          style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+        >
+          <button
+            type="button"
+            data-testid="guidance-menu-checklist"
+            onClick={() => {
+              setOpen(false);
+              executeGuidanceAction({ type: 'open_settings', tab: 'checklist' });
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <ChecklistProgressRing
+                completed={checklist.completedCount}
+                total={checklist.totalCount}
+                size={13}
+              />
+              <span className="truncate">里程碑与入门清单</span>
+            </span>
+            <span className="shrink-0 rounded-full bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+              {checklist.completedCount}/{checklist.totalCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="guidance-menu-whats-new"
+            onClick={() => {
+              setOpen(false);
+              openWhatsNew(bundledVersion);
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <Sparkles size={13} className="shrink-0 text-[var(--dcc-link)]" />
+              <span className="truncate">v{bundledVersion} 新功能亮点</span>
+            </span>
+            {hasUnreadWhatsNew && (
+              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-link)]" />
+            )}
+          </button>
+
+          <div className="my-1 border-t border-[var(--dcc-divider)]" />
+
+          <button
+            type="button"
+            data-testid="guidance-menu-wizard"
+            onClick={() => {
+              setOpen(false);
+              openWizard(1);
+            }}
+            className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <Compass size={13} className="shrink-0 text-[var(--dcc-muted)]" />
+            <span className="truncate">重新运行入门向导</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="guidance-menu-tour"
+            onClick={() => {
+              setOpen(false);
+              executeGuidanceAction({ type: 'start_micro_tour' });
+            }}
+            className="flex w-full items-center gap-2 rounded-[7px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <CircleDot size={13} className="shrink-0 text-[var(--dcc-muted)]" />
+            <span className="truncate">界面快速微导览 (3 步)</span>
+          </button>
+
+          <div className="my-1 border-t border-[var(--dcc-divider)]" />
+
+          <button
+            type="button"
+            data-testid="guidance-menu-github-issue"
+            onClick={() => {
+              setOpen(false);
+              const url = `https://github.com/dcc-mcp/dcc-mcp-desktop/issues/new?labels=feedback&title=${encodeURIComponent(`[v${bundledVersion}] `)}`;
+              void openExternalUrl(url);
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <span className="truncate">反馈问题 / 提 GitHub Issue</span>
+            <ExternalLink size={11.5} className="shrink-0" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              void openExternalUrl(DESKTOP_OFFICIAL_DOWNLOAD_URL);
+            }}
+            className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <span className="truncate">前往官网下载最新版</span>
+            <ExternalLink size={11.5} className="shrink-0" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -419,6 +583,65 @@ function UnifiedExternalTimeline({
   );
 }
 
+/**
+ * Orca-style inline discovery card for empty Bots state ("Your AI Teammates [+ Create bot] Skip").
+ */
+function SidebarBotsPromoCard({ onCreate }: { onCreate: () => void }) {
+  const { botPromoDismissed, dismissBotPromo } = useGuidanceStore();
+  if (botPromoDismissed) {
+    return (
+      <button
+        type="button"
+        onClick={onCreate}
+        className="mt-1.5 flex w-full items-center gap-2 rounded-[9px] border border-dashed border-[var(--dcc-divider)] px-2.5 py-2 text-left text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+      >
+        <Plus size={13} className="shrink-0" />
+        <span>添加专项 Bot（绑定 / 灯光 / 审片）</span>
+      </button>
+    );
+  }
+
+  return (
+    <div
+      data-testid="sidebar-bots-promo-card"
+      className="mt-1.5 space-y-2 rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-2.5"
+    >
+      <div className="flex items-center gap-2">
+        <div className="flex -space-x-1.5">
+          {(['fold', 'rig', 'param'] as const).map((sk) => (
+            <span
+              key={sk}
+              className="grid h-5 w-5 place-items-center rounded-full border border-[var(--dcc-popover)] bg-[var(--dcc-canvas)]"
+            >
+              <AssistantAvatar skin={sk} size={15} animate={false} />
+            </span>
+          ))}
+        </div>
+        <span className="min-w-0 flex-1 truncate text-[12px] font-medium text-[var(--dcc-text)]">
+          你的 AI 队友
+        </span>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onCreate}
+          className="inline-flex h-[26px] items-center gap-1 whitespace-nowrap rounded-[7px] bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
+        >
+          <Plus size={11.5} />
+          <span>创建 bot</span>
+        </button>
+        <button
+          type="button"
+          onClick={dismissBotPromo}
+          className="h-[26px] whitespace-nowrap rounded-[7px] px-2 text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+        >
+          跳过
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function useBusyThreads() {
   return useWorkbenchStore(useShallow(state => new Set(state.threads
     .filter(thread => thread.running && isBusyActivity(selectThreadActivity(state, thread)))
@@ -599,8 +822,18 @@ function MuseSidebar({
   const [museMoreOpen, setMuseMoreOpen] = useState(false);
   const activeExternalSession = useExternalSessionsStore((s) => s.activeSession);
   const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
+  const [expandedDccGroups, setExpandedDccGroups] = useState<Record<string, boolean>>({});
   const livePhase = useLiveCallStore((s) => s.phase);
   const liveSessionId = useLiveCallStore((s) => s.activeSessionId);
+
+  const groupedSpacesDccs = useMemo(
+    () => groupSpacesDccEntries(instances, runningDccWindows),
+    [instances, runningDccWindows],
+  );
+
+  const toggleDccGroup = (dccApp: string) => {
+    setExpandedDccGroups((prev) => ({ ...prev, [dccApp]: !(prev[dccApp] ?? true) }));
+  };
 
   const agentName = resolveAgentDisplayName({
     runtimeConfig,
@@ -684,7 +917,9 @@ function MuseSidebar({
       </div>
 
       {/* Scrollable Navigation + Spaces + Side Chats */}
-      <div className="flex-1 space-y-4 overflow-y-auto px-2.5 pb-3 pt-1">
+      <div className="dcc-scroll-thin flex-1 space-y-4 overflow-y-auto px-2.5 pb-3 pt-1">
+        <SidebarOnboardingChecklistCard />
+
         {/* Streamlined Primary Destinations (Unified Calm Shell) */}
         <nav className="space-y-0.5">
           <button
@@ -904,99 +1139,121 @@ function MuseSidebar({
             </div>
 
             <div className="space-y-0.5">
-              {groupDccInstancesByParent(instances)
-                .slice(0, 8)
-                .map(({ root: inst, children }) => {
-                  const rootBadge = formatInstanceTypeBadge(inst);
+              {groupedSpacesDccs.slice(0, 10).map((group) => {
+                if (group.items.length === 1) {
+                  const item = group.items[0]!;
                   return (
-                    <div key={inst.id} className="space-y-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRailView('home');
-                          openDccLiveViewportTab(
-                            inst.dccApp,
-                            inst.name,
-                            resolveGuiWindowPid(inst),
-                          );
-                        }}
-                        title={`${inst.name} · ${inst.scene || '在线工作区'}`}
-                        className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <DccBrandLogo dccApp={inst.dccApp} size={13.5} />
-                          <span className="truncate">{inst.name}</span>
-                          {rootBadge && (
-                            <span className="shrink-0 rounded border border-[var(--dcc-divider)] px-1 font-mono-tabular text-[9px] text-[var(--dcc-muted)]">
-                              {rootBadge}
-                            </span>
-                          )}
-                          {children.length > 0 && (
-                            <span className="shrink-0 rounded border border-[var(--dcc-divider)] px-1 font-mono-tabular text-[9px] text-[var(--dcc-muted)]">
-                              +{children.length}
-                            </span>
-                          )}
-                        </span>
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)]" />
-                      </button>
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-testid={`spaces-dcc-group-${group.dccApp}`}
+                      onClick={() => {
+                        setRailView('home');
+                        openDccLiveViewportTab(item.dccApp, item.rawName, item.pid);
+                      }}
+                      title={`${group.displayName} · ${item.label}${item.subtitle ? ` (${item.subtitle})` : ''}`}
+                      className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] ${
+                        item.connected ? 'text-[var(--dcc-secondary)]' : 'text-[var(--dcc-muted)]'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-2">
+                        <DccBrandLogo dccApp={group.dccApp} size={13.5} />
+                        <span className="truncate">{group.displayName}</span>
+                        {item.badge && (
+                          <span className="shrink-0 rounded border border-[var(--dcc-divider)] px-1 font-mono-tabular text-[9px] text-[var(--dcc-muted)]">
+                            {item.badge}
+                          </span>
+                        )}
+                      </span>
+                      <span
+                        title={item.connected ? '已接入网关' : '本地运行中（未接入当前网关）'}
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          item.connected ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-deferred)]'
+                        }`}
+                      />
+                    </button>
+                  );
+                }
 
-                      {children.slice(0, 4).map((child) => (
+                const isExpanded = expandedDccGroups[group.dccApp] ?? true;
+                return (
+                  <div
+                    key={group.dccApp}
+                    data-testid={`spaces-dcc-group-${group.dccApp}`}
+                    className="space-y-0.5"
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      onClick={() => toggleDccGroup(group.dccApp)}
+                      title={`${group.displayName} (${group.items.length} 个运行实例)`}
+                      className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] ${
+                        group.hasConnected
+                          ? 'text-[var(--dcc-secondary)]'
+                          : 'text-[var(--dcc-muted)]'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {isExpanded ? (
+                          <ChevronDown size={11.5} className="shrink-0 opacity-75" />
+                        ) : (
+                          <ChevronRight size={11.5} className="shrink-0 opacity-75" />
+                        )}
+                        <DccBrandLogo dccApp={group.dccApp} size={13.5} />
+                        <span className="truncate font-medium">{group.displayName}</span>
+                        <span className="shrink-0 rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-1.5 font-mono-tabular text-[9.5px] text-[var(--dcc-muted)]">
+                          {group.items.length}
+                        </span>
+                      </span>
+                      <span
+                        title={group.hasConnected ? '包含已接入网关的实例' : '本地运行中实例组'}
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                          group.hasConnected
+                            ? 'bg-[var(--dcc-connected)]'
+                            : 'bg-[var(--dcc-deferred)]'
+                        }`}
+                      />
+                    </button>
+
+                    {isExpanded &&
+                      group.items.slice(0, 8).map((child) => (
                         <button
                           key={child.id}
                           type="button"
                           onClick={() => {
                             setRailView('home');
-                            openDccLiveViewportTab(child.dccApp, child.name, child.pid);
+                            openDccLiveViewportTab(child.dccApp, child.rawName, child.pid);
                           }}
-                          title={`${child.name} · ${formatInstanceTypeBadge(child) || 'Standalone'} (PID ${child.pid ?? '-'}, :${child.port})`}
-                          className="ml-4 flex w-[calc(100%-16px)] items-center justify-between gap-1.5 rounded-[7px] border-l border-[var(--dcc-divider)] px-2 py-1 text-left text-[11px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                          title={`${group.displayName} · ${child.label}${child.subtitle ? ` (${child.subtitle})` : ''}`}
+                          className="ml-4 flex w-[calc(100%-16px)] items-center justify-between gap-1.5 rounded-[7px] border-l border-[var(--dcc-divider)] px-2 py-1 text-left text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
-                          <span className="flex min-w-0 items-center gap-1.5">
-                            <span className="shrink-0 font-mono-tabular text-[9px] uppercase opacity-80">
-                              {formatInstanceTypeBadge(child) || 'Standalone'}
-                            </span>
-                            <span className="truncate font-mono-tabular">
-                              {child.scene !== 'connected' ? child.scene : `:${child.port}`}
-                            </span>
+                          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                            {child.badge && (
+                              <span className="shrink-0 font-mono-tabular text-[9px] uppercase opacity-80">
+                                {child.badge}
+                              </span>
+                            )}
+                            <span className="truncate">{child.label}</span>
                           </span>
-                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)] opacity-80" />
+                          <span className="flex shrink-0 items-center gap-1.5">
+                            {child.subtitle && (
+                              <span className="font-mono-tabular text-[9.5px] opacity-75">
+                                {child.subtitle}
+                              </span>
+                            )}
+                            <span
+                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                child.connected
+                                  ? 'bg-[var(--dcc-connected)]'
+                                  : 'bg-[var(--dcc-deferred)]'
+                              }`}
+                            />
+                          </span>
                         </button>
                       ))}
-                    </div>
-                  );
-                })}
-
-              {runningDccWindows
-                .filter(
-                  (win) =>
-                    !instances.some((inst) => {
-                      if (inst.dccApp.toLowerCase() !== win.dccApp.toLowerCase()) return false;
-                      const guiPid = resolveGuiWindowPid(inst);
-                      return guiPid == null || guiPid === win.pid;
-                    }),
-                )
-                .slice(0, 6)
-                .map((win) => (
-                  <button
-                    key={`local-${win.dccApp}-${win.pid}`}
-                    type="button"
-                    onClick={() => {
-                      setRailView('home');
-                      openDccLiveViewportTab(win.dccApp, win.title, win.pid);
-                    }}
-                    title={`${win.title} (PID ${win.pid}) · 本地运行中但未接入当前网关，点击可预览视口`}
-                    className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                  >
-                    <span className="flex min-w-0 items-center gap-2">
-                      <DccBrandLogo dccApp={win.dccApp} size={13.5} />
-                      <span className="truncate">{win.dccApp.toUpperCase()}</span>
-                    </span>
-                    <span
-                      title="未接入当前网关"
-                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-deferred)]"
-                    />
-                  </button>
-                ))}
+                  </div>
+                );
+              })}
 
               {spacesArtifacts.slice(0, 5).map((art) => (
                 <button
@@ -1206,10 +1463,12 @@ function MuseSidebar({
             type="button"
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
             title={theme === 'dark' ? '切换浅色外观' : '切换深色外观'}
-            className="grid h-7 w-7 place-items-center rounded-[8px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-[8px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
           >
             {theme === 'dark' ? <Sun size={13.5} /> : <Moon size={13.5} />}
           </button>
+
+          <SidebarGuidanceHelpButton />
         </div>
       </div>
     </aside>
@@ -1785,7 +2044,9 @@ function GrokBotsSidebar({
       )}
 
       {/* Bot Roster Body */}
-      <div className="flex-1 space-y-4 overflow-y-auto px-2 py-2.5">
+      <div className="dcc-scroll-thin flex-1 space-y-4 overflow-y-auto px-2 py-2.5">
+        <SidebarOnboardingChecklistCard />
+
         {/* Pinned Bots */}
         {pinnedBots.length > 0 && (
           <section className="space-y-0.5">
@@ -1878,14 +2139,7 @@ function GrokBotsSidebar({
           {ungroupedBots.map((bot, idx) => renderBotRow(bot, idx))}
 
           {roster.length <= 1 && (
-            <button
-              type="button"
-              onClick={() => setSpecialistModalOpen(true)}
-              className="mt-1.5 flex w-full items-center gap-2 rounded-[9px] border border-dashed border-[var(--dcc-divider)] px-2.5 py-2 text-left text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-            >
-              <Plus size={13} className="shrink-0" />
-              <span>添加专项 Bot（绑定 / 灯光 / 审片）</span>
-            </button>
+            <SidebarBotsPromoCard onCreate={() => setSpecialistModalOpen(true)} />
           )}
         </section>
 
@@ -2074,6 +2328,8 @@ function GrokBotsSidebar({
         >
           <Settings size={13.5} />
         </button>
+
+        <SidebarGuidanceHelpButton />
       </div>
     </aside>
   );
@@ -2130,7 +2386,7 @@ function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
       data-testid="grok-bots-mini-rail"
       className="flex h-full w-[56px] shrink-0 flex-col items-center border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] py-2.5 select-none"
     >
-      <div className="flex flex-1 flex-col items-center gap-2 overflow-y-auto px-1">
+      <div className="dcc-scroll-none flex flex-1 flex-col items-center gap-2 overflow-y-auto px-1">
         {visibleBots.map((bot, idx) => {
           const active = railView === 'home' && activeAgentId === bot.id;
           const running = runningByAgent.has(bot.id);
@@ -2254,6 +2510,9 @@ function EngineeringSidebar({
     attachThreadRef,
     setGoalsPanelOpen,
     setImportModalOpen,
+    setSpecialistModalOpen,
+    selectAgent,
+    activeAgentId,
     openCodeReviewDiffTab,
     openDccLiveViewportTab,
     gitDiff,
@@ -2275,11 +2534,15 @@ function EngineeringSidebar({
   const [showPersonalDispatched, setShowPersonalDispatched] = useState(true);
   const [onlyScheduled, setOnlyScheduled] = useState(false);
   const [voiceFilter, setVoiceFilter] = useState<'all' | 'voice' | 'chat'>('all');
-  const [groupBy, setGroupBy] = useState<'time' | 'project' | 'status' | 'type'>('time');
+  const [groupBy, setGroupBy] = useState<'time' | 'project' | 'status' | 'type'>('project');
+  const [botsCollapsed, setBotsCollapsed] = useState(false);
   const [sortBy, setSortBy] = useState<'updated' | 'title'>('updated');
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
   const filterMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(readCollapsedGroups);
+  const [projectAliases, setProjectAliases] = useState<ProjectAliasMap>(() => loadProjectAliases());
+  const [renamingProjectKey, setRenamingProjectKey] = useState<string | null>(null);
+  const [projectRenameDraft, setProjectRenameDraft] = useState('');
   const [ctxMenu, setCtxMenu] = useState<ThreadContextMenuTarget | null>(null);
   const [searchHits, setSearchHits] = useState<
     Array<{
@@ -2433,25 +2696,48 @@ function EngineeringSidebar({
     }
     const pinned = ordered.filter((t) => t.pinned);
     const rest = ordered.filter((t) => !t.pinned);
-    const byProject = new Map<string, typeof ordered>();
+    const byProject = new Map<string, { rawDir: string; threads: typeof ordered }>();
     for (const thread of rest) {
-      const raw = thread.projectDir?.trim();
-      const label = raw
-        ? raw.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || raw
-        : 'General';
-      const list = byProject.get(label) ?? [];
-      list.push(thread);
-      byProject.set(label, list);
+      const raw = thread.projectDir?.trim() || '';
+      const normKey = raw ? normalizeProjectKey(raw) : '__general__';
+      const existing = byProject.get(normKey);
+      if (existing) {
+        existing.threads.push(thread);
+      } else {
+        byProject.set(normKey, { rawDir: raw, threads: [thread] });
+      }
     }
-    const buckets: Array<{ key: string; label: string; threads: typeof ordered }> = [];
+    const buckets: Array<{
+      key: string;
+      label: string;
+      rawProjectDir?: string;
+      threads: typeof ordered;
+    }> = [];
     if (pinned.length > 0) {
       buckets.push({ key: 'pinned', label: 'Pinned', threads: pinned });
     }
-    for (const [label, list] of byProject.entries()) {
-      buckets.push({ key: `proj:${label}`, label, threads: list });
+    for (const [normKey, entry] of byProject.entries()) {
+      const displayLabel = entry.rawDir
+        ? resolveProjectDisplayName(entry.rawDir, projectAliases)
+        : 'General';
+      buckets.push({
+        key: `proj:${normKey}`,
+        label: displayLabel,
+        rawProjectDir: entry.rawDir || undefined,
+        threads: entry.threads,
+      });
     }
     return buckets;
-  }, [filteredThreads, groupBy, sortBy, livePhase, liveSessionId, personalSessionId, showPrioritySection]);
+  }, [
+    filteredThreads,
+    groupBy,
+    sortBy,
+    livePhase,
+    liveSessionId,
+    personalSessionId,
+    showPrioritySection,
+    projectAliases,
+  ]);
 
   return (
     <aside
@@ -3097,11 +3383,131 @@ function EngineeringSidebar({
         </div>
       </div>
 
-      {/* Unified Live Cross-App Conversations + Native Threads */}
+      {/* Unified Orca Layout: Onboarding Checklist -> Bots (Top) -> Projects & Cross-App Threads (Bottom) */}
       <div
-        className="flex-1 space-y-3 overflow-y-auto px-2 pb-3 pt-1"
+        className="dcc-scroll-thin flex-1 space-y-3 overflow-y-auto px-2 pb-3 pt-1"
         onContextMenu={(e) => e.preventDefault()}
       >
+        <SidebarOnboardingChecklistCard />
+
+        {/* Orca-Style Top Bots Roster Section */}
+        <section data-testid="studio-orca-bots-section" className="space-y-1">
+          <div className="flex items-center justify-between gap-1 px-2">
+            <button
+              type="button"
+              onClick={() => setBotsCollapsed((v) => !v)}
+              className="flex min-w-0 items-center gap-1 text-[11px] font-medium tracking-[0.02em] text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]"
+            >
+              {botsCollapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+              <span className="truncate">Bots</span>
+              {cuemeshAgents.filter((a) => a.id !== leadAgentId).length > 0 && (
+                <span className="font-mono-tabular text-[10px] opacity-75">
+                  {cuemeshAgents.filter((a) => a.id !== leadAgentId).length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              data-testid="studio-create-bot-btn"
+              onClick={() => setSpecialistModalOpen(true)}
+              title="新建专项 Bot"
+              aria-label="新建专项 Bot"
+              className="grid h-5 w-5 shrink-0 place-items-center rounded-[5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <Plus size={12.5} />
+            </button>
+          </div>
+
+          {!botsCollapsed && (() => {
+            const specialistBots = cuemeshAgents.filter((a) => a.id !== leadAgentId);
+            if (specialistBots.length === 0) {
+              return (
+                <div className="px-1">
+                  <SidebarBotsPromoCard onCreate={() => setSpecialistModalOpen(true)} />
+                </div>
+              );
+            }
+            return (
+              <div className="space-y-0.5">
+                {specialistBots.slice(0, 8).map((bot, idx) => {
+                  const selected =
+                    railView === 'home' && !activeExternalSession && activeAgentId === bot.id;
+                  const botBusy = threads.some(
+                    (th) => th.agentId === bot.id && busyThreads.has(th.id),
+                  );
+                  const emblem = resolveBotEmblemStyle(bot.id, idx);
+                  return (
+                    <div key={bot.id} className="space-y-0.5">
+                      <button
+                        type="button"
+                        data-testid={`studio-bot-row-${bot.id}`}
+                        onClick={() => {
+                          closeExternalSession();
+                          setRailView('home');
+                          void selectAgent(bot.id);
+                        }}
+                        className={`flex w-full items-center gap-2 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
+                          selected
+                            ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                            : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                        }`}
+                      >
+                        <BotGeometricAvatar
+                          agentId={bot.id}
+                          name={bot.name}
+                          shape={emblem.shape}
+                          accent={emblem.accent}
+                          active={selected}
+                          running={botBusy}
+                          size={22}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate text-[12.5px] font-medium text-[var(--dcc-text)]">
+                              {bot.name}
+                            </span>
+                            {botBusy ? (
+                              <SyncedSpinner size={11} className="shrink-0 text-[var(--dcc-running)]" />
+                            ) : (
+                              <span className="shrink-0 text-[10px] text-[var(--dcc-muted)]">
+                                {bot.can_chat !== false ? '就绪' : '只读'}
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[11px] text-[var(--dcc-muted)]">
+                            {botBusy ? '正在回复…' : bot.description || bot.model || '专项智能体'}
+                          </div>
+                        </div>
+                      </button>
+                      {selected && (
+                        <div className="ml-6 flex items-center gap-1.5 rounded-[7px] bg-[var(--dcc-card)]/70 px-2 py-1 text-[11.5px] text-[var(--dcc-secondary)]">
+                          <MessageCircle size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                          <span className="truncate">主聊天</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
+        </section>
+
+        <div className="border-t border-[var(--dcc-divider)]/60 pt-2">
+          <div className="mb-1 flex items-center justify-between gap-1 px-2 text-[11px] font-medium tracking-[0.02em] text-[var(--dcc-muted)]">
+            <span>项目</span>
+            <button
+              type="button"
+              onClick={() => void createNewThread()}
+              title="新建项目线程"
+              aria-label="新建项目线程"
+              className="grid h-5 w-5 shrink-0 place-items-center rounded-[5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <Plus size={12.5} />
+            </button>
+          </div>
+        </div>
+
         {showExternalSessions && (
           <UnifiedExternalTimeline onOpened={() => setRailView('home')} />
         )}
@@ -3115,26 +3521,85 @@ function EngineeringSidebar({
         ) : (
           groupedThreads.map((group) => {
             const isCollapsed = Boolean(collapsedGroups[group.key]);
+            const rawProjectDir =
+              'rawProjectDir' in group && typeof group.rawProjectDir === 'string'
+                ? group.rawProjectDir
+                : undefined;
+            const isProjectGroup = groupBy === 'project' && Boolean(rawProjectDir);
+            const isRenamingThisProject = isProjectGroup && renamingProjectKey === group.key;
+
+            const commitProjectAlias = () => {
+              if (!rawProjectDir) {
+                setRenamingProjectKey(null);
+                return;
+              }
+              const nextMap = saveProjectAlias(rawProjectDir, projectRenameDraft, projectAliases);
+              setProjectAliases(nextMap);
+              setRenamingProjectKey(null);
+            };
+
             return (
               <section key={group.key} className="space-y-0.5">
-                <button
-                  type="button"
-                  onClick={() => toggleGroupCollapsed(group.key)}
-                  aria-expanded={!isCollapsed}
-                  className="flex w-full items-center justify-between gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)]/60 hover:text-[var(--dcc-secondary)]"
-                >
-                  <span className="flex min-w-0 items-center gap-1">
-                    {isCollapsed ? (
-                      <ChevronRight size={11} className="shrink-0 opacity-75" />
-                    ) : (
-                      <ChevronDown size={11} className="shrink-0 opacity-75" />
+                {isRenamingThisProject ? (
+                  <div className="flex items-center gap-1 px-1.5 py-0.5">
+                    <Folder size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                    <input
+                      autoFocus
+                      data-testid="project-alias-rename-input"
+                      value={projectRenameDraft}
+                      onChange={(e) => setProjectRenameDraft(e.target.value)}
+                      onBlur={commitProjectAlias}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitProjectAlias();
+                        } else if (e.key === 'Escape') {
+                          e.preventDefault();
+                          setRenamingProjectKey(null);
+                        }
+                      }}
+                      className="h-[22px] min-w-0 flex-1 rounded-[5px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-1.5 text-[11px] text-[var(--dcc-text)] focus:outline-none"
+                    />
+                  </div>
+                ) : (
+                  <div className="group/proj flex items-center gap-1 rounded-[6px] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)]/60 hover:text-[var(--dcc-secondary)]">
+                    <button
+                      type="button"
+                      onClick={() => toggleGroupCollapsed(group.key)}
+                      aria-expanded={!isCollapsed}
+                      className="flex min-w-0 flex-1 items-center gap-1 text-left"
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight size={11} className="shrink-0 opacity-75" />
+                      ) : (
+                        <ChevronDown size={11} className="shrink-0 opacity-75" />
+                      )}
+                      {isProjectGroup && <Folder size={11.5} className="shrink-0 opacity-85" />}
+                      <span className="truncate" title={rawProjectDir || group.label}>
+                        {group.label}
+                      </span>
+                    </button>
+                    {isProjectGroup && (
+                      <button
+                        type="button"
+                        data-testid={`project-rename-btn-${group.key}`}
+                        title="重命名项目显示名称（不修改磁盘目录）"
+                        aria-label={`重命名 ${group.label}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRenamingProjectKey(group.key);
+                          setProjectRenameDraft(group.label);
+                        }}
+                        className="grid h-4 w-4 shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-0 transition-opacity hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover/proj:opacity-100"
+                      >
+                        <Pencil size={10} />
+                      </button>
                     )}
-                    <span className="truncate">{group.label}</span>
-                  </span>
-                  <span className="shrink-0 font-mono-tabular text-[10px] opacity-70">
-                    {group.threads.length}
-                  </span>
-                </button>
+                    <span className="shrink-0 font-mono-tabular text-[10px] opacity-70">
+                      {group.threads.length}
+                    </span>
+                  </div>
+                )}
 
                 {!isCollapsed &&
                   group.threads.map((th) => {
@@ -3145,6 +3610,7 @@ function EngineeringSidebar({
                     const isVoice =
                       isLiveNow || th.threadKind === 'voice' || Boolean(th.hasVoice);
                     const isBranch = Boolean(th.worktreePath || th.forkedFrom);
+                    const platformBadge = resolveThreadPlatformBadge(th, cuemeshAgents);
                     const statusGlyph = resolveThreadStatusGlyph(th, {
                       isBusy: busyThreads.has(th.id),
                       isLiveCall: isLiveNow,
@@ -3193,11 +3659,17 @@ function EngineeringSidebar({
                               size={12.5}
                               className="shrink-0 text-[var(--dcc-brand-cyan)]"
                             />
-                          ) : isBranch ? (
-                            <GitBranch
-                              size={12}
-                              className="shrink-0 text-[var(--dcc-link)]"
-                            />
+                          ) : platformBadge.id !== 'cuemesh' || isProjectGroup ? (
+                            <span
+                              title={platformBadge.label}
+                              className="grid h-4 w-4 shrink-0 place-items-center rounded-[4px] font-mono-tabular text-[9.5px] font-semibold"
+                              style={{
+                                backgroundColor: `${platformBadge.color}1e`,
+                                color: platformBadge.color,
+                              }}
+                            >
+                              {platformBadge.short}
+                            </span>
                           ) : th.createdByPersonal ? (
                             <Sparkles
                               size={11.5}
@@ -3208,6 +3680,18 @@ function EngineeringSidebar({
                         </button>
 
                         <div className="flex shrink-0 items-center gap-1">
+                          {isBranch && (
+                            <span
+                              title={
+                                th.worktreePath
+                                  ? `Worktree · ${th.worktreePath}`
+                                  : '分支线程'
+                              }
+                              className="inline-flex shrink-0 items-center text-[var(--dcc-link)] group-hover:hidden"
+                            >
+                              <GitBranch size={11.5} />
+                            </span>
+                          )}
                           {statusGlyph === 'error' && (
                             <AlertCircle
                               size={13}
@@ -3356,6 +3840,7 @@ function EngineeringSidebar({
             >
               <Settings size={13} />
             </button>
+            <SidebarGuidanceHelpButton />
           </div>
         </div>
       )}

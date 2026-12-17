@@ -125,6 +125,8 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     );
   }, [sceneOutlinerObjects, outlinerQuery]);
 
+  // All hooks MUST run unconditionally before any early return to avoid React Error #300
+  // when transitioning between `home`, `plugins`, and `files` rail views.
   const onlineFiltered = useMemo(() => {
     const q = dccFilter.trim().toLowerCase();
     return instances.filter((inst) => {

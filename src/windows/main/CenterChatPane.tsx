@@ -597,17 +597,47 @@ const TurnItem = memo(function TurnItem({
             >
               <ActivityDots size="typing" />
             </div>
-          ) : !turn.streaming && !outcome &&
+          ) : !turn.streaming &&
             !turn.replyMarkdown &&
+            !turn.replyPictures?.length &&
             !turn.errorText &&
-            turn.steps.some((st) => st.status === 'failed') ? (
+            (phase === 'failed' || hasFailedSteps) ? (
             <div
-              role="status"
+              role="alert"
               aria-live="polite"
-              data-testid="muse-failed-indicator"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-1.5 text-[11.5px] text-red-400"
+              data-testid={!outcome ? 'muse-failed-indicator' : 'failed-turn-recovery-card'}
+              className="mt-1.5 rounded-[11px] border border-[var(--dcc-border-strong)] border-l-[3px] border-l-[var(--dcc-failed)] bg-[var(--dcc-pane)] px-3.5 py-2.5 text-[12.5px] text-[var(--dcc-text)]"
             >
-              <span>{t('chat.runFailedCompact', '执行失败，请重试')}</span>
+              <div className="flex items-start gap-2.5">
+                <AlertCircle size={15} className="mt-0.5 shrink-0 text-[var(--dcc-failed)]" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="font-medium leading-snug text-[var(--dcc-text)]">
+                    {t('chat.runFailedCompact', '执行失败，请重试')}
+                  </div>
+                  <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
+                    {turn.steps.find((st) => st.status === 'failed')?.text ||
+                      turn.steps.find((st) => st.status === 'failed')?.toolName ||
+                      '当前模型执行中断或未返回有效内容，可直接重试或切换其他模型后再试。'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void retryFailedTurn(turn.id)}
+                      className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
+                    >
+                      <RotateCcw size={11.5} className="shrink-0" />
+                      <span>{t('chat.failure.retryBtn', 'Retry')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startFreshSession()}
+                      className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                    >
+                      <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           ) : null
         ) : (

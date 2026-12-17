@@ -43,8 +43,34 @@ describe('buildRunOptions', () => {
     ).toEqual({ model: 'sonnet' });
   });
 
+  it('forwards persistent mode only when enabled', () => {
+    expect(
+      buildRunOptions({
+        modelCatalog: catalog,
+        persistentMode: true,
+      }),
+    ).toEqual({
+      model: 'sonnet',
+      effort: 'high',
+      tier: 'standard',
+      persistent: true,
+    });
+
+    expect(
+      buildRunOptions({
+        modelCatalog: catalog,
+        persistentMode: false,
+      }),
+    ).toEqual({
+      model: 'sonnet',
+      effort: 'high',
+      tier: 'standard',
+    });
+  });
+
   it('reports whether there is anything to send', () => {
     expect(hasRunOptions({})).toBe(false);
     expect(hasRunOptions({ model: 'sonnet' })).toBe(true);
+    expect(hasRunOptions({ persistent: true })).toBe(true);
   });
 });

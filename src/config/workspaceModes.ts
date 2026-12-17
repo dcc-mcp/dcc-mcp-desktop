@@ -99,7 +99,7 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
       showExternalSessions: false,
       showCodeReview: true,
       showOngoingGoalBar: false,
-      showComposerContextGauge: false,
+      showComposerContextGauge: true,
       showDccGatewayStrip: true,
       showBotGeometricAvatars: false,
       recommendedChatSkin: 'muse-calm',
@@ -138,7 +138,7 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
       showExternalSessions: false,
       showCodeReview: true,
       showOngoingGoalBar: false,
-      showComposerContextGauge: false,
+      showComposerContextGauge: true,
       showDccGatewayStrip: true,
       showBotGeometricAvatars: true,
       recommendedChatSkin: 'antigravity-studio',
@@ -148,17 +148,17 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
   },
   studio: {
     id: 'studio',
-    name: 'DCC Buddy 研发工作台',
-    shortName: '研发工作台',
-    badge: '个人助理 + 研发双态',
-    referenceLabel: 'DCC Buddy Studio',
-    tagline: '随时回到个人助理，派发独立研发任务并对照代码变更与视口',
+    name: 'Bots 与项目工作台',
+    shortName: 'Bots 与项目',
+    badge: 'Orca 统一视图 · Bots + 项目',
+    referenceLabel: 'Orca Unified Studio',
+    tagline: '上方管理专项 Bots 与主聊天，下方聚合多项目工作树与分屏审查',
     description:
-      '左侧固定个人助理与任务列表：个人对话保持零项目栏干扰，派发或新建研发任务自动附带项目目录、分支与代码 Diff 审查分屏。',
+      '融合原专员名册与研发工作台：左侧上方直达专项 Bots 名册与一键新建 Bot，下方按项目与工作树组织跨端会话、代码 Diff 与实时 DCC 视口。',
     highlights: [
-      '固定个人助理入口，支持会话检索与「由个人助理创建」筛选',
-      '优先事项（带实时旋转进度环）与按今天/昨天/本周/更早分组的历史线程',
-      '个人对话与研发任务自动切换输入栏上下文，一键派发并双向跳转',
+      '上方 Bots 名册：支持一键创建多平台专项 Bot、主聊天切换与实时运行状态',
+      '下方多项目工作树：按项目与 Git 分支分组，支持重命名别名与跨端会话联动',
+      '个人对话与研发任务自动切换输入栏上下文，支持 /status /fast /persistent 斜杠指令',
       '右侧多标签容器对照代码变更 Diff / Artifacts / 实时 DCC 视口',
     ],
     cuemeshCapabilities: [
@@ -189,7 +189,6 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
 
 export const WORKSPACE_MODE_LIST: ReadonlyArray<WorkspaceModePreset> = [
   WORKSPACE_MODE_PRESETS.muse,
-  WORKSPACE_MODE_PRESETS['grok-bots'],
   WORKSPACE_MODE_PRESETS.studio,
 ];
 
@@ -199,8 +198,8 @@ export function isWorkspaceModeId(value: unknown): value is WorkspaceModeId {
 
 /** Migrate legacy persisted mode keys cleanly without dropping user preferences. */
 export function normalizeWorkspaceModeId(value: unknown): WorkspaceModeId | null {
-  if (isWorkspaceModeId(value)) return value;
-  if (value === 'codex-dots') return 'studio';
+  if (value === 'muse' || value === 'studio') return value;
+  if (value === 'grok-bots' || value === 'codex-dots') return 'studio';
   return null;
 }
 

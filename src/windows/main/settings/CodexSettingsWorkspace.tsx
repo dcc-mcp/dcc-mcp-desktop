@@ -1,6 +1,6 @@
 import { BUDDY_NAME } from '../../../lib/buddyIdentity';
 import { VOXY_SKINS } from '../../../types/workbench';
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
@@ -9,11 +9,13 @@ import {
   Bug,
   Copy,
   Download,
+  ExternalLink,
   FolderLock,
   FolderOpen,
   Globe,
   HardDrive,
   History,
+  KeyRound,
   LayoutTemplate,
   MessageSquareShare,
   MonitorCog,
@@ -25,15 +27,24 @@ import {
   Search,
   Smartphone,
   Sparkles,
+  TabletSmartphone,
   Timer,
+  Workflow,
   X,
 } from 'lucide-react';
-import { pickProjectFolderNative } from '../../../api/workbenchCommands';
+import { openExternalUrl, pickProjectFolderNative } from '../../../api/workbenchCommands';
 import { exportTelemetryJson, getTelemetryPerfSnapshot, getTelemetrySummary } from '../../../lib/telemetryLogger';
 import { DesktopCloseBehaviorCard } from '../../../components/shell/DesktopExitPrompt';
 import { AssistantAvatar } from '../../../components/AssistantAvatar';
+import {
+  ChecklistProgressRing,
+  SettingsChecklistPage,
+  useDerivedChecklistMilestones,
+} from '../../../components/guidance/OnboardingChecklistCard';
+import { DESKTOP_OFFICIAL_DOWNLOAD_URL } from '../../../config/platformDownloads';
 import { getAvailableLocales } from '../../../i18n';
 import { detectPlatformCapabilities } from '../../../platform/platformAdapter';
+import { useGuidanceStore } from '../../../stores/useGuidanceStore';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import {
   CHAT_FONT_PRESETS,
@@ -76,6 +87,15 @@ const ExternalSessionsSettingsPage = lazy(() =>
     default: m.ExternalSessionsSettingsPage,
   })),
 );
+const OrchestrationSettingsPage = lazy(() =>
+  import('./OrchestrationSettingsPage').then((m) => ({ default: m.OrchestrationSettingsPage })),
+);
+const AiAccountsSettingsPage = lazy(() =>
+  import('./AiAccountsSettingsPage').then((m) => ({ default: m.AiAccountsSettingsPage })),
+);
+const MobileEmulatorSettingsPage = lazy(() =>
+  import('./MobileEmulatorSettingsPage').then((m) => ({ default: m.MobileEmulatorSettingsPage })),
+);
 import { consumePendingSettingsTab } from '../CodeReviewPrView';
 
 export type CodexSettingsTabId =
@@ -85,6 +105,8 @@ export type CodexSettingsTabId =
   | 'language'
   | 'voice'
   | 'external-sessions'
+  | 'accounts'
+  | 'orchestration'
   | 'mobile'
   | 'channels'
   | 'runtimes'
@@ -92,9 +114,11 @@ export type CodexSettingsTabId =
   | 'computer'
   | 'browser'
   | 'automations'
+  | 'emulator'
   | 'updates'
   | 'window'
-  | 'debug';
+  | 'debug'
+  | 'checklist';
 
 interface SettingsNavItem {
   id: CodexSettingsTabId;
@@ -102,6 +126,7 @@ interface SettingsNavItem {
   desc: string;
   keywords: string;
   icon: typeof LayoutTemplate;
+  badge?: string;
 }
 
 interface SettingsNavGroup {
@@ -112,14 +137,14 @@ interface SettingsNavGroup {
 
 const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
   {
-    id: 'app',
-    title: '应用',
+    id: 'preferences',
+    title: '偏好设置',
     items: [
       {
         id: 'general',
         label: '模式与布局',
         desc: '切换 研发工作台 / Muse / GrokBot 工作台布局与对话展示密度',
-        keywords: 'mode layout codex muse grokbot sidebar reasoning display',
+        keywords: 'mode layout codex studio muse grokbot sidebar reasoning display',
         icon: LayoutTemplate,
       },
       {
@@ -153,8 +178,51 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     ],
   },
   {
-    id: 'integrations',
-    title: '连接与集成',
+    id: 'ai',
+    title: 'AI 能力',
+    items: [
+      {
+        id: 'accounts',
+        label: 'AI 提供商账户',
+        desc: '自动识别 Windows 与 WSL 本地 AI 账户状态、配额进度与自动切换策略',
+        keywords: 'ai accounts provider quota wsl windows codex claude antigravity cuemesh grok deepseek',
+        icon: KeyRound,
+        badge: 'NEW',
+      },
+      {
+        id: 'orchestration',
+        label: '多智能体编排',
+        desc: '通过 CueMesh CLI 零 MCP 确认地协调多智能体工作树、交接上下文与后台终端',
+        keywords: 'orchestration cuemesh cli subagent worktree handoff nesting workers skill stub',
+        icon: Workflow,
+        badge: 'NEW',
+      },
+      {
+        id: 'runtimes',
+        label: '自定义运行时',
+        desc: '私有本地运行时注册中心、动态端口探活、双向 MCP 握手与追踪器接入',
+        keywords: 'custom runtime local codex desktop cli tracker fpt kitsu ayon multica handshake yaml',
+        icon: FolderLock,
+      },
+      {
+        id: 'mcp',
+        label: 'DCC-MCP 与插件',
+        desc: 'DCC-MCP 网关绑定策略、Magpie Artifact MCP 与本地插件生态',
+        keywords: 'mcp gateway dcc maya blender houdini unreal speedtree magpie plugin',
+        icon: Plug,
+      },
+      {
+        id: 'computer',
+        label: '电脑操控',
+        desc: '管理 Agent 可操作的桌面应用、浏览器扩展通道与始终允许的应用',
+        keywords: 'computer use control apps allowed browser extension chrome edge cua native messaging',
+        icon: MonitorCog,
+      },
+    ],
+  },
+  {
+    id: 'collab',
+    title: '协作与连接',
     items: [
       {
         id: 'external-sessions',
@@ -177,26 +245,18 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         keywords: 'wecom wechat feishu dingtalk webhook feed subscription bot',
         icon: MessageSquareShare,
       },
+    ],
+  },
+  {
+    id: 'workflow',
+    title: '工作流程',
+    items: [
       {
-        id: 'runtimes',
-        label: '自定义运行时',
-        desc: '私有本地运行时注册中心、动态端口探活、双向 MCP 握手与追踪器接入',
-        keywords: 'custom runtime local codex desktop cli tracker fpt kitsu ayon multica handshake yaml',
-        icon: FolderLock,
-      },
-      {
-        id: 'mcp',
-        label: 'DCC-MCP 与插件',
-        desc: 'DCC-MCP 网关绑定策略、Magpie Artifact MCP 与本地插件生态',
-        keywords: 'mcp gateway dcc maya blender houdini unreal magpie plugin',
-        icon: Plug,
-      },
-      {
-        id: 'computer',
-        label: '电脑操控',
-        desc: '管理 Agent 可操作的桌面应用、浏览器扩展通道与始终允许的应用',
-        keywords: 'computer use control apps allowed browser extension chrome edge cua native messaging',
-        icon: MonitorCog,
+        id: 'automations',
+        label: '脚本自动化',
+        desc: '零 Token 脚本轮询任务、状态面板与事件路由（日志 / 通知 / Webhook / 唤醒 Agent）',
+        keywords: 'script automation watcher polling interval cron zero token webhook agent event',
+        icon: Timer,
       },
       {
         id: 'browser',
@@ -206,23 +266,24 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         icon: Compass,
       },
       {
-        id: 'automations',
-        label: '脚本自动化',
-        desc: '零 Token 脚本轮询任务、状态面板与事件路由（日志 / 通知 / Webhook / 唤醒 Agent）',
-        keywords: 'script automation watcher polling interval cron zero token webhook agent event',
-        icon: Timer,
+        id: 'emulator',
+        label: '手机模拟器',
+        desc: '配置本地 Android SDK 与 CueMesh CLI 移动端模拟器操控技能',
+        keywords: 'mobile emulator android sdk adb cuemesh cli phone simulator',
+        icon: TabletSmartphone,
+        badge: 'NEW',
       },
     ],
   },
   {
     id: 'system',
-    title: '系统与高级',
+    title: '系统与远程',
     items: [
       {
         id: 'updates',
         label: '版本与更新',
-        desc: '桌面客户端签名更新与 DCC-MCP / CueMesh / CUA 生态组件版本管理',
-        keywords: 'update version upgrade stable nightly sidecar ecosystem',
+        desc: '桌面客户端签名更新、本版新功能亮点与官网下载入口',
+        keywords: 'update version upgrade stable nightly sidecar ecosystem whats new changelog download',
         icon: Download,
       },
       {
@@ -244,6 +305,8 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
 ];
 
 const ALL_NAV_ITEMS = SETTINGS_NAV_GROUPS.flatMap((g) => g.items);
+
+const VALID_TAB_IDS = new Set<string>([...ALL_NAV_ITEMS.map((i) => i.id), 'checklist']);
 
 /**
  * Codex-aligned two-column Settings workspace:
@@ -289,6 +352,19 @@ export function CodexSettingsWorkspace() {
     return 'general';
   });
   const [searchQuery, setSearchQuery] = useState('');
+  const requestedSettingsTab = useGuidanceStore((s) => s.requestedSettingsTab);
+  const requestSettingsTab = useGuidanceStore((s) => s.requestSettingsTab);
+  const openWhatsNew = useGuidanceStore((s) => s.openWhatsNew);
+  const openWizard = useGuidanceStore((s) => s.openWizard);
+  const checklist = useDerivedChecklistMilestones();
+
+  useEffect(() => {
+    if (!requestedSettingsTab) return;
+    if (VALID_TAB_IDS.has(requestedSettingsTab)) {
+      setActiveTab(requestedSettingsTab as CodexSettingsTabId);
+    }
+    requestSettingsTab(null);
+  }, [requestedSettingsTab, requestSettingsTab]);
 
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -305,7 +381,13 @@ export function CodexSettingsWorkspace() {
   }, [searchQuery]);
 
   const currentTabMeta =
-    ALL_NAV_ITEMS.find((item) => item.id === activeTab) ?? ALL_NAV_ITEMS[0]!;
+    activeTab === 'checklist'
+      ? {
+          id: 'checklist' as const,
+          label: t('guidance.checklist.title'),
+          desc: t('guidance.checklist.settingsHint'),
+        }
+      : (ALL_NAV_ITEMS.find((item) => item.id === activeTab) ?? ALL_NAV_ITEMS[0]!);
 
   return (
     <div
@@ -353,7 +435,10 @@ export function CodexSettingsWorkspace() {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-4 overflow-y-auto px-2 pb-4 pt-1" aria-label="Settings sections">
+        <nav
+          className="dcc-scroll-thin flex-1 space-y-4 overflow-y-auto px-2 pb-4 pt-1"
+          aria-label="Settings sections"
+        >
           {filteredGroups.map((group) => (
             <div key={group.id} className="space-y-0.5">
               <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
@@ -380,7 +465,12 @@ export function CodexSettingsWorkspace() {
                       strokeWidth={active ? 2 : 1.75}
                       className={`shrink-0 ${active ? 'text-[var(--dcc-text)]' : 'text-[var(--dcc-muted)]'}`}
                     />
-                    <span className="min-w-0 truncate">{item.label}</span>
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                    {item.badge && (
+                      <span className="shrink-0 rounded-[5px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-1.5 py-0.5 font-mono-tabular text-[9.5px] font-medium text-[var(--dcc-muted)]">
+                        {item.badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -393,6 +483,31 @@ export function CodexSettingsWorkspace() {
             </div>
           )}
         </nav>
+
+        {/* Permanent Settings Footer Anchor: Getting Started Checklist (survives sidebar dismissal) */}
+        <div className="border-t border-[var(--dcc-divider)] p-2">
+          <button
+            type="button"
+            data-testid="settings-tab-checklist"
+            aria-current={activeTab === 'checklist' ? 'page' : undefined}
+            onClick={() => setActiveTab('checklist')}
+            className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-[8px] px-2.5 py-[7px] text-left text-[12.5px] transition-colors ${
+              activeTab === 'checklist'
+                ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <ChecklistProgressRing
+              completed={checklist.completedCount}
+              total={checklist.totalCount}
+              size={15}
+            />
+            <span className="min-w-0 flex-1 truncate">{t('guidance.checklist.title')}</span>
+            <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+              {checklist.completedCount}/{checklist.totalCount}
+            </span>
+          </button>
+        </div>
       </aside>
 
       {/* Right Clean Detail Canvas */}
@@ -477,7 +592,29 @@ export function CodexSettingsWorkspace() {
                       max={1.15}
                       step={0.02}
                       value={brightness}
-                      onChange={(e) => setBrightness(Number.parseFloat(e.target.value))}
+                      onInput={(e) => {
+                        const parsed = Number.parseFloat((e.target as HTMLInputElement).value);
+                        if (!Number.isNaN(parsed)) setBrightness(parsed);
+                      }}
+                      onChange={(e) => {
+                        const parsed = Number.parseFloat(e.target.value);
+                        if (!Number.isNaN(parsed)) setBrightness(parsed);
+                      }}
+                      onPointerDown={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        if (rect.width <= 0) return;
+                        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const stepped = Math.round((0.85 + ratio * 0.3) / 0.02) * 0.02;
+                        setBrightness(Number(stepped.toFixed(2)));
+                      }}
+                      onPointerMove={(e) => {
+                        if ((e.buttons & 1) === 0) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        if (rect.width <= 0) return;
+                        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const stepped = Math.round((0.85 + ratio * 0.3) / 0.02) * 0.02;
+                        setBrightness(Number(stepped.toFixed(2)));
+                      }}
                       className="mt-2 w-full accent-[var(--dcc-text)]"
                     />
                   </div>
@@ -788,8 +925,66 @@ export function CodexSettingsWorkspace() {
             </div>
           )}
 
+          {activeTab === 'accounts' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <AiAccountsSettingsPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'orchestration' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <OrchestrationSettingsPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'emulator' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <MobileEmulatorSettingsPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'checklist' && <SettingsChecklistPage />}
+
           {activeTab === 'updates' && (
             <div className="space-y-5">
+              <section className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                    {t('guidance.updates.quickShowcaseTitle')}
+                  </div>
+                  <p className="text-[12px] text-[var(--dcc-muted)]">
+                    {t('guidance.updates.quickShowcaseDesc')}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="settings-open-whats-new-btn"
+                    onClick={() => openWhatsNew()}
+                    className="inline-flex h-[32px] items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 text-[12px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
+                  >
+                    <Sparkles size={12.5} />
+                    <span>{t('guidance.checklist.openWhatsNew')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="settings-replay-wizard-btn"
+                    onClick={() => openWizard(1)}
+                    className="inline-flex h-[32px] items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12px] font-medium text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                  >
+                    <RotateCcw size={12} />
+                    <span>{t('guidance.checklist.replayWizard')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl(DESKTOP_OFFICIAL_DOWNLOAD_URL)}
+                    className="inline-flex h-[32px] items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12px] font-medium text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                  >
+                    <span>{t('guidance.common.officialDownload')}</span>
+                    <ExternalLink size={11.5} />
+                  </button>
+                </div>
+              </section>
               <DesktopUpdateCard />
               <EcosystemVersionsCard />
             </div>

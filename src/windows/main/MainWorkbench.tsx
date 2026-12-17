@@ -53,6 +53,7 @@ import {
 } from '../../components/mobile/MobileBottomNav';
 import { MobileConversationBar } from '../../components/mobile/MobileConversationBar';
 import { UpdateReleaseModal } from '../../components/updater/UpdateReleaseModal';
+import { AnchoredMicroTourPopover } from '../../components/guidance/AnchoredMicroTourPopover';
 import { WorkbenchAvatar, selectWorkbenchAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import {
   normalizeWorkspaceModeId,
@@ -64,7 +65,9 @@ import { isStartFreshShortcut } from '../../lib/threadLifecycle';
 import {
   consumePostUpdateHandoff,
   startDesktopAutoUpdateDaemon,
+  useDesktopUpdaterStore,
 } from '../../services/desktopUpdater';
+import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { resolveWorkbenchHost, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { useTranslation } from 'react-i18next';
@@ -81,6 +84,16 @@ const PersonalAgentProfileModal = lazy(() =>
 );
 const ExternalImportModal = lazy(() =>
   import('./ExternalImportModal').then((m) => ({ default: m.ExternalImportModal })),
+);
+const OnboardingWizardModal = lazy(() =>
+  import('../../components/guidance/OnboardingWizardModal').then((m) => ({
+    default: m.OnboardingWizardModal,
+  })),
+);
+const WhatsNewShowcaseModal = lazy(() =>
+  import('../../components/guidance/WhatsNewShowcaseModal').then((m) => ({
+    default: m.WhatsNewShowcaseModal,
+  })),
 );
 import { PersonalMemoryView } from './PersonalMemoryView';
 import { RailSecondaryView } from './RailSecondaryViews';
@@ -913,10 +926,39 @@ export default function MainWorkbench() {
     showDockedAgentProfile &&
     (isCompactViewport ||
       (viewportWidth < 1140 && (showRightSplit || primarySidebarEligible)));
+  const wizardOpen = useGuidanceStore((s) => s.wizardOpen);
+  const whatsNewOpen = useGuidanceStore((s) => s.whatsNewOpen);
+  const microTourOpen = useGuidanceStore((s) => s.microTourOpen);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      let updateModalOpen = false;
+      try {
+        updateModalOpen = Boolean(useDesktopUpdaterStore.getState().updateModalOpen);
+      } catch {
+        updateModalOpen = false;
+      }
+      useGuidanceStore.getState().evaluateLaunchGuidance({
+        isEmbeddedDcc: host.isEmbeddedDcc,
+        isMobileWeb: isMobileHttpLayout,
+        isTauriDesktop: isTauriRuntime(),
+        updateModalOpen,
+      });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [host.isEmbeddedDcc, isMobileHttpLayout]);
+
+  useEffect(() => {
+    if (!rightPaneCollapsed && !host.isEmbeddedDcc && !isMobileHttpLayout) {
+      useGuidanceStore.getState().markChecklistFlag('openedRightSplit');
+    }
+  }, [rightPaneCollapsed, host.isEmbeddedDcc, isMobileHttpLayout]);
+
   const isRightContainerOverlay = showRightSplit && isCompactViewport;
   const overlayOccluding = Boolean(
     isProfileOverlay || exitModalOpen || goalsPanelOpen || importModalOpen || specialistModalOpen ||
-    botDrawerAgentId || lightboxImageUrl || filePickerOpen || overlayOcclusionCount > 0,
+    botDrawerAgentId || lightboxImageUrl || filePickerOpen || wizardOpen || whatsNewOpen ||
+    (microTourOpen && !host.isEmbeddedDcc) || overlayOcclusionCount > 0,
   );
 
   // Publish live deterministic state snapshot for Bombadil & CI invariant contracts (`window.__DCC_CONTRACT__`).
@@ -1354,6 +1396,17 @@ export default function MainWorkbench() {
       <Suspense fallback={null}>
         <ExternalImportModal />
       </Suspense>
+      {wizardOpen && (
+        <Suspense fallback={null}>
+          <OnboardingWizardModal />
+        </Suspense>
+      )}
+      {whatsNewOpen && (
+        <Suspense fallback={null}>
+          <WhatsNewShowcaseModal />
+        </Suspense>
+      )}
+      <AnchoredMicroTourPopover isEmbeddedDcc={host.isEmbeddedDcc} />
       <AgentBotBindingDrawer />
       <MuseGoalsDrawer />
       <WorkspaceFilePickerModal />

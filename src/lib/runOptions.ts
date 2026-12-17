@@ -14,6 +14,7 @@ export interface RunOptions {
   effort?: string;
   tier?: string;
   permission_mode?: PermissionMode;
+  persistent?: boolean;
   [key: string]: unknown;
 }
 
@@ -23,9 +24,14 @@ export interface RunOptionsInput {
     'currentModel' | 'currentEffort' | 'currentTier'
   >;
   permissionMode?: PermissionMode;
+  persistentMode?: boolean;
 }
 
-export function buildRunOptions({ modelCatalog, permissionMode }: RunOptionsInput): RunOptions {
+export function buildRunOptions({
+  modelCatalog,
+  permissionMode,
+  persistentMode,
+}: RunOptionsInput): RunOptions {
   const options: RunOptions = {};
 
   const model = modelCatalog.currentModel?.trim();
@@ -38,6 +44,7 @@ export function buildRunOptions({ modelCatalog, permissionMode }: RunOptionsInpu
   if (tier) options.tier = tier;
 
   if (permissionMode) options.permission_mode = permissionMode;
+  if (persistentMode) options.persistent = true;
 
   return options;
 }

@@ -154,3 +154,198 @@ export function groupDccInstancesByParent(instances: readonly BuddyInstance[]): 
     children: childrenMap.get(root.id) ?? [],
   }));
 }
+
+export interface RunningDccWindowLike {
+  dccApp: string;
+  pid: number;
+  title: string;
+}
+
+export interface SpacesDccChildItem {
+  id: string;
+  dccApp: string;
+  label: string;
+  subtitle?: string;
+  connected: boolean;
+  pid?: number;
+  port?: number;
+  badge?: string | null;
+  rawName: string;
+  scene?: string;
+}
+
+export interface SpacesDccAppGroup {
+  dccApp: string;
+  displayName: string;
+  hasConnected: boolean;
+  items: SpacesDccChildItem[];
+}
+
+const DCC_DISPLAY_NAMES: Record<string, string> = {
+  speedtree: 'SpeedTree',
+  maya: 'Maya',
+  blender: 'Blender',
+  houdini: 'Houdini',
+  '3dsmax': '3ds Max',
+  unreal: 'Unreal Engine',
+  unity: 'Unity',
+  photoshop: 'Photoshop',
+  nuke: 'Nuke',
+  cinema4d: 'Cinema 4D',
+  zbrush: 'ZBrush',
+  krita: 'Krita',
+  substance3dpainter: 'Substance Painter',
+  substance3ddesigner: 'Substance Designer',
+  marmoset: 'Marmoset',
+  godot: 'Godot',
+  katana: 'Katana',
+  mari: 'Mari',
+};
+
+export function formatDccAppDisplayName(dccApp: string): string {
+  const key = dccApp.trim().toLowerCase().replace(/[\s_-]+/g, '');
+  if (DCC_DISPLAY_NAMES[key]) return DCC_DISPLAY_NAMES[key];
+  const lower = dccApp.trim().toLowerCase();
+  if (DCC_DISPLAY_NAMES[lower]) return DCC_DISPLAY_NAMES[lower];
+  if (!lower) return 'DCC';
+  return lower.charAt(0).toUpperCase() + lower.slice(1);
+}
+
+function cleanSceneBasename(raw?: string | null): string {
+  if (!raw) return '';
+  const trimmed = raw.trim();
+  if (!trimmed || /^connected$/i.test(trimmed) || /^untitled$/i.test(trimmed)) return '';
+  const base = trimmed.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean).pop() || trimmed;
+  return base;
+}
+
+/**
+ * Derive a distinct, human-readable instance label for a DCC entry inside a grouped Spaces row
+ * so multiple windows of the same DCC (e.g. 4 SpeedTree processes) never display identical names.
+ */
+export function resolveDistinctDccInstanceLabel(
+  entry: {
+    dccApp: string;
+    name?: string | null;
+    scene?: string | null;
+    port?: number;
+    pid?: number;
+  },
+  index: number,
+): string {
+  const sceneBase = cleanSceneBasename(entry.scene);
+  if (sceneBase) return sceneBase;
+
+  const appDisplay = formatDccAppDisplayName(entry.dccApp).toLowerCase();
+  const appKey = entry.dccApp.trim().toLowerCase();
+  const cleanedName = (entry.name || '').trim();
+  if (
+    cleanedName &&
+    cleanedName.toLowerCase() !== appKey &&
+    cleanedName.toLowerCase() !== appDisplay
+  ) {
+    // Strip redundant leading app name prefix like "SpeedTree - oak.spm" -> "oak.spm"
+    const stripped = cleanedName
+      .replace(new RegExp(`^${appKey}\\s*[-–—:|·]\\s*`, 'i'), '')
+      .trim();
+    if (stripped && stripped.toLowerCase() !== appKey && stripped.toLowerCase() !== appDisplay) {
+      return stripped;
+    }
+  }
+
+  if (typeof entry.port === 'number' && entry.port > 0) {
+    return `Instance #${index + 1} · :${entry.port}`;
+  }
+  if (typeof entry.pid === 'number' && entry.pid > 0) {
+    return `Instance #${index + 1} · PID ${entry.pid}`;
+  }
+  return `Instance #${index + 1}`;
+}
+
+/**
+ * Aggregate both gateway-connected DCC instances and detected local running DCC windows
+ * by normalized DCC application name (Task-Manager collapsible group style).
+ */
+export function groupSpacesDccEntries(
+  instances: readonly BuddyInstance[],
+  runningDccWindows: readonly RunningDccWindowLike[] = [],
+): SpacesDccAppGroup[] {
+  const groups = new Map<string, SpacesDccAppGroup>();
+
+  const ensureGroup = (dccApp: string): SpacesDccAppGroup => {
+    const key = dccApp.trim().toLowerCase() || 'dcc';
+    let group = groups.get(key);
+    if (!group) {
+      group = {
+        dccApp: key,
+        displayName: formatDccAppDisplayName(dccApp),
+        hasConnected: false,
+        items: [],
+      };
+      groups.set(key, group);
+    }
+    return group;
+  };
+
+  for (const inst of instances) {
+    const group = ensureGroup(inst.dccApp);
+    if (inst.online !== false) {
+      group.hasConnected = true;
+    }
+    const guiPid = resolveGuiWindowPid(inst);
+    const parsedPort = Number.parseInt(String(inst.port ?? ''), 10);
+    const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : undefined;
+    const badge = formatInstanceTypeBadge(inst);
+    const label = resolveDistinctDccInstanceLabel(
+      { dccApp: inst.dccApp, name: inst.name, scene: inst.scene, port, pid: guiPid },
+      group.items.length,
+    );
+    const rawSubtitle = port ? `:${port}` : guiPid ? `PID ${guiPid}` : undefined;
+    group.items.push({
+      id: inst.id,
+      dccApp: group.dccApp,
+      label,
+      subtitle: rawSubtitle && !label.includes(rawSubtitle) ? rawSubtitle : undefined,
+      connected: inst.online !== false,
+      pid: guiPid,
+      port,
+      badge,
+      rawName: inst.name,
+      scene: inst.scene,
+    });
+  }
+
+  for (const win of runningDccWindows) {
+    const key = win.dccApp.trim().toLowerCase();
+    const alreadyCovered = instances.some((inst) => {
+      if (inst.dccApp.trim().toLowerCase() !== key) return false;
+      const guiPid = resolveGuiWindowPid(inst);
+      return guiPid == null || guiPid === win.pid;
+    });
+    if (alreadyCovered) continue;
+
+    const group = ensureGroup(win.dccApp);
+    const label = resolveDistinctDccInstanceLabel(
+      { dccApp: win.dccApp, name: win.title, pid: win.pid },
+      group.items.length,
+    );
+    const winSubtitle = `PID ${win.pid}`;
+    group.items.push({
+      id: `local-${key}-${win.pid}`,
+      dccApp: key,
+      label,
+      subtitle: !label.includes(winSubtitle) ? winSubtitle : undefined,
+      connected: false,
+      pid: win.pid,
+      badge: null,
+      rawName: win.title || group.displayName,
+    });
+  }
+
+  return Array.from(groups.values()).sort(
+    (a, b) =>
+      Number(b.hasConnected) - Number(a.hasConnected) ||
+      b.items.length - a.items.length ||
+      a.displayName.localeCompare(b.displayName),
+  );
+}
