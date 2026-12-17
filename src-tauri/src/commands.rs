@@ -537,31 +537,26 @@ pub fn get_voice_runtime_manifest() -> Result<serde_json::Value, String> {
 }
 
 /// Install the local voice runtime for the current platform into the app data
-/// directory. Any failed or corrupt download leaves the previous runtime intact.
+/// directory. Downloading and disk I/O run on a blocking thread so the main and
+/// WebView event loops are never stalled. Concurrent installs are serialized by
+/// the installer; a failure leaves the previous runtime intact and a model step
+/// failure is reported in the result rather than aborting a successful install.
 #[tauri::command]
-pub fn install_local_voice_runtime(
+pub async fn install_local_voice_runtime(
     app: AppHandle<Wry>,
     variant_id: Option<String>,
     install_model: Option<String>,
-) -> Result<String, String> {
+) -> Result<crate::voice_runtime::InstallVoiceRuntimeReport, String> {
     let base = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("failed to resolve app data dir: {e}"))?
         .join("voice-runtimes");
-    let manifest = crate::voice_runtime::load_manifest()?;
-    let version = manifest.runtime_version().to_string();
-    let runtime = crate::voice_runtime::ensure_runtime(
-        &base,
-        crate::voice_runtime::current_target_key(),
-        &version,
-        variant_id.as_deref(),
-        true,
-    )?;
-    if let Some(model_id) = install_model {
-        crate::voice_runtime::ensure_model(&base, &version, &model_id, true)?;
-    }
-    Ok(runtime.to_string_lossy().into_owned())
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::voice_runtime::install_local(&base, variant_id.as_deref(), install_model.as_deref())
+    })
+    .await
+    .map_err(|e| format!("voice runtime install task failed to join: {e}"))?
 }
 
 #[tauri::command]

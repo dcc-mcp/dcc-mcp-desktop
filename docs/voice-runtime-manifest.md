@@ -15,14 +15,24 @@ depending on a single download host.
   and x86_64 declare the universal Metal library variant, which is marked
   `installable: false` because it is linked at build time rather than installed
   at runtime.
+- **Complete runtime file set.** Each installable variant declares a `files`
+  array listing every member needed for a runnable inference CLI: the
+  `whisper-cli` executable plus the shared libraries it loads at runtime.
+  Windows includes `whisper.dll`, `ggml.dll`, `ggml-base.dll` and the bundled
+  ggml CPU kernels; Linux includes `libwhisper.so.1`, `libggml.so.1`,
+  `libggml-base.so.1` and the CPU kernels. Each member is independently
+  SHA-256 pinned and sized.
 - **Ordered sources.** Every artifact has an ordered `sources` list (upstream
   plus an optional mirror). All sources are verified against the same pinned
-  SHA-256; a checksum mismatch from any source is treated as a failure and the
+  checksums; a checksum mismatch from any source is treated as a failure and the
   next source is tried.
 - **Reused verification and staging.** The Rust installer
   (`src-tauri/src/voice_runtime.rs`) reuses the SHA-256 verification and
-  staged-write/atomic-swap approach of the sidecar updater (`sidecarkit`), so a
-  failed install leaves the previously working runtime intact.
+  staged-write/atomic-swap approach of the sidecar updater (`sidecarkit`).
+- **Non-blocking install.** The Tauri install command runs the download and
+  disk work on a blocking thread so neither the main nor the WebView event loop
+  is stalled. A process-wide mutex serializes installs that share a staging
+  path.
 
 ## Schema
 
@@ -50,24 +60,45 @@ Variant (and model) artifact fields:
 | `id` | string | Stable variant/model identifier. |
 | `installable` | boolean | Whether the artifact can be installed at runtime (variants only). |
 | `asset` | string | Upstream release asset file name. |
-| `sha256` | string | Lowercase SHA-256 of the installed member (or of the raw file for models). |
+| `sha256` | string | Lowercase SHA-256 of the primary member (or of the raw file for models). |
 | `archiveSha256` | string? | SHA-256 of the downloaded archive, checked before extraction. |
-| `archiveMember` | string? | Member path to extract from the archive. |
-| `size` | integer? | Expected artifact size in bytes (informational). |
+| `archiveMember` | string? | Primary member path to extract from the archive. |
+| `archiveSize` | integer? | Expected archive size in bytes; bounds the download response. |
+| `size` | integer? | Expected installed file-set size in bytes (informational). |
 | `sources` | string[] | Ordered HTTPS download URLs; first success wins. |
+| `files` | ArtifactFile[] | Complete installable member set (variants only). |
+
+Each `ArtifactFile` carries `member` (path inside the archive), `name`
+(installed basename), `sha256`, `size`, `primary` (exactly one is the executable)
+and `executable` (whether to set the Unix execute bit).
 
 Model-specific fields include `file`, `language`, and `quantization`.
 
 ## Verification flow
 
-1. For each source in order, download the raw bytes.
+1. For each source in order, download the raw bytes, bounded by a size limit
+   derived from `archiveSize` (or `size`) with slack, plus a hard cap.
 2. If `archiveSha256` is set, reject the download unless the raw bytes match it.
-3. If `archiveMember` is set, extract that member from the archive.
-4. Reject the result unless its SHA-256 matches `sha256`.
-5. On success, stage the verified bytes to `<file>.staged`, re-verify the bytes
-   on disk, back up the active file to `<file>.old`, and atomically rename the
-   staged file into place. Any failure before the final rename leaves the
-   previous active file untouched.
+3. Extract every member listed in `files`; reject a member whose size or
+   SHA-256 does not match its pin.
+4. Stage the complete file set in a sibling `.staging` directory, re-verify the
+   bytes on disk, and set the Unix execute bit only on members flagged
+   `executable` (the CLI, not the shared libraries or models).
+5. Back up the active directory to `.old`, then atomically rename staging into
+   place. Any failure before the final rename leaves the previous active
+   version intact, and a crash that leaves no active version is recovered from
+   `.old` on the next install.
+6. Concurrent installs are serialized, so two callers never race on a staging
+   path.
+
+## Partial-success semantics
+
+The runtime is installed first and atomically. If the optional model step is
+requested and fails, the command still succeeds: it returns a structured report
+whose `model.status` is `failed` with the error, while `runtime_path` identifies
+the installed runtime. This keeps the previously working runtime available and
+makes an offline retry explicit. The frontend client exposes the same
+`InstallVoiceRuntimeReport` / `VoiceModelInstallResult` types.
 
 ## Target coverage
 
@@ -85,8 +116,11 @@ declared and therefore report as unsupported.
 
 - Rust unit tests in `voice_runtime.rs` cover source fallback (first source
   fails, second succeeds), checksum-mismatch rejection from every source,
-  archive hash and member verification, and preservation of the previous
-  runtime when a staged file is corrupt.
+  archive hash and every-member verification, complete file-set swap,
+  rejection of a corrupt staged file, recovery of a previous version when the
+  active directory is missing, Unix execute-bit handling, and download body
+  limits.
 - Node contract tests in `tests/voice-runtime-manifest.test.mjs` validate the
   manifest schema, pinned checksums, ordered HTTPS sources, the Windows
-  AVX2/non-AVX2 variants, and the Rust/frontend IPC wiring.
+  AVX2/non-AVX2 variants, the complete Windows/Linux runtime file sets, the
+  async/off-thread install command, and the Rust/frontend IPC wiring.
