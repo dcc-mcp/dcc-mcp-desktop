@@ -4,15 +4,19 @@ import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
   Download,
   ExternalLink,
+  FolderOpen,
   Globe,
   KeyRound,
+  Loader2,
   Lock,
   MessageSquarePlus,
   MousePointerClick,
   RotateCw,
   Terminal,
+  X,
 } from 'lucide-react';
 import { playUiSound } from '../../lib/uiSounds';
 import {
@@ -22,6 +26,8 @@ import {
 import { WorkbenchAvatar } from '../WorkbenchAvatar';
 import {
   type BrowserAuthLiveStatus,
+  type BrowserDownloadEventPayload,
+  downloadBrowserUrl,
   embeddedBrowserAction,
   BROWSER_PROFILE_DISPLAY_PATH,
   fetchBrowserAuthLiveStatus,
@@ -29,6 +35,8 @@ import {
   launchSharedCdpBrowser,
   LIVE_BRIDGE_HTTP,
   openExternalUrl,
+  openPathInOs,
+  revealPathInExplorer,
   syncEmbeddedBrowser,
 } from '../../api/workbenchCommands';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -104,9 +112,14 @@ export function StandardBrowserSurface({
   const [historyStack, setHistoryStack] = useState<string[]>([activeUrl]);
   const [historyIdx, setHistoryIdx] = useState(0);
   const [authPopoverOpen, setAuthPopoverOpen] = useState(false);
+  const [downloadsPopoverOpen, setDownloadsPopoverOpen] = useState(false);
   const [authStatus, setAuthStatus] = useState<BrowserAuthLiveStatus | null>(null);
   const [pickerActive, setPickerActive] = useState(false);
   const [pageLoading, setPageLoading] = useState(true);
+  const [recentDownloads, setRecentDownloads] = useState<BrowserDownloadEventPayload[]>([]);
+  const [activeDownloadBanner, setActiveDownloadBanner] =
+    useState<BrowserDownloadEventPayload | null>(null);
+  const [downloadingNow, setDownloadingNow] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const browserAgentState = useEmbeddedBrowserAgentState();
@@ -165,6 +178,7 @@ export function StandardBrowserSurface({
       !isVideoUrl &&
       !anyModalOpen &&
       !authPopoverOpen &&
+      !downloadsPopoverOpen &&
       activeUrl,
   );
 
@@ -323,6 +337,37 @@ export function StandardBrowserSurface({
       void unlistenPromise.then((fn) => fn());
     };
   }, []);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return undefined;
+    let mounted = true;
+    const unlistenPromise = listen<BrowserDownloadEventPayload>(
+      'embedded-browser://download',
+      ({ payload }) => {
+        if (!mounted || !payload?.fileName) return;
+        setActiveDownloadBanner(payload);
+        setRecentDownloads((prev) => {
+          const rest = prev.filter(
+            (item) => !(item.url === payload.url && item.fileName === payload.fileName),
+          );
+          return [payload, ...rest].slice(0, 12);
+        });
+        if (payload.phase === 'completed') {
+          setDownloadingNow(false);
+          showToast?.(`已下载：${payload.fileName}`);
+        } else if (payload.phase === 'failed') {
+          setDownloadingNow(false);
+          showToast?.(payload.error || `下载失败：${payload.fileName}`);
+        } else if (payload.phase === 'started') {
+          setDownloadingNow(true);
+        }
+      },
+    );
+    return () => {
+      mounted = false;
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [showToast]);
 
   const navigateTo = useCallback(
     (rawTarget: string) => {
@@ -568,21 +613,131 @@ export function StandardBrowserSurface({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            const a = document.createElement('a');
-            a.href = pageUrl;
-            a.download = pageUrl.split('?')[0]!.split('/').pop() || 'download';
-            a.target = '_blank';
-            a.rel = 'noreferrer';
-            a.click();
-          }}
-          title="下载当前资源"
-          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-        >
-          <Download size={13} />
-        </button>
+        <div className="relative">
+          <button
+            type="button"
+            data-testid="embedded-browser-download-btn"
+            onClick={() => {
+              if (recentDownloads.length > 0 && !downloadingNow) {
+                setAuthPopoverOpen(false);
+                setDownloadsPopoverOpen((v) => !v);
+                return;
+              }
+              if (isTauriRuntime()) {
+                setDownloadingNow(true);
+                const suggested = pageUrl.split('?')[0]!.split('/').pop() || undefined;
+                void downloadBrowserUrl(pageUrl, suggested)
+                  .catch((err) => {
+                    setDownloadingNow(false);
+                    showToast?.(`下载失败：${err instanceof Error ? err.message : String(err)}`);
+                  });
+                return;
+              }
+              const a = document.createElement('a');
+              a.href = pageUrl;
+              a.download = pageUrl.split('?')[0]!.split('/').pop() || 'download';
+              a.target = '_blank';
+              a.rel = 'noreferrer';
+              a.click();
+            }}
+            title="下载当前资源 / 查看下载记录"
+            className={`relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md transition-colors ${
+              downloadsPopoverOpen
+                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            {downloadingNow ? (
+              <Loader2 size={13} className="animate-spin text-[var(--dcc-running)]" />
+            ) : (
+              <Download size={13} />
+            )}
+            {recentDownloads.length > 0 && !downloadingNow && (
+              <span
+                aria-hidden="true"
+                className="absolute right-[3px] top-[3px] h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]"
+              />
+            )}
+          </button>
+
+          {downloadsPopoverOpen && (
+            <div
+              data-testid="embedded-browser-downloads-popover"
+              className="absolute right-0 top-[34px] z-40 w-[300px] space-y-2 rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-3 text-[11.5px]"
+              style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[var(--dcc-text)]">浏览器下载</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDownloadsPopoverOpen(false);
+                    if (isTauriRuntime()) {
+                      setDownloadingNow(true);
+                      const suggested = pageUrl.split('?')[0]!.split('/').pop() || undefined;
+                      void downloadBrowserUrl(pageUrl, suggested).catch((err) => {
+                        setDownloadingNow(false);
+                        showToast?.(`下载失败：${err instanceof Error ? err.message : String(err)}`);
+                      });
+                    }
+                  }}
+                  className="rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[10.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+                >
+                  下载当前地址
+                </button>
+              </div>
+              <div className="max-h-[220px] space-y-1.5 overflow-y-auto">
+                {recentDownloads.map((item) => (
+                  <div
+                    key={`${item.url}-${item.fileName}`}
+                    className="flex items-center justify-between gap-2 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate font-medium text-[var(--dcc-text)]">
+                        {item.fileName}
+                      </div>
+                      <div className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                        {item.phase === 'started'
+                          ? '正在下载…'
+                          : item.phase === 'failed'
+                            ? item.error || '下载失败'
+                            : item.bytes !== null
+                              ? `${Math.max(1, Math.round(item.bytes / 1024))} KB · 已完成`
+                              : '已完成'}
+                      </div>
+                    </div>
+                    {item.path && item.phase === 'completed' && (
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          title="在文件夹中显示"
+                          onClick={() => {
+                            setDownloadsPopoverOpen(false);
+                            void revealPathInExplorer(item.path!);
+                          }}
+                          className="grid h-6 w-6 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                        >
+                          <FolderOpen size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          title="打开文件"
+                          onClick={() => {
+                            setDownloadsPopoverOpen(false);
+                            void openPathInOs(item.path!);
+                          }}
+                          className="rounded border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 py-0.5 text-[10px] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                        >
+                          打开
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"
@@ -605,6 +760,67 @@ export function StandardBrowserSurface({
           <ExternalLink size={13} />
         </button>
       </div>
+
+      {/* Slim Non-Occluding Download Status Strip (rendered above native WebView2 bounds) */}
+      {activeDownloadBanner && (
+        <div
+          data-testid="embedded-browser-download-banner"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-3 py-1.5 text-[11.5px]"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            {activeDownloadBanner.phase === 'started' ? (
+              <Loader2 size={12.5} className="shrink-0 animate-spin text-[var(--dcc-running)]" />
+            ) : activeDownloadBanner.phase === 'completed' ? (
+              <Check size={12.5} className="shrink-0 text-[var(--dcc-connected)]" />
+            ) : (
+              <X size={12.5} className="shrink-0 text-[var(--dcc-failed)]" />
+            )}
+            <span className="truncate font-medium text-[var(--dcc-text)]">
+              {activeDownloadBanner.fileName}
+            </span>
+            <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
+              {activeDownloadBanner.phase === 'started'
+                ? '正在下载到下载目录…'
+                : activeDownloadBanner.phase === 'failed'
+                  ? activeDownloadBanner.error || '下载失败'
+                  : activeDownloadBanner.bytes !== null
+                    ? `${Math.max(1, Math.round(activeDownloadBanner.bytes / 1024))} KB`
+                    : '下载完成'}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {activeDownloadBanner.path && activeDownloadBanner.phase === 'completed' && (
+              <>
+                <button
+                  type="button"
+                  data-testid="embedded-browser-download-reveal"
+                  onClick={() => void revealPathInExplorer(activeDownloadBanner.path!)}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2 py-0.5 text-[10.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+                >
+                  <FolderOpen size={11} />
+                  <span>打开文件夹</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="embedded-browser-download-open"
+                  onClick={() => void openPathInOs(activeDownloadBanner.path!)}
+                  className="rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                >
+                  打开
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              aria-label="关闭下载提示"
+              onClick={() => setActiveDownloadBanner(null)}
+              className="grid h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Slim Browser Navigation Progress Shimmer Bar */}
       <div className="relative h-[2px] w-full shrink-0 overflow-hidden bg-transparent">

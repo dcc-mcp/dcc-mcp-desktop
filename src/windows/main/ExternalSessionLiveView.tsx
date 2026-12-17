@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import {
   AlertCircle,
   ArrowLeft,
@@ -9,6 +10,7 @@ import {
   FolderOpen,
   GitBranch,
   GitFork,
+  Image as ImageIcon,
   Loader2,
   Maximize2,
   PanelRight,
@@ -36,9 +38,11 @@ import { cuemeshClient } from '../../api/cuemeshClient';
 import {
   fetchLiveExternalSessionDetail,
   resolveContinuePlanLocal,
+  resumeExternalSessionNative,
   sourceDisplayName,
 } from '../../api/externalSessionsClient';
 import {
+  isTauriRuntime,
   LIVE_BRIDGE_HTTP,
   pickProjectFolderNative,
   revealPathInExplorer,
@@ -302,6 +306,22 @@ interface SplitSubagentTabState {
   error: string | null;
 }
 
+interface NativeSyncProgressEvent {
+  source: string;
+  externalId: string;
+  phase: 'started' | 'completed' | 'failed';
+  transport: string;
+  message: string;
+}
+
+interface NativeSessionSyncState {
+  phase: 'syncing' | 'completed' | 'failed';
+  transport?: string;
+  pendingUserText?: string;
+  message?: string;
+  startedAtMs: number;
+}
+
 export function ExternalSessionLiveView() {
   const {
     sessions,
@@ -312,6 +332,7 @@ export function ExternalSessionLiveView() {
     detailError,
     localContinuations,
     customSpaces,
+    refreshSessions,
     openExternalSession,
     refreshActiveSession,
     closeExternalSession,
@@ -349,9 +370,14 @@ export function ExternalSessionLiveView() {
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   const [splitTabs, setSplitTabs] = useState<SplitSubagentTabState[]>([]);
   const [activeSplitId, setActiveSplitId] = useState<string | null>(null);
+  const [nativeSyncBySession, setNativeSyncBySession] = useState<
+    Record<string, NativeSessionSyncState>
+  >({});
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+
+  const activeNativeSync = activeSession ? nativeSyncBySession[activeSession.id] : undefined;
 
   // Close inline space editor and reset inspector toggle override when switching main sessions.
   useEffect(() => {
@@ -360,14 +386,94 @@ export function ExternalSessionLiveView() {
     setActiveTurnId(null);
   }, [activeSession?.id]);
 
-  // Live read-only poll while viewing this external conversation.
+  // Listen for real native CLI bidirectional resume progress events (Codex / Claude / CodeBuddy).
+  useEffect(() => {
+    if (!isTauriRuntime()) return undefined;
+    let mounted = true;
+    const unlistenPromise = listen<NativeSyncProgressEvent>(
+      'external-session://sync-progress',
+      ({ payload }) => {
+        if (!mounted || !payload?.externalId) return;
+        const cur = useExternalSessionsStore.getState().activeSession;
+        const matchingKey =
+          cur && cur.external_id === payload.externalId
+            ? cur.id
+            : `ext:${payload.source}:${payload.externalId}`;
+        setNativeSyncBySession((prev) => {
+          const existing = prev[matchingKey];
+          return {
+            ...prev,
+            [matchingKey]: {
+              phase:
+                payload.phase === 'completed'
+                  ? 'completed'
+                  : payload.phase === 'failed'
+                    ? 'failed'
+                    : 'syncing',
+              transport: payload.transport,
+              pendingUserText:
+                payload.phase === 'completed' ? undefined : existing?.pendingUserText,
+              message: payload.message,
+              startedAtMs: existing?.startedAtMs ?? Date.now(),
+            },
+          };
+        });
+        if (payload.phase === 'completed') {
+          void refreshActiveSession();
+          void refreshSessions();
+        } else if (payload.phase === 'failed') {
+          showToast(payload.message || '原端双向同步失败');
+        }
+      },
+    );
+    return () => {
+      mounted = false;
+      void unlistenPromise.then((fn) => fn());
+    };
+  }, [refreshActiveSession, refreshSessions, showToast]);
+
+  // Drop optimistic user bubble once the real JSONL transcript reflects it on disk.
+  useEffect(() => {
+    if (!activeSession || !activeNativeSync?.pendingUserText) return;
+    const needle = activeNativeSync.pendingUserText.trim();
+    if (!needle) return;
+    const found = activeMessages.some(
+      (m) => m.role === 'user' && m.text.trim() === needle,
+    );
+    if (found) {
+      setNativeSyncBySession((prev) => {
+        const existing = prev[activeSession.id];
+        if (!existing) return prev;
+        return {
+          ...prev,
+          [activeSession.id]: { ...existing, pendingUserText: undefined },
+        };
+      });
+    }
+  }, [activeSession, activeMessages, activeNativeSync?.pendingUserText]);
+
+  // Live poll: accelerate to 1200ms burst refresh while native bidirectional resume is active.
   useEffect(() => {
     if (!activeSession) return;
+    const burst = activeNativeSync?.phase === 'syncing';
+    const intervalMs = burst ? 1200 : 6000;
     const timer = window.setInterval(() => {
+      if (burst && Date.now() - (activeNativeSync?.startedAtMs ?? 0) > 120_000) {
+        setNativeSyncBySession((prev) => {
+          const cur = prev[activeSession.id];
+          if (!cur || cur.phase !== 'syncing') return prev;
+          return { ...prev, [activeSession.id]: { ...cur, phase: 'completed' } };
+        });
+      }
       void refreshActiveSession();
-    }, 6000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [activeSession?.id, refreshActiveSession]);
+  }, [
+    activeSession?.id,
+    activeNativeSync?.phase,
+    activeNativeSync?.startedAtMs,
+    refreshActiveSession,
+  ]);
 
   const effectiveSpace = useMemo(() => {
     if (!activeSession) return { spaceName: '', projectDir: '', gitBranch: '' };
@@ -536,13 +642,34 @@ export function ExternalSessionLiveView() {
     active: s.id === activeSession.id || s.id === activeSplitId,
   }));
 
-  const inspectorSources: AgentInspectorSource[] = [
-    {
-      id: normalizeExternalSourceId(activeSession.source),
-      label: sourceDisplayName(activeSession.source),
-      icon: <ExternalSourceIcon source={activeSession.source} size={13} />,
-    },
-  ];
+  const inspectorSources: AgentInspectorSource[] = (() => {
+    const list: AgentInspectorSource[] = [
+      {
+        id: normalizeExternalSourceId(activeSession.source),
+        label: sourceDisplayName(activeSession.source),
+        icon: <ExternalSourceIcon source={activeSession.source} size={13} />,
+      },
+    ];
+    const seenImgs = new Set<string>();
+    for (const msg of activeMessages) {
+      for (const img of msg.images ?? []) {
+        const label =
+          (img.alt || '').trim() ||
+          img.src.replace(/^file:\/\//i, '').split(/[\\/]/).pop() ||
+          '';
+        if (!label || label.startsWith('data:') || seenImgs.has(label) || seenImgs.size >= 5) {
+          continue;
+        }
+        seenImgs.add(label);
+        list.push({
+          id: `img-${label}`,
+          label,
+          icon: <ImageIcon size={12} />,
+        });
+      }
+    }
+    return list;
+  })();
 
   const scrubberTurns: AgentTurnScrubberItem[] = activeMessages.map((msg, idx) => ({
     id: msg.id,
@@ -640,19 +767,63 @@ export function ExternalSessionLiveView() {
       return;
     }
 
+    const planSnapshot = continuePlan;
+    const spaceSnapshot = effectiveSpace;
+    const messagesSnapshot = activeMessages;
+    const nativeResume = planSnapshot.mode === 'resume';
+
+    // Real bidirectional native resume: dispatch directly to the local Codex / Claude / CodeBuddy
+    // daemon or CLI so the original desktop client and on-disk JSONL rollout refresh in real time.
+    if (nativeResume && isTauriRuntime()) {
+      setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: true }));
+      setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: null }));
+      try {
+        const nativeRes = await resumeExternalSessionNative({
+          source: sessionSnapshot.source,
+          externalId: sessionSnapshot.external_id,
+          prompt: text,
+          projectDir: spaceSnapshot.projectDir || sessionSnapshot.project_dir || null,
+        });
+        if (nativeRes?.dispatched) {
+          setNativeSyncBySession((prev) => ({
+            ...prev,
+            [keySnapshot]: {
+              phase: nativeRes.transport === 'codex_queue' ? 'syncing' : 'syncing',
+              transport: nativeRes.transport,
+              pendingUserText: text,
+              message: nativeRes.message,
+              startedAtMs: Date.now(),
+            },
+          }));
+          setReplyDraftsBySession((prev) => ({ ...prev, [keySnapshot]: '' }));
+          void refreshActiveSession();
+          void refreshSessions();
+          showToast(
+            nativeRes.transport === 'codex_queue'
+              ? `已实时推入 ${sourceDisplayName(sessionSnapshot.source)} 原端会话（双向刷新中）`
+              : `已通过原端 CLI 续聊 ${sourceDisplayName(sessionSnapshot.source)}（实时回写会话文件中）`,
+          );
+          return;
+        }
+      } catch (err) {
+        const errMsg = `原端实时续聊失败（已保留输入内容）：${err instanceof Error ? err.message : String(err)}`;
+        setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: errMsg }));
+        showToast(errMsg);
+        return;
+      } finally {
+        setSubmittingBySession((prev) => ({ ...prev, [keySnapshot]: false }));
+      }
+    }
+
     if (!cuemeshOnline) {
       const offlineMsg = sessionSnapshot.resume_command
-        ? `CueMesh 离线，无法派发续聊。请先连接 CueMesh 或复制原端命令：${sessionSnapshot.resume_command}`
+        ? `本地原端 CLI 与 CueMesh 均不可用，无法派发续聊。请复制原端命令：${sessionSnapshot.resume_command}`
         : 'CueMesh 离线，无法派发续聊或分叉，请先连接服务后再重试。';
       setSubmitErrorsBySession((prev) => ({ ...prev, [keySnapshot]: offlineMsg }));
       showToast(offlineMsg);
       return;
     }
 
-    const planSnapshot = continuePlan;
-    const spaceSnapshot = effectiveSpace;
-    const messagesSnapshot = activeMessages;
-    const nativeResume = planSnapshot.mode === 'resume';
     const agentId = activeAgentId || leadAgentId || 'voxy-lead';
 
     const recentSnippet = messagesSnapshot
@@ -990,25 +1161,6 @@ export function ExternalSessionLiveView() {
                                 />
                               )}
 
-                              {/* Quiet Assistant Header */}
-                              <div className="flex items-center gap-2 text-[11px] text-[var(--dcc-muted)]">
-                                {activeSession.is_subagent && activeSession.agent_nickname ? (
-                                  <AgentWorkerEmblem
-                                    name={activeSession.agent_nickname}
-                                    size={14}
-                                  />
-                                ) : (
-                                  <ExternalSourceIcon
-                                    source={activeSession.source}
-                                    size={14}
-                                    showTooltip
-                                  />
-                                )}
-                                {msg.model && (
-                                  <span className="font-mono-tabular">{msg.model}</span>
-                                )}
-                              </div>
-
                               {/* Rich Markdown: Mermaid Studio Flowcharts, Embedded Images, File Artifact Cards, Action Links */}
                               <RichMarkdown
                                 content={msg.text}
@@ -1031,8 +1183,8 @@ export function ExternalSessionLiveView() {
                                 }}
                               />
 
-                              {/* Compact Calm Message Footer */}
-                              <div className="flex items-center gap-1.5 pt-0.5 text-[11px] text-[var(--dcc-muted)] opacity-75 transition-opacity group-hover:opacity-100">
+                              {/* Compact Calm Message Footer (no repetitive per-message provider logo) */}
+                              <div className="flex items-center gap-1.5 pt-0.5 text-[11px] text-[var(--dcc-muted)] opacity-65 transition-opacity group-hover:opacity-100">
                                 <button
                                   type="button"
                                   onClick={() => void copyMessageText(msg)}
@@ -1058,12 +1210,43 @@ export function ExternalSessionLiveView() {
                                     {clock}
                                   </span>
                                 )}
+                                {msg.model && (
+                                  <span className="ml-1 font-mono-tabular text-[10px] opacity-75">
+                                    · {msg.model}
+                                  </span>
+                                )}
                               </div>
                             </div>
                           )}
                         </div>
                       );
                     })}
+
+                    {/* Optimistic Native Bidirectional Resume Sync Indicator */}
+                    {activeNativeSync &&
+                      (activeNativeSync.pendingUserText ||
+                        activeNativeSync.phase === 'syncing') && (
+                        <div
+                          data-testid="external-native-sync-live"
+                          className="space-y-3 pt-1"
+                        >
+                          {activeNativeSync.pendingUserText && (
+                            <div className="flex justify-end">
+                              <div className="max-w-[82%] rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[13px] leading-[1.6] text-[var(--dcc-text)] whitespace-pre-wrap">
+                                {activeNativeSync.pendingUserText}
+                              </div>
+                            </div>
+                          )}
+                          {activeNativeSync.phase === 'syncing' && (
+                            <div className="inline-flex items-center gap-2 rounded-full border border-[var(--dcc-pr-ready-border)] bg-[var(--dcc-pr-ready-bg)] px-3 py-1 text-[11px] text-[var(--dcc-pr-ready-fg)]">
+                              <Loader2 size={11.5} className="animate-spin" />
+                              <span>
+                                正在双向同步至 {sourceDisplayName(activeSession.source)} 原端会话…
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                     {/* Seamless Local Continuation Turns */}
                     {continuations.length > 0 && (
