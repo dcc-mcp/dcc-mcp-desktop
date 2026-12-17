@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-desktop"
-version = "0.1.8"
+version = "0.1.10"
 dependencies = [
  "agent-buddy-client",
  "agent-buddy-protocol",
@@ -1460,6 +1460,7 @@ dependencies = [
  "cuemesh-server",
  "dcc-mcp-gateway",
  "dcc-mcp-sdk",
+ "guidekit",
  "hmac 0.12.1",
  "image",
  "objc2",
@@ -2904,6 +2905,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "guidekit"
+version = "0.1.0"
+source = "git+https://github.com/dcc-mcp/guidekit.git?rev=924c4879bc13d823013e56e801368d31111bdca6#924c4879bc13d823013e56e801368d31111bdca6"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

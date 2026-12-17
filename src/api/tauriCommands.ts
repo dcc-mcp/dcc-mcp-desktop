@@ -86,6 +86,26 @@ export const scanLocalAgents = () => {
 export const provisionAgent = (agentId: string, mode: IngressMode, enabled: boolean) =>
   invoke<ProvisionResult>('provision_agent', { agentId, mode, enabled });
 
+export type OnboardingDecision =
+  | { status: 'active'; step_id: 'detect' | 'select' | 'connect' | 'verify'; instruction: string }
+  | { status: 'completed'; step_id: null };
+
+export interface DccObservation {
+  detected: boolean;
+  selected: boolean;
+  target: {
+    id: string;
+    dccApp: string;
+    port: number;
+    pid?: number;
+    hostPid?: number;
+    launchId?: string;
+  } | null;
+}
+
+export const evaluateDccOnboarding = (snapshot: DccObservation, verify: boolean) =>
+  invoke<OnboardingDecision>('evaluate_dcc_onboarding', { observation: { ...snapshot, verify } });
+
 let dccScan: Promise<DetectedDcc[]> | undefined;
 export const scanDccInstallations = () => {
   dccScan ??= invoke<DetectedDcc[]>('scan_dcc_installations').finally(() => { dccScan = undefined; });

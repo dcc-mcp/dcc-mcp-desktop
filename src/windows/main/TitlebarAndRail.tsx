@@ -1,5 +1,5 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   BookOpen,
@@ -46,7 +46,10 @@ import {
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 
+const DccOnboarding = lazy(() => import('../../components/teaching/DccOnboarding'));
+
 export function CustomTitlebar() {
+  const [guideOpen, setGuideOpen] = useState(false);
   const { t } = useTranslation();
   const {
     railView,
@@ -132,13 +135,19 @@ export function CustomTitlebar() {
         <DesktopUpdateIndicator />
         <button
           type="button"
-          onClick={() => window.dispatchEvent(new CustomEvent('dcc:toggle-teaching-flow'))}
-          className="grid h-[24px] w-[26px] place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          title="教学引导模式（灵动岛）"
-          aria-label="教学引导模式"
+          onClick={() => setGuideOpen(true)}
+          className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 text-xs text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          title="连接创作软件或查看工作台导览"
+          aria-haspopup="dialog"
         >
-          <GraduationCap size={13} />
+          <GraduationCap size={14} aria-hidden />
+          新手引导
         </button>
+        {guideOpen && (
+          <Suspense fallback={null}>
+            <DccOnboarding onClose={() => setGuideOpen(false)} />
+          </Suspense>
+        )}
         <button
           type="button"
           onClick={() => setFilePickerOpen(true)}

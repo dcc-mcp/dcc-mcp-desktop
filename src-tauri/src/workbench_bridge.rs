@@ -752,7 +752,7 @@ fn secondary_core_registry_files(active_registry_dir: &std::path::Path) -> Vec<P
     candidates
 }
 
-async fn probe_dcc_loopback_endpoint(
+pub(crate) async fn probe_dcc_loopback_endpoint(
     endpoint_url: &str,
 ) -> Option<(Option<String>, Option<String>)> {
     let (parsed, base_origin) = validate_loopback_http_url(endpoint_url).ok()?;
@@ -1012,8 +1012,8 @@ pub async fn deregister_gateway_dcc_endpoint(
 }
 
 #[tauri::command]
-pub async fn discover_live_dccs(
-    app: AppHandle<Wry>,
+pub async fn discover_live_dccs<R: Runtime>(
+    app: AppHandle<R>,
     custom_endpoints: Option<Vec<CustomDccProbeInput>>,
 ) -> Result<Vec<LiveDccEndpoint>, String> {
     let args = crate::sidecar::GatewayArguments::for_app(&app)?;

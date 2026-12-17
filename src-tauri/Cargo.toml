@@ -26,6 +26,7 @@ agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag =
 agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["admin-persist-sqlite"] }
 dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
+guidekit = { git = "https://github.com/dcc-mcp/guidekit.git", rev = "924c4879bc13d823013e56e801368d31111bdca6" }
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }

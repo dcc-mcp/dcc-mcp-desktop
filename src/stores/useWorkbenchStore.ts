@@ -2627,6 +2627,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           item.port === next.port &&
           item.pid === next.pid &&
           item.hostPid === next.hostPid &&
+          item.launchId === next.launchId &&
           item.parentPid === next.parentPid &&
           item.instanceType === next.instanceType &&
           item.scene === next.scene &&

@@ -20,6 +20,7 @@ mod feed_engine;
 mod lan_diagnostics;
 mod live_call;
 mod live_call_commands;
+mod onboarding;
 mod provisioner;
 mod runtime_update;
 mod script_automation;
@@ -484,6 +485,7 @@ fn run() {
             commands::scan_local_agents,
             commands::provision_agent,
             commands::scan_dcc_installations,
+            onboarding::evaluate_dcc_onboarding,
             commands::install_dcc_bridge,
             commands::install_dcc_software,
             commands::uninstall_dcc_software,
