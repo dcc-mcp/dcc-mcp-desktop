@@ -21,6 +21,21 @@ pub struct LiveExternalSessionSummary {
     pub message_count: usize,
     pub file_path: String,
     pub resume_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_nickname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_role: Option<String>,
+    #[serde(default)]
+    pub is_subagent: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveExternalImage {
+    pub src: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -30,6 +45,10 @@ pub struct LiveExternalMessage {
     pub text: String,
     pub timestamp: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<LiveExternalImage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<String>,
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -139,6 +158,81 @@ fn extract_text_from_content_val(val: &Value) -> String {
     String::new()
 }
 
+fn is_safe_image_src(src: &str) -> bool {
+    let trimmed = src.trim();
+    if trimmed.is_empty() || trimmed.len() > 2_000_000 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    lower.starts_with("data:image/")
+        || lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("file://")
+}
+
+fn extract_images_from_content_val(val: &Value) -> Vec<LiveExternalImage> {
+    let mut out: Vec<LiveExternalImage> = Vec::new();
+    let Some(arr) = val.as_array() else {
+        return out;
+    };
+    for item in arr {
+        if out.len() >= 8 {
+            break;
+        }
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if matches!(kind, "input_image" | "image" | "image_url") {
+            let direct_url = item
+                .get("image_url")
+                .and_then(|u| u.as_str().or_else(|| u.get("url").and_then(Value::as_str)))
+                .or_else(|| item.get("url").and_then(Value::as_str))
+                .or_else(|| item.pointer("/source/url").and_then(Value::as_str));
+            if let Some(url) = direct_url {
+                if is_safe_image_src(url) {
+                    out.push(LiveExternalImage {
+                        src: url.trim().to_string(),
+                        alt: item
+                            .get("alt")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string),
+                    });
+                    continue;
+                }
+            }
+            if let (Some(media_type), Some(data)) = (
+                item.pointer("/source/media_type").and_then(Value::as_str),
+                item.pointer("/source/data").and_then(Value::as_str),
+            ) {
+                if media_type.starts_with("image/") && data.len() <= 1_800_000 {
+                    out.push(LiveExternalImage {
+                        src: format!("data:{media_type};base64,{data}"),
+                        alt: None,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+fn extract_tools_from_content_val(val: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Some(arr) = val.as_array() else {
+        return out;
+    };
+    for item in arr {
+        let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+        if matches!(kind, "tool_use" | "function_call" | "custom_tool_call") {
+            if let Some(name) = item.get("name").and_then(Value::as_str) {
+                let clean = name.trim();
+                if !clean.is_empty() && out.len() < 24 {
+                    out.push(clean.to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
 fn is_safe_path_segment(segment: &str) -> bool {
     !segment.is_empty() && segment != "." && segment != ".." && !segment.contains(['/', '\\', '\0'])
 }
@@ -212,6 +306,8 @@ fn parse_buddy_jsonl_from_file(
                         .get("timestamp")
                         .and_then(|t| t.as_str().map(ToString::to_string)),
                     model: None,
+                    images: extract_images_from_content_val(content_val),
+                    tools: extract_tools_from_content_val(content_val),
                 });
             }
         }
@@ -235,6 +331,10 @@ fn parse_buddy_jsonl_from_file(
             message_count: msg_count,
             file_path: path.to_string_lossy().into_owned(),
             resume_command: Some(format!("codebuddy --resume {session_id}")),
+            parent_session_id: None,
+            agent_nickname: None,
+            agent_role: None,
+            is_subagent: false,
         },
         messages,
     ))
@@ -301,6 +401,8 @@ fn parse_claude_from_file(
         .to_string();
     let mut cwd: Option<String> = None;
     let mut git_branch: Option<String> = None;
+    let mut parent_session_id: Option<String> = None;
+    let mut is_subagent = false;
     let mut title = String::new();
     let mut preview = String::new();
     let mut messages: Vec<LiveExternalMessage> = Vec::new();
@@ -321,6 +423,17 @@ fn parse_claude_from_file(
             if !sid.is_empty() {
                 session_id = sid.to_string();
             }
+        }
+        if parent_session_id.is_none() {
+            if let Some(pid) = v.get("parentSessionId").and_then(Value::as_str) {
+                if !pid.is_empty() && pid != session_id {
+                    parent_session_id = Some(pid.to_string());
+                    is_subagent = true;
+                }
+            }
+        }
+        if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
+            is_subagent = true;
         }
         if cwd.is_none() {
             cwd = v
@@ -343,14 +456,26 @@ fn parse_claude_from_file(
                 continue;
             };
             let text = extract_text_from_content_val(content_val);
-            if is_boilerplate_message(&text) {
+            let images = if load_messages {
+                extract_images_from_content_val(content_val)
+            } else {
+                Vec::new()
+            };
+            let tools = if load_messages {
+                extract_tools_from_content_val(content_val)
+            } else {
+                Vec::new()
+            };
+            if is_boilerplate_message(&text) && images.is_empty() {
                 continue;
             }
             msg_count += 1;
-            if kind == "user" && title.is_empty() {
+            if kind == "user" && title.is_empty() && !text.is_empty() {
                 title = clean_title(&text, 52);
             }
-            preview = clean_title(&text, 96);
+            if !text.is_empty() {
+                preview = clean_title(&text, 96);
+            }
             if load_messages {
                 messages.push(LiveExternalMessage {
                     id: format!("claude-{idx}"),
@@ -364,6 +489,8 @@ fn parse_claude_from_file(
                         .pointer("/message/model")
                         .and_then(Value::as_str)
                         .map(ToString::to_string),
+                    images,
+                    tools,
                 });
             }
         }
@@ -388,6 +515,10 @@ fn parse_claude_from_file(
         message_count: msg_count,
         file_path: path.to_string_lossy().into_owned(),
         resume_command: Some(format!("claude --resume {session_id}")),
+        parent_session_id,
+        agent_nickname: None,
+        agent_role: None,
+        is_subagent,
     };
     Some((summary, messages))
 }
@@ -430,9 +561,14 @@ fn parse_codex_from_file(
         .to_string();
     let mut cwd: Option<String> = None;
     let mut git_branch: Option<String> = None;
+    let mut parent_session_id: Option<String> = None;
+    let mut agent_nickname: Option<String> = None;
+    let mut agent_role: Option<String> = None;
+    let mut is_subagent = false;
     let mut title = String::new();
     let mut preview = String::new();
     let mut messages: Vec<LiveExternalMessage> = Vec::new();
+    let mut pending_tools: Vec<String> = Vec::new();
     let mut msg_count = 0usize;
 
     for (idx, line) in raw.lines().enumerate() {
@@ -467,11 +603,49 @@ fn parse_codex_from_file(
                     .and_then(Value::as_str)
                     .map(ToString::to_string);
             }
+            if parent_session_id.is_none() {
+                parent_session_id = v
+                    .pointer("/payload/parent_thread_id")
+                    .or_else(|| v.pointer("/payload/source/subagent/thread_spawn/parent_thread_id"))
+                    .or_else(|| v.pointer("/payload/forked_from_id"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty() && *s != session_id)
+                    .map(ToString::to_string);
+            }
+            if agent_nickname.is_none() {
+                agent_nickname = v
+                    .pointer("/payload/agent_nickname")
+                    .or_else(|| v.pointer("/payload/source/subagent/thread_spawn/agent_nickname"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim().to_string());
+            }
+            if agent_role.is_none() {
+                agent_role = v
+                    .pointer("/payload/agent_role")
+                    .or_else(|| v.pointer("/payload/source/subagent/thread_spawn/agent_role"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.trim().to_string());
+            }
+            if parent_session_id.is_some() || v.pointer("/payload/source/subagent").is_some() {
+                is_subagent = true;
+            }
         } else if kind == "response_item" {
             let ptype = v
                 .pointer("/payload/type")
                 .and_then(Value::as_str)
                 .unwrap_or("");
+            if matches!(ptype, "function_call" | "custom_tool_call") {
+                if load_messages {
+                    if let Some(name) = v.pointer("/payload/name").and_then(Value::as_str) {
+                        if !name.trim().is_empty() && pending_tools.len() < 24 {
+                            pending_tools.push(name.trim().to_string());
+                        }
+                    }
+                }
+                continue;
+            }
             if ptype != "message" {
                 continue;
             }
@@ -486,15 +660,28 @@ fn parse_codex_from_file(
                 continue;
             };
             let text = extract_text_from_content_val(content_val);
-            if is_boilerplate_message(&text) {
+            let images = if load_messages {
+                extract_images_from_content_val(content_val)
+            } else {
+                Vec::new()
+            };
+            if is_boilerplate_message(&text) && images.is_empty() {
                 continue;
             }
             msg_count += 1;
-            if role == "user" && title.is_empty() {
+            if role == "user" && title.is_empty() && !text.is_empty() {
                 title = clean_title(&text, 52);
             }
-            preview = clean_title(&text, 96);
+            if !text.is_empty() {
+                preview = clean_title(&text, 96);
+            }
             if load_messages {
+                let msg_tools = if role == "assistant" {
+                    std::mem::take(&mut pending_tools)
+                } else {
+                    pending_tools.clear();
+                    Vec::new()
+                };
                 messages.push(LiveExternalMessage {
                     id: format!("codex-{idx}"),
                     role: role.to_string(),
@@ -504,6 +691,8 @@ fn parse_codex_from_file(
                         .and_then(Value::as_str)
                         .map(ToString::to_string),
                     model: None,
+                    images,
+                    tools: msg_tools,
                 });
             }
         }
@@ -532,6 +721,10 @@ fn parse_codex_from_file(
         message_count: msg_count,
         file_path: path.to_string_lossy().into_owned(),
         resume_command: Some(format!("codex resume {session_id}")),
+        parent_session_id,
+        agent_nickname,
+        agent_role,
+        is_subagent,
     };
     Some((summary, messages))
 }
@@ -573,6 +766,19 @@ fn parse_antigravity_from_file(
             }
             preview = clean_title(&cleaned, 96);
             if load_messages {
+                let mut imgs = Vec::new();
+                if let Some(media) = v.get("media").and_then(Value::as_array) {
+                    for m in media {
+                        if let Some(uri) = m.get("uri").and_then(Value::as_str) {
+                            if is_safe_image_src(uri) {
+                                imgs.push(LiveExternalImage {
+                                    src: uri.to_string(),
+                                    alt: None,
+                                });
+                            }
+                        }
+                    }
+                }
                 messages.push(LiveExternalMessage {
                     id: format!("agy-{idx}"),
                     role: "user".to_string(),
@@ -582,6 +788,8 @@ fn parse_antigravity_from_file(
                         .and_then(Value::as_str)
                         .map(ToString::to_string),
                     model: None,
+                    images: imgs,
+                    tools: Vec::new(),
                 });
             }
         } else if kind == "PLANNER_RESPONSE" {
@@ -595,6 +803,16 @@ fn parse_antigravity_from_file(
             msg_count += 1;
             preview = clean_title(trimmed_reply, 96);
             if load_messages {
+                let mut tools = Vec::new();
+                if let Some(tcs) = v.get("tool_calls").and_then(Value::as_array) {
+                    for tc in tcs {
+                        if let Some(name) = tc.get("name").and_then(Value::as_str) {
+                            if !name.trim().is_empty() && tools.len() < 24 {
+                                tools.push(name.trim().to_string());
+                            }
+                        }
+                    }
+                }
                 messages.push(LiveExternalMessage {
                     id: format!("agy-{idx}"),
                     role: "assistant".to_string(),
@@ -607,6 +825,8 @@ fn parse_antigravity_from_file(
                         .get("model")
                         .and_then(Value::as_str)
                         .map(ToString::to_string),
+                    images: Vec::new(),
+                    tools,
                 });
             }
         }
@@ -630,6 +850,10 @@ fn parse_antigravity_from_file(
         message_count: msg_count,
         file_path: path.to_string_lossy().into_owned(),
         resume_command: None,
+        parent_session_id: None,
+        agent_nickname: None,
+        agent_role: None,
+        is_subagent: false,
     };
     Some((summary, messages))
 }
@@ -770,6 +994,10 @@ fn parse_openmausbot_row(
         message_count: 1,
         file_path: db_path.to_string_lossy().into_owned(),
         resume_command: None,
+        parent_session_id: None,
+        agent_nickname: None,
+        agent_role: None,
+        is_subagent: false,
     })
 }
 
@@ -848,6 +1076,8 @@ fn read_openmausbot_session_from_db(
         ),
         timestamp: Some(summary.updated_at.clone()),
         model: Some("openmausbot".to_string()),
+        images: Vec::new(),
+        tools: Vec::new(),
     };
     Ok((summary, vec![msg]))
 }
@@ -1410,5 +1640,37 @@ mod tests {
         assert_eq!(summary.external_id, "omb-thread-1");
         assert_eq!(msgs.len(), 1);
         assert!(read_openmausbot_session_from_db(&db_path, "missing").is_err());
+    }
+
+    #[test]
+    fn codex_subagent_metadata_and_images_and_tools_extract_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("sessions");
+        fs::create_dir_all(&root).expect("mkdir");
+        let file_path = root.join("sub-bacon.jsonl");
+        let payload = concat!(
+            r#"{"type":"session_meta","payload":{"id":"sub-bacon-1","cwd":"P:/code/dcc-cua","git":{"branch":"task/guarded-dcc-workflows"},"source":{"subagent":{"thread_spawn":{"parent_thread_id":"parent-root-1","agent_nickname":"Bacon","agent_role":"explorer"}}}}}"#,
+            "\n",
+            r#"{"type":"response_item","timestamp":"2026-12-17T01:00:00Z","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Inspect render"},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgo="}]}}"#,
+            "\n",
+            r#"{"type":"response_item","payload":{"type":"function_call","name":"run_command"}}"#,
+            "\n",
+            r#"{"type":"response_item","timestamp":"2026-12-17T01:00:12Z","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Verified cleanly."}]}}"#,
+            "\n"
+        );
+        fs::write(&file_path, payload).expect("write");
+
+        let (mut opened, canon, mtime) =
+            open_confined_regular_file(&file_path, &root).expect("open");
+        let (summary, msgs) =
+            parse_codex_from_file(&mut opened, &canon, mtime, &HashMap::new(), true)
+                .expect("parse codex");
+        assert!(summary.is_subagent);
+        assert_eq!(summary.parent_session_id.as_deref(), Some("parent-root-1"));
+        assert_eq!(summary.agent_nickname.as_deref(), Some("Bacon"));
+        assert_eq!(summary.agent_role.as_deref(), Some("explorer"));
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].images.len(), 1);
+        assert_eq!(msgs[1].tools, vec!["run_command".to_string()]);
     }
 }

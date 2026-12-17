@@ -53,6 +53,15 @@ export interface LiveExternalSessionSummary {
   can_native_resume?: boolean;
   native_resume_mode?: NativeResumeMode;
   resume_command: string | null;
+  parent_session_id?: string | null;
+  agent_nickname?: string | null;
+  agent_role?: string | null;
+  is_subagent?: boolean;
+}
+
+export interface LiveExternalImage {
+  src: string;
+  alt?: string | null;
 }
 
 export interface LiveExternalMessage {
@@ -61,6 +70,8 @@ export interface LiveExternalMessage {
   text: string;
   timestamp: string | null;
   model: string | null;
+  images?: LiveExternalImage[];
+  tools?: string[];
 }
 
 export interface LiveExternalSessionsResponse {
