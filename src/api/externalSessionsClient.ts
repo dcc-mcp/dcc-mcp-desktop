@@ -291,6 +291,33 @@ export async function resolveWorkspaceContextApi(
   }
 }
 
+export interface NativeExternalResumeResult {
+  dispatched: boolean;
+  bidirectional: boolean;
+  transport: string;
+  sessionId: string;
+  message: string;
+}
+
+/**
+ * Resume an existing Codex, Claude Code, CodeBuddy, or WorkBuddy session directly via
+ * the native local CLI / daemon so both the original desktop client and DCC Buddy stay synced.
+ */
+export async function resumeExternalSessionNative(params: {
+  source: LiveExternalSource;
+  externalId: string;
+  prompt: string;
+  projectDir?: string | null;
+}): Promise<NativeExternalResumeResult | null> {
+  if (!isTauriRuntime()) return null;
+  return tauriInvoke<NativeExternalResumeResult>('resume_external_session', {
+    source: params.source,
+    externalId: params.externalId,
+    prompt: params.prompt,
+    projectDir: params.projectDir ?? null,
+  });
+}
+
 export function sourceDisplayName(source: LiveExternalSource): string {
   return externalSourceLabel(source);
 }

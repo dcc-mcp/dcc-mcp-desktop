@@ -5,11 +5,14 @@ import { StandardBrowserSurface } from './StandardBrowserSurface';
 
 const browser = vi.hoisted(() => ({
   native: true, action: vi.fn(), sync: vi.fn(), open: vi.fn(), quote: vi.fn(),
+  download: vi.fn().mockResolvedValue(null), reveal: vi.fn(), openFile: vi.fn(),
   events: new Map<string, (event: { payload: object }) => void>(),
 }));
 vi.mock('../../api/workbenchCommands', () => ({
   isTauriRuntime: () => browser.native, embeddedBrowserAction: browser.action,
   syncEmbeddedBrowser: browser.sync, LIVE_BRIDGE_HTTP: 'http://127.0.0.1:17475',
+  downloadBrowserUrl: browser.download, revealPathInExplorer: browser.reveal,
+  openPathInOs: browser.openFile,
 }));
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (name: string, cb: (event: {payload:object}) => void) => {
@@ -90,4 +93,33 @@ it('web fallback opens the previous tab and never sends a native command', async
   await act(async () => {button('后退').props.onClick();});
   expect(browser.open).toHaveBeenCalledWith('https://example.test/one','example.test/one');
   expect(browser.action).not.toHaveBeenCalled();
+});
+
+it('handles native embedded browser downloads and toolbar download requests cleanly', async () => {
+  await act(async () => { tree = create(page('http://127.0.0.1:3425/a/GuideKit.zip')); });
+  const dlBtn = tree.root.findByProps({ 'data-testid': 'embedded-browser-download-btn' });
+  await act(async () => { dlBtn.props.onClick(); });
+  expect(browser.download).toHaveBeenCalledWith(
+    'http://127.0.0.1:3425/a/GuideKit.zip',
+    'GuideKit.zip',
+  );
+
+  const onDownload = browser.events.get('embedded-browser://download');
+  expect(onDownload).toBeTruthy();
+  await act(async () => {
+    onDownload!({
+      payload: {
+        phase: 'completed',
+        fileName: 'GuideKit.zip',
+        path: 'C:/Users/demo/Downloads/GuideKit.zip',
+        url: 'http://127.0.0.1:3425/a/GuideKit.zip',
+        bytes: 4096,
+        error: null,
+      },
+    });
+  });
+
+  const revealBtn = tree.root.findByProps({ 'data-testid': 'embedded-browser-download-reveal' });
+  await act(async () => { revealBtn.props.onClick(); });
+  expect(browser.reveal).toHaveBeenCalledWith('C:/Users/demo/Downloads/GuideKit.zip');
 });

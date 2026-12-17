@@ -594,6 +594,26 @@ export async function embeddedBrowserAction(
   }
 }
 
+export interface BrowserDownloadEventPayload {
+  phase: 'started' | 'completed' | 'failed';
+  fileName: string;
+  path: string | null;
+  url: string;
+  bytes: number | null;
+  error: string | null;
+}
+
+export async function downloadBrowserUrl(
+  url: string,
+  suggestedName?: string | null,
+): Promise<BrowserDownloadEventPayload | null> {
+  if (!isTauriRuntime()) return null;
+  return await invoke<BrowserDownloadEventPayload>('download_browser_url', {
+    url,
+    suggestedName: suggestedName ?? null,
+  });
+}
+
 export interface HostModelCatalogNative {
   backend: string;
   defaultModel?: string | null;

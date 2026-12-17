@@ -9,10 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
-#[cfg(target_os = "windows")]
 use std::time::Duration;
-use tauri::webview::{Color, WebviewBuilder};
-#[cfg(target_os = "windows")]
+use tauri::webview::{Color, DownloadEvent, WebviewBuilder};
 use tauri::Emitter;
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, WebviewUrl, Wry};
 
@@ -29,6 +27,331 @@ const EMBEDDED_BROWSER_DATA_STORE_ID: [u8; 16] = [
 const BROWSER_ELEMENT_COMMENT_EVENT: &str = "embedded-browser://element-comment";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const BROWSER_NAV_STATE_EVENT: &str = "embedded-browser://nav-state";
+const BROWSER_DOWNLOAD_EVENT: &str = "embedded-browser://download";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserDownloadEventPayload {
+    pub phase: String,
+    pub file_name: String,
+    pub path: Option<String>,
+    pub url: String,
+    pub bytes: Option<u64>,
+    pub error: Option<String>,
+}
+
+fn resolve_user_downloads_dir(app: &AppHandle<Wry>) -> PathBuf {
+    if let Ok(dir) = app.path().download_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        return dir;
+    }
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    } else {
+        std::env::var_os("HOME")
+    };
+    let fallback = home
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Downloads");
+    let _ = std::fs::create_dir_all(&fallback);
+    fallback
+}
+
+fn sanitize_download_filename(raw: &str) -> String {
+    let normalized = raw.replace('\\', "/");
+    let base = normalized.rsplit('/').next().unwrap_or("").trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return "download".to_string();
+    }
+    let mut out = String::new();
+    for ch in trimmed.chars() {
+        if out.len() + ch.len_utf8() > 180 {
+            break;
+        }
+        out.push(ch);
+    }
+    if out.is_empty() {
+        "download".to_string()
+    } else {
+        out
+    }
+}
+
+fn percent_decode_utf8(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn extract_filename_from_content_disposition(header: &str) -> Option<String> {
+    for part in header.split(';').map(str::trim) {
+        let lower = part.to_ascii_lowercase();
+        if lower.starts_with("filename*=") {
+            let val = part[10..].trim().trim_matches('"');
+            let encoded = val.split("''").nth(1).unwrap_or(val);
+            let decoded = percent_decode_utf8(encoded);
+            let safe = sanitize_download_filename(&decoded);
+            if safe != "download" {
+                return Some(safe);
+            }
+        }
+    }
+    for part in header.split(';').map(str::trim) {
+        let lower = part.to_ascii_lowercase();
+        if lower.starts_with("filename=") {
+            let val = part[9..].trim().trim_matches('"');
+            let safe = sanitize_download_filename(val);
+            if safe != "download" {
+                return Some(safe);
+            }
+        }
+    }
+    None
+}
+
+fn filename_from_url(url: &Url) -> String {
+    let seg = url
+        .path_segments()
+        .and_then(|mut s| s.rfind(|part| !part.is_empty()))
+        .unwrap_or("");
+    let decoded = percent_decode_utf8(seg);
+    sanitize_download_filename(&decoded)
+}
+
+fn allocate_unique_download_path(dir: &Path, filename: &str) -> PathBuf {
+    let safe_name = sanitize_download_filename(filename);
+    let candidate = dir.join(&safe_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path_obj = Path::new(&safe_name);
+    let stem = path_obj
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("download");
+    let ext = path_obj
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty());
+    for idx in 1..=999u32 {
+        let numbered = match ext {
+            Some(e) => format!("{stem} ({idx}).{e}"),
+            None => format!("{stem} ({idx})"),
+        };
+        let next = dir.join(numbered);
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!(
+        "{stem}-{}",
+        AGENT_OP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn attach_download_handler(
+    builder: WebviewBuilder<Wry>,
+    app: AppHandle<Wry>,
+) -> WebviewBuilder<Wry> {
+    builder.on_download(move |_webview, event| {
+        match event {
+            DownloadEvent::Requested { url, destination } => {
+                let downloads_dir = resolve_user_downloads_dir(&app);
+                let suggested = destination
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(sanitize_download_filename)
+                    .filter(|s| s != "download")
+                    .unwrap_or_else(|| filename_from_url(&url));
+                let target = allocate_unique_download_path(&downloads_dir, &suggested);
+                let file_name = target
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("download")
+                    .to_string();
+                let path_str = target.to_string_lossy().into_owned();
+                *destination = target;
+                let _ = app.emit_to(
+                    "main",
+                    BROWSER_DOWNLOAD_EVENT,
+                    BrowserDownloadEventPayload {
+                        phase: "started".to_string(),
+                        file_name,
+                        path: Some(path_str),
+                        url: url.to_string(),
+                        bytes: None,
+                        error: None,
+                    },
+                );
+            }
+            DownloadEvent::Finished { url, path, success } => {
+                let file_name = path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| filename_from_url(&url));
+                let bytes = path
+                    .as_ref()
+                    .and_then(|p| std::fs::metadata(p).ok())
+                    .map(|m| m.len());
+                let path_str = path.map(|p| p.to_string_lossy().into_owned());
+                let _ = app.emit_to(
+                    "main",
+                    BROWSER_DOWNLOAD_EVENT,
+                    BrowserDownloadEventPayload {
+                        phase: if success { "completed" } else { "failed" }.to_string(),
+                        file_name,
+                        path: path_str,
+                        url: url.to_string(),
+                        bytes,
+                        error: (!success).then(|| "Browser download did not complete".to_string()),
+                    },
+                );
+            }
+            _ => {}
+        }
+        true
+    })
+}
+
+/// Download a URL directly from the right-pane browser toolbar into the user's Downloads
+/// directory, honoring `Content-Disposition` headers and emitting live download events.
+#[tauri::command]
+pub async fn download_browser_url(
+    app: AppHandle<Wry>,
+    url: String,
+    suggested_name: Option<String>,
+) -> Result<BrowserDownloadEventPayload, String> {
+    let parsed = Url::parse(url.trim()).map_err(|e| format!("Invalid download URL: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Only http:// and https:// URLs can be downloaded".to_string());
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| format!("Failed to initialize download client: {e}"))?;
+
+    let resp = client
+        .get(parsed.clone())
+        .send()
+        .await
+        .map_err(|e| format!("Download request failed: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("Download failed with HTTP {}", resp.status()));
+    }
+
+    let cd_name = resp
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(extract_filename_from_content_disposition);
+    let url_name = filename_from_url(&parsed);
+    let initial_name = cd_name
+        .or_else(|| {
+            suggested_name
+                .as_deref()
+                .map(sanitize_download_filename)
+                .filter(|s| s != "download")
+        })
+        .unwrap_or(url_name);
+
+    let downloads_dir = resolve_user_downloads_dir(&app);
+    let target = allocate_unique_download_path(&downloads_dir, &initial_name);
+    let file_name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("download")
+        .to_string();
+    let path_str = target.to_string_lossy().into_owned();
+
+    let _ = app.emit_to(
+        "main",
+        BROWSER_DOWNLOAD_EVENT,
+        BrowserDownloadEventPayload {
+            phase: "started".to_string(),
+            file_name: file_name.clone(),
+            path: Some(path_str.clone()),
+            url: parsed.to_string(),
+            bytes: None,
+            error: None,
+        },
+    );
+
+    let bytes_buf = match resp.bytes().await {
+        Ok(b) => b,
+        Err(err) => {
+            let msg = format!("Failed reading download stream: {err}");
+            let _ = app.emit_to(
+                "main",
+                BROWSER_DOWNLOAD_EVENT,
+                BrowserDownloadEventPayload {
+                    phase: "failed".to_string(),
+                    file_name,
+                    path: None,
+                    url: parsed.to_string(),
+                    bytes: None,
+                    error: Some(msg.clone()),
+                },
+            );
+            return Err(msg);
+        }
+    };
+
+    if let Err(err) = std::fs::write(&target, &bytes_buf) {
+        let msg = format!("Failed saving {}: {err}", target.display());
+        let _ = app.emit_to(
+            "main",
+            BROWSER_DOWNLOAD_EVENT,
+            BrowserDownloadEventPayload {
+                phase: "failed".to_string(),
+                file_name,
+                path: None,
+                url: parsed.to_string(),
+                bytes: None,
+                error: Some(msg.clone()),
+            },
+        );
+        return Err(msg);
+    }
+
+    let payload = BrowserDownloadEventPayload {
+        phase: "completed".to_string(),
+        file_name,
+        path: Some(path_str),
+        url: parsed.to_string(),
+        bytes: Some(bytes_buf.len() as u64),
+        error: None,
+    };
+    let _ = app.emit_to("main", BROWSER_DOWNLOAD_EVENT, payload.clone());
+    Ok(payload)
+}
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -852,10 +1175,12 @@ pub async fn sync_embedded_browser(
     } else {
         Color(255, 255, 255, 255)
     };
+    let app_for_dl = app.clone();
     let child = tauri::async_runtime::spawn_blocking(move || {
         let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(parsed_url))
             .data_directory(profile_dir)
             .background_color(bg_color);
+        let builder = attach_download_handler(builder, app_for_dl);
         // macOS: WKWebView ignores `data_directory`; a dedicated data store keeps
         // "clear browsing data" from wiping the main window's WKWebsiteDataStore.
         #[cfg(target_os = "macos")]
@@ -915,11 +1240,13 @@ async fn warm_up_embedded_browser(app: &AppHandle<Wry>, state: &EmbeddedBrowserS
         return;
     };
     let profile_dir = state.browser_profile_dir();
+    let app_for_dl = app.clone();
     let child_res = tauri::async_runtime::spawn_blocking(move || {
         let builder = WebviewBuilder::new(EMBEDDED_BROWSER_LABEL, WebviewUrl::External(blank_url))
             .focused(false)
             .data_directory(profile_dir)
             .background_color(Color(15, 16, 18, 255));
+        let builder = attach_download_handler(builder, app_for_dl);
         // Same dedicated store as the visible path so pre-warmed and shown
         // webviews share one isolated, clearable data store on macOS.
         #[cfg(target_os = "macos")]
@@ -1629,5 +1956,37 @@ mod tests {
             .as_str()
             .map(|e| !e.is_empty())
             .unwrap_or(false));
+    }
+
+    #[test]
+    fn download_filename_sanitization_and_collision_dedup_work_cleanly() {
+        assert_eq!(
+            super::sanitize_download_filename("../../evil/GuideKit.zip"),
+            "GuideKit.zip"
+        );
+        assert_eq!(
+            super::sanitize_download_filename("report:final*?.pdf"),
+            "reportfinal.pdf"
+        );
+        assert_eq!(super::sanitize_download_filename("   "), "download");
+        assert_eq!(
+            super::extract_filename_from_content_disposition(
+                "attachment; filename=\"GuideKit.zip\""
+            ),
+            Some("GuideKit.zip".to_string())
+        );
+        assert_eq!(
+            super::extract_filename_from_content_disposition(
+                "attachment; filename*=UTF-8''GuideKit%20v1.zip"
+            ),
+            Some("GuideKit v1.zip".to_string())
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = super::allocate_unique_download_path(dir.path(), "GuideKit.zip");
+        assert_eq!(first, dir.path().join("GuideKit.zip"));
+        std::fs::write(&first, b"zip1").unwrap();
+        let second = super::allocate_unique_download_path(dir.path(), "GuideKit.zip");
+        assert_eq!(second, dir.path().join("GuideKit (1).zip"));
     }
 }

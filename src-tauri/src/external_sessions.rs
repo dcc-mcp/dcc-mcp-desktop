@@ -2,9 +2,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::process::{Command, Stdio};
+use std::time::{Duration, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Wry};
+
+const EXTERNAL_SESSION_SYNC_EVENT: &str = "external-session://sync-progress";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LiveExternalSessionSummary {
@@ -1545,6 +1549,320 @@ pub async fn resolve_workspace_context(
     .map_err(|err| format!("resolve context failed: {err}"))?
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeExternalResumeResult {
+    pub dispatched: bool,
+    pub bidirectional: bool,
+    pub transport: String,
+    pub session_id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExternalSessionSyncProgress {
+    source: String,
+    external_id: String,
+    phase: String,
+    transport: String,
+    message: String,
+}
+
+fn is_valid_external_session_id(id: &str) -> bool {
+    let trimmed = id.trim();
+    if trimmed.is_empty() || trimmed.len() > 160 || trimmed.starts_with('-') {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+#[cfg(windows)]
+fn apply_no_window(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn apply_no_window(_cmd: &mut Command) {}
+
+/// Unwrap an npm `.cmd` shim on Windows to `(node_exe, script_js)` so Unicode / multiline
+/// CLI arguments pass directly through `CreateProcessW` without `cmd.exe` quoting loss.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn unwrap_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let ext = shim_path.extension()?.to_str()?.to_ascii_lowercase();
+    if ext != "cmd" && ext != "bat" {
+        return None;
+    }
+    let dir = shim_path.parent()?;
+    let raw = fs::read_to_string(shim_path).ok()?;
+    for token in raw.split('"') {
+        let lower = token.to_ascii_lowercase();
+        if lower.contains("%dp0%")
+            && (lower.ends_with(".js") || lower.ends_with(".mjs") || lower.ends_with(".cjs"))
+        {
+            let rel = token
+                .replace("%dp0%\\", "")
+                .replace("%dp0%/", "")
+                .replace("%dp0%", "")
+                .replace('\\', "/");
+            let script = dir.join(rel.trim_start_matches('/'));
+            if script.is_file() {
+                let sibling_node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+                let node_bin = if sibling_node.is_file() {
+                    sibling_node
+                } else {
+                    dcc_mcp_desktop::resolve_program(Path::new("node"))?
+                };
+                return Some((node_bin, script));
+            }
+        }
+    }
+    None
+}
+
+fn build_cli_command(program: &Path) -> Command {
+    #[cfg(windows)]
+    if let Some((node_bin, script_js)) = unwrap_npm_cmd_shim(program) {
+        let mut cmd = Command::new(node_bin);
+        cmd.arg(script_js);
+        apply_no_window(&mut cmd);
+        return cmd;
+    }
+    let mut cmd = Command::new(program);
+    apply_no_window(&mut cmd);
+    cmd
+}
+
+fn codex_daemon_socket_present(home: &Path) -> bool {
+    home.join(".codex")
+        .join("app-server-control")
+        .join("app-server-control.sock")
+        .exists()
+}
+
+fn resolve_provider_cli_binary(canon_source: &str) -> Option<PathBuf> {
+    let candidates: &[&str] = match canon_source {
+        "codex" => &["codex"],
+        "claude-code" => &["claude"],
+        "codebuddy" => &["codebuddy", "codebuddy-code"],
+        "workbuddy" => &["workbuddy", "workbuddy-code"],
+        _ => return None,
+    };
+    for name in candidates {
+        if let Some(found) = dcc_mcp_desktop::resolve_program(Path::new(name)) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Dispatch a real native bidirectional resume turn against Codex, Claude Code, CodeBuddy,
+/// or WorkBuddy so the provider's own desktop/CLI client and rollout JSONL file update live.
+#[tauri::command]
+pub async fn resume_external_session(
+    app: AppHandle<Wry>,
+    source: String,
+    external_id: String,
+    prompt: String,
+    project_dir: Option<String>,
+) -> Result<NativeExternalResumeResult, String> {
+    let Some(canon) = canonical_provider_source(&source) else {
+        return Err(format!("Unsupported external provider: {source}"));
+    };
+    let clean_id = external_id.trim().to_string();
+    if !is_valid_external_session_id(&clean_id) {
+        return Err("Invalid external session ID".to_string());
+    }
+    let clean_prompt = prompt.trim().to_string();
+    if clean_prompt.is_empty() || clean_prompt.len() > 64 * 1024 {
+        return Err("Prompt must be non-empty and under 64 KB".to_string());
+    }
+
+    let Some(cli_bin) = resolve_provider_cli_binary(canon) else {
+        return Ok(NativeExternalResumeResult {
+            dispatched: false,
+            bidirectional: false,
+            transport: "cli_missing".to_string(),
+            session_id: clean_id,
+            message: format!("Local {canon} CLI was not found on PATH"),
+        });
+    };
+
+    let valid_cwd = project_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir());
+
+    // 1. For Codex, prefer `codex queue --thread <id> --message <prompt> --resume` whenever
+    //    the local app-server daemon socket is active so an open Codex Desktop client refreshes live.
+    if canon == "codex" && home_dir().is_some_and(|h| codex_daemon_socket_present(&h)) {
+        let bin_clone = cli_bin.clone();
+        let id_clone = clean_id.clone();
+        let prompt_clone = clean_prompt.clone();
+        let cwd_clone = valid_cwd.clone();
+        let queue_res = tokio::time::timeout(
+            Duration::from_secs(20),
+            tokio::task::spawn_blocking(move || {
+                let mut cmd = build_cli_command(&bin_clone);
+                cmd.args([
+                    "queue",
+                    "--thread",
+                    &id_clone,
+                    "--message",
+                    &prompt_clone,
+                    "--resume",
+                ]);
+                if let Some(dir) = cwd_clone {
+                    cmd.arg("-C").arg(dir);
+                }
+                cmd.stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .output()
+            }),
+        )
+        .await;
+
+        if let Ok(Ok(Ok(out))) = queue_res {
+            if out.status.success() {
+                let _ = app.emit_to(
+                    "main",
+                    EXTERNAL_SESSION_SYNC_EVENT,
+                    ExternalSessionSyncProgress {
+                        source: canon.to_string(),
+                        external_id: clean_id.clone(),
+                        phase: "completed".to_string(),
+                        transport: "codex_queue".to_string(),
+                        message: "Queued and resumed directly on the local Codex daemon"
+                            .to_string(),
+                    },
+                );
+                return Ok(NativeExternalResumeResult {
+                    dispatched: true,
+                    bidirectional: true,
+                    transport: "codex_queue".to_string(),
+                    session_id: clean_id,
+                    message: "Queued directly into the live Codex thread".to_string(),
+                });
+            }
+        }
+    }
+
+    // 2. Spawn native CLI resume in background piping prompt cleanly over UTF-8 stdin so
+    //    the real provider rollout JSONL & thread database update on disk without blocking UI.
+    let transport = match canon {
+        "codex" => "codex_exec_resume",
+        "claude-code" => "claude_resume",
+        "codebuddy" => "codebuddy_resume",
+        "workbuddy" => "workbuddy_resume",
+        _ => "native_resume",
+    }
+    .to_string();
+
+    let app_bg = app.clone();
+    let id_bg = clean_id.clone();
+    let transport_bg = transport.clone();
+    let canon_bg = canon.to_string();
+
+    let _ = app.emit_to(
+        "main",
+        EXTERNAL_SESSION_SYNC_EVENT,
+        ExternalSessionSyncProgress {
+            source: canon_bg.clone(),
+            external_id: id_bg.clone(),
+            phase: "started".to_string(),
+            transport: transport_bg.clone(),
+            message: format!("Resuming native {canon} thread via {transport}"),
+        },
+    );
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cmd = build_cli_command(&cli_bin);
+        match canon_bg.as_str() {
+            "codex" => {
+                cmd.args(["exec", "resume", &id_bg, "-", "--skip-git-repo-check"]);
+            }
+            "claude-code" | "codebuddy" | "workbuddy" => {
+                cmd.args(["--resume", &id_bg, "--print"]);
+            }
+            _ => {}
+        }
+        if let Some(dir) = valid_cwd {
+            cmd.current_dir(dir);
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let outcome = match cmd.spawn() {
+            Ok(mut child) => {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(clean_prompt.as_bytes());
+                    let _ = stdin.write_all(b"\n");
+                }
+                match child.wait_with_output() {
+                    Ok(out) if out.status.success() => Ok(()),
+                    Ok(out) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let tail = stderr
+                            .lines()
+                            .rev()
+                            .find(|l| !l.trim().is_empty())
+                            .unwrap_or("");
+                        Err(format!(
+                            "exit {:?}{}",
+                            out.status.code(),
+                            if tail.is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {tail}")
+                            }
+                        ))
+                    }
+                    Err(err) => Err(err.to_string()),
+                }
+            }
+            Err(err) => Err(err.to_string()),
+        };
+
+        let (phase, msg) = match outcome {
+            Ok(()) => (
+                "completed".to_string(),
+                format!("Synced turn back to native {canon_bg} thread"),
+            ),
+            Err(err) => (
+                "failed".to_string(),
+                format!("Native {canon_bg} resume failed: {err}"),
+            ),
+        };
+        let _ = app_bg.emit_to(
+            "main",
+            EXTERNAL_SESSION_SYNC_EVENT,
+            ExternalSessionSyncProgress {
+                source: canon_bg,
+                external_id: id_bg,
+                phase,
+                transport: transport_bg,
+                message: msg,
+            },
+        );
+    });
+
+    Ok(NativeExternalResumeResult {
+        dispatched: true,
+        bidirectional: true,
+        transport,
+        session_id: clean_id,
+        message: format!("Dispatched real bidirectional resume to {canon}"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1672,5 +1990,39 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[0].images.len(), 1);
         assert_eq!(msgs[1].tools, vec!["run_command".to_string()]);
+    }
+
+    #[test]
+    fn external_session_id_validation_rejects_flags_and_traversal() {
+        assert!(is_valid_external_session_id(
+            "01a28299-d908-7992-a4a5-b876f4d43eeb"
+        ));
+        assert!(is_valid_external_session_id("sess_abc:123.v2"));
+        assert!(!is_valid_external_session_id(""));
+        assert!(!is_valid_external_session_id("--last"));
+        assert!(!is_valid_external_session_id("../secret"));
+        assert!(!is_valid_external_session_id("id with spaces"));
+    }
+
+    #[test]
+    fn unwrap_npm_cmd_shim_parses_node_script_target() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin_dir = dir.path().join("node_modules/@openai/codex/bin");
+        fs::create_dir_all(&bin_dir).expect("mkdir");
+        let js_file = bin_dir.join("codex.js");
+        fs::write(&js_file, "console.log('ok');").expect("write js");
+        let node_name = if cfg!(windows) { "node.exe" } else { "node" };
+        let node_file = dir.path().join(node_name);
+        fs::write(&node_file, b"node").expect("write node");
+        let cmd_file = dir.path().join("codex.cmd");
+        fs::write(
+            &cmd_file,
+            "@ECHO off\r\n\"%_prog%\" \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n",
+        )
+        .expect("write cmd");
+
+        let (node_resolved, js_resolved) = unwrap_npm_cmd_shim(&cmd_file).expect("unwrap npm shim");
+        assert_eq!(node_resolved, node_file);
+        assert_eq!(js_resolved, js_file);
     }
 }

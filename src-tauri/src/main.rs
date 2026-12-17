@@ -532,6 +532,7 @@ fn run() {
             browser_webview::embedded_browser_agent_op,
             browser_webview::clear_embedded_browser_data,
             browser_webview::get_browser_auth_status,
+            browser_webview::download_browser_url,
             dcc_viewport::get_dcc_viewport_stream_url,
             dcc_viewport::list_running_dcc_windows,
             dcc_viewport::capture_dcc_live_frame,
@@ -589,6 +590,7 @@ fn run() {
             external_sessions::list_live_external_sessions,
             external_sessions::read_live_external_session,
             external_sessions::resolve_workspace_context,
+            external_sessions::resume_external_session,
         ]))
         .build(context)
         .unwrap_or_else(|error| {
