@@ -1,7 +1,7 @@
 import type { ReasoningDisplayMode } from '../types/ecosystem';
 import type { ChatSkinId, WorkbenchThread } from '../types/workbench';
 
-export type WorkspaceModeId = 'muse' | 'grok-bots' | 'codex-dots';
+export type WorkspaceModeId = 'muse' | 'grok-bots' | 'studio';
 
 export type BotGeometricShape =
   | 'circle'
@@ -18,7 +18,7 @@ export interface BotSectionGroup {
 }
 
 export interface WorkspaceLayoutConfig {
-  /** Show the leftmost slim monochrome icon rail (Codex+Dots: true; Muse & Grok Bots: false by default). */
+  /** Show the leftmost slim monochrome icon rail (engineering: true; Muse & Grok Bots: false by default). */
   showIconRail: boolean;
   /** Expand the primary workspace sidebar on desktop viewports by default. */
   defaultSidebarOpen: boolean;
@@ -30,7 +30,11 @@ export interface WorkspaceLayoutConfig {
   showSpacesShelf: boolean;
   /** Render the Muse-style Side Chats breakout threads section. */
   showSideChats: boolean;
-  /** Render the Codex+Dots docked Ongoing Goal bar directly above the composer. */
+  /** Render federated cross-app conversations in the left sidebar (customizable). */
+  showExternalSessions: boolean;
+  /** Render the Codex-style Code Review (PR) entry in the left sidebar (customizable). */
+  showCodeReview: boolean;
+  /** Render the engineering docked Ongoing Goal bar directly above the composer. */
   showOngoingGoalBar: boolean;
   /** Render the Codex-style circular context/memory gauge ring in the composer footer. */
   showComposerContextGauge: boolean;
@@ -66,10 +70,10 @@ export const DEFAULT_WORKSPACE_MODE: WorkspaceModeId = 'muse';
 export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset> = {
   muse: {
     id: 'muse',
-    name: 'Muse 极简个人助理',
-    shortName: 'Muse',
+    name: '极简个人助理',
+    shortName: '专注助理',
     badge: '默认 · Personal Agent',
-    referenceLabel: 'muse.ai 交互范式',
+    referenceLabel: '极简专注范式',
     tagline: '单主线对话、支线讨论、Spaces 空间与目标追踪',
     description:
       '默认采用极简无干扰的 Personal Agent 交互：单一沉静主对话流居中呈现，左侧收拢主对话、目标、灵感动态、互通记忆、Spaces（交互微应用与在线 DCC 空间）与支线对话，右侧容器按需呼出。',
@@ -92,21 +96,23 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
       minimalPersonalHeader: true,
       showSpacesShelf: true,
       showSideChats: true,
+      showExternalSessions: true,
+      showCodeReview: true,
       showOngoingGoalBar: false,
       showComposerContextGauge: false,
       showDccGatewayStrip: true,
       showBotGeometricAvatars: false,
       recommendedChatSkin: 'muse-calm',
       recommendedReasoningMode: 'hidden',
-      sidebarWidthPx: 248,
+      sidebarWidthPx: 236,
     },
   },
   'grok-bots': {
     id: 'grok-bots',
-    name: 'Grok Bots 多智能体名册',
-    shortName: 'Grok Bots',
+    name: '多专员名册工作台',
+    shortName: '专员名册',
     badge: '多 Bot 协作 · Roster',
-    referenceLabel: 'Grok Bot 交互范式',
+    referenceLabel: '多角色协同范式',
     tagline: '几何徽标 Bot 名册、置顶与自定义分组、Ctrl+Shift+I 详情抽屉',
     description:
       '面向多角色 AI 同事协同：左侧以持久 Bot 名册为核心，支持几何图标区分角色、运行跳动点与未读蓝点、置顶与自定义分组、侧栏隐藏而不删历史、连接应用与频道，底部固定账户与全局设置入口。',
@@ -129,50 +135,54 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
       minimalPersonalHeader: false,
       showSpacesShelf: false,
       showSideChats: false,
+      showExternalSessions: false,
+      showCodeReview: true,
       showOngoingGoalBar: false,
       showComposerContextGauge: false,
       showDccGatewayStrip: true,
       showBotGeometricAvatars: true,
       recommendedChatSkin: 'antigravity-studio',
       recommendedReasoningMode: 'hidden',
-      sidebarWidthPx: 264,
+      sidebarWidthPx: 248,
     },
   },
-  'codex-dots': {
-    id: 'codex-dots',
-    name: 'Codex + Dots 研发工作台',
-    shortName: 'Codex + Dots',
-    badge: '多会话 + 伴随体',
-    referenceLabel: 'Codex & Dots 交互范式',
-    tagline: '极细图标轨、新聊天 + Dots 入口、优先事项与底部进行中目标条',
+  studio: {
+    id: 'studio',
+    name: 'DCC Buddy 研发工作台',
+    shortName: '研发工作台',
+    badge: '个人助理 + 研发双态',
+    referenceLabel: 'DCC Buddy Studio',
+    tagline: '随时回到个人助理，派发独立研发任务并对照代码变更与视口',
     description:
-      '复刻 Codex 带 Dots 伴随智能体的三栏工程工作台：最左极细图标轨 + 侧边会话树（顶部「新聊天」与「Dots 个人伴随体」入口 + 优先事项运行环 + 按时间分组会话）+ 输入框顶部吸附「进行中的目标」条与右侧多标签 Diff/预览分栏。',
+      '左侧固定个人助理与任务列表：个人对话保持零项目栏干扰，派发或新建研发任务自动附带项目目录、分支与代码 Diff 审查分屏。',
     highlights: [
-      '极细左侧图标轨 + 264px 会话侧栏（筛选胶囊、检索、新聊天、Dots 伴随体）',
+      '固定个人助理入口，支持会话检索与「由个人助理创建」筛选',
       '优先事项（带实时旋转进度环）与按今天/昨天/本周/更早分组的历史线程',
-      '输入框上方吸附「进行中的目标」进度条 + 右下角环形上下文用量表',
-      '默认展开右侧多标签容器（Git Diff / Artifacts / 代码 / 浏览器 / DCC 视口）',
+      '个人对话与研发任务自动切换输入栏上下文，一键派发并双向跳转',
+      '右侧多标签容器对照代码变更 Diff / Artifacts / 实时 DCC 视口',
     ],
     cuemeshCapabilities: [
       '/api/v1/sessions (Multi-Thread)',
-      '/api/v1/personal/lanes (Dots Companion)',
+      '/api/v1/personal/lanes (Personal Assistant)',
       '/api/v1/personal/autonomy/tasks (Ongoing Goals)',
       '/api/workspace/git-diff (Split Review)',
     ],
     layout: {
-      showIconRail: true,
+      showIconRail: false,
       defaultSidebarOpen: true,
       defaultRightPaneOpen: true,
       minimalPersonalHeader: false,
       showSpacesShelf: false,
       showSideChats: true,
+      showExternalSessions: true,
+      showCodeReview: true,
       showOngoingGoalBar: true,
       showComposerContextGauge: true,
       showDccGatewayStrip: true,
       showBotGeometricAvatars: false,
       recommendedChatSkin: 'codex-minimal',
       recommendedReasoningMode: 'minimal',
-      sidebarWidthPx: 264,
+      sidebarWidthPx: 244,
     },
   },
 };
@@ -180,16 +190,24 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
 export const WORKSPACE_MODE_LIST: ReadonlyArray<WorkspaceModePreset> = [
   WORKSPACE_MODE_PRESETS.muse,
   WORKSPACE_MODE_PRESETS['grok-bots'],
-  WORKSPACE_MODE_PRESETS['codex-dots'],
+  WORKSPACE_MODE_PRESETS.studio,
 ];
 
 export function isWorkspaceModeId(value: unknown): value is WorkspaceModeId {
-  return value === 'muse' || value === 'grok-bots' || value === 'codex-dots';
+  return value === 'muse' || value === 'grok-bots' || value === 'studio';
 }
 
-export function resolveWorkspaceModePreset(mode?: WorkspaceModeId | null): WorkspaceModePreset {
-  if (mode && isWorkspaceModeId(mode)) {
-    return WORKSPACE_MODE_PRESETS[mode];
+/** Migrate legacy persisted mode keys cleanly without dropping user preferences. */
+export function normalizeWorkspaceModeId(value: unknown): WorkspaceModeId | null {
+  if (isWorkspaceModeId(value)) return value;
+  if (value === 'codex-dots') return 'studio';
+  return null;
+}
+
+export function resolveWorkspaceModePreset(mode?: WorkspaceModeId | string | null): WorkspaceModePreset {
+  const normalized = normalizeWorkspaceModeId(mode);
+  if (normalized) {
+    return WORKSPACE_MODE_PRESETS[normalized];
   }
   return WORKSPACE_MODE_PRESETS[DEFAULT_WORKSPACE_MODE];
 }

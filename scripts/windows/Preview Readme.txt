@@ -1,6 +1,6 @@
-DCC-MCP Desktop Windows Preview
+DCC Buddy Windows Preview
 
-Extract this entire folder and open Launch DCC-MCP Desktop.vbs.
+Extract this entire folder and open Launch DCC Buddy.vbs.
 The preview requires Windows x64 with WebView2. Chat requires a supported local
 Agent runtime, such as Claude Code, CodeBuddy or Codex, installed and signed in.
 New preview profiles enable CueMesh's subagent delegation for these local

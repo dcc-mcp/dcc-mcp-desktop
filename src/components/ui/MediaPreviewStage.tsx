@@ -1,0 +1,175 @@
+/**
+ * Reusable interactive Image & Video Preview Stage (`MediaPreviewStage.tsx`).
+ *
+ * Provides zoom/reset, click-to-lightbox, frame-stepping for video, and graceful
+ * error recovery (retry / open externally / copy source) so local or bridge media
+ * never renders as a silent broken icon.
+ */
+
+import { memo, useEffect, useState, type RefObject } from 'react';
+import { AlertCircle, Copy, ExternalLink, RotateCw, ZoomIn, ZoomOut } from 'lucide-react';
+import { openExternalUrl } from '../../api/workbenchCommands';
+
+export interface MediaPreviewStageProps {
+  url?: string;
+  title: string;
+  mediaKind?: 'image' | 'video';
+  videoRef?: RefObject<HTMLVideoElement | null>;
+  videoLoop?: boolean;
+  onVideoFrameChange?: (frame: number) => void;
+  onZoomLightbox?: (url: string) => void;
+  onCopiedPath?: () => void;
+}
+
+export const MediaPreviewStage = memo(function MediaPreviewStage({
+  url,
+  title,
+  mediaKind = 'image',
+  videoRef,
+  videoLoop = true,
+  onVideoFrameChange,
+  onZoomLightbox,
+  onCopiedPath,
+}: MediaPreviewStageProps) {
+  const [zoom, setZoom] = useState(1);
+  const [failed, setFailed] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
+
+  useEffect(() => {
+    setZoom(1);
+    setFailed(false);
+    setRetryNonce(0);
+  }, [url]);
+
+  const effectiveUrl =
+    url && retryNonce > 0 && !url.startsWith('data:')
+      ? `${url}${url.includes('?') ? '&' : '?'}_r=${retryNonce}`
+      : url;
+
+  const clampZoom = (next: number) => Math.round(Math.min(3, Math.max(0.5, next)) * 100) / 100;
+
+  if (!effectiveUrl) {
+    return (
+      <div className="flex min-h-0 flex-1 items-center justify-center bg-[var(--dcc-viewport-bg)] p-6 text-[12.5px] text-[var(--dcc-muted)]">
+        暂无可预览的媒体资源
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onWheel={(e) => {
+        if (mediaKind !== 'image' || !e.ctrlKey) return;
+        e.preventDefault();
+        setZoom((z) => clampZoom(z + (e.deltaY < 0 ? 0.2 : -0.2)));
+      }}
+      className="relative flex min-h-0 flex-1 flex-col items-center justify-center overflow-auto bg-[var(--dcc-viewport-bg)] p-5"
+    >
+      {mediaKind === 'image' && !failed && (
+        <div className="absolute right-3 top-3 z-10 inline-flex items-center gap-0.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)]/90 p-0.5 text-[10.5px] backdrop-blur-sm select-none">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => clampZoom(z - 0.25))}
+            title="缩小"
+            aria-label="缩小"
+            className="grid h-6 w-6 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <ZoomOut size={12} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            title="重置为 100%"
+            className="px-1.5 font-mono-tabular text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => clampZoom(z + 0.25))}
+            title="放大"
+            aria-label="放大"
+            className="grid h-6 w-6 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+          >
+            <ZoomIn size={12} />
+          </button>
+        </div>
+      )}
+
+      {failed ? (
+        <div className="max-w-[400px] space-y-3 rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-5 text-center text-[12.5px]">
+          <div className="mx-auto grid h-9 w-9 place-items-center rounded-full bg-[color-mix(in_srgb,var(--dcc-failed)_14%,transparent)] text-[var(--dcc-failed)]">
+            <AlertCircle size={18} />
+          </div>
+          <div className="font-semibold text-[var(--dcc-text)]">媒体资源加载失败</div>
+          <div className="break-all font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+            {url}
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setFailed(false);
+                setRetryNonce((n) => n + 1);
+              }}
+              className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] bg-[var(--dcc-ink-btn)] px-3 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+            >
+              <RotateCw size={11.5} />
+              <span>重试加载</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard.writeText(url).catch(() => undefined);
+                onCopiedPath?.();
+              }}
+              className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+            >
+              <Copy size={11.5} />
+              <span>复制地址</span>
+            </button>
+            {/^https?:\/\//i.test(url) && (
+              <button
+                type="button"
+                onClick={() => void openExternalUrl(url)}
+                className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+              >
+                <ExternalLink size={11.5} />
+                <span>外部打开</span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : mediaKind === 'video' ? (
+        <video
+          ref={videoRef}
+          key={effectiveUrl}
+          src={effectiveUrl}
+          controls
+          autoPlay
+          loop={videoLoop}
+          playsInline
+          preload="metadata"
+          crossOrigin="anonymous"
+          onError={() => setFailed(true)}
+          onTimeUpdate={(e) => {
+            if (!onVideoFrameChange) return;
+            const f = Math.max(1, Math.round(e.currentTarget.currentTime * 24) + 1);
+            onVideoFrameChange(f);
+          }}
+          className="max-h-full w-full max-w-[1120px] rounded-[12px] border border-white/10 bg-black object-contain shadow-2xl"
+        />
+      ) : (
+        <img
+          key={effectiveUrl}
+          src={effectiveUrl}
+          alt={title}
+          onError={() => setFailed(true)}
+          onClick={() => onZoomLightbox?.(effectiveUrl)}
+          style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
+          className="max-h-full max-w-full cursor-zoom-in rounded-[12px] border border-white/10 bg-[var(--dcc-viewport-panel)] object-contain shadow-xl transition-transform duration-100"
+        />
+      )}
+    </div>
+  );
+});

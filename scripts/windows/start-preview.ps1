@@ -190,7 +190,7 @@ function Stop-OwnedProcessTree {
 try {
     try { $ownsLock = $launcherLock.WaitOne(0) }
     catch [Threading.AbandonedMutexException] { $ownsLock = $true }
-    if (!$ownsLock) { throw 'DCC-MCP Desktop Preview is already running. Open its existing window.' }
+    if (!$ownsLock) { throw 'DCC Buddy Preview is already running. Open its existing window.' }
 
     # Only the private CueMesh process may receive cloud-task configuration.
     # Remove it before preparation launches `cuemesh check` or any other child.
@@ -316,7 +316,7 @@ if ($failed) {
     # Release the launcher lock and stop its service before waiting on a dialog.
     try {
         Add-Type -AssemblyName System.Windows.Forms
-        [System.Windows.Forms.MessageBox]::Show($errorMessage, 'DCC-MCP Desktop', 'OK', 'Error') | Out-Null
+        [System.Windows.Forms.MessageBox]::Show($errorMessage, 'DCC Buddy', 'OK', 'Error') | Out-Null
     } catch {
         # Console output remains available when the graphical error dialog cannot open.
     }

@@ -2,6 +2,7 @@
 
 mod agent_workspace;
 mod app_updater;
+mod assay_bridge;
 mod browser_webview;
 mod commands;
 mod computer_control;
@@ -11,53 +12,200 @@ mod dcc_viewport;
 mod debug_bridge;
 mod debug_commands;
 mod desktop_lifecycle;
+mod external_sessions;
+#[cfg(windows)]
+use dcc_mcp_desktop::embedded_assistant;
+use dcc_mcp_desktop::startup_diagnostic;
 mod feed_engine;
 mod lan_diagnostics;
 mod live_call;
 mod live_call_commands;
 mod provisioner;
 mod runtime_update;
+mod script_automation;
 mod sidecar;
 mod skill_exports;
 mod skills;
 mod tray;
-mod voice;
 mod voice_runtime;
+use dcc_mcp_desktop::voice;
 mod webview_permissions;
 mod window_frame;
 mod workbench_bridge;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent, Wry};
+#[cfg(windows)]
+use embedded_assistant::preview::restrict_invoke;
 
-#[derive(Default)]
-struct StartupRevealState {
-    revealed: Arc<AtomicBool>,
+#[cfg(not(windows))]
+fn restrict_invoke(
+    handler: impl Fn(tauri::ipc::Invoke<Wry>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<Wry>) -> bool + Send + Sync + 'static {
+    handler
 }
 
-fn reveal_main_window_once(revealed: &AtomicBool, app: &AppHandle<Wry>) {
-    if revealed.swap(true, Ordering::SeqCst) {
-        return;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, OnceLock};
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent, Wry};
+
+fn startup_milestone(message: &str) {
+    static ENTRY: OnceLock<Instant> = OnceLock::new();
+    let elapsed = ENTRY.get_or_init(Instant::now).elapsed().as_millis();
+    startup_diagnostic(&format!("{message} elapsed_ms={elapsed}"));
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StartupTiming {
+    entry_ms: u64,
+    origin_ms: u64,
+    render_ms: u64,
+    commit_ms: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StartupSignal {
+    Committed,
+    LoadFailed,
+    Watchdog,
+}
+
+struct StartupRevealState {
+    signal: mpsc::SyncSender<StartupSignal>,
+    fallback: std::sync::Mutex<StartupFallback>,
+}
+
+#[derive(Default)]
+struct StartupFallback {
+    document_loaded: bool,
+    expired: bool,
+}
+
+impl StartupRevealState {
+    // The watchdog may expose index.html's existing #desktop-startup, but
+    // never an empty WebView2 controller. Load and timeout can arrive in
+    // either order, including a load before Tauri calls setup.
+    fn update_fallback(&self, update: impl FnOnce(&mut StartupFallback)) {
+        let mut fallback = self
+            .fallback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        update(&mut fallback);
+        if fallback.document_loaded && fallback.expired {
+            let _ = self.signal.try_send(StartupSignal::Watchdog);
+        }
     }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
+}
+
+// WebView2 pumps native messages while creating a controller. Keep the
+// auxiliary builders out of that loop until reveal, then admit one at a time.
+struct DeferredWebviews(tokio::sync::Semaphore);
+
+impl DeferredWebviews {
+    async fn acquire<R: tauri::Runtime>(
+        app: &AppHandle<R>,
+    ) -> Option<tokio::sync::SemaphorePermit<'_>> {
+        if desktop_lifecycle::is_exiting(app) {
+            return None;
+        }
+        let gate = app.try_state::<Self>()?.inner();
+        let permit = gate.0.acquire().await.ok()?;
+        (!desktop_lifecycle::is_exiting(app)).then_some(permit)
     }
-    if let Some(splash) = app.get_webview_window("splashscreen") {
-        let _ = splash.close();
-    }
-    let app_for_browser = app.clone();
-    tauri::async_runtime::spawn(async move {
-        browser_webview::warm_up_embedded_browser(app_for_browser).await;
-    });
+}
+
+// Tauri creates main before setup, so register the IPC receiver at build time.
+fn register_startup_reveal<R: tauri::Runtime>(
+    builder: tauri::Builder<R>,
+) -> (tauri::Builder<R>, mpsc::Receiver<StartupSignal>) {
+    let (signal, receiver) = mpsc::sync_channel(1);
+    let builder = builder
+        .manage(StartupRevealState {
+            signal,
+            fallback: Default::default(),
+        })
+        .manage(DeferredWebviews(tokio::sync::Semaphore::new(0)));
+    (builder, receiver)
 }
 
 #[tauri::command]
-fn complete_startup(app: AppHandle<Wry>, state: tauri::State<'_, StartupRevealState>) {
-    reveal_main_window_once(&state.revealed, &app);
+fn complete_startup(
+    state: tauri::State<'_, StartupRevealState>,
+    timing: Option<StartupTiming>,
+    failed: Option<bool>,
+) {
+    startup_milestone("frontend requested main window reveal");
+    if let Some(timing) = timing {
+        startup_diagnostic(&format!(
+            "main navigation entry_ms={} origin_ms={} render_ms={} commit_ms={}",
+            timing.entry_ms, timing.origin_ms, timing.render_ms, timing.commit_ms
+        ));
+    }
+    let signal = if failed == Some(true) {
+        StartupSignal::LoadFailed
+    } else {
+        StartupSignal::Committed
+    };
+    // Never block IPC on duplicate commits or a late request after timeout.
+    let _ = state.signal.try_send(signal);
+}
+
+fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSignal) {
+    if desktop_lifecycle::is_exiting(app) {
+        return;
+    }
+    if let Some(window) = app
+        .get_window("main")
+        .filter(|w| !w.is_visible().unwrap_or(false))
+    {
+        if window.show().is_ok() {
+            startup_milestone(match signal {
+                StartupSignal::Committed => "main window revealed by frontend",
+                StartupSignal::LoadFailed => "main window revealed after frontend error",
+                StartupSignal::Watchdog => "main window revealed by watchdog",
+            });
+            let _ = window.set_focus();
+        } else {
+            startup_milestone("main window show failed");
+        }
+    }
+    // The single startup receiver reaches this point once, including on error
+    // or watchdog timeout. No auxiliary WebView is created just by releasing it.
+    app.state::<DeferredWebviews>().0.add_permits(1);
+}
+
+fn await_startup_reveal<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    receiver: mpsc::Receiver<StartupSignal>,
+) {
+    startup_milestone("main window setup ready");
+    // A single receiver owns both the normal reveal and the watchdog fallback.
+    if let Ok(signal) = receiver.try_recv() {
+        reveal_main_window(app, signal);
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let signal = match receiver.recv_timeout(Duration::from_secs(6)) {
+            Ok(signal) => signal,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                startup_milestone("main window watchdog expired");
+                app.state::<StartupRevealState>()
+                    .update_fallback(|fallback| fallback.expired = true);
+                // A late frontend signal can still win before document load.
+                let Ok(signal) = receiver.recv() else { return };
+                signal
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        };
+        let handle = app.clone();
+        if app
+            .run_on_main_thread(move || reveal_main_window(&handle, signal))
+            .is_err()
+        {
+            startup_milestone("main window reveal dispatch failed");
+        }
+    });
 }
 
 fn start_gateway_in_background<R: tauri::Runtime>(
@@ -122,6 +270,27 @@ fn run() {
     if start_portable_launcher().unwrap_or(false) {
         return;
     }
+    let context = tauri::generate_context!();
+    #[cfg(windows)]
+    let mut context = context;
+    #[cfg(windows)]
+    let isolated_profile = match isolated_webview_profile(&mut context) {
+        Ok(profile) => profile,
+        Err(error) => {
+            let message = format!("Unable to create the isolated WebView2 profile: {error}");
+            startup_diagnostic(&message);
+            eprintln!("{message}");
+            return;
+        }
+    };
+    #[cfg(windows)]
+    let browser_root = isolated_profile.as_ref().map(|profile| profile.path());
+    #[cfg(not(windows))]
+    let browser_root = None;
+    if std::env::var_os("DCC_MCP_DESKTOP_VERSION").is_none() {
+        // SAFETY: called during single-threaded startup before Tauri/Tokio spawns worker threads.
+        unsafe { std::env::set_var("DCC_MCP_DESKTOP_VERSION", env!("CARGO_PKG_VERSION")) };
+    }
     window_frame::configure_debug_cdp();
     let _ = window_frame::ensure_windows_headless_console();
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
@@ -129,15 +298,48 @@ fn run() {
         desktop_lifecycle::SingleInstanceBootstrap::DelegatedToRunningPeer => return,
     };
 
-    let builder = tauri::Builder::default();
+    let (builder, startup_receiver) = register_startup_reveal(tauri::Builder::default());
+    let builder = if std::env::var_os("DCC_MCP_DESKTOP_STARTUP_LOG").is_some() {
+        builder.plugin(
+            tauri::plugin::Builder::<Wry>::new("startup-milestones")
+                .on_webview_ready(|webview| match webview.label() {
+                    "main" => startup_milestone("main webview created"),
+                    "tray" => startup_milestone("tray webview created"),
+                    "pet" => startup_milestone("pet webview created"),
+                    _ => {}
+                })
+                .build(),
+        )
+    } else {
+        builder
+    };
+    #[cfg(windows)]
+    let builder = embedded_assistant::preview::register(builder);
 
     let was_minimized = Arc::new(AtomicBool::new(false));
     let was_minimized_for_events = Arc::clone(&was_minimized);
 
     let app = builder
+        .manage(Arc::clone(&lifecycle_state))
+        .manage(dcc_mcp_desktop::voice_manager())
+        .manage(browser_webview::EmbeddedBrowserState::new(browser_root))
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main" {
+                webview
+                    .state::<StartupRevealState>()
+                    .update_fallback(|fallback| {
+                        fallback.document_loaded =
+                            matches!(payload.event(), tauri::webview::PageLoadEvent::Finished);
+                    });
+                startup_milestone(match payload.event() {
+                    tauri::webview::PageLoadEvent::Started => "main navigation started",
+                    tauri::webview::PageLoadEvent::Finished => "main navigation finished",
+                });
+            }
+        })
         .on_window_event(move |window, event| {
             if window.label() == "main" {
                 match event {
@@ -157,6 +359,15 @@ fn run() {
                             if let Some(ww) = window.app_handle().get_webview_window("main") {
                                 window_frame::refresh_webview2_after_restore(&ww);
                             }
+                        }
+                    }
+                    WindowEvent::ScaleFactorChanged { .. } => {
+                        if let Some(ww) = window.app_handle().get_webview_window("main") {
+                            let app = window.app_handle();
+                            let _ = app.run_on_main_thread(move || {
+                                window_frame::fit_window_to_monitor(&ww);
+                                window_frame::refresh_webview2_after_restore(&ww);
+                            });
                         }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
@@ -181,8 +392,13 @@ fn run() {
             }
         })
         .setup(move |app| {
-            app.manage(Arc::clone(&lifecycle_state));
+            startup_milestone("tauri setup entered");
             desktop_lifecycle::attach_app_handle(app.handle(), &lifecycle_state);
+
+            let script_runtime =
+                script_automation::ScriptAutomationRuntime::new(app.handle().clone());
+            app.manage(Arc::clone(&script_runtime));
+            let _script_scheduler = script_runtime.start_scheduler();
 
             let manager = Arc::new(sidecar::SidecarManager::new(app.handle().clone()));
             app.manage(Arc::clone(&manager));
@@ -205,36 +421,29 @@ fn run() {
                 Arc::new(cuemesh_host::CueMeshHostManager::new(app.handle().clone()));
             app.manage(Arc::clone(&cuemesh_manager));
             let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
+            #[cfg(windows)]
+            embedded_assistant::start(app.handle(), window_frame::fit_window_to_monitor);
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
-            app.manage(browser_webview::EmbeddedBrowserState::default());
-            let startup_reveal = StartupRevealState::default();
-            let reveal_flag = Arc::clone(&startup_reveal.revealed);
-            let app_for_watchdog = app.handle().clone();
-            app.manage(startup_reveal);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(6000));
-                reveal_main_window_once(&reveal_flag, &app_for_watchdog);
-            });
-            app.manage(Arc::new(voice::VoiceManager::default()));
             app.manage(live_call::LiveCallState::default());
             debug_bridge::ensure_development_default();
             tray::install(app.handle())?;
             if let Some(window) = app.get_webview_window("main") {
                 webview_permissions::install(&window);
                 window_frame::install_windows_maximize_fix(&window);
-                window_frame::fit_main_window_to_monitor(&window);
+                window_frame::install_webview2_recovery(&window);
+                window_frame::fit_window_to_monitor(&window);
             }
-            if let Some(tray_win) = app.get_webview_window("tray") {
-                webview_permissions::install(&tray_win);
-            }
+            await_startup_reveal(app.handle(), startup_receiver);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(restrict_invoke(tauri::generate_handler![
+            commands::sync_assistant_preferences,
             commands::get_gateway_status,
             commands::get_gateway_logs,
             commands::get_buddy_status,
             commands::get_buddy_logs,
             commands::query_buddy_snapshot,
+            commands::emit_buddy_daemon_event,
             commands::start_gateway,
             commands::stop_gateway,
             commands::restart_gateway,
@@ -269,6 +478,7 @@ fn run() {
             cuemesh::cuemesh_request,
             cuemesh::cuemesh_discover,
             cuemesh_host::get_cuemesh_host_status,
+            cuemesh_host::get_local_cuemesh_origin,
             cuemesh_host::set_cuemesh_lan_access,
             lan_diagnostics::diagnose_lan_access,
             cuemesh::open_workbuddy_consent,
@@ -285,14 +495,22 @@ fn run() {
             commands::get_component_versions,
             commands::get_voice_runtime_manifest,
             commands::install_local_voice_runtime,
+            commands::check_ecosystem_updates,
+            commands::upgrade_ecosystem_component,
             app_updater::check_desktop_app_update,
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,
+            app_updater::consume_post_update_handoff,
             browser_webview::sync_embedded_browser,
             browser_webview::prefetch_embedded_browser,
             browser_webview::embedded_browser_action,
+            browser_webview::embedded_browser_agent_op,
+            browser_webview::clear_embedded_browser_data,
             browser_webview::get_browser_auth_status,
+            dcc_viewport::get_dcc_viewport_stream_url,
+            dcc_viewport::list_running_dcc_windows,
             dcc_viewport::capture_dcc_live_frame,
+            dcc_viewport::wake_dcc_window_behind,
             dcc_viewport::snap_dcc_window,
             dcc_viewport::send_dcc_viewport_input,
             complete_startup,
@@ -305,7 +523,11 @@ fn run() {
             workbench_bridge::trigger_p0_capture_gate,
             workbench_bridge::toggle_pet_window,
             workbench_bridge::discover_live_dccs,
+            workbench_bridge::register_gateway_dcc_endpoint,
+            workbench_bridge::deregister_gateway_dcc_endpoint,
             workbench_bridge::open_external_url,
+            workbench_bridge::reveal_path_in_explorer,
+            workbench_bridge::open_path_in_os,
             workbench_bridge::cuemesh_workbench_fetch,
             workbench_bridge::discover_host_models,
             workbench_bridge::pick_project_folder,
@@ -329,19 +551,136 @@ fn run() {
             feed_engine::save_bot_binding,
             feed_engine::delete_bot_binding,
             feed_engine::dispatch_feed_to_channels,
-        ])
-        .build(tauri::generate_context!())
-        .expect("error while building dcc-mcp-desktop");
+            script_automation::script_automation_list,
+            script_automation::script_automation_upsert,
+            script_automation::script_automation_delete,
+            script_automation::script_automation_set_enabled,
+            script_automation::script_automation_run_now,
+            script_automation::script_automation_logs,
+            script_automation::script_automation_channels,
+            assay_bridge::get_assay_telemetry_snapshot,
+            assay_bridge::set_assay_hook_mode,
+            assay_bridge::get_live_pr_statuses,
+            external_sessions::list_live_external_sessions,
+            external_sessions::read_live_external_session,
+            external_sessions::resolve_workspace_context,
+        ]))
+        .build(context)
+        .unwrap_or_else(|error| {
+            startup_diagnostic(&format!("tauri setup failed: {error}"));
+            panic!("error while building dcc-mcp-desktop: {error}");
+        });
 
-    app.run(|app, event| {
+    startup_milestone("tauri initialized");
+    let on_event = |app: &AppHandle<Wry>, event| {
         if matches!(event, RunEvent::Exit) {
+            if let Some(runtime) =
+                app.try_state::<Arc<script_automation::ScriptAutomationRuntime>>()
+            {
+                runtime.shutdown();
+            }
+            app.state::<DeferredWebviews>().0.close();
             desktop_lifecycle::shutdown_all_subsystems(app, sidecarkit::ShutdownReason::AdminStop);
         }
-    });
+    };
+    #[cfg(windows)]
+    if let Some(profile) = isolated_profile {
+        // App::run exits directly. Release this instance's profile only after
+        // the event loop has finished tearing down its WebView2 controllers.
+        let code = app.run_return(on_event);
+        drop(profile);
+        std::process::exit(code);
+    }
+    app.run(on_event);
 }
 
 fn main() {
+    if std::env::var_os("DCC_MCP_DESKTOP_STARTUP_LOG").is_some() {
+        std::panic::set_hook(Box::new(|panic| startup_diagnostic(&panic.to_string())));
+        startup_milestone("desktop entry");
+    }
     run();
+}
+
+#[cfg(windows)]
+mod isolated_profile {
+    mod owned;
+    #[cfg(test)]
+    mod tests;
+    mod worker;
+
+    use owned::Directory;
+    use std::io;
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    pub(super) struct Profile(Directory);
+
+    impl Profile {
+        pub(super) fn create() -> io::Result<Self> {
+            worker::run_if_requested();
+            Self::create_in(std::env::temp_dir())
+        }
+
+        fn create_in(parent: PathBuf) -> io::Result<Self> {
+            Directory::create_in(parent).map(Self)
+        }
+
+        pub(super) fn path(&self) -> &Path {
+            self.0.path()
+        }
+    }
+
+    impl Drop for Profile {
+        fn drop(&mut self) {
+            // run_return is followed by process::exit. A detached thread
+            // would die before WebView2 releases its last profile locks.
+            let deadline = Instant::now() + Duration::from_millis(75);
+            match self.0.remove_once(deadline) {
+                Ok(()) => super::startup_diagnostic(
+                    "isolated WebView2 profile cleanup complete attempts=1",
+                ),
+                Err(error)
+                    if worker::transient(&error) || error.kind() == io::ErrorKind::TimedOut =>
+                {
+                    match worker::start(&self.0) {
+                        Ok(child) => super::startup_diagnostic(&format!(
+                            "isolated WebView2 profile cleanup deferred worker_pid={}",
+                            child.id()
+                        )),
+                        Err(error) => super::startup_diagnostic(&format!(
+                            "isolated WebView2 profile cleanup could not defer: {error}"
+                        )),
+                    }
+                }
+                Err(error) => super::startup_diagnostic(&format!(
+                    "isolated WebView2 profile cleanup failed: {error}"
+                )),
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn isolated_webview_profile<R: tauri::Runtime>(
+    context: &mut tauri::Context<R>,
+) -> std::io::Result<Option<isolated_profile::Profile>> {
+    use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
+    if !desktop_lifecycle::is_isolated_mode() {
+        return Ok(None);
+    }
+    let profile = isolated_profile::Profile::create()?;
+    // An inherited process override can redirect every WebView2 environment
+    // to the same profile, including the child with different browser flags.
+    // Clear it before starting any threads. Tauri prepares app_local_data_dir
+    // for both startup and lazy windows before it calls WebView2.
+    std::env::remove_var("WEBVIEW2_USER_DATA_FOLDER");
+    context.config_mut().app.app_directories_override =
+        Some(AppDirectoriesOverride::Directories(AppDirectoryOverrides {
+            local_data: Some(profile.path().join("desktop")),
+            ..Default::default()
+        }));
+    Ok(Some(profile))
 }
 
 #[cfg(test)]
@@ -358,6 +697,144 @@ mod startup_lifecycle_tests {
 
     static ENV_LOCK: Mutex<()> = Mutex::new(());
     const INSTANCE_ID: &str = "desktop-startup-lifecycle-fixture";
+
+    #[test]
+    fn watchdog_requires_a_loaded_main_document_in_either_order() {
+        for timeout_first in [false, true] {
+            let (builder, receiver) = register_startup_reveal(tauri::test::mock_builder());
+            let app = builder
+                .build(tauri::test::mock_context(tauri::test::noop_assets()))
+                .unwrap();
+            let state = app.state::<StartupRevealState>();
+            state.update_fallback(|fallback| {
+                fallback.document_loaded = !timeout_first;
+                fallback.expired = timeout_first;
+            });
+            assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+            state.update_fallback(|fallback| {
+                fallback.document_loaded = true;
+                fallback.expired = true;
+            });
+            assert_eq!(receiver.try_recv(), Ok(StartupSignal::Watchdog));
+        }
+    }
+
+    #[test]
+    fn watchdog_never_displaces_a_queued_frontend_commit() {
+        let (builder, receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<StartupRevealState>();
+        state.update_fallback(|fallback| fallback.expired = true);
+        complete_startup(app.state(), None, None);
+        state.update_fallback(|fallback| fallback.document_loaded = true);
+        assert_eq!(receiver.try_recv(), Ok(StartupSignal::Committed));
+        assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn auxiliary_builders_wait_for_reveal_and_exclude_one_another() {
+        let (builder, receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let gate = app.state::<DeferredWebviews>();
+        complete_startup(app.state(), None, None);
+        assert!(gate.0.try_acquire().is_err());
+        await_startup_reveal(app.handle(), receiver);
+        let permit = gate.0.try_acquire().unwrap();
+        assert!(gate.0.try_acquire().is_err());
+        drop(permit);
+        gate.0.close();
+        assert!(tauri::async_runtime::block_on(DeferredWebviews::acquire(app.handle())).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn isolated_webviews_ignore_inherited_profiles_and_separate_browser_data() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let user = tempfile::tempdir().unwrap();
+        let _user = EnvVarGuard::set("USERPROFILE", user.path());
+        let _folder = EnvVarGuard::set("WEBVIEW2_USER_DATA_FOLDER", user.path());
+        let _isolated = EnvVarGuard::set(desktop_lifecycle::DESKTOP_ISOLATED_ENV, "1");
+        let mut context = tauri::test::mock_context(tauri::test::noop_assets());
+        let profile = isolated_webview_profile(&mut context).unwrap().unwrap();
+        assert!(std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none());
+        let app = tauri::test::mock_builder()
+            .manage(browser_webview::EmbeddedBrowserState::new(Some(
+                profile.path(),
+            )))
+            .build(context)
+            .unwrap();
+        assert_eq!(
+            app.path().app_local_data_dir().unwrap(),
+            profile.path().join("desktop")
+        );
+        let status = browser_webview::get_browser_auth_status(app.state());
+        assert_eq!(
+            PathBuf::from(status.persistent_profile_dir),
+            profile.path().join("browser-profile")
+        );
+        assert_eq!(
+            PathBuf::from(status.cdp_shared_profile_dir),
+            profile.path().join("cdp-chrome-profile")
+        );
+        assert!(!status.webview_cookies_present);
+        assert!(!user.path().join(".dcc-buddy").exists());
+        let mut second =
+            tauri::test::mock_context::<tauri::test::MockRuntime, _>(tauri::test::noop_assets());
+        let other = isolated_webview_profile(&mut second).unwrap().unwrap();
+        assert_ne!(profile.path(), other.path());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn normal_startup_preserves_the_configured_webview_folder() {
+        let _lock = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let _isolated = EnvVarGuard::set(desktop_lifecycle::DESKTOP_ISOLATED_ENV, "0");
+        let _folder = EnvVarGuard::set("WEBVIEW2_USER_DATA_FOLDER", "existing-profile");
+        let mut context =
+            tauri::test::mock_context::<tauri::test::MockRuntime, _>(tauri::test::noop_assets());
+        assert!(isolated_webview_profile(&mut context).unwrap().is_none());
+        assert!(context.config().app.app_directories_override.is_none());
+        assert_eq!(
+            std::env::var("WEBVIEW2_USER_DATA_FOLDER").unwrap(),
+            "existing-profile"
+        );
+    }
+
+    #[test]
+    fn main_commit_survives_before_tauri_setup_and_keeps_the_first_signal() {
+        let (builder, receiver) = register_startup_reveal(tauri::test::mock_builder());
+        // build() installs the command state. The Ready event has not run setup yet.
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let timing = serde_json::from_value(serde_json::json!({
+            "entryMs": 8, "originMs": 10, "renderMs": 32, "commitMs": 41
+        }))
+        .unwrap();
+        complete_startup(app.state(), Some(timing), None);
+        complete_startup(app.state(), None, Some(true));
+
+        assert_eq!(receiver.try_recv(), Ok(StartupSignal::Committed));
+        assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+    }
+
+    #[test]
+    fn startup_error_wakes_the_waiter_without_reporting_a_commit() {
+        let (builder, receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+        complete_startup(app.state(), None, Some(true));
+        assert_eq!(
+            receiver.recv_timeout(Duration::ZERO),
+            Ok(StartupSignal::LoadFailed)
+        );
+    }
 
     struct FakeGateway {
         port: u16,

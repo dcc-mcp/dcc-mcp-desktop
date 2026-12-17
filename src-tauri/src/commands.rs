@@ -12,6 +12,27 @@ use crate::sidecar::{
 };
 use crate::tray;
 
+/// Only the main workbench can publish display defaults. Native Assistant
+/// panels cannot invoke this command or modify their execution permissions.
+#[tauri::command]
+pub async fn sync_assistant_preferences(
+    webview: tauri::Webview,
+    preferences: serde_json::Value,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Assistant defaults belong to the main workbench".into());
+    }
+    #[cfg(windows)]
+    {
+        dcc_mcp_desktop::embedded_assistant::preferences::publish(preferences).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = preferences;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GatewayRuntimeStatus {
     pub sidecar: SidecarStatus,
@@ -148,6 +169,17 @@ pub async fn query_buddy_snapshot(
 }
 
 #[tauri::command]
+pub async fn emit_buddy_daemon_event(
+    manager: State<'_, Arc<BuddySidecarManager<Wry>>>,
+    event: agent_buddy_protocol::BuddyEvent,
+) -> Result<bool, String> {
+    let manager = Arc::clone(manager.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.emit_daemon_event(event))
+        .await
+        .map_err(|error| format!("Buddy event emit failed to join: {error}"))?
+}
+
+#[tauri::command]
 pub fn get_gateway_logs(manager: State<'_, Arc<SidecarManager<Wry>>>) -> Vec<SidecarLog> {
     manager.logs()
 }
@@ -207,6 +239,18 @@ pub fn register_gateway_profile(
     let profile_path = dcc_mcp_sdk::control_plane::default_profile_path();
     dcc_mcp_sdk::control_plane::register_profile(&profile_path, name, base_url)
         .map_err(|error| error.to_string())
+}
+
+pub(crate) fn active_gateway_endpoint<R: Runtime>(app: &AppHandle<R>) -> Result<String, String> {
+    let args = sidecar::GatewayArguments::for_app(app)?;
+    let local_url = format!("http://{}:{}", args.host, args.port);
+    let profile_path = dcc_mcp_sdk::control_plane::default_profile_path();
+    let store = dcc_mcp_sdk::control_plane::GatewayProfileStore::load(&profile_path)
+        .map_err(|error| format!("failed to load gateway profiles: {error}"))?;
+    let target = store
+        .resolve(None, None)
+        .map_err(|error| format!("failed to resolve active gateway profile: {error}"))?;
+    Ok(target.endpoint_or_default(&local_url).base_url)
 }
 
 pub(crate) fn control_plane_for<R: Runtime>(
@@ -518,6 +562,23 @@ pub fn install_local_voice_runtime(
         crate::voice_runtime::ensure_model(&base, &version, &model_id, true)?;
     }
     Ok(runtime.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn check_ecosystem_updates(
+    app: AppHandle<Wry>,
+    channel: Option<String>,
+) -> crate::runtime_update::EcosystemUpdateCheckReport {
+    crate::runtime_update::check_ecosystem_updates(&app, channel).await
+}
+
+#[tauri::command]
+pub async fn upgrade_ecosystem_component(
+    app: AppHandle<Wry>,
+    component_id: String,
+    channel: Option<String>,
+) -> crate::runtime_update::ComponentUpgradeReport {
+    crate::runtime_update::upgrade_ecosystem_component(&app, &component_id, channel).await
 }
 
 #[cfg(test)]

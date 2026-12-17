@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
@@ -24,8 +25,9 @@ import type {
   StudioPluginEntry,
 } from '../../types/workbench';
 import { GatewayCenterPluginPanel } from './plugins/GatewayCenterPluginPanel';
+import { CustomRuntimesPanel } from './settings/CustomRuntimesPanel';
 
-type CustomizeSectionId = 'plugins' | 'skills' | 'mcp';
+type CustomizeSectionId = 'plugins' | 'skills' | 'mcp' | 'runtimes';
 
 function PluginsTopSectionSwitch({
   active,
@@ -43,6 +45,7 @@ function PluginsTopSectionSwitch({
       label: '网关中心 (DCC-MCP)',
       badge: onlineDccCount > 0 ? `${onlineDccCount} 在线` : undefined,
     },
+    { id: 'runtimes', label: '自定义运行时' },
     { id: 'skills', label: '技能库 ($skills)' },
   ];
   return (
@@ -80,7 +83,7 @@ function localizedSummary(plugin: StudioPluginEntry, lang: string): string {
   return plugin.summaryZh;
 }
 
-function buildTryPromptsForPlugin(plugin: StudioPluginEntry, agentName = 'Voxy'): string[] {
+function buildTryPromptsForPlugin(plugin: StudioPluginEntry, agentName = BUDDY_NAME): string[] {
   if (plugin.id === 'dcc-mcp') {
     return [
       '帮我看看当前场景：巡检 DCC-MCP 网关中所有在线实例的网格数、顶点数与灯光状态，并用表格展示',
@@ -166,7 +169,7 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
     );
   }, [plugin.endpoint, plugin.id, runtimeConfig?.dccMcpGatewayUrl]);
 
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
   const tryPrompts = useMemo(
     () => buildTryPromptsForPlugin(plugin, agentName),
     [plugin, agentName],
@@ -493,7 +496,7 @@ function McpAndGatewayConfigView() {
     showToast,
   } = useWorkbenchStore();
 
-  const [agentName, setAgentName] = useState(runtimeConfig?.agentName || 'Voxy');
+  const [agentName, setAgentName] = useState(runtimeConfig?.agentName || BUDDY_NAME);
   const [gatewayUrl, setGatewayUrl] = useState(
     runtimeConfig?.dccMcpGatewayUrl || 'http://127.0.0.1:9765',
   );
@@ -535,7 +538,7 @@ function McpAndGatewayConfigView() {
   const handleSaveGateway = async (e: React.FormEvent) => {
     e.preventDefault();
     await saveRuntimeConfig({
-      agentName: agentName.trim() || 'Voxy',
+      agentName: agentName.trim() || BUDDY_NAME,
       dccMcpGatewayUrl: gatewayUrl.trim() || 'http://127.0.0.1:9765',
       autoScanLocalPorts: autoScan,
       independentMcpServers: servers,
@@ -652,7 +655,7 @@ function McpAndGatewayConfigView() {
               <input
                 value={agentName}
                 onChange={(e) => setAgentName(e.target.value)}
-                placeholder="Voxy"
+                placeholder={BUDDY_NAME}
                 className="h-[36px] w-full rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12.5px] text-[var(--dcc-text)]"
               />
             </label>
@@ -928,6 +931,35 @@ export function PluginsMarketplaceView() {
     return <McpAndGatewayConfigView />;
   }
 
+  // Sub-view 1b: Private Local Custom Runtime Registry (P0)
+  if (customizeSection === 'runtimes') {
+    return (
+      <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] px-4 py-5 sm:px-8 sm:py-7">
+        <div className="mx-auto max-w-[980px] space-y-6 pb-10">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
+                自定义运行时 (Custom Runtimes)
+              </h1>
+              <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
+                快速配置本机私有桌面端、内部模型服务与制作追踪器，支持协议探活、双向 MCP 握手与脱敏 YAML 模板导出。
+              </p>
+            </div>
+            <PluginsTopSectionSwitch
+              active={customizeSection}
+              onSelect={(sec) => {
+                setActivePluginDetailId(null);
+                setCustomizeSection(sec);
+              }}
+              onlineDccCount={instances.length}
+            />
+          </div>
+          <CustomRuntimesPanel />
+        </div>
+      </div>
+    );
+  }
+
   // Sub-view 2: Progressive `$skills` Directory (Codex 2-column borderless rows)
   if (customizeSection === 'skills') {
     return (
@@ -1058,7 +1090,7 @@ export function PluginsMarketplaceView() {
               插件
             </h1>
             <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
-              连接插件，让 {runtimeConfig?.agentName || 'Voxy'} 在你的各类 DCC 与研发工具中协同工作
+              连接插件，让 {runtimeConfig?.agentName || BUDDY_NAME} 在你的各类 DCC 与研发工具中协同工作
             </p>
           </div>
 

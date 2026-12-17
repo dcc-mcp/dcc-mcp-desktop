@@ -245,7 +245,7 @@ pub fn start_call(
             json!({
                 "clientInfo": {
                     "name": "dcc-mcp-desktop",
-                    "title": "dcc-mcp Desktop",
+                    "title": "DCC Buddy",
                     "version": env!("CARGO_PKG_VERSION"),
                 },
                 "capabilities": { "experimentalApi": true, "requestAttestation": false },
