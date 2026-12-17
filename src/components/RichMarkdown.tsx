@@ -41,7 +41,19 @@ import {
   embeddedBrowserAction,
   LIVE_BRIDGE_HTTP,
   openExternalUrl,
+  openPathInOs,
+  revealPathInExplorer,
 } from '../api/workbenchCommands';
+import { cuemeshClient } from '../api/cuemeshClient';
+import {
+  AgentActionLinkChip,
+  AgentActionLinkMenu,
+  AgentCommandConfirmDialog,
+  DEFAULT_AGENT_LINK_REGISTRY,
+  type AgentLinkContextAction,
+  type AgentLinkHostCapabilities,
+  type ParsedAgentActionLink,
+} from '@auroraview/agent-ui/link-protocol';
 import { parseRichRefUri } from '../lib/richRefs';
 import { parseFileReference, safeMarkdownUrlTransform } from '../lib/fileUri';
 import { FileReferenceChip } from './ui/WorkspacePrimitives';
@@ -70,6 +82,8 @@ export interface RichMarkdownProps {
   onPinImageToBrowser?: (imageUrl: string, title?: string) => void;
   onQuoteImageToChat?: (imageUrl: string, label?: string) => void;
   onSelectAgUiChoice?: (value: string, mode?: 'send' | 'draft') => void;
+  onRunCommand?: (command: string, link: ParsedAgentActionLink) => void;
+  onStartTeachingFlow?: (flowId: string, params?: Readonly<Record<string, string>>) => void;
 }
 
 export interface LinkContextMenuState {
@@ -731,6 +745,181 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   useLayoutEffect(() => { cbRef.current = props; }, [props]);
 
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
+  const [actionMenu, setActionMenu] = useState<{
+    x: number;
+    y: number;
+    link: ParsedAgentActionLink;
+    actions: AgentLinkContextAction[];
+  } | null>(null);
+  const [confirmCmdLink, setConfirmCmdLink] = useState<ParsedAgentActionLink | null>(null);
+
+  const linkHost = useMemo<AgentLinkHostCapabilities>(
+    () => ({
+      onOpenFile: (fp) => cbRef.current.onOpenFile?.(fp),
+      onRevealFile: async (fp) => {
+        try {
+          await revealPathInExplorer(fp);
+        } catch {
+          useWorkbenchStore.getState().showToast('无法在资源管理器中定位该路径');
+        }
+      },
+      onOpenFileExternal: async (fp) => {
+        try {
+          await openPathInOs(fp);
+        } catch {
+          useWorkbenchStore.getState().showToast('无法使用系统默认应用打开');
+        }
+      },
+      onCopyPath: async (fp) => {
+        await navigator.clipboard.writeText(fp).catch(() => undefined);
+        useWorkbenchStore.getState().showToast('已复制路径');
+      },
+      onCopyFileContent: async (fp) => {
+        try {
+          const loaded = await cuemeshClient.readWorkspaceFile(fp);
+          if (typeof loaded?.content === 'string') {
+            await navigator.clipboard.writeText(loaded.content);
+            useWorkbenchStore.getState().showToast('已复制文件内容');
+          } else {
+            useWorkbenchStore.getState().showToast('该文件不支持纯文本复制');
+          }
+        } catch {
+          useWorkbenchStore.getState().showToast('读取文件内容失败');
+        }
+      },
+      onExecuteCommand: (lnk) => {
+        const cmd = lnk.command || lnk.target;
+        if (cbRef.current.onRunCommand) {
+          cbRef.current.onRunCommand(cmd, lnk);
+          return;
+        }
+        if (cbRef.current.onSelectAgUiChoice) {
+          cbRef.current.onSelectAgUiChoice(
+            `请帮我执行以下命令并汇报结果：\n\`\`\`sh\n${cmd}\n\`\`\``,
+            'send',
+          );
+          return;
+        }
+        void navigator.clipboard.writeText(cmd).catch(() => undefined);
+        useWorkbenchStore.getState().showToast('已复制命令到剪贴板');
+      },
+      onSendCommandToAgent: (lnk) => {
+        const cmd = lnk.command || lnk.target;
+        if (cbRef.current.onSelectAgUiChoice) {
+          cbRef.current.onSelectAgUiChoice(
+            `请检查并在安全的前提下运行：\`${cmd}\``,
+            'draft',
+          );
+        } else {
+          void navigator.clipboard.writeText(cmd).catch(() => undefined);
+          useWorkbenchStore.getState().showToast('已复制命令');
+        }
+      },
+      onCopyCommand: async (cmd) => {
+        await navigator.clipboard.writeText(cmd).catch(() => undefined);
+        useWorkbenchStore.getState().showToast('已复制命令');
+      },
+      onOpenWebInApp: (url, lbl) => cbRef.current.onOpenWebLink?.(url, lbl),
+      onOpenWebExternal: (url) => openExternalUrl(url),
+      onDccAction: (lnk) => cbRef.current.onDccDeepLink?.(lnk.rawUri),
+      onNavigateApp: (route) => {
+        const key = route.split('/')[0]?.toLowerCase() || '';
+        const store = useWorkbenchStore.getState();
+        if (key === 'work' || key === 'tasks' || key === 'issues') store.setRailView('work');
+        else if (key === 'feed') store.setRailView('feed');
+        else if (key === 'files' || key === 'library') store.setRailView('files');
+        else if (key === 'plugins') store.setRailView('plugins');
+        else if (key === 'settings') store.setRailView('settings');
+        else if (key === 'memory') store.setRailView('memory');
+        else if (key === 'agents') store.setRailView('agents');
+        else if (key === 'automations') store.setRailView('automations');
+        else if (key === 'assay' || key === 'observability') store.setRailView('assay');
+        else if (key === 'teaching' || key === 'teach') {
+          window.dispatchEvent(
+            new CustomEvent('dcc:start-teaching-flow', {
+              detail: { flowId: route.split('/')[1] || 'workbench-tour' },
+            }),
+          );
+        } else {
+          store.setRailView('home');
+        }
+      },
+      onOpenIssue: () => {
+        useWorkbenchStore.getState().setRailView('work');
+      },
+      onStartTeaching: (flowId, params, lnk) => {
+        if (cbRef.current.onStartTeachingFlow) {
+          cbRef.current.onStartTeachingFlow(flowId, params);
+        }
+        window.dispatchEvent(
+          new CustomEvent('dcc:start-teaching-flow', {
+            detail: { flowId: flowId || 'workbench-tour', params, label: lnk.label },
+          }),
+        );
+      },
+      onQuoteToChat: (lnk) => {
+        const quote = lnk.filePath ? `@${lnk.filePath} ` : `${lnk.rawUri} `;
+        cbRef.current.onSelectAgUiChoice?.(quote, 'draft');
+      },
+      onCopyUri: async (uri) => {
+        await navigator.clipboard.writeText(uri).catch(() => undefined);
+        useWorkbenchStore.getState().showToast('已复制链接');
+      },
+    }),
+    [],
+  );
+
+  const openFileActionMenu = useMemo(
+    () => (e: React.MouseEvent, filePath: string, displayLabel: string) => {
+      const parsed = DEFAULT_AGENT_LINK_REGISTRY.parse(
+        /^[a-z][a-z0-9+.-]*:/i.test(filePath) ? filePath : `file:///${filePath.replace(/^\/+/, '')}`,
+        displayLabel,
+      );
+      if (!parsed) return;
+      const localizedActions: AgentLinkContextAction[] = [
+        {
+          id: 'open-file',
+          label: '打开文件',
+          group: 'primary',
+          onSelect: () => linkHost.onOpenFile?.(filePath, parsed),
+        },
+        {
+          id: 'reveal-file',
+          label: '在资源管理器中打开',
+          group: 'primary',
+          onSelect: () => linkHost.onRevealFile?.(filePath, parsed),
+        },
+        {
+          id: 'open-external',
+          label: '用系统默认应用打开',
+          group: 'primary',
+          onSelect: () => linkHost.onOpenFileExternal?.(filePath, parsed),
+        },
+        {
+          id: 'copy-path',
+          label: '复制路径',
+          group: 'secondary',
+          onSelect: () => linkHost.onCopyPath?.(filePath, parsed),
+        },
+        {
+          id: 'copy-content',
+          label: '复制文件内容',
+          group: 'secondary',
+          onSelect: () => linkHost.onCopyFileContent?.(filePath, parsed),
+        },
+        {
+          id: 'quote-chat',
+          label: '引用到对话',
+          group: 'secondary',
+          onSelect: () => linkHost.onQuoteToChat?.(parsed),
+        },
+      ];
+      e.preventDefault();
+      e.stopPropagation();
+      setActionMenu({ x: e.clientX, y: e.clientY, link: parsed, actions: localizedActions });
+    },
+    [linkHost],
+  );
 
   const normalizedContent = useMemo(
     () =>
@@ -821,6 +1010,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             <FileReferenceChip
               fileRef={parsedInlineFile}
               onOpen={(cleanPath) => cbRef.current.onOpenFile?.(cleanPath)}
+              onContextMenu={(e, ref) => openFileActionMenu(e, ref.path, ref.basename || ref.path)}
             />
           );
         }
@@ -848,6 +1038,21 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
             );
           }
           if (target === null) return <span>{children}</span>;
+        }
+
+        // Extensible action-link protocols (`cmd://`, `exec://`, `app://`, `issue://`, `pr://`, `teach://`, and custom registered schemes)
+        if (/^(?:cmd|exec|app|issue|pr|teach):/i.test(cleanHref) && !/[<>]/.test(cleanHref)) {
+          return (
+            <AgentActionLinkChip
+              uri={cleanHref}
+              label={textLabel || undefined}
+              host={linkHost}
+              onRequestConfirm={(lnk) => setConfirmCmdLink(lnk)}
+              onOpenContextMenu={(e, lnk, actions) =>
+                setActionMenu({ x: e.clientX, y: e.clientY, link: lnk, actions })
+              }
+            />
+          );
         }
 
         // Canonical Rich Reference deep-link pills (`web-el://`, `region://`, `skill://`, `mcp-app://`, `plugin://`, `thread://`)
@@ -994,6 +1199,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
                   : undefined
               }
               onOpen={(cleanPath) => cbRef.current.onOpenFile?.(cleanPath)}
+              onContextMenu={(e, ref) =>
+                openFileActionMenu(e, ref.path, textLabel || ref.basename || ref.path)
+              }
             />
           );
         }
@@ -1267,7 +1475,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         return <del className="text-[var(--dcc-muted)] line-through">{children}</del>;
       },
     }),
-    [openImageLabel, canOpenImage],
+    [openImageLabel, canOpenImage, linkHost, openFileActionMenu],
   );
 
   if (!content && !pictures?.length) return null;
@@ -1286,6 +1494,36 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         onClose={() => setCtxMenu(null)}
         onOpenInContainer={onOpenWebLink}
       />
+
+      {actionMenu && (
+        <AgentActionLinkMenu
+          open
+          x={actionMenu.x}
+          y={actionMenu.y}
+          link={actionMenu.link}
+          actions={actionMenu.actions}
+          onClose={() => setActionMenu(null)}
+        />
+      )}
+
+      {confirmCmdLink && (
+        <AgentCommandConfirmDialog
+          link={confirmCmdLink}
+          labels={{
+            title: '确认执行命令',
+            cwdLabel: '工作目录',
+            confirmRun: '确认执行',
+            askAgent: '交给 Agent 执行',
+            copyCommand: '复制命令',
+            copied: '已复制',
+            cancel: '取消',
+          }}
+          onConfirm={(lnk) => linkHost.onExecuteCommand?.(lnk)}
+          onAskAgent={(lnk) => linkHost.onSendCommandToAgent?.(lnk)}
+          onCopy={(cmd) => linkHost.onCopyCommand?.(cmd, confirmCmdLink)}
+          onClose={() => setConfirmCmdLink(null)}
+        />
+      )}
 
       {Boolean(pictures?.length) && <RenderGallery pictures={pictures}
         onZoomImage={onZoomImage} onPinImageToBrowser={onPinImageToBrowser}

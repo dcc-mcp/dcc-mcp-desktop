@@ -115,6 +115,7 @@ export interface FileReferenceChipProps {
   displayOverride?: string;
   titleOverride?: string;
   onOpen: (cleanPath: string, ref: ParsedFileRef) => void;
+  onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>, ref: ParsedFileRef) => void;
   className?: string;
 }
 
@@ -128,6 +129,7 @@ export const FileReferenceChip = memo(function FileReferenceChip({
   displayOverride,
   titleOverride,
   onOpen,
+  onContextMenu,
   className = '',
 }: FileReferenceChipProps) {
   const { label, lineBadge } = formatFileChipDisplay(fileRef);
@@ -161,6 +163,7 @@ export const FileReferenceChip = memo(function FileReferenceChip({
     <button
       type="button"
       onClick={() => onOpen(fileRef.path, fileRef)}
+      onContextMenu={onContextMenu ? (e) => onContextMenu(e, fileRef) : undefined}
       title={titleOverride || `${fileRef.path}${lineBadge ? ` (${lineBadge})` : ''}\n${actionHint}`}
       className={`mx-0.5 inline-flex max-w-full items-center gap-1 rounded-[6px] border border-[var(--dcc-divider)] bg-[var(--dcc-code-pill)] px-1.5 py-0.5 align-baseline font-mono-tabular text-[12.2px] leading-[1.45] text-[var(--dcc-file-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)] ${className}`}
     >

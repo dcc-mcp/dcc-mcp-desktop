@@ -1104,6 +1104,24 @@ export async function openExternalUrl(url: string): Promise<void> {
   window.open(normalized, '_blank', 'noopener,noreferrer');
 }
 
+export async function revealPathInExplorer(path: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('reveal_path_in_explorer', { path });
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard) {
+    await navigator.clipboard.writeText(path).catch(() => undefined);
+  }
+}
+
+export async function openPathInOs(path: string): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>('open_path_in_os', { path });
+  }
+  if (typeof navigator !== 'undefined' && navigator.clipboard) {
+    await navigator.clipboard.writeText(path).catch(() => undefined);
+  }
+}
+
 export async function openMainWindow(route?: string): Promise<void> {
   if (isTauriRuntime()) {
     return invoke<void>('open_main_window', { route: route ?? null });
