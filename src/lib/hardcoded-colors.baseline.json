@@ -57,7 +57,6 @@
   "windows/main/cuemesh/WorkBuddyHttpAuth.css": 74,
   "windows/main/cuemesh/WorkBuddyLocalConnection.tsx": 2,
   "windows/main/cuemesh/workbench.css": 110,
-  "windows/main/integrations/WeComBindingPanel.tsx": 8,
   "windows/main/plugins/GatewayCenterPluginPanel.tsx": 18,
   "windows/main/settings/CloudRelayTunnelSection.tsx": 11,
   "windows/main/settings/DccMcpBindingCard.tsx": 3,

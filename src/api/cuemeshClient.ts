@@ -1741,11 +1741,42 @@ export class CueMeshClient {
   // ============================================================================
 
   async listPlugins(): Promise<StudioPluginEntry[]> {
+    const builtinGithubPlugin: StudioPluginEntry = {
+      id: 'github',
+      name: 'GitHub & Code Review',
+      publisher: 'CueMesh',
+      category: 'dev',
+      version: '1.0.0',
+      iconBg: '#18181b',
+      iconFg: '#fafafa',
+      monogram: 'GH',
+      isBuiltInDefault: true,
+      installed: true,
+      enabled: true,
+      transport: 'streamable-http',
+      endpoint: `${this.baseUrl}/api/v1/personal/voxy-lead/github`,
+      authType: 'bearer',
+      repoUrl: 'https://github.com',
+      summaryZh: '通过 CueMesh 一键创建 GitHub App、自有 Token 或 gh CLI 连接账号，驱动代码审查与 PR 自动巡检',
+      summaryEn: 'Connect GitHub via CueMesh App Manifest, Device Flow, PAT, or gh CLI for Code Review & PR automation',
+      summaryJa: 'CueMesh経由でGitHub App/PAT/gh CLIを接続し、コードレビューとPR自動化を実現',
+      mcpServers: ['cuemesh-github'],
+      bundledSkills: ['code-review', 'pr-demo-video', 'stagecut'],
+      configKeyLabel: 'GitHub Token / App',
+      configuredSecretMasked: '',
+      boundAgentIds: ['voxy-lead'],
+      runtimeStatus: 'ready',
+      runtimeDetail: `${this.baseUrl}/api/v1/personal/voxy-lead/github`,
+    };
     try {
       const resp = await fetch(`${this.studioBridgeUrl}/api/plugins`);
       if (resp.ok) {
         const body = (await resp.json()) as { plugins?: StudioPluginEntry[] };
-        if (Array.isArray(body.plugins)) return body.plugins;
+        if (Array.isArray(body.plugins)) {
+          return body.plugins.some((p) => p.id === 'github')
+            ? body.plugins
+            : [...body.plugins, builtinGithubPlugin];
+        }
       }
     } catch {
       // Fall back to native CueMesh /api/v1/plugins/installed
@@ -1778,6 +1809,7 @@ export class CueMeshClient {
         runtimeStatus: 'live',
         runtimeDetail: 'http://127.0.0.1:9765/mcp',
       },
+      builtinGithubPlugin,
       {
         id: 'cuemesh-magpie-artifacts',
         name: 'Magpie Interactive Artifacts',

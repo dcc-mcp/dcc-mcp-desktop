@@ -29,6 +29,7 @@ import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ImBotPlatform } from '../../types/workbench';
 import { SHARED_IM_CHANNEL_PLATFORMS } from '../../utils/feedManager';
 import { WeComBindingPanel } from './integrations/WeComBindingPanel';
+import { WeChatBindingPanel } from './integrations/WeChatBindingPanel';
 
 const PLATFORM_SHORT: Record<ImBotPlatform, string> = {
   feishu: '飞书',
@@ -743,25 +744,37 @@ export function AgentBotBindingDrawer() {
               {t('bots.addChannelHeader')}
             </div>
 
-            <div className="grid grid-cols-5 gap-1.5">
-              {SHARED_IM_CHANNEL_PLATFORMS.map((pf) => (
-                <button
-                  key={pf.id}
-                  type="button"
-                  onClick={() => setPlatform(pf.id)}
-                  className={`rounded-[8px] border py-1.5 text-[11.5px] transition-colors ${
-                    platform === pf.id
-                      ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                      : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-                  }`}
-                >
-                  {PLATFORM_SHORT[pf.id]}
-                </button>
-              ))}
+            <div className="space-y-1.5">
+              <div className="grid grid-cols-5 gap-1.5">
+                {SHARED_IM_CHANNEL_PLATFORMS.map((pf) => (
+                  <button
+                    key={pf.id}
+                    type="button"
+                    data-testid={`bot-channel-tab-${pf.id}`}
+                    onClick={() => setPlatform(pf.id)}
+                    className={`rounded-[8px] border py-1.5 text-[11.5px] transition-colors ${
+                      platform === pf.id
+                        ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                        : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
+                    }`}
+                  >
+                    {PLATFORM_SHORT[pf.id]}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between text-[10.5px] text-[var(--dcc-muted)]">
+                <span>
+                  {platform === 'wecom' || platform === 'wechat'
+                    ? '双向长连接 / 官方扫码通道（由 CueMesh 实时托管收发）'
+                    : '群机器人 Webhook / HTTP 回调通道（单向推送与 Ingress 接入）'}
+                </span>
+              </div>
             </div>
 
             {platform === 'wecom' ? (
               <WeComBindingPanel agentId={botDrawerAgentId} agentName={agentName} />
+            ) : platform === 'wechat' ? (
+              <WeChatBindingPanel agentId={botDrawerAgentId} agentName={agentName} />
             ) : (
               <form onSubmit={(e) => void handleSave(e)} className="space-y-3">
                 <label className="block space-y-1 text-[11.5px]">

@@ -1076,13 +1076,16 @@ query($owner: String!, $name: String!, $number: Int!, $after: String!) {
 }
 
 fn fetch_live_prs_via_gh(orgs: &[String]) -> Result<Value, String> {
-    let org_query = orgs
-        .iter()
-        .map(|o| format!("org:{o}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let open_q = format!("is:pr is:open archived:false {org_query} sort:updated-desc");
-    let merged_q = format!("is:pr is:merged archived:false {org_query} sort:updated-desc");
+    let scope_qualifier = if orgs.is_empty() {
+        "involves:@me".to_string()
+    } else {
+        orgs.iter()
+            .map(|o| format!("org:{o}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let open_q = format!("is:pr is:open archived:false {scope_qualifier} sort:updated-desc");
+    let merged_q = format!("is:pr is:merged archived:false {scope_qualifier} sort:updated-desc");
 
     let graphql = r#"
 query($openQ: String!, $mergedQ: String!) {
@@ -1237,14 +1240,7 @@ pub async fn get_live_pr_statuses(
                     .filter(|s| !s.is_empty())
                     .collect()
             })
-            .filter(|v: &Vec<String>| !v.is_empty())
-            .unwrap_or_else(|| {
-                vec![
-                    "dcc-mcp".to_string(),
-                    "try-auroraview".to_string(),
-                    "vx-org".to_string(),
-                ]
-            })
+            .unwrap_or_default()
     });
 
     tauri::async_runtime::spawn_blocking(move || {

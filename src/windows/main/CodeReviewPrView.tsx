@@ -28,10 +28,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { fetchLivePrStatuses, formatRelativeIso } from '../../api/assayClient';
+import { mergeGitHubPr, submitGitHubPrReview } from '../../api/ecosystemClient';
 import { openExternalUrl } from '../../api/workbenchCommands';
 import { PrStatusIcon, PrStatusPill } from '../../components/assay/PrStatusPill';
 import { RichMarkdown } from '../../components/RichMarkdown';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
+import { GitHubConnectionCard } from './integrations/GitHubConnectionCard';
 import {
   loadPrActionHooks,
   renderPrHookPrompt,
@@ -82,7 +84,16 @@ export function CodeReviewPrView() {
   const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
   const reviewMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [mergeMenuOpen, setMergeMenuOpen] = useState(false);
+  const mergeMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [askDraft, setAskDraft] = useState('');
+  const [githubSetupOpen, setGithubSetupOpen] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [inlineReviewOpen, setInlineReviewOpen] = useState(false);
+  const [reviewEvent, setReviewEvent] = useState<'APPROVE' | 'COMMENT' | 'REQUEST_CHANGES'>('COMMENT');
+  const [reviewBody, setReviewBody] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
+  const [mergingPr, setMergingPr] = useState(false);
+  const [confirmMergeMethod, setConfirmMergeMethod] = useState<'squash' | 'merge' | 'rebase' | null>(null);
 
   // Local UI-only preview overrides so users can preview Codex's green Open -> purple Merged transition safely
   const [simulatedMergedIds, setSimulatedMergedIds] = useState<Record<string, boolean>>({});
@@ -94,10 +105,11 @@ export function CodeReviewPrView() {
   const loadPrs = useCallback(async (force = false) => {
     try {
       if (force) setRefreshing(true);
+      setLoadError(null);
       const data = await fetchLivePrStatuses({ forceRefresh: force });
       setPrResponse(data);
-    } catch {
-      // Keep prior PR list if GitHub API transiently fails
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'GitHub PR 同步失败');
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -207,6 +219,54 @@ export function CodeReviewPrView() {
     await navigator.clipboard.writeText(pr.url).catch(() => undefined);
     showToast(`已复制 PR 链接：${pr.repo}#${pr.number}`);
   };
+
+  const handleSubmitRealReview = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    if (!selectedPr) return;
+    setSubmittingReview(true);
+    try {
+      await submitGitHubPrReview('voxy-lead', {
+        repo: selectedPr.repo,
+        number: selectedPr.number,
+        event: reviewEvent,
+        body: reviewBody.trim(),
+      });
+      setInlineReviewOpen(false);
+      setReviewBody('');
+      showToast(`已提交 ${reviewEvent} 审查至 ${selectedPr.repo}#${selectedPr.number}`);
+      await loadPrs(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '提交 GitHub 审查失败');
+    } finally {
+      setSubmittingReview(false);
+    }
+  };
+
+  const handleRealMerge = async (pr: LivePrItem, method: 'squash' | 'merge' | 'rebase') => {
+    setMergingPr(true);
+    try {
+      await mergeGitHubPr('voxy-lead', {
+        repo: pr.repo,
+        number: pr.number,
+        merge_method: method,
+      });
+      setMergeMenuOpen(false);
+      setConfirmMergeMethod(null);
+      setRecentlyMergedId(pr.id);
+      showToast(`已在 GitHub 合并 ${pr.repo}#${pr.number} (${method})`);
+      await loadPrs(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'GitHub 合并失败');
+    } finally {
+      setMergingPr(false);
+    }
+  };
+
+  const isGitHubDisconnected =
+    !loading &&
+    (prResponse?.connected === false ||
+      Boolean(prResponse?.auth_error) ||
+      (Boolean(loadError) && effectivePrs.length === 0));
 
   const handleAskPrQuestion = (ev: React.FormEvent) => {
     ev.preventDefault();
@@ -322,7 +382,36 @@ export function CodeReviewPrView() {
           </div>
         </div>
 
-        <div className="px-3 pb-2.5">
+        <div className="space-y-2 px-3 pb-2.5">
+          <button
+            type="button"
+            data-testid="codex-pr-github-connect-pill"
+            onClick={() => setGithubSetupOpen((v) => !v)}
+            className={`flex w-full items-center justify-between gap-2 rounded-[8px] border px-2.5 py-1.5 text-[11px] transition-colors ${
+              isGitHubDisconnected
+                ? 'border-[var(--dcc-pr-warn-border)] bg-[var(--dcc-pr-warn-bg)] text-[var(--dcc-text)] hover:opacity-90'
+                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-1.5 truncate">
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  isGitHubDisconnected ? 'bg-[var(--dcc-pr-warn)]' : 'bg-[var(--dcc-pr-ready)]'
+                }`}
+              />
+              <span className="truncate font-medium">
+                {isGitHubDisconnected
+                  ? '连接 GitHub 账号与自动化'
+                  : prResponse?.login
+                    ? `GitHub · @${prResponse.login}`
+                    : 'GitHub 已连接'}
+              </span>
+            </span>
+            <span className="shrink-0 text-[10px] text-[var(--dcc-muted)]">
+              {githubSetupOpen ? '收起' : isGitHubDisconnected ? '去配置' : '范围/设置'}
+            </span>
+          </button>
+
           <div className="relative">
             <Search
               size={12.5}
@@ -485,6 +574,23 @@ export function CodeReviewPrView() {
                     <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
                       PR 快捷动作
                     </div>
+                    <button
+                      type="button"
+                      data-testid="codex-pr-open-inline-review"
+                      onClick={() => {
+                        setReviewMenuOpen(false);
+                        setInlineReviewOpen(true);
+                      }}
+                      className="flex w-full items-start justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--dcc-hover)]"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-medium text-[var(--dcc-text)]">提交真实 GitHub 审查</div>
+                        <div className="text-[10px] text-[var(--dcc-muted)]">
+                          Approve / Comment / Request Changes
+                        </div>
+                      </div>
+                      <CheckCircle2 size={12.5} className="mt-0.5 shrink-0 text-[var(--dcc-pr-ready-fg)]" />
+                    </button>
                     {menuHooks.map((hk) => (
                       <button
                         key={hk.id}
@@ -513,15 +619,18 @@ export function CodeReviewPrView() {
                 </AnchoredPopover>
               </div>
 
-              {/* Primary Merge / Transition Button (Codex style pill!) */}
+              {/* Primary Merge / Transition Button (Real GitHub Merge + Safe Confirm) */}
               <div className="relative">
                 <button
+                  ref={mergeMenuBtnRef}
                   type="button"
                   data-testid="codex-pr-merge-btn"
                   onClick={() => {
-                    if (selectedPr.raw_state === 'OPEN' || simulatedMergedIds[selectedPr.id]) {
+                    if (simulatedMergedIds[selectedPr.id]) {
                       handleToggleMergePreview(selectedPr);
-                    } else {
+                    } else if (selectedPr.raw_state === 'OPEN') {
+                      setReviewMenuOpen(false);
+                      setConfirmMergeMethod(null);
                       setMergeMenuOpen((v) => !v);
                     }
                   }}
@@ -529,7 +638,7 @@ export function CodeReviewPrView() {
                     simulatedMergedIds[selectedPr.id]
                       ? '还原为实时 Open（绿色）状态'
                       : selectedPr.raw_state === 'OPEN'
-                        ? '本地预览 Codex 绿 Open → 紫 Merged 合并动效（不实际合并 GitHub）'
+                        ? '选择合并方式（Squash / Merge / Rebase）或预览状态流转'
                         : '该 PR 已在 GitHub 合并'
                   }
                   className={`inline-flex h-[28px] items-center gap-1.5 rounded-full px-3 text-[12px] font-medium transition-all duration-500 ${
@@ -550,6 +659,82 @@ export function CodeReviewPrView() {
                     </>
                   )}
                 </button>
+
+                <AnchoredPopover
+                  open={mergeMenuOpen && selectedPr.raw_state === 'OPEN'}
+                  onClose={() => {
+                    setMergeMenuOpen(false);
+                    setConfirmMergeMethod(null);
+                  }}
+                  anchorRef={mergeMenuBtnRef}
+                  side="bottom"
+                  align="end"
+                  estimatedWidth={256}
+                  estimatedHeight={210}
+                  dataTestId="codex-pr-merge-menu"
+                  className="w-[256px] rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                >
+                  {confirmMergeMethod ? (
+                    <div className="space-y-2.5 p-1">
+                      <div className="font-semibold text-[var(--dcc-text)]">
+                        确认合并 {selectedPr.repo}#{selectedPr.number}？
+                      </div>
+                      <p className="text-[11px] text-[var(--dcc-muted)]">
+                        将通过 CueMesh 调用 GitHub API 以 <code>{confirmMergeMethod}</code> 方式正式合并到{' '}
+                        <code>{selectedPr.base_ref || 'main'}</code>。
+                      </p>
+                      <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmMergeMethod(null)}
+                          className="rounded-[7px] border border-[var(--dcc-card-border)] px-2.5 py-1 text-[11.5px] text-[var(--dcc-secondary)]"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          disabled={mergingPr}
+                          onClick={() => void handleRealMerge(selectedPr, confirmMergeMethod)}
+                          className="inline-flex items-center gap-1 rounded-[7px] bg-[var(--dcc-ink-btn)] px-3 py-1 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] disabled:opacity-50"
+                        >
+                          {mergingPr && <Loader2 size={11} className="animate-spin" />}
+                          <span>确认合并</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+                        GitHub 真实合并
+                      </div>
+                      {(
+                        [
+                          { id: 'squash' as const, label: 'Squash and merge（推荐）' },
+                          { id: 'merge' as const, label: 'Create a merge commit' },
+                          { id: 'rebase' as const, label: 'Rebase and merge' },
+                        ] as const
+                      ).map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => setConfirmMergeMethod(m.id)}
+                          className="flex w-full items-center justify-between rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                        >
+                          <span>{m.label}</span>
+                          <GitMerge size={12} className="text-[var(--dcc-muted)]" />
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => handleToggleMergePreview(selectedPr)}
+                        className="mt-1 flex w-full items-center gap-1.5 border-t border-[var(--dcc-divider)] px-2.5 pb-1 pt-2 text-[11px] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                      >
+                        <RotateCcw size={11} />
+                        <span>仅本地预览合并动效（不提交 GitHub）</span>
+                      </button>
+                    </div>
+                  )}
+                </AnchoredPopover>
               </div>
             </div>
           </header>
@@ -560,6 +745,93 @@ export function CodeReviewPrView() {
             <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
               <div className="flex-1 overflow-y-auto px-6 pb-24 pt-6 sm:px-9">
                 <div className="mx-auto max-w-[760px] space-y-5">
+                  {/* Inline GitHub Connection & Scope Drawer when user clicked top pill */}
+                  {githubSetupOpen && (
+                    <GitHubConnectionCard
+                      agentId="voxy-lead"
+                      compact
+                      onConnected={() => {
+                        setGithubSetupOpen(false);
+                        void loadPrs(true);
+                      }}
+                      onConfigSaved={() => {
+                        setGithubSetupOpen(false);
+                        void loadPrs(true);
+                      }}
+                    />
+                  )}
+
+                  {/* Inline Real GitHub Review Composer */}
+                  {inlineReviewOpen && (
+                    <form
+                      onSubmit={(e) => void handleSubmitRealReview(e)}
+                      className="space-y-2.5 rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-3.5 text-[12px]"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[var(--dcc-text)]">
+                          提交 GitHub 审查 · {selectedPr.repo}#{selectedPr.number}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setInlineReviewOpen(false)}
+                          className="text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                        >
+                          <X size={13} />
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(
+                          [
+                            { id: 'APPROVE' as const, label: 'Approve（通过）' },
+                            { id: 'COMMENT' as const, label: 'Comment（评论）' },
+                            { id: 'REQUEST_CHANGES' as const, label: 'Request Changes（需修改）' },
+                          ] as const
+                        ).map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setReviewEvent(opt.id)}
+                            className={`rounded-[7px] border px-2.5 py-1 text-[11.5px] ${
+                              reviewEvent === opt.id
+                                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                                : 'border-[var(--dcc-card-border)] text-[var(--dcc-muted)]'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <textarea
+                        rows={3}
+                        value={reviewBody}
+                        onChange={(e) => setReviewBody(e.target.value)}
+                        placeholder={
+                          reviewEvent === 'APPROVE'
+                            ? '可选：补充通过说明（如 LGTM）…'
+                            : '输入代码审查意见…'
+                        }
+                        required={reviewEvent !== 'APPROVE'}
+                        className="w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-2.5 text-[12px] text-[var(--dcc-text)]"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setInlineReviewOpen(false)}
+                          className="rounded-[7px] border border-[var(--dcc-card-border)] px-3 py-1 text-[11.5px] text-[var(--dcc-secondary)]"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={submittingReview}
+                          className="inline-flex items-center gap-1 rounded-[7px] bg-[var(--dcc-ink-btn)] px-3.5 py-1 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] disabled:opacity-50"
+                        >
+                          {submittingReview && <Loader2 size={11.5} className="animate-spin" />}
+                          <span>提交审查</span>
+                        </button>
+                      </div>
+                    </form>
+                  )}
                   {/* PR Status Pill + Repo/Number */}
                   <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center gap-2.5">
@@ -950,9 +1222,40 @@ export function CodeReviewPrView() {
           </div>
         </div>
       ) : (
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 text-[12.5px] text-[var(--dcc-muted)]">
-          <GitPullRequest size={24} className="opacity-50" />
-          <span>请选择左侧 Pull Request 开始代码审查</span>
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-start overflow-y-auto px-6 py-8">
+          {isGitHubDisconnected || githubSetupOpen ? (
+            <div className="w-full max-w-[680px] space-y-3">
+              {loadError && !prResponse?.auth_error && (
+                <div className="rounded-[10px] border border-[var(--dcc-pr-warn-border)] bg-[var(--dcc-pr-warn-bg)] px-3.5 py-2 text-[12px] text-[var(--dcc-secondary)]">
+                  PR 列表同步提示：{loadError}
+                </div>
+              )}
+              <GitHubConnectionCard
+                agentId="voxy-lead"
+                onConnected={() => {
+                  setGithubSetupOpen(false);
+                  void loadPrs(true);
+                }}
+                onConfigSaved={() => {
+                  setGithubSetupOpen(false);
+                  void loadPrs(true);
+                }}
+              />
+            </div>
+          ) : (
+            <div className="my-auto flex flex-col items-center justify-center gap-3 text-center text-[12.5px] text-[var(--dcc-muted)]">
+              <GitPullRequest size={26} className="opacity-50" />
+              <div>当前同步范围内暂无待审查的 Pull Request</div>
+              <button
+                type="button"
+                onClick={() => setGithubSetupOpen(true)}
+                className="inline-flex h-[30px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-[12px] text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
+              >
+                <GitBranch size={12.5} />
+                <span>调整 GitHub 关注组织 / 仓库范围</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
     </div>

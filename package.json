@@ -14,6 +14,7 @@
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
     "i18n:check": "node scripts/check-locales.mjs",
+    "check:hooks": "node scripts/check-hooks.mjs",
     "audit:ui": "node scripts/ai-ui-audit.mjs",
     "test:chaos": "node scripts/bombadil-chaos-verify.mjs --serve-dist --steps 45 --resize",
     "test:chaos:deep": "node scripts/bombadil-chaos-verify.mjs --serve-dist --steps 120 --resize --fault-rate 0.08"

@@ -197,6 +197,14 @@ export interface PrActionHookConfig {
 export interface LivePrStatusResponse {
   generated_at: string;
   source: string;
+  connected?: boolean;
+  auth_source?: string;
+  auth_error?: string | null;
+  login?: string | null;
+  pr_scope?: string;
+  gh_cli_installed?: boolean;
+  client_id_configured?: boolean;
+  pat_create_url?: string;
   orgs: string[];
   items: LivePrItem[];
 }

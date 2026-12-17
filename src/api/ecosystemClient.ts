@@ -11,6 +11,7 @@ import type {
   EcosystemUpdateCheckReport,
 } from './tauriCommands';
 import type {
+  BeginWechatScanResponse,
   BeginWecomScanResponse,
   DccMcpBindingPolicy,
   DccMcpBindingSnapshot,
@@ -19,11 +20,22 @@ import type {
   EcosystemHotUpdateTier,
   EcosystemUpdatePolicy,
   EcosystemUpgradeResult,
+  GitHubAppManifestPrepareResponse,
+  GitHubDeviceFlowBeginResponse,
+  GitHubDeviceFlowPollResponse,
+  GitHubStatusResponse,
+  GitHubWatchDeltaResponse,
+  ListWechatInstallationsPayload,
   ListWecomInstallationsPayload,
   RegisterWecomByoPayload,
+  UpdateGitHubConfigPayload,
+  WechatInstallation,
+  WechatScanStatusResponse,
   WecomInstallation,
+  WecomProbeResult,
   WecomScanStatusResponse,
 } from '../types/ecosystem';
+import type { LivePrStatusResponse } from '../types/assay';
 import {
   isTauriRuntime,
   listMarketplaceSources,
@@ -122,13 +134,41 @@ export async function confirmWecomScanSession(
 export async function registerWecomByo(
   agentId: string,
   payload: RegisterWecomByoPayload,
-): Promise<{ ok: boolean; installation: WecomInstallation }> {
-  return fetchJsonWithBridgeFallback<{ ok: boolean; installation: WecomInstallation }>(
+): Promise<{ ok: boolean; installation: WecomInstallation; probe?: WecomProbeResult | null }> {
+  return fetchJsonWithBridgeFallback<{
+    ok: boolean;
+    installation: WecomInstallation;
+    probe?: WecomProbeResult | null;
+  }>(
     `/api/v1/personal/${encodeURIComponent(agentId)}/wecom/byo`,
     {
       method: 'POST',
       body: JSON.stringify(payload),
     },
+  );
+}
+
+export async function probeWecomCredentials(
+  agentId: string,
+  bot_id: string,
+  secret: string,
+): Promise<WecomProbeResult> {
+  return fetchJsonWithBridgeFallback<WecomProbeResult>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wecom/probe`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ bot_id, secret }),
+    },
+  );
+}
+
+export async function reconnectWecomInstallation(
+  agentId: string,
+  installId: string,
+): Promise<{ ok: boolean; installation: WecomInstallation }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean; installation: WecomInstallation }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wecom/installations/${encodeURIComponent(installId)}/reconnect`,
+    { method: 'POST' },
   );
 }
 
@@ -139,6 +179,207 @@ export async function removeWecomInstallation(
   return fetchJsonWithBridgeFallback<{ ok: boolean; installations: WecomInstallation[] }>(
     `/api/v1/personal/${encodeURIComponent(agentId)}/wecom/installations/${encodeURIComponent(installId)}`,
     { method: 'DELETE' },
+  );
+}
+
+// ============================================================================
+// 1b. Personal WeChat (Tencent iLink) Native Rust QR Pairing & Bridge API
+// ============================================================================
+
+export async function listWechatInstallations(
+  agentId = 'voxy-lead',
+): Promise<ListWechatInstallationsPayload> {
+  return fetchJsonWithBridgeFallback<ListWechatInstallationsPayload>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/installations`,
+  );
+}
+
+export async function beginWechatScanInstall(
+  agentId = 'voxy-lead',
+  options?: { bot_name?: string },
+): Promise<BeginWechatScanResponse> {
+  return fetchJsonWithBridgeFallback<BeginWechatScanResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/install/begin`,
+    {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    },
+  );
+}
+
+export async function pollWechatScanStatus(
+  agentId: string,
+  sessionId: string,
+): Promise<WechatScanStatusResponse> {
+  return fetchJsonWithBridgeFallback<WechatScanStatusResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/install/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+export async function verifyWechatScanPin(
+  agentId: string,
+  sessionId: string,
+  verify_code: string,
+): Promise<WechatScanStatusResponse> {
+  return fetchJsonWithBridgeFallback<WechatScanStatusResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/install/${encodeURIComponent(sessionId)}/verify`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ verify_code }),
+    },
+  );
+}
+
+export async function reconnectWechatInstallation(
+  agentId: string,
+  installId: string,
+): Promise<{ ok: boolean; installation: WechatInstallation }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean; installation: WechatInstallation }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/installations/${encodeURIComponent(installId)}/reconnect`,
+    { method: 'POST' },
+  );
+}
+
+export async function removeWechatInstallation(
+  agentId: string,
+  installId: string,
+): Promise<{ ok: boolean; installations: WechatInstallation[] }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean; installations: WechatInstallation[] }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/installations/${encodeURIComponent(installId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+// ============================================================================
+// 1c. Unified CueMesh GitHub Integration (App Manifest / Device Flow / PAT / PRs)
+// ============================================================================
+
+export async function getGitHubStatus(
+  agentId = 'voxy-lead',
+  refresh = false,
+): Promise<GitHubStatusResponse> {
+  const qs = refresh ? '?refresh=true' : '';
+  return fetchJsonWithBridgeFallback<GitHubStatusResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/status${qs}`,
+  );
+}
+
+export async function updateGitHubConfig(
+  agentId = 'voxy-lead',
+  payload: UpdateGitHubConfigPayload,
+): Promise<GitHubStatusResponse> {
+  return fetchJsonWithBridgeFallback<GitHubStatusResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/config`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function disconnectGitHubToken(
+  agentId = 'voxy-lead',
+): Promise<{ ok: boolean }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/token`,
+    { method: 'DELETE' },
+  );
+}
+
+export async function beginGitHubDeviceFlow(
+  agentId = 'voxy-lead',
+  payload?: { client_id?: string; scope?: string },
+): Promise<GitHubDeviceFlowBeginResponse> {
+  return fetchJsonWithBridgeFallback<GitHubDeviceFlowBeginResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/device/begin`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export async function pollGitHubDeviceFlow(
+  agentId: string,
+  sessionId: string,
+): Promise<GitHubDeviceFlowPollResponse> {
+  return fetchJsonWithBridgeFallback<GitHubDeviceFlowPollResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/device/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+export async function prepareGitHubAppManifest(
+  agentId = 'voxy-lead',
+  payload?: { app_name?: string; org?: string; cuemesh_origin?: string },
+): Promise<GitHubAppManifestPrepareResponse> {
+  return fetchJsonWithBridgeFallback<GitHubAppManifestPrepareResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/app-manifest/prepare`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(payload ?? {}),
+        cuemesh_origin: payload?.cuemesh_origin || cuemeshClient.getBaseUrl() || resolveCueMeshOrigin(),
+      }),
+    },
+  );
+}
+
+export async function fetchCueMeshGitHubPrs(
+  agentId = 'voxy-lead',
+  options?: { force?: boolean; orgs?: string[] },
+): Promise<
+  LivePrStatusResponse & {
+    connected?: boolean;
+    auth_source?: string;
+    auth_error?: string;
+    login?: string | null;
+    pr_scope?: string;
+    gh_cli_installed?: boolean;
+    client_id_configured?: boolean;
+    pat_create_url?: string;
+  }
+> {
+  const params = new URLSearchParams();
+  if (options?.force) params.set('force', 'true');
+  if (options?.orgs && options.orgs.length > 0) params.set('orgs', options.orgs.join(','));
+  const qs = params.toString();
+  return fetchJsonWithBridgeFallback(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/prs${qs ? `?${qs}` : ''}`,
+  );
+}
+
+export async function submitGitHubPrReview(
+  agentId = 'voxy-lead',
+  payload: { repo: string; number: number; event: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES'; body: string },
+): Promise<{ ok: boolean }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/prs/review`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function mergeGitHubPr(
+  agentId = 'voxy-lead',
+  payload: { repo: string; number: number; merge_method: 'squash' | 'merge' | 'rebase'; commit_title?: string },
+): Promise<{ ok: boolean }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/prs/merge`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function checkGitHubWatchDeltas(
+  agentId = 'voxy-lead',
+): Promise<GitHubWatchDeltaResponse> {
+  return fetchJsonWithBridgeFallback<GitHubWatchDeltaResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/watch/check`,
+    { method: 'POST' },
   );
 }
 

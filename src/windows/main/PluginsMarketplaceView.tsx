@@ -25,6 +25,7 @@ import type {
   StudioPluginEntry,
 } from '../../types/workbench';
 import { GatewayCenterPluginPanel } from './plugins/GatewayCenterPluginPanel';
+import { GitHubConnectionCard } from './integrations/GitHubConnectionCard';
 import { CustomRuntimesPanel } from './settings/CustomRuntimesPanel';
 
 type CustomizeSectionId = 'plugins' | 'skills' | 'mcp' | 'runtimes';
@@ -338,6 +339,9 @@ function PluginInlineDetailView({ plugin }: { plugin: StudioPluginEntry }) {
         {(plugin.id === 'dcc-mcp' || plugin.id === 'dcc-mcp-gateway') && (
           <GatewayCenterPluginPanel compact />
         )}
+
+        {/* Embedded CueMesh GitHub App / PAT / gh CLI Connection Card for GitHub plugin */}
+        {plugin.id === 'github' && <GitHubConnectionCard agentId="voxy-lead" compact />}
 
         {/* Matte Hero Showcase Card with 3 Clickable Try-It Prompts (`→`) — Strict Matte Tokens, Zero Neon/Purple Gradient */}
         <div className="rounded-[16px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] p-5 sm:p-6">
