@@ -91,6 +91,10 @@ import {
 } from '../../components/ExternalSourceIcon';
 import { SourceMiniBadge } from './ExternalSessionLiveView';
 import type { LiveExternalSource } from '../../types/externalSessions';
+import {
+  AgentProjectSessionTree,
+  type AgentProjectSessionItem,
+} from '@auroraview/agent-ui/session-tree';
 import type { CueMeshAgentProfile } from '../../types/workbench';
 
 const ICON_FILTER_ORDER: LiveExternalSource[] = [
@@ -249,7 +253,36 @@ function UnifiedExternalTimeline({
     return sessions.filter((s) => normalizeExternalSourceId(s.source) === normFilter);
   }, [sessions, sourceFilter]);
 
-  const visible = showAll ? filtered.slice(0, 18) : filtered.slice(0, 6);
+  const treeItems = useMemo<AgentProjectSessionItem[]>(() => {
+    const capped = showAll ? filtered.slice(0, 64) : filtered.slice(0, 32);
+    return capped.map((sess) => {
+      const branch = sess.git_branch || undefined;
+      return {
+        id: sess.id,
+        externalId: sess.external_id,
+        title: sess.title,
+        provider: normalizeExternalSourceId(sess.source),
+        projectDir: sess.project_dir,
+        projectName: sess.space_name,
+        branch,
+        parentId: sess.parent_session_id,
+        agentNickname: sess.agent_nickname,
+        agentRole: sess.agent_role,
+        isSubagent: Boolean(sess.is_subagent),
+        updatedAt: sess.updated_at,
+        updatedEpoch: sess.updated_epoch,
+        updatedLabel: formatShortThreadTime(sess.updated_at),
+        messageCount: sess.message_count,
+        isMainBranch: branch === 'main' || branch === 'master',
+      };
+    });
+  }, [filtered, showAll]);
+
+  const sessionById = useMemo(() => {
+    const map = new Map<string, (typeof filtered)[number]>();
+    for (const s of filtered) map.set(s.id, s);
+    return map;
+  }, [filtered]);
 
   return (
     <section data-testid="unified-external-timeline" className="space-y-1.5">
@@ -318,85 +351,59 @@ function UnifiedExternalTimeline({
               <Loader2 size={11} className="animate-spin" />
               <span>正在同步本机对话…</span>
             </div>
-          ) : visible.length === 0 ? (
+          ) : treeItems.length === 0 ? (
             <div className="px-2.5 py-1.5 text-[11px] text-[var(--dcc-muted)]">
               暂未发现该来源的近期对话
             </div>
           ) : (
-            <div className="space-y-0.5">
-              {visible.map((sess, idx) => {
-                const isSelected =
-                  activeSession?.source === sess.source &&
-                  activeSession?.external_id === sess.external_id;
-                const timeStr = formatShortThreadTime(sess.updated_at);
-                return (
-                  <div
-                    key={`${sess.source}:${sess.external_id}`}
-                    className={`group flex items-center gap-1 rounded-[8px] px-2 py-1.5 transition-colors ${
-                      isSelected
-                        ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                    }`}
-                  >
+            <div className="space-y-1">
+              <AgentProjectSessionTree
+                items={treeItems}
+                activeId={activeSession?.id ?? null}
+                initialExpandedProjects={4}
+                initialVisibleChildren={5}
+                renderProviderIcon={(provider, sz) => (
+                  <ExternalSourceIcon source={provider} size={sz ?? 13} />
+                )}
+                onSelectSession={(item) => {
+                  const target = sessionById.get(item.id);
+                  if (!target) return;
+                  onOpened();
+                  void openExternalSession(target);
+                }}
+                renderRowActions={(item) => {
+                  const target = sessionById.get(item.id);
+                  if (!target) return null;
+                  return (
                     <button
                       type="button"
-                      data-testid={`ext-session-row-${idx}`}
-                      data-external-source={normalizeExternalSourceId(sess.source)}
-                      onClick={() => {
-                        onOpened();
-                        void openExternalSession(sess);
-                      }}
-                      title={`${externalSourceLabel(sess.source)} · ${sess.title}${sess.space_name ? ` (${sess.space_name})` : ''}`}
-                      className="flex min-w-0 flex-1 flex-col gap-0.5 text-left"
-                    >
-                      <div className="flex items-center gap-2">
-                        <SourceMiniBadge source={sess.source} size={14.5} />
-                        <span className="min-w-0 flex-1 truncate text-[12px] font-medium">
-                          {sess.title}
-                        </span>
-                      </div>
-                      {sess.space_name && (
-                        <div className="truncate pl-[22px] font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                          {sess.space_name}
-                          {sess.git_branch ? ` · ${sess.git_branch}` : ''}
-                        </div>
-                      )}
-                    </button>
-
-                    {timeStr && (
-                      <span className="shrink-0 font-mono-tabular text-[9.5px] text-[var(--dcc-muted)] group-hover:hidden">
-                        {timeStr}
-                      </span>
-                    )}
-
-                    <button
-                      type="button"
-                      data-testid={`ext-cite-row-${idx}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         const draftKey = resolveExternalRefDraftKey(
                           useWorkbenchStore.getState().activeThreadId,
                         );
-                        void attachExternalRef(sess, draftKey);
-                        showToast(`已引用 @${externalSourceLabel(sess.source)}: ${sess.title.slice(0, 22)}`);
+                        void attachExternalRef(target, draftKey);
+                        showToast(
+                          `已引用 @${externalSourceLabel(target.source)}: ${target.title.slice(0, 22)}`,
+                        );
                       }}
                       title="压缩为 @ 上下文引用到主对话"
                       aria-label="引用到主对话"
-                      className="hidden h-5 w-5 shrink-0 place-items-center rounded font-mono-tabular text-[10.5px] font-semibold text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid"
+                      className="grid h-5 w-5 shrink-0 place-items-center rounded font-mono-tabular text-[10.5px] font-semibold text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)]"
                     >
                       @
                     </button>
-                  </div>
-                );
-              })}
+                  );
+                }}
+              />
 
-              {filtered.length > 6 && (
+              {filtered.length > 32 && (
                 <button
                   type="button"
                   onClick={() => setShowAll((v) => !v)}
                   className="w-full rounded-[7px] px-2.5 py-1 text-left text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
-                  {showAll ? '收起' : `其余 ${filtered.length - 6} 条…`}
+                  {showAll ? '收起' : `展开更多 (${filtered.length - 32})`}
                 </button>
               )}
             </div>

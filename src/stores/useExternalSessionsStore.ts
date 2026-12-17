@@ -101,7 +101,7 @@ export const useExternalSessionsStore = create<ExternalSessionsState>((set, get)
     set({ loading: true });
     try {
       const [resp, providers] = await Promise.all([
-        fetchLiveExternalSessions(48),
+        fetchLiveExternalSessions(96),
         get().providers.length > 0 ? Promise.resolve(get().providers) : fetchExternalProviders(),
       ]);
       set({

@@ -212,6 +212,56 @@ function extractTextFromContent(val) {
   return '';
 }
 
+function isSafeImageSrc(src) {
+  const s = String(src || '').trim();
+  if (!s || s.length > 2_000_000) return false;
+  return /^(?:data:image\/|https?:\/\/|file:\/\/)/i.test(s);
+}
+
+function extractImagesFromContent(val) {
+  if (!Array.isArray(val)) return [];
+  const out = [];
+  for (const item of val) {
+    if (out.length >= 8) break;
+    if (!item || typeof item !== 'object') continue;
+    if (item.type === 'input_image' || item.type === 'image' || item.type === 'image_url') {
+      const direct =
+        typeof item.image_url === 'string'
+          ? item.image_url
+          : item.image_url?.url || item.url || item.source?.url;
+      if (direct && isSafeImageSrc(direct)) {
+        out.push({ src: String(direct).trim(), alt: item.alt ? String(item.alt) : undefined });
+        continue;
+      }
+      if (
+        item.source?.media_type &&
+        String(item.source.media_type).startsWith('image/') &&
+        typeof item.source.data === 'string' &&
+        item.source.data.length <= 1_800_000
+      ) {
+        out.push({ src: `data:${item.source.media_type};base64,${item.source.data}` });
+      }
+    }
+  }
+  return out;
+}
+
+function extractToolsFromContent(val) {
+  if (!Array.isArray(val)) return [];
+  const out = [];
+  for (const item of val) {
+    if (!item || typeof item !== 'object') continue;
+    if (
+      (item.type === 'tool_use' || item.type === 'function_call' || item.type === 'custom_tool_call') &&
+      item.name
+    ) {
+      const clean = String(item.name).trim();
+      if (clean && out.length < 24) out.push(clean);
+    }
+  }
+  return out;
+}
+
 function isSafePathSegment(segment) {
   return (
     typeof segment === 'string' &&
@@ -549,6 +599,8 @@ export function parseClaudeFile(filePath, loadMessages = false, rootDir = null) 
   let sessionId = path.basename(effectivePath, '.jsonl');
   let cwd = null;
   let gitBranch = null;
+  let parentSessionId = null;
+  let isSubagent = false;
   let title = '';
   let preview = '';
   let msgCount = 0;
@@ -565,15 +617,23 @@ export function parseClaudeFile(filePath, loadMessages = false, rootDir = null) 
     }
     if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
     if (v.sessionId) sessionId = String(v.sessionId);
+    if (!parentSessionId && v.parentSessionId && String(v.parentSessionId) !== sessionId) {
+      parentSessionId = String(v.parentSessionId);
+      isSubagent = true;
+    }
+    if (v.isSidechain === true) isSubagent = true;
     if (!cwd) cwd = v.cwd || v?.attachment?.snapshot?.workingDirectory || null;
     if (!gitBranch && v.gitBranch) gitBranch = String(v.gitBranch);
 
     if (v.type === 'user' || v.type === 'assistant') {
-      const text = extractTextFromContent(v?.message?.content);
-      if (isBoilerplate(text)) continue;
+      const contentVal = v?.message?.content;
+      const text = extractTextFromContent(contentVal);
+      const images = loadMessages ? extractImagesFromContent(contentVal) : [];
+      const tools = loadMessages ? extractToolsFromContent(contentVal) : [];
+      if (isBoilerplate(text) && images.length === 0) continue;
       msgCount += 1;
-      if (v.type === 'user' && !title) title = cleanTitle(text, 56);
-      preview = cleanTitle(text, 96);
+      if (v.type === 'user' && !title && text) title = cleanTitle(text, 56);
+      if (text) preview = cleanTitle(text, 96);
       if (loadMessages) {
         messages.push({
           id: `claude-${i}`,
@@ -581,6 +641,8 @@ export function parseClaudeFile(filePath, loadMessages = false, rootDir = null) 
           text,
           timestamp: v.timestamp || null,
           model: v?.message?.model || null,
+          ...(images.length ? { images } : {}),
+          ...(tools.length ? { tools } : {}),
         });
       }
     }
@@ -604,6 +666,8 @@ export function parseClaudeFile(filePath, loadMessages = false, rootDir = null) 
       can_native_resume: true,
       native_resume_mode: 'cli_resume',
       resume_command: `claude --resume ${sessionId}`,
+      ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
+      is_subagent: isSubagent,
     },
     messages,
   };
@@ -625,10 +689,15 @@ export function parseCodexFile(filePath, indexTitles, loadMessages = false, root
   let sessionId = path.basename(effectivePath, '.jsonl');
   let cwd = null;
   let gitBranch = null;
+  let parentSessionId = null;
+  let agentNickname = null;
+  let agentRole = null;
+  let isSubagent = false;
   let title = '';
   let preview = '';
   let msgCount = 0;
   const messages = [];
+  let pendingTools = [];
 
   for (const [i, line] of raw.split(/\r?\n/).entries()) {
     const trimmed = line.trim();
@@ -644,16 +713,42 @@ export function parseCodexFile(filePath, indexTitles, loadMessages = false, root
       if (v?.payload?.session_id || v?.payload?.id) sessionId = String(v.payload.session_id || v.payload.id);
       if (!cwd && v?.payload?.cwd) cwd = String(v.payload.cwd);
       if (!gitBranch && v?.payload?.git?.branch) gitBranch = String(v.payload.git.branch);
+      const spawn = v?.payload?.source?.subagent?.thread_spawn;
+      const pid = v?.payload?.parent_thread_id || spawn?.parent_thread_id || v?.payload?.forked_from_id;
+      if (!parentSessionId && pid && String(pid) !== sessionId) parentSessionId = String(pid);
+      const nick = v?.payload?.agent_nickname || spawn?.agent_nickname;
+      if (!agentNickname && nick) agentNickname = String(nick).trim();
+      const roleMeta = v?.payload?.agent_role || spawn?.agent_role;
+      if (!agentRole && roleMeta) agentRole = String(roleMeta).trim();
+      if (parentSessionId || v?.payload?.source?.subagent) isSubagent = true;
+    } else if (
+      v.type === 'response_item' &&
+      (v?.payload?.type === 'function_call' || v?.payload?.type === 'custom_tool_call')
+    ) {
+      if (loadMessages && v?.payload?.name && pendingTools.length < 24) {
+        pendingTools.push(String(v.payload.name).trim());
+      }
     } else if (v.type === 'response_item' && v?.payload?.type === 'message') {
       const role = v.payload.role;
       if (role !== 'user' && role !== 'assistant') continue;
       const text = extractTextFromContent(v.payload.content);
-      if (isBoilerplate(text)) continue;
+      const images = loadMessages ? extractImagesFromContent(v.payload.content) : [];
+      if (isBoilerplate(text) && images.length === 0) continue;
       msgCount += 1;
-      if (role === 'user' && !title) title = cleanTitle(text, 56);
-      preview = cleanTitle(text, 96);
+      if (role === 'user' && !title && text) title = cleanTitle(text, 56);
+      if (text) preview = cleanTitle(text, 96);
       if (loadMessages) {
-        messages.push({ id: `codex-${i}`, role, text, timestamp: v.timestamp || null, model: null });
+        const msgTools = role === 'assistant' ? pendingTools : [];
+        pendingTools = [];
+        messages.push({
+          id: `codex-${i}`,
+          role,
+          text,
+          timestamp: v.timestamp || null,
+          model: null,
+          ...(images.length ? { images } : {}),
+          ...(msgTools.length ? { tools: msgTools } : {}),
+        });
       }
     }
   }
@@ -677,6 +772,10 @@ export function parseCodexFile(filePath, indexTitles, loadMessages = false, root
       can_native_resume: true,
       native_resume_mode: 'acp_thread_resume',
       resume_command: `codex resume ${sessionId}`,
+      ...(parentSessionId ? { parent_session_id: parentSessionId } : {}),
+      ...(agentNickname ? { agent_nickname: agentNickname } : {}),
+      ...(agentRole ? { agent_role: agentRole } : {}),
+      is_subagent: isSubagent,
     },
     messages,
   };
@@ -717,19 +816,38 @@ export function parseAntigravityFile(filePath, convId, loadMessages = false, roo
       if (!title) title = cleanTitle(cleaned, 56);
       preview = cleanTitle(cleaned, 96);
       if (loadMessages) {
-        messages.push({ id: `agy-${i}`, role: 'user', text: cleaned, timestamp: v.created_at || null, model: null });
+        const imgs = Array.isArray(v.media)
+          ? v.media
+              .filter((m) => m && isSafeImageSrc(m.uri))
+              .map((m) => ({ src: String(m.uri) }))
+          : [];
+        messages.push({
+          id: `agy-${i}`,
+          role: 'user',
+          text: cleaned,
+          timestamp: v.created_at || null,
+          model: null,
+          ...(imgs.length ? { images: imgs } : {}),
+        });
       }
     } else if (v.type === 'PLANNER_RESPONSE' && typeof v.content === 'string' && v.content.trim()) {
       const reply = v.content.trim();
       msgCount += 1;
       preview = cleanTitle(reply, 96);
       if (loadMessages) {
+        const tools = Array.isArray(v.tool_calls)
+          ? v.tool_calls
+              .map((tc) => (tc && tc.name ? String(tc.name).trim() : ''))
+              .filter(Boolean)
+              .slice(0, 24)
+          : [];
         messages.push({
           id: `agy-${i}`,
           role: 'assistant',
           text: reply,
           timestamp: v.created_at || null,
           model: v.model || null,
+          ...(tools.length ? { tools } : {}),
         });
       }
     }

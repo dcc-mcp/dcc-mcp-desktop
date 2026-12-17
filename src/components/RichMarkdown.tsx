@@ -54,6 +54,8 @@ import {
   type AgentLinkHostCapabilities,
   type ParsedAgentActionLink,
 } from '@auroraview/agent-ui/link-protocol';
+import { AgentDiagramBlock } from '@auroraview/agent-ui/diagrams';
+import { AgentFileArtifactCard } from '@auroraview/agent-ui/message-rich';
 import { parseRichRefUri } from '../lib/richRefs';
 import { parseFileReference, safeMarkdownUrlTransform } from '../lib/fileUri';
 import { FileReferenceChip } from './ui/WorkspacePrimitives';
@@ -547,6 +549,19 @@ function CodeBlockCard({
   const lowLang = lang.toLowerCase();
   const lines = useMemo(() => code.split('\n'), [code]);
   const showLineNumbers = lines.length >= 4;
+
+  if (lowLang === 'mermaid' && code.trim().length > 0) {
+    return (
+      <AgentDiagramBlock
+        code={code}
+        language="mermaid"
+        onCopySource={(src) => {
+          void navigator.clipboard.writeText(src).catch(() => undefined);
+          useWorkbenchStore.getState().showToast('已复制流程图代码');
+        }}
+      />
+    );
+  }
 
   if (lowLang.startsWith('gfm-callout-')) {
     const kind = lowLang.replace('gfm-callout-', '').toUpperCase();
@@ -1174,12 +1189,26 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           }
 
           if (parsedLinkFile.mediaKind === 'document' && !parsedLinkFile.line) {
-            const isCompactSheet = /\.(csv|tsv|xlsx?)$/i.test(parsedLinkFile.ext);
+            const isSpreadsheetOrOffice = /\.(?:xlsx?|csv|tsv|pdf|docx?|pptx?)$/i.test(
+              parsedLinkFile.ext,
+            );
+            if (isSpreadsheetOrOffice) {
+              return (
+                <AgentFileArtifactCard
+                  name={textLabel || parsedLinkFile.basename}
+                  path={parsedLinkFile.path}
+                  openLabel="打开"
+                  onOpen={(fp) => cbRef.current.onOpenFile?.(fp)}
+                  onOpenMenu={(e, fp) =>
+                    openFileActionMenu(e, fp, textLabel || parsedLinkFile.basename)
+                  }
+                />
+              );
+            }
             return (
               <DocumentPreviewCard
                 name={textLabel || parsedLinkFile.basename}
                 path={parsedLinkFile.path}
-                compact={isCompactSheet}
                 onOpen={(fp) => cbRef.current.onOpenFile?.(fp)}
               />
             );
