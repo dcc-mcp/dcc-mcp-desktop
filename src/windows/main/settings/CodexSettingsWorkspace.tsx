@@ -9,6 +9,7 @@ import {
   Bug,
   Copy,
   Download,
+  FolderLock,
   FolderOpen,
   Globe,
   HardDrive,
@@ -54,6 +55,8 @@ import { RingtoneCard } from './RingtoneCard';
 import { VoiceModelsConfigCard } from './VoiceModelsConfigCard';
 import { WorkspaceModeSettingsCard } from './WorkspaceModeSettingsCard';
 import { HeadlessServiceHubCard } from './HeadlessServiceHubCard';
+import { CustomRuntimesPanel } from './CustomRuntimesPanel';
+import { StudioDiscoveryAndDeployCard } from './StudioDiscoveryAndDeployCard';
 
 const ComputerControlPage = lazy(() =>
   import('./ComputerControlSettings').then((m) => ({ default: m.ComputerControlPage })),
@@ -77,6 +80,7 @@ export type CodexSettingsTabId =
   | 'voice'
   | 'mobile'
   | 'channels'
+  | 'runtimes'
   | 'mcp'
   | 'computer'
   | 'browser'
@@ -158,6 +162,13 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         desc: '企业微信、微信、飞书、钉钉机器人绑定与动态流推送订阅',
         keywords: 'wecom wechat feishu dingtalk webhook feed subscription bot',
         icon: MessageSquareShare,
+      },
+      {
+        id: 'runtimes',
+        label: '自定义运行时',
+        desc: '私有本地运行时注册中心、动态端口探活、双向 MCP 握手与追踪器接入',
+        keywords: 'custom runtime local codex desktop cli tracker fpt kitsu ayon multica handshake yaml',
+        icon: FolderLock,
       },
       {
         id: 'mcp',
@@ -374,7 +385,11 @@ export function CodexSettingsWorkspace() {
       <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] px-5 py-6 sm:px-9 sm:py-8">
         <div
           className={`mx-auto space-y-5 pb-12 ${
-            activeTab === 'usage' ? 'max-w-[980px]' : 'max-w-[740px]'
+            activeTab === 'runtimes'
+              ? 'max-w-[1080px]'
+              : activeTab === 'usage'
+                ? 'max-w-[980px]'
+                : 'max-w-[740px]'
           }`}
         >
           <header className="border-b border-[var(--dcc-divider)] pb-4">
@@ -716,6 +731,8 @@ export function CodexSettingsWorkspace() {
             </div>
           )}
 
+          {activeTab === 'runtimes' && <CustomRuntimesPanel />}
+
           {activeTab === 'mcp' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
@@ -739,6 +756,7 @@ export function CodexSettingsWorkspace() {
                 </button>
               </div>
               <DccMcpBindingCard />
+              <StudioDiscoveryAndDeployCard />
               <MagpieMcpCard />
             </div>
           )}

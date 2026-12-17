@@ -39,6 +39,7 @@ import {
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
 import { DccLiveViewportSurface } from '../../components/viewport/DccLiveViewportSurface';
+import { SubagentSessionSplitSurface } from '../../components/subagents/SubagentSessionSplitSurface';
 import { MediaPreviewStage } from '../../components/ui/MediaPreviewStage';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
@@ -305,6 +306,11 @@ export function RightMultiTabPane({
                       -{gitDiff.totalRemoved}
                     </span>
                   </span>
+                ) : tab.kind === 'session' ? (
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-running)]" />
+                    <span className="max-w-[132px] truncate">{tab.title}</span>
+                  </span>
                 ) : (
                   <span className="max-w-[148px] truncate">{tab.title}</span>
                 )}
@@ -384,6 +390,9 @@ export function RightMultiTabPane({
           </button>
         </div>
       </div>
+
+      {/* TAB KIND: Codex-style Named Subagent Split Session (`session`) */}
+      {activeTab.kind === 'session' && <SubagentSessionSplitSurface tab={activeTab} />}
 
       {/* TAB KIND: Personal Memory & Workspace Markdown Editor (`editor`) */}
       {activeTab.kind === 'editor' && <RightMarkdownEditorSurface tab={activeTab} />}

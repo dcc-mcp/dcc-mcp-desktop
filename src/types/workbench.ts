@@ -38,6 +38,7 @@ export type UiLocale = string;
 
 export type RailViewId =
   | 'home'
+  | 'work'
   | 'feed'
   | 'memory'
   | 'agents'
@@ -48,6 +49,15 @@ export type RailViewId =
   | 'settings';
 
 export type VoiceEngineId = 'codex-openai' | 'webspeech';
+
+export type InputModality = 'text' | 'voice_dictation' | 'voice_live_call';
+
+export interface ComposerVoiceMeta {
+  inputModality: 'voice_dictation' | 'voice_live_call';
+  provider?: string;
+  locale?: string;
+  possibleHomophones: boolean;
+}
 
 export type PersonalAgentBackend = 'claude-code' | 'codex';
 
@@ -115,6 +125,7 @@ export interface CueMeshAgentProfile extends CueMeshAgentAdmission {
   model: string | null;
   isLead?: boolean;
   templateId?: string;
+  tags?: string[];
   capabilities?: {
     acp?: string;
     sessions?: string;
@@ -339,6 +350,7 @@ export interface ChatTurn {
   seq?: number;
   agentId: string;
   source?: string;
+  inputModality?: InputModality;
   userText: string;
   quotedText?: string;
   fileRefs: AttachedFileRef[];
@@ -424,7 +436,8 @@ export type RightTabKind =
   | 'media'
   | 'asset'
   | 'dcc-viewport'
-  | 'artifact';
+  | 'artifact'
+  | 'session';
 
 export interface RightTab {
   id: string;
@@ -439,6 +452,13 @@ export interface RightTab {
   artifactId?: string;
   gatewayReviewId?: string;
   markdown?: string;
+  sessionId?: string;
+  parentSessionId?: string;
+  agentId?: string;
+  subagentLabel?: string;
+  subagentRole?: string;
+  requestedModel?: string;
+  requestedEffort?: string;
   mediaKind?:
     | 'image'
     | 'video'

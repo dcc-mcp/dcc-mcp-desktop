@@ -1,4 +1,5 @@
 import { ConversationGallery } from '../../components/ConversationGallery';
+import { AgentVoiceModalityPill } from '@auroraview/agent-ui/composer-controls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -218,6 +219,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     activeThreadId,
     rightTabs,
     composerText,
+    composerVoiceMeta,
     quotedSelection,
     pendingFiles,
     pendingImages,
@@ -227,12 +229,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     pendingSkillIds,
     queuedPrompts,
     setRailView,
+    setCustomizeSection,
+    selectAgent,
+    createNewThread,
     setGoalsPanelOpen,
     runAutonomyTask,
     deleteAutonomyTask,
     setChatSkin,
     setChatFont,
     setComposerText,
+    setComposerVoiceMeta,
     setQuotedSelection,
     setFilePickerOpen,
     attachWorkspaceFile,
@@ -842,9 +848,27 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       locale,
       openAiApiKey,
       instanceHint: agentDisplayName,
-      onPartial: (partial) => setComposerText(partial),
+      onPartial: (partial) => {
+        setComposerText(partial);
+        if (partial.trim()) {
+          setComposerVoiceMeta({
+            inputModality: 'voice_dictation',
+            provider: voiceEngine,
+            locale,
+            possibleHomophones: true,
+          });
+        }
+      },
       onFinal: (finalText) => {
         setComposerText(finalText);
+        if (finalText.trim()) {
+          setComposerVoiceMeta({
+            inputModality: 'voice_dictation',
+            provider: voiceEngine,
+            locale,
+            possibleHomophones: true,
+          });
+        }
         setVoiceListening(false);
       },
     });
@@ -1472,7 +1496,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             );
           })()}
 
-          {(pendingImages.length > 0 ||
+          {(Boolean(composerVoiceMeta) ||
+            pendingImages.length > 0 ||
             pendingFeedRefs.length > 0 ||
             pendingThreadRefs.length > 0 ||
             pendingExternalRefs.length > 0 ||
@@ -1480,6 +1505,34 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             pendingDccRefs.length > 0 ||
             pendingSkillIds.length > 0) && (
             <div className="mb-2 flex flex-wrap items-center gap-2">
+              {composerVoiceMeta && (
+                <div data-testid="voice-modality-pill" className="inline-flex">
+                  <AgentVoiceModalityPill
+                    modality={{
+                      source:
+                        composerVoiceMeta.inputModality === 'voice_live_call'
+                          ? 'voice_live'
+                          : 'voice_stt',
+                      sttEngine: composerVoiceMeta.provider,
+                      locale: composerVoiceMeta.locale,
+                      mayContainAsrTypos: composerVoiceMeta.possibleHomophones,
+                    }}
+                    onToggleAsrAware={(enabled) =>
+                      setComposerVoiceMeta({
+                        ...composerVoiceMeta,
+                        possibleHomophones: enabled,
+                      })
+                    }
+                    onClear={() => setComposerVoiceMeta(null)}
+                    labels={{
+                      voiceStt: '语音转文字',
+                      voiceLive: '实时通话',
+                      asrAware: '自动纠偏',
+                      clear: '移除语音元数据标记',
+                    }}
+                  />
+                </div>
+              )}
               {pendingExternalRefs.map((eref) => (
                 <div
                   key={`${eref.key}:${eref.requestId}`}
@@ -2179,10 +2232,18 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     size={13.5}
                   />
                   <span className="dcc-toolbar-model-label min-w-0 max-w-[136px] truncate font-medium">
-                    {(currentModelObj?.label || modelCatalog.currentModel).replace(
-                      /\s*\(Default Alias\)/i,
-                      '',
-                    )}
+                    {(() => {
+                      const customActive = cuemeshAgents.find(
+                        (a) =>
+                          a.id === (activeThread?.agentId || activeAgentId) &&
+                          (a.tags || []).includes('custom-runtime'),
+                      );
+                      if (customActive) return customActive.name || customActive.id;
+                      return (currentModelObj?.label || modelCatalog.currentModel).replace(
+                        /\s*\(Default Alias\)/i,
+                        '',
+                      );
+                    })()}
                   </span>
                   <ChevronDown size={11.5} className="shrink-0 opacity-70" />
                 </button>
@@ -2221,6 +2282,88 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                         );
                       })}
                     </div>
+
+                    {/* Direct Main-Chat Custom Runtimes (Reuse Local CLI Subscriptions & Private Token Pools) */}
+                    {(() => {
+                      const customChatRuntimes = cuemeshAgents.filter(
+                        (a) =>
+                          a.can_chat !== false &&
+                          ((a.tags || []).includes('custom-runtime') ||
+                            a.provider === 'custom-model-api' ||
+                            a.provider === 'codex-app-server' ||
+                            a.provider === 'acp-cli'),
+                      );
+                      const currentChatAgentId = activeThread?.agentId || activeAgentId;
+                      return (
+                        <div
+                          data-testid="composer-custom-runtimes-section"
+                          className="mb-1.5 space-y-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1.5"
+                        >
+                          <div className="flex items-center justify-between px-1 text-[10px] font-medium text-[var(--dcc-muted)]">
+                            <span>自定义 Runtime · 直聊 / 复用订阅</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setModelPopoverOpen(false);
+                                setCustomizeSection('runtimes');
+                                setRailView('settings');
+                              }}
+                              className="text-[var(--dcc-running)] hover:underline"
+                            >
+                              + 配置
+                            </button>
+                          </div>
+                          {customChatRuntimes.length === 0 ? (
+                            <div className="px-1 py-0.5 text-[10.5px] text-[var(--dcc-muted)]">
+                              在设置中注册本地 CLI / 私有网关后可直接在此切换直聊
+                            </div>
+                          ) : (
+                            <div className="max-h-[104px] space-y-0.5 overflow-y-auto">
+                              {customChatRuntimes.map((rt) => {
+                                const isCurrent = currentChatAgentId === rt.id;
+                                const subTag = (rt.tags || []).find((tg) => tg.startsWith('sub:'));
+                                const authTag = (rt.tags || []).find((tg) => tg.startsWith('auth:'));
+                                const badge = subTag
+                                  ? subTag.slice(4)
+                                  : authTag === 'auth:inherit_session'
+                                    ? '订阅复用'
+                                    : authTag === 'auth:oauth_local'
+                                      ? '本地 OAuth'
+                                      : '私有 Runtime';
+                                return (
+                                  <button
+                                    key={rt.id}
+                                    type="button"
+                                    data-testid={`composer-runtime-opt-${rt.id}`}
+                                    onClick={() => {
+                                      setModelPopoverOpen(false);
+                                      void selectAgent(rt.id);
+                                      void createNewThread(rt.id);
+                                      showToast(`已切换主对话运行时：${rt.name || rt.id} (${badge})`);
+                                    }}
+                                    className={`flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1 text-left transition-colors ${
+                                      isCurrent
+                                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                                    }`}
+                                  >
+                                    <span className="flex min-w-0 items-center gap-1.5">
+                                      <Cpu size={12} className="shrink-0 text-[var(--dcc-running)]" />
+                                      <span className="truncate text-[11.5px]">
+                                        {rt.name || rt.id}
+                                      </span>
+                                    </span>
+                                    <span className="shrink-0 rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[9.5px] text-[var(--dcc-connected)]">
+                                      {badge}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                     <div className="mb-1.5 px-0.5">
                       <div className="relative">

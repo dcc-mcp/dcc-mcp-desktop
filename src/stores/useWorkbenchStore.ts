@@ -18,6 +18,7 @@ import {
   type CueMeshRawSession,
 } from '../api/cuemeshClient';
 import { listMagpieArtifacts } from '../api/artifactsClient';
+import { getNeedsYouInbox } from '../api/cuemeshNextClient';
 import {
   DEFAULT_WORKSPACE_MODE,
   normalizeWorkspaceModeId,
@@ -133,6 +134,7 @@ import type {
   ChatFontPreset,
   ChatSkinId,
   ChatTurn,
+  ComposerVoiceMeta,
   CueMeshAgentProfile,
   CueMeshBotJob,
   CueMeshRuntimeEntry,
@@ -151,6 +153,7 @@ import type {
   FeedTopicTag,
   HydratedSkill,
   ImBotPlatform,
+  InputModality,
   LoadedWorkspaceFile,
   OraPhase,
   PersonalAgentBackend,
@@ -498,6 +501,15 @@ export function parsePersistedMessagesToTurns(
       const attrSkillChips = Array.isArray(msg.context?.attrs?.skill_chips)
         ? (msg.context!.attrs!.skill_chips as unknown[]).map((x) => String(x)).filter(Boolean)
         : [];
+      const rawModality = msg.context?.attrs?.input_modality;
+      const hydratedModality: InputModality | undefined =
+        rawModality === 'voice_dictation' ||
+        rawModality === 'voice_live_call' ||
+        rawModality === 'text'
+          ? rawModality
+          : msg.context?.kind === 'voice'
+            ? 'voice_dictation'
+            : undefined;
       const cached = resolvedRunId ? traceMap[resolvedRunId] : undefined;
       const newTurn: ChatTurn = {
         id: msg.id,
@@ -505,6 +517,7 @@ export function parsePersistedMessagesToTurns(
         seq: msg.seq,
         agentId,
         source: msg.context?.origin_source || msg.context?.app,
+        inputModality: hydratedModality,
         userText: displayUserText,
         fileRefs: [],
         imageRefs: [],
@@ -997,6 +1010,7 @@ export interface WorkbenchState {
 
   // Composer State & Real File/Context Pickers
   composerText: string;
+  composerVoiceMeta: ComposerVoiceMeta | null;
   draftsByThreadId: Record<string, string>;
   // Images resolved asynchronously by a turn action (e.g. generated-image handoff)
   // are staged against their originating thread/revision and only committed to
@@ -1055,7 +1069,8 @@ export interface WorkbenchState {
   topBannerVisible: boolean;
   customQuickPrompts: QuickPromptPhrase[];
   pluginsCategoryFilter: string;
-  customizeSection: 'plugins' | 'skills' | 'mcp';
+  customizeSection: 'plugins' | 'skills' | 'mcp' | 'runtimes';
+  needsYouCount: number;
   runtimeConfig: StudioRuntimeConfig | null;
 
   // Personal Agent Infinite Timeline, Shared Memory & Prompt-Curated Feed
@@ -1218,6 +1233,7 @@ export interface WorkbenchState {
 
   // Composer, File Picker & Streaming Run Actions
   setComposerText: (text: string) => void;
+  setComposerVoiceMeta: (meta: ComposerVoiceMeta | null) => void;
   stageImageHandoff: (entry: { threadId: string; revision: number; image: AttachedImageRef; prompt: string }) => void;
   // Returns how the handoff resolved so callers can report accurately:
   // 'applied' when images/prompt were committed to the active draft,
@@ -1339,7 +1355,8 @@ export interface WorkbenchState {
   addCustomQuickPrompt: (label: string, prompt: string) => void;
   removeCustomQuickPrompt: (id: string) => void;
   setPluginsCategoryFilter: (cat: string) => void;
-  setCustomizeSection: (sec: 'plugins' | 'skills' | 'mcp') => void;
+  setCustomizeSection: (sec: 'plugins' | 'skills' | 'mcp' | 'runtimes') => void;
+  refreshNeedsYouCount: () => Promise<void>;
   refreshRuntimeConfig: () => Promise<void>;
   saveRuntimeConfig: (patch: Partial<StudioRuntimeConfig>) => Promise<void>;
 
@@ -1408,6 +1425,16 @@ export interface WorkbenchState {
   openArtifactTab: (options?: {
     artifactId?: string;
     gatewayReviewId?: string;
+    title?: string;
+  }) => void;
+  openSessionTab: (options: {
+    sessionId: string;
+    parentSessionId?: string;
+    agentId?: string;
+    label?: string;
+    role?: string;
+    model?: string;
+    effort?: string;
     title?: string;
   }) => void;
 }
@@ -1918,6 +1945,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   resolvingApprovalIds: {},
 
   composerText: '',
+  composerVoiceMeta: null,
   draftsByThreadId: {},
   stagedImageHandoffs: [],
   composerRevision: {},
@@ -2011,6 +2039,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   customQuickPrompts: initialPrefs.customQuickPrompts ?? [],
   pluginsCategoryFilter: 'all',
   customizeSection: 'plugins',
+  needsYouCount: 0,
   runtimeConfig: null,
 
   personalHasMore: false,
@@ -3852,7 +3881,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setComposerText: (composerText) =>
     set((s) => {
-      if (!s.activeThreadId) return { composerText };
+      const nextVoiceMeta = composerText.trim() ? s.composerVoiceMeta : null;
+      if (!s.activeThreadId) return { composerText, composerVoiceMeta: nextVoiceMeta };
       const nextDrafts = { ...s.draftsByThreadId };
       if (composerText) {
         nextDrafts[s.activeThreadId] = composerText;
@@ -3861,10 +3891,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
       return {
         composerText,
+        composerVoiceMeta: nextVoiceMeta,
         draftsByThreadId: nextDrafts,
         composerRevision: { ...s.composerRevision, [s.activeThreadId]: (s.composerRevision[s.activeThreadId] ?? 0) + 1 },
       };
     }),
+  setComposerVoiceMeta: (composerVoiceMeta) => set({ composerVoiceMeta }),
   stageImageHandoff: (entry) =>
     set((s) => ({ stagedImageHandoffs: [...s.stagedImageHandoffs, entry] })),
   flushStagedImageHandoffs: (threadId) => {
@@ -4118,11 +4150,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     let firstTokenMs: number | undefined;
 
     const surfaceSource = resolveCurrentSurfaceSource();
+    const voiceMeta = useOwnInputs ? null : state.composerVoiceMeta;
 
     const optimisticTurn: ChatTurn = {
       id: turnId,
       agentId,
       source: surfaceSource,
+      inputModality: voiceMeta?.inputModality,
       userText:
         rawText ||
         feedRefs.map((f) => f.title).join(', ') ||
@@ -4146,6 +4180,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     set((s) => ({
       composerText: overrideText || useOwnInputs ? s.composerText : '',
+      composerVoiceMeta: useOwnInputs ? s.composerVoiceMeta : null,
       quotedSelection: useOwnInputs ? s.quotedSelection : null,
       pendingFiles: useOwnInputs ? s.pendingFiles : [],
       pendingImages: useOwnInputs ? s.pendingImages : [],
@@ -4430,6 +4465,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             }
           : {}),
         ...(skillIds.length > 0 ? { skill_chips: skillIds, strict_skills: skillIds } : {}),
+        ...(voiceMeta
+          ? {
+              input_modality: voiceMeta.inputModality,
+              speech: {
+                source: 'client_stt',
+                ...(voiceMeta.provider ? { provider: voiceMeta.provider } : {}),
+                ...(voiceMeta.locale ? { locale: voiceMeta.locale } : {}),
+                possible_homophones: voiceMeta.possibleHomophones,
+              },
+            }
+          : {}),
       };
 
       const runContextPayload = primaryMentionedDcc
@@ -4464,12 +4510,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                 origin_source: surfaceSource,
                 attrs: sharedAttrs,
               }
-            : {
-                kind: 'other',
-                app: 'desktop',
-                origin_source: 'desktop',
-                attrs: sharedAttrs,
-              };
+            : voiceMeta
+              ? {
+                  kind: 'voice',
+                  app: voiceMeta.inputModality,
+                  origin_source: 'desktop',
+                  attrs: sharedAttrs,
+                }
+              : {
+                  kind: 'other',
+                  app: 'desktop',
+                  origin_source: 'desktop',
+                  attrs: sharedAttrs,
+                };
 
       const startCursor = thread.eventCursor;
       const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
@@ -5519,6 +5572,56 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }));
   },
 
+  openSessionTab: (options) => {
+    const cleanSessionId = options.sessionId.trim();
+    if (!cleanSessionId) return;
+    const displayTitle = (options.title || options.label || cleanSessionId).trim().slice(0, 36);
+    const existing = get().rightTabs.find(
+      (t) => t.kind === 'session' && t.sessionId === cleanSessionId,
+    );
+    if (existing) {
+      set((s) => ({
+        rightTabs: s.rightTabs.map((t) =>
+          t.id === existing.id
+            ? {
+                ...t,
+                title: displayTitle || t.title,
+                parentSessionId: options.parentSessionId ?? t.parentSessionId,
+                agentId: options.agentId ?? t.agentId,
+                subagentLabel: options.label ?? t.subagentLabel,
+                subagentRole: options.role ?? t.subagentRole,
+                requestedModel: options.model ?? t.requestedModel,
+                requestedEffort: options.effort ?? t.requestedEffort,
+              }
+            : t,
+        ),
+        activeRightTabId: existing.id,
+        rightPaneCollapsed: false,
+      }));
+      return;
+    }
+    const id = `tab-session-${cleanSessionId}`;
+    const tab: RightTab = {
+      id,
+      fav: (options.label || 'S').slice(0, 1).toUpperCase(),
+      favBg: '#25262b',
+      title: displayTitle,
+      kind: 'session',
+      sessionId: cleanSessionId,
+      parentSessionId: options.parentSessionId,
+      agentId: options.agentId,
+      subagentLabel: options.label || displayTitle,
+      subagentRole: options.role,
+      requestedModel: options.model,
+      requestedEffort: options.effort,
+    };
+    set((s) => ({
+      rightTabs: [...s.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+    }));
+  },
+
   openReportTab: (title, markdown) => {
     const id = `tab-report-${Date.now()}`;
     const tab: RightTab = {
@@ -6021,6 +6124,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setPluginsCategoryFilter: (pluginsCategoryFilter) => set({ pluginsCategoryFilter }),
   setCustomizeSection: (customizeSection) => set({ customizeSection, activePluginDetailId: null }),
+  refreshNeedsYouCount: async () => {
+    try {
+      const inbox = await getNeedsYouInbox(30);
+      set({ needsYouCount: typeof inbox?.total === 'number' ? inbox.total : 0 });
+    } catch {
+      // Ignore offline or older CueMesh servers without /api/v1/inbox/needs-you
+    }
+  },
   refreshRuntimeConfig: async () => {
     try {
       const runtimeConfig = await cuemeshClient.getRuntimeConfig();

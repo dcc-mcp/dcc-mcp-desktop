@@ -468,6 +468,7 @@ export class CueMeshClient {
         instructions: typeof raw.instructions === 'string' ? raw.instructions : '',
         model: typeof raw.model === 'string' ? raw.model : null,
         isLead: id === 'voxy-lead' || id === 'claude-lead',
+        tags: Array.isArray(raw.tags) ? raw.tags.map(String) : undefined,
         can_chat: typeof raw.can_chat === 'boolean' ? raw.can_chat : undefined,
         available: typeof raw.available === 'boolean' ? raw.available : undefined,
         available_pending: typeof raw.available_pending === 'boolean' ? raw.available_pending : undefined,

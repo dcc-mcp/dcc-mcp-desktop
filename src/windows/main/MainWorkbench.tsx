@@ -17,6 +17,8 @@ import {
   BookOpen,
   CalendarClock,
   Camera,
+  FolderKanban,
+  Layers,
   MessageSquare,
   PanelLeft,
   PanelRightOpen,
@@ -82,6 +84,7 @@ const ExternalImportModal = lazy(() =>
 import { PersonalMemoryView } from './PersonalMemoryView';
 import { RailSecondaryView } from './RailSecondaryViews';
 import { RightMultiTabPane } from './RightMultiTabPane';
+import { WorkTrackersAndInboxView } from './WorkTrackersAndInboxView';
 import { AgentBotBindingDrawer, CreateSpecialistAgentModal } from './SpecialistAgentModals';
 import { ActivityRail, CustomTitlebar } from './TitlebarAndRail';
 import { WorkspaceFilePickerModal } from './WorkspaceFilePickerModal';
@@ -305,6 +308,7 @@ export default function MainWorkbench() {
         'open_file',
         'open_report',
         'open_artifact',
+        'open_session_tab',
         'navigate_view',
         'toggle_right_pane',
         'toggle_sidebar',
@@ -459,6 +463,49 @@ export default function MainWorkbench() {
             const title = typeof params.title === 'string' ? params.title : undefined;
             st.openArtifactTab({ artifactId, title });
             ensureRightPaneVisible(useWorkbenchStore.getState());
+            break;
+          }
+          case 'open_session_tab': {
+            const sessionId =
+              typeof params.session_id === 'string'
+                ? params.session_id
+                : typeof params.sessionId === 'string'
+                  ? params.sessionId
+                  : ev.sessionId || '';
+            const parentSessionId =
+              typeof params.parent_session_id === 'string'
+                ? params.parent_session_id
+                : typeof params.parentSessionId === 'string'
+                  ? params.parentSessionId
+                  : undefined;
+            const agentId =
+              typeof params.agent_id === 'string'
+                ? params.agent_id
+                : typeof params.agentId === 'string'
+                  ? params.agentId
+                  : ev.agentId;
+            const label =
+              typeof params.label === 'string'
+                ? params.label
+                : typeof params.title === 'string'
+                  ? params.title
+                  : undefined;
+            const model = typeof params.model === 'string' ? params.model : undefined;
+            const effort = typeof params.effort === 'string' ? params.effort : undefined;
+            const role = typeof params.role === 'string' ? params.role : undefined;
+            if (sessionId) {
+              st.openSessionTab({
+                sessionId,
+                parentSessionId,
+                agentId,
+                label,
+                role,
+                model,
+                effort,
+              });
+              ensureRightPaneVisible(useWorkbenchStore.getState());
+              st.showToast(`已在右侧分屏打开子代理：${label || sessionId}`);
+            }
             break;
           }
           case 'navigate_view': {
@@ -818,26 +865,45 @@ export default function MainWorkbench() {
     });
   }, []);
 
+  useEffect(() => {
+    if (!cuemeshOnline) return undefined;
+    void useWorkbenchStore.getState().refreshNeedsYouCount();
+    const id = globalThis.setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void useWorkbenchStore.getState().refreshNeedsYouCount();
+      }
+    }, 15_000);
+    return () => globalThis.clearInterval(id);
+  }, [cuemeshOnline]);
+
   const showRightSplit =
     !rightPaneCollapsed &&
     !host.isEmbeddedDcc &&
-    (railView === 'home' || railView === 'feed' || railView === 'memory' || railView === 'files');
+    (railView === 'home' ||
+      railView === 'feed' ||
+      railView === 'memory');
 
   const showDockedAgentProfile =
     agentProfileOpen &&
     (railView === 'home' || railView === 'feed' || host.isEmbeddedDcc);
 
   // Adaptive Multi-Resolution Breakpoints:
-  // - < 960px (`isCompactViewport`): Sidebars & Right Container slide over as crisp overlay drawers (zero crushed center pane!)
+  // - Full-width studio workspaces (`work` Tasks/PRs/Issues & `files` Deliverable Library)
+  //   always use the slim 48px monochrome ActivityRail and hide the 260px Chat sidebar so
+  //   Linear/Orca lists, boards, and Muse galleries get ~96% horizontal breathing room.
+  // - < 960px (`isCompactViewport`): Sidebars & Right Container slide over as crisp overlay drawers.
   // - 960px..1379px: 2-column split docks cleanly; if Agent Profile is also opened simultaneously, it overlays the right edge.
   // - >= 1380px: Full 3-column studio workspace with pixel-clamped bounds.
-  const showIconRail = !host.isEmbeddedDcc && effectiveLayout.showIconRail;
+  const isFullWidthCanvasView = railView === 'work' || railView === 'files';
+  const showIconRail =
+    !host.isEmbeddedDcc && (effectiveLayout.showIconRail || isFullWidthCanvasView);
   const railWidthPx = showIconRail ? 48 : 0;
   const primarySidebarEligible =
     !host.isEmbeddedDcc &&
     !sidebarCollapsed &&
     railView !== 'plugins' &&
-    (railView === 'home' || railView === 'files' || railView === 'assay' || !effectiveLayout.showIconRail);
+    !isFullWidthCanvasView &&
+    (railView === 'home' || railView === 'assay' || !effectiveLayout.showIconRail);
 
   const isCompactViewport = viewportWidth < 960 || host.isEmbeddedDcc;
   const isSidebarOverlay =
@@ -957,35 +1023,31 @@ export default function MainWorkbench() {
               </span>
             </button>
 
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileTab('chat');
-                  setRailView('memory');
-                }}
-                className={`rounded-lg px-2 py-1 text-[11px] ${
-                  mobileTab === 'chat' && railView === 'memory'
-                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                    : 'text-[var(--dcc-muted)]'
-                }`}
-              >
-                记忆
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileTab('chat');
-                  setRailView('automations');
-                }}
-                className={`rounded-lg px-2 py-1 text-[11px] ${
-                  mobileTab === 'chat' && railView === 'automations'
-                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                    : 'text-[var(--dcc-muted)]'
-                }`}
-              >
-                定时
-              </button>
+            <div className="flex items-center gap-1">
+              {(
+                [
+                  ['work', '任务'],
+                  ['files', '产物'],
+                  ['memory', '记忆'],
+                  ['automations', '定时'],
+                ] as const
+              ).map(([viewId, label]) => (
+                <button
+                  key={viewId}
+                  type="button"
+                  onClick={() => {
+                    setMobileTab('chat');
+                    setRailView(viewId);
+                  }}
+                  className={`rounded-lg px-2 py-1 text-[11px] ${
+                    mobileTab === 'chat' && railView === viewId
+                      ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                      : 'text-[var(--dcc-muted)]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
           </header>
         )}
@@ -1000,6 +1062,10 @@ export default function MainWorkbench() {
           ) : mobileTab === 'feed' ? (
             <FeedView />
           ) : mobileTab === 'settings' ? (
+            <RailSecondaryView />
+          ) : railView === 'work' ? (
+            <WorkTrackersAndInboxView />
+          ) : railView === 'files' ? (
             <RailSecondaryView />
           ) : railView === 'memory' ? (
             <PersonalMemoryView />
@@ -1085,6 +1151,8 @@ export default function MainWorkbench() {
             {(
               [
                 { id: 'home' as const, label: t('dock.chat'), icon: MessageSquare },
+                { id: 'work' as const, label: '任务', icon: FolderKanban },
+                { id: 'files' as const, label: '产物', icon: Layers },
                 { id: 'automations' as const, label: t('dock.schedule'), icon: CalendarClock },
                 { id: 'memory' as const, label: t('dock.memory'), icon: BookOpen },
               ] as const
@@ -1150,7 +1218,7 @@ export default function MainWorkbench() {
                   style={{ left: railWidthPx, boxShadow: 'var(--dcc-shadow-pop)' }}
                   className="absolute bottom-0 top-0 z-30 flex"
                 >
-                  {(railView === 'files' && workspaceMode !== 'studio') || Boolean(dccSetupTargetId) ? (
+                  {Boolean(dccSetupTargetId) ? (
                     <InstanceSidebar />
                   ) : (
                     <WorkspaceModeSidebar />
@@ -1192,6 +1260,8 @@ export default function MainWorkbench() {
           ) : (
             <CenterChatPane embedded={host.isEmbeddedDcc} submitMode={dock?.submitMode} bottomDock={dock?.policy.dock === 'bottom'} />
           )
+        ) : railView === 'work' ? (
+          <WorkTrackersAndInboxView />
         ) : railView === 'feed' ? (
           <FeedView />
         ) : railView === 'memory' ? (

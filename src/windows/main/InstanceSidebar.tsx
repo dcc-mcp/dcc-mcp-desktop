@@ -125,6 +125,23 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     );
   }, [sceneOutlinerObjects, outlinerQuery]);
 
+  const onlineFiltered = useMemo(() => {
+    const q = dccFilter.trim().toLowerCase();
+    return instances.filter((inst) => {
+      if (!q) return true;
+      return (
+        inst.name.toLowerCase().includes(q) ||
+        inst.dccApp.toLowerCase().includes(q) ||
+        inst.scene.toLowerCase().includes(q)
+      );
+    });
+  }, [instances, dccFilter]);
+
+  const onlineGroups = useMemo(
+    () => groupDccInstancesByParent(onlineFiltered),
+    [onlineFiltered],
+  );
+
   const effectiveLayout = resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides);
 
   // 1. Contextual Customize sub-sidebar (Plugins / Skills / MCP & Gateway + Installed list)
@@ -189,6 +206,20 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
               <Server size={14.5} />
               <span>MCP 与网关</span>
             </button>
+
+            <button
+              type="button"
+              data-testid="customize-nav-runtimes"
+              onClick={() => setCustomizeSection('runtimes')}
+              className={`flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors ${
+                customizeSection === 'runtimes'
+                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <FolderCog size={14.5} />
+              <span>自定义运行时</span>
+            </button>
           </nav>
 
           {/* Installed direct jump list */}
@@ -231,30 +262,9 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     );
   }
 
-  const onlineFiltered = useMemo(() => {
-    const q = dccFilter.trim().toLowerCase();
-    return instances.filter((inst) => {
-      if (!q) return true;
-      return (
-        inst.name.toLowerCase().includes(q) ||
-        inst.dccApp.toLowerCase().includes(q) ||
-        inst.scene.toLowerCase().includes(q)
-      );
-    });
-  }, [instances, dccFilter]);
-
-  const onlineGroups = useMemo(
-    () => groupDccInstancesByParent(onlineFiltered),
-    [onlineFiltered],
-  );
-
-  // 2. Clean, scalable 43-DCC Gateway Context Drawer for `files` view (except studio unified sidebar),
-  // active DCC setup cards, or the mobile workstation tab. Primary chat sidebar is rendered by WorkspaceModeSidebar.
-  if (
-    !forceGatewayDrawer &&
-    (sidebarCollapsed ||
-      (!dccSetupTargetId && (railView !== 'files' || workspaceMode === 'studio')))
-  ) {
+  // 2. Clean, scalable 43-DCC Gateway Context Drawer for explicit DCC setup cards or mobile
+  // workstation drawer. `files` renders its own full-width Muse LibraryView (with System & DCC).
+  if (!forceGatewayDrawer && (sidebarCollapsed || !dccSetupTargetId)) {
     return null;
   }
 

@@ -25,8 +25,9 @@ import type {
   StudioPluginEntry,
 } from '../../types/workbench';
 import { GatewayCenterPluginPanel } from './plugins/GatewayCenterPluginPanel';
+import { CustomRuntimesPanel } from './settings/CustomRuntimesPanel';
 
-type CustomizeSectionId = 'plugins' | 'skills' | 'mcp';
+type CustomizeSectionId = 'plugins' | 'skills' | 'mcp' | 'runtimes';
 
 function PluginsTopSectionSwitch({
   active,
@@ -44,6 +45,7 @@ function PluginsTopSectionSwitch({
       label: '网关中心 (DCC-MCP)',
       badge: onlineDccCount > 0 ? `${onlineDccCount} 在线` : undefined,
     },
+    { id: 'runtimes', label: '自定义运行时' },
     { id: 'skills', label: '技能库 ($skills)' },
   ];
   return (
@@ -927,6 +929,35 @@ export function PluginsMarketplaceView() {
   // Sub-view 1: MCP & Gateway Configuration
   if (customizeSection === 'mcp') {
     return <McpAndGatewayConfigView />;
+  }
+
+  // Sub-view 1b: Private Local Custom Runtime Registry (P0)
+  if (customizeSection === 'runtimes') {
+    return (
+      <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] px-4 py-5 sm:px-8 sm:py-7">
+        <div className="mx-auto max-w-[980px] space-y-6 pb-10">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div>
+              <h1 className="text-[22px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
+                自定义运行时 (Custom Runtimes)
+              </h1>
+              <p className="mt-1 text-[13px] text-[var(--dcc-muted)]">
+                快速配置本机私有桌面端、内部模型服务与制作追踪器，支持协议探活、双向 MCP 握手与脱敏 YAML 模板导出。
+              </p>
+            </div>
+            <PluginsTopSectionSwitch
+              active={customizeSection}
+              onSelect={(sec) => {
+                setActivePluginDetailId(null);
+                setCustomizeSection(sec);
+              }}
+              onlineDccCount={instances.length}
+            />
+          </div>
+          <CustomRuntimesPanel />
+        </div>
+      </div>
+    );
   }
 
   // Sub-view 2: Progressive `$skills` Directory (Codex 2-column borderless rows)
