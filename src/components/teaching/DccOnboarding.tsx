@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, CircleCheck, RefreshCw, X } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import {
   evaluateDccOnboarding,
   scanDccInstallations,
   type DccObservation,
   type OnboardingDecision,
 } from '../../api/tauriCommands';
-import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
+import { GuideHeading, primary, secondary } from './GuideHeading';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { DetectedDcc } from '../../types/dcc';
 import { DccBrandLogo } from '../DccBrandLogo';
@@ -15,13 +15,8 @@ import { onboardingChoices, resolveChoice, type Choice } from './onboardingTarge
 const steps = [
   ['detect', '检测软件'], ['select', '选择目标'], ['connect', '连接实例'], ['verify', '验证连接'],
 ] as const;
-const control = 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg px-3 text-sm focus-visible:outline-2 disabled:opacity-50';
-const secondary = control + ' text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]';
-const primary = control + ' bg-[var(--dcc-text)] font-medium text-[var(--dcc-canvas)] hover:opacity-90';
 
 export default function DccOnboarding({ onClose }: { onClose: () => void }) {
-  useOverlayOcclusion(true);
-  const dialog = useRef<HTMLDialogElement>(null);
   const instances = useWorkbenchStore((s) => s.instances);
   const windows = useWorkbenchStore((s) => s.runningDccWindows);
   const bind = useWorkbenchStore((s) => s.setActiveBoundDccId);
@@ -40,12 +35,6 @@ export default function DccOnboarding({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState('');
   const [verifying, setVerifying] = useState(false);
   const request = useRef(0);
-
-  useEffect(() => {
-    const node = dialog.current;
-    node?.showModal();
-    return () => node?.close();
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -116,77 +105,55 @@ export default function DccOnboarding({ onClose }: { onClose: () => void }) {
   const lost = chosen?.target && !current;
   const waiting = !choices.length && scanning;
 
+  const heading = complete ? '连接验证通过' : lost ? '重新连接实例' : steps[step]?.[1] ?? '连接创作软件';
+  const label = complete ? '已完成' : step >= 0 ? `第 ${step + 1} / ${steps.length} 步` : '新手引导';
+
   return (
-    <dialog onDoubleClick={(event) => event.stopPropagation()} ref={dialog} aria-labelledby="dcc-onboarding-title" onCancel={onClose}
-      onKeyDown={(event) => event.stopPropagation()}
-      className="m-auto max-h-[90vh] w-[480px] max-w-[calc(100vw-24px)] overflow-y-auto rounded-xl border border-[var(--dcc-divider)] bg-[var(--dcc-popover)] p-0 text-sm leading-relaxed text-[var(--dcc-text)] shadow-xl backdrop:bg-black/40">
-      <div className="flex flex-col gap-4 p-4 sm:p-6">
-        <header className="flex items-center justify-between gap-3">
-          <h2 id="dcc-onboarding-title" className="min-w-0 truncate text-xl font-semibold">连接创作软件</h2>
-          <button type="button" aria-label="关闭新手引导" className={secondary} onClick={onClose}><X size={18} /></button>
-        </header>
-        <ol className="grid grid-cols-4 gap-2 text-xs" aria-label="连接进度">
-          {steps.map(([id, label], index) => (
-            <li key={id} aria-current={step === index ? 'step' : undefined}
-              className={index <= step ? 'text-[var(--dcc-text)]' : 'text-[var(--dcc-muted)]'}>
-              <div className={'mb-2 h-1 rounded-full ' + (index < step ? 'bg-[var(--dcc-connected)]'
-                : index === step ? 'bg-[var(--dcc-text)]' : 'bg-[var(--dcc-divider)]')} />
-              <span className="flex items-center gap-1">
-                {index < step && <Check aria-label="已完成" size={12} />}
-                <span className="min-w-0 truncate">{label}</span>
-              </span>
-            </li>
-          ))}
-        </ol>
-        <div role="status" aria-live="polite">
-          {complete ? (
-            <p className="flex items-center gap-2 font-medium">
-              <CircleCheck className="shrink-0 text-[var(--dcc-connected)]" size={18} />
-              连接验证通过，可以开始对话了。
-            </p>
-          ) : (
-            <p>{waiting ? '正在检测本机软件…' : lost
-              ? '原实例已断开。请重新连接，或在列表中选择其他实例。'
-              : decision?.status === 'active' ? decision.instruction : !error && '正在读取连接状态…'}</p>
-          )}
-        </div>
-        {choices.length > 0 && (
-          <label className="flex min-w-0 items-center gap-2 rounded-lg border border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-3">
-            {app && <DccBrandLogo dccApp={app} size={20} />}
-            <select aria-label="目标软件或实例" className="min-h-11 min-w-0 flex-1 truncate bg-[var(--dcc-card)] text-sm"
-              value={current?.key ?? ''} onChange={(event) => select(event.target.value)}>
-              <option value="" disabled>选择软件或实例</option>
-              {choices.map((choice) => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
-            </select>
-          </label>
+    <div className="flex flex-col gap-3">
+      <GuideHeading label={label} title={heading} />
+      <p role="status" className="text-[var(--dcc-secondary)]">
+        {complete ? '已收到目标实例的回复。现在可以在对话中引用它了。' :
+          waiting ? '正在检测本机软件…' : lost
+            ? '原实例已断开。请重新连接，或在列表中选择其他实例。'
+            : decision?.status === 'active' ? decision.instruction : !error && '正在读取连接状态…'}
+      </p>
+      {choices.length > 0 && (
+        <label className="flex min-w-0 items-center gap-2 rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2">
+          {app && <DccBrandLogo dccApp={app} size={18} />}
+          <select aria-label="目标软件或实例" className="min-h-9 min-w-0 flex-1 truncate bg-[var(--dcc-canvas)] text-[13px] [@media(pointer:coarse)]:min-h-11"
+            value={current?.key ?? ''} onChange={(event) => select(event.target.value)}>
+            <option value="" disabled>选择软件或实例</option>
+            {choices.map((choice) => <option key={choice.key} value={choice.key}>{choice.label}</option>)}
+          </select>
+        </label>
+      )}
+      {scanFailed && <p role="alert">无法扫描本机安装目录，仍可选择已发现的实例。</p>}
+      {error && <p role="alert" className="border-l-2 border-[var(--dcc-warning)] pl-3">{error}</p>}
+      <footer className="flex flex-wrap items-center justify-end gap-1">
+        <button type="button" className={secondary + ' mr-auto'} onClick={() => {
+          onClose();
+          window.dispatchEvent(new CustomEvent('dcc:toggle-teaching-flow'));
+        }}>工作台导览</button>
+        {!complete && (
+          <button type="button" className={secondary} disabled={scanning || verifying}
+            aria-label="重新检测" title="重新检测" onClick={() => setRefresh((count) => count + 1)}>
+            <RefreshCw size={14} />
+            {(step !== 3 || !error) && (scanning ? '检测中' : '重新检测')}
+          </button>
         )}
-        {scanFailed && <p role="alert">无法扫描本机安装目录，仍可选择已发现的实例。</p>}
-        {error && <p role="alert" className="border-l-2 border-[var(--dcc-warning)] pl-3">{error}</p>}
-        <footer className="flex flex-wrap items-center justify-end gap-2">
-          <button type="button" className={secondary + ' mr-auto'} onClick={() => {
+        {app && !complete && (step === 2 || error || lost) && (
+          <button type="button" className={step === 3 ? secondary : primary} onClick={() => {
             onClose();
-            window.dispatchEvent(new CustomEvent('dcc:toggle-teaching-flow'));
-          }}>工作台导览</button>
-          {!complete && (
-            <button type="button" className={secondary} disabled={scanning || verifying}
-              onClick={() => setRefresh((count) => count + 1)}>
-              <RefreshCw size={14} />{scanning ? '检测中' : '重新检测'}
-            </button>
-          )}
-          {app && !complete && (step === 2 || error || lost) && (
-            <button type="button" className={step === 3 ? secondary : primary} onClick={() => {
-              onClose();
-              void openSetup(app);
-            }}>连接设置</button>
-          )}
-          {step === 3 && current?.target && (
-            <button type="button" className={primary} disabled={verifying} onClick={() => void evaluate(true)}>
-              {verifying ? '验证中…' : '验证连接'}
-            </button>
-          )}
-          {complete && <button type="button" className={primary} onClick={onClose}>完成</button>}
-        </footer>
-      </div>
-    </dialog>
+            void openSetup(app);
+          }}>连接设置</button>
+        )}
+        {step === 3 && current?.target && (
+          <button type="button" className={primary} disabled={verifying} onClick={() => void evaluate(true)}>
+            {verifying ? '验证中…' : '验证连接'}
+          </button>
+        )}
+        {complete && <button type="button" className={primary} onClick={onClose}>完成</button>}
+      </footer>
+    </div>
   );
 }

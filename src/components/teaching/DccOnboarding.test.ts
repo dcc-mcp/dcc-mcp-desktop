@@ -88,7 +88,6 @@ it('skips a bound host to verification, recovers from failed probes and resets o
   await state([one]);
   await mount();
   expect(text()).toContain('step-verify');
-  expect(useWorkbenchStore.getState().overlayOcclusionCount).toBe(1);
   evaluate.mockResolvedValueOnce({ status: 'active', step_id: 'verify', instruction: 'retry' });
   await click('验证连接');
   expect(text()).toContain('未收到目标实例');
@@ -97,7 +96,6 @@ it('skips a bound host to verification, recovers from failed probes and resets o
   await state([{ ...one, scene: 'changed' }]);
   expect(button('完成')).toBeTruthy();
   act(() => view.unmount());
-  expect(useWorkbenchStore.getState().overlayOcclusionCount).toBe(0);
   await mount();
   expect(text()).toContain('step-verify');
   expect(button('完成')).toBeUndefined();

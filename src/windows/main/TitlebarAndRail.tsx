@@ -1,5 +1,5 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   BookOpen,
@@ -10,7 +10,6 @@ import {
   Copy,
   FolderKanban,
   GitPullRequest,
-  GraduationCap,
   Layers,
   LayoutGrid,
   MessageCircle,
@@ -37,6 +36,7 @@ import {
   openDesktopQuitConfirm,
   requestDesktopWindowClose,
 } from '../../components/shell/DesktopExitPrompt';
+import { GuideEntry } from '../../components/teaching/GuideEntry';
 import { DesktopUpdateIndicator } from '../../components/updater/DesktopUpdateIndicator';
 import { resolveWorkspaceModePreset } from '../../config/workspaceModes';
 import {
@@ -46,10 +46,7 @@ import {
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 
-const DccOnboarding = lazy(() => import('../../components/teaching/DccOnboarding'));
-
 export function CustomTitlebar() {
-  const [guideOpen, setGuideOpen] = useState(false);
   const { t } = useTranslation();
   const {
     railView,
@@ -133,21 +130,7 @@ export function CustomTitlebar() {
 
       <div className="flex shrink-0 items-center gap-0.5">
         <DesktopUpdateIndicator />
-        <button
-          type="button"
-          onClick={() => setGuideOpen(true)}
-          className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 text-xs text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          title="连接创作软件或查看工作台导览"
-          aria-haspopup="dialog"
-        >
-          <GraduationCap size={14} aria-hidden />
-          新手引导
-        </button>
-        {guideOpen && (
-          <Suspense fallback={null}>
-            <DccOnboarding onClose={() => setGuideOpen(false)} />
-          </Suspense>
-        )}
+        <GuideEntry />
         <button
           type="button"
           onClick={() => setFilePickerOpen(true)}
