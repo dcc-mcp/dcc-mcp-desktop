@@ -1607,8 +1607,9 @@ fn unwrap_npm_cmd_shim(shim_path: &Path) -> Option<(PathBuf, PathBuf)> {
             let rel = token
                 .replace("%dp0%\\", "")
                 .replace("%dp0%/", "")
-                .replace("%dp0%", "");
-            let script = dir.join(rel.trim_start_matches(['\\', '/']));
+                .replace("%dp0%", "")
+                .replace('\\', "/");
+            let script = dir.join(rel.trim_start_matches('/'));
             if script.is_file() {
                 let sibling_node = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
                 let node_bin = if sibling_node.is_file() {
