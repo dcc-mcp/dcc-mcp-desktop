@@ -43,8 +43,8 @@ const LAYOUT_TOGGLE_ITEMS: ReadonlyArray<{
   },
   {
     key: 'showExternalSessions',
-    label: '跨端对话流 (Codex / Claude / 反重力 / Buddy)',
-    desc: '在左侧栏以品牌图标实时展示本机其他客户端对话；隐藏后仍可通过输入框 @ 引用',
+    label: '在主侧栏固定跨端对话流',
+    desc: '跨端会话默认收纳在「设置 → 跨端会话」并支持在主对话打 @ 引用；开启后也会在主侧栏展示',
   },
   {
     key: 'showCodeReview',

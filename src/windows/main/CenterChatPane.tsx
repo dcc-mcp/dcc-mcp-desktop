@@ -574,22 +574,17 @@ const TurnItem = memo(function TurnItem({
         }
 
         return (
-      <div data-assistant-turn="true" className="min-w-0 space-y-2">
-        <div className="flex min-w-0 items-center gap-2 text-[12px] leading-4 text-[var(--dcc-secondary)]">
-          <AssistantAvatar {...appearance} state={phase} size={latestPortrait ? 36 : 28} animate={livePortrait} history={!turn.streaming && !outcome} className="shrink-0 object-contain" />
-          <span className="min-w-0 truncate text-[13px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)]">{agentName}</span>
+      <div data-assistant-turn="true" className="min-w-0 space-y-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-[var(--dcc-muted)]">
+          <AssistantAvatar {...appearance} state={phase} size={latestPortrait ? 36 : 20} animate={livePortrait} history={!turn.streaming && !outcome} className="shrink-0 object-contain" />
+          <span className="min-w-0 truncate text-[12px] font-medium text-[var(--dcc-secondary)]">{agentName}</span>
           {(turn.streaming || outcome) && phase !== 'idle' && (!busy || reasoningDisplayMode === 'hidden') && (
             <span
               role="status"
               data-turn-status={phase}
-              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-2 py-[1px] text-[10.5px] text-[var(--dcc-secondary)]"
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-2 py-[1px] text-[11px] text-[var(--dcc-secondary)]"
             >
               {t(`personaStatus.${phase}`)}
-            </span>
-          )}
-          {!turn.streaming && turn.modelUsed && (
-            <span className="hidden min-w-0 truncate font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)] sm:inline">
-              {turn.modelUsed}
             </span>
           )}
         </div>
@@ -1349,7 +1344,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     <main className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
       {embedded || mobile ? null : effectiveLayout.minimalPersonalHeader ? (
-        <header className="grid h-[58px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
+        <header className="grid h-[48px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           {/* Left: Clean Sidebar Toggle + Back to Main Chat when inside a Side Chat */}
           <div className="flex min-w-0 items-center gap-1.5">
             {sidebarCollapsed && (
@@ -1358,80 +1353,59 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                 onClick={toggleSidebar}
                 title="展开侧边栏 (Ctrl+B)"
                 aria-label="展开侧边栏"
-                className="grid h-[30px] w-[30px] place-items-center rounded-[8px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                className="grid h-[28px] w-[28px] place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
-                <PanelLeft size={15} />
+                <PanelLeft size={14.5} />
               </button>
             )}
             {isSideChat && (
               <button
                 type="button"
                 onClick={() => void selectThread(personalSessionId)}
-                className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[12px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 <ArrowLeft size={12} className="shrink-0" />
-                <span>返回主对话</span>
+                <span>返回</span>
               </button>
             )}
           </div>
 
-          {/* Center: Muse-Faithful Calm Personal Agent Identity + Whisper Micro-Status */}
+          {/* Center: Quiet Codex/Antigravity-style Identity (no idle status noise) */}
           <button
             type="button"
             onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-            title={`${agentDisplayName} · 点击展开个人档案、主动日程与记忆设置 (Ctrl+Shift+I)`}
-            className="group flex items-center justify-center gap-2.5 rounded-full px-3 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
+            title={`${agentDisplayName} · 点击展开设置 (Ctrl+Shift+I)`}
+            className="group inline-flex items-center justify-center gap-2 rounded-full px-2.5 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
           >
-            <span className="relative">
-              <span
-                className={`grid h-[40px] w-[40px] place-items-center overflow-hidden rounded-full border bg-[var(--dcc-card)] transition-all duration-200 group-hover:scale-[1.04] ${
-                  agentProfileOpen
-                    ? 'border-[var(--dcc-focus-border)] ring-2 ring-[var(--dcc-active)]'
-                    : isAgentActive
-                      ? 'border-[var(--dcc-border-strong)]'
-                      : 'border-[var(--dcc-card-border)] group-hover:border-[var(--dcc-border-strong)]'
-                }`}
-              >
-                <AssistantAvatar {...appearance} size={36} animate={chatAgentId === leadAgentId} />
-              </span>
-              <span
-                className={`absolute bottom-0 right-0 h-2 w-2 rounded-full border-[1.5px] border-[var(--dcc-canvas)] ${
-                  isAgentActive ? 'dcc-pulse bg-[#3b82f6]' : 'bg-[#22c55e]'
-                }`}
-              />
+            <span className="grid h-[24px] w-[24px] shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--dcc-card)]">
+              <AssistantAvatar {...appearance} size={22} animate={chatAgentId === leadAgentId} />
             </span>
 
-            <span className="flex flex-col items-start text-left">
-              <span className="inline-flex items-center gap-1 text-[13px] font-semibold leading-tight tracking-[-0.015em] text-[var(--dcc-text)]">
-                <span className="max-w-[180px] truncate">
-                  {isSideChat ? activeThread?.title || '支线对话' : agentDisplayName}
-                </span>
-                <ChevronDown size={11} className="shrink-0 text-[var(--dcc-muted)]" />
+            <span className="inline-flex items-center gap-1.5 text-[13.5px] font-medium tracking-[-0.01em] text-[var(--dcc-text)]">
+              <span className="max-w-[200px] truncate">
+                {isSideChat ? activeThread?.title || '支线对话' : agentDisplayName}
               </span>
-              {museStatus ? (
-                <span data-testid="voxy-muse-micro-status" className="mt-0.5 inline-flex">
+              {museStatus && (
+                <span data-testid="voxy-muse-micro-status" className="inline-flex">
                   <AgentPresenceStatus
                     phase={museStatus.phase}
                     detail={museStatus.label}
-                    className="!px-2 !py-[1px] !text-[10px]"
+                    className="!px-1.5 !py-0 !text-[11px]"
                   />
                 </span>
-              ) : (
-                <span className="mt-0.5 text-[10.5px] leading-tight text-[var(--dcc-muted)]">
-                  {isSideChat ? `与 ${agentDisplayName} 的支线讨论` : '在线待命'}
-                </span>
               )}
+              <ChevronDown size={11} className="shrink-0 text-[var(--dcc-muted)]" />
             </span>
           </button>
 
-          {/* Right: Quiet Side-Chat Fork + Start Fresh + Spaces/Container Toggle */}
+          {/* Right: Quiet Contextual Actions */}
           <div className="flex items-center justify-end gap-1">
             {activeThread && !activeThread.isDraft && turns.length > 0 && !activeThread.running && (
               <button
                 type="button"
                 onClick={() => void startFreshSession(activeThread.id)}
                 title={t('chat.startFreshTooltip', 'Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)')}
-                className="hidden h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] md:inline-flex"
+                className="hidden h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[12px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] md:inline-flex"
               >
                 <RotateCcw size={12} className="shrink-0" />
                 <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
@@ -1451,11 +1425,11 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             <button
               type="button"
               onClick={() => void createNewThread(leadAgentId)}
-              title="新建独立支线对话 (Side Chat)"
-              className="hidden h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] sm:inline-flex"
+              title="新建支线对话"
+              aria-label="新建支线对话"
+              className="hidden h-[28px] w-[28px] shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] sm:grid"
             >
-              <Plus size={12.5} className="shrink-0" />
-              <span>支线</span>
+              <Plus size={14} />
             </button>
 
             <button
@@ -1467,15 +1441,15 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                   toggleRightPane();
                 }
               }}
-              title={rightPaneCollapsed ? '展开右侧 Spaces 与预览容器 (Ctrl+\\)' : '收起右侧容器 (Ctrl+\\)'}
-              className={`inline-flex h-[28px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] transition-colors ${
+              title={rightPaneCollapsed ? '展开右侧面板 (Ctrl+\\)' : '收起右侧面板 (Ctrl+\\)'}
+              aria-label={rightPaneCollapsed ? '展开右侧面板' : '收起右侧面板'}
+              className={`grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[7px] transition-colors ${
                 !rightPaneCollapsed
-                  ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                  ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                  : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
               }`}
             >
-              {rightPaneCollapsed ? <Sparkles size={12.5} className="shrink-0" /> : <PanelRight size={12.5} className="shrink-0" />}
-              <span className="hidden sm:inline">{rightPaneCollapsed ? 'Spaces' : '收起'}</span>
+              <PanelRight size={14} />
             </button>
           </div>
         </header>
@@ -1975,31 +1949,24 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           )}
 
           {turns.length === 0 && (
-            <div className="dcc-chat-welcome flex flex-col items-center justify-center pt-8 pb-6 text-center">
-              <div className="mb-4 grid h-[112px] w-[112px] place-items-center rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] shadow-sm">
-                <AssistantAvatar {...appearance} state="idle" size={96} animate />
+            <div className="dcc-chat-welcome flex flex-col items-center justify-center pt-12 pb-6 text-center">
+              <div className="mb-3 grid h-[52px] w-[52px] place-items-center rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)]">
+                <AssistantAvatar {...appearance} state="idle" size={44} animate />
               </div>
-              <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
-                你好，我是 {isSpecialistActive ? activeAgentObj?.name : agentDisplayName}
+              <h1 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
+                你好，今天想处理什么？
               </h1>
-              <p className="mt-1.5 max-w-[460px] text-[13.5px] leading-[1.6] text-[var(--dcc-secondary)]">
-                你的跨端个人 AI 助手。由 DCC-MCP 网关动态识别本机与局域网的 40+ 款创作软件，点击消息中的链接或报告将优先在右侧内置容器中对照展示。
-              </p>
 
-              <div className="dcc-chat-suggestions mt-6 grid w-full max-w-[660px] gap-2.5 sm:grid-cols-3">
+              <div className="dcc-chat-suggestions mt-5 flex flex-wrap items-center justify-center gap-2">
                 {starters.map((item) => (
                   <button
                     key={item.title}
                     type="button"
+                    title={item.desc}
                     onClick={() => void sendPrompt(item.prompt)}
-                    className="flex flex-col justify-between rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3.5 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                    className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[13px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                   >
-                    <div className="text-[13px] font-semibold text-[var(--dcc-text)]">
-                      {item.title}
-                    </div>
-                    <div className="mt-1.5 text-[11.5px] leading-[1.52] text-[var(--dcc-muted)]">
-                      {item.desc}
-                    </div>
+                    {item.title}
                   </button>
                 ))}
               </div>

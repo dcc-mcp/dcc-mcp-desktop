@@ -112,8 +112,8 @@ export interface ChatFontPreset {
 }
 
 export const CHAT_FONT_PRESETS: ReadonlyArray<ChatFontPreset> = [
-  { id: 'codex-sans', weightTag: '440' },
-  { id: 'antigravity-sans', weightTag: '450' },
+  { id: 'codex-sans', weightTag: '400' },
+  { id: 'antigravity-sans', weightTag: '400' },
   { id: 'crisp-medium', weightTag: '500' },
 ];
 
@@ -625,6 +625,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     openDccSetupDrawer,
     attachWorkspaceFile,
   ]);
+
+  const hasAtMentionDraft = /(?:^|\s)@[^\s]*$/.test(composerText);
+  useEffect(() => {
+    if (hasAtMentionDraft && extSessions.length === 0) {
+      void refreshExtSessions();
+    }
+  }, [hasAtMentionDraft, extSessions.length, refreshExtSessions]);
 
   const extPickerSources = useMemo(() => {
     const order = ['codex', 'claude-code', 'antigravity', 'codebuddy', 'workbuddy', 'openmausbot'];
@@ -1762,9 +1769,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             onChange={(ev) => setComposerText(ev.target.value)}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder={chatUnsupported ? undefined : `发消息给 ${agentDisplayName}，输入 @ 引用文件或 DCC 软件，输入 $ 调用技能…`}
-            style={{ fontWeight: 'var(--dcc-chat-weight, 440)' }}
-            className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14.25px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0"
+            placeholder={chatUnsupported ? undefined : `发消息，输入 @ 引用文件或跨端会话…`}
+            style={{ fontWeight: 'var(--dcc-chat-weight, 400)' }}
+            className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0"
           />
 
           <input
