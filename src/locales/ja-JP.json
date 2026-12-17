@@ -1067,5 +1067,64 @@
       "whatsNewTitle": "新機能",
       "whatsNewDesc": "最新バージョンのハイライトと変更履歴を確認"
     }
+  },
+  "proactive": {
+    "stripAriaLabel": "パーソナルエージェントの提案",
+    "common": {
+      "dismiss": "閉じる",
+      "prev": "前の提案",
+      "next": "次の提案",
+      "remindLater": "あとで通知"
+    },
+    "newDcc": {
+      "badge": "新しいローカル DCC を検出",
+      "promptSingle": "ローカルに {{dcc}} がインストールされていますが dccmcp アダプターが未接続です。ワンクリックで導入して接続しますか？",
+      "promptMultiple": "ローカルに {{dcc}}（ほか {{extra}} 件の DCC）を検出しました。アダプターの導入と接続を承認して実行しますか？",
+      "authorizeAction": "承認して導入・接続",
+      "neverAskApp": "このソフトは通知しない",
+      "openingSetupToast": "{{dcc}} の公式 dccmcp アダプター導入パネルを開きました"
+    },
+    "updates": {
+      "badge": "エコシステムの新バージョンを検出",
+      "zeroRestartTag": "無停止ホットアップデート対応",
+      "prompt": "上流で {{count}} 件の更新（DCC-MCP / CueMesh / StageCut Skills / クライアント）を検出しました。承認後、端末や会話を中断せずバックグラウンドで更新します。",
+      "authorizeHotUpdate": "承認してバックグラウンド更新",
+      "jumpUpdateCorner": "更新コーナーへ移動",
+      "tierZeroRestart": "無停止ホット更新",
+      "tierZeroRestartDesc": "StageCut Skills とスキルパックを再起動なしでリアルタイム再読み込みします。",
+      "tierAtomicSidecar": "SHA-256 アトミック置換",
+      "tierAtomicSidecarDesc": "DCC-MCP / DCC-CUA / Agent Buddy / CueMesh を検証後にバックグラウンドで安全切替します。",
+      "tierDesktopClient": "静かな更新コーナー",
+      "tierDesktopClientDesc": "DCC Buddy（@auroraview/agent-ui 同梱）をセッション中断なしで署名検証・更新します。"
+    },
+    "updateCorner": {
+      "title": "DCC Buddy 更新",
+      "nonDisruptiveHint": "更新中も端末やチャットセッションは中断されません",
+      "hotCountBadge": "{{count}} 件のホット更新",
+      "action": "今すぐ更新",
+      "updating": "更新中…"
+    },
+    "reflection": {
+      "badge": "パーソナルエージェント · 今日の振り返り",
+      "fallbackTopic": "今日の制作・開発スレッド",
+      "prompt": "今日は {{threads}} 件のテーマ（{{topics}}）について話しました。内容を要約してメモリへ保存するか、「毎日 {{time}} の自動通知」を作成しますか？",
+      "summarizeNow": "今日の会話を要約",
+      "createDailyAutomation": "毎日 {{time}} の自動通知を作成",
+      "skipToday": "今日はスキップ",
+      "automationJobName": "毎日 {{time}} パーソナル要約と巡回",
+      "automationCreatedToast": "「毎日 {{time}} の自動要約・通知」タスクを作成しました"
+    },
+    "settings": {
+      "heading": "プロアクティブ個人アシスタントとホット更新",
+      "subtitle": "新規 DCC 検出・エコシステム更新・日次振り返りの提案を承認制で自動実行します。",
+      "newDccTitle": "新規インストール DCC を検出して接続を提案",
+      "newDccDesc": "dccmcp 未設定のクリエイティブソフトをローカルで検出した際、ワンクリック導入を提案します。",
+      "ecosystemUpdateTitle": "エコシステム更新を定期検出し承認制でホット更新",
+      "ecosystemUpdateDesc": "DCC Buddy・@auroraview/agent-ui・DCC-MCP・CueMesh・Agent Buddy・StageCut Skills を対象に更新コーナーへ素早く案内します。",
+      "dailyReflectionTitle": "日次の会話振り返りと自動化タスク提案",
+      "dailyReflectionDesc": "その日の会話をもとに要約保存や毎朝決まった時刻の自動通知タスク作成を提案します。",
+      "dailyTimeTitle": "毎日の自動通知デフォルト時刻",
+      "dailyTimeDesc": "提案から日次要約オートメーションを作成する際の既定トリガー時刻。"
+    }
   }
 }

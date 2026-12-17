@@ -422,14 +422,31 @@ export function runDomUiAudit(root: ParentNode = document): UiAuditReport {
     }
   }
 
-  // 4. Interactive element overlap detection (only between non-ancestor visible peers in the same modal layer)
+  // 4. Interactive element overlap detection (only between non-ancestor visible peers in the same stacking layer)
+  const resolveOverlayLayer = (el: Element): Element | null => {
+    const semanticOverlay = el.closest(
+      'dialog[open], [role="dialog"], [role="menu"], [role="listbox"], [data-popover-surface], .dcc-composer-popover',
+    );
+    if (semanticOverlay) return semanticOverlay;
+    let cur: Element | null = el;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const st = window.getComputedStyle(cur);
+      const z = Number.parseInt(st.zIndex, 10);
+      if ((st.position === 'fixed' || st.position === 'absolute') && Number.isFinite(z) && z >= 30) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+
   for (let i = 0; i < interactiveBoxes.length; i += 1) {
     const a = interactiveBoxes[i];
-    const modalLayerA = a.el.closest('[role="dialog"][aria-modal="true"]');
+    const layerA = resolveOverlayLayer(a.el);
     for (let j = i + 1; j < interactiveBoxes.length; j += 1) {
       const b = interactiveBoxes[j];
-      const modalLayerB = b.el.closest('[role="dialog"][aria-modal="true"]');
-      if (modalLayerA !== modalLayerB) continue;
+      const layerB = resolveOverlayLayer(b.el);
+      if (layerA !== layerB) continue;
       if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
       if (rectsOverlap(a.rect, b.rect, 6)) {
         pushIssue({

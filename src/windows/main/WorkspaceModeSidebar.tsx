@@ -49,6 +49,7 @@ import {
 } from 'lucide-react';
 import { BotActivityDots, BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
+import { QuietUpdateCorner } from '../../components/updater/QuietUpdateCorner';
 import {
   ThreadContextMenu,
   type ThreadContextMenuTarget,
@@ -1415,6 +1416,9 @@ function MuseSidebar({
         onArchive={(id) => void archiveThread(id)}
         onDelete={(id) => void deleteThread(id)}
       />
+
+      {/* Orca-style Quiet Update Corner */}
+      <QuietUpdateCorner />
 
       {/* Bottom Quiet Status & Utilities */}
       <div className="shrink-0 border-t border-[var(--dcc-divider)] p-2.5">
@@ -3788,6 +3792,9 @@ function EngineeringSidebar({
         onArchive={(id) => void archiveThread(id)}
         onDelete={(id) => void deleteThread(id)}
       />
+
+      {/* Orca-style Quiet Update Corner */}
+      <QuietUpdateCorner />
 
       {/* Bottom Quiet Workspace Footer */}
       {showGatewayStrip && (

@@ -2560,7 +2560,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               </div>
 
               {/* 1. Decoupled Model & Backend Pill (Prioritizes primary Claude/Codex models at top!) */}
-              <div className="relative min-w-0 shrink">
+              <div className="relative min-w-[44px] shrink overflow-hidden">
                 <button
                   ref={modelBtnRef}
                   type="button"

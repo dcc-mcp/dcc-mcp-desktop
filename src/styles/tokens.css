@@ -55,7 +55,7 @@ html.dcc-theme-switching *::after {
   --av-agent-border-strong: var(--dcc-border-strong, var(--dcc-divider));
   --av-agent-text: var(--dcc-text);
   --av-agent-muted: var(--dcc-muted);
-  --av-agent-subtle: var(--dcc-subtle);
+  --av-agent-subtle: var(--dcc-muted);
   --av-agent-accent: var(--dcc-text);
   --av-agent-accent-text: var(--dcc-canvas);
   --av-agent-link: var(--dcc-link, #60a5fa);
@@ -472,8 +472,15 @@ html[data-theme="light"] {
   --dcc-focus-border: rgba(13, 13, 13, 0.3);
   --dcc-text: #0d0d0d;
   --dcc-secondary: #414141;
-  --dcc-muted: #767676;
-  --dcc-subtle: #9f9f9f;
+  --dcc-muted: #59595e;
+  --dcc-subtle: #6e6e75;
+  --dcc-connected: #15803d;
+  --dcc-running: #1d4ed8;
+  --dcc-deferred: #b45309;
+  --dcc-failed: #b91c1c;
+  --dcc-completed: #52525b;
+  --dcc-brand-cyan: #0369a1;
+  --dcc-brand-teal: #0f766e;
   --dcc-ghost: rgba(13, 13, 13, 0.3);
   --dcc-popover: #ffffff;
   --dcc-shadow-pop: 0 14px 38px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.1);

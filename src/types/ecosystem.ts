@@ -75,8 +75,21 @@ export interface EcosystemUpdatePolicy {
   cached_latest?: Record<string, string>;
 }
 
+export type EcosystemHotUpdateTier =
+  | 'zero_restart_skill'
+  | 'atomic_sidecar'
+  | 'desktop_client';
+
 export interface EcosystemComponentCard {
-  id: 'dcc-mcp' | 'dcc-cua' | 'agent-buddy' | 'dcc-buddy' | 'cuemesh' | 'dcc-mcp-desktop' | string;
+  id:
+    | 'dcc-mcp'
+    | 'dcc-cua'
+    | 'agent-buddy'
+    | 'dcc-buddy'
+    | 'cuemesh'
+    | 'stagecut-skills'
+    | 'dcc-mcp-desktop'
+    | string;
   name: string;
   role_desc: string;
   repo: string;
@@ -90,6 +103,7 @@ export interface EcosystemComponentCard {
   update_available: boolean;
   auto_upgrade: boolean;
   upgrade_method: string;
+  hot_update_tier?: EcosystemHotUpdateTier;
 }
 
 export interface EcosystemComponentsSnapshot {

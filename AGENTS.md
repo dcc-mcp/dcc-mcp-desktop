@@ -25,6 +25,18 @@ This repository is the Tauri v2 desktop control plane for `dcc-mcp`.
 
 Use the `vx` + `just` ecosystem as the single source of truth for local and CI tasks. Run `vx just validate` for the complete local gate. `vx.toml` declares tool versions only; all recipes live in the lowercase `justfile`.
 
+### Local Autonomous Chaos Testing (Mandatory for Local Agent Dev)
+
+Before committing non-trivial UI, routing, modal, or store changes locally, run our autonomous seeded chaos explorer against the built workbench (`dist/`):
+
+- Standard local chaos sweep (45 autonomous steps, random seed, multi-viewport resize across 380/1080/1280/1440):
+  `npm run test:chaos` (or `vx just test-chaos`)
+- Deep fuzzing + partial/503 API fault-injection sweep (120 steps, catches missing null-guards and React Error #300 / ErrorBoundary triggers):
+  `npm run test:chaos:deep` (or `vx just test-chaos 120 "" 0.08`)
+- Replay any failing run deterministically with the printed seed:
+  `node scripts/bombadil-chaos-verify.mjs --serve-dist --seed <SEED> --steps <STEP> --resize --fail-fast`
+- When `@antithesishq/bombadil` is installed locally, you can also run the native LTL property suite via `--engine bombadil` against `tests/bombadil/workbench.spec.ts`.
+
 ### Deterministic Guardrails (Assay)
 
 This repository ships a public-safe `assay.toml` (`loonghao/assaykit`) defining `secrets`, `local-paths`, `public-boundary`, `code-review`, and `en-comments` guardrails, the `WRAP-VX` toolchain wrapper rule, and path-triggered verification gates:

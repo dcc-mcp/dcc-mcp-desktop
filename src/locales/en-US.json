@@ -1067,5 +1067,64 @@
       "whatsNewTitle": "What's New",
       "whatsNewDesc": "Inspect release highlights and full changelog"
     }
+  },
+  "proactive": {
+    "stripAriaLabel": "Personal agent proactive suggestions",
+    "common": {
+      "dismiss": "Dismiss suggestion",
+      "prev": "Previous suggestion",
+      "next": "Next suggestion",
+      "remindLater": "Remind later"
+    },
+    "newDcc": {
+      "badge": "New local DCC detected",
+      "promptSingle": "Detected {{dcc}} installed locally without a dccmcp adapter. Would you like me to install and connect it with one click?",
+      "promptMultiple": "Detected {{dcc}} (plus {{extra}} more local DCC apps) without adapters. Would you like me to authorize installation and setup now?",
+      "authorizeAction": "Authorize & Install Adapter",
+      "neverAskApp": "Don't ask for this app",
+      "openingSetupToast": "Opened official dccmcp adapter setup for {{dcc}}"
+    },
+    "updates": {
+      "badge": "Upstream ecosystem updates available",
+      "zeroRestartTag": "Zero-restart hot-update",
+      "prompt": "Found {{count}} upstream updates (DCC-MCP / CueMesh / StageCut Skills / Client). Once authorized, I will apply hot-updates in the background without interrupting your terminals or chats.",
+      "authorizeHotUpdate": "Authorize Background Hot-Update",
+      "jumpUpdateCorner": "Go to Update Corner",
+      "tierZeroRestart": "Zero-Restart Skills",
+      "tierZeroRestartDesc": "StageCut Skills and marketplace packs reload live in place without restarting Desktop or DCC hosts.",
+      "tierAtomicSidecar": "Atomic Sidecar Swap",
+      "tierAtomicSidecarDesc": "DCC-MCP, DCC-CUA, Agent Buddy, and CueMesh swap atomically in the background with SHA-256 verification.",
+      "tierDesktopClient": "Quiet Update Corner",
+      "tierDesktopClientDesc": "DCC Buddy (with bundled @auroraview/agent-ui) stages signed updates silently without interrupting sessions."
+    },
+    "updateCorner": {
+      "title": "DCC Buddy Updates",
+      "nonDisruptiveHint": "Your terminals and chats stay uninterrupted during updates",
+      "hotCountBadge": "{{count}} ecosystem hot-updates",
+      "action": "Update",
+      "updating": "Updating…"
+    },
+    "reflection": {
+      "badge": "Personal Agent · Daily Check-in",
+      "fallbackTopic": "today's creative & coding sessions",
+      "prompt": "We covered {{threads}} threads today ({{topics}}). Want me to distill a daily summary into memory, or create a daily {{time}} scheduled briefing automation?",
+      "summarizeNow": "Summarize Today's Chats",
+      "createDailyAutomation": "Schedule Daily {{time}} Briefing",
+      "skipToday": "Not today",
+      "automationJobName": "Daily {{time}} Personal Briefing & Patrol",
+      "automationCreatedToast": "Created daily {{time}} summary & briefing automation"
+    },
+    "settings": {
+      "heading": "Proactive Personal Agent & Hot-Update Policy",
+      "subtitle": "Let your personal agent proactively offer setup, authorized hot-updates, and daily reflection automations.",
+      "newDccTitle": "Detect newly installed DCCs & offer adapter setup",
+      "newDccDesc": "Proactively ask before installing official dccmcp adapters whenever a new unconfigured local DCC app is detected.",
+      "ecosystemUpdateTitle": "Detect upstream updates & request hot-update authorization",
+      "ecosystemUpdateDesc": "Covers DCC Buddy Desktop, @auroraview/agent-ui, DCC-MCP, CueMesh, Agent Buddy, and StageCut Skills with 1-click Update Corner routing.",
+      "dailyReflectionTitle": "Daily conversation reflection & automation suggestions",
+      "dailyReflectionDesc": "Proactively ask whether to summarize today's sessions into memory or schedule a daily morning notification.",
+      "dailyTimeTitle": "Default daily briefing time",
+      "dailyTimeDesc": "Preferred local time used when creating a suggested daily summary automation."
+    }
   }
 }

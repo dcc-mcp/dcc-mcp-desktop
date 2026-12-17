@@ -301,8 +301,8 @@ export function RightMultiTabPane({
               >
                 {tab.kind === 'diff' ? (
                   <span className="font-mono-tabular text-[11px]">
-                    <span className="text-[#16a34a] dark:text-[#22c55e]">+{gitDiff.totalAdded}</span>{' '}
-                    <span className="text-[#dc2626] dark:text-[#f87171]">
+                    <span className="text-[var(--dcc-connected)]">+{gitDiff.totalAdded}</span>{' '}
+                    <span className="text-[var(--dcc-failed)]">
                       -{gitDiff.totalRemoved}
                     </span>
                   </span>
@@ -886,10 +886,10 @@ export function RightMultiTabPane({
                     </div>
                     <span className="shrink-0 font-mono-tabular text-[11px]">
                       {file.added > 0 && (
-                        <span className="text-[#16a34a] dark:text-[#22c55e]">+{file.added} </span>
+                        <span className="text-[var(--dcc-connected)]">+{file.added} </span>
                       )}
                       {file.removed > 0 && (
-                        <span className="text-[#dc2626] dark:text-[#f87171]">-{file.removed}</span>
+                        <span className="text-[var(--dcc-failed)]">-{file.removed}</span>
                       )}
                     </span>
                   </button>

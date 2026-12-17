@@ -1067,5 +1067,64 @@
       "whatsNewTitle": "新功能介绍",
       "whatsNewDesc": "查看当前版本亮点与更新日志"
     }
+  },
+  "proactive": {
+    "stripAriaLabel": "个人助理主动建议",
+    "common": {
+      "dismiss": "关闭提示",
+      "prev": "上一条建议",
+      "next": "下一条建议",
+      "remindLater": "稍后提醒"
+    },
+    "newDcc": {
+      "badge": "发现本机新装 DCC 软件",
+      "promptSingle": "检测到本机已安装 {{dcc}} 但尚未接入 dccmcp 适配器，需要我帮你一键授权安装并接入吗？",
+      "promptMultiple": "检测到本机新安装了 {{dcc}}（及另外 {{extra}} 款 DCC 软件）但尚未接入，需要我帮你一键授权安装适配器吗？",
+      "authorizeAction": "一键授权安装并接入",
+      "neverAskApp": "不再提示此软件",
+      "openingSetupToast": "已为 {{dcc}} 打开官方 dccmcp 适配器安装与接入面板"
+    },
+    "updates": {
+      "badge": "生态上游发现新版本",
+      "zeroRestartTag": "支持零重启热更新",
+      "prompt": "上游检测到 {{count}} 项核心生态更新（DCC-MCP / CueMesh / StageCut Skills / 客户端）。授权后我会在后台静默更新，不会中断当前终端与对话。",
+      "authorizeHotUpdate": "一键授权后台热更新",
+      "jumpUpdateCorner": "前往更新角标",
+      "tierZeroRestart": "零重启热更新",
+      "tierZeroRestartDesc": "StageCut Skills 与技能市场包在运行中实时重载，无需重启软件或断开 DCC。",
+      "tierAtomicSidecar": "后台原子热替换",
+      "tierAtomicSidecarDesc": "DCC-MCP / DCC-CUA / Agent Buddy / CueMesh 经 SHA-256 校验后在后台原子切换。",
+      "tierDesktopClient": "客户端更新角标",
+      "tierDesktopClientDesc": "DCC Buddy（含 @auroraview/agent-ui）通过签名更新器在后台静默暂存，绝不打断会话。"
+    },
+    "updateCorner": {
+      "title": "DCC Buddy 生态更新",
+      "nonDisruptiveHint": "更新期间你的终端与对话会话不会中断",
+      "hotCountBadge": "{{count}} 项生态热更新",
+      "action": "立即更新",
+      "updating": "更新中…"
+    },
+    "reflection": {
+      "badge": "个人助理 · 今日回顾",
+      "fallbackTopic": "今日主要创作与协作对话",
+      "prompt": "今天我们聊了 {{threads}} 个主题（{{topics}}），需要我帮你总结沉淀到记忆，还是顺手创建一个「每天 {{time}} 自动汇总通知」？",
+      "summarizeNow": "整理今日对话总结",
+      "createDailyAutomation": "创建每日 {{time}} 自动通知",
+      "skipToday": "今天先不用",
+      "automationJobName": "每日 {{time}} 个人助理总结与巡检",
+      "automationCreatedToast": "已创建「每天 {{time}} 自动汇总与巡检」定时任务"
+    },
+    "settings": {
+      "heading": "主动式个人助理与热更新策略",
+      "subtitle": "允许个人助理在检测到新装 DCC、上游生态更新或当日密集对话时主动询问并经你授权后在后台执行。",
+      "newDccTitle": "主动发现新装 DCC 并引导接入",
+      "newDccDesc": "检测到本机新安装或新启动尚未配置 dccmcp 的创意软件时，主动询问是否一键安装适配器。",
+      "ecosystemUpdateTitle": "定期发现全生态更新并请求授权热更新",
+      "ecosystemUpdateDesc": "覆盖 DCC Buddy 客户端、@auroraview/agent-ui、DCC-MCP、CueMesh、Agent Buddy 与 StageCut Skills，并支持一键跳转更新角标。",
+      "dailyReflectionTitle": "每日会话回顾与自动化任务提议",
+      "dailyReflectionDesc": "根据当日活跃话题主动询问是否整理复盘沉淀到记忆，或创建每日定时汇总通知。",
+      "dailyTimeTitle": "每日定时总结默认时间",
+      "dailyTimeDesc": "当个人助理建议创建每日自动通知或巡检任务时，默认使用的触发时间。"
+    }
   }
 }

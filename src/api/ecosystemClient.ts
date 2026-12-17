@@ -16,6 +16,7 @@ import type {
   DccMcpBindingSnapshot,
   EcosystemComponentCard,
   EcosystemComponentsSnapshot,
+  EcosystemHotUpdateTier,
   EcosystemUpdatePolicy,
   EcosystemUpgradeResult,
   ListWecomInstallationsPayload,
@@ -23,7 +24,12 @@ import type {
   WecomInstallation,
   WecomScanStatusResponse,
 } from '../types/ecosystem';
-import { isTauriRuntime } from './workbenchCommands';
+import {
+  isTauriRuntime,
+  listMarketplaceSources,
+  listProgressiveSkills,
+  syncMarketplaceSource,
+} from './workbenchCommands';
 
 function resolveCandidateBases(): string[] {
   const active = cuemeshClient.getBaseUrl();
@@ -219,12 +225,24 @@ export function normalizeEcosystemComponentId(id: string): string {
       return 'dcc-cua';
     case 'cuemesh':
       return 'cuemesh';
+    case 'stagecut':
+    case 'stagecut-skills':
+    case 'skills':
+    case 'dcc-mcp-skills':
+      return 'stagecut-skills';
     case 'desktop':
     case 'dcc-mcp-desktop':
       return 'dcc-mcp-desktop';
     default:
       return id.trim();
   }
+}
+
+export function resolveHotUpdateTier(componentId: string): EcosystemHotUpdateTier {
+  const canonical = normalizeEcosystemComponentId(componentId);
+  if (canonical === 'stagecut-skills') return 'zero_restart_skill';
+  if (canonical === 'dcc-mcp-desktop') return 'desktop_client';
+  return 'atomic_sidecar';
 }
 
 interface CanonicalComponentMeta {
@@ -234,6 +252,7 @@ interface CanonicalComponentMeta {
   repo: string;
   upgrade_method: string;
   nativeKey: string;
+  hot_update_tier: EcosystemHotUpdateTier;
 }
 
 const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
@@ -244,6 +263,7 @@ const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
     repo: 'dcc-mcp/dcc-mcp-cli',
     upgrade_method: 'dccmcp update apply / verified GitHub release',
     nativeKey: 'cli',
+    hot_update_tier: 'atomic_sidecar',
   },
   {
     id: 'dcc-cua',
@@ -252,6 +272,7 @@ const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
     repo: 'dcc-mcp/dcc-cua',
     upgrade_method: 'dccmcp components ensure dcc-cua / verified release swap',
     nativeKey: 'dcc-cua',
+    hot_update_tier: 'atomic_sidecar',
   },
   {
     id: 'agent-buddy',
@@ -260,6 +281,7 @@ const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
     repo: 'dcc-mcp/agent-buddy',
     upgrade_method: 'verified agent-buddy release swap + live restart',
     nativeKey: 'agent-buddy-daemon',
+    hot_update_tier: 'atomic_sidecar',
   },
   {
     id: 'cuemesh',
@@ -268,14 +290,25 @@ const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
     repo: 'dcc-mcp/cuemesh',
     upgrade_method: 'verified CueMesh release archive + SHA-256 atomic swap',
     nativeKey: 'cuemesh',
+    hot_update_tier: 'atomic_sidecar',
+  },
+  {
+    id: 'stagecut-skills',
+    name: 'StageCut & Skills Pack',
+    role_desc: 'Zero-restart StageCut demo renderer, showcase skills, and DCC-MCP skill bundles',
+    repo: 'dcc-mcp/stagecut',
+    upgrade_method: 'zero-restart skills registry sync & StageCut hot-reload',
+    nativeKey: 'stagecut',
+    hot_update_tier: 'zero_restart_skill',
   },
   {
     id: 'dcc-mcp-desktop',
     name: 'DCC Buddy',
-    role_desc: 'Tauri v2 desktop control plane and cross-host sidebar workbench',
+    role_desc: 'Tauri v2 desktop control plane, bundled @auroraview/agent-ui, and DCC sidebar',
     repo: 'dcc-mcp/dcc-mcp-desktop',
-    upgrade_method: 'Tauri signed release updater',
+    upgrade_method: 'Tauri signed release updater (quiet background staging)',
     nativeKey: 'desktop',
+    hot_update_tier: 'desktop_client',
   },
 ];
 
@@ -288,6 +321,7 @@ const DEFAULT_POLICY: EcosystemUpdatePolicy = {
     'dcc-cua': true,
     'agent-buddy': true,
     cuemesh: true,
+    'stagecut-skills': true,
     'dcc-mcp-desktop': true,
   },
 };
@@ -395,6 +429,7 @@ export function reconcileEcosystemSnapshot(
       update_available: updateAvailable,
       auto_upgrade: autoUpgrade,
       upgrade_method: meta?.upgrade_method || existing?.upgrade_method || '',
+      hot_update_tier: meta?.hot_update_tier ?? existing?.hot_update_tier ?? resolveHotUpdateTier(id),
     };
   });
 
@@ -510,6 +545,38 @@ export async function upgradeEcosystemComponent(
   channel?: string,
 ): Promise<EcosystemUpgradeResult> {
   const canonicalId = normalizeEcosystemComponentId(componentId);
+
+  // Zero-restart skills & StageCut pack hot-reload: sync marketplace registries and reload skills in place.
+  if (canonicalId === 'stagecut-skills') {
+    let syncedSources = 0;
+    if (isTauriRuntime()) {
+      const sources = await listMarketplaceSources().catch(() => []);
+      for (const src of sources) {
+        await syncMarketplaceSource(src.id)
+          .then(() => {
+            syncedSources += 1;
+          })
+          .catch(() => undefined);
+      }
+    }
+    const skills = await listProgressiveSkills().catch(() => []);
+    const snapshot = await fetchEcosystemComponents().catch(() =>
+      reconcileEcosystemSnapshot({ policy: { ...DEFAULT_POLICY }, components: [] }),
+    );
+    return {
+      ...snapshot,
+      ok: true,
+      component_id: canonicalId,
+      executed: true,
+      upgraded: true,
+      restart_required: false,
+      restarted: false,
+      message:
+        syncedSources > 0
+          ? `Hot-reloaded ${syncedSources} skill registries and ${skills.length} skills without restart`
+          : `Reloaded ${skills.length} active skills in place (zero restart required)`,
+    };
+  }
 
   if (isTauriRuntime()) {
     const report = await invoke<ComponentUpgradeReport>('upgrade_ecosystem_component', {

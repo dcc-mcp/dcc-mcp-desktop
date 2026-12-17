@@ -33,6 +33,8 @@ export interface AppContractSnapshot extends AppContractStateInput {
   projectContextBarVisible: boolean;
   liveViewportStageMounted: boolean;
   headlessHubMounted: boolean;
+  errorBoundaryVisible: boolean;
+  workbenchRootAlive: boolean;
   uiAuditErrors: number;
   telemetrySpanCount: number;
 }
@@ -83,6 +85,16 @@ export function evaluateContractInvariants(snapshot: AppContractSnapshot): AppIn
         snapshot.activeRightTabKind !== 'dcc-viewport' ||
         snapshot.liveViewportStageMounted,
       detail: `collapsed=${snapshot.rightPaneCollapsed}, tab=${snapshot.activeRightTabKind}, mounted=${snapshot.liveViewportStageMounted}`,
+    },
+    {
+      id: 'no_error_boundary_active',
+      ok: !snapshot.errorBoundaryVisible,
+      detail: `errorBoundaryVisible=${snapshot.errorBoundaryVisible}`,
+    },
+    {
+      id: 'workbench_root_alive',
+      ok: snapshot.workbenchRootAlive,
+      detail: `workbenchRootAlive=${snapshot.workbenchRootAlive}`,
     },
     {
       id: 'ui_audit_zero_errors',
@@ -147,6 +159,8 @@ export function buildAppContractSnapshot(): AppContractSnapshot {
     projectContextBarVisible: isElementVisible('[data-testid="project-context-bar"]'),
     liveViewportStageMounted: isElementVisible('[data-testid="dcc-live-viewport-stage"]'),
     headlessHubMounted: isElementVisible('[data-testid="headless-service-hub-card"]'),
+    errorBoundaryVisible: isElementVisible('[data-testid="root-error-boundary"]'),
+    workbenchRootAlive: isElementVisible('.dcc-personal-workbench, [data-dcc-mobile]'),
     uiAuditErrors,
     telemetrySpanCount,
   };

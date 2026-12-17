@@ -27,6 +27,8 @@ function baseSnapshot(overrides: Partial<AppContractSnapshot> = {}): AppContract
     projectContextBarVisible: false,
     liveViewportStageMounted: true,
     headlessHubMounted: false,
+    errorBoundaryVisible: false,
+    workbenchRootAlive: true,
     uiAuditErrors: 0,
     telemetrySpanCount: 2,
     ...overrides,
@@ -110,6 +112,12 @@ describe('appContract invariant evaluator (Bombadil property contract)', () => {
   it('flags ui_audit_zero_errors when DOM audit detects hard layout/overlap errors', () => {
     const checks = evaluateContractInvariants(baseSnapshot({ uiAuditErrors: 2 }));
     const check = checks.find((c) => c.id === 'ui_audit_zero_errors');
+    expect(check?.ok).toBe(false);
+  });
+
+  it('flags no_error_boundary_active when RootErrorBoundary intercepts a React crash', () => {
+    const checks = evaluateContractInvariants(baseSnapshot({ errorBoundaryVisible: true }));
+    const check = checks.find((c) => c.id === 'no_error_boundary_active');
     expect(check?.ok).toBe(false);
   });
 });

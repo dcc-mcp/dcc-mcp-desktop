@@ -38,7 +38,7 @@
   "windows/main/PluginsMarketplaceView.tsx": 14,
   "windows/main/ProjectContextBar.tsx": 5,
   "windows/main/RailSecondaryViews.tsx": 6,
-  "windows/main/RightMultiTabPane.tsx": 20,
+  "windows/main/RightMultiTabPane.tsx": 12,
   "windows/main/RuntimeUpdateCard.tsx": 18,
   "windows/main/Sidebar.tsx": 16,
   "windows/main/SkillMarketplaceView.tsx": 11,
