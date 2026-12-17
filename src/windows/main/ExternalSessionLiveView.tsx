@@ -1141,8 +1141,14 @@ export function ExternalSessionLiveView() {
                                 </div>
                               )}
                               {msg.text.trim() && (
-                                <div className="max-w-[82%] rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[13px] leading-[1.6] text-[var(--dcc-text)] whitespace-pre-wrap">
-                                  {msg.text}
+                                <div className="max-w-[82%] min-w-0 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[13px] leading-[1.6] text-[var(--dcc-text)]">
+                                  <RichMarkdown
+                                    content={msg.text}
+                                    variant="user"
+                                    onOpenFile={(filePath) => void handleOpenFile(filePath)}
+                                    onOpenWebLink={handleOpenWebLink}
+                                    onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
+                                  />
                                 </div>
                               )}
                             </>
@@ -1232,8 +1238,14 @@ export function ExternalSessionLiveView() {
                         >
                           {activeNativeSync.pendingUserText && (
                             <div className="flex justify-end">
-                              <div className="max-w-[82%] rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[13px] leading-[1.6] text-[var(--dcc-text)] whitespace-pre-wrap">
-                                {activeNativeSync.pendingUserText}
+                              <div className="max-w-[82%] min-w-0 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[13px] leading-[1.6] text-[var(--dcc-text)]">
+                                <RichMarkdown
+                                  content={activeNativeSync.pendingUserText}
+                                  variant="user"
+                                  onOpenFile={(filePath) => void handleOpenFile(filePath)}
+                                  onOpenWebLink={handleOpenWebLink}
+                                  onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
+                                />
                               </div>
                             </div>
                           )}
@@ -1279,8 +1291,14 @@ export function ExternalSessionLiveView() {
                             className={c.role === 'user' ? 'flex justify-end' : 'space-y-1'}
                           >
                             {c.role === 'user' ? (
-                              <div className="max-w-[82%] rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[13px] leading-[1.6] text-[var(--dcc-text)]">
-                                {c.text}
+                              <div className="max-w-[82%] min-w-0 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-user)] px-4 py-2.5 text-[13px] leading-[1.6] text-[var(--dcc-text)]">
+                                <RichMarkdown
+                                  content={c.text}
+                                  variant="user"
+                                  onOpenFile={(filePath) => void handleOpenFile(filePath)}
+                                  onOpenWebLink={handleOpenWebLink}
+                                  onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
+                                />
                               </div>
                             ) : (
                               <div className="rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-3">

@@ -71,6 +71,7 @@ import type { PendingExternalSessionRef } from '../../types/externalSessions';
 import { resolveProjectContextBarMode } from '../../lib/workbenchNavigation';
 import { ModelProviderLogo } from '../../components/ModelProviderLogo';
 import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
+import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { formatCompactTokens } from '../../api/contextBudgetClient';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { submitAction, submitShortcut, type SubmitMode } from '../../platform/dockTheme';
@@ -80,7 +81,8 @@ import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
-import { AudioLines, Crosshair, Globe, History, PhoneCall } from 'lucide-react';
+import { AudioLines, Crosshair, GitPullRequest, Globe, History, PhoneCall } from 'lucide-react';
+import { extractComposerHyperlinks } from '../../lib/markdownLinks';
 
 /**
  * Skin and font presets.
@@ -313,6 +315,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const [acIndex, setAcIndex] = useState(0);
 
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
+  const plusBtnRef = useRef<HTMLButtonElement | null>(null);
+  const modelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const effortBtnRef = useRef<HTMLButtonElement | null>(null);
+  const skinBtnRef = useRef<HTMLButtonElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const diskFileInputRef = useRef<HTMLInputElement | null>(null);
@@ -374,7 +380,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     [queuedPrompts, activeThread?.id],
   );
   const isRunning = Boolean(activeThread?.running);
-  useOverlayOcclusion(plusMenuOpen || modelPopoverOpen || effortPopoverOpen || skinPopoverOpen || moreOpen);
+  useOverlayOcclusion(moreOpen);
+  const detectedComposerLinks = useMemo(
+    () => extractComposerHyperlinks(composerText, 3),
+    [composerText],
+  );
 
   // Keep the main chat timeline & sidebar synced whenever a live voice reply finishes.
   useEffect(() => {
@@ -392,28 +402,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     return () => window.removeEventListener('dcc:live-reply-done', onLiveReplyDone);
   }, [activeThreadId, refreshSessionApprovals, refreshSessionsList, selectThread]);
 
-  // Dismiss any open popover cleanly on outside pointerdown or Escape key
+  // Dismiss compact overflow menu on outside pointerdown or Escape key
   useEffect(() => {
-    if (!plusMenuOpen && !modelPopoverOpen && !effortPopoverOpen && !skinPopoverOpen && !moreOpen) return;
+    if (!moreOpen) return;
     const onPointerDown = (ev: MouseEvent) => {
-      if (moreOpen && !(ev.target as Element)?.closest('.dcc-composer-more, .dcc-composer-extra')) setMoreOpen(false);
-      if (rootContainerRef.current && !rootContainerRef.current.contains(ev.target as Node)) {
-        setPlusMenuOpen(false);
-        setPlusSubView('root');
-        setModelPopoverOpen(false);
-        setEffortPopoverOpen(false);
-        setSkinPopoverOpen(false);
-      }
+      if (!(ev.target as Element)?.closest('.dcc-composer-more, .dcc-composer-extra')) setMoreOpen(false);
     };
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
-        if (moreOpen) moreRef.current?.focus();
+        moreRef.current?.focus();
         setMoreOpen(false);
-        setPlusMenuOpen(false);
-        setPlusSubView('root');
-        setModelPopoverOpen(false);
-        setEffortPopoverOpen(false);
-        setSkinPopoverOpen(false);
       }
     };
     document.addEventListener('pointerdown', onPointerDown);
@@ -422,7 +420,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       document.removeEventListener('pointerdown', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [plusMenuOpen, modelPopoverOpen, effortPopoverOpen, skinPopoverOpen, moreOpen]);
+  }, [moreOpen]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -1497,6 +1495,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           })()}
 
           {(Boolean(composerVoiceMeta) ||
+            detectedComposerLinks.length > 0 ||
             pendingImages.length > 0 ||
             pendingFeedRefs.length > 0 ||
             pendingThreadRefs.length > 0 ||
@@ -1729,6 +1728,24 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   </button>
                 </div>
               ))}
+
+              {detectedComposerLinks.map((lnk) => (
+                <button
+                  key={lnk.url}
+                  type="button"
+                  data-testid="composer-detected-link"
+                  onClick={() => openBrowserTab(lnk.url, lnk.label)}
+                  title={`${lnk.url}\n点击在右侧内置容器中打开`}
+                  className="inline-flex h-[26px] max-w-[260px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                >
+                  {lnk.kind === 'github-pr' || lnk.kind === 'github-issue' ? (
+                    <GitPullRequest size={11.5} className="shrink-0 text-[var(--dcc-pr-ready-fg)]" />
+                  ) : (
+                    <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                  )}
+                  <span className="min-w-0 truncate">{lnk.label}</span>
+                </button>
+              ))}
             </div>
           )}
 
@@ -1780,6 +1797,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             <div className="flex min-w-0 flex-1 items-center gap-1 overflow-visible">
               <div className="relative shrink-0">
                 <button
+                  ref={plusBtnRef}
                   type="button"
                   onClick={() => {
                     setPlusMenuOpen((v) => !v);
@@ -1799,11 +1817,19 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   <Plus size={15} strokeWidth={1.75} />
                 </button>
 
-                {plusMenuOpen && (
-                  <div
-                    className="dcc-composer-popover absolute bottom-[36px] left-0 z-40 max-h-[420px] w-[320px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
-                    style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-                  >
+                <AnchoredPopover
+                  open={plusMenuOpen}
+                  onClose={() => {
+                    setPlusMenuOpen(false);
+                    setPlusSubView('root');
+                  }}
+                  anchorRef={plusBtnRef}
+                  side="top"
+                  align="start"
+                  estimatedWidth={320}
+                  estimatedHeight={340}
+                  className="dcc-composer-popover max-h-[min(420px,calc(100vh-24px))] w-[min(320px,calc(100vw-16px))] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
+                >
                     {plusSubView === 'root' ? (
                       <>
                         <div className="px-2.5 pb-1 pt-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
@@ -2206,13 +2232,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                         </div>
                       </div>
                     )}
-                  </div>
-                )}
+                </AnchoredPopover>
               </div>
 
               {/* 1. Decoupled Model & Backend Pill (Prioritizes primary Claude/Codex models at top!) */}
               <div className="relative min-w-0 shrink">
                 <button
+                  ref={modelBtnRef}
                   type="button"
                   onClick={() => {
                     setModelPopoverOpen((v) => !v);
@@ -2248,11 +2274,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   <ChevronDown size={11.5} className="shrink-0 opacity-70" />
                 </button>
 
-                {modelPopoverOpen && (
-                  <div
-                    className="dcc-composer-popover absolute bottom-[36px] left-0 z-40 w-[min(312px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
-                    style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-                  >
+                <AnchoredPopover
+                  open={modelPopoverOpen}
+                  onClose={() => setModelPopoverOpen(false)}
+                  anchorRef={modelBtnRef}
+                  side="top"
+                  align="start"
+                  estimatedWidth={312}
+                  estimatedHeight={340}
+                  className="dcc-composer-popover w-[min(312px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                >
                     {/* Inline Personal Agent Backend Switcher (`Claude Code` vs `Codex`) */}
                     <div className="mb-1.5 flex items-center justify-between gap-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
                       {(
@@ -2474,13 +2505,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                         </div>
                       )}
                     </div>
-                  </div>
-                )}
+                </AnchoredPopover>
               </div>
 
               {/* 2. Independent Reasoning Effort Energy Bar Pill */}
               <div className="relative shrink-0">
                 <button
+                  ref={effortBtnRef}
                   type="button"
                   data-testid="composer-effort-btn"
                   onClick={() => {
@@ -2501,12 +2532,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   <ChevronDown size={11} className="shrink-0 opacity-70" />
                 </button>
 
-                {effortPopoverOpen && (
-                  <div
-                    data-testid="effort-energy-popover"
-                    className="dcc-composer-popover absolute bottom-[36px] left-0 z-40 w-[240px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
-                    style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-                  >
+                <AnchoredPopover
+                  open={effortPopoverOpen}
+                  onClose={() => setEffortPopoverOpen(false)}
+                  anchorRef={effortBtnRef}
+                  side="top"
+                  align="start"
+                  estimatedWidth={240}
+                  estimatedHeight={220}
+                  dataTestId="effort-energy-popover"
+                  className="dcc-composer-popover w-[min(240px,calc(100vw-16px))] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                >
                     <div className="flex items-center justify-between px-1.5 pb-1.5 pt-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
                       <span>{t('composer.effortPopoverTitle')}</span>
                       <span className="font-mono-tabular text-[var(--dcc-text)]">
@@ -2565,8 +2601,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                         );
                       })}
                     </div>
-                  </div>
-                )}
+                </AnchoredPopover>
               </div>
 
               {/* 2b. Unified Cross-Runtime Execution Strategy Pill (auto -> plan -> continuous)
@@ -2636,6 +2671,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               {/* 3. Quick Chat Skin & Font Weight Popover (Antigravity + Codex + DCC Presets) */}
               <div className="relative shrink-0">
                 <button
+                  ref={skinBtnRef}
                   type="button"
                   data-testid="composer-skin-btn"
                   onClick={() => {
@@ -2655,11 +2691,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   <span className="hidden 2xl:inline">{skinShortLabel(t, activeSkinPreset)}</span>
                 </button>
 
-                {skinPopoverOpen && (
-                  <div
-                    className="dcc-composer-popover absolute bottom-[36px] left-0 z-40 w-[min(296px,calc(100vw-28px))] rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
-                    style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-                  >
+                <AnchoredPopover
+                  open={skinPopoverOpen}
+                  onClose={() => setSkinPopoverOpen(false)}
+                  anchorRef={skinBtnRef}
+                  side="top"
+                  align="start"
+                  estimatedWidth={296}
+                  estimatedHeight={340}
+                  className="dcc-composer-popover w-[min(296px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+                >
                     <div className="flex items-center justify-between px-2 py-1">
                       <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--dcc-text)]">
                         <Sparkles size={12} className="text-[var(--dcc-link)]" />
@@ -2741,8 +2782,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                         );
                       })}
                     </div>
-                  </div>
-                )}
+                </AnchoredPopover>
               </div>
             </div>
 

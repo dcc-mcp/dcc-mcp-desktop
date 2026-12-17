@@ -1,6 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
   Check,
@@ -32,6 +30,8 @@ import {
 import { fetchLivePrStatuses, formatRelativeIso } from '../../api/assayClient';
 import { openExternalUrl } from '../../api/workbenchCommands';
 import { PrStatusIcon, PrStatusPill } from '../../components/assay/PrStatusPill';
+import { RichMarkdown } from '../../components/RichMarkdown';
+import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import {
   loadPrActionHooks,
   renderPrHookPrompt,
@@ -69,7 +69,7 @@ export function consumePendingSettingsTab(): string | null {
 }
 
 export function CodeReviewPrView() {
-  const { setRailView, setComposerText, showToast } = useWorkbenchStore();
+  const { setRailView, setComposerText, openBrowserTab, showToast } = useWorkbenchStore();
 
   const [prResponse, setPrResponse] = useState<LivePrStatusResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -80,6 +80,7 @@ export function CodeReviewPrView() {
   const [dismissedBannerByPr, setDismissedBannerByPr] = useState<Record<string, boolean>>({});
   const [showAllChecks, setShowAllChecks] = useState(false);
   const [reviewMenuOpen, setReviewMenuOpen] = useState(false);
+  const reviewMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [mergeMenuOpen, setMergeMenuOpen] = useState(false);
   const [askDraft, setAskDraft] = useState('');
 
@@ -457,6 +458,7 @@ export function CodeReviewPrView() {
               {/* Hookable Review Dropdown */}
               <div className="relative">
                 <button
+                  ref={reviewMenuBtnRef}
                   type="button"
                   data-testid="codex-pr-review-menu-btn"
                   onClick={() => {
@@ -469,12 +471,17 @@ export function CodeReviewPrView() {
                   <ChevronDown size={12} className="text-[var(--dcc-muted)]" />
                 </button>
 
-                {reviewMenuOpen && (
-                  <div
-                    data-testid="codex-pr-review-menu"
-                    className="absolute right-0 top-[34px] z-40 w-[264px] rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
-                    style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-                  >
+                <AnchoredPopover
+                  open={reviewMenuOpen}
+                  onClose={() => setReviewMenuOpen(false)}
+                  anchorRef={reviewMenuBtnRef}
+                  side="bottom"
+                  align="end"
+                  estimatedWidth={264}
+                  estimatedHeight={220}
+                  dataTestId="codex-pr-review-menu"
+                  className="w-[264px] overflow-y-auto rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
+                >
                     <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
                       PR 快捷动作
                     </div>
@@ -503,8 +510,7 @@ export function CodeReviewPrView() {
                       <Settings2 size={12} />
                       <span>管理快捷动作…</span>
                     </button>
-                  </div>
-                )}
+                </AnchoredPopover>
               </div>
 
               {/* Primary Merge / Transition Button (Codex style pill!) */}
@@ -711,9 +717,13 @@ export function CodeReviewPrView() {
                       className="space-y-3 text-[13px] leading-[1.68] text-[var(--dcc-secondary)] [&_code]:rounded [&_code]:bg-[var(--dcc-code-pill)] [&_code]:px-1.5 [&_code]:py-[1px] [&_code]:font-mono-tabular [&_code]:text-[11.5px] [&_code]:text-[var(--dcc-text)] [&_h1]:text-[17px] [&_h1]:font-semibold [&_h1]:text-[var(--dcc-text)] [&_h2]:mt-5 [&_h2]:text-[15.5px] [&_h2]:font-semibold [&_h2]:text-[var(--dcc-text)] [&_h3]:mt-4 [&_h3]:text-[14px] [&_h3]:font-semibold [&_h3]:text-[var(--dcc-text)] [&_li]:my-1 [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_pre]:rounded-[10px] [&_pre]:border [&_pre]:border-[var(--dcc-divider)] [&_pre]:bg-[var(--dcc-code-block)] [&_pre]:p-3 [&_strong]:font-semibold [&_strong]:text-[var(--dcc-text)] [&_ul]:list-disc [&_ul]:pl-5"
                     >
                       {selectedPr.body?.trim() ? (
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                          {selectedPr.body}
-                        </ReactMarkdown>
+                        <RichMarkdown
+                          content={selectedPr.body}
+                          onOpenWebLink={(url, label) => {
+                            openBrowserTab(url, label);
+                            setRailView('home');
+                          }}
+                        />
                       ) : (
                         <div className="rounded-[12px] border border-dashed border-[var(--dcc-divider)] p-5 text-center text-[12px] text-[var(--dcc-muted)]">
                           此 Pull Request 暂无详细摘要正文。

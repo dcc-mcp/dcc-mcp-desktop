@@ -160,19 +160,23 @@ function folderBasename(p) {
   return parts[parts.length - 1] || clean;
 }
 
+function stripSystemReminders(text) {
+  return String(text || '')
+    .replace(/<system-reminder[\s\S]*?<\/system-reminder>/gi, '')
+    .replace(/<attached_files[\s\S]*?<\/attached_files>/gi, '')
+    .replace(/<system_instruction[\s\S]*?<\/system_instruction>/gi, '')
+    .replace(/<ide_opened_file[\s\S]*?<\/ide_opened_file>/gi, '')
+    .replace(/<\/?(?:user_query|user_request)>/gi, '')
+    .trim();
+}
+
 function cleanTitle(raw, maxChars = 56) {
-  const single = String(raw || '')
+  const single = stripSystemReminders(raw)
     .replace(/\r?\n/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (single.length <= maxChars) return single;
   return `${single.slice(0, maxChars)}…`;
-}
-
-function stripSystemReminders(text) {
-  return String(text || '')
-    .replace(/<system-reminder[\s\S]*?<\/system-reminder>/gi, '')
-    .trim();
 }
 
 function extractUserRequest(content) {

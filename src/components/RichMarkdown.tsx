@@ -10,6 +10,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { createPortal } from 'react-dom';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -58,6 +59,11 @@ import { AgentDiagramBlock } from '@auroraview/agent-ui/diagrams';
 import { AgentFileArtifactCard } from '@auroraview/agent-ui/message-rich';
 import { parseRichRefUri } from '../lib/richRefs';
 import { parseFileReference, safeMarkdownUrlTransform } from '../lib/fileUri';
+import {
+  normalizeBareUrlsForMarkdown,
+  sanitizeHyperlinkHref,
+} from '../lib/markdownLinks';
+import { computeClampedPointPosition } from './ui/AnchoredPopover';
 import { FileReferenceChip } from './ui/WorkspacePrimitives';
 import { markdownParts, useMarkdownSnapshot } from './richMarkdownStream';
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
@@ -126,15 +132,27 @@ export function FloatingLinkContextMenu({
 
   if (!menu) return null;
 
-  const left = Math.min(menu.x, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 230);
-  const top = Math.min(menu.y, (typeof window !== 'undefined' ? window.innerHeight : 800) - 140);
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1200;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const { left, top } = computeClampedPointPosition(
+    menu.x,
+    menu.y,
+    { width: 216, height: onOpenInContainer ? 136 : 98 },
+    { width: vw, height: vh },
+    8,
+  );
 
-  return (
+  const panel = (
     <div
-      style={{ left, top, boxShadow: 'var(--dcc-shadow-pop)' }}
+      style={{
+        left,
+        top,
+        maxWidth: 'calc(100vw - 16px)',
+        boxShadow: 'var(--dcc-shadow-pop)',
+      }}
       onClick={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.stopPropagation()}
-      className="fixed z-50 w-[216px] rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1 text-[12.5px] text-[var(--dcc-text)] select-none"
+      className="fixed z-[70] w-[216px] rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1 text-[12.5px] text-[var(--dcc-text)] select-none"
     >
       {onOpenInContainer && (
         <button
@@ -174,6 +192,10 @@ export function FloatingLinkContextMenu({
       </button>
     </div>
   );
+
+  return typeof document !== 'undefined' && document.body
+    ? createPortal(panel, document.body)
+    : panel;
 }
 
 export function resolvePreviewableMediaUrl(
@@ -363,6 +385,8 @@ function preprocessMarkdownForAst(raw: string): string {
         const label = `${dcc} · ${target}`;
         return `${lead}[${label}](${uri})`;
       });
+      // Wrap bare HTTP(S) URLs in CommonMark autolinks so remark-gfm never swallows adjacent CJK punctuation or prose.
+      s = normalizeBareUrlsForMarkdown(s);
       return s;
     })
     .join('');
@@ -1038,7 +1062,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
       },
 
       a({ href, children }) {
-        const cleanHref = (href || '').trim();
+        const cleanHref = sanitizeHyperlinkHref(href || '');
         const textLabel = flattenChildrenText(children);
 
         if (/^dcc:\/\//i.test(cleanHref) && !/[<>]/.test(cleanHref)) {
@@ -1272,7 +1296,7 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
 
         // Codex-style GitHub PR / Issue inline chip (`https://github.com/owner/repo/pull/548`)
         const ghPrMatch = cleanHref.match(
-          /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/(pull|issues)\/(\d+)/i,
+          /^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/(pull|issues)\/(\d+)(?:\/.*|[?#].*)?$/i,
         );
         if (ghPrMatch) {
           const [, , repoName, kindSeg, numStr] = ghPrMatch;
@@ -1308,10 +1332,10 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
                   label: chipTitle,
                 });
               }}
-              className="mx-0.5 inline-flex items-center gap-1 rounded-[6px] border border-[var(--dcc-card-border)] bg-[var(--dcc-code-pill)] px-1.5 py-0.5 align-baseline text-[12.5px] font-medium leading-[1.45] text-[var(--dcc-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)]"
+              className="mx-0.5 inline-flex max-w-full min-w-0 items-center gap-1 rounded-[6px] border border-[var(--dcc-card-border)] bg-[var(--dcc-code-pill)] px-1.5 py-0.5 align-baseline text-[12.5px] font-medium leading-[1.45] text-[var(--dcc-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-active)]"
             >
               <GitPullRequest size={11.5} className="shrink-0 text-[#22c55e]" />
-              <span>{chipTitle}</span>
+              <span className="truncate">{chipTitle}</span>
             </a>
           );
         }
@@ -1356,13 +1380,13 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
                 });
               }
             }}
-            className="inline-flex max-w-full items-baseline gap-0.5 text-[var(--dcc-link)] underline decoration-current/30 underline-offset-[3px] transition-colors hover:decoration-current"
+            className="inline break-words [overflow-wrap:anywhere] text-[var(--dcc-link)] underline decoration-current/30 underline-offset-[3px] transition-colors hover:decoration-current"
           >
             <span className={isBareLongUrl ? 'font-mono-tabular text-[0.92em]' : ''}>
               {displayNode}
             </span>
             {/^https?:\/\//i.test(cleanHref) && (
-              <PanelRightOpen size={10.5} className="ml-0.5 inline shrink-0 self-center opacity-65" />
+              <PanelRightOpen size={10.5} className="ml-0.5 inline-block -translate-y-[1px] align-middle opacity-65" />
             )}
           </a>
         );
