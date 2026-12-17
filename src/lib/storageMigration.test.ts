@@ -1,0 +1,133 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CURRENT_FRONTEND_SCHEMA_VERSION,
+  MAX_STORAGE_BACKUPS,
+  runFrontendStorageMigrations,
+  STORAGE_BACKUP_PREFIX,
+  STORAGE_LEDGER_KEY,
+  type StorageLike,
+} from './storageMigration';
+
+function createMemoryStorage(initial: Record<string, string> = {}): StorageLike & {
+  dump(): Record<string, string>;
+} {
+  const map = new Map<string, string>(Object.entries(initial));
+  return {
+    get length() {
+      return map.size;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    getItem(key: string) {
+      return map.has(key) ? map.get(key)! : null;
+    },
+    setItem(key: string, value: string) {
+      map.set(key, String(value));
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    dump() {
+      return Object.fromEntries(map.entries());
+    },
+  };
+}
+
+describe('frontend cross-version storage migration engine', () => {
+  it('migrates an unversioned 0.1.0 localStorage snapshot directly to 0.2.0 in one pass', () => {
+    const storage = createMemoryStorage({
+      dcc_desktop_workbench_mode: 'gateway',
+      cuemesh_base_url: 'http://127.0.0.1:7474///',
+      dcc_desktop_workbench_prefs: '{corrupt-json',
+      dcc_desktop_bootstrap_cache: '{"stale":true}',
+      dcc_desktop_run_trace_cache: '{"oldTrace":1}',
+      dcc_desktop_update_channel: 'unknown-legacy',
+      dcc_desktop_update_interval_min: '99999',
+      dcc_desktop_skipped_version: '0.1.5',
+      dcc_custom_user_pref: 'preserve-me',
+    });
+
+    const report = runFrontendStorageMigrations(storage, '0.2.0', 1797490000000);
+    expect(report.isFirstInstall).toBe(false);
+    expect(report.upgradedAcrossVersions).toBe(true);
+    expect(report.downgradeDetected).toBe(false);
+    expect(report.previousSchemaVersion).toBe(0);
+    expect(report.currentSchemaVersion).toBe(CURRENT_FRONTEND_SCHEMA_VERSION);
+    expect(report.stepsApplied).toHaveLength(CURRENT_FRONTEND_SCHEMA_VERSION);
+    expect(report.backupKey).toBeTruthy();
+
+    expect(storage.getItem('dcc_desktop_workbench_mode')).toBe('personal');
+    expect(storage.getItem('cuemesh_base_url')).toBe('http://127.0.0.1:7474');
+    expect(storage.getItem('dcc_desktop_workbench_prefs')).toBeNull();
+    expect(storage.getItem('dcc_desktop_bootstrap_cache')).toBeNull();
+    expect(storage.getItem('dcc_desktop_run_trace_cache')).toBeNull();
+    expect(storage.getItem('dcc_desktop_update_channel')).toBe('stable');
+    expect(storage.getItem('dcc_desktop_update_interval_min')).toBe('60');
+    expect(storage.getItem('dcc_desktop_skipped_version')).toBeNull();
+    // User-authored settings survive untouched.
+    expect(storage.getItem('dcc_custom_user_pref')).toBe('preserve-me');
+
+    // Second startup at 0.2.0 must be 100% idempotent.
+    const second = runFrontendStorageMigrations(storage, '0.2.0', 1797490005000);
+    expect(second.stepsApplied).toHaveLength(0);
+    expect(second.upgradedAcrossVersions).toBe(false);
+    expect(second.currentSchemaVersion).toBe(CURRENT_FRONTEND_SCHEMA_VERSION);
+  });
+
+  it('converges to identical final state whether upgrading directly (0.1.0 -> 0.2.0) or incrementally', () => {
+    const initial = {
+      dcc_desktop_workbench_mode: 'gateway',
+      cuemesh_base_url: 'http://127.0.0.1:7474/',
+      dcc_desktop_skipped_version: '0.1.4',
+      dcc_desktop_update_channel: 'nightly',
+    };
+    const directStorage = createMemoryStorage(initial);
+    runFrontendStorageMigrations(directStorage, '0.2.0', 1000);
+
+    const stepStorage = createMemoryStorage(initial);
+    runFrontendStorageMigrations(stepStorage, '0.1.5', 1000);
+    runFrontendStorageMigrations(stepStorage, '0.2.0', 2000);
+
+    for (const key of [
+      'dcc_desktop_workbench_mode',
+      'cuemesh_base_url',
+      'dcc_desktop_skipped_version',
+      'dcc_desktop_update_channel',
+    ]) {
+      expect(directStorage.getItem(key)).toBe(stepStorage.getItem(key));
+    }
+  });
+
+  it('protects newer storage schemas from accidental downgrades', () => {
+    const storage = createMemoryStorage({
+      [STORAGE_LEDGER_KEY]: JSON.stringify({
+        schemaVersion: CURRENT_FRONTEND_SCHEMA_VERSION + 5,
+        lastAppVersion: '0.9.0',
+        firstInstalledVersion: '0.1.0',
+        lastMigratedAtIso: '2026-12-17T00:00:00.000Z',
+        appliedMigrations: [],
+      }),
+      dcc_desktop_workbench_mode: 'gateway',
+    });
+
+    const report = runFrontendStorageMigrations(storage, '0.2.0', 5000);
+    expect(report.downgradeDetected).toBe(true);
+    expect(report.stepsApplied).toHaveLength(0);
+    // Must not overwrite future schema state or ledger.
+    expect(storage.getItem('dcc_desktop_workbench_mode')).toBe('gateway');
+    const ledger = JSON.parse(storage.getItem(STORAGE_LEDGER_KEY)!);
+    expect(ledger.schemaVersion).toBe(CURRENT_FRONTEND_SCHEMA_VERSION + 5);
+  });
+
+  it('rotates pre-upgrade storage backups to at most MAX_STORAGE_BACKUPS entries', () => {
+    const storage = createMemoryStorage({ dcc_custom_pref: 'v' });
+    for (let i = 1; i <= 6; i += 1) {
+      runFrontendStorageMigrations(storage, `0.${i}.0`, 1000 + i);
+    }
+    const backups = Object.keys(storage.dump()).filter((k) =>
+      k.startsWith(STORAGE_BACKUP_PREFIX),
+    );
+    expect(backups.length).toBeLessThanOrEqual(MAX_STORAGE_BACKUPS);
+  });
+});

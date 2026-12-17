@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { ShieldCheck, X } from 'lucide-react';
+import { AlertTriangle, ExternalLink, ShieldCheck, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { openExternalUrl } from '../../api/workbenchCommands';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { useDesktopUpdaterStore } from '../../services/desktopUpdater';
 import { ReleaseNotesMarkdown } from './ReleaseNotesMarkdown';
@@ -45,6 +46,11 @@ export function UpdateReleaseModal() {
     notes,
     notesI18n,
     pubDate,
+    isMultiVersionJump,
+    directUpgradeSupported,
+    bridgeRequiredVersion,
+    bridgeDownloadUrl,
+    compareChangelogUrl,
     closeUpdateModal,
     dismissBanner,
     skipVersion,
@@ -159,6 +165,57 @@ export function UpdateReleaseModal() {
           )}
         </header>
 
+        {/* Multi-Version Jump Notice or Bridge Release Gate */}
+        {!directUpgradeSupported && bridgeRequiredVersion ? (
+          <div
+            data-testid="desktop-update-bridge-notice"
+            className="flex items-start justify-between gap-3 border-b border-[var(--dcc-pr-error-border)] bg-[var(--dcc-pr-error-bg)] px-6 py-2.5 text-[11.5px] text-[var(--dcc-pr-error-fg)]"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle size={14} aria-hidden className="mt-0.5 shrink-0" />
+              <span>
+                {t('desktopUpdate.bridgeRequired', {
+                  current: currentVersion,
+                  bridge: bridgeRequiredVersion,
+                  next: availableVersion,
+                })}
+              </span>
+            </div>
+            {bridgeDownloadUrl && (
+              <button
+                type="button"
+                onClick={() => void openExternalUrl(bridgeDownloadUrl)}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--dcc-pr-error-border)] px-2 py-1 text-[11px] font-medium hover:opacity-90"
+              >
+                <span>{t('desktopUpdate.openBridgeRelease', { bridge: bridgeRequiredVersion })}</span>
+                <ExternalLink size={11} aria-hidden />
+              </button>
+            )}
+          </div>
+        ) : isMultiVersionJump ? (
+          <div
+            data-testid="desktop-update-jump-notice"
+            className="flex items-center justify-between gap-3 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-6 py-2 text-[11.5px] text-[var(--dcc-secondary)]"
+          >
+            <span className="min-w-0">
+              {t('desktopUpdate.multiVersionJump', {
+                current: currentVersion,
+                next: availableVersion,
+              })}
+            </span>
+            {compareChangelogUrl && (
+              <button
+                type="button"
+                onClick={() => void openExternalUrl(compareChangelogUrl)}
+                className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--dcc-link)] hover:underline"
+              >
+                <span>{t('desktopUpdate.viewFullComparison')}</span>
+                <ExternalLink size={11} aria-hidden />
+              </button>
+            )}
+          </div>
+        ) : null}
+
         {/* Live Progress / Error Strip (only rendered when actively downloading/installing/restarting/error) */}
         {showProgressStrip && (
           <div className="border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-6 py-3">
@@ -240,7 +297,7 @@ export function UpdateReleaseModal() {
                   {t('desktopUpdate.remindLater')}
                 </button>
               )}
-              {phase === 'available' && (
+              {phase === 'available' && directUpgradeSupported && (
                 <InstallButton
                   onInstall={() => void installUpdate({ restartAfterInstall: true })}
                 />
