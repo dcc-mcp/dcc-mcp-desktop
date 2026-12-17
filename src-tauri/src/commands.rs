@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::Wry;
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use crate::agent_workspace::{self, AgentChatRequest, AgentProfile, AgentSessionManager};
 use crate::provisioner::{agents, dcc_bridges, marketplace};
@@ -527,6 +527,36 @@ pub async fn get_component_versions(
     app: AppHandle<Wry>,
 ) -> Vec<crate::runtime_update::ComponentVersionStatus> {
     crate::runtime_update::component_versions(&app).await
+}
+
+/// Return the declarative local voice runtime manifest as JSON for the UI.
+#[tauri::command]
+pub fn get_voice_runtime_manifest() -> Result<serde_json::Value, String> {
+    let manifest = crate::voice_runtime::load_manifest()?;
+    serde_json::to_value(manifest).map_err(|e| format!("failed to serialize manifest: {e}"))
+}
+
+/// Install the local voice runtime for the current platform into the app data
+/// directory. Downloading and disk I/O run on a blocking thread so the main and
+/// WebView event loops are never stalled. Concurrent installs are serialized by
+/// the installer; a failure leaves the previous runtime intact and a model step
+/// failure is reported in the result rather than aborting a successful install.
+#[tauri::command]
+pub async fn install_local_voice_runtime(
+    app: AppHandle<Wry>,
+    variant_id: Option<String>,
+    install_model: Option<String>,
+) -> Result<crate::voice_runtime::InstallVoiceRuntimeReport, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::voice_runtime::install_local(&base, variant_id.as_deref(), install_model.as_deref())
+    })
+    .await
+    .map_err(|e| format!("voice runtime install task failed to join: {e}"))?
 }
 
 #[tauri::command]

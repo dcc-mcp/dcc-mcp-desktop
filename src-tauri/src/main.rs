@@ -27,6 +27,7 @@ mod sidecar;
 mod skill_exports;
 mod skills;
 mod tray;
+mod voice_runtime;
 use dcc_mcp_desktop::voice;
 mod webview_permissions;
 mod window_frame;
@@ -519,6 +520,8 @@ fn run() {
             commands::check_dcc_cua_update,
             commands::update_dcc_cua,
             commands::get_component_versions,
+            commands::get_voice_runtime_manifest,
+            commands::install_local_voice_runtime,
             commands::check_ecosystem_updates,
             commands::upgrade_ecosystem_component,
             app_updater::check_desktop_app_update,

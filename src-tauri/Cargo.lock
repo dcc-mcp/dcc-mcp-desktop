@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-desktop"
-version = "0.1.8"
+version = "0.1.10"
 dependencies = [
  "agent-buddy-client",
  "agent-buddy-protocol",
@@ -1460,6 +1460,7 @@ dependencies = [
  "cuemesh-server",
  "dcc-mcp-gateway",
  "dcc-mcp-sdk",
+ "flate2",
  "hmac 0.12.1",
  "image",
  "objc2",
@@ -1471,6 +1472,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "sidecarkit",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-process",
