@@ -1437,7 +1437,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-desktop"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "agent-buddy-client",
  "agent-buddy-protocol",
@@ -1450,12 +1450,14 @@ dependencies = [
  "cuemesh-server",
  "dcc-mcp-gateway",
  "dcc-mcp-sdk",
+ "flate2",
  "hmac 0.12.1",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "sidecarkit",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-process",
@@ -1466,6 +1468,7 @@ dependencies = [
  "webview2-com",
  "windows-core",
  "windows-sys 0.61.2",
+ "zip 2.6.1",
 ]
 
 [[package]]

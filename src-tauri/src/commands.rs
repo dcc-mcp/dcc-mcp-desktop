@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::Wry;
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use crate::agent_workspace::{self, AgentChatRequest, AgentProfile, AgentSessionManager};
 use crate::provisioner::{agents, dcc_bridges, marketplace};
@@ -483,6 +483,41 @@ pub async fn get_component_versions(
     app: AppHandle<Wry>,
 ) -> Vec<crate::runtime_update::ComponentVersionStatus> {
     crate::runtime_update::component_versions(&app).await
+}
+
+/// Return the declarative local voice runtime manifest as JSON for the UI.
+#[tauri::command]
+pub fn get_voice_runtime_manifest() -> Result<serde_json::Value, String> {
+    let manifest = crate::voice_runtime::load_manifest()?;
+    serde_json::to_value(manifest).map_err(|e| format!("failed to serialize manifest: {e}"))
+}
+
+/// Install the local voice runtime for the current platform into the app data
+/// directory. Any failed or corrupt download leaves the previous runtime intact.
+#[tauri::command]
+pub fn install_local_voice_runtime(
+    app: AppHandle<Wry>,
+    variant_id: Option<String>,
+    install_model: Option<String>,
+) -> Result<String, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    let manifest = crate::voice_runtime::load_manifest()?;
+    let version = manifest.runtime_version().to_string();
+    let runtime = crate::voice_runtime::ensure_runtime(
+        &base,
+        crate::voice_runtime::current_target_key(),
+        &version,
+        variant_id.as_deref(),
+        true,
+    )?;
+    if let Some(model_id) = install_model {
+        crate::voice_runtime::ensure_model(&base, &version, &model_id, true)?;
+    }
+    Ok(runtime.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

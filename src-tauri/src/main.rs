@@ -22,6 +22,7 @@ mod skill_exports;
 mod skills;
 mod tray;
 mod voice;
+mod voice_runtime;
 mod webview_permissions;
 mod window_frame;
 mod workbench_bridge;
@@ -282,6 +283,8 @@ fn run() {
             commands::check_dcc_cua_update,
             commands::update_dcc_cua,
             commands::get_component_versions,
+            commands::get_voice_runtime_manifest,
+            commands::install_local_voice_runtime,
             app_updater::check_desktop_app_update,
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,

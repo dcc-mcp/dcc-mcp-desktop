@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "runtime": {
+    "id": "whisper.cpp",
+    "version": "b5907",
+    "upstream": "ggml-org/whisper.cpp",
+    "license": "MIT",
+    "kind": "local-speech-inference",
+    "notes": "Pinned upstream release artifacts only. No inference-engine source is vendored. Windows and Linux CPU archives bundle runtime-dispatched ggml kernels; macOS ships a universal library framework."
+  },
+  "targets": {
+    "x86_64-pc-windows-msvc": {
+      "os": "windows",
+      "arch": "x86_64",
+      "supported": true,
+      "variants": [
+        {
+          "id": "avx2",
+          "cpu": { "avx2": true },
+          "installable": true,
+          "asset": "whisper-bin-x64.zip",
+          "archiveSha256": "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+          "archiveMember": "Release/main.exe",
+          "sha256": "3fa5ff8c822a68a5be60fdd6ae9870a9f4f6c49031710d09ee475db14484e29b",
+          "size": 9168428,
+          "sources": [
+            "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
+            "https://ghfast.top/https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"
+          ],
+          "notes": "AVX2 path uses the ggml AVX2/F16C CPU kernels bundled in the archive."
+        },
+        {
+          "id": "no-avx2",
+          "cpu": { "avx2": false },
+          "installable": true,
+          "asset": "whisper-bin-x64.zip",
+          "archiveSha256": "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+          "archiveMember": "Release/main.exe",
+          "sha256": "3fa5ff8c822a68a5be60fdd6ae9870a9f4f6c49031710d09ee475db14484e29b",
+          "size": 9168428,
+          "sources": [
+            "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
+            "https://ghfast.top/https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"
+          ],
+          "notes": "Non-AVX2 path falls back to the bundled SSE4.2/baseline x64 kernels. The single upstream archive covers both variants via runtime dispatch."
+        }
+      ]
+    },
+    "x86_64-unknown-linux-gnu": {
+      "os": "linux",
+      "arch": "x86_64",
+      "supported": true,
+      "variants": [
+        {
+          "id": "default",
+          "installable": true,
+          "asset": "whisper-bin-ubuntu-x64.tar.gz",
+          "archiveSha256": "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd",
+          "archiveMember": "whisper-bin-ubuntu-x64/whisper-cli",
+          "sha256": "83dc7b79be42a240583f83ee7f8ebfe7b5e06b527a8f217c18a1d4101d215dff",
+          "size": 10413708,
+          "sources": [
+            "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-ubuntu-x64.tar.gz",
+            "https://ghfast.top/https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-ubuntu-x64.tar.gz"
+          ],
+          "notes": "CPU CLI with runtime-dispatched ggml kernels."
+        }
+      ]
+    },
+    "aarch64-apple-darwin": {
+      "os": "macos",
+      "arch": "arm64",
+      "supported": true,
+      "variants": [
+        {
+          "id": "metal-universal",
+          "kind": "library",
+          "installable": false,
+          "asset": "whisper-b5907-xcframework.zip",
+          "archiveSha256": "2482ad38f3c8f25a0521d284c9ad3e5838aaa812f57c936f32624b9b7b1bc36c",
+          "sha256": "2482ad38f3c8f25a0521d284c9ad3e5838aaa812f57c936f32624b9b7b1bc36c",
+          "size": 67242929,
+          "sources": [
+            "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-b5907-xcframework.zip",
+            "https://ghfast.top/https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-b5907-xcframework.zip"
+          ],
+          "notes": "Upstream publishes a universal Metal XCFramework (arm64 + x86_64), not a standalone CLI. It is linked at build time, so it is pinned here for provenance but is not installed at runtime."
+        }
+      ]
+    },
+    "x86_64-apple-darwin": {
+      "os": "macos",
+      "arch": "x86_64",
+      "supported": true,
+      "variants": [
+        {
+          "id": "metal-universal",
+          "kind": "library",
+          "installable": false,
+          "asset": "whisper-b5907-xcframework.zip",
+          "archiveSha256": "2482ad38f3c8f25a0521d284c9ad3e5838aaa812f57c936f32624b9b7b1bc36c",
+          "sha256": "2482ad38f3c8f25a0521d284c9ad3e5838aaa812f57c936f32624b9b7b1bc36c",
+          "size": 67242929,
+          "sources": [
+            "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-b5907-xcframework.zip",
+            "https://ghfast.top/https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-b5907-xcframework.zip"
+          ],
+          "notes": "Same universal Metal XCFramework as arm64; linked at build time, not installed at runtime."
+        }
+      ]
+    }
+  },
+  "models": [
+    {
+      "id": "ggml-small-q5_1",
+      "file": "ggml-small-q5_1.bin",
+      "language": "multilingual",
+      "quantization": "q5_1",
+      "size": 190085487,
+      "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+      "sources": [
+        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+        "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin"
+      ],
+      "notes": "Multilingual quantized model suitable for mixed Chinese/English dictation."
+    },
+    {
+      "id": "ggml-base-q5_1",
+      "file": "ggml-base-q5_1.bin",
+      "language": "multilingual",
+      "quantization": "q5_1",
+      "size": 59707625,
+      "sha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
+      "sources": [
+        "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
+        "https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin"
+      ],
+      "notes": "Smaller multilingual quantized model for constrained devices."
+    }
+  ]
+}
