@@ -915,6 +915,10 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
         return Some(target_dir);
     }
 
+    // Extract into an isolated staging directory first so multi-version jumps never leave
+    // stale hashed JS/CSS chunks behind or corrupt the live web-ui tree on interrupted boot.
+    let staging_dir = home.join(format!("web-ui.staging-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging_dir);
     let expected_count = asset_keys.len();
     let mut extracted_count = 0usize;
     for raw_name in asset_keys {
@@ -936,7 +940,7 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
         else {
             continue;
         };
-        let dest = target_dir.join(rel_path);
+        let dest = staging_dir.join(rel_path);
         if let Some(parent) = dest.parent() {
             if fs::create_dir_all(parent).is_err() {
                 continue;
@@ -949,10 +953,25 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
 
     if extracted_count > 0
         && extracted_count == expected_count
-        && target_dir.join("index.html").is_file()
+        && staging_dir.join("index.html").is_file()
     {
-        let _ = fs::write(&stamp_file, expected_stamp);
-        return Some(target_dir);
+        let _ = fs::write(staging_dir.join(".desktop-web-stamp"), &expected_stamp);
+        let backup_old = home.join(format!("web-ui.old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&backup_old);
+        if target_dir.exists() {
+            let _ = fs::rename(&target_dir, &backup_old);
+        }
+        if fs::rename(&staging_dir, &target_dir).is_ok() {
+            let _ = fs::remove_dir_all(&backup_old);
+            return Some(target_dir);
+        }
+        // Roll back if swap failed on a locked file.
+        if backup_old.exists() && !target_dir.exists() {
+            let _ = fs::rename(&backup_old, &target_dir);
+        }
+        let _ = fs::remove_dir_all(&staging_dir);
+    } else {
+        let _ = fs::remove_dir_all(&staging_dir);
     }
 
     // Dev / workspace checkout fallback when running tests without embedded Tauri assets.

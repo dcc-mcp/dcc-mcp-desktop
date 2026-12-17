@@ -61,6 +61,39 @@ fn localized_notes(manifest: &serde_json::Value) -> Option<BTreeMap<String, Stri
     (!notes.is_empty()).then_some(notes)
 }
 
+const REPO_SLUG: &str = "dcc-mcp/dcc-mcp-desktop";
+
+fn parse_manifest_bridge_hint(
+    manifest: &serde_json::Value,
+) -> (
+    Option<String>,
+    Option<dcc_mcp_desktop::app_migration::BridgeReleaseHint>,
+) {
+    let min_direct = manifest
+        .get("min_direct_from")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .map(ToString::to_string);
+    let bridge = manifest.get("bridge_release").and_then(|obj| {
+        let version = obj.get("version")?.as_str()?.trim();
+        let url = obj.get("url")?.as_str()?.trim();
+        if version.is_empty() || !url.starts_with("https://") {
+            return None;
+        }
+        Some(dcc_mcp_desktop::app_migration::BridgeReleaseHint {
+            version: version.to_string(),
+            url: url.to_string(),
+            notes: obj
+                .get("notes")
+                .and_then(|n| n.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s.len() <= 1024),
+        })
+    });
+    (min_direct, bridge)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopUpdateCheckResult {
@@ -76,6 +109,11 @@ pub struct DesktopUpdateCheckResult {
     pub target: Option<String>,
     pub no_release_published: bool,
     pub error: Option<String>,
+    pub is_multi_version_jump: bool,
+    pub direct_upgrade_supported: bool,
+    pub bridge_required_version: Option<String>,
+    pub bridge_download_url: Option<String>,
+    pub compare_changelog_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -286,25 +324,45 @@ pub async fn check_desktop_app_update(
                 target: None,
                 no_release_published: false,
                 error: Some(err),
+                is_multi_version_jump: false,
+                direct_upgrade_supported: true,
+                bridge_required_version: None,
+                bridge_download_url: None,
+                compare_changelog_url: None,
             };
         }
     };
 
     match updater.check().await {
-        Ok(Some(update)) => DesktopUpdateCheckResult {
-            channel: parsed_channel,
-            endpoint,
-            current_version,
-            available: true,
-            available_version: Some(update.version),
-            notes_i18n: localized_notes(&update.raw_json),
-            notes: update.body,
-            pub_date: update.date.map(|d| d.to_string()),
-            download_url: Some(update.download_url.to_string()),
-            target: Some(update.target),
-            no_release_published: false,
-            error: None,
-        },
+        Ok(Some(update)) => {
+            let (min_direct, bridge_hint) = parse_manifest_bridge_hint(&update.raw_json);
+            let eval = dcc_mcp_desktop::app_migration::evaluate_upgrade_path(
+                &current_version,
+                &update.version,
+                min_direct.as_deref(),
+                bridge_hint.as_ref(),
+                REPO_SLUG,
+            );
+            DesktopUpdateCheckResult {
+                channel: parsed_channel,
+                endpoint,
+                current_version,
+                available: true,
+                available_version: Some(update.version),
+                notes_i18n: localized_notes(&update.raw_json),
+                notes: update.body,
+                pub_date: update.date.map(|d| d.to_string()),
+                download_url: Some(update.download_url.to_string()),
+                target: Some(update.target),
+                no_release_published: false,
+                error: None,
+                is_multi_version_jump: eval.is_multi_version_jump,
+                direct_upgrade_supported: eval.direct_upgrade_supported,
+                bridge_required_version: eval.bridge_required_version,
+                bridge_download_url: eval.bridge_download_url,
+                compare_changelog_url: eval.compare_changelog_url,
+            }
+        }
         Ok(None) => DesktopUpdateCheckResult {
             channel: parsed_channel,
             endpoint,
@@ -318,6 +376,11 @@ pub async fn check_desktop_app_update(
             target: None,
             no_release_published: false,
             error: None,
+            is_multi_version_jump: false,
+            direct_upgrade_supported: true,
+            bridge_required_version: None,
+            bridge_download_url: None,
+            compare_changelog_url: None,
         },
         Err(err) => {
             let msg = err.to_string();
@@ -335,6 +398,11 @@ pub async fn check_desktop_app_update(
                 target: None,
                 no_release_published: unreleased,
                 error: if unreleased { None } else { Some(msg) },
+                is_multi_version_jump: false,
+                direct_upgrade_supported: true,
+                bridge_required_version: None,
+                bridge_download_url: None,
+                compare_changelog_url: None,
             }
         }
     }
@@ -364,6 +432,25 @@ pub async fn install_desktop_app_update(
     };
 
     require_previewed_version(&expected_version, &update.version)?;
+    let running_ver = app.package_info().version.to_string();
+    let (min_direct, bridge_hint) = parse_manifest_bridge_hint(&update.raw_json);
+    let upgrade_eval = dcc_mcp_desktop::app_migration::evaluate_upgrade_path(
+        &running_ver,
+        &update.version,
+        min_direct.as_deref(),
+        bridge_hint.as_ref(),
+        REPO_SLUG,
+    );
+    if !upgrade_eval.direct_upgrade_supported {
+        let bridge = upgrade_eval
+            .bridge_required_version
+            .as_deref()
+            .unwrap_or("an intermediate version");
+        return Err(format!(
+            "Direct upgrade from v{running_ver} to v{} requires installing bridge release v{bridge} first.",
+            update.version
+        ));
+    }
     let target_version = update.version.clone();
     let mut downloaded: u64 = 0;
     let emit_app = app.clone();

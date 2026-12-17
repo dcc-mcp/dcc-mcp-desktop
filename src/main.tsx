@@ -1,9 +1,20 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
+import { version as appVersion } from '../package.json';
+import { runFrontendStorageMigrations } from './lib/storageMigration';
 import { resolveWorkbenchEntrySurface, setDesktopCueMeshOrigin } from './platform/platformAdapter';
 import { installTelemetryBridge } from './lib/telemetryLogger';
 import { installUiAuditBridge } from './lib/uiAuditRuntime';
 import { installAppContractBridge } from './lib/appContract';
+
+// Run ordered frontend storage migrations synchronously before any store hydrates.
+try {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    runFrontendStorageMigrations(window.localStorage, appVersion);
+  }
+} catch {
+  // Best-effort guard when storage is restricted in sandboxed WebViews.
+}
 
 installTelemetryBridge();
 installUiAuditBridge();

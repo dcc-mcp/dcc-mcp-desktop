@@ -41,6 +41,11 @@ export interface DesktopUpdateCheckResult {
   target?: string | null;
   noReleasePublished: boolean;
   error?: string | null;
+  isMultiVersionJump?: boolean;
+  directUpgradeSupported?: boolean;
+  bridgeRequiredVersion?: string | null;
+  bridgeDownloadUrl?: string | null;
+  compareChangelogUrl?: string | null;
 }
 
 export interface DesktopUpdateProgressPayload {
@@ -62,6 +67,11 @@ export interface DesktopUpdaterState {
   notes: string | null;
   notesI18n: DesktopUpdateNotesI18n | null;
   pubDate: string | null;
+  isMultiVersionJump: boolean;
+  directUpgradeSupported: boolean;
+  bridgeRequiredVersion: string | null;
+  bridgeDownloadUrl: string | null;
+  compareChangelogUrl: string | null;
   endpoint: string;
   percent: number;
   downloadedBytes: number;
@@ -245,7 +255,17 @@ async function ensureProgressListener(): Promise<void> {
   }
 }
 
-const emptyRelease = { availableVersion: null, notes: null, notesI18n: null, pubDate: null };
+const emptyRelease = {
+  availableVersion: null,
+  notes: null,
+  notesI18n: null,
+  pubDate: null,
+  isMultiVersionJump: false,
+  directUpgradeSupported: true,
+  bridgeRequiredVersion: null,
+  bridgeDownloadUrl: null,
+  compareChangelogUrl: null,
+};
 const initialChannel = readStoredChannel();
 // Checking a different channel waits for the old transport call, but must never
 // publish its result (even if the user switches away and then switches back).
@@ -390,11 +410,27 @@ export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => 
           });
           return;
         }
+        const directSupported = result.directUpgradeSupported !== false;
         set({
-          ...summary, phase: 'available', errorMessage: null, availableVersion: result.availableVersion,
-          notes: result.notes ?? null, notesI18n: result.notesI18n ?? null, pubDate: result.pubDate ?? null,
+          ...summary,
+          phase: 'available',
+          errorMessage: null,
+          availableVersion: result.availableVersion,
+          notes: result.notes ?? null,
+          notesI18n: result.notesI18n ?? null,
+          pubDate: result.pubDate ?? null,
+          isMultiVersionJump: Boolean(result.isMultiVersionJump),
+          directUpgradeSupported: directSupported,
+          bridgeRequiredVersion: result.bridgeRequiredVersion ?? null,
+          bridgeDownloadUrl: result.bridgeDownloadUrl ?? null,
+          compareChangelogUrl: result.compareChangelogUrl ?? null,
         });
-        if (job.backgroundOnly && revision === channelRevision && installAllowed(policy)) {
+        if (
+          directSupported &&
+          job.backgroundOnly &&
+          revision === channelRevision &&
+          installAllowed(policy)
+        ) {
           await installCheckedUpdate(true, () => job.backgroundOnly && installAllowed(policy));
         }
       } catch (cause) {
@@ -413,8 +449,16 @@ export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => 
 
 async function installCheckedUpdate(restartAfterInstall: boolean, stillAllowed = () => true): Promise<void> {
   const { getState, setState } = useDesktopUpdaterStore;
-  const { phase, channel, availableVersion } = getState();
+  const { phase, channel, availableVersion, directUpgradeSupported, bridgeRequiredVersion } =
+    getState();
   if (phase !== 'available' || !availableVersion || (!testInvokeOverride && !isTauriShell())) return;
+  if (!directUpgradeSupported) {
+    setState({
+      phase: 'error',
+      errorMessage: `Direct upgrade to v${availableVersion} requires installing bridge release v${bridgeRequiredVersion || 'intermediate'} first.`,
+    });
+    return;
+  }
   // Claim the target before awaiting listener setup so two buttons cannot start two installs.
   setState({ phase: 'downloading', percent: 1, downloadedBytes: 0, totalBytes: null, errorMessage: null });
   try {
@@ -500,6 +544,40 @@ export async function consumePostUpdateHandoff(): Promise<PostUpdateHandoff | nu
   try {
     const result = await invokeTauri<PostUpdateHandoff | null>('consume_post_update_handoff');
     return result && result.toVersion ? result : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface AppliedDiskMigrationRecord {
+  id: number;
+  name: string;
+  introducedIn: string;
+  fromAppVersion: string;
+  toAppVersion: string;
+  appliedAtMs: number;
+  summary: string;
+}
+
+export interface DesktopMigrationStatus {
+  currentAppVersion: string;
+  previousAppVersion: string | null;
+  previousSchemaVersion: number;
+  currentSchemaVersion: number;
+  isFirstInstall: boolean;
+  upgradedAcrossVersions: boolean;
+  downgradeDetected: boolean;
+  backupDir: string | null;
+  stepsApplied: AppliedDiskMigrationRecord[];
+  warnings: string[];
+  error: string | null;
+}
+
+/** Read the startup disk migration report from the Tauri backend. */
+export async function fetchDesktopMigrationStatus(): Promise<DesktopMigrationStatus | null> {
+  if (!testInvokeOverride && !isTauriShell()) return null;
+  try {
+    return await invokeTauri<DesktopMigrationStatus>('get_migration_status');
   } catch {
     return null;
   }

@@ -47,6 +47,13 @@ use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent, Wry};
 
+#[tauri::command]
+fn get_migration_status(
+    report: tauri::State<'_, Arc<dcc_mcp_desktop::app_migration::MigrationRunReport>>,
+) -> dcc_mcp_desktop::app_migration::MigrationRunReport {
+    (**report).clone()
+}
+
 fn startup_milestone(message: &str) {
     static ENTRY: OnceLock<Instant> = OnceLock::new();
     let elapsed = ENTRY.get_or_init(Instant::now).elapsed().as_millis();
@@ -394,6 +401,26 @@ fn run() {
             startup_milestone("tauri setup entered");
             desktop_lifecycle::attach_app_handle(app.handle(), &lifecycle_state);
 
+            // Execute ordered, idempotent disk migrations and pre-upgrade backup snapshots
+            // before any subsystem opens SQLite databases, manifests, or sidecar binaries.
+            let migration_paths =
+                dcc_mcp_desktop::app_migration::MigrationRuntimePaths::for_current_host(Some(
+                    include_str!("../../config/sidecars.json").to_string(),
+                ));
+            let running_ver = app.package_info().version.to_string();
+            let migration_report =
+                Arc::new(dcc_mcp_desktop::app_migration::run_startup_migrations(
+                    &migration_paths,
+                    &running_ver,
+                ));
+            startup_milestone(&format!(
+                "disk migration complete schema={} steps={} downgrade={}",
+                migration_report.current_schema_version,
+                migration_report.steps_applied.len(),
+                migration_report.downgrade_detected
+            ));
+            app.manage(Arc::clone(&migration_report));
+
             let script_runtime =
                 script_automation::ScriptAutomationRuntime::new(app.handle().clone());
             app.manage(Arc::clone(&script_runtime));
@@ -498,6 +525,7 @@ fn run() {
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,
             app_updater::consume_post_update_handoff,
+            get_migration_status,
             browser_webview::sync_embedded_browser,
             browser_webview::prefetch_embedded_browser,
             browser_webview::embedded_browser_action,
