@@ -63,6 +63,16 @@ def build_test_binary():
     raise RuntimeError("Cargo did not report a desktop test executable")
 
 
+def wait_for_webview_cleanup(root, timeout=15):
+    # The desktop's deferred cleanup worker can hold the WebView2 profile for 12 seconds.
+    # Never race that worker by recursively cleaning its parent while it is still active.
+    deadline = time.monotonic() + timeout
+    while any((root / "TMP").glob("dcc-buddy-webview2-*")):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Timed out waiting for the desktop's WebView2 profile cleanup")
+        time.sleep(0.1)
+
+
 def run(root, test_binary):
     env = isolated_env(root)
     if inventory(root, env):
@@ -107,6 +117,8 @@ def run(root, test_binary):
         if host.returncode != 0 or inventory(root, env):
             raise RuntimeError("The Blender fixture did not exit cleanly")
         print("Blender exited. Private registry is empty.")
+        if not test_binary:
+            wait_for_webview_cleanup(root)
 
 
 if __name__ == "__main__":
