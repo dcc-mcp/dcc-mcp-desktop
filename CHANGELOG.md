@@ -2,6 +2,29 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.11](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.10...v0.1.11) (2026-12-17)
+
+
+### Features
+
+* adopt @auroraview/agent-ui v0.6.0 (progressive feed, extensible link protocol, teaching island & icon-first polish) ([#100](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/100)) ([64e32de](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/64e32dec48b101473e02fbbcf67c75ca6d246771))
+* **desktop:** consume @auroraview/agent-ui v0.4.0 for work tracker, deliverables, subagents, voice modality, and studio discovery ([#92](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/92)) ([a70ae07](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a70ae076dc2365b3c61f2d3d6257cf5e6ffa92ae))
+* **sessions:** Orca project/sub-agent tree, Studio diagrams, embedded images & split sub-agent view ([#102](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/102)) ([5343f90](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/5343f90a5a3447b95d027bbdb2b7ea9a4c43ce52))
+* **ui:** unified 14px Codex/Antigravity typography, calmer AI visual weight, and Settings cross-app sessions tab ([#108](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/108)) ([19c1bca](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/19c1bcae41314835e9f6950a1920ad4af2c1ffac))
+* **upgrade:** cross-version jump updater safety & ordered disk/storage migration engine ([#103](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/103)) ([507a1ad](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/507a1ad8d40926ffab88b025a85abadeda49ee08))
+* **voice:** add declarative local voice runtime manifest with checksum verification ([2773963](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/27739633ced3a7c755ddc675570f24929775205a))
+* **voice:** add declarative local voice runtime manifest with checksum verification ([014646f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/014646f7559e11727c93bf66479650133c2c1175))
+
+
+### Bug Fixes
+
+* **macos:** sign and notarize release DMGs, add Gatekeeper gate ([681b98a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/681b98abbd3d1c581054e780d54314059cee1699))
+* **macos:** sign and notarize release DMGs, add Gatekeeper gate ([#84](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/84)) ([681b98a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/681b98abbd3d1c581054e780d54314059cee1699))
+* **sessions,browser:** clean external thread UI, real native bidirectional resume sync, and embedded browser downloads ([#106](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/106)) ([1b7fd70](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/1b7fd70c0a6b9d59de68d1fd2e749b7e89af99d2))
+* **ui:** viewport-clamped popovers, CJK-safe hyperlink rendering, and clean session titles ([#107](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/107)) ([47f0f9b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/47f0f9b31364d8d9021133639ca326b6402cb6e9))
+* use agent run-options despite stale runtime backend override ([46644e3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/46644e3fb57e510c0157ac525bdd8dd577119afa))
+* **voice:** pin complete runtime file set and harden installer ([6c83aa6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6c83aa66291863d4d0bacb5eeea5b06bf06922dd))
+
 ## [0.1.10](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.9...v0.1.10) (2026-12-16)
 
 
