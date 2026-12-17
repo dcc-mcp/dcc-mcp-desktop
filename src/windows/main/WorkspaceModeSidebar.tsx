@@ -287,7 +287,7 @@ function UnifiedExternalTimeline({
   return (
     <section data-testid="unified-external-timeline" className="space-y-1.5">
       <div className="flex items-center justify-between gap-1 px-2">
-        <button
+        <button data-guide-anchor="external-sessions"
           type="button"
           onClick={() => setCollapsed((v) => !v)}
           className="flex min-w-0 items-center gap-1 text-[11px] font-medium tracking-[0.02em] text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]"

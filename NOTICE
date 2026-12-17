@@ -16,3 +16,7 @@ by a host vendor.
 Commercial use is permitted. Mentioning DCC-MCP and dcc-mcp-desktop in product credits, or
 contacting maintainers about commercial distribution, is appreciated but optional
 and is not a license condition.
+
+GuideKit Web SDK, Copyright (c) 2024 Hal, is distributed under the MIT License.
+See src/vendor/guidekit/LICENSE and src/vendor/guidekit/source.json for the
+upstream revision and file digests.

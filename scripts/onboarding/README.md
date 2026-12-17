@@ -6,6 +6,34 @@
 
 仅启动客户端并使用本机已有服务时运行 `scripts\onboarding\start.cmd --client`。该入口使用独立 WebView2 配置和现有本机注册表。若未连接，在面板中打开「连接设置」，按所选软件检查适配器。引导不会自动安装组件。
 
+## 升级提示与断连提醒
+
+在工作树根目录运行以下命令。每次运行都使用新建的演示配置，只有临时目录的迁移记录会带上指定的历史版本。客户端仍运行本地构建，不下载或安装更新。
+
+```powershell
+.\scripts\onboarding\start.cmd --previous-version 0.1.9
+.\scripts\onboarding\start.cmd --previous-version 0.1.8
+.\scripts\onboarding\start.cmd --previous-version 0.1.10
+```
+
+对 0.1.10 构建，前两种情况会显示「跨端对话」更新，第三种情况静默。手动打开「新手引导」后可点「查看本版更新」。当前绑定实例从在线变为离线时，工作台会发出断连事件。引导已经打开时直接回退连接步骤，保留目标身份。关闭引导后发生的断连可触发单独提醒。只读握手通过后才能确认完成，已读提示不能代替验证。
+
+## 下次发版
+
+1. 在 [config/guide-releases.json](../../config/guide-releases.json) 添加与安装版本完全一致的版本号、中文 `title`、`body` 和 `anchor`。仅填写已交付的功能。0.1.10 的依据是 [变更记录](../../CHANGELOG.md) 和工作台的跨端会话引用操作。
+2. `external-sessions` 指向可见的「跨端对话」按钮，其他入口回到标题栏。新控件在 `GuideEntry.tsx` 的白名单中绑定，内容不能指定 DOM 选择器。未配置、标题或正文为空时跳过提示。
+3. 使用 `vx just check-versions` 核对 package.json、Cargo.toml、tauri.conf.json。当前版本来自安装包，优先读取 Tauri 启动迁移报告，必要时使用前端启动迁移报告。数据库结构、待安装版本和安装器交接文件都不作升级依据。SDK 只接受可比较的正式版本，首次启动、同版、回滚及未知历史不弹更新提示。
+4. GuideKit 在每个本机 WebView 配置内按产品、引导和版本保存展示状态。首次提示兼容旧的已读标记。默认一次启动只自动展示一条提示，手动回看和明确的断连事件独立处理。
+
+## SDK 来源
+
+[GuideKit Web SDK](https://github.com/dcc-mcp/guidekit/tree/e07b65b33769532d3e019d1730f51667d28a6881/sdk) 随客户端源码构建，无运行时网络依赖。更新前审阅目标提交，并使用其完整 SHA。同步命令读取 Git 对象，忽略未提交的本地修改。来源与逐文件 SHA-256 保存在 [source.json](../../src/vendor/guidekit/source.json)，许可保存在 [LICENSE](../../src/vendor/guidekit/LICENSE)。
+
+```powershell
+vx node scripts/vendor-guidekit.mjs ../guidekit e07b65b33769532d3e019d1730f51667d28a6881
+vx node scripts/vendor-guidekit.mjs --check
+```
+
 ## 从源码构建
 
 在项目根目录打开 PowerShell。安装 VX、Rust MSVC 工具链、Visual Studio C++ 生成工具和 WebView2 运行时。使用当前工作树内的目标目录。
@@ -20,12 +48,15 @@ vx cargo build --locked --manifest-path src-tauri/Cargo.toml --bin dcc-mcp-deskt
 .\scripts\onboarding\start.cmd
 ```
 
+如果已有调试实例占用默认可执行文件，可在当前 PowerShell 会话把 `DCC_BUDDY_PREVIEW_DIR` 指向另一个已构建的目录，其中应包含客户端以及项目固定的四个配套程序。退出该 PowerShell 会话后恢复默认路径。
+
 如果 Windows 的超长 PATH 导致 npm 找不到 Node 或 tsc，可在已安装依赖后用 `vx node node_modules/esbuild/install.js`、`vx node node_modules/typescript/bin/tsc -b` 和 `vx node node_modules/vite/bin/vite.js build` 依次生成前端，再执行上述 Rust 构建。
 
 ## 无界面验证
 
 ```powershell
-vx node node_modules/vitest/vitest.mjs run src/components/teaching/DccOnboarding.test.ts
+vx node node_modules/vitest/vitest.mjs run src/components/teaching/GuideEntry.test.ts src/components/teaching/DccOnboarding.test.ts
+vx python -B scripts/onboarding/test_launch.py
 vx cargo test --locked --manifest-path src-tauri/Cargo.toml --bin dcc-mcp-desktop onboarding::
 .\scripts\onboarding\start.cmd --verify
 ```

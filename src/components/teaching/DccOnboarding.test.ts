@@ -101,6 +101,23 @@ it('skips a bound host to verification, recovers from failed probes and resets o
   expect(button('完成')).toBeUndefined();
 });
 
+it('only emits completion for a verified target and allows opening release notes separately', async () => {
+  await state([one]);
+  const onComplete = vi.fn();
+  const onRelease = vi.fn();
+  await act(async () => {
+    view = create(createElement(DccOnboarding, { onClose: close, onComplete, onRelease }));
+  });
+  await click('查看本版更新');
+  expect(onRelease).toHaveBeenCalledOnce();
+  expect(onComplete).not.toHaveBeenCalled();
+  expect(button('完成')).toBeUndefined();
+  await click('验证连接');
+  await click('完成');
+  expect(onComplete).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+});
+
 it('discards late replies when a new process reuses the same target id', async () => {
   await state([one]);
   await mount();

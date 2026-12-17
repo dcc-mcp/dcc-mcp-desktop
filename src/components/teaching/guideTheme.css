@@ -1,0 +1,25 @@
+.dcc-guide {
+  --dcc-panel: var(--dcc-popover);
+  --dcc-line: var(--dcc-border-strong);
+  --dcc-action: var(--dcc-text);
+  --dcc-on-action: var(--dcc-canvas);
+  --dcc-inset: var(--dcc-canvas);
+  --gk-z: 50;
+}
+
+.dcc-guide .gk-badge { white-space: nowrap; }
+.dcc-guide .gk-panel { box-shadow: var(--dcc-shadow-pop); }
+.dcc-guide .gk-controls button { white-space: nowrap; font-size: 13px; }
+.dcc-guide .gk-close { line-height: 1; padding: 4px 8px; }
+.dcc-guide [data-kind="popover"] .gk-panel:focus { outline: none; }
+
+/* The live connection form supplies progress, status and its guarded controls. */
+.dcc-guide [data-kind="popover"] .gk-caption {
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  margin: 0;
+}
+.dcc-guide [data-kind="popover"] .gk-title,
+.dcc-guide [data-kind="popover"] .gk-controls { display: none; }
+.dcc-guide [data-kind="popover"] .gk-content { margin: 0; }

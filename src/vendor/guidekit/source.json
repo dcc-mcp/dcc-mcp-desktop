@@ -1,0 +1,13 @@
+{
+  "repository": "https://github.com/dcc-mcp/guidekit.git",
+  "revision": "e07b65b33769532d3e019d1730f51667d28a6881",
+  "version": "0.1.0",
+  "sha256": {
+    "LICENSE": "b497f43f3f2affae408c4926dfcef62b5725e231a2976f2f24ee4aa3f2e152a7",
+    "core.js": "a20d4bb88353bef3613816634fa561cb353474216fab88b8658c29701d8b38d2",
+    "dom.js": "e82d3ca2d3bc7db1a6ea9c31f090820db1de4097aac3497054f24cb5752902fd",
+    "guidekit.css": "392913b108c193809f14ff60df8be95965b950f3039a5ff69a35853b388647ad",
+    "index.d.ts": "1cd8a586b5f9cbd90a31090ac825f27416d0cdb562aace531ba21dd0c5ffd8ce",
+    "index.js": "ce99cafde050bb90a72adb352d541b9e26a8a56a94799ce52f20cc59b6bc2f7e"
+  }
+}

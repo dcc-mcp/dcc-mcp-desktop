@@ -1,163 +1,122 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { GraduationCap, X } from 'lucide-react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { GraduationCap } from 'lucide-react';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
-import { GuideHeading, primary, secondary } from './GuideHeading';
+import { createGuideKit, type GuideKit } from '../../vendor/guidekit/index.js';
+import { currentRelease, desktopGuides, readLaunchReport } from './desktopGuides';
+import '../../vendor/guidekit/guidekit.css';
+import './guideTheme.css';
 
 const DccOnboarding = lazy(() => import('./DccOnboarding'));
-const seenKey = 'dcc-buddy.guide.first-connection.v1';
-let shownThisSession = false;
 
-function firstVisit() {
-  if (shownThisSession) return false;
-  try { return localStorage.getItem(seenKey) !== 'seen'; }
-  catch { return true; }
+function legacyTipSeen() {
+  try { return localStorage.getItem('dcc-buddy.guide.first-connection.v1') === 'seen'; }
+  catch { return false; }
 }
 
-function rememberTip() {
-  shownThisSession = true;
-  try { localStorage.setItem(seenKey, 'seen'); }
-  catch { /* Session memory still prevents repeated prompts. */ }
+function resolveTarget(id: string, entry: HTMLElement) {
+  if (id === 'external-sessions') {
+    const section = document.querySelector<HTMLElement>('[data-guide-anchor="external-sessions"]');
+    const rect = section?.getBoundingClientRect();
+    if (rect?.width && rect.height && rect.left >= 0 && rect.top >= 0 &&
+        rect.right <= innerWidth && rect.bottom <= innerHeight) return section;
+  }
+  return entry;
 }
-
-type Bounds = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'>;
-
-export function guidePlacement(anchor: Bounds, width: number, height: number, vw: number, vh: number) {
-  const gap = 12;
-  const x = (anchor.left + anchor.right) / 2;
-  if (anchor.right <= anchor.left || anchor.bottom <= anchor.top ||
-      x < gap || x > vw - gap || anchor.top < 0 || anchor.bottom > vh) return null;
-  const left = Math.max(gap, Math.min(x - width / 2, vw - width - gap));
-  const below = vh - anchor.bottom - 2 * gap;
-  const above = anchor.top - 2 * gap;
-  const flip = height > below && above > below;
-  const maxHeight = flip ? above : below;
-  if (maxHeight < 96 || width > vw - 2 * gap) return null;
-  const top = flip ? anchor.top - gap - Math.min(height, maxHeight) : anchor.bottom + gap;
-  return { left, top, maxHeight, flip, arrow: Math.min(width - 18, Math.max(18, x - left)) };
-}
-
-type Mode = 'tip' | 'guide' | null;
 
 export function GuideEntry() {
-  const [mode, setMode] = useState<Mode>(null);
-  const [position, setPosition] = useState<ReturnType<typeof guidePlacement>>(null);
   const anchor = useRef<HTMLButtonElement>(null);
-  const bubble = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const kit = useRef<GuideKit | null>(null);
+  const [active, setActive] = useState<string | null>(null);
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const ready = useWorkbenchStore((s) => s.railView === 'home' && !s.filePickerOpen &&
-    !s.lightboxImageUrl && !s.importModalOpen && !s.goalsPanelOpen && !s.overlayOcclusionCount);
-  const boundName = useWorkbenchStore((s) =>
-    s.instances.find((item) => item.online && item.id === s.activeBoundDccId)?.name);
-  useOverlayOcclusion(Boolean(mode && position));
+    !s.lightboxImageUrl && !s.importModalOpen && !s.goalsPanelOpen &&
+    s.overlayOcclusionCount <= (active ? 1 : 0));
+  const sidebarCollapsed = useWorkbenchStore((s) => s.sidebarCollapsed);
+  useOverlayOcclusion(Boolean(active));
 
   useEffect(() => {
-    if (mode || !ready || !firstVisit()) return;
-    const show = () => {
-      if (!document.hidden && firstVisit()) setMode('tip');
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    void readLaunchReport().then((report) => {
+      if (disposed || !root.current || !anchor.current) return;
+      const entry = anchor.current;
+      const controller = createGuideKit({
+        product: 'dcc-buddy', user: 'desktop-profile', root: root.current,
+        ...desktopGuides(report, legacyTipSeen()),
+        resolveAnchor: (id) => resolveTarget(id, entry),
+        labels: { close: '关闭引导' },
+        onAction: (id) => { if (id === 'connect') controller.replay('connect'); },
+        onChange: (current) => setActive(current?.id ?? null),
+        mountContent: (container, current) => {
+          if (current.id !== 'connect') return;
+          setSlot(container);
+          return () => setSlot(null);
+        },
+      });
+      kit.current = controller;
+      setLoaded(true);
+      unsubscribe = useWorkbenchStore.subscribe((state, previous) => {
+        if (state.instances === previous.instances) return;
+        const bound = previous.activeBoundDccId;
+        const lost = bound && previous.instances.some((item) => item.id === bound && item.online)
+          && !state.instances.some((item) => item.id === bound && item.online);
+        // An open connection guide handles loss in place and retains the original instance.
+        if (controller.current()?.id === 'connect') return;
+        if (lost) controller.emit('connection-lost', { disconnected: true });
+        else if (state.instances.some((item) => item.online)) controller.update({ disconnected: false });
+      });
+    });
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+      kit.current?.destroy();
+      kit.current = null;
     };
-    const timer = window.setTimeout(show, 1200);
-    document.addEventListener('visibilitychange', show);
+  }, []);
+
+  useEffect(() => {
+    const controller = kit.current;
+    if (!loaded || !controller) return;
+    if (!ready) {
+      controller.update({ ready: false });
+      return;
+    }
+    const start = () => {
+      if (document.hidden) return;
+      if (!controller.start({ ready: true })) controller.update({ ready: true });
+    };
+    const timer = window.setTimeout(start, 1200);
+    document.addEventListener('visibilitychange', start);
     return () => {
       window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', show);
+      document.removeEventListener('visibilitychange', start);
     };
-  }, [ready, mode]);
+  }, [loaded, ready]);
 
-  function close() {
-    rememberTip();
-    setMode(null);
-    setPosition(null);
-  }
-
-  useLayoutEffect(() => {
-    const target = anchor.current;
-    const panel = bubble.current;
-    if (!mode || !target || !panel) return;
-    const place = () => {
-      const rect = target.getBoundingClientRect();
-      const visible = target.isConnected && target.getClientRects().length &&
-        getComputedStyle(target).visibility === 'visible';
-      const next = visible ? guidePlacement(rect, panel.offsetWidth, panel.scrollHeight,
-        window.innerWidth, window.innerHeight) : null;
-      setPosition(next);
-      if (next) shownThisSession = true;
-    };
-    const outside = (event: PointerEvent) => {
-      if (!panel.contains(event.target as Node) && !target.contains(event.target as Node)) close();
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing) return;
-      event.preventDefault();
-      close();
-      target.focus({ preventScroll: true });
-    };
-    place();
-    const resize = new ResizeObserver(place);
-    const visibility = new IntersectionObserver(place);
-    visibility.observe(target);
-    resize.observe(target);
-    resize.observe(panel);
-    window.addEventListener('resize', place);
-    document.addEventListener('scroll', place, true);
-    window.visualViewport?.addEventListener('resize', place);
-    document.addEventListener('pointerdown', outside, true);
-    document.addEventListener('keydown', escape, true);
-    return () => {
-      resize.disconnect();
-      visibility.disconnect();
-      window.removeEventListener('resize', place);
-      document.removeEventListener('scroll', place, true);
-      window.visualViewport?.removeEventListener('resize', place);
-      document.removeEventListener('pointerdown', outside, true);
-      document.removeEventListener('keydown', escape, true);
-    };
-  }, [mode]);
-
-  function openGuide() {
-    rememberTip();
-    setMode('guide');
-  }
+  useEffect(() => {
+    if (active) kit.current?.refresh();
+  }, [active, sidebarCollapsed]);
 
   return (
     <>
-      <button ref={anchor} type="button" aria-haspopup="dialog" aria-expanded={Boolean(mode && position)}
-        aria-controls={mode ? 'dcc-guide' : undefined}
+      <button ref={anchor} type="button" disabled={!loaded} aria-haspopup="dialog" aria-expanded={Boolean(active)}
         className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 text-xs text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] aria-expanded:bg-[var(--dcc-active)]"
-        onClick={() => mode === 'guide' ? close() : openGuide()}>
+        onClick={() => active === 'connect' ? kit.current?.dismiss() : kit.current?.replay('connect')}>
         <GraduationCap size={14} aria-hidden />新手引导
       </button>
-      {mode && (
-        <div ref={bubble} id="dcc-guide" role="dialog" aria-modal="false" aria-labelledby="dcc-onboarding-title"
-          onDoubleClick={(event) => event.stopPropagation()}
-          className="fixed z-50 w-[348px] max-w-[calc(100vw-24px)] rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-sm leading-relaxed text-[var(--dcc-text)] shadow-xl"
-          style={{ visibility: position ? 'visible' : 'hidden', left: position?.left, top: position?.top }}>
-          <span aria-hidden className={'absolute size-3 rotate-45 border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] ' +
-            (position?.flip ? '-bottom-[7px] border-b border-r' : '-top-[7px] border-l border-t')}
-            style={{ left: (position?.arrow ?? 0) - 7 }} />
-          <div className="overflow-y-auto p-4" style={{ maxHeight: position?.maxHeight }}>
-            <button type="button" onClick={close} aria-label="关闭新手引导"
-              className="absolute right-2 top-2 grid size-8 shrink-0 place-items-center rounded-md text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)]">
-              <X size={15} />
-            </button>
-            {mode === 'tip' ? (
-              <>
-                <GuideHeading label="新功能" title="连接你的创作软件" />
-                <p className="mt-2 break-words text-[var(--dcc-secondary)]">
-                  {boundName ? '已检测到 ' + boundName + '。' : '在这里选择正在使用的创作软件。'}
-                  用只读握手检查连接，不会修改场景。
-                </p>
-                <footer className="mt-4 flex items-center justify-end gap-2">
-                  <button type="button" className={secondary} onClick={close}>知道了</button>
-                  <button type="button" className={primary} onClick={openGuide}>开始引导</button>
-                </footer>
-              </>
-            ) : (
-              <Suspense fallback={<GuideHeading label="引导" title="正在检测连接…" />}>
-                <DccOnboarding onClose={close} />
-              </Suspense>
-            )}
-          </div>
-        </div>
+      <div ref={root} className="dcc-guide" onDoubleClick={(event) => event.stopPropagation()} />
+      {slot && createPortal(
+        <Suspense fallback={<p>正在检测连接…</p>}>
+          <DccOnboarding
+            onClose={() => kit.current?.dismiss()}
+            onComplete={() => kit.current?.emit('connection-verified', { disconnected: false })}
+            onRelease={currentRelease?.title?.trim() && currentRelease?.body?.trim() ? () => kit.current?.replay('release') : undefined}
+          />
+        </Suspense>, slot,
       )}
     </>
   );

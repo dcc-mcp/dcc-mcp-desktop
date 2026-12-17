@@ -3,6 +3,7 @@ setlocal
 pushd "%~dp0..\.." || exit /b 1
 set "DCC_MCP_DESKTOP_ISOLATED=1"
 set "CLIENT=src-tauri\target\debug\dcc-mcp-desktop.exe"
+if defined DCC_BUDDY_PREVIEW_DIR set "CLIENT=%DCC_BUDDY_PREVIEW_DIR%\dcc-mcp-desktop.exe"
 if not exist "%CLIENT%" (
   echo Build the Windows client first. See scripts\onboarding\README.md.
   popd
@@ -23,6 +24,7 @@ if not defined VX_EXE (
   pause
   exit /b 1
 )
+for %%V in ("%VX_EXE%") do set "PATH=%%~dpV;%PATH%"
 "%VX_EXE%" python scripts/onboarding/launch.py %*
 set "RESULT=%ERRORLEVEL%"
 popd

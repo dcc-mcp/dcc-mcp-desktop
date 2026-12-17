@@ -10,7 +10,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-DEBUG = ROOT / "src-tauri" / "target" / "debug"
+DEBUG = Path(os.environ.get("DCC_BUDDY_PREVIEW_DIR", ROOT / "src-tauri" / "target" / "debug")).resolve()
 BLENDER = Path(os.getenv("DCC_BUDDY_BLENDER", r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe"))
 TEST = "onboarding::tests::live_registered_instance_completes_only_after_handshake"
 
@@ -73,8 +73,19 @@ def wait_for_webview_cleanup(root, timeout=15):
         time.sleep(0.1)
 
 
-def run(root, test_binary):
+def seed_previous_version(root, version):
+    # Only the disposable demo home receives a ledger. No installed app or user profile changes.
+    ledger = root / "DCC_BUDDY_HOME" / "migrations" / "state-ledger.json"
+    ledger.parent.mkdir()
+    with ledger.open("x", encoding="utf-8") as stream:
+        json.dump({"schemaVersion": 3, "lastAppVersion": version, "firstInstalledVersion": version,
+                   "lastMigratedAtMs": 0, "appliedMigrations": []}, stream)
+
+
+def run(root, test_binary, previous_version=None):
     env = isolated_env(root)
+    if previous_version:
+        seed_previous_version(root, previous_version)
     if inventory(root, env):
         raise RuntimeError("Expected an empty private registry")
     host = subprocess.Popen(
@@ -124,7 +135,9 @@ def run(root, test_binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--verify", action="store_true", help="Run the live Tauri command test")
+    parser.add_argument("--previous-version", choices=["0.1.8", "0.1.9", "0.1.10"],
+                        help="Seed only the isolated demo's previous product version")
     args = parser.parse_args()
     test_binary = build_test_binary() if args.verify else None
     with tempfile.TemporaryDirectory(prefix="dcc-buddy-onboarding-") as temp:
-        run(Path(temp), test_binary)
+        run(Path(temp), test_binary, args.previous_version)

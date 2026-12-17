@@ -16,7 +16,13 @@ const steps = [
   ['detect', '检测软件'], ['select', '选择目标'], ['connect', '连接实例'], ['verify', '验证连接'],
 ] as const;
 
-export default function DccOnboarding({ onClose }: { onClose: () => void }) {
+interface ConnectionActions {
+  onClose: () => void;
+  onComplete?: () => void;
+  onRelease?: () => void;
+}
+
+export default function DccOnboarding({ onClose, onComplete, onRelease }: ConnectionActions) {
   const instances = useWorkbenchStore((s) => s.instances);
   const windows = useWorkbenchStore((s) => s.runningDccWindows);
   const bind = useWorkbenchStore((s) => s.setActiveBoundDccId);
@@ -129,6 +135,10 @@ export default function DccOnboarding({ onClose }: { onClose: () => void }) {
       )}
       {scanFailed && <p role="alert">无法扫描本机安装目录，仍可选择已发现的实例。</p>}
       {error && <p role="alert" className="border-l-2 border-[var(--dcc-warning)] pl-3">{error}</p>}
+      {onRelease && (
+        <button type="button" className="self-start whitespace-nowrap text-xs text-[var(--dcc-secondary)] hover:underline"
+          onClick={onRelease}>查看本版更新</button>
+      )}
       <footer className="flex flex-wrap items-center justify-end gap-1">
         <button type="button" className={secondary + ' mr-auto'} onClick={() => {
           onClose();
@@ -152,7 +162,7 @@ export default function DccOnboarding({ onClose }: { onClose: () => void }) {
             {verifying ? '验证中…' : '验证连接'}
           </button>
         )}
-        {complete && <button type="button" className={primary} onClick={onClose}>完成</button>}
+        {complete && <button type="button" className={primary} onClick={onComplete ?? onClose}>完成</button>}
       </footer>
     </div>
   );
