@@ -1,10 +1,12 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
+import { FALLBACK_LOCALE } from '../../i18n';
 import { GraduationCap } from 'lucide-react';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { createGuideKit, type GuideKit } from '../../vendor/guidekit/index.js';
-import { currentRelease, desktopGuides, readLaunchReport } from './desktopGuides';
+import { currentRelease, desktopGuides, readLaunchReport, translateGuide } from './desktopGuides';
 import '../../vendor/guidekit/guidekit.css';
 import './guideTheme.css';
 
@@ -26,6 +28,7 @@ function resolveTarget(id: string, entry: HTMLElement) {
 }
 
 export function GuideEntry() {
+  const { t, i18n } = useTranslation();
   const anchor = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const kit = useRef<GuideKit | null>(null);
@@ -48,7 +51,8 @@ export function GuideEntry() {
         product: 'dcc-buddy', user: 'desktop-profile', root: root.current,
         ...desktopGuides(report, legacyTipSeen()),
         resolveAnchor: (id) => resolveTarget(id, entry),
-        labels: { close: '关闭引导' },
+        locale: i18n.language, fallbackLocale: FALLBACK_LOCALE, translate: translateGuide,
+        labels: { close: { key: 'desktopGuide.close' }, later: { key: 'desktopGuide.later' } },
         onAction: (id) => { if (id === 'connect') controller.replay('connect'); },
         onChange: (current) => setActive(current?.id ?? null),
         mountContent: (container, current) => {
@@ -76,7 +80,11 @@ export function GuideEntry() {
       kit.current?.destroy();
       kit.current = null;
     };
-  }, []);
+  }, [i18n]);
+
+  useEffect(() => {
+    if (kit.current && kit.current.locale !== i18n.language) kit.current.setLocale(i18n.language);
+  }, [i18n.language]);
 
   useEffect(() => {
     const controller = kit.current;
@@ -106,15 +114,15 @@ export function GuideEntry() {
       <button ref={anchor} type="button" disabled={!loaded} aria-haspopup="dialog" aria-expanded={Boolean(active)}
         className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded px-2 text-xs text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] aria-expanded:bg-[var(--dcc-active)]"
         onClick={() => active === 'connect' ? kit.current?.dismiss() : kit.current?.replay('connect')}>
-        <GraduationCap size={14} aria-hidden />新手引导
+        <GraduationCap size={14} aria-hidden />{t('desktopGuide.entry')}
       </button>
       <div ref={root} className="dcc-guide" onDoubleClick={(event) => event.stopPropagation()} />
       {slot && createPortal(
-        <Suspense fallback={<p>正在检测连接…</p>}>
+        <Suspense fallback={<p>{t('desktopGuide.loading')}</p>}>
           <DccOnboarding
             onClose={() => kit.current?.dismiss()}
             onComplete={() => kit.current?.emit('connection-verified', { disconnected: false })}
-            onRelease={currentRelease?.title?.trim() && currentRelease?.body?.trim() ? () => kit.current?.replay('release') : undefined}
+            onRelease={currentRelease ? () => kit.current?.replay('release') : undefined}
           />
         </Suspense>, slot,
       )}

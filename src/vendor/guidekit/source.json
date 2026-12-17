@@ -1,13 +1,14 @@
 {
   "repository": "https://github.com/dcc-mcp/guidekit.git",
-  "revision": "e07b65b33769532d3e019d1730f51667d28a6881",
+  "revision": "d1570bf577ff727dbff79ad3787354d07a8c91a1",
   "version": "0.1.0",
   "sha256": {
     "LICENSE": "b497f43f3f2affae408c4926dfcef62b5725e231a2976f2f24ee4aa3f2e152a7",
-    "core.js": "a20d4bb88353bef3613816634fa561cb353474216fab88b8658c29701d8b38d2",
-    "dom.js": "e82d3ca2d3bc7db1a6ea9c31f090820db1de4097aac3497054f24cb5752902fd",
-    "guidekit.css": "392913b108c193809f14ff60df8be95965b950f3039a5ff69a35853b388647ad",
-    "index.d.ts": "1cd8a586b5f9cbd90a31090ac825f27416d0cdb562aace531ba21dd0c5ffd8ce",
+    "core.js": "9ce9d73f883812ce05b0db7aabc48e8f0e3a869e312a236eb80bbff470465d98",
+    "dom.js": "87d2fd3049c396f7fbf1aa0bf4adadc7db9877ba9a7633f4723b26f756754fdd",
+    "guidekit.css": "bca560ab8a7c33caf8b2e79a87cb5fbb72ac54ea61b0fd16980b251d921ae11b",
+    "i18n.js": "db2f3e68c1e1a59a718cc73bc86aebc83d81c4b1d913cc028c91bc5892cb5f5e",
+    "index.d.ts": "569c8f24cd99cec769cafe4ce5b8b405a9be26a5de3008d343a693b2039b8c6c",
     "index.js": "ce99cafde050bb90a72adb352d541b9e26a8a56a94799ce52f20cc59b6bc2f7e"
   }
 }

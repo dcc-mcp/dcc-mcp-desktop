@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type { DccObservation } from '../../api/tauriCommands';
 import { normalizeDccKey, resolveDccCatalogEntry } from '../../config/dccCatalog';
 import type { DetectedDcc } from '../../types/dcc';
@@ -14,6 +15,7 @@ export function onboardingChoices(
   installations: DetectedDcc[],
   windows: RunningDccWindow[],
   instances: BuddyInstance[],
+  t: TFunction,
 ): Choice[] {
   const choices: Choice[] = [];
   const apps = new Set<string>();
@@ -27,7 +29,7 @@ export function onboardingChoices(
     choices.push({
       key: 'instance:' + id,
       app,
-      label: [item.name, process && 'PID ' + process, '端口 ' + port].filter(Boolean).join(' · '),
+      label: [item.name, process && 'PID ' + process, t('desktopGuide.port', { port })].filter(Boolean).join(' · '),
       target: { id, dccApp, port, pid, hostPid, launchId },
     });
   }
@@ -38,10 +40,10 @@ export function onboardingChoices(
     choices.push({ key: 'app:' + app, app, label: name + ' · ' + status, target: null });
   }
   for (const win of windows) {
-    addApp(win.dccApp, resolveDccCatalogEntry(win.dccApp)?.name || win.dccApp, '运行中，等待连接');
+    addApp(win.dccApp, resolveDccCatalogEntry(win.dccApp)?.name || win.dccApp, t('desktopGuide.running'));
   }
   for (const item of installations) {
-    if (item.installed) addApp(item.id, item.app_name, '已安装');
+    if (item.installed) addApp(item.id, item.app_name, t('desktopGuide.installed'));
   }
   return choices;
 }

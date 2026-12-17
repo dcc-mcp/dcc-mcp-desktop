@@ -1,3 +1,4 @@
+import { createTranslator, isMessage } from './i18n.js'
 // Delivery only. Domain completion is owned by the host.
 const kinds = new Set([
   'tooltip',
@@ -14,24 +15,27 @@ const kinds = new Set([
 ])
 const triggers = new Set(['first', 'version', 'upgrade', 'revision', 'event', 'condition', 'manual'])
 const text = (value) => typeof value === 'string' && !!value.trim()
-const records = (rows) => Array.isArray(rows) && rows.every((row) => text(row?.id) && text(row.label))
+const records = (rows) =>
+  Array.isArray(rows) && rows.every((row) => text(row?.id) && isMessage(row.label))
 
 function validStep(s) {
   if (
     !kinds.has(s?.kind) ||
-    (![s.title, s.body, s.badge].some(text) && !s.items?.length && !s.actions?.length)
+    (![s.title, s.body, s.badge].some(isMessage) && !s.items?.length && !s.actions?.length)
   )
     return false
   if (['tooltip', 'popover', 'spotlight', 'hotspot', 'inline'].includes(s.kind) && !text(s.anchor))
     return false
-  if (s.kind === 'survey' && (!Array.isArray(s.options) || !s.options.length || !s.options.every(text)))
+  if (
+    s.kind === 'survey' &&
+    (!Array.isArray(s.options) || !s.options.length || !s.options.every(isMessage))
+  )
     return false
   return (
     records(s.actions ?? []) &&
     records(s.items ?? []) &&
-    [s.title, s.body, s.badge, s.advanceOn, s.nextLabel, s.anchor].every(
-      (v) => v === undefined || text(v),
-    )
+    [s.title, s.body, s.badge, s.nextLabel].every((v) => v === undefined || isMessage(v)) &&
+    [s.advanceOn, s.anchor].every((v) => v === undefined || text(v))
   )
 }
 
@@ -110,6 +114,7 @@ function deliveryLog({ product, user, version, storage }) {
 }
 
 export function createController(config, view) {
+  const i18n = createTranslator(config)
   const { product, user, version, previousVersion, now = Date.now, autoBudget = 1 } = config
   if (![product, user, version].every(text)) throw new TypeError('Provide product, user and version')
   if (!Number.isSafeInteger(autoBudget) || autoBudget < 0) throw new TypeError('Invalid autoBudget')
@@ -145,6 +150,10 @@ export function createController(config, view) {
   }
   function present(g, i, automatic = false) {
     if (disposed || !allowed(g) || !view.available(g.steps[i])) return false
+    const step = g.steps[i]
+    const labels = [...(step.actions ?? []), ...(step.items ?? [])].map((a) => a.label)
+    if (![step.title, step.body, step.badge, ...labels].some((m) => text(i18n.t(m)))) return false
+    if ([...labels, ...(step.options ?? [])].some((m) => !text(i18n.t(m)))) return false
     if (automatic && g.trigger !== 'event' && log.read(g)?.state !== 'snoozed') remaining--
     queued.delete(g)
     active = pending = null
@@ -209,6 +218,22 @@ export function createController(config, view) {
   }
   const api = {
     current,
+    t: i18n.t,
+    get locale() {
+      return i18n.locale
+    },
+    get dir() {
+      return i18n.dir
+    },
+    label: i18n.system,
+    setLocale(locale, overrides) {
+      if (disposed) return
+      if (!i18n.set(locale, overrides)) return
+      if (active) view.localize?.(current(), api)
+    },
+    back() {
+      return !!active && active.i > 0 && present(active.g, active.i - 1)
+    },
     start(patch = {}) {
       if (disposed || started) return false
       started = true

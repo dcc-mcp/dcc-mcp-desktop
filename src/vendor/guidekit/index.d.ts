@@ -1,3 +1,26 @@
+export type Params = Readonly<Record<string, string | number | boolean>>
+export type Message = string | { key: string; params?: Params; defaultText?: string }
+export type Translator = (key: string, params: Params, locale: string) => string | null | undefined
+export type Messages = Readonly<Record<string, Readonly<Record<string, string>>>>
+export type Label =
+  | 'guide'
+  | 'close'
+  | 'later'
+  | 'next'
+  | 'back'
+  | 'done'
+  | 'expand'
+  | 'progress'
+  | 'step'
+  | 'checked'
+  | 'unchecked'
+export interface LocaleOptions {
+  locale?: string
+  fallbackLocale?: string
+  dir?: 'auto' | 'ltr' | 'rtl'
+  translate?: Translator
+  messages?: Messages
+}
 export type Kind =
   | 'tooltip'
   | 'popover'
@@ -13,19 +36,19 @@ export type Kind =
 export type Facts = Record<string, boolean>
 export interface Action {
   id: string
-  label: string
+  label: Message
 }
 export interface Step {
   kind: Kind
-  title?: string
-  badge?: string
-  body?: string
+  title?: Message
+  badge?: Message
+  body?: Message
   anchor?: string
   advanceOn?: string
   actions?: readonly Action[]
   items?: readonly (Action & { done?: boolean })[]
-  options?: readonly string[]
-  nextLabel?: string
+  options?: readonly Message[]
+  nextLabel?: Message
 }
 export interface Guide {
   id: string
@@ -47,7 +70,7 @@ export interface ActionDetail {
   index: number
   value?: string
 }
-export interface Options {
+export interface Options extends LocaleOptions {
   product: string
   user: string
   version: string
@@ -63,9 +86,15 @@ export interface Options {
   toastMs?: number
   hostControls?: boolean
   mountContent?: (container: HTMLElement, active: Active, api: GuideKit) => void | (() => void)
-  labels?: Partial<Record<'guide' | 'close' | 'later' | 'next' | 'done' | 'expand', string>>
+  labels?: Partial<Record<Label, Message>>
 }
 export interface GuideKit {
+  readonly locale: string
+  readonly dir: 'ltr' | 'rtl'
+  setLocale(locale: string, overrides?: Omit<LocaleOptions, 'locale'>): void
+  t(message: Message): string
+  label(name: Label, params?: Params): string
+  back(): boolean
   current(): Active | null
   start(facts?: Facts): boolean
   update(facts?: Facts): boolean
@@ -81,6 +110,7 @@ export interface GuideKit {
 export interface View {
   available(step: Step): boolean
   show(active: Active, api: GuideKit, action: (id: string, value?: string) => void): void
+  localize?(active: Active, api: GuideKit): void
   clear(): void
   refresh(active: Active): boolean
 }

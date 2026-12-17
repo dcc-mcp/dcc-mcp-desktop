@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const target = fileURLToPath(new URL('../src/vendor/guidekit/', import.meta.url));
-const files = ['LICENSE', 'core.js', 'dom.js', 'guidekit.css', 'index.d.ts', 'index.js'];
+const files = ['LICENSE', 'core.js', 'dom.js', 'guidekit.css', 'i18n.js', 'index.d.ts', 'index.js'];
 const normalize = (source) => source.replaceAll('\r\n', '\n');
 const sha = (source) => createHash('sha256').update(normalize(source)).digest('hex');
 const [source, revision] = process.argv.slice(2);

@@ -49,7 +49,8 @@
   background: #0d172869;
 }
 .gk-layer[data-kind='sidebar'] dialog {
-  margin: 12px 12px 12px auto;
+  margin: 12px;
+  margin-inline-start: auto;
   height: calc(100dvh - 24px);
   width: min(388px, 100vw - 24px);
 }
@@ -65,7 +66,7 @@
 }
 .gk-layer[data-kind='checklist'] .gk-panel,
 .gk-layer[data-kind='toast'] .gk-panel {
-  right: 16px;
+  inset-inline-end: 16px;
   bottom: 16px;
 }
 .gk-ring {
@@ -125,7 +126,7 @@
 }
 .gk-layer .gk-close {
   background: transparent;
-  margin-left: auto;
+  margin-inline-start: auto;
   font-size: 20px;
 }
 .gk-layer .gk-item {

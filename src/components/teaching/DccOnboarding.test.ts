@@ -6,6 +6,7 @@ import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { BuddyInstance } from '../../types/workbench';
 import type { DetectedDcc } from '../../types/dcc';
 import DccOnboarding from './DccOnboarding';
+import i18n from '../../i18n';
 
 vi.mock('../../api/tauriCommands', async (original) => ({
   ...await original<typeof import('../../api/tauriCommands')>(),
@@ -33,7 +34,8 @@ const click = (label: string) => act(async () => { button(label)!.props.onClick(
 const select = (value: string) => act(async () => { view.root.findByType('select').props.onChange({ target: { value } }); });
 const text = () => JSON.stringify(view.toJSON());
 
-beforeEach(() => {
+beforeEach(async () => {
+  await i18n.changeLanguage('zh-CN');
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   useWorkbenchStore.setState({ refreshLiveDccs: vi.fn(async () => {}), openDccSetupDrawer: vi.fn(async () => {}) });
   vi.mocked(scanDccInstallations).mockResolvedValue([]);
@@ -54,12 +56,12 @@ afterEach(() => {
 
 it('scans installations, waits for the selected app and opens the existing setup drawer', async () => {
   await mount();
-  expect(text()).toContain('step-detect');
+  expect(text()).toContain('检测软件');
   vi.mocked(scanDccInstallations).mockResolvedValue([installed]);
   await click('重新检测');
-  expect(text()).toContain('step-select');
+  expect(text()).toContain('选择目标');
   await select('app:blender');
-  expect(text()).toContain('step-connect');
+  expect(text()).toContain('连接实例');
   await click('连接设置');
   expect(close).toHaveBeenCalled();
   expect(useWorkbenchStore.getState().openDccSetupDrawer).toHaveBeenCalledWith('blender');
@@ -70,24 +72,24 @@ it('does not guess between two instances or follow an automatic fallback after d
   await mount();
   await select('app:blender');
   await state([one, two]);
-  expect(text()).toContain('step-select');
+  expect(text()).toContain('选择目标');
   await select('instance:two');
   expect(useWorkbenchStore.getState().activeBoundDccId).toBe('two');
-  expect(text()).toContain('step-verify');
+  expect(text()).toContain('验证连接');
   await click('验证连接');
   expect(button('完成')).toBeTruthy();
   await state([one]);
   expect(text()).toContain('原实例已断开');
   expect(button('完成')).toBeUndefined();
   await state([one, two]);
-  expect(text()).toContain('step-verify');
+  expect(text()).toContain('验证连接');
   expect(evaluate).toHaveBeenLastCalledWith(expect.objectContaining({ target: expect.objectContaining({ id: 'two' }) }), false);
 });
 
 it('skips a bound host to verification, recovers from failed probes and resets on re-entry', async () => {
   await state([one]);
   await mount();
-  expect(text()).toContain('step-verify');
+  expect(text()).toContain('验证连接');
   evaluate.mockResolvedValueOnce({ status: 'active', step_id: 'verify', instruction: 'retry' });
   await click('验证连接');
   expect(text()).toContain('未收到目标实例');
@@ -97,7 +99,7 @@ it('skips a bound host to verification, recovers from failed probes and resets o
   expect(button('完成')).toBeTruthy();
   act(() => view.unmount());
   await mount();
-  expect(text()).toContain('step-verify');
+  expect(text()).toContain('验证连接');
   expect(button('完成')).toBeUndefined();
 });
 
@@ -128,6 +130,26 @@ it('discards late replies when a new process reuses the same target id', async (
   await act(async () => { reply({ status: 'completed', step_id: null }); });
   expect(button('完成')).toBeUndefined();
   expect(button('验证连接')).toBeTruthy();
+});
+
+it('changes language in place without another scan, handshake or loss of completion', async () => {
+  await state([one]);
+  await mount();
+  await click('验证连接');
+  const calls = evaluate.mock.calls.length;
+  for (const [language, result, aria, port] of [
+    ['en-US', 'Connection verified', 'Target app or instance', 'Port 4100'],
+    ['ja-JP', '接続を確認しました', '対象ソフトまたはインスタンス', 'ポート 4100'],
+    ['zh-CN', '连接验证通过', '目标软件或实例', '端口 4100'],
+  ]) {
+    await act(async () => { await i18n.changeLanguage(language); });
+    expect(text()).toContain(result);
+    expect(text()).toContain(port);
+    expect(view.root.findByType('select').props['aria-label']).toBe(aria);
+    expect(view.root.findByType('select').props.value).toBe('instance:one');
+  }
+  expect(evaluate).toHaveBeenCalledTimes(calls);
+  expect(scanDccInstallations).toHaveBeenCalledOnce();
 });
 
 it('surfaces a remote gateway without claiming a local connection', async () => {

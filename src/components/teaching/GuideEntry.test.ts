@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createController, type Options, type View } from '../../vendor/guidekit/index.js';
-import { desktopGuides, type LaunchReport } from './desktopGuides';
+import { desktopGuides, translateGuide, type LaunchReport } from './desktopGuides';
 
 const version = '0.1.10';
-const release = { title: '跨端对话', body: '在主对话中输入 @ 引用会话。', anchor: 'external-sessions' };
+const release = { title: 'releases.crossAppChats.title', body: 'releases.crossAppChats.body', anchor: 'external-sessions' };
 const upgrade: LaunchReport = {
   currentAppVersion: version, previousAppVersion: '0.1.9', isFirstInstall: false,
   upgradedAcrossVersions: true, downgradeDetected: false,
@@ -16,7 +16,7 @@ function create(report: LaunchReport | null, {
   seen = false, notes = release, storage = new Map<string, string>(),
 }: { seen?: boolean; notes?: typeof release | null; storage?: Map<string, string> } = {}) {
   const options: Options = {
-    product: 'dcc-buddy', user: 'test',
+    product: 'dcc-buddy', user: 'test', locale: 'zh-CN', fallbackLocale: 'en-US', translate: translateGuide,
     ...desktopGuides(report, seen, notes, version),
     storage: { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
   };
@@ -37,7 +37,9 @@ describe('GuideKit desktop delivery with real SDK history', () => {
     const storage = new Map<string, string>();
     const launch = { ...upgrade, previousAppVersion };
     const kit = create(launch, { storage });
-    expect(kit.current()).toMatchObject({ id: 'release', step: { badge: '新版 ' + version, body: release.body } });
+    expect(kit.current()?.id).toBe('release');
+    expect(kit.t(kit.current().step.badge)).toBe('新版 ' + version);
+    expect(kit.t(kit.current().step.body)).toContain('跨端对话');
     await Promise.resolve();
     kit.destroy();
     const again = create(launch, { storage });
@@ -63,8 +65,28 @@ describe('GuideKit desktop delivery with real SDK history', () => {
     expect(kit.replay('release')).toBe(true);
   });
 
+  it('uses the host language, interpolates versions and keeps history across language changes', async () => {
+    const storage = new Map<string, string>();
+    const kit = create(upgrade, { storage });
+    const step = kit.current().step;
+    await Promise.resolve();
+    const history = [...storage];
+    kit.setLocale('en-US');
+    expect(kit.t(step.badge)).toBe('New in 0.1.10');
+    expect(kit.t(step.title)).toBe('Refer to chats from other apps');
+    kit.setLocale('ja-JP');
+    expect(kit.t(step.title)).toBe('他のアプリの会話を参照');
+    expect(kit.current().step).toBe(step);
+    kit.setLocale('fr-FR');
+    expect(kit.t(step.title)).toBe('Refer to chats from other apps');
+    expect(kit.t({ key: 'missing-key', defaultText: 'Fallback' })).toBe('Fallback');
+    expect([...storage]).toEqual(history);
+    kit.dismiss();
+    expect(create(upgrade, { storage }).current()).toBeNull();
+  });
+
   it('skips an empty or absent release, including manual replay', () => {
-    for (const notes of [null, { ...release, body: '  ' }, { ...release, title: '' }]) {
+    for (const notes of [null, { ...release, body: 'missing' }, { ...release, body: '  ' }, { ...release, title: '' }]) {
       const kit = create(upgrade, { notes });
       expect(kit.current()).toBeNull();
       expect(kit.replay('release')).toBe(false);
