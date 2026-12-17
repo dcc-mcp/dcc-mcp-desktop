@@ -1,4 +1,5 @@
 import { isBusyActivity } from '../../lib/assistantExecution';
+import { AgentInputModalityBadge } from '@auroraview/agent-ui/composer-controls';
 import { useConversationScroll } from '../../hooks/useConversationScroll';
 import { ActivityDots } from '../../vendor/conversation/ActivityDots';
 import { ConversationGallery } from '../../components/ConversationGallery';
@@ -87,6 +88,11 @@ import {
 } from '../../stores/useWorkbenchStore';
 import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { HybridComposer } from './HybridComposer';
+import { SubagentsHeaderControl } from '../../components/subagents/SubagentSessionSplitSurface';
+import {
+  ThreadIssueHeaderPill,
+  ThreadOutputsHeaderControl,
+} from '../../components/artifacts/ThreadOutputsAndIssueControls';
 import type { SubmitMode } from '../../platform/dockTheme';
 import { isProactiveTurn } from '../../lib/autonomy';
 import { classifyTurnFailure } from '../../lib/threadLifecycle';
@@ -377,10 +383,33 @@ const TurnItem = memo(function TurnItem({
       {/* 1. User Message Card (Skin-aware tail geometry + clean RichMarkdown + Antigravity side quick-actions) */}
       {(cleanUserText || inlinePictures.length > 0 || referenceIds.length > 0) && (
         <div className="group/user flex flex-col items-end gap-1.5">
-          {sourceBadge && (
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[var(--dcc-secondary)]">
-              {sourceBadge.dccApp && <DccBrandLogo dccApp={sourceBadge.dccApp} size={13.5} />}
-              <span>{sourceBadge.label}</span>
+          {(sourceBadge ||
+            turn.inputModality === 'voice_dictation' ||
+            turn.inputModality === 'voice_live_call') && (
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {sourceBadge && (
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[var(--dcc-secondary)]">
+                  {sourceBadge.dccApp && <DccBrandLogo dccApp={sourceBadge.dccApp} size={13.5} />}
+                  <span>{sourceBadge.label}</span>
+                </div>
+              )}
+              {(turn.inputModality === 'voice_dictation' ||
+                turn.inputModality === 'voice_live_call') && (
+                <div data-testid="turn-voice-modality-badge" className="inline-flex">
+                  <AgentInputModalityBadge
+                    modality={{
+                      source:
+                        turn.inputModality === 'voice_live_call' ? 'voice_live' : 'voice_stt',
+                      mayContainAsrTypos: true,
+                    }}
+                    labels={{
+                      voiceStt: '语音听写',
+                      voiceLive: '实时通话',
+                      asrAware: '自动纠偏',
+                    }}
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -1272,6 +1301,42 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     [workspaceMode],
   );
 
+  const [highlightedTurnKey, setHighlightedTurnKey] = useState<string | null>(null);
+
+  const handleJumpToTurn = (target: { turnAnchor?: string; turnIndex?: number }) => {
+    let el: Element | null = null;
+    if (target.turnAnchor) {
+      el =
+        document.querySelector(`[data-turn-anchor="${CSS.escape(target.turnAnchor)}"]`) ||
+        document.querySelector(`[data-turn-id="${CSS.escape(target.turnAnchor)}"]`);
+    }
+    if (!el && typeof target.turnIndex === 'number') {
+      el = document.querySelector(`[data-turn-index="${target.turnIndex}"]`);
+    }
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const key =
+        el.getAttribute('data-turn-id') ||
+        el.getAttribute('data-turn-anchor') ||
+        (typeof target.turnIndex === 'number' ? String(target.turnIndex) : null);
+      if (key) {
+        setHighlightedTurnKey(key);
+        window.setTimeout(() => {
+          setHighlightedTurnKey((prev) => (prev === key ? null : prev));
+        }, 2400);
+      }
+    }
+  };
+
+  useEffect(() => {
+    const onJump = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ turnAnchor?: string; turnIndex?: number }>).detail;
+      if (detail) handleJumpToTurn(detail);
+    };
+    window.addEventListener('dcc:jump-to-turn', onJump);
+    return () => window.removeEventListener('dcc:jump-to-turn', onJump);
+  }, []);
+
   return (
     <main className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
@@ -1364,6 +1429,17 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                 <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
               </button>
             )}
+            <ThreadIssueHeaderPill
+              sessionId={activeThread?.cuemeshSessionId}
+              threadTitle={activeThread?.title}
+              agentId={activeThread?.agentId}
+            />
+            <ThreadOutputsHeaderControl
+              sessionId={activeThread?.cuemeshSessionId}
+              turns={turns}
+              onJumpToTurn={handleJumpToTurn}
+            />
+            <SubagentsHeaderControl parentSessionId={activeThread?.cuemeshSessionId} />
             <button
               type="button"
               onClick={() => void createNewThread(leadAgentId)}
@@ -1475,7 +1551,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
         </header>
       ) : workspaceMode === 'studio' ? (
         <header className="relative flex h-[50px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
-          <div className="flex min-w-0 items-center gap-1">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
             {sidebarCollapsed && (
               <SurfaceIconButton
                 onClick={toggleSidebar}
@@ -1557,6 +1633,17 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           </div>
 
           <div className="relative flex shrink-0 items-center gap-1">
+            <ThreadIssueHeaderPill
+              sessionId={activeThread?.cuemeshSessionId}
+              threadTitle={activeThread?.title}
+              agentId={activeThread?.agentId}
+            />
+            <ThreadOutputsHeaderControl
+              sessionId={activeThread?.cuemeshSessionId}
+              turns={turns}
+              onJumpToTurn={handleJumpToTurn}
+            />
+            <SubagentsHeaderControl parentSessionId={activeThread?.cuemeshSessionId} />
             <SurfaceIconButton
               active={callActive}
               badgeDot={callActive ? 'connected' : null}
@@ -1908,10 +1995,27 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           {turns.map((turn, idx) => {
             const prevTs = idx > 0 ? turns[idx - 1]?.timestamp : '';
             const showTimestamp = idx === 0 || (Boolean(turn.timestamp) && turn.timestamp !== prevTs);
-            return <TurnItem key={turn.id} turn={turn} sessionId={activeSessionId} showTimestamp={showTimestamp}
-              latestPortrait={turn === latestTurn && turn.agentId === leadAgentId}
-              outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&
-                lastResult.sessionId === activeSessionId ? lastResult.state : undefined} />;
+            const isHighlighted =
+              highlightedTurnKey === turn.id ||
+              highlightedTurnKey === turn.runId ||
+              highlightedTurnKey === String(idx);
+            return (
+              <div
+                key={turn.id}
+                data-turn-id={turn.id}
+                data-turn-index={idx}
+                className={
+                  isHighlighted
+                    ? 'rounded-[12px] p-1.5 ring-2 ring-[var(--dcc-running)] transition-all'
+                    : 'transition-all'
+                }
+              >
+                <TurnItem turn={turn} sessionId={activeSessionId} showTimestamp={showTimestamp}
+                  latestPortrait={turn === latestTurn && turn.agentId === leadAgentId}
+                  outcome={turn === latestTurn && turn.runId && lastResult?.runId === turn.runId &&
+                    lastResult.sessionId === activeSessionId ? lastResult.state : undefined} />
+              </div>
+            );
           })}
 
           {pendingApprovals.length > 0 && activeSessionId && (

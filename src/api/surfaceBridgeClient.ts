@@ -67,6 +67,7 @@ export interface ClientSurfaceActionEvent {
     | 'open_file'
     | 'open_report'
     | 'open_artifact'
+    | 'open_session_tab'
     | 'navigate_view'
     | 'toggle_right_pane'
     | 'toggle_sidebar'

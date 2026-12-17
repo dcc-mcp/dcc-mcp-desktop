@@ -15,6 +15,7 @@ import {
   Eye,
   EyeOff,
   FileDiff,
+  FolderKanban,
   FolderPlus,
   GitBranch,
   GitPullRequest,
@@ -454,12 +455,13 @@ export function WorkspaceModeSidebar() {
     setWorkspaceMode,
   } = useWorkbenchStore();
 
-  // Settings renders its own two-column nav rail; plugins and explicit DCC-setup defer to InstanceSidebar.
-  // Engineering Workbench (`studio`) keeps its unified primary sidebar mounted across `files` too.
+  // Full-width workspaces (`work` Tasks/PRs & `files` Library), `settings`, `plugins`, and
+  // explicit DCC-setup defer to their own full-canvas layouts without a 260px chat sidebar.
   if (
     railView === 'settings' ||
     railView === 'plugins' ||
-    (railView === 'files' && workspaceMode !== 'studio') ||
+    railView === 'work' ||
+    railView === 'files' ||
     Boolean(dccSetupTargetId)
   ) {
     return null;
@@ -560,6 +562,7 @@ function MuseSidebar({
     spacesLoading,
     feedItems,
     goalsPanelOpen,
+    needsYouCount,
     setTheme,
     setRailView,
     selectThread,
@@ -709,6 +712,40 @@ function MuseSidebar({
               </span>
             </button>
           )}
+
+          <button
+            type="button"
+            data-testid="sidebar-work-nav-btn"
+            onClick={() => {
+              closeExternalSession();
+              setRailView('work');
+            }}
+            className={navBtn(railView === 'work')}
+          >
+            <span className="flex items-center gap-2.5">
+              <FolderKanban size={15} strokeWidth={1.75} />
+              <span>任务工单与审批</span>
+            </span>
+            {needsYouCount > 0 && (
+              <span className="rounded-full bg-[color-mix(in_srgb,var(--dcc-warning)_18%,transparent)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--dcc-warning)]">
+                {needsYouCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              closeExternalSession();
+              setRailView('files');
+            }}
+            className={navBtn(railView === 'files')}
+          >
+            <span className="flex items-center gap-2.5">
+              <Layers size={15} strokeWidth={1.75} />
+              <span>资源库 (Library)</span>
+            </span>
+          </button>
 
           <button
             type="button"
@@ -2185,6 +2222,7 @@ function EngineeringSidebar({
     sidebarQuery,
     instances,
     activeLanes,
+    needsYouCount,
     setRailView,
     setSidebarQuery,
     selectThread,
@@ -2814,6 +2852,29 @@ function EngineeringSidebar({
             </button>
           )}
 
+          <button
+            type="button"
+            data-testid="studio-sidebar-work-btn"
+            onClick={() => {
+              closeExternalSession();
+              setRailView('work');
+            }}
+            className={`flex h-[34px] w-full items-center justify-between gap-2 rounded-[9px] px-2.5 text-[13px] transition-colors ${
+              railView === 'work'
+                ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <FolderKanban size={15} strokeWidth={1.65} className="shrink-0 opacity-85" />
+              <span className="truncate">任务工单与审批</span>
+            </span>
+            {needsYouCount > 0 && (
+              <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--dcc-warning)_18%,transparent)] px-1.5 py-[1px] font-mono-tabular text-[10px] font-semibold text-[var(--dcc-warning)]">
+                {needsYouCount}
+              </span>
+            )}
+          </button>
           <div className="flex items-center gap-0.5">
             <button
               type="button"
@@ -2829,7 +2890,7 @@ function EngineeringSidebar({
             >
               <span className="flex min-w-0 items-center gap-2.5">
                 <Layers size={15} strokeWidth={1.65} className="shrink-0 opacity-85" />
-                <span className="truncate">空间</span>
+                <span className="truncate">资源库 (Library)</span>
               </span>
               {instances.length > 0 && (
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--dcc-card)] px-1.5 py-[1px] font-mono-tabular text-[10px] text-[var(--dcc-connected)]">

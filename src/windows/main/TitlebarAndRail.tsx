@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Compass,
   Copy,
+  FolderKanban,
   GitPullRequest,
   Layers,
   LayoutGrid,
@@ -196,6 +197,7 @@ export function ActivityRail() {
     setTheme,
     feedItems,
     instances,
+    needsYouCount,
   } = useWorkbenchStore();
   const hasVisibleUpdate = useDesktopUpdaterStore((s) =>
     isDesktopUpdateIndicatorVisible(s),
@@ -241,6 +243,21 @@ export function ActivityRail() {
           className={navBtnClass(railView === 'home')}
         >
           <MessageCircle size={16} strokeWidth={1.65} />
+        </button>
+
+        {/* #1b WorkTrackers & Needs You Inbox */}
+        <button
+          type="button"
+          data-testid="rail-work-btn"
+          onClick={() => selectView('work')}
+          title="任务追踪与 Needs You 审批 (WorkTrackers)"
+          aria-label="任务追踪与审批"
+          className={navBtnClass(railView === 'work')}
+        >
+          <FolderKanban size={16} strokeWidth={1.65} />
+          {needsYouCount > 0 && railView !== 'work' && (
+            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-deferred)]" />
+          )}
         </button>
 
         {/* #2 Feed */}
@@ -305,46 +322,46 @@ export function ActivityRail() {
           <LayoutGrid size={16} strokeWidth={1.65} />
         </button>
 
-        {/* #6 Studio Live DCC Scene Outliner & Files + Quick Live Viewport */}
-        {workspaceMode === 'studio' && (
-          <>
-            <button
-              type="button"
-              onClick={() => selectView('files')}
-              title="DCC 实时场景大纲与工作区文件"
-              aria-label="DCC 场景与文件"
-              className={navBtnClass(railView === 'files')}
-            >
-              <Layers size={16} strokeWidth={1.65} />
-              {instances.length > 0 && railView !== 'files' && (
-                <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
-              )}
-            </button>
+        {/* #6 Global Deliverable Library & Live DCC Scene Outliner (all workspace modes) */}
+        <button
+          type="button"
+          data-testid="rail-files-btn"
+          onClick={() => selectView('files')}
+          title="全局产物库 Library 与 DCC 实时场景"
+          aria-label="全局产物库"
+          className={navBtnClass(railView === 'files')}
+        >
+          <Layers size={16} strokeWidth={1.65} />
+          {instances.length > 0 && railView !== 'files' && (
+            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
+          )}
+        </button>
 
-            <button
-              type="button"
-              data-testid="rail-open-dcc-viewport"
-              onClick={() => {
-                selectView('home');
-                const firstOnline = instances.find((i) => i.online) ?? instances[0];
-                const app = firstOnline?.dccApp || 'maya';
-                const pidMatch = firstOnline?.name?.match(/\bpid\s+(\d+)\b/i);
-                openDccLiveViewportTab(
-                  app,
-                  firstOnline ? `${firstOnline.name} 实时视口` : 'MAYA 实时视口',
-                  pidMatch ? Number(pidMatch[1]) : undefined,
-                );
-              }}
-              title="打开右侧实时 DCC 视口预览"
-              aria-label="实时 DCC 视口"
-              className={navBtnClass(false)}
-            >
-              <MonitorPlay size={16} strokeWidth={1.65} />
-              {instances.some((i) => i.online) && (
-                <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
-              )}
-            </button>
-          </>
+        {/* #7 Studio Quick Live DCC Viewport */}
+        {workspaceMode === 'studio' && (
+          <button
+            type="button"
+            data-testid="rail-open-dcc-viewport"
+            onClick={() => {
+              selectView('home');
+              const firstOnline = instances.find((i) => i.online) ?? instances[0];
+              const app = firstOnline?.dccApp || 'maya';
+              const pidMatch = firstOnline?.name?.match(/\bpid\s+(\d+)\b/i);
+              openDccLiveViewportTab(
+                app,
+                firstOnline ? `${firstOnline.name} 实时视口` : 'MAYA 实时视口',
+                pidMatch ? Number(pidMatch[1]) : undefined,
+              );
+            }}
+            title="打开右侧实时 DCC 视口预览"
+            aria-label="实时 DCC 视口"
+            className={navBtnClass(false)}
+          >
+            <MonitorPlay size={16} strokeWidth={1.65} />
+            {instances.some((i) => i.online) && (
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
+            )}
+          </button>
         )}
       </div>
 
