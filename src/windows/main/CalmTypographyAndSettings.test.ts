@@ -27,17 +27,13 @@ describe('unified calm typography & Settings cross-app sessions hub', () => {
 
   it('standardizes chat typography on integer weights and a 14px Codex/Antigravity body scale', () => {
     const tokensCss = fs.readFileSync(path.join(repoRoot, 'src/styles/tokens.css'), 'utf8');
-    const typographyCss = fs.readFileSync(
-      path.join(repoRoot, 'src/vendor/conversation/typography.css'),
-      'utf8',
-    );
 
     expect(tokensCss).toContain('--dcc-type-body: 14px;');
     expect(tokensCss).toContain('--dcc-chat-weight: 400;');
     expect(tokensCss).toContain('font-synthesis: none;');
     expect(tokensCss).not.toContain('font-synthesis: weight;');
-    expect(typographyCss).toContain("'Microsoft YaHei UI'");
-    expect(typographyCss).toContain('--dcc-chat-weight: 400;');
+    expect(tokensCss).toContain("'Microsoft YaHei UI'");
+    expect(tokensCss).toContain('html[data-chat-font="codex-sans"]');
     expect(CHAT_FONT_PRESETS.map((p) => p.weightTag)).toEqual(['400', '400', '500']);
   });
 

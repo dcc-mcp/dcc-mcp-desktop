@@ -1374,7 +1374,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
           <button
             type="button"
             onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-            title={`${agentDisplayName} · 点击展开设置 (Ctrl+Shift+I)`}
+            title={`${agentDisplayName} · 个人档案与记忆 (Ctrl+Shift+I)`}
             className="group inline-flex items-center justify-center gap-2 rounded-full px-2.5 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
           >
             <span className="grid h-[24px] w-[24px] shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--dcc-card)]">

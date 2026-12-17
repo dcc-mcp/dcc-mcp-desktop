@@ -573,6 +573,24 @@ html[data-theme="light"] {
   --dcc-bright: 1;
 }
 
+/* Unified Codex & Antigravity font preset overrides (loaded after vendored typography.css) */
+html[data-chat-font="codex-sans"],
+html[data-chat-font="crisp-medium"],
+.cm-conversation[data-chat-font="codex-sans"],
+.cm-conversation[data-chat-font="crisp-medium"] {
+  --dcc-font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
+  --dcc-chat-weight: 400;
+}
+html[data-chat-font="antigravity-sans"],
+.cm-conversation[data-chat-font="antigravity-sans"] {
+  --dcc-font-sans: 'Google Sans', 'Plus Jakarta Sans', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+  --dcc-chat-weight: 400;
+}
+html[data-chat-font="crisp-medium"],
+.cm-conversation[data-chat-font="crisp-medium"] {
+  --dcc-chat-weight: 500;
+}
+
 /* ==========================================================================
    CUSTOM CHAT & COMPOSER SKINS (Codex + Antigravity + DCC Matte Presets)
    Strictly matte surfaces — zero neon glow, zero purple-blue gradients.

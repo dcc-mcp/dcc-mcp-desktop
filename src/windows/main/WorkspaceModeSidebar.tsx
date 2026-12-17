@@ -658,7 +658,7 @@ function MuseSidebar({
         <button
           type="button"
           onClick={() => setAgentProfileOpen(true)}
-          title={`打开 ${agentName} 个人档案与设置`}
+          title={`打开 ${agentName} 个人档案与主动巡检配置`}
           className="flex min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
         >
           <span className="relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full bg-[var(--dcc-card)]">
