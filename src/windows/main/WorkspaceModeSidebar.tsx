@@ -95,6 +95,7 @@ import {
   AgentProjectSessionTree,
   type AgentProjectSessionItem,
 } from '@auroraview/agent-ui/session-tree';
+import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import type { CueMeshAgentProfile } from '../../types/workbench';
 
 const ICON_FILTER_ORDER: LiveExternalSource[] = [
@@ -116,24 +117,8 @@ const ICON_FILTER_ORDER: LiveExternalSource[] = [
 function SidebarCustomizeButton() {
   const { workspaceMode, layoutOverrides, updateLayoutOverride } = useWorkbenchStore();
   const [open, setOpen] = useState(false);
-  const popRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const effective = resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides);
-
-  useEffect(() => {
-    if (!open) return undefined;
-    const onDown = (ev: PointerEvent) => {
-      if (popRef.current && !popRef.current.contains(ev.target as Node)) setOpen(false);
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('pointerdown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('pointerdown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
 
   const items: Array<{
     key: 'showExternalSessions' | 'showCodeReview' | 'showSpacesShelf' | 'showSideChats' | 'showDccGatewayStrip';
@@ -148,8 +133,9 @@ function SidebarCustomizeButton() {
   ];
 
   return (
-    <div ref={popRef} className="relative shrink-0">
+    <div className="relative shrink-0">
       <button
+        ref={triggerRef}
         type="button"
         data-testid="sidebar-customize-trigger"
         onClick={() => setOpen((v) => !v)}
@@ -165,44 +151,48 @@ function SidebarCustomizeButton() {
         <SlidersHorizontal size={13.5} />
       </button>
 
-      {open && (
-        <div
-          data-testid="sidebar-customize-popover"
-          className="absolute right-0 top-[34px] z-50 w-[206px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
-          style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-        >
-          <div className="px-2 pb-1.5 pt-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-            自定义侧边栏
-          </div>
-          <div className="space-y-0.5">
-            {items.map((item) => (
-              <button
-                key={item.key}
-                type="button"
-                data-testid={`sidebar-toggle-${item.key}`}
-                onClick={() => updateLayoutOverride({ [item.key]: !item.checked })}
-                className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-              >
-                <span className="truncate">{item.label}</span>
-                <span
-                  className={`inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-                    item.checked ? 'bg-[var(--dcc-pr-ready)]' : 'bg-[var(--dcc-divider)]'
-                  }`}
-                >
-                  <span
-                    className={`h-3 w-3 rounded-full bg-[var(--dcc-canvas)] transition-transform ${
-                      item.checked ? 'translate-x-3' : 'translate-x-0'
-                    }`}
-                  />
-                </span>
-              </button>
-            ))}
-          </div>
-          <div className="mt-1.5 border-t border-[var(--dcc-divider)] px-2 pt-1.5 text-[10px] leading-[1.45] text-[var(--dcc-muted)]">
-            隐藏后仍可在输入框打 <span className="font-mono-tabular text-[var(--dcc-secondary)]">@</span> 引用跨端会话
-          </div>
+      <AnchoredPopover
+        open={open}
+        onClose={() => setOpen(false)}
+        anchorRef={triggerRef}
+        side="bottom"
+        align="end"
+        estimatedWidth={206}
+        estimatedHeight={240}
+        dataTestId="sidebar-customize-popover"
+        className="w-[206px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+      >
+        <div className="px-2 pb-1.5 pt-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
+          自定义侧边栏
         </div>
-      )}
+        <div className="space-y-0.5">
+          {items.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              data-testid={`sidebar-toggle-${item.key}`}
+              onClick={() => updateLayoutOverride({ [item.key]: !item.checked })}
+              className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            >
+              <span className="truncate">{item.label}</span>
+              <span
+                className={`inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                  item.checked ? 'bg-[var(--dcc-pr-ready)]' : 'bg-[var(--dcc-divider)]'
+                }`}
+              >
+                <span
+                  className={`h-3 w-3 rounded-full bg-[var(--dcc-canvas)] transition-transform ${
+                    item.checked ? 'translate-x-3' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="mt-1.5 border-t border-[var(--dcc-divider)] px-2 pt-1.5 text-[10px] leading-[1.45] text-[var(--dcc-muted)]">
+          隐藏后仍可在输入框打 <span className="font-mono-tabular text-[var(--dcc-secondary)]">@</span> 引用跨端会话
+        </div>
+      </AnchoredPopover>
     </div>
   );
 }
@@ -1436,6 +1426,7 @@ function GrokBotsSidebar({
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [menuBotId, setMenuBotId] = useState<string | null>(null);
+  const botMenuAnchorRef = useRef<HTMLButtonElement | null>(null);
   const [addingSection, setAddingSection] = useState(false);
   const [sectionDraft, setSectionDraft] = useState('');
   const [hiddenExpanded, setHiddenExpanded] = useState(false);
@@ -1582,6 +1573,7 @@ function GrokBotsSidebar({
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                botMenuAnchorRef.current = e.currentTarget;
                 setMenuBotId(menuOpen ? null : bot.id);
               }}
               aria-label={`${bot.name} 操作菜单`}
@@ -1594,11 +1586,16 @@ function GrokBotsSidebar({
           </div>
         </div>
 
-        {menuOpen && (
-          <div
-            className="absolute right-1 top-full z-40 mt-1 w-[204px] rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1 text-[12px]"
-            style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-          >
+        <AnchoredPopover
+          open={menuOpen}
+          onClose={() => setMenuBotId(null)}
+          anchorRef={botMenuAnchorRef}
+          side="bottom"
+          align="end"
+          estimatedWidth={204}
+          estimatedHeight={220}
+          className="w-[204px] overflow-y-auto rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1 text-[12px]"
+        >
             <button
               type="button"
               onClick={() => {
@@ -1691,8 +1688,7 @@ function GrokBotsSidebar({
                 <span>从侧栏隐藏（保留历史）</span>
               </button>
             )}
-          </div>
-        )}
+        </AnchoredPopover>
       </div>
     );
   };
@@ -2259,6 +2255,7 @@ function EngineeringSidebar({
   const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
 
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const modeMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [moreNavOpen, setMoreNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [priorityOnly, setPriorityOnly] = useState(false);
@@ -2269,6 +2266,7 @@ function EngineeringSidebar({
   const [groupBy, setGroupBy] = useState<'time' | 'project' | 'status' | 'type'>('time');
   const [sortBy, setSortBy] = useState<'updated' | 'title'>('updated');
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const filterMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(readCollapsedGroups);
   const [ctxMenu, setCtxMenu] = useState<ThreadContextMenuTarget | null>(null);
   const [searchHits, setSearchHits] = useState<
@@ -2452,6 +2450,7 @@ function EngineeringSidebar({
       {/* Workspace menu and filters */}
       <div className="relative flex h-[48px] shrink-0 items-center justify-between px-3">
         <button
+          ref={modeMenuBtnRef}
           type="button"
           onClick={() => setModeMenuOpen((v) => !v)}
           className="inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-hover)]"
@@ -2460,11 +2459,16 @@ function EngineeringSidebar({
           <ChevronDown size={13} className="text-[var(--dcc-muted)]" />
         </button>
 
-        {modeMenuOpen && (
-          <div
-            className="absolute left-3 top-[44px] z-40 w-[216px] rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
-            style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-          >
+        <AnchoredPopover
+          open={modeMenuOpen}
+          onClose={() => setModeMenuOpen(false)}
+          anchorRef={modeMenuBtnRef}
+          side="bottom"
+          align="start"
+          estimatedWidth={216}
+          estimatedHeight={220}
+          className="w-[216px] overflow-y-auto rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
+        >
             <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
               切换交互模式
             </div>
@@ -2499,11 +2503,11 @@ function EngineeringSidebar({
               <Settings size={12} />
               <span>自定义侧边栏与布局…</span>
             </button>
-          </div>
-        )}
+        </AnchoredPopover>
 
         <div className="relative flex items-center gap-1">
           <button
+            ref={filterMenuBtnRef}
             type="button"
             onClick={() => setFilterMenuOpen((v) => !v)}
             title="分组与排序 (Group By / Sort By)"
@@ -2517,11 +2521,16 @@ function EngineeringSidebar({
             <SlidersHorizontal size={13} />
           </button>
 
-          {filterMenuOpen && (
-            <div
-              className="absolute right-0 top-[34px] z-40 w-[204px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[11.5px] text-[var(--dcc-secondary)]"
-              style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-            >
+          <AnchoredPopover
+            open={filterMenuOpen}
+            onClose={() => setFilterMenuOpen(false)}
+            anchorRef={filterMenuBtnRef}
+            side="bottom"
+            align="end"
+            estimatedWidth={204}
+            estimatedHeight={380}
+            className="w-[204px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[11.5px] text-[var(--dcc-secondary)]"
+          >
               <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-[var(--dcc-muted)]">
                 显示
               </div>
@@ -2648,8 +2657,7 @@ function EngineeringSidebar({
                   <span className="truncate">清理空对话与临时线程</span>
                 </button>
               </div>
-            </div>
-          )}
+          </AnchoredPopover>
 
           <button
             type="button"

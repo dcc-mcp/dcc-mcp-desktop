@@ -73,6 +73,7 @@ import {
   SurfaceActionPill,
   SurfaceIconButton,
 } from '../../components/ui/WorkspacePrimitives';
+import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
 import { selectTurnAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -278,6 +279,7 @@ const TurnItem = memo(function TurnItem({
     }
   });
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const [showAllEditedFiles, setShowAllEditedFiles] = useState(false);
   const editedFiles = useMemo(() => extractTurnEditedFiles(turn.steps), [turn.steps]);
   const editedTotals = useMemo(
@@ -964,6 +966,7 @@ const TurnItem = memo(function TurnItem({
 
             <div className="relative">
               <button
+                ref={moreMenuBtnRef}
                 type="button"
                 onClick={() => setMoreMenuOpen((v) => !v)}
                 aria-expanded={moreMenuOpen}
@@ -977,11 +980,16 @@ const TurnItem = memo(function TurnItem({
                 <MoreHorizontal size={13.5} />
               </button>
 
-              {moreMenuOpen && (
-                <div
-                  className="absolute bottom-[32px] left-0 z-30 min-w-[168px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1 text-[12px] text-[var(--dcc-text)]"
-                  style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-                >
+              <AnchoredPopover
+                open={moreMenuOpen}
+                onClose={() => setMoreMenuOpen(false)}
+                anchorRef={moreMenuBtnRef}
+                side="top"
+                align="start"
+                estimatedWidth={184}
+                estimatedHeight={156}
+                className="min-w-[168px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1 text-[12px] text-[var(--dcc-text)]"
+              >
                   <button
                     type="button"
                     onClick={() => {
@@ -1045,8 +1053,7 @@ const TurnItem = memo(function TurnItem({
                       <span>在右侧容器展开</span>
                     </button>
                   )}
-                </div>
-              )}
+              </AnchoredPopover>
             </div>
 
             {turn.timestamp && (
@@ -1173,6 +1180,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   // which stays null while dialing, so two quick clicks could open two calls.
   const headerCallBusyRef = useRef(false);
   const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
+  const headerMoreAnchorRef = useRef<HTMLDivElement | null>(null);
   useOverlayOcclusion(headerMoreOpen);
   const canGoBack = navHistoryIndex > 0;
   const canGoForward = navHistoryIndex < navHistory.length - 1;
@@ -1672,20 +1680,27 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             >
               <CircleDot size={14} />
             </SurfaceIconButton>
-            <SurfaceIconButton
-              active={headerMoreOpen}
-              onClick={() => setHeaderMoreOpen((v) => !v)}
-              ariaLabel="更多线程操作"
-              title="更多线程操作"
-            >
-              <MoreHorizontal size={14.5} />
-            </SurfaceIconButton>
-            {headerMoreOpen && (
-              <div
-                data-testid="chat-header-more-menu"
-                className="absolute right-8 top-[36px] z-40 w-[216px] rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px] text-[var(--dcc-secondary)]"
-                style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+            <div ref={headerMoreAnchorRef} className="inline-flex">
+              <SurfaceIconButton
+                active={headerMoreOpen}
+                onClick={() => setHeaderMoreOpen((v) => !v)}
+                ariaLabel="更多线程操作"
+                title="更多线程操作"
               >
+                <MoreHorizontal size={14.5} />
+              </SurfaceIconButton>
+            </div>
+            <AnchoredPopover
+              open={headerMoreOpen}
+              onClose={() => setHeaderMoreOpen(false)}
+              anchorRef={headerMoreAnchorRef}
+              side="bottom"
+              align="end"
+              estimatedWidth={216}
+              estimatedHeight={220}
+              dataTestId="chat-header-more-menu"
+              className="w-[216px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px] text-[var(--dcc-secondary)]"
+            >
                 <button
                   type="button"
                   onClick={() => {
@@ -1766,8 +1781,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
                   <Layers size={12.5} className="shrink-0" />
                   <span className="truncate">打开 DCC 实时场景与文件</span>
                 </button>
-              </div>
-            )}
+            </AnchoredPopover>
             <SurfaceIconButton
               active={!rightPaneCollapsed}
               onClick={toggleRightPane}

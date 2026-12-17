@@ -86,8 +86,48 @@ fn folder_basename(p: &str) -> String {
         .to_string()
 }
 
+fn strip_xml_blocks(cur: &mut String, open_prefix: &str, close_tag: &str) {
+    loop {
+        let lower = cur.to_ascii_lowercase();
+        let Some(start) = lower.find(open_prefix) else {
+            break;
+        };
+        if let Some(end_rel) = lower[start..].find(close_tag) {
+            let end = start + end_rel + close_tag.len();
+            cur.replace_range(start..end, "");
+        } else {
+            cur.truncate(start);
+            break;
+        }
+    }
+}
+
+fn strip_wrapper_tags(raw: &str) -> String {
+    let mut cur = raw.to_string();
+    strip_xml_blocks(&mut cur, "<system-reminder", "</system-reminder>");
+    strip_xml_blocks(&mut cur, "<attached_files", "</attached_files>");
+    strip_xml_blocks(&mut cur, "<system_instruction", "</system_instruction>");
+    strip_xml_blocks(&mut cur, "<ide_opened_file", "</ide_opened_file>");
+    for tag in [
+        "<user_query>",
+        "</user_query>",
+        "<USER_QUERY>",
+        "</USER_QUERY>",
+        "<USER_REQUEST>",
+        "</USER_REQUEST>",
+        "<user_request>",
+        "</user_request>",
+    ] {
+        if cur.contains(tag) {
+            cur = cur.replace(tag, "");
+        }
+    }
+    cur.trim().to_string()
+}
+
 fn clean_title(raw: &str, max_chars: usize) -> String {
-    let single: String = raw
+    let stripped = strip_wrapper_tags(raw);
+    let single: String = stripped
         .replace(['\r', '\n'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -127,17 +167,7 @@ fn is_boilerplate_message(text: &str) -> bool {
 }
 
 fn strip_system_reminders(raw: &str) -> String {
-    let mut cur = raw.to_string();
-    while let Some(start) = cur.find("<system-reminder") {
-        if let Some(end_rel) = cur[start..].find("</system-reminder>") {
-            let end = start + end_rel + "</system-reminder>".len();
-            cur.replace_range(start..end, "");
-        } else {
-            cur.truncate(start);
-            break;
-        }
-    }
-    cur.trim().to_string()
+    strip_wrapper_tags(raw)
 }
 
 fn extract_text_from_content_val(val: &Value) -> String {
@@ -2024,5 +2054,26 @@ mod tests {
         let (node_resolved, js_resolved) = unwrap_npm_cmd_shim(&cmd_file).expect("unwrap npm shim");
         assert_eq!(node_resolved, node_file);
         assert_eq!(js_resolved, js_file);
+    }
+
+    #[test]
+    fn clean_title_strips_user_query_and_system_wrapper_tags() {
+        assert_eq!(
+            clean_title("<user_query>把金色材质调整为哑光</user_query>", 52),
+            "把金色材质调整为哑光"
+        );
+        assert_eq!(
+            clean_title(
+                "<system-reminder>ignore</system-reminder><user_query>@img_01 检查贴图",
+                52
+            ),
+            "@img_01 检查贴图"
+        );
+        assert_eq!(
+            strip_system_reminders(
+                "<attached_files>a.png</attached_files>\n<user_query>Fix popover clipping</user_query>"
+            ),
+            "Fix popover clipping"
+        );
     }
 }
