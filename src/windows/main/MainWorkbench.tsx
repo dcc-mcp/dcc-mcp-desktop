@@ -46,6 +46,7 @@ import {
   useDesktopExitModalOpen,
 } from '../../components/shell/DesktopExitPrompt';
 import { AppLifecycleOverlay } from '../../components/shell/AppLifecycleOverlay';
+import { DesktopTeachingCoachHost } from '../../components/teaching/DesktopTeachingCoachHost';
 import {
   MobileBottomNav,
   type MobilePrimaryTab,
@@ -1358,6 +1359,7 @@ export default function MainWorkbench() {
       <WorkspaceFilePickerModal />
       <DesktopExitPromptModal />
       <AppLifecycleOverlay />
+      <DesktopTeachingCoachHost />
       <GlobalLiveCallHost embedded={host.isEmbeddedDcc} />
 
       {/* Full-Resolution Inline Render Lightbox */}

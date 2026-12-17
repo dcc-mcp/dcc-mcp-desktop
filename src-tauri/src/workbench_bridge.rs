@@ -1254,6 +1254,105 @@ pub fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_local_os_path(raw: &str) -> Result<std::path::PathBuf, String> {
+    let mut trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 4096 || trimmed.chars().any(char::is_control) {
+        return Err("Invalid local filesystem path".to_string());
+    }
+    if let Some(rest) = trimmed.strip_prefix("file://localhost/") {
+        trimmed = rest;
+    } else if let Some(rest) = trimmed.strip_prefix("file://") {
+        trimmed = rest;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if trimmed.starts_with('/') && trimmed.as_bytes().get(2) == Some(&b':') {
+            trimmed = trimmed.trim_start_matches('/');
+        }
+    }
+    let candidate = std::path::PathBuf::from(trimmed);
+    if !candidate.exists() {
+        return Err(format!("Path does not exist: {}", candidate.display()));
+    }
+    let canonical = std::fs::canonicalize(&candidate)
+        .map_err(|error| format!("Failed resolving path: {error}"))?;
+    Ok(std::path::PathBuf::from(strip_windows_verbatim_prefix(
+        &canonical.to_string_lossy(),
+    )))
+}
+
+#[tauri::command]
+pub fn reveal_path_in_explorer(path: String) -> Result<(), String> {
+    let target = validate_local_os_path(&path)?;
+    let target_str = target.to_string_lossy().to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("explorer.exe");
+        if target.is_dir() {
+            cmd.arg(&target_str);
+        } else {
+            cmd.arg("/select,").arg(&target_str);
+        }
+        cmd.spawn()
+            .map_err(|error| format!("Failed revealing path in Explorer: {error}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .args(["-R", &target_str])
+            .spawn()
+            .map_err(|error| format!("Failed revealing path in Finder: {error}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let dir = if target.is_dir() {
+            target
+        } else {
+            target
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or(target)
+        };
+        Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|error| format!("Failed revealing path in file manager: {error}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_path_in_os(path: String) -> Result<(), String> {
+    let target = validate_local_os_path(&path)?;
+    let target_str = target.to_string_lossy().to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("explorer.exe")
+            .arg(&target_str)
+            .creation_flags(0x08000000)
+            .spawn()
+            .map_err(|error| format!("Failed opening path with OS default app: {error}"))?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&target_str)
+            .spawn()
+            .map_err(|error| format!("Failed opening path with OS default app: {error}"))?;
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&target_str)
+            .spawn()
+            .map_err(|error| format!("Failed opening path with OS default app: {error}"))?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct HostModelOption {
     pub value: String,
@@ -2169,5 +2268,17 @@ mod tests {
         assert!(claude.models.iter().any(|m| m.value == "claude-opus-4-6"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn validates_local_os_paths_and_rejects_control_chars_or_missing() {
+        assert!(validate_local_os_path("").is_err());
+        assert!(validate_local_os_path("bad\0path").is_err());
+        assert!(validate_local_os_path("nonexistent_file_for_test_99999.txt").is_err());
+        let tmp = std::env::temp_dir().join(format!("dcc-reveal-test-{}.txt", std::process::id()));
+        std::fs::write(&tmp, "ok").unwrap();
+        let resolved = validate_local_os_path(&tmp.to_string_lossy()).unwrap();
+        assert!(resolved.exists());
+        let _ = std::fs::remove_file(&tmp);
     }
 }

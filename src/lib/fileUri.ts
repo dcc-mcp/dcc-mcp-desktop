@@ -7,6 +7,8 @@
  * workspace bridge requests.
  */
 
+import { DEFAULT_AGENT_LINK_REGISTRY } from '@auroraview/agent-ui/link-protocol';
+
 export type FileMediaKind = 'image' | 'video' | 'audio' | 'model3d' | 'hdr' | 'document' | null;
 
 export interface ParsedFileRef {
@@ -226,10 +228,15 @@ export function safeMarkdownUrlTransform(url: string): string {
   if (!trimmed) return '';
   if (/^(?:javascript|vbscript):/i.test(trimmed)) return '';
   if (
-    /^(?:https?:|mailto:|dcc:|file:|vscode:|vscode-insiders:|cursor:|windsurf:|web-el:|region:|skill:|mcp-app:|plugin:|thread:|\/artifacts\/|\/api\/media\?|data:image\/|[a-zA-Z]:[/\\])/i.test(
+    /^(?:https?:|mailto:|dcc:|file:|vscode:|vscode-insiders:|cursor:|windsurf:|web-el:|region:|skill:|mcp-app:|plugin:|thread:|cmd:|exec:|app:|issue:|pr:|teach:|\/artifacts\/|\/api\/media\?|data:image\/|[a-zA-Z]:[/\\])/i.test(
       trimmed,
     )
   ) {
+    return trimmed;
+  }
+  // Permit any custom scheme registered on DEFAULT_AGENT_LINK_REGISTRY
+  const schemeMatch = trimmed.match(/^([a-z][a-z0-9+.-]*):/i);
+  if (schemeMatch && DEFAULT_AGENT_LINK_REGISTRY.get(schemeMatch[1].toLowerCase())) {
     return trimmed;
   }
   // Allow relative paths that carry `:line` or `:line:col` suffixes (e.g. `src/App.tsx:42`, `.../workspace/doc.md:1`)

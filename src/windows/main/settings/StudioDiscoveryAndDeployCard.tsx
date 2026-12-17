@@ -137,12 +137,11 @@ export function StudioDiscoveryAndDeployCard() {
         onSavePolicy={handleSavePolicy}
         onTestRule={handleTestRule}
         labels={{
-          heading: 'Studio DCC 自动发现与全局发现提示词',
-          subtitle:
-            '自动检测正在运行的自定义安装 DCC，并通过 Studio 规则与自然语言提示词告知 Agent 如何定位非标准管线软件。',
-          rescanAction: '重新扫描',
-          configureMcpAction: '一键接入 MCP',
-          savePolicyAction: '保存发现策略',
+          heading: 'Studio DCC 发现',
+          subtitle: '自动发现运行中 DCC，并支持自定义探针与发现提示词。',
+          rescanAction: '扫描',
+          configureMcpAction: '接入 MCP',
+          savePolicyAction: '保存',
           savedNotice: '已保存',
         }}
       />

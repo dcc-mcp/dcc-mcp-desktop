@@ -12,6 +12,7 @@ import {
   MessageSquarePlus,
   MousePointerClick,
   RotateCw,
+  Terminal,
 } from 'lucide-react';
 import { playUiSound } from '../../lib/uiSounds';
 import {
@@ -413,23 +414,29 @@ export function StandardBrowserSurface({
           <RotateCw size={12.5} />
         </button>
 
-        {/* Codex-style Ask Agent / Element Comment Pin Toggle (`Ctrl+Shift+.`) */}
+        {/* Icon-first Ask Agent / Element Comment Pin Toggle (`Ctrl+Shift+.`) */}
         <button
           type="button"
           onClick={toggleElementPicker}
           aria-pressed={pickerActive}
+          aria-label={t('browser.askElement', 'Ask Agent')}
           title={t(
             'browser.askElementHint',
             'Point to a webpage element to comment or ask Agent (Ctrl+Shift+.)',
           )}
-          className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-medium transition-colors ${
+          className={`relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md border transition-colors ${
             pickerActive
-              ? 'border-[#3b82f6] bg-[#1e3a5f] text-[#dbeafe]'
-              : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]'
+              ? 'border-[var(--dcc-running)] bg-[color-mix(in_srgb,var(--dcc-running)_18%,transparent)] text-[var(--dcc-running)]'
+              : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
           }`}
         >
-          <MessageSquarePlus size={12} />
-          <span className="hidden sm:inline">{t('browser.askElement', 'Ask Agent')}</span>
+          <MessageSquarePlus size={13} />
+          {pickerActive && (
+            <span
+              aria-hidden="true"
+              className="absolute right-[3px] top-[3px] h-1.5 w-1.5 rounded-full bg-[var(--dcc-running)]"
+            />
+          )}
         </button>
 
         {/* Standard Browser Omnibox (URL or Search Query) */}
@@ -440,8 +447,10 @@ export function StandardBrowserSurface({
           }}
           className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1 transition-colors focus-within:border-[var(--dcc-focus-border)]"
         >
-          {isHttps ? (
-            <Lock size={11.5} className="shrink-0 text-[#22c55e]" />
+          {isLoopbackUrl ? (
+            <Terminal size={11.5} className="shrink-0 text-[var(--dcc-running)]" />
+          ) : isHttps ? (
+            <Lock size={11.5} className="shrink-0 text-[var(--dcc-connected)]" />
           ) : (
             <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
           )}
@@ -499,13 +508,14 @@ export function StandardBrowserSurface({
               style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
             >
               <div className="font-semibold text-[var(--dcc-text)]">
-                标准 Chromium / WebView2 浏览器内核
+                Chromium / WebView2
               </div>
               <div className="rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[11px]">
                 <div className="flex items-center justify-between font-medium text-[var(--dcc-text)]">
-                  <span>持久化用户数据目录</span>
-                  <span className="font-mono-tabular text-[10px] text-[#22c55e]">
-                    {isTauriRuntime() ? '● WebView2 原生内核' : '● 标准 Chromium 渲染'}
+                  <span>Profile</span>
+                  <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[10px] text-[var(--dcc-connected)]">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
+                    {isTauriRuntime() ? 'WebView2' : 'Chromium'}
                   </span>
                 </div>
                 <div className="mt-0.5 truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
@@ -515,9 +525,14 @@ export function StandardBrowserSurface({
 
               <div className="rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[11px]">
                 <div className="flex items-center justify-between font-medium text-[var(--dcc-text)]">
-                  <span>本机 Chrome / Edge 登录态同步</span>
-                  <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                    {authStatus?.cdpOnline ? '● CDP 已连接' : '可选'}
+                  <span>CDP 登录态</span>
+                  <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        authStatus?.cdpOnline ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-muted)]'
+                      }`}
+                    />
+                    {authStatus?.cdpOnline ? 'CDP' : '未连'}
                   </span>
                 </div>
                 <button
@@ -533,7 +548,7 @@ export function StandardBrowserSurface({
                   }}
                   className="mt-1.5 rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                 >
-                  {isTauriRuntime() ? '同步本机 Chrome 会话' : '复制 CDP 启动命令'}
+                  {isTauriRuntime() ? '同步 Chrome' : '复制 CDP 命令'}
                 </button>
               </div>
 
@@ -645,7 +660,7 @@ export function StandardBrowserSurface({
             />
           </div>
         ) : isImageUrl ? (
-          <div className="flex h-full w-full items-center justify-center overflow-auto bg-[#141417] p-4">
+          <div className="flex h-full w-full items-center justify-center overflow-auto bg-[var(--dcc-canvas)] p-4">
             <img
               key={`${activeUrl}-${reloadNonce}`}
               src={activeUrl}

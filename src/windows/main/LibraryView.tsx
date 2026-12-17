@@ -24,29 +24,29 @@ import { resolvePreviewableMediaUrl } from '../../components/RichMarkdown';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
 const ZH_DELIVERABLE_LABELS: Partial<AgentDeliverableLabels> = {
-  libraryTitle: '资源库 (Library)',
-  searchPlaceholder: '搜索视频、图片、Space 或工单号…',
-  filesSection: '文件与资产',
-  mediaSection: '媒体产物',
-  facetAll: '全部产物',
+  libraryTitle: '资源库',
+  searchPlaceholder: '搜索产物或工单号…',
+  filesSection: '文件',
+  mediaSection: '媒体',
+  facetAll: '全部',
   facetSpace: 'Spaces',
   facetDocument: '文档',
   facetModel3d: '3D / DCC',
   facetImage: '图片',
   facetVideo: '视频',
   facetAudio: '音频',
-  facetSystem: '系统与 DCC 场景',
+  facetSystem: '场景',
   allIssues: '全部工单',
   sortRecent: '最新',
   sortName: '名称',
   selectAction: '选择',
-  cancelSelectAction: '取消选择',
+  cancelSelectAction: '完成',
   refreshAction: '刷新',
   createSpaceAction: '新建 Space',
   previewAction: '预览',
-  jumpToTurnAction: '定位对话',
-  emptyTitle: '暂无匹配的资源产物',
-  emptyHint: 'Agent 生成的 StageCut 视频、DCC 截帧、3D 模型与交互 Space 会自动归档到这里。',
+  jumpToTurnAction: '定位',
+  emptyTitle: '暂无产物',
+  emptyHint: '生成的视频、图片、3D 资产与交互 Space 会自动归档于此。',
 };
 
 function safeIsoDate(raw?: string | number | null): string {
@@ -246,7 +246,7 @@ export function LibraryView() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--dcc-text)]">
             <Layers size={15} className="text-[var(--dcc-secondary)]" />
-            <span>在线 DCC 场景大纲（dcc:// 一键跳转高亮选中）</span>
+            <span>DCC 场景大纲</span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {instances.map((inst) => (
@@ -341,7 +341,7 @@ export function LibraryView() {
                   }}
                   className="rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                 >
-                  引用到对话
+                  引用
                 </button>
               </div>
             </div>
