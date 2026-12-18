@@ -50,6 +50,7 @@ pub(crate) enum Stage {
     WorkbenchProbe,
     WorkbenchCandidate,
     WorkbenchLookup,
+    RailLookup,
     WorkbenchDelivered,
     AreaSelection,
     AreaAmbiguous,

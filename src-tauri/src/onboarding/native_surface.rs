@@ -63,6 +63,8 @@ pub struct NativeTarget {
     #[serde(skip)]
     pub workbench_auto_consent: bool,
     #[serde(skip)]
+    pub workbench_rail: bool,
+    #[serde(skip)]
     birth: u64,
     #[serde(skip)]
     provider: Arc<Provider>,
@@ -271,7 +273,7 @@ fn runtime_path() -> Result<(Arc<Provider>, &'static str)> {
             continue;
         };
         let (version, local_route) = match digest.as_str() {
-            "920d78a97272be1e448cb32b46eac343cd780d94f3e0424ccc6e57553f881236" => ("1.31.1", true),
+            "2202b3d7ebb56648ac9f99a690a85ca69feb91fb40e0a3dc7f5e35b4bacbfd79" => ("1.31.1", true),
             "6b7c73b89c3d52f28d6cc13f8d554e5750a373ead3e01f682c6874113db797e7" => ("1.31.0", true),
             "bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97" => ("1.31.0", true),
             "4583055ef957463d4c7eab0dee14c75854bed9031e5dd489c58e498dc90a6c79" => ("1.31.0", true),
@@ -392,6 +394,10 @@ pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
         runtime,
         guide_target,
         navigation,
+        workbench_rail: navigation
+            && manifest["host"]["capabilities"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|i| i == "workbench_rail_v1")),
         workbench_auto_consent: navigation
             && manifest
                 .pointer("/host/capabilities")
@@ -467,6 +473,7 @@ pub(super) async fn local_fixture(hwnd: u64) -> Result<NativeTarget> {
         workbench_auto: false,
         workbench_probe: false,
         workbench_auto_consent: false,
+        workbench_rail: false,
         foreground_at_discovery: false,
     })
 }
@@ -1401,6 +1408,7 @@ impl NativeTarget {
             workbench_auto: false,
             workbench_probe: false,
             workbench_auto_consent: false,
+            workbench_rail: false,
             provider: Arc::new(Provider {
                 binary: PathBuf::new(),
                 local_route: true,

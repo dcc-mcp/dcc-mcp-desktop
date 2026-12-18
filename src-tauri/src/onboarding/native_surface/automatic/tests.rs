@@ -88,12 +88,46 @@ fn automation_needs_a_new_capability_and_one_dedicated_scope() {
         navigation_profile: Some("wecom_workbench_robot"),
         targets: &[],
     };
-    assert!(scope(&profile, &t).is_err());
+    assert!(scope(
+        &profile,
+        &t,
+        Destination::Apps {
+            confirmation: t.workbench_auto_consent
+        }
+    )
+    .is_err());
     t.workbench_auto = true;
-    let args = scope(&profile, &t).unwrap();
+    assert!(scope(&profile, &t, Destination::Rail).is_err());
+    t.workbench_rail = true;
+    let rail = scope(&profile, &t, Destination::Rail).unwrap();
+    assert_eq!(rail["navigation_profile"], "wecom_workbench_rail");
+    assert_eq!(rail["allowed_actions"][0]["action"], "workbench_rail_open");
+    assert_eq!(
+        rail["allowed_methods"],
+        json!([
+            "workbench_auto_observe",
+            "workbench_auto_presented",
+            "workbench_auto_open"
+        ])
+    );
+    let args = scope(
+        &profile,
+        &t,
+        Destination::Apps {
+            confirmation: t.workbench_auto_consent,
+        },
+    )
+    .unwrap();
     assert_eq!(args["navigation_profile"], "wecom_workbench_robot_auto");
     t.workbench_auto_consent = true;
-    let extended = scope(&profile, &t).unwrap();
+    let extended = scope(
+        &profile,
+        &t,
+        Destination::Apps {
+            confirmation: t.workbench_auto_consent,
+        },
+    )
+    .unwrap();
     assert_eq!(
         extended["allowed_methods"],
         json!([
@@ -119,6 +153,55 @@ fn automation_needs_a_new_capability_and_one_dedicated_scope() {
 }
 
 #[tokio::test]
+async fn rail_only_accepts_its_own_caption_and_presenter_receipt() {
+    for case in ["app", "wrong_area", "semantic", "offer", "rail"] {
+        let mut wire = Wire::default();
+        if case != "app" {
+            wire.observed["context"] = json!("workbench_rail");
+        }
+        if case != "wrong_area" {
+            wire.observed["bounds"] = json!({"x":-1220,"y":130,"width":54,"height":20});
+        }
+        if case == "semantic" {
+            wire.observed["source"] = json!("semantic");
+        }
+        if case == "offer" {
+            wire.observed["status"] = json!("confirmation_required");
+        }
+        let mut painted = false;
+        let result = sequence(
+            &mut wire,
+            "fresh",
+            frame(),
+            &AtomicBool::new(false),
+            Destination::Rail,
+            |cue| {
+                if matches!(cue, Cue::Workspace(_)) {
+                    painted = true
+                }
+                async move {
+                    match cue {
+                        Cue::Clear | Cue::Workspace(_) | Cue::Withdraw(88) => {}
+                        Cue::Hold(88) => tokio::time::sleep(MIN_VISIBLE).await,
+                        _ => panic!("rail scope cannot present an application or confirmation"),
+                    }
+                    Ok(88)
+                }
+            },
+        )
+        .await;
+        assert_eq!(painted, case == "rail");
+        if case == "rail" {
+            assert_eq!(result, Ok(Outcome::Dispatched));
+            assert_eq!(wire.calls.len(), 3);
+        } else {
+            assert!(result.is_err());
+            assert_eq!(wire.calls.len(), 1);
+        }
+    }
+}
+
+#[tokio::test]
 async fn only_a_visible_painted_cue_followed_by_withdrawal_can_send_one_open() {
     for send in [
         Ok(json!({"ok":true,"status":"dispatched"})),
@@ -140,7 +223,9 @@ async fn only_a_visible_painted_cue_followed_by_withdrawal_can_send_one_open() {
             "fresh",
             frame(),
             &AtomicBool::new(false),
-            false,
+            Destination::Apps {
+                confirmation: false,
+            },
             |cue| {
                 let log = log.clone();
                 async move {
@@ -202,19 +287,28 @@ async fn cancellation_moved_host_or_unconfirmed_paint_do_not_dispatch() {
             "timeout" => wire.acknowledged["ttl_ms"] = json!(10),
             _ => {}
         }
-        let outcome = sequence(&mut wire, "fresh", frame(), &stop, false, |cue| {
-            let response = match (failure, cue) {
-                ("cancel", Cue::Point(_)) => {
-                    stop.store(true, Ordering::Release);
-                    Ok(88)
-                }
-                ("hidden", Cue::Point(_)) => Err("cueUnavailable"),
-                ("moved", Cue::Hold(_)) => Err("changed"),
-                ("wrong_handle", Cue::Point(_)) | ("different_handle", Cue::Hold(_)) => Ok(90),
-                _ => Ok(88),
-            };
-            std::future::ready(response)
-        })
+        let outcome = sequence(
+            &mut wire,
+            "fresh",
+            frame(),
+            &stop,
+            Destination::Apps {
+                confirmation: false,
+            },
+            |cue| {
+                let response = match (failure, cue) {
+                    ("cancel", Cue::Point(_)) => {
+                        stop.store(true, Ordering::Release);
+                        Ok(88)
+                    }
+                    ("hidden", Cue::Point(_)) => Err("cueUnavailable"),
+                    ("moved", Cue::Hold(_)) => Err("changed"),
+                    ("wrong_handle", Cue::Point(_)) | ("different_handle", Cue::Hold(_)) => Ok(90),
+                    _ => Ok(88),
+                };
+                std::future::ready(response)
+            },
+        )
         .await;
         assert!(outcome.is_err(), "{failure}");
         assert!(!wire.events.lock().unwrap().contains(&"open"));
@@ -247,7 +341,9 @@ async fn hints_failures_and_invalid_bounds_never_open_or_start_selection() {
             "fresh",
             frame(),
             &AtomicBool::new(false),
-            false,
+            Destination::Apps {
+                confirmation: false,
+            },
             |cue| {
                 assert!(matches!(cue, Cue::Clear));
                 std::future::ready(Ok(88))
@@ -285,7 +381,7 @@ async fn no_drag_or_client_assertion_can_replace_the_confirmation_receipt() {
         "fresh",
         frame(),
         &AtomicBool::new(false),
-        true,
+        Destination::Apps { confirmation: true },
         |cue| {
             let log = log.clone();
             async move {
@@ -376,26 +472,35 @@ async fn a_refused_or_invalid_plan_never_reaches_an_open_method() {
             "missing_proof" => wire.consent = Some(Ok(json!({"status":"confirmed","ok":true}))),
             _ => {}
         }
-        let result = sequence(&mut wire, "fresh", frame(), &stop, reason != "old", |cue| {
-            let answer = match cue {
-                Cue::Clear => Ok(88),
-                Cue::Offer(..) => {
-                    assert!(!matches!(
-                        reason,
-                        "old" | "late" | "outside" | "fake_click" | "fake_token"
-                    ));
-                    if reason == "interrupted" {
-                        stop.store(true, Ordering::Release)
+        let result = sequence(
+            &mut wire,
+            "fresh",
+            frame(),
+            &stop,
+            Destination::Apps {
+                confirmation: reason != "old",
+            },
+            |cue| {
+                let answer = match cue {
+                    Cue::Clear => Ok(88),
+                    Cue::Offer(..) => {
+                        assert!(!matches!(
+                            reason,
+                            "old" | "late" | "outside" | "fake_click" | "fake_token"
+                        ));
+                        if reason == "interrupted" {
+                            stop.store(true, Ordering::Release)
+                        }
+                        Ok(89)
                     }
-                    Ok(89)
-                }
-                Cue::AwaitOffer(..) if reason == "lost_window" => Err("changed"),
-                Cue::CloseOffer(_) if reason == "wrong_owner" => Ok(90),
-                Cue::AwaitOffer(..) | Cue::CloseOffer(_) => Ok(89),
-                _ => panic!("invalid plan reached a navigation cue"),
-            };
-            std::future::ready(answer)
-        })
+                    Cue::AwaitOffer(..) if reason == "lost_window" => Err("changed"),
+                    Cue::CloseOffer(_) if reason == "wrong_owner" => Ok(90),
+                    Cue::AwaitOffer(..) | Cue::CloseOffer(_) => Ok(89),
+                    _ => panic!("invalid plan reached a navigation cue"),
+                };
+                std::future::ready(answer)
+            },
+        )
         .await;
         assert!(result.is_err(), "{reason}");
         assert!(!wire.events.lock().unwrap().contains(&"open"));
@@ -448,7 +553,7 @@ async fn missing_and_ambiguous_after_confirmation_are_recoverable_without_replay
             "fresh",
             frame(),
             &AtomicBool::new(false),
-            true,
+            Destination::Apps { confirmation: true },
             |cue| {
                 std::future::ready(Ok(match cue {
                     Cue::Clear => 88,

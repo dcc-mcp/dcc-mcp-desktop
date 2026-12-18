@@ -15,6 +15,7 @@ use std::{
 };
 
 mod consent;
+mod deadline;
 pub(crate) mod diagnostics;
 mod driver;
 #[cfg(debug_assertions)]
@@ -98,9 +99,27 @@ struct Direct {
     automatic: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RailRequest {
+    Off,
+    WorkbenchOnly,
+    FullGuide,
+}
+impl RailRequest {
+    fn parse(arg: &str) -> Self {
+        match arg {
+            "--start-rail" | "--open-workbench" => Self::WorkbenchOnly,
+            "--guide-wecom-with-rail" => Self::FullGuide,
+            _ => Self::Off,
+        }
+    }
+}
+
 fn shortcut(arg: &str) -> Option<StartAt> {
     match arg {
-        "--guide-wecom" => Some(StartAt::Workspace),
+        "--guide-wecom" | "--open-workbench" | "--guide-wecom-with-rail" => {
+            Some(StartAt::Workspace)
+        }
         "--open-smart-bot" => Some(StartAt::Bot),
         _ => None,
     }
@@ -122,7 +141,7 @@ pub fn run_if_requested() -> bool {
     let direct = if !fixture
         && matches!(
             locale.as_str(),
-            "--start-guide" | "--start-bot" | "--hint-bot"
+            "--start-guide" | "--start-rail" | "--start-bot" | "--hint-bot"
         ) {
         let values = args
             .by_ref()
@@ -134,7 +153,7 @@ pub fn run_if_requested() -> bool {
         }
         Some(Direct {
             expected: values.join(":"),
-            start: if locale == "--start-guide" {
+            start: if matches!(locale.as_str(), "--start-guide" | "--start-rail") {
                 StartAt::Workspace
             } else {
                 StartAt::Bot
@@ -145,6 +164,11 @@ pub fn run_if_requested() -> bool {
         None
     };
     let auto_start = if fixture { None } else { shortcut(&locale) };
+    let rail = if fixture {
+        RailRequest::Off
+    } else {
+        RailRequest::parse(&locale)
+    };
     let resume_only = !fixture && locale == "--workbench";
     let lang = if resume_only || auto_start.is_some() {
         let raw = args
@@ -191,6 +215,7 @@ pub fn run_if_requested() -> bool {
                             direct,
                             resume_only,
                             auto_start,
+                            rail,
                         ))
                     });
                 let _ = outgoing.send(match result {
@@ -214,9 +239,13 @@ async fn guide(
     direct: Option<Direct>,
     resume_only: bool,
     auto_start: Option<StartAt>,
+    rail: RailRequest,
 ) -> Result<(), &'static str> {
     let exact = direct.is_some() || resume_only || auto_start.is_some();
     let target = startup::resolve(tx, &actions, cancel, exact).await?;
+    if rail != RailRequest::Off && (!exact || !target.workbench_rail || !target.workbench_auto) {
+        return Err("profileMismatch");
+    }
     // The dedicated selection shortcut cannot silently downgrade to an
     // older provider. The ordinary guide retains its explicit read-only path.
     if resume_only && !(target.navigation_bot && (target.workbench_region || target.workbench_auto))
@@ -238,7 +267,11 @@ async fn guide(
         attempt.auto_guard = Some(native_surface::automatic::reserve()?);
         // This switch is only used by the dedicated user-launched shortcut.
         // Render the exact binding before asking for any navigation authority.
-        presentation::arm(tx, Page::auto_binding(&target, start), cancel).await?;
+        let mut page = Page::auto_binding(&target, start);
+        if rail != RailRequest::Off {
+            page.title = language::rail_title(rail == RailRequest::WorkbenchOnly).into();
+        }
+        presentation::arm(tx, page, cancel).await?;
         (start, true)
     } else if let Some(direct) = direct {
         direct.start.validate(&target, direct.automatic)?;
@@ -258,9 +291,14 @@ async fn guide(
         if page.mode == Mode::CanResume {
             page.mode = Mode::Bind;
         }
+        if rail == RailRequest::WorkbenchOnly {
+            page.title = language::rail_title(true).into();
+            page.secondary = "";
+        }
         tx.send(Update::Page(page)).map_err(|_| "changed")?;
         let (submit, answer) = mpsc::sync_channel(1);
         let verb = match (direct.start, direct.automatic) {
+            (StartAt::Workspace, true) if rail == RailRequest::WorkbenchOnly => "start-rail",
             (StartAt::Workspace, _) => "start",
             (StartAt::Bot, false) => "hint-bot",
             (StartAt::Bot, true) => "start-bot",
@@ -317,6 +355,9 @@ async fn guide(
         }
     };
     start.validate(&target, automatic)?;
+    if rail != RailRequest::Off && (!automatic || start != StartAt::Workspace) {
+        return Err("profileMismatch");
+    }
     if automatic && (start == StartAt::Bot || target.workbench_auto) && attempt.auto_guard.is_none()
     {
         attempt.auto_guard = Some(native_surface::automatic::reserve()?);
@@ -327,22 +368,49 @@ async fn guide(
     let placement = native_surface::enter(&SURFACE, &target, true, cancel).await?;
     diagnostics::record(diagnostics::Stage::EnterConfirmed);
     attempt.arrived()?;
-    driver::Driver {
-        target: &target,
-        stop: cancel,
-        events: tx,
-        actions: &mut actions,
-    }
-    .drive(placement, start, automatic, |index| {
-        advance(&mut attempt, index)
+    let end = deadline::for_attempt(&attempt)?;
+    deadline::run(end, cancel, async {
+        let (placement, start) = if rail != RailRequest::Off {
+            let original = driver::open_workbench(&target, placement, cancel, tx).await?;
+            if rail == RailRequest::WorkbenchOnly {
+                // This entry owns no app-area grant. A delivery acknowledgement
+                // is not a fact about the loaded page or about account setup.
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+            if cancel.load(Ordering::Acquire) {
+                return Err("interrupted");
+            }
+            let fresh = native_surface::authoritative(&SURFACE, &target, original).await?;
+            if fresh != original {
+                return Err("changed");
+            }
+            (fresh, StartAt::Bot)
+        } else {
+            (placement, start)
+        };
+        driver::Driver {
+            target: &target,
+            stop: cancel,
+            events: tx,
+            actions: &mut actions,
+        }
+        .drive(placement, start, automatic, |index| {
+            advance(&mut attempt, index)
+        })
+        .await?;
+        // The private checkpoint owns no provider, listener, geometry or token.
+        drop(target);
+        tx.send(Update::Detached(Page::handoff()))
+            .map_err(|_| "changed")?;
+        if driver::choice(&actions, cancel).await? != Action::Proceed {
+            return Err("changed");
+        }
+        Ok(())
     })
     .await?;
-    // The private checkpoint owns no provider, listener, geometry or token.
-    drop(target);
-    tx.send(Update::Detached(Page::handoff()))
-        .map_err(|_| "changed")?;
-    if driver::choice(&actions, cancel).await? != Action::Proceed {
-        return Err("changed");
+    if rail == RailRequest::WorkbenchOnly {
+        return Ok(());
     }
     attempt.returned()?;
     diagnostics::record(diagnostics::Stage::AwaitingVerification);
@@ -385,13 +453,14 @@ pub(super) fn desktop<R: tauri::Runtime>(
     let (commands, mut actions) = mpsc::channel();
     let stop = Arc::new(AtomicBool::new(false));
     let (finished, receipt) = tokio::sync::oneshot::channel();
-    guide.with(&binding, |a| {
+    let end = guide.with(&binding, |a| {
+        let end = deadline::for_attempt(a)?;
         a.armed = false;
         a.job = Some(super::CoachJob {
             cancel: stop.clone(),
             stopped: Some(receipt),
         });
-        Ok(())
+        Ok(end)
     })?;
     let main = main.clone();
     let session = binding.session_id.clone();
@@ -415,17 +484,21 @@ pub(super) fn desktop<R: tauri::Runtime>(
                         .build()
                         .map_err(|_| "cua")
                         .and_then(|rt| {
-                            rt.block_on(driver.drive(initial, start, automatic, |index| {
-                                if flag.load(Ordering::Acquire) {
-                                    return Err("interrupted");
-                                }
-                                expected =
-                                    app.state::<super::LiveGuide>().with(&expected, |a| {
-                                        advance(a, index)?;
-                                        Ok(a.runtime.binding())
-                                    })?;
-                                Ok(())
-                            }))
+                            rt.block_on(deadline::run(
+                                end,
+                                &flag,
+                                driver.drive(initial, start, automatic, |index| {
+                                    if flag.load(Ordering::Acquire) {
+                                        return Err("interrupted");
+                                    }
+                                    expected =
+                                        app.state::<super::LiveGuide>().with(&expected, |a| {
+                                            advance(a, index)?;
+                                            Ok(a.runtime.binding())
+                                        })?;
+                                    Ok(())
+                                }),
+                            ))
                         });
                     if result.is_ok() && start == StartAt::Bot {
                         // Only after the provider is released and the human has
@@ -471,6 +544,37 @@ pub(super) fn desktop<R: tauri::Runtime>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_rail_is_an_explicit_first_step_with_a_separate_one_entry_route() {
+        for arg in [
+            "--start-guide",
+            "--guide-wecom",
+            "--open-smart-bot",
+            "--workbench",
+            "zh-CN",
+            "--native-coach-flow",
+        ] {
+            assert_eq!(RailRequest::parse(arg), RailRequest::Off);
+        }
+        assert_eq!(
+            RailRequest::parse("--start-rail"),
+            RailRequest::WorkbenchOnly
+        );
+        assert_eq!(shortcut("--start-rail"), None);
+        assert_eq!(
+            RailRequest::parse("--open-workbench"),
+            RailRequest::WorkbenchOnly
+        );
+        assert_eq!(shortcut("--open-workbench"), Some(StartAt::Workspace));
+        assert_eq!(
+            RailRequest::parse("--guide-wecom-with-rail"),
+            RailRequest::FullGuide
+        );
+        assert_eq!(
+            shortcut("--guide-wecom-with-rail"),
+            Some(StartAt::Workspace)
+        );
+    }
     #[test]
     fn a_direct_binding_offers_auto_only_when_the_pinned_capability_exists() {
         let mut target = native_surface::NativeTarget::fixture();
