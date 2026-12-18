@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bell,
   Check,
@@ -33,7 +33,6 @@ export function FeedSubscriptionSettingsCard() {
     feedPreferences,
     feedDispatching,
     feedLastDispatchReport,
-    refreshBotBindings,
     saveBotBinding,
     setBotDrawerAgentId,
     updateFeedSubscriptions,
@@ -48,10 +47,6 @@ export function FeedSubscriptionSettingsCard() {
   const [quickWebhook, setQuickWebhook] = useState('');
   const [quickSecret, setQuickSecret] = useState('');
   const [savingQuick, setSavingQuick] = useState(false);
-
-  useEffect(() => {
-    void refreshBotBindings();
-  }, [refreshBotBindings]);
 
   const subs = useMemo(
     () => normalizeFeedSubscriptions(feedPreferences.subscriptions),

@@ -990,6 +990,7 @@ export interface WorkbenchState {
   // Specialist Agent Creator & IM Bot Bindings (Feishu / DingTalk / WeCom)
   specialistModalOpen: boolean;
   botDrawerAgentId: string | null;
+  botDrawerInitialPlatform: 'wecom' | null;
   botBindings: BotChannelBinding[];
   cuemeshBots: CueMeshBotJob[];
 
@@ -1218,7 +1219,7 @@ export interface WorkbenchState {
   }) => Promise<void>;
   refreshSessionsList: () => Promise<void>;
   setSpecialistModalOpen: (open: boolean) => void;
-  setBotDrawerAgentId: (agentId: string | null) => void;
+  setBotDrawerAgentId: (agentId: string | null, initialPlatform?: 'wecom') => void;
   createSpecialistAgent: (input: {
     templateId: string;
     name: string;
@@ -1943,6 +1944,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   specialistModalOpen: false,
   botDrawerAgentId: null,
+  botDrawerInitialPlatform: null,
   botBindings: initialLocalBindings,
   cuemeshBots: [],
 
@@ -3701,7 +3703,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     })),
 
   setSpecialistModalOpen: (specialistModalOpen) => set({ specialistModalOpen }),
-  setBotDrawerAgentId: (botDrawerAgentId) => set({ botDrawerAgentId }),
+  setBotDrawerAgentId: (botDrawerAgentId, initialPlatform) => set({
+    botDrawerAgentId,
+    botDrawerInitialPlatform: botDrawerAgentId ? initialPlatform ?? null : null,
+  }),
 
   createSpecialistAgent: async (input) => {
     try {
@@ -3797,7 +3802,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         sender,
       });
       const bindings = await cuemeshClient.listBotBindings();
-      set({ botBindings: bindings, botDrawerAgentId: null });
+      set({ botBindings: bindings, botDrawerAgentId: null, botDrawerInitialPlatform: null });
 
       // Refresh sessions from CueMesh so the real bot session & active run appear immediately!
       const rawSessions = await cuemeshClient.listSessions();

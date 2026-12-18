@@ -24,6 +24,9 @@ export function executeGuidanceAction(action: GuidanceAction): void {
         gd.markChecklistFlag('visitedComputerControl');
       }
       wb.setRailView('settings');
+      if (action.tab === 'channels' && action.platform === 'wecom') {
+        wb.setBotDrawerAgentId('voxy-lead', 'wecom');
+      }
       return;
 
     case 'set_workspace_mode':

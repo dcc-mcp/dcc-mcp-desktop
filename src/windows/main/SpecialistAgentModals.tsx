@@ -556,9 +556,19 @@ export function CreateSpecialistAgentModal() {
 }
 
 export function AgentBotBindingDrawer() {
+  const agentId = useWorkbenchStore((s) => s.botDrawerAgentId);
+  const initialPlatform = useWorkbenchStore((s) => s.botDrawerInitialPlatform);
+  if (!agentId) return null;
+  return <BindingDrawerContent key={agentId + ':' + (initialPlatform ?? 'default')}
+    botDrawerAgentId={agentId} initialPlatform={initialPlatform} />;
+}
+
+function BindingDrawerContent({ botDrawerAgentId, initialPlatform }: {
+  botDrawerAgentId: string;
+  initialPlatform: 'wecom' | null;
+}) {
   const { t } = useTranslation();
   const {
-    botDrawerAgentId,
     runtimeConfig,
     botBindings,
     setBotDrawerAgentId,
@@ -568,7 +578,7 @@ export function AgentBotBindingDrawer() {
     showToast,
   } = useWorkbenchStore();
 
-  const [platform, setPlatform] = useState<ImBotPlatform>('feishu');
+  const [platform, setPlatform] = useState<ImBotPlatform>(initialPlatform ?? 'feishu');
   const [botName, setBotName] = useState('');
   const [appId, setAppId] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
@@ -576,8 +586,6 @@ export function AgentBotBindingDrawer() {
   const [testPrompt, setTestPrompt] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [dispatchingId, setDispatchingId] = useState<string | null>(null);
-
-  if (!botDrawerAgentId) return null;
 
   const agentName = runtimeConfig?.agentName || BUDDY_NAME;
   const agentBindings = botBindings.filter((b) => !b.agentId || b.agentId === botDrawerAgentId);
@@ -751,6 +759,7 @@ export function AgentBotBindingDrawer() {
                     key={pf.id}
                     type="button"
                     data-testid={`bot-channel-tab-${pf.id}`}
+                    aria-pressed={platform === pf.id}
                     onClick={() => setPlatform(pf.id)}
                     className={`rounded-[8px] border py-1.5 text-[11.5px] transition-colors ${
                       platform === pf.id
@@ -772,7 +781,9 @@ export function AgentBotBindingDrawer() {
             </div>
 
             {platform === 'wecom' ? (
-              <WeComBindingPanel agentId={botDrawerAgentId} agentName={agentName} />
+              <WeComBindingPanel agentId={botDrawerAgentId} agentName={agentName}
+                initialTab={initialPlatform === 'wecom' ? 'existing' : 'scan'}
+                setupAction={initialPlatform === 'wecom' ? t('desktopGuide.live.bindAction') : undefined} />
             ) : platform === 'wechat' ? (
               <WeChatBindingPanel agentId={botDrawerAgentId} agentName={agentName} />
             ) : (

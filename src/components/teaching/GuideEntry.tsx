@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { GraduationCap } from 'lucide-react';
 import { version } from '../../../package.json';
 import { FALLBACK_LOCALE } from '../../i18n';
+import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { useDesktopUpdaterStore } from '../../services/desktopUpdater';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
@@ -108,7 +109,10 @@ export function GuideEntry() {
       <Suspense fallback={<p>{t('desktopGuide.loading')}</p>}>
         <Connection onClose={() => controller.current?.dismiss()}
           onPractice={launchPractice}
-          onLive={launchLive}
+          onLive={() => {
+            executeGuidanceAction({ type: 'open_settings', tab: 'channels' });
+            launchLive();
+          }}
           onComplete={() => controller.current?.emit('connection-verified')}
           onRelease={() => { controller.current?.dismiss(); useGuidanceStore.getState().openWhatsNew(); }} />
       </Suspense>, slot)}

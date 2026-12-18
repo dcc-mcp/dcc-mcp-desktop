@@ -73,6 +73,7 @@ import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { resolveHotUpdateTier } from '../../api/ecosystemClient';
 import { resolveFriendlyDccName, type UpdatableEcosystemItem } from '../../lib/proactiveNudges';
 import { resolveWorkbenchHost, useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { useTranslation } from 'react-i18next';
 import type { RailViewId } from '../../types/workbench';
@@ -925,14 +926,19 @@ export default function MainWorkbench() {
     });
 
     if (typeof window !== 'undefined') {
-      const initialView = new URLSearchParams(window.location.search).get('view');
+      const query = new URLSearchParams(window.location.search);
+      const initialView = query.get('view');
       if (initialView === 'assay' || initialView === 'review') {
         setRailView('assay');
       } else if (initialView === 'settings') {
-        if (new URLSearchParams(window.location.search).get('guide') === 'wecom' && isTauriRuntime()) {
+        if (query.get('guide') === 'wecom' && isTauriRuntime()) {
           openWeComGuide();
+          setRailView('settings');
+        } else if (query.get('tab') === 'channels' && query.get('platform') === 'wecom') {
+          executeGuidanceAction({ type: 'open_settings', tab: 'channels', platform: 'wecom' });
+        } else {
+          setRailView('settings');
         }
-        setRailView('settings');
       }
     }
 

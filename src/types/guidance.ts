@@ -57,7 +57,8 @@ export type GuidanceSettingsTab =
 
 export type GuidanceAction =
   | { type: 'navigate_rail'; view: RailViewId }
-  | { type: 'open_settings'; tab: GuidanceSettingsTab }
+  | { type: 'open_settings'; tab: GuidanceSettingsTab; platform?: never }
+  | { type: 'open_settings'; tab: 'channels'; platform: 'wecom' }
   | { type: 'set_workspace_mode'; mode: WorkspaceModeId }
   | { type: 'open_specialist_modal' }
   | { type: 'open_right_pane'; tab?: 'artifacts' | 'browser' | 'diff' }

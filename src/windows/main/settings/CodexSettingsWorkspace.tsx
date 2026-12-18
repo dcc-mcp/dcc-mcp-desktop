@@ -347,10 +347,10 @@ export function CodexSettingsWorkspace() {
 
   const [activeTab, setActiveTab] = useState<CodexSettingsTabId>(() => {
     const pending = consumePendingSettingsTab();
-    if (pending === 'usage' || pending === 'external-sessions') return pending;
+    if (pending === 'usage' || pending === 'external-sessions' || pending === 'channels') return pending;
     if (typeof window !== 'undefined') {
       const qTab = new URLSearchParams(window.location.search).get('tab');
-      if (qTab === 'usage' || qTab === 'external-sessions') return qTab;
+      if (qTab === 'usage' || qTab === 'external-sessions' || qTab === 'channels') return qTab;
     }
     return 'general';
   });
@@ -457,7 +457,11 @@ export function CodexSettingsWorkspace() {
                     type="button"
                     data-testid={`settings-tab-${item.id}`}
                     aria-current={active ? 'page' : undefined}
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      // A deep link must not start channel discovery on mount.
+                      if (item.id === 'channels') void useWorkbenchStore.getState().refreshBotBindings();
+                    }}
                     className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-[8px] px-2.5 py-[7px] text-left text-[12.5px] transition-colors ${
                       active
                         ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
