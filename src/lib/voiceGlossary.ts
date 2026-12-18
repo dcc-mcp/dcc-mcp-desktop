@@ -25,7 +25,7 @@ export const BUILTIN_DCC_GLOSSARY: readonly GlossaryEntry[] = [
   { canonical: 'AuroraView', aliases: ['aurora view', 'auroraview', '极光视图'], fuzzy: true },
   { canonical: 'StageCut', aliases: ['stage cut', 'stagecut'], fuzzy: true },
   { canonical: 'Maya', aliases: ['maya', '玛雅'], fuzzy: false },
-  { canonical: 'Blender', aliases: ['blender', '布兰德', '布莱德'], fuzzy: true },
+  { canonical: 'Blender', aliases: ['blender', 'blendr', 'blendar', '布兰德', '布莱德'], fuzzy: false },
   { canonical: 'Houdini', aliases: ['houdini', 'who deeny', 'hu dini', '胡迪尼', '胡迪妮'], fuzzy: true },
   { canonical: 'Unreal Engine', aliases: ['unreal engine', 'unreal', '虚幻引擎'], fuzzy: false },
   { canonical: '3ds Max', aliases: ['3ds max', '3dsmax', '3d max', '3dmax', '三d max', '三ds max'], fuzzy: false },

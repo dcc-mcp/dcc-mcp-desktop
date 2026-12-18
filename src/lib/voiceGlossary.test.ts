@@ -32,9 +32,13 @@ describe('offline DCC voice glossary post-processing (#99)', () => {
     expect(out.text).toBe('请把 RigControlNode 挂载到 MyCustomShader 上并导出 Alembic');
   });
 
-  it('corrects close single-token typos without mangling unrelated words', () => {
+  it('corrects close single-token typos without mangling unrelated or inflected English words', () => {
     const out = applyDccVoiceGlossary('Open Blendr and inspect KineFXX with regular English words');
     expect(out.text).toBe('Open Blender and inspect KineFX with regular English words');
+
+    const ordinary = applyDccVoiceGlossary('Use a blended material on the mesh');
+    expect(ordinary.text).toBe('Use a blended material on the mesh');
+    expect(ordinary.replacements).toEqual([]);
   });
 
   it('returns empty string cleanly for blank input', () => {

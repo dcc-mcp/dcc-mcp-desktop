@@ -103,7 +103,8 @@
       "binaries/dcc-mcp-server",
       "binaries/dccmcp",
       "binaries/agent-buddy-daemon",
-      "binaries/dcc-cua"
+      "binaries/dcc-cua",
+      "binaries/dcc-voice-bridge"
     ],
     "windows": {
       "webviewInstallMode": {

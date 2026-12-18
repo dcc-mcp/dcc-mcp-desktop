@@ -605,13 +605,13 @@ pub async fn set_local_voice_enabled(
                 persisted.selected_model = Some(m.to_owned());
             }
             persisted.save(&state_path)?;
-            let _ = dcc_mcp_desktop::voice_bridge::VoiceBridgeSupervisor::shared().ensure_started(
-                &primary,
-                fallback.as_deref(),
-                &model,
-                &state_path,
-                &variant,
-            );
+            if let Err(err) = dcc_mcp_desktop::voice_bridge::VoiceBridgeSupervisor::shared()
+                .ensure_started(&primary, fallback.as_deref(), &model, &state_path, &variant)
+            {
+                persisted.enabled = false;
+                let _ = persisted.save(&state_path);
+                return Err(err);
+            }
         } else {
             persisted.enabled = false;
             persisted.save(&state_path)?;

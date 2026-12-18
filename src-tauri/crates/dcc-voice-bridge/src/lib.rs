@@ -16,7 +16,7 @@
 
 use axum::{
     body::Bytes,
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -45,7 +45,7 @@ const SPEECH_RMS_THRESHOLD: f32 = 0.008;
 const FRAME_MS: usize = 30;
 const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
 
-/// Common Whisper hallucinations emitted on silence or low-energy noise.
+/// Exact stock Whisper hallucinations emitted on silence or low-energy noise.
 const SILENCE_HALLUCINATIONS: &[&str] = &[
     "[blank_audio]",
     "(blank audio)",
@@ -67,18 +67,22 @@ const SILENCE_HALLUCINATIONS: &[&str] = &[
     "bye",
     "bye.",
     "goodbye.",
-    "subtitles by",
-    "captioned by",
-    "transcribed by",
     "谢谢观看",
     "谢谢观看。",
     "感谢观看",
     "感谢观看。",
     "感谢收看",
+    "ご視聴ありがとうございました",
+];
+
+/// Attribution/credit boilerplate prefixes emitted by Whisper on silent segments.
+const SILENCE_HALLUCINATION_PREFIXES: &[&str] = &[
+    "subtitles by",
+    "captioned by",
+    "transcribed by",
     "字幕由",
     "请不吝点赞",
     "订阅频道",
-    "ご視聴ありがとうございました",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -327,8 +331,21 @@ pub fn filter_no_speech_artifacts(raw: &str) -> String {
     }
 
     let lower = trimmed.to_ascii_lowercase();
+    let normalized_phrase = lower
+        .trim_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace())
+        .trim();
     for phrase in SILENCE_HALLUCINATIONS {
-        if lower == *phrase || lower.starts_with(phrase) && lower.len() <= phrase.len() + 16 {
+        let normalized_stock = phrase
+            .trim_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace())
+            .trim();
+        if lower == *phrase
+            || (!normalized_stock.is_empty() && normalized_phrase == normalized_stock)
+        {
+            return String::new();
+        }
+    }
+    for prefix in SILENCE_HALLUCINATION_PREFIXES {
+        if lower.starts_with(prefix) && lower.len() <= prefix.len() + 48 {
             return String::new();
         }
     }
@@ -742,7 +759,10 @@ pub fn build_bridge_router(secret: String, engine: Arc<BridgeEngine>) -> Router 
     let state = BridgeHttpState { engine };
     Router::new()
         .route(&health_route, get(handle_health))
-        .route(&transcribe_route, post(handle_transcribe))
+        .route(
+            &transcribe_route,
+            post(handle_transcribe).layer(DefaultBodyLimit::max(MAX_AUDIO_BYTES)),
+        )
         .with_state(state)
 }
 
@@ -1236,6 +1256,14 @@ mod tests {
                 "expected empty string for hallucination {hallucination:?}"
             );
         }
+        assert_eq!(
+            filter_no_speech_artifacts("your Blender rig"),
+            "your Blender rig"
+        );
+        assert_eq!(
+            filter_no_speech_artifacts("you can move it"),
+            "you can move it"
+        );
         assert_eq!(
             filter_no_speech_artifacts("  Check Maya poleVectorConstraint on hero rig  "),
             "Check Maya poleVectorConstraint on hero rig"

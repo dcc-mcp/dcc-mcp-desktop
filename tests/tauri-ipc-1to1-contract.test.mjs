@@ -88,6 +88,7 @@ test('1-to-1 Tauri window, capability, and 4-sidecar packaging contract', async 
   }
 
   const externalBins = new Set(tauriConf.bundle.externalBin ?? []);
+  const firstPartyBuiltSidecars = ['binaries/dcc-voice-bridge'];
   for (const bin of sidecars.binaries) {
     const expectedEntry = `binaries/${bin.name}`;
     assert.ok(
@@ -95,9 +96,15 @@ test('1-to-1 Tauri window, capability, and 4-sidecar packaging contract', async 
       `sidecar "${bin.name}" in config/sidecars.json must be bundled via "${expectedEntry}" in tauri.conf.json`,
     );
   }
+  for (const entry of firstPartyBuiltSidecars) {
+    assert.ok(
+      externalBins.has(entry),
+      `first-party local voice bridge sidecar "${entry}" must be bundled in tauri.conf.json`,
+    );
+  }
   assert.equal(
     externalBins.size,
-    sidecars.binaries.length,
-    'tauri.conf.json externalBin count must match config/sidecars.json 1-to-1',
+    sidecars.binaries.length + firstPartyBuiltSidecars.length,
+    'tauri.conf.json externalBin count must match config/sidecars.json + first-party built sidecars 1-to-1',
   );
 });

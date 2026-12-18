@@ -229,28 +229,42 @@ export function LocalVoiceSetupCard() {
         {/* Action row */}
         <div className="flex flex-wrap items-center gap-2">
           {!status?.installed ? (
-            <button
-              type="button"
-              data-testid="local-voice-install-btn"
-              disabled={phase !== 'idle' || loading || (status !== null && !status.supported)}
-              onClick={() => void handleOneClickInstallAndEnable()}
-              className="inline-flex h-[34px] items-center gap-1.5 rounded-[9px] bg-[var(--dcc-text)] px-3.5 text-[12px] font-medium text-[var(--dcc-canvas)] transition-opacity hover:opacity-90 disabled:opacity-50"
-            >
-              {phase !== 'idle' ? (
-                <Loader2 size={13} className="animate-spin" />
-              ) : (
-                <Download size={13} />
+            <>
+              <button
+                type="button"
+                data-testid="local-voice-install-btn"
+                disabled={phase !== 'idle' || loading || (status !== null && !status.supported)}
+                onClick={() => void handleOneClickInstallAndEnable()}
+                className="inline-flex h-[34px] items-center gap-1.5 rounded-[9px] bg-[var(--dcc-text)] px-3.5 text-[12px] font-medium text-[var(--dcc-canvas)] transition-opacity hover:opacity-90 disabled:opacity-50"
+              >
+                {phase !== 'idle' ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Download size={13} />
+                )}
+                <span>
+                  {phase === 'downloading'
+                    ? t('localVoice.phaseDownloading', 'Downloading & verifying SHA-256…')
+                    : phase === 'verifying'
+                      ? t('localVoice.phaseVerifying', 'Verifying integrity…')
+                      : phase === 'enabling'
+                        ? t('localVoice.phaseEnabling', 'Starting local voice bridge…')
+                        : t('localVoice.oneClickInstall', 'Download & enable local voice')}
+                </span>
+              </button>
+              {(Boolean(status?.runtimePath) || status?.models?.some((m) => m.installed)) && (
+                <button
+                  type="button"
+                  data-testid="local-voice-remove-btn"
+                  disabled={busyAction || phase !== 'idle'}
+                  onClick={() => void handleRemove()}
+                  className="inline-flex h-[34px] items-center gap-1.5 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-failed)] hover:text-[var(--dcc-failed)] disabled:opacity-50"
+                >
+                  <Trash2 size={13} />
+                  <span>{t('localVoice.removeBtn', 'Remove runtime')}</span>
+                </button>
               )}
-              <span>
-                {phase === 'downloading'
-                  ? t('localVoice.phaseDownloading', 'Downloading & verifying SHA-256…')
-                  : phase === 'verifying'
-                    ? t('localVoice.phaseVerifying', 'Verifying integrity…')
-                    : phase === 'enabling'
-                      ? t('localVoice.phaseEnabling', 'Starting local voice bridge…')
-                      : t('localVoice.oneClickInstall', 'Download & enable local voice')}
-              </span>
-            </button>
+            </>
           ) : (
             <>
               <button
