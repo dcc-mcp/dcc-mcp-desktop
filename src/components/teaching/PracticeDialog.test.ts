@@ -81,3 +81,20 @@ it('does not advertise the native exercise in a browser-only settings view', asy
   await render();
   expect(tree.root.findAllByType('button')).toHaveLength(0);
 });
+
+it('mounts the real settings guide and asks the native shell to prepare only once', async () => {
+  const invoke = vi.fn(async () => { throw 'notRunning'; });
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: { invoke } });
+  await import('./LiveConnection');
+  await render();
+  const entry = i18n.t('desktopGuide.live.entry');
+  const button = tree.root.findAllByType('button').find(node => node.children.includes(entry));
+  expect(button).toBeDefined();
+  await act(async () => { button!.props.onClick(); });
+  expect(nativeDialog.showModal).toHaveBeenCalledOnce();
+  expect(useGuidanceStore.getState().liveGuideRequested).toBe(true);
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('live_guide', { command: { op: 'prepare' } }, undefined);
+  expect(content()).toContain(i18n.t('desktopGuide.live.errors.notRunning'));
+  expect(content()).toContain(i18n.t('desktopGuide.live.launch'));
+  expect(content()).not.toContain('practice-mounted');
+});
