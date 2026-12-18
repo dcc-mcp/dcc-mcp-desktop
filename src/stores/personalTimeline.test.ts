@@ -330,4 +330,87 @@ describe('personal timeline windows', () => {
     expect(store.getState().threads[0].turns[0].errorText).toBe('server failure');
     expect(selectWorkbenchAppearance(store.getState()).state).toBe('failed');
   });
+
+  it('keeps background runs alive on personal-assistant non-cancelling steer (#104)', async () => {
+    const bgRun = 'bg-render-1';
+    const steeredRunId = 'dispatch-follow-up-2';
+    setup().mockResolvedValue(page([prompt(bgRun), { ...messages[1], run_id: bgRun }], false));
+    vi.mocked(cuemeshClient.listPersonalLanes).mockResolvedValue({
+      active: [lane(bgRun)],
+      recent: [],
+    });
+    pendingWatch();
+    const cancelSpy = vi.spyOn(cuemeshClient, 'cancelRun');
+    const steerSpy = vi.spyOn(cuemeshClient, 'steerPersonalRun').mockResolvedValue({
+      id: steeredRunId,
+      session_id: id,
+      status: 'running',
+      lane_id: 'main',
+      cancelled_previous: false,
+    });
+    const { syncPersonalTimeline, steerActiveTurn } = store.getState();
+    await syncPersonalTimeline();
+
+    // Default personal steer must use non-cancelling 'steer' mode and keep the background turn streaming.
+    void steerActiveTurn('check progress');
+    await vi.waitFor(() => expect(steerSpy).toHaveBeenCalledTimes(1));
+    expect(steerSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId: bgRun,
+        note: 'check progress',
+        mode: 'steer',
+      }),
+    );
+    expect(cancelSpy).not.toHaveBeenCalled();
+    const turns = store.getState().threads[0].turns;
+    expect(turns[0].streaming).toBe(true);
+    expect(turns.at(-1)?.userText).toContain('check progress');
+  });
+
+  it('never targets an arbitrary parallel background lane when dispatcher has no activeRunId (#104)', async () => {
+    setup().mockResolvedValue(page([], false));
+    const parallelLane = { ...lane('parallel-worker-99'), lane_id: 'parallel-1' };
+    const thread = store.getState().threads[0];
+    store.setState({
+      threads: [{ ...thread, running: false, activeRunId: undefined }],
+      activeLanes: [parallelLane],
+    });
+    const steerSpy = vi.spyOn(cuemeshClient, 'steerPersonalRun');
+    const cancelSpy = vi.spyOn(cuemeshClient, 'cancelRun');
+    const sendPromptSpy = vi.fn().mockResolvedValue(undefined);
+    store.setState({ sendPrompt: sendPromptSpy });
+
+    await store.getState().steerActiveTurn('quick question');
+
+    expect(steerSpy).not.toHaveBeenCalled();
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(sendPromptSpy).toHaveBeenCalledWith('quick question');
+    expect(store.getState().activeLanes).toEqual([parallelLane]);
+  });
+
+  it('rejects malformed session payloads missing an id during draft materialization', async () => {
+    setup().mockResolvedValue(page([], false));
+    vi.spyOn(cuemeshClient, 'createSession').mockResolvedValue({} as never);
+    const draftId = 'draft:voxy-lead:1';
+    store.setState({
+      activeThreadId: draftId,
+      threads: [
+        {
+          id: draftId,
+          cuemeshSessionId: draftId,
+          isDraft: true,
+          title: 'New chat',
+          agentId: 'voxy-lead',
+          updatedAt: '',
+          running: false,
+          eventCursor: -1,
+          turns: [],
+        },
+      ],
+    });
+    const materialized = await store.getState().materializeDraftThread(draftId);
+    expect(materialized).toBeNull();
+    // Draft stays intact and no thread with undefined id/cuemeshSessionId is inserted.
+    expect(store.getState().threads.every((t) => typeof t.id === 'string' && typeof t.cuemeshSessionId === 'string')).toBe(true);
+  });
 });

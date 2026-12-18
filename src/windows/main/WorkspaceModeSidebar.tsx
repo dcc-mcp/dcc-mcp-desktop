@@ -1,5 +1,6 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualWindow } from '../../hooks/useVirtualWindow';
 import {
   AlertCircle,
   AudioLines,
@@ -1380,7 +1381,7 @@ function MuseSidebar({
                         <span className="truncate">{th.title}</span>
                       </button>
                       {th.updatedAt && (
-                        <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--dcc-subtle)] transition-opacity group-hover:hidden">
+                        <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--dcc-muted)] transition-opacity group-hover:hidden">
                           {formatShortThreadTime(th.updatedAt)}
                         </span>
                       )}
@@ -1772,6 +1773,17 @@ function GrokBotsSidebar({
   const ungroupedBots = filteredVisible.filter(
     (b) => !pinnedSet.has(b.id) && !sectionAssignedIds.has(b.id),
   );
+  const botRosterScrollRef = useRef<HTMLDivElement>(null);
+  const activeUngroupedBotIdx = ungroupedBots.findIndex((b) => b.id === activeAgentId);
+  const ungroupedBotsWindow = useVirtualWindow({
+    scrollRef: botRosterScrollRef,
+    itemCount: ungroupedBots.length,
+    estimatedItemHeight: 44,
+    threshold: 28,
+    overscan: 5,
+    resetKey: query,
+    alwaysIncludeIndex: activeUngroupedBotIdx >= 0 ? activeUngroupedBotIdx : null,
+  });
   const hiddenBots = roster.filter((b) => hiddenSet.has(b.id));
 
   const handleCreateSection = (ev: React.FormEvent) => {
@@ -2048,7 +2060,10 @@ function GrokBotsSidebar({
       )}
 
       {/* Bot Roster Body */}
-      <div className="dcc-scroll-thin flex-1 space-y-4 overflow-y-auto px-2 py-2.5">
+      <div
+        ref={botRosterScrollRef}
+        className="dcc-scroll-thin flex-1 space-y-4 overflow-y-auto px-2 py-2.5"
+      >
         <SidebarOnboardingChecklistCard />
 
         {/* Pinned Bots */}
@@ -2140,7 +2155,15 @@ function GrokBotsSidebar({
             </form>
           )}
 
-          {ungroupedBots.map((bot, idx) => renderBotRow(bot, idx))}
+          {ungroupedBotsWindow.virtualized && ungroupedBotsWindow.topSpacerPx > 0 && (
+            <div style={{ height: ungroupedBotsWindow.topSpacerPx }} aria-hidden="true" />
+          )}
+          {ungroupedBots
+            .slice(ungroupedBotsWindow.startIndex, ungroupedBotsWindow.endIndex)
+            .map((bot, sliceIdx) => renderBotRow(bot, ungroupedBotsWindow.startIndex + sliceIdx))}
+          {ungroupedBotsWindow.virtualized && ungroupedBotsWindow.bottomSpacerPx > 0 && (
+            <div style={{ height: ungroupedBotsWindow.bottomSpacerPx }} aria-hidden="true" />
+          )}
 
           {roster.length <= 1 && (
             <SidebarBotsPromoCard onCreate={() => setSpecialistModalOpen(true)} />

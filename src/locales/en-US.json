@@ -251,6 +251,7 @@
     "messageTo": "Message {{agent}}",
     "moreActions": "More chat controls",
     "steer": "Steer this task",
+    "steerPersonal": "Send now",
     "parallel": "Send in parallel",
     "placeholder": "Message {{agent}}, type @ for files or DCC instances, $ for skills…",
     "queueBanner": "Queued ({{count}}) · Will run sequentially after active turn",

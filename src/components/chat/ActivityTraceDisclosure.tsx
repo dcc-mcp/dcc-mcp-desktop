@@ -331,7 +331,7 @@ export function ActivityTraceDisclosure({
           )}
 
           {formattedDuration && (streaming || displayMode === 'expanded' || isExpanded) && (
-            <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)]">
+            <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
               {formattedDuration}
             </span>
           )}
@@ -402,7 +402,7 @@ export function ActivityTraceDisclosure({
                       </button>
                     )}
                     {st.durationMs && (
-                      <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)]">
+                      <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
                         {st.durationMs}
                       </span>
                     )}
@@ -436,7 +436,7 @@ export function ActivityTraceDisclosure({
                 <button
                   type="button"
                   onClick={() => setNotesExpanded((v) => !v)}
-                  className="inline-flex items-center gap-1 py-0.5 text-[11.5px] text-[var(--dcc-subtle)] hover:text-[var(--dcc-secondary)]"
+                  className="inline-flex items-center gap-1 py-0.5 text-[11.5px] text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]"
                 >
                   <span>
                     {notesExpanded
