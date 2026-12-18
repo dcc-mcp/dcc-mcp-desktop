@@ -11,10 +11,15 @@ name = "dcc-buddy-service"
 path = "src/assistant_service.rs"
 required-features = ["assistant-service"]
 
+[[bin]]
+name = "dcc-voice-bridge"
+path = "src/bin/dcc_voice_bridge.rs"
+
 [build-dependencies]
 tauri-build = { version = "2.5.1", features = [] }
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "6035180c271fc929027c003b36e12c269b118474" }
@@ -46,7 +51,6 @@ tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 windows-capture = "2.0.1"

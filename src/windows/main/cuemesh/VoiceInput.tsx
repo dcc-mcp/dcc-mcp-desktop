@@ -3,6 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { AgentVoiceButton } from '@auroraview/agent-ui/composer-controls';
 import { useEffect, useRef, useState } from 'react';
+import { isLocalVoiceReady, transcribeBlobViaLocalVoice } from '../../../api/localVoiceClient';
 import {
   appendTranscript,
   nativeRecognitionError,
@@ -92,6 +93,7 @@ function recognitionConstructor(): RecognitionConstructor | undefined {
 export default function VoiceInput({ disabled }: { disabled: boolean }) {
   const { composer } = useAui();
   const recognition = useRef<Recognition | null>(null);
+  const localRecorder = useRef<{ recorder: MediaRecorder; stream: MediaStream; chunks: BlobPart[] } | null>(null);
   const webResultPolicy = useRef<WebResultPolicy>('reject');
   const webStopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const native = useRef<NativeSession | null>(null);
@@ -356,8 +358,68 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
     }
   }
 
+  async function startLocalVoice(): Promise<boolean> {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices?.getUserMedia ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      return false;
+    }
+    const ready = await isLocalVoiceReady().catch(() => false);
+    if (!ready) return false;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: BlobPart[] = [];
+      const recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+      localRecorder.current = { recorder, stream, chunks };
+      recorder.start();
+      setNotice('');
+      setInterim('');
+      setVoiceState('listening');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function stopLocalVoice() {
+    const active = localRecorder.current;
+    if (!active) return;
+    localRecorder.current = null;
+    setVoiceState('stopping');
+    await new Promise<void>((resolve) => {
+      active.recorder.onstop = () => resolve();
+      if (active.recorder.state !== 'inactive') active.recorder.stop();
+      else resolve();
+    });
+    active.stream.getTracks().forEach((t) => t.stop());
+    const blob = new Blob(active.chunks, { type: active.recorder.mimeType || 'audio/webm' });
+    try {
+      const res = await transcribeBlobViaLocalVoice(blob, navigator.language || 'zh-CN');
+      if (res.text.trim()) {
+        const current = composer.getState().text;
+        const next = appendTranscript(current, res.text);
+        if (next !== current) composer.setText(next);
+      }
+      setNotice('');
+    } catch {
+      setNotice('本地离线语音服务暂不可用，请重试或切换系统听写。');
+    } finally {
+      setInterim('');
+      setVoiceState('idle');
+    }
+  }
+
   function toggle() {
     if (voiceState === 'stopping') return;
+    if (localRecorder.current) {
+      void stopLocalVoice();
+      return;
+    }
     if (native.current) {
       if (voiceState === 'starting') {
         cancelNative(native.current);
@@ -369,10 +431,16 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
       return;
     }
     if (recognition.current) { stopWebRecognition(recognition.current, true); return; }
-    if (nativeAvailable && !webConsentPending) { void startNative(); return; }
     if (!webConsentPending) {
-      setWebConsentPending(true);
-      setNotice(WEB_CONSENT_NOTICE);
+      void startLocalVoice().then((started) => {
+        if (started) return;
+        if (nativeAvailable) {
+          void startNative();
+        } else {
+          setWebConsentPending(true);
+          setNotice(WEB_CONSENT_NOTICE);
+        }
+      });
       return;
     }
     setWebConsentPending(false);

@@ -231,10 +231,15 @@ validate target="x86_64-unknown-linux-gnu": test-assistant-web build-frontend fm
 
 desktop-smoke target: install
     just fetch-sidecars {{target}}
+    vx cargo build --manifest-path src-tauri/Cargo.toml --bin dcc-voice-bridge --target {{target}} --release
     vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --no-bundle
+
+build-voice-bridge target:
+    vx cargo build --manifest-path src-tauri/Cargo.toml --bin dcc-voice-bridge --target {{target}} --release
 
 desktop-bundle target bundles: install
     just fetch-sidecars {{target}}
+    vx cargo build --manifest-path src-tauri/Cargo.toml --bin dcc-voice-bridge --target {{target}} --release
     vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --bundles {{bundles}}
 
 desktop-preview-windows cuemesh output: install (fetch-sidecars "x86_64-pc-windows-msvc")

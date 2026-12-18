@@ -1153,5 +1153,33 @@
       "revoked": "授权已吊销",
       "cancelled": "已取消"
     }
+  },
+  "localVoice": {
+    "title": "本地离线语音听写与 DCC 词表",
+    "subtitle": "一键下载经 SHA-256 校验的本地语音运行时，为输入框、CueMesh 语音及嵌入式 DCC 面板提供隐私离线听写，异常时自动无缝回退。",
+    "badgeReady": "本地已就绪",
+    "badgeEnabled": "已启用",
+    "runtimeLabel": "锁定运行时",
+    "downloadSize": "预计下载体积：{{size}}",
+    "modelLabel": "语音模型",
+    "installedShort": "已安装",
+    "oneClickInstall": "一键下载并启用本地语音",
+    "phaseDownloading": "正在下载并校验 SHA-256…",
+    "phaseVerifying": "正在校验完整性…",
+    "phaseEnabling": "正在启动本地语音桥接服务…",
+    "enableBtn": "启用本地语音",
+    "disableBtn": "停用本地语音",
+    "removeBtn": "移除本地运行时",
+    "enabledToast": "本地离线语音已完成校验并启用",
+    "disabledToast": "已停用本地离线语音（已切回原有听写路径）",
+    "removedToast": "已移除本地语音运行时与模型",
+    "modelVerifyFailed": "模型下载或 SHA-256 校验失败（{{error}}）。本地语音保持未启用，现有听写不受影响。",
+    "avx2FallbackNotice": "检测到 CPU 不支持 AVX2，已自动切换至非 AVX2 兼容运行时。",
+    "glossaryTitle": "离线 DCC 专业词表后处理",
+    "glossaryCount": "内置 {{builtin}} 词 · 自定义 {{custom}} 词",
+    "glossaryDesc": "纯本地离线校正中英混说 DCC 术语（Maya、Houdini、CueMesh、USD Stage、poleVectorConstraint）与工作室自定义词条，无需联网或调用大模型。",
+    "glossaryPlaceholder": "添加工作室自定义术语（如 RigControlNode）…",
+    "glossaryAdd": "添加",
+    "glossaryTestPlaceholder": "离线试测词表校正（如：检查胡迪尼里的 pole vector constraint）…"
   }
 }

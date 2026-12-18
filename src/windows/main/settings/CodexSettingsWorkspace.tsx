@@ -66,6 +66,7 @@ import { MagpieMcpCard } from './MagpieMcpCard';
 import { MobileHttpAccessCard } from './MobileHttpAccessCard';
 import { RingtoneCard } from './RingtoneCard';
 import { VoiceModelsConfigCard } from './VoiceModelsConfigCard';
+import { LocalVoiceSetupCard } from './LocalVoiceSetupCard';
 import { WorkspaceModeSettingsCard } from './WorkspaceModeSettingsCard';
 import { HeadlessServiceHubCard } from './HeadlessServiceHubCard';
 import { CustomRuntimesPanel } from './CustomRuntimesPanel';
@@ -866,6 +867,8 @@ export function CodexSettingsWorkspace() {
               </section>
 
               <VoiceModelsConfigCard />
+
+              <LocalVoiceSetupCard />
 
               <RingtoneCard />
             </div>

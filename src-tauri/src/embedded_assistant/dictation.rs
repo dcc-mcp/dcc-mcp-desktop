@@ -47,8 +47,25 @@ fn languages() -> &'static [&'static str] {
 }
 
 pub(super) fn capability() -> Option<Value> {
-    let available = languages();
-    (!available.is_empty()).then(|| json!({"supported":true,"languages":available}))
+    let mut available: Vec<&str> = languages().to_vec();
+    let local_ready = crate::voice_bridge::VoiceBridgeSupervisor::shared()
+        .status()
+        .ready;
+    if local_ready {
+        for lang in ["zh-CN", "en-US", "ja-JP"] {
+            if !available.contains(&lang) {
+                available.push(lang);
+            }
+        }
+    }
+    (!available.is_empty()).then(|| {
+        json!({
+            "supported": true,
+            "languages": available,
+            "localVoice": local_ready,
+            "provider": if local_ready { "local-whisper" } else { "windows-native" }
+        })
+    })
 }
 
 #[derive(Deserialize, PartialEq, Eq)]
