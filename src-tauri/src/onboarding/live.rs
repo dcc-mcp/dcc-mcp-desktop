@@ -812,7 +812,7 @@ pub async fn live_guide<R: tauri::Runtime>(
                     return Err("profileMismatch");
                 }
                 #[cfg(windows)]
-                if from_workbench && automatic {
+                if automatic && (from_workbench || target.workbench_auto) {
                     a.auto_guard = Some(native_surface::automatic::reserve()?);
                 }
                 a.opening = true;
@@ -840,6 +840,7 @@ pub async fn live_guide<R: tauri::Runtime>(
             crate::startup_milestone("guide companion requested");
             #[cfg(windows)]
             let show = if !from_workbench
+                && !(automatic && target.workbench_auto)
                 && std::env::var("DCC_BUDDY_GUIDE_WEB_COACH").as_deref() == Ok("1")
             {
                 coach::show(&window, &target, placement, &locale)

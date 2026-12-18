@@ -76,11 +76,9 @@ impl Page {
     }
     pub(super) fn primary_action(&self) -> Action {
         match self.mode {
-            Mode::AreaMissing
-            | Mode::AutoMissing
-            | Mode::AreaAmbiguous
-            | Mode::AreaExpired
-            | Mode::AreaCancelled => Action::Area,
+            Mode::AreaMissing | Mode::AreaAmbiguous | Mode::AreaExpired | Mode::AreaCancelled => {
+                Action::Area
+            }
             Mode::OfferLaunch => Action::OpenApp,
             Mode::Recover => Action::Recheck,
             _ => Action::Proceed,
@@ -388,18 +386,9 @@ impl Page {
         };
         if matches!(
             mode,
-            Mode::AreaMissing
-                | Mode::AutoMissing
-                | Mode::AreaAmbiguous
-                | Mode::AreaExpired
-                | Mode::AreaCancelled
+            Mode::AreaMissing | Mode::AreaAmbiguous | Mode::AreaExpired | Mode::AreaCancelled
         ) {
             let body = match mode {
-                Mode::AutoMissing => tr(
-                    "未找到唯一入口，未点击。\n可自行打开，或选用本机框选。",
-                    "No unique match. No click sent.\nOpen it yourself or select an area.",
-                    "一意に検出できず未操作です。\n手動または範囲選択で進めます。",
-                ),
                 Mode::AreaAmbiguous => tr(
                     "匹配到多个入口，未点击。\n可缩小范围，仅本机识别，不存图。",
                     "Multiple matches. Select one entry.\nLocal only. No image saved.",
@@ -429,6 +418,45 @@ impl Page {
                 tr("重新定位", "Locate again", "再検出"),
             );
             page.step = Some(1);
+            return page;
+        }
+        if matches!(mode, Mode::AutoMissing | Mode::AutoAmbiguous) {
+            let text = if mode == Mode::AutoAmbiguous {
+                tr(
+                    "未点击，有多个相似入口。\n请先核对当前应用列表。",
+                    "Multiple matches. No click.\nCheck the app list first.",
+                    "複数の候補があるため未操作です。\nアプリ一覧を確認してください。",
+                )
+            } else {
+                tr(
+                    "未找到唯一入口，未点击。\n请确认图标与名称均可见。",
+                    "No unique match. No click.\nCheck the icon and label.",
+                    "一意に確認できず未操作です。\nアイコンと名前を表示してください。",
+                )
+            };
+            let mut page = Self::new(
+                mode,
+                title,
+                text,
+                "",
+                tr("重新识别", "Check again", "再確認"),
+            );
+            page.step = Some(1);
+            return page;
+        }
+        if mode == Mode::CheckWorkbench {
+            let mut page = Self::new(
+                mode,
+                title,
+                tr(
+                    "无法确认工作台，未执行点击。\n请显示应用列表，再继续。",
+                    "Workbench unverified. No click.\nShow the app list to continue.",
+                    "ワークベンチを確認できません。\nアプリ一覧を表示してください。",
+                ),
+                tr("已在工作台", "App list visible", "一覧を表示済み"),
+                "",
+            );
+            page.step = Some(0);
             return page;
         }
         if mode == Mode::Unconfirmed {

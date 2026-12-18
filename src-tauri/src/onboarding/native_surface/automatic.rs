@@ -21,6 +21,7 @@ pub(crate) enum Cue {
     AwaitOffer(u64, Instant, Arc<AtomicBool>),
     CloseOffer(u64),
     Point(Rect),
+    Workspace(Rect),
     Hold(u64),
     Withdraw(u64),
 }

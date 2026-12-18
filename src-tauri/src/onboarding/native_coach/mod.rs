@@ -37,8 +37,10 @@ enum Mode {
     ResumeChoice,
     AutoStart,
     Unconfirmed,
+    CheckWorkbench,
     AreaMissing,
     AutoMissing,
+    AutoAmbiguous,
     AreaAmbiguous,
     AreaExpired,
     AreaCancelled,
@@ -302,7 +304,8 @@ async fn guide(
         }
     };
     start.validate(&target, automatic)?;
-    if automatic && start == StartAt::Bot && attempt.auto_guard.is_none() {
+    if automatic && (start == StartAt::Bot || target.workbench_auto) && attempt.auto_guard.is_none()
+    {
         attempt.auto_guard = Some(native_surface::automatic::reserve()?);
     }
     tx.send(Update::Page(Page::step(start.index(), Mode::Tracking)))
@@ -468,6 +471,20 @@ mod tests {
         assert!(full.body.contains("PID=17"));
         assert!(full.body.contains("HWND=123"));
         assert!(Page::error("navigationRefused").secondary.is_empty());
+    }
+
+    #[test]
+    fn an_unverified_first_step_offers_only_a_recheck_not_a_manual_rectangle() {
+        let pending = Page::step(0, Mode::CheckWorkbench);
+        assert_eq!(pending.primary, "已在工作台");
+        assert!(pending.secondary.is_empty());
+        assert!(!marker::Marker::available(&pending));
+        for mode in [Mode::AutoMissing, Mode::AutoAmbiguous] {
+            let retry = Page::step(1, mode);
+            assert!(retry.primary.is_empty());
+            assert_eq!(retry.secondary, "重新识别");
+            assert!(!marker::Marker::available(&retry));
+        }
     }
 
     #[test]

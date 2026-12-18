@@ -3,6 +3,8 @@
 pub(crate) mod automatic;
 #[cfg(windows)]
 pub(crate) mod region;
+#[cfg(windows)]
+pub(crate) mod workbench;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -57,6 +59,7 @@ pub struct NativeTarget {
     pub navigation_bot: bool,
     pub workbench_region: bool,
     pub workbench_auto: bool,
+    pub workbench_probe: bool,
     #[serde(skip)]
     pub workbench_auto_consent: bool,
     #[serde(skip)]
@@ -360,6 +363,11 @@ pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
                 .pointer("/host/capabilities")
                 .and_then(Value::as_array)
                 .is_some_and(|items| items.iter().any(|i| i == "workbench_auto_consent_v1")),
+        workbench_probe: navigation
+            && manifest
+                .pointer("/host/capabilities")
+                .and_then(Value::as_array)
+                .is_some_and(|list| list.iter().any(|i| i == "workbench_auto_probe_v1")),
         workbench_auto: navigation
             && manifest
                 .pointer("/host/capabilities")
@@ -423,6 +431,7 @@ pub(super) async fn local_fixture(hwnd: u64) -> Result<NativeTarget> {
         navigation_bot: false,
         workbench_region: false,
         workbench_auto: false,
+        workbench_probe: false,
         workbench_auto_consent: false,
         foreground_at_discovery: false,
     })
@@ -1355,6 +1364,7 @@ impl NativeTarget {
             navigation_bot: false,
             workbench_region: false,
             workbench_auto: false,
+            workbench_probe: false,
             workbench_auto_consent: false,
             provider: Arc::new(Provider {
                 binary: PathBuf::new(),

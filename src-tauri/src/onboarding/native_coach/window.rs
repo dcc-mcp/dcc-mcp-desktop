@@ -605,11 +605,12 @@ unsafe fn render_receipt(
         Cue::Hold(_) | Cue::Offer(..) | Cue::AwaitOffer(..) | Cue::CloseOffer(_) => {
             return Err("protocol")
         }
-        Cue::Point(rect) => {
+        Cue::Workspace(rect) | Cue::Point(rect) => {
+            let step = usize::from(matches!(cue, Cue::Point(_)));
             let old = UI.with(|s| {
                 let mut v = s.borrow_mut();
                 v.cue_active = false;
-                v.page = Page::step(1, Mode::Navigating);
+                v.page = Page::step(step, Mode::Navigating);
                 if v.fixture_banner.is_some() {
                     v.page.title = "智能机器人 · 测试".into();
                     v.page.body = "仅检查指向与撤下，不点击。\n未连接真实账号。".into();
@@ -803,7 +804,7 @@ enum Watch {
 impl Watch {
     fn after_request(cue: &super::native_surface::automatic::Cue) -> Self {
         use super::native_surface::automatic::Cue;
-        if matches!(cue, Cue::Point(_) | Cue::Offer(..)) {
+        if matches!(cue, Cue::Point(_) | Cue::Workspace(_) | Cue::Offer(..)) {
             Self::Visible
         } else {
             Self::Concealed

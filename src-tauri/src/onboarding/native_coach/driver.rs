@@ -75,7 +75,7 @@ impl Driver<'_> {
         start.validate(target, automatic)?;
         send(Update::Bind(target.hwnd))?;
         send(Update::Page(Page::step(start.index(), Mode::Tracking)))?;
-        let automatic_bot = automatic && start == StartAt::Bot;
+        let automatic_bot = automatic && (start == StartAt::Bot || target.workbench_auto);
         if !automatic_bot {
             send(Update::Frame(Some(initial), None))?;
         }
@@ -96,6 +96,56 @@ impl Driver<'_> {
                 send(Update::Frame(Some(initial), None))?;
             }
         }
+        let start = if automatic_bot && start == StartAt::Workspace {
+            use native_surface::workbench::{self, Next};
+            let route = workbench::enter(&SURFACE, target, initial, stop, |cue| {
+                super::presentation::present(events, target, initial, stop, cue)
+            })
+            .await?;
+            if stop.load(Ordering::Acquire) {
+                return Err("interrupted");
+            }
+            match route {
+                Next::CheckBot | Next::Delivered => {}
+                Next::Manual(anchor) => {
+                    // The button requests a new scoped workbench check only.
+                    // It cannot submit a GuideKit fact or authorize a click.
+                    let mut proceed = false;
+                    let mut first = true;
+                    native_surface::follow(&SURFACE, target, initial, stop, |current| {
+                        if current != Some(initial) || stop.load(Ordering::Acquire) {
+                            return false;
+                        }
+                        if first {
+                            first = false;
+                            return send(Update::Page(Page::step(0, Mode::CheckWorkbench))).is_ok()
+                                && send(Update::Frame(current, anchor)).is_ok();
+                        }
+                        if let Ok(action) = (&mut **actions).try_recv() {
+                            proceed = action == Action::Proceed;
+                            return false;
+                        }
+                        send(Update::Heartbeat(initial)).is_ok()
+                    })
+                    .await?;
+                    if !proceed {
+                        return Err("changed");
+                    }
+                }
+                Next::LocateWorkbench => return Err("protocol"),
+            }
+            if stop.load(Ordering::Acquire) {
+                return Err("interrupted");
+            }
+            let current = native_surface::authoritative(&SURFACE, target, initial).await?;
+            if current != initial {
+                return Err("changed");
+            }
+            send(Update::Page(Page::step(1, Mode::Tracking)))?;
+            StartAt::Bot
+        } else {
+            start
+        };
         let mut step = start.index();
         let mut pending_workspace = start == StartAt::Bot;
         let mut anchor = None;
@@ -103,30 +153,9 @@ impl Driver<'_> {
         let mut sent = false;
         let mut area_mode = Mode::AreaMissing;
         if automatic_bot {
-            use native_surface::automatic::{self, Outcome};
-            let result = automatic::open(&SURFACE, target, initial, stop, |cue| {
-                super::presentation::present(events, target, initial, stop, cue)
-            })
-            .await?;
-            if stop.load(Ordering::Acquire) {
-                return Err("interrupted");
-            }
-            match result {
-                Outcome::Dispatched => {
-                    // This proves the ordinary entry was found and the open
-                    // request delivered. Only the separate heartbeat can verify.
-                    super::diagnostics::record(super::diagnostics::Stage::Dispatched);
-                    confirm(0)?;
-                    return confirm(1);
-                }
-                Outcome::Hint(rect) => {
-                    confirm(0)?;
-                    pending_workspace = false;
-                    anchor = Some(rect);
-                }
-                Outcome::Missing => area_mode = Mode::AutoMissing,
-                Outcome::Ambiguous => area_mode = Mode::AreaAmbiguous,
-            }
+            // Both a confirmed continuation and an automatic first step feed
+            // the same independent one-use Smart Bot operation below.
+            locate = true;
         } else if automatic {
             if !target.navigation {
                 return Err("runtimeMissing");
@@ -180,10 +209,40 @@ impl Driver<'_> {
         let mut recheck = true;
         let mut area_hint = false;
         let region_enabled =
-            start == StartAt::Bot && target.workbench_region && target.navigation_bot;
+            !automatic && start == StartAt::Bot && target.workbench_region && target.navigation_bot;
         loop {
             if stop.load(Ordering::Acquire) {
                 return Err("interrupted");
+            }
+            if locate && automatic_bot && pending_workspace {
+                // Only the explicit Retry control can enter this branch.
+                // A new attempt may never recycle the previous bot grant.
+                use native_surface::automatic::{self, Outcome};
+                match automatic::open(&SURFACE, target, initial, stop, |cue| {
+                    super::presentation::present(events, target, initial, stop, cue)
+                })
+                .await?
+                {
+                    Outcome::Dispatched => {
+                        if stop.load(Ordering::Acquire) {
+                            return Err("interrupted");
+                        }
+                        super::diagnostics::record(super::diagnostics::Stage::Dispatched);
+                        confirm(0)?;
+                        return confirm(1);
+                    }
+                    Outcome::Hint(rect) => {
+                        if stop.load(Ordering::Acquire) {
+                            return Err("interrupted");
+                        }
+                        confirm(0)?;
+                        pending_workspace = false;
+                        anchor = Some(rect);
+                    }
+                    Outcome::Missing => area_mode = Mode::AutoMissing,
+                    Outcome::Ambiguous => area_mode = Mode::AutoAmbiguous,
+                }
+                locate = false;
             }
             if locate {
                 area_hint = false;
@@ -245,7 +304,7 @@ impl Driver<'_> {
                     }
                     initial = p;
                     let mode = if pending_workspace {
-                        if region_enabled {
+                        if region_enabled || automatic_bot {
                             area_mode
                         } else {
                             Mode::Unconfirmed

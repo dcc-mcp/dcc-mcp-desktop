@@ -161,7 +161,7 @@ pub(super) async fn present(
         .await?;
         complete?;
         return Ok(handle);
-    } else if matches!(cue, Cue::Point(_) | Cue::Offer(..)) {
+    } else if matches!(cue, Cue::Workspace(_) | Cue::Point(_) | Cue::Offer(..)) {
         diagnostics::record(Stage::FrameChecking);
         if native_surface::authoritative(&SURFACE, target, frame).await? != frame {
             diagnostics::record(Stage::FrameGeometryChanged);
@@ -174,7 +174,7 @@ pub(super) async fn present(
     }
     let hwnd = render(events, cue.clone(), target.hwnd, frame, stop).await?;
     match cue {
-        Cue::Point(_) => diagnostics::record(Stage::CuePainted),
+        Cue::Point(_) | Cue::Workspace(_) => diagnostics::record(Stage::CuePainted),
         Cue::Withdraw(_) => diagnostics::record(Stage::CueWithdrawn),
         Cue::Offer(..) => diagnostics::record(Stage::PendingConsent),
         Cue::Clear => diagnostics::record(Stage::ClearedForLookup),
