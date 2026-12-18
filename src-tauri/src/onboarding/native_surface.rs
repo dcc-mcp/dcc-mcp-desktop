@@ -63,6 +63,8 @@ pub struct NativeTarget {
     #[serde(skip)]
     pub workbench_auto_consent: bool,
     #[serde(skip)]
+    pub workbench_rail: bool,
+    #[serde(skip)]
     birth: u64,
     #[serde(skip)]
     provider: Arc<Provider>,
@@ -393,6 +395,10 @@ pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
         runtime,
         guide_target,
         navigation,
+        workbench_rail: navigation
+            && manifest["host"]["capabilities"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|i| i == "workbench_rail_v1")),
         workbench_auto_consent: navigation
             && manifest
                 .pointer("/host/capabilities")
@@ -468,6 +474,7 @@ pub(super) async fn local_fixture(hwnd: u64) -> Result<NativeTarget> {
         workbench_auto: false,
         workbench_probe: false,
         workbench_auto_consent: false,
+        workbench_rail: false,
         foreground_at_discovery: false,
     })
 }
@@ -1402,6 +1409,7 @@ impl NativeTarget {
             workbench_auto: false,
             workbench_probe: false,
             workbench_auto_consent: false,
+            workbench_rail: false,
             provider: Arc::new(Provider {
                 binary: PathBuf::new(),
                 local_route: true,

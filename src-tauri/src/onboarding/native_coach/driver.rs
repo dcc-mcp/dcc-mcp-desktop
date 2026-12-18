@@ -93,6 +93,44 @@ pub(super) async fn choice(rx: &Receiver<Action>, stop: &AtomicBool) -> Result<A
     Err("interrupted")
 }
 
+/// The explicit rail path is never a fallback after an app or UIA refusal.
+/// It ends its own scope before the caller can consider an app-area request.
+pub(super) async fn open_workbench(
+    target: &NativeTarget,
+    initial: Placement,
+    stop: &AtomicBool,
+    events: &Sender<Update>,
+) -> Result<Placement> {
+    use super::diagnostics::{record, Stage};
+    use native_surface::automatic::{self, Destination, Outcome};
+    if stop.load(Ordering::Acquire) {
+        return Err("interrupted");
+    }
+    events
+        .send(Update::Bind(target.hwnd))
+        .map_err(|_| "interrupted")?;
+    let frame = native_surface::authoritative(&SURFACE, target, initial).await?;
+    if initial.generation.is_some() && frame != initial {
+        return Err("changed");
+    }
+    record(Stage::RailLookup);
+    let result = automatic::open(&SURFACE, target, frame, stop, Destination::Rail, |cue| {
+        super::presentation::present(events, target, frame, stop, cue)
+    })
+    .await;
+    match result {
+        Ok(Outcome::Dispatched) => {
+            record(Stage::WorkbenchDelivered);
+            Ok(frame)
+        }
+        Ok(_)
+        | Err("autoArea" | "autoCards" | "autoUnavailable" | "autoMissing" | "autoAmbiguous") => {
+            Err("railUnverified")
+        }
+        Err(code) => Err(code),
+    }
+}
+
 pub(super) struct Driver<'a> {
     pub target: &'a NativeTarget,
     pub stop: &'a AtomicBool,
@@ -271,7 +309,10 @@ impl Driver<'_> {
                 // Only the explicit Retry control can enter this branch.
                 // A new attempt may never recycle the previous bot grant.
                 use native_surface::automatic::{self, Outcome};
-                match automatic::open(&SURFACE, target, initial, stop, |cue| {
+                let destination = automatic::Destination::Apps {
+                    confirmation: target.workbench_auto_consent,
+                };
+                match automatic::open(&SURFACE, target, initial, stop, destination, |cue| {
                     super::presentation::present(events, target, initial, stop, cue)
                 })
                 .await?

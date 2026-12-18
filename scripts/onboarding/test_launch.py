@@ -187,6 +187,18 @@ class PreviewTests(unittest.TestCase):
         self.assertNotIn("1.31.0", script)
         self.assertNotIn("1.31.1", script)
 
+    def test_sidebar_shortcuts_have_distinct_fixed_scopes(self):
+        wrapper = (launch.HERE / "start-wecom-guide.cmd").read_text(encoding="utf-8")
+        for file, option, entry in [
+            ("open-workbench.cmd", "--rail-only", "--open-workbench"),
+            ("guide-from-sidebar.cmd", "--with-rail", "--guide-wecom-with-rail"),
+        ]:
+            script = (launch.HERE / file).read_text(encoding="utf-8")
+            self.assertIn(f'call "%~dp0start-wecom-guide.cmd" {option}', script)
+            self.assertNotIn("%*", script)
+            self.assertIn(f'"%CLIENT%" --show-coach {entry} %COACH_LANG%', wrapper)
+        self.assertIn('set "SCOPE=apps"', wrapper)
+
     def test_both_shell_launchers_forward_the_entire_binding(self):
         for script, mode in (("start-live.cmd", "--live"), ("start-navigation.cmd", "--live-preview")):
             wrapper = (launch.HERE / script).read_text(encoding="utf-8")

@@ -95,6 +95,19 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 
 ### 从第一步重新引导
 
+已登录的企微主窗如果采用左侧图标、右侧文字的固定导航栏，可以按目的选择入口。
+
+| 入口 | 本次允许的范围 |
+| --- | --- |
+| [只打开工作台](open-workbench.cmd) | 只在本机识别左栏的「工作台」，显示箭头，最多打开一次并结束。不查看应用列表。 |
+| [从左栏开始完整引导](guide-from-sidebar.cmd) | 先执行左栏步骤并释放权限，再独立核对工作台应用区与「智能机器人」。 |
+| [常规引导](start-wecom-guide.cmd) | 保留原有控件定位和应用区流程，不启用左栏图像识别。 |
+
+左栏识别只支持已核对的中文横排布局。图标列、相邻导航项、完整标题和二次识别结果必须一致。
+超出范围、遮挡、输入事件变化或没有唯一按钮时均停止。不会读取头像、会话或输入框内容，也不存图。
+「只打开工作台」不会发起机器人识别。完整引导如果无法独立核实应用区，仍需本人检查高亮区后点一次「识别并打开」。
+两个左栏入口也可以从命令行用 `start-wecom-guide.cmd --rail-only en-US` 和 `start-wecom-guide.cmd --with-rail ja-JP` 启动。
+
 已登录并打开企微普通主窗时，双击 [start-wecom-guide.cmd](start-wecom-guide.cmd) 即可从第一步自动开始。
 小 C 会先显示本次窗口绑定，提供「取消」。它只使用当前目录配套的客户端和定位组件，
 不会沿用旧进度、旧坐标或旧授权。该入口要求唯一的普通主窗，不会另开企微实例。
@@ -111,6 +124,8 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 企微的标题栏和窗口阴影会单独校验，不能充当应用入口。高分屏上的高亮范围在显示前确定，确认后不会扩大。
 等待第一步时，提示会跟随同一主窗移动。最小化或切到其他应用时会隐藏，回到同一主窗后重新显示。
 切换期间的操作会丢弃。实际识别和点击阶段仍要求窗口位置、缩放和前台状态不变。
+原生提示沿用 GuideKit 本次跨应用会话的到期时间。移动、恢复或停在人工配置页都不会延期。
+到期后会收起提示并释放本次权限。请重新开始，已完成的本地操作不会自动重放。
 
 第一步结束时释放其权限，随后使用单独的应用区任务定位智能机器人。
 自动路径不要求用户拖框。仅当提供方给出可供确认的固定应用范围时，请自行核实并点击一次确认按钮。
@@ -330,7 +345,10 @@ with SHA-256 `7d18ea1392b2f15ef39c89ce14ed7553deb0df8d6cb4690ed23b5ed3e49308be` 
 `guide-provider/dcc-cua.exe` beside the desktop executable. Verify the digest
 and the live manifest before starting. If this file is present and unreadable or
 unrecognized, the guide stops. The version alone cannot distinguish the earlier
-1.31.1 build from the build with title bar, shadow and active text input checks.
+1.31.1 builds from this one with independent sidebar and app-area grants.
+Require `workbench_rail_v1` for the horizontal sidebar. Only the explicit sidebar
+shortcuts may request that scope. The Workbench-only route exits after dispatch
+and never starts Smart Bot recognition.
 
 The earlier [DCC-CUA 1.31.0 region build](https://github.com/dcc-mcp/dcc-cua/tree/858688524f50e8219a7e716f71d7b929b04da66a) has SHA-256
 bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97. Place it under

@@ -63,7 +63,17 @@ pub(crate) fn reserve() -> Result<std::os::windows::io::OwnedHandle> {
     }
 }
 
-fn scope(spec: &DccCuaSurfaceAdapter, target: &NativeTarget) -> Result<Value> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Destination {
+    Rail,
+    Apps { confirmation: bool },
+}
+
+fn scope(
+    spec: &DccCuaSurfaceAdapter,
+    target: &NativeTarget,
+    destination: Destination,
+) -> Result<Value> {
     if !target.guide_target
         || !target.workbench_auto
         || !target.navigation_bot
@@ -78,14 +88,26 @@ fn scope(spec: &DccCuaSurfaceAdapter, target: &NativeTarget) -> Result<Value> {
         "workbench_auto_presented",
         "workbench_auto_open",
     ];
-    if target.workbench_auto_consent {
-        methods.insert(1, "workbench_auto_confirm")
-    }
+    let (profile, action) = match destination {
+        Destination::Rail if target.workbench_rail => {
+            ("wecom_workbench_rail", "workbench_rail_open")
+        }
+        Destination::Rail => return Err("profileMismatch"),
+        Destination::Apps { confirmation } => {
+            if confirmation {
+                if !target.workbench_auto_consent {
+                    return Err("profileMismatch");
+                }
+                methods.insert(1, "workbench_auto_confirm");
+            }
+            ("wecom_workbench_robot_auto", "workbench_auto_open")
+        }
+    };
     Ok(json!({"application_label":spec.label,"surface":"window",
         "target_process_id":target.pid,"target_window_handle":target.hwnd,
-        "navigation_profile":"wecom_workbench_robot_auto","observation_mode":"semantic",
+        "navigation_profile":profile,"observation_mode":"semantic",
         "allowed_methods":methods,
-        "allowed_actions":[{"action":"workbench_auto_open","input_kind":"navigation",
+        "allowed_actions":[{"action":action,"input_kind":"navigation",
             "authorization_category":"navigation","secret_input":false}]}))
 }
 
@@ -212,7 +234,7 @@ async fn sequence<W, F, Fut>(
     id: &str,
     frame: Placement,
     stop: &AtomicBool,
-    supports_consent: bool,
+    destination: Destination,
     mut display: F,
 ) -> Result<Outcome>
 where
@@ -243,7 +265,7 @@ where
     );
     let result = match observation {
         Ok(plan) if plan["status"] == "confirmation_required" => {
-            if !supports_consent {
+            if !matches!(destination, Destination::Apps { confirmation: true }) {
                 return Err("profileMismatch");
             }
             confirm_proposal(wire, id, frame, stop, &mut display, cue, plan).await
@@ -271,7 +293,13 @@ where
         Some("unavailable") => return Err("autoUnavailable"),
         Some("unique")
             if observation["click_allowed"] == true
-                && observation["context"] == "workbench_apps"
+                && match destination {
+                    Destination::Rail => {
+                        observation["context"] == "workbench_rail"
+                            && observation["source"] == "local_ocr"
+                    }
+                    Destination::Apps { .. } => observation["context"] == "workbench_apps",
+                }
                 && observation["automatic_retry"] == false
                 && matches!(
                     observation["source"].as_str(),
@@ -282,13 +310,32 @@ where
     let rect = super::unique_rect(&observation)
         .filter(inside)
         .ok_or("changed")?;
+    if destination == Destination::Rail {
+        // Reject an app-area rectangle even if it has been mislabeled by a
+        // mismatched provider. The provider independently binds the crop.
+        let dip = |n: i32| (n as f64 * frame.scale).ceil() as i64;
+        let left = i64::from(rect.x) - i64::from(frame.x);
+        let top = i64::from(rect.y) - i64::from(frame.y);
+        if left < dip(16)
+            || left + i64::from(rect.width) > dip(108)
+            || top < dip(88)
+            || top + i64::from(rect.height) > i64::from(frame.height) - dip(96)
+            || !(dip(6)..=dip(26)).contains(&i64::from(rect.height))
+        {
+            return Err("railUnverified");
+        }
+    }
     let target_ref = token(&observation, "target_ref")?;
     let ttl = observation["ttl_ms"]
         .as_u64()
         .filter(|v| *v > 0 && *v <= 8000)
         .ok_or("protocol")?;
     let expires = received + Duration::from_millis(ttl);
-    if display(Cue::Point(rect)).await? != cue {
+    let point = match destination {
+        Destination::Rail => Cue::Workspace(rect),
+        Destination::Apps { .. } => Cue::Point(rect),
+    };
+    if display(point).await? != cue {
         return Err("cueUnavailable");
     }
     active(stop, expires)?;
@@ -359,13 +406,14 @@ pub(crate) async fn open<F, Fut>(
     target: &NativeTarget,
     frame: Placement,
     stop: &AtomicBool,
+    destination: Destination,
     display: F,
 ) -> Result<Outcome>
 where
     F: FnMut(Cue) -> Fut,
     Fut: Future<Output = Result<u64>>,
 {
-    let args = scope(spec, target)?;
+    let args = scope(spec, target, destination)?;
     if stop.load(Ordering::Acquire)
         || super::local_host(target)
         || super::super::trusted_app::identity(target.pid, spec.install_relative)? != target.birth
@@ -381,15 +429,7 @@ where
     let id = token(&grant, "task_id")?;
     let result = if super::bound(&grant, target) {
         record(Stage::AutoBound);
-        sequence(
-            &mut conn,
-            id,
-            frame,
-            stop,
-            target.workbench_auto_consent,
-            display,
-        )
-        .await
+        sequence(&mut conn, id, frame, stop, destination, display).await
     } else {
         record(Stage::AutoBindingMismatch);
         Err("changed")

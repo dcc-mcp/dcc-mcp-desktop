@@ -1,6 +1,22 @@
 use super::{native_surface::NativeTarget, Action, Mode, Page, StartAt};
 use std::cell::Cell;
 
+pub(super) fn rail_title(only: bool) -> &'static str {
+    if only {
+        tr(
+            "只打开左侧工作台",
+            "Open Workbench only",
+            "ワークベンチのみ開く",
+        )
+    } else {
+        tr(
+            "左栏工作台 → 智能机器人",
+            "Workbench → Smart Bot",
+            "ワークベンチ → ボット",
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Locale {
     Chinese,
@@ -223,6 +239,11 @@ impl Page {
     }
     pub(super) fn error(reason: &str) -> Self {
         let body = match reason {
+            "railUnverified" => tr(
+                "未能唯一确认左栏的「工作台」。\n没有点击，请核对导航栏。",
+                "Workbench could not be verified.\nNo click sent. Check the sidebar.",
+                "左側の項目を確認できません。\nクリックせず停止しました。",
+            ),
             "notRunning" | "tray" | "installation" => tr(
                 "请先打开企业微信普通主窗。\n登录和扫码请自行完成。",
                 "Open WeCom's main window.\nComplete sign-in privately.",
