@@ -2,6 +2,21 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.12](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.11...v0.1.12) (2026-12-18)
+
+
+### Features
+
+* **desktop:** guided onboarding & DCC setup, Orca Bots+Projects sidebar, /slash & status card, voice/pet polish, and crash guards ([#109](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/109)) ([cf5e3e7](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/cf5e3e71512356827e3679151d53e2d48fbc5bd9))
+* **desktop:** ship launch P0 wave 1 ([#88](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/88), [#89](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/89), [#91](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/91), [#93](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/93), [#104](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/104)) ([#113](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/113)) ([2b42e51](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2b42e5178899db42733c5c5d57342cbd69fcb46b))
+* **handoff:** show durable handoff state for delegated and cross-host tasks ([#105](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/105)) ([#114](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/114)) ([2e9786c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2e9786c74d12e268036f32bc54c7a355bd7060d7))
+* **voice:** add local voice bridge sidecar, one-click setup, and offline DCC glossary ([#98](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/98), [#99](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/99)) ([#115](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/115)) ([ee6697a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ee6697a007ee65fed919a087bdb99ae90b91e827))
+
+
+### Bug Fixes
+
+* **ci:** use Windows System32 bsdtar or Expand-Archive in fetch-sidecars to prevent Git Bash GNU tar failures ([#110](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/110)) ([f6a4503](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/f6a450334324074ac510f454de155769aefec4a3))
+
 ## [0.1.11](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.10...v0.1.11) (2026-12-17)
 
 
