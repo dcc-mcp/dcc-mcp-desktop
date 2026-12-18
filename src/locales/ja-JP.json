@@ -251,6 +251,7 @@
     "messageTo": "{{agent}} にメッセージを送信",
     "moreActions": "その他のチャット操作",
     "steer": "指示を変更",
+    "steerPersonal": "今すぐ送信",
     "parallel": "並行して送信",
     "placeholder": "{{agent}} に送信（@ でファイル/DCC選択、$ でスキル選択）…",
     "queueBanner": "送信待ち ({{count}}) · 現在の応答完了後に順次実行",

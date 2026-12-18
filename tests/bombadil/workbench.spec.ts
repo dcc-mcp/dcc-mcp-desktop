@@ -31,7 +31,8 @@ interface ContractBridge {
     errorBoundaryVisible: boolean;
     workbenchRootAlive: boolean;
     activeTurnHasDuplicateIds: boolean;
-    uiAuditErrors: number;
+    uiAuditErrors: number | null;
+    uiAuditStatus: 'ok' | 'unavailable' | 'error';
     telemetrySpanCount: number;
   };
 }
@@ -41,7 +42,11 @@ const contract = extract((state: { window: Window & { __DCC_CONTRACT__?: Contrac
 );
 
 // 1. Zero hard layout/overlap/clipping/contrast UI errors across any reachable state.
-export const zeroUiAuditErrors = always(() => (contract.current?.uiAuditErrors ?? 0) === 0);
+export const zeroUiAuditErrors = always(() =>
+  contract.current
+    ? contract.current.uiAuditStatus === 'ok' && contract.current.uiAuditErrors === 0
+    : true,
+);
 
 // 1b. React RootErrorBoundary must never trigger and root workbench must stay mounted.
 export const noErrorBoundaryActive = always(() => !(contract.current?.errorBoundaryVisible ?? false));

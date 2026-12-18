@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualWindow } from '../../hooks/useVirtualWindow';
 import {
   ArrowLeft,
   Check,
@@ -124,6 +125,16 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
         o.type.toLowerCase().includes(q),
     );
   }, [sceneOutlinerObjects, outlinerQuery]);
+
+  const outlinerScrollRef = useRef<HTMLDivElement>(null);
+  const outlinerWindow = useVirtualWindow({
+    scrollRef: outlinerScrollRef,
+    itemCount: filteredOutlinerObjects.length,
+    estimatedItemHeight: 31,
+    threshold: 25,
+    overscan: 5,
+    resetKey: `${sceneOutlinerDcc}:${outlinerQuery}`,
+  });
 
   // All hooks MUST run unconditionally before any early return to avoid React Error #300
   // when transitioning between `home`, `plugins`, and `files` rail views.
@@ -746,65 +757,78 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
               </div>
             )}
 
-            <div className="max-h-[228px] space-y-0.5 overflow-y-auto rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 py-1.5">
+            <div
+              ref={outlinerScrollRef}
+              className="max-h-[228px] space-y-0.5 overflow-y-auto rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 py-1.5"
+            >
               {filteredOutlinerObjects.length === 0 ? (
                 <div className="px-2 py-3 text-center text-[11px] text-[var(--dcc-muted)]">
                   {sceneOutlinerLoading ? '正在同步实时场景节点…' : '当前场景暂无匹配节点'}
                 </div>
               ) : (
-                filteredOutlinerObjects.slice(0, 80).map((obj) => {
-                  const isSelecting = selectingSceneUri === obj.uri;
-                  const isSelected = Boolean(obj.selected || activeSelectedSceneUri === obj.uri);
-                  return (
-                    <div
-                      key={obj.uri}
-                      className={`group/row flex min-h-[29px] items-center justify-between gap-1.5 rounded-[7px] border px-2 py-1 transition-colors ${
-                        isSelected
-                          ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                          : 'border-transparent text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        disabled={isSelecting}
-                        onClick={() => void triggerDccDeepLink(obj.uri)}
-                        title={`点击在 ${sceneOutlinerDcc.toUpperCase()} 中定位并框选 ${obj.path}`}
-                        className="flex min-w-0 flex-1 items-center justify-between gap-1.5 text-left font-mono-tabular text-[11.5px]"
-                      >
-                        <span className="truncate">{obj.name}</span>
-                        <span className="flex shrink-0 items-center gap-1">
-                          <span className="rounded bg-[var(--dcc-canvas)] px-1 py-0.2 text-[9.5px] text-[var(--dcc-muted)]">
-                            {obj.type}
-                          </span>
-                          {isSelecting ? (
-                            <RefreshCw size={11} className="animate-spin text-[#3b82f6]" />
-                          ) : isSelected ? (
-                            <Check size={11.5} className="text-[#22c55e]" />
-                          ) : (
-                            <Crosshair size={11} className="opacity-60" />
-                          )}
-                        </span>
-                      </button>
+                <>
+                  {outlinerWindow.virtualized && outlinerWindow.topSpacerPx > 0 && (
+                    <div style={{ height: outlinerWindow.topSpacerPx }} aria-hidden="true" />
+                  )}
+                  {filteredOutlinerObjects
+                    .slice(outlinerWindow.startIndex, outlinerWindow.endIndex)
+                    .map((obj) => {
+                      const isSelecting = selectingSceneUri === obj.uri;
+                      const isSelected = Boolean(obj.selected || activeSelectedSceneUri === obj.uri);
+                      return (
+                        <div
+                          key={obj.uri}
+                          className={`group/row flex min-h-[29px] items-center justify-between gap-1.5 rounded-[7px] border px-2 py-1 transition-colors ${
+                            isSelected
+                              ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] text-[var(--dcc-text)]'
+                              : 'border-transparent text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            disabled={isSelecting}
+                            onClick={() => void triggerDccDeepLink(obj.uri)}
+                            title={`点击在 ${sceneOutlinerDcc.toUpperCase()} 中定位并框选 ${obj.path}`}
+                            className="flex min-w-0 flex-1 items-center justify-between gap-1.5 text-left font-mono-tabular text-[11.5px]"
+                          >
+                            <span className="truncate">{obj.name}</span>
+                            <span className="flex shrink-0 items-center gap-1">
+                              <span className="rounded bg-[var(--dcc-canvas)] px-1 py-0.2 text-[9.5px] text-[var(--dcc-muted)]">
+                                {obj.type}
+                              </span>
+                              {isSelecting ? (
+                                <RefreshCw size={11} className="animate-spin text-[#3b82f6]" />
+                              ) : isSelected ? (
+                                <Check size={11.5} className="text-[#22c55e]" />
+                              ) : (
+                                <Crosshair size={11} className="opacity-60" />
+                              )}
+                            </span>
+                          </button>
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const linkToken = `[${sceneOutlinerDcc.toUpperCase()} · ${obj.name}](${obj.uri})`;
-                          setComposerText(
-                            composerText.trim()
-                              ? `${composerText.trim()} ${linkToken} `
-                              : `${linkToken} `,
-                          );
-                          setRailView('home');
-                        }}
-                        title="将该场景物体引用至对话框"
-                        className="hidden rounded px-1 py-0.2 font-mono-tabular text-[10px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-canvas)] hover:text-[var(--dcc-text)] group-hover/row:inline-block"
-                      >
-                        @
-                      </button>
-                    </div>
-                  );
-                })
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const linkToken = `[${sceneOutlinerDcc.toUpperCase()} · ${obj.name}](${obj.uri})`;
+                              setComposerText(
+                                composerText.trim()
+                                  ? `${composerText.trim()} ${linkToken} `
+                                  : `${linkToken} `,
+                              );
+                              setRailView('home');
+                            }}
+                            title="将该场景物体引用至对话框"
+                            className="hidden rounded px-1 py-0.2 font-mono-tabular text-[10px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-canvas)] hover:text-[var(--dcc-text)] group-hover/row:inline-block"
+                          >
+                            @
+                          </button>
+                        </div>
+                      );
+                    })}
+                  {outlinerWindow.virtualized && outlinerWindow.bottomSpacerPx > 0 && (
+                    <div style={{ height: outlinerWindow.bottomSpacerPx }} aria-hidden="true" />
+                  )}
+                </>
               )}
             </div>
           </section>

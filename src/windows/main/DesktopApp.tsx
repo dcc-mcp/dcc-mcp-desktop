@@ -1,4 +1,4 @@
-import { StrictMode, useEffect, useState } from 'react';
+import { lazy, StrictMode, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ConfigProvider } from '@lobehub/ui';
 import { Copy, MessageCircle, Minus, Square, X } from 'lucide-react';
@@ -20,8 +20,9 @@ import { UpdateReleaseModal } from '../../components/updater/UpdateReleaseModal'
 import { RootErrorBoundary } from '../../components/RootErrorBoundary';
 import { isTauriShell, switchWorkbenchMode } from '../../platform/platformAdapter';
 import { startDesktopAutoUpdateDaemon } from '../../services/desktopUpdater';
-import GatewayCenter from './GatewayCenterPrototype';
 import { StartupCommit } from './StartupCommit';
+
+const LazyGatewayCenter = lazy(() => import('./GatewayCenterPrototype'));
 
 function DesktopApp() {
   const nativeTauri = isTauriShell();
@@ -91,7 +92,15 @@ function DesktopApp() {
       )}
       <UpdateReleaseModal />
       <div className="min-h-0 flex-1">
-        <GatewayCenter />
+        <Suspense
+          fallback={
+            <div className="grid h-full place-items-center bg-[var(--dcc-canvas)] text-[12px] text-[var(--dcc-muted)]">
+              正在按需加载 Gateway Center 控制台…
+            </div>
+          }
+        >
+          <LazyGatewayCenter />
+        </Suspense>
       </div>
     </div>
   </ConfigProvider>;
