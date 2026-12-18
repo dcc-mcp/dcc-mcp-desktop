@@ -93,24 +93,67 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 正常客户端的企微引导也默认使用这个原生气泡。旧 WebView 气泡仅在启动正式客户端前显式设置进程环境变量
 `DCC_BUDDY_GUIDE_WEB_COACH=1` 时使用。隔离导航入口不提供真实通道验证。
 
-### 已进入工作台时
+### 已在企业微信工作台时
 
-双击 [continue-bot.cmd](continue-bot.cmd) 直接到第二步的确认页。核对企微窗口绑定后，
-选择「仅定位」。如果未找到唯一入口，点击「框选入口」，拖框后再点击「确认识别」。
-此快捷方式仅使用当前工作树的构建和已打开的企微主窗。不会启动另一个企微实例。
-不要选中聊天、登录、扫码或密钥区域。只读定位不会自动打开机器人，也不会重放「工作台」。
-需要从已验证的工作台单独打开机器人时，请自行选择「仅打开机器人」。
+仅在已登录并停留在普通工作台的应用列表时，双击 [open-smart-bot.cmd](open-smart-bot.cmd)。
+这是本次自动打开「智能机器人」的明确请求。无需 Agent、模型、浏览器或 WebView 启动。
+小 C 先显示当前提供方、版本和窗口绑定，再由 DCC-CUA 恢复同一个企微窗口。
+若无法确认唯一主窗、工作台或应用区域，程序会停止。不会启动第二个企微实例或回到第一步点击「工作台」。
 
-在小 C 确认页或正式客户端中选择「已在工作台」，然后单独选择定位或自动打开智能机器人。
-选择入口本身不会填写工作台完成事实。只有受限提供方能确认属于工作台的机器人入口时才允许推进。
-如果没有可验证的几何位置，请先自行核对页面。重新定位必须由本人发起，不会返回第一步点击。
-未声明 `scoped_navigation_bot_v1` 的提供方仅支持只读定位，自动模式不会降级到两步导航。
+DCC-CUA 仅在本机核对应用区和「智能机器人」入口，不保存或上传图像。只有唯一匹配才可能触发一次打开。
+如工作台未提供足够的控件结构，受信任的运行时可先给出固定的应用区轮廓，无需拖框。
+仅当框内全是工作台的应用图标和文字时，才可本人点一次「仅识别框内应用并打开智能机器人」（窄窗显示「识别并打开」）。
+如框内有聊天、扫码、凭据或其他内容，请按 Esc 退出。超时、切换窗口或拒绝时不继续。
+这一步仅在提供方要求确认时出现，授权只适用于本次框内范围。
+小 C 在入口旁绘制带箭头的气泡，保留至少 620 毫秒。DCC-CUA 在此期间核实提示窗。
+此时可按 Esc、点「取消」或 × 退出。气泡收起后，只有同一窗口仍在前台、位置和授权仍有效时才会发送一次打开请求。
+失焦、最小化、遮挡、无法显示准确箭头、拒绝、超时或结果不确定时不会自动重试。
+发送打开请求后立即释放权限。请自行核对页面并处理创建、扫码、授权和凭据，完成后点「返回验证」。
+返回本身不会验证连接。请在正式客户端选择本机已绑定的机器人，主动点「验证已有连接」。
+只有相同通道当前订阅的本轮新心跳回执才能验证成功，不会建立第二条订阅或发送测试消息。
 
-需要以已报告的窗口启动时使用 `show-coach.cmd --hint-bot RUNTIME PID HWND`。
-单目标自动模式使用 `--start-bot`，只接受 `wecom_workbench_robot_only` 的专属 `navigation_click_bot` 授权。
-两者均须在本轮气泡确认，均不查询或点击第一个入口，均不创建机器人。
+需要先核对目标、选择操作方式时可双击 [continue-bot.cmd](continue-bot.cmd)。
+「自动打开机器人」与上面的自动入口使用同一个受限任务。「仅定位」只提供指引。
+正式客户端入口为「连接企业微信机器人」→「已在工作台」→「自动打开智能机器人」或「只显示指引」。
+未声明 `workbench_auto_v1` 的旧版提供方只能用于第二步的只读提示。
+自动入口不会把手动标记、框选提示或旧点击引用转换为授权。只有用户主动点「框选入口」才会进入可选的框选流程。
 
-### 工作台应用区的本地识别
+在已报告窗口的受控联调中，可使用 `show-coach.cmd --hint-bot RUNTIME PID HWND` 或
+`show-coach.cmd --start-bot RUNTIME PID HWND`。两者都要求本次绑定再次核对，均不触发第一步。
+`open-smart-bot.cmd` 不接收任意程序路径、目标 PID、窗口句柄或预存授权。
+
+### Automatic Workbench navigation
+
+The native shortcut and the normal desktop share the GuideKit session and a fresh
+`wecom_workbench_robot_auto` grant on one local DCC-CUA connection. Only the
+`workbench_auto_open` navigation action is allowed. The lease first hides the coach
+and requests `workbench_auto_observe`. When the provider declares
+`workbench_auto_consent_v1`, the same grant may also include
+`workbench_auto_confirm`. Only a provider-issued proposal may show the
+fixed outline and separate non-activating button. Its payload contains
+the proposal reference and the button HWND. No caller-supplied approval
+flag, coordinates or image can be sent. The provider checks the user's
+physical gesture within 20 seconds, revalidates the window and processes
+only that approved area. The original three-method grant rejects proposals.
+A unique physical rectangle with an explicit
+click grant and expiring reference may be rendered. A successful native paint,
+the exact cue HWND, and an independent `workbench_auto_presented` acknowledgement
+are all required. A separate state-only lease checks the same foreground frame
+during the exit interval. After the coach is hidden, `workbench_auto_open` accepts
+only the two short-lived provider references. Neither reference enters the course,
+renderer, logs, or a later task. A delivered request proves neither configuration
+nor connectivity. The desktop requires a separate live heartbeat challenge.
+
+Use `open-smart-bot.cmd --diagnostics` only to start a new authorized attempt.
+Its opt-in console reports a fixed stage and elapsed time. `CuePainted` means
+the local renderer has painted the arrow. `CueProven` also requires independent
+presentation proof and the visible interval. `CueWithdrawn` precedes the one
+open request. `Dispatched` requires both a positive reply and confirmed cleanup.
+If no app host or application grid can be verified, no click is sent. Check that
+the ordinary Workbench application list is fully visible. Do not retry on an
+authorization denial, on a private page, or after an uncertain dispatch.
+
+### 可选的手动框选
 
 仅当已选择「已在工作台」、语义定位没有确认机器人入口、且受信任的运行时声明 `workbench_region_v1` 时，
 小 C 才提供「框选入口」。它默认不获取图像。主动选择后，请只框智能机器人图标和文字，避免聊天、扫码及凭据区域。

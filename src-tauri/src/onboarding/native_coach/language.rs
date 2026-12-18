@@ -76,9 +76,11 @@ impl Page {
     }
     pub(super) fn primary_action(&self) -> Action {
         match self.mode {
-            Mode::AreaMissing | Mode::AreaAmbiguous | Mode::AreaExpired | Mode::AreaCancelled => {
-                Action::Area
-            }
+            Mode::AreaMissing
+            | Mode::AutoMissing
+            | Mode::AreaAmbiguous
+            | Mode::AreaExpired
+            | Mode::AreaCancelled => Action::Area,
             Mode::OfferLaunch => Action::OpenApp,
             Mode::Recover => Action::Recheck,
             _ => Action::Proceed,
@@ -178,14 +180,32 @@ impl Page {
     pub(super) fn bot_binding(target: &NativeTarget, automatic: bool) -> Self {
         let mut page = Self::binding(target);
         page.mode = Mode::ResumeChoice;
-        page.title = tr("只查智能机器人", "Smart Bot only", "スマートボットのみ").into();
+        page.title = tr(
+            "工作台 · 智能机器人",
+            "Workbench · Smart Bot",
+            "スマートボット",
+        )
+        .into();
         let manual = tr("仅定位", "Locate only", "位置のみ");
         page.primary = if automatic {
-            tr("仅打开机器人", "Open bot only", "ボットを開く")
+            tr("自动打开机器人", "Open bot", "自動で開く")
         } else {
             manual
         };
         page.secondary = if automatic { manual } else { "" };
+        page
+    }
+    pub(super) fn auto_binding(target: &NativeTarget) -> Self {
+        let mut page = Self::binding(target);
+        page.mode = Mode::AutoStart;
+        page.title = tr(
+            "即将打开智能机器人",
+            "Opening Smart Bot",
+            "ボットを開きます",
+        )
+        .into();
+        page.primary = tr("取消", "Cancel", "キャンセル");
+        page.secondary = "";
         page
     }
     pub(super) fn handoff() -> Self {
@@ -207,6 +227,87 @@ impl Page {
                 "请先打开企业微信普通主窗。\n登录和扫码请自行完成。",
                 "Open WeCom's main window.\nComplete sign-in privately.",
                 "WeCom のメイン画面を開いてください。\nログインはご自身で行ってください。",
+            ),
+            "busy" => tr(
+                "已有自动指引正在进行中。\n请先完成或退出之前的指引。",
+                "A guide is already in progress.\nFinish or close it first.",
+                "進行中の案内があります。\n先に終了してください。",
+            ),
+            "autoWorkbench" => tr(
+                "尚未确认工作台处于选中状态。\n请保持应用列表可见，未点击。",
+                "Workbench is not verified as active.\nShow the app list. No click sent.",
+                "ワークベンチの選択を確認できません。\n一覧を表示してください。未操作です。",
+            ),
+            "autoArea" => tr(
+                "无法核实工作台应用区的范围。\n请展开应用列表，未点击。",
+                "Could not verify the app list area.\nExpand the app list. No click sent.",
+                "アプリ領域を確認できません。\n一覧を広げてください。未操作です。",
+            ),
+            "autoCards" => tr(
+                "无法确认应用列表中的入口布局。\n请让应用图标完整可见，未点击。",
+                "App tile layout is not verified.\nKeep icons fully visible. No click.",
+                "アプリ一覧の配置を確認できません。\nアイコン全体を表示してください。",
+            ),
+            "autoAccessibility" => tr(
+                "企微未提供可验证的控件信息。\n请自行核对入口，未执行点击。",
+                "No reliable accessibility data.\nCheck the entry. No click sent.",
+                "項目の情報を取得できません。\nクリックせず停止しました。",
+            ),
+            "autoHostHidden" => tr("未核实可见应用区，未执行点击。\n请确认企微工作台应用列表可见。","No verified app area. No click.\nCheck the Workbench app list.","アプリ領域が不明なため未操作です。\nアプリ一覧をご確認ください。"),
+            "autoChild" => tr(
+                "无法核实应用区子窗口的来源。\n请核对企微工作台，未执行点击。",
+                "Cannot verify the app list owner.\nCheck Workbench. No click sent.",
+                "子ウィンドウの所有元が不明です。\nクリックせず停止しました。",
+            ),
+            "autoOccluded" => tr(
+                "工作台应用区被其他窗口遮挡。\n请移开遮挡窗口，未执行点击。",
+                "Another window covers the app area.\nUncover Workbench. No click sent.",
+                "他の画面がアプリ領域を隠しています。\n重なった画面を移動してください。",
+            ),
+            "autoMissing" => tr(
+                "未找到智能机器人入口。",
+                "Smart Bot was not located.",
+                "スマートボットが見つかりません。",
+            ),
+            "autoAmbiguous" => tr(
+                "存在多个可能的智能机器人入口。",
+                "Multiple possible Smart Bot entries.",
+                "候補が複数あります。",
+            ),
+            "autoSensitive" => tr(
+                "已停止观察。请自行处理私密步骤。",
+                "Tracking stopped for private setup.",
+                "プライバシー保護のため停止しました。",
+            ),
+            "autoTimeout" => tr(
+                "工作台检查超时，已停止。",
+                "The Workbench check timed out.",
+                "確認がタイムアウトしました。",
+            ),
+            "autoTarget" => tr(
+                "原工作台窗口不可用或已切换。",
+                "The original window is unavailable.",
+                "元のウィンドウを確認できません。",
+            ),
+            "autoInstallation" => tr(
+                "无法核实企业微信安装来源。",
+                "Cannot verify the WeCom installation.",
+                "WeCom の提供元を確認できません。",
+            ),
+            "cueUnavailable" => tr(
+                "未确认小 C 的指向气泡，未点击。\n请保持工作台可见并留出空间。",
+                "Could not show a safe cue. No click.\nLeave room beside the entry.",
+                "吹き出しを確認できず未操作です。\n項目の横に余白を空けてください。",
+            ),
+            "autoRefused" | "autoUnavailable" => tr(
+                "无法安全识别工作台应用区。\n未自动点击，不会重试。",
+                "Workbench could not be verified.\nNo automatic click or retry.",
+                "アプリ領域を確認できません。\n一覧を広げてください。未操作です。\nクリックや再試行は行いません。",
+            ),
+            "autoExpired" => tr(
+                "本轮定位已过期，未重复操作。",
+                "The target expired. No retry.",
+                "位置情報の有効期限が切れました。",
             ),
             "regionRefused" => tr(
                 "无法确认选区安全，已停止识别。\n请自行核对页面。",
@@ -284,11 +385,20 @@ impl Page {
         };
         if matches!(
             mode,
-            Mode::AreaMissing | Mode::AreaAmbiguous | Mode::AreaExpired | Mode::AreaCancelled
+            Mode::AreaMissing
+                | Mode::AutoMissing
+                | Mode::AreaAmbiguous
+                | Mode::AreaExpired
+                | Mode::AreaCancelled
         ) {
             let body = match mode {
+                Mode::AutoMissing => tr(
+                    "未找到唯一入口，未点击。\n可自行打开，或选用本机框选。",
+                    "No unique match. No click sent.\nOpen it yourself or select an area.",
+                    "一意に検出できず未操作です。\n手動または範囲選択で進めます。",
+                ),
                 Mode::AreaAmbiguous => tr(
-                    "匹配到多个入口，请只框一个。\n仅本机识别，不存图。",
+                    "匹配到多个入口，未点击。\n可缩小范围，仅本机识别，不存图。",
                     "Multiple matches. Select one entry.\nLocal only. No image saved.",
                     "複数の候補があります。1 件のみ選択。\n端末内のみ。画像は保存しません。",
                 ),
@@ -355,9 +465,9 @@ impl Page {
                 "対象の位置を確認中…\nWeCom を前面にしてください。",
             ),
             Mode::Navigating => tr(
-                "正在打开此入口…\n请勿重复点击。",
-                "Opening this entry…\nPlease do not click again.",
-                "移動中です。\n繰り返しクリックしないでください。",
+                "即将打开箭头所指入口。\n按 Esc 或点 × 可取消。",
+                "Opening the indicated entry…\nPress Esc or × to cancel.",
+                "矢印の項目を開きます。\nEsc または × で中止できます。",
             ),
             Mode::Sent => tr(
                 "已请求打开工作台。请核对页面，\n确认后再定位智能机器人。",
@@ -391,7 +501,9 @@ impl Page {
             ),
         };
         let busy = matches!(mode, Mode::Tracking | Mode::Navigating | Mode::AreaChoosing);
-        let primary = if busy {
+        let primary = if mode == Mode::Navigating {
+            tr("取消", "Cancel", "キャンセル")
+        } else if busy {
             ""
         } else if index == 0 {
             tr("已进入工作台", "Opened", "移動しました")

@@ -87,7 +87,33 @@ impl Driver<'_> {
         let mut anchor = None;
         let mut locate = !automatic;
         let mut sent = false;
-        if automatic {
+        let mut area_mode = Mode::AreaMissing;
+        if automatic && start == StartAt::Bot {
+            use native_surface::automatic::{self, Outcome};
+            let result = automatic::open(&SURFACE, target, initial, stop, |cue| {
+                super::presentation::present(events, target, initial, stop, cue)
+            })
+            .await?;
+            if stop.load(Ordering::Acquire) {
+                return Err("interrupted");
+            }
+            match result {
+                Outcome::Dispatched => {
+                    // This proves the ordinary entry was found and the open
+                    // request delivered. Only the separate heartbeat can verify.
+                    super::diagnostics::record(super::diagnostics::Stage::Dispatched);
+                    confirm(0)?;
+                    return confirm(1);
+                }
+                Outcome::Hint(rect) => {
+                    confirm(0)?;
+                    pending_workspace = false;
+                    anchor = Some(rect);
+                }
+                Outcome::Missing => area_mode = Mode::AutoMissing,
+                Outcome::Ambiguous => area_mode = Mode::AreaAmbiguous,
+            }
+        } else if automatic {
             if !target.navigation {
                 return Err("runtimeMissing");
             }
@@ -139,7 +165,6 @@ impl Driver<'_> {
 
         let mut recheck = true;
         let mut area_hint = false;
-        let mut area_mode = Mode::AreaMissing;
         let region_enabled =
             start == StartAt::Bot && target.workbench_region && target.navigation_bot;
         loop {

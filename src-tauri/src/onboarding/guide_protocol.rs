@@ -100,8 +100,61 @@ pub(super) fn decode(mut message: Value, seq: u32, starting: bool, lookup: bool)
             };
             return Err(failure);
         }
+        Some("user_interrupted") => return Err("interrupted"),
+        Some("authorization_denied") => return Err("denied"),
+        Some("completion_unknown") => return Err("uncertain"),
+        // Newer local providers preserve a small stage code. Older, plain
+        // "unavailable" replies must not be reported as explicit denials.
+        Some("unavailable") if data["reason"].is_string() => {
+            return Err(match data["reason"].as_str() {
+                Some("target" | "modal") => "autoTarget",
+                Some("stale") => "autoExpired",
+                Some("interrupted") => "interrupted",
+                Some("desktop_unavailable" | "overlay_exclusion") => "protection",
+                Some("authorization") => "denied",
+                Some("uia_unavailable") => "autoAccessibility",
+                Some("completion_unknown") => "uncertain",
+                Some("timeout") => "autoTimeout",
+                Some("session" | "method" | "backend_unavailable" | "host") => "transport",
+                _ => "autoUnavailable",
+            })
+        }
         Some("guide_refused") => return Err("guideRefused"),
         Some("region_refused") => return Err("regionRefused"),
+        Some("auto_refused") => {
+            return Err(match data["reason"].as_str() {
+                Some("workbench_unverified") => "autoWorkbench",
+                Some("area_unverified") => "autoArea",
+                Some("cards_unverified") => "autoCards",
+                Some("uia_unavailable") => "autoAccessibility",
+                Some("no_visible_foreign") => "autoHostHidden",
+                Some("foreign_outside_area" | "foreign_too_small") => "autoArea",
+                Some("foreign_path" | "foreign_image" | "foreign_signature") => "autoInstallation",
+                Some(
+                    "foreign_hierarchy"
+                    | "foreign_identity"
+                    | "foreign_parent_chain"
+                    | "foreign_lineage"
+                    | "cross_process_unverified",
+                ) => "autoChild",
+                Some("host") => "autoChild",
+                Some("installation") => "autoInstallation",
+                Some("target") => "autoTarget",
+                Some("occluded") => "autoOccluded",
+                Some("ambiguous") => "autoAmbiguous",
+                Some("missing") => "autoMissing",
+                Some("ocr_unavailable") => "ocrUnavailable",
+                Some("changed") => "changed",
+                Some("cue_unverified") => "cueUnavailable",
+                Some("stale") => "autoExpired",
+                Some("sensitive_context") => "autoSensitive",
+                Some("timeout") => "autoTimeout",
+                Some("interrupted") => "interrupted",
+                _ => "autoRefused",
+            })
+        }
+        Some("presentation_refused" | "cue_unavailable") => return Err("cueUnavailable"),
+        Some("target_expired" | "presentation_expired") => return Err("autoExpired"),
         Some("ocr_unavailable") => return Err("ocrUnavailable"),
         _ => {}
     }
@@ -256,5 +309,54 @@ fn region_errors_retain_their_closed_distinctions() {
             "ocr_unavailable" => assert_eq!(decode(row, 5, false, true), Err("ocrUnavailable")),
             _ => assert_eq!(decode(row, 5, false, true).unwrap()["status"], status),
         }
+    }
+}
+
+#[test]
+fn auto_refusal_projects_only_documented_reason_codes() {
+    for (reason, code) in [
+        ("workbench_unverified", "autoWorkbench"),
+        ("area_unverified", "autoArea"),
+        ("cards_unverified", "autoCards"),
+        ("uia_unavailable", "autoAccessibility"),
+        ("no_visible_foreign", "autoHostHidden"),
+        ("foreign_signature", "autoInstallation"),
+        ("foreign_parent_chain", "autoChild"),
+        ("foreign_outside_area", "autoArea"),
+        ("cross_process_unverified", "autoChild"),
+        ("host", "autoChild"),
+        ("installation", "autoInstallation"),
+        ("target", "autoTarget"),
+        ("occluded", "autoOccluded"),
+        ("ambiguous", "autoAmbiguous"),
+        ("missing", "autoMissing"),
+        ("ocr_unavailable", "ocrUnavailable"),
+        ("changed", "changed"),
+        ("cue_unverified", "cueUnavailable"),
+        ("stale", "autoExpired"),
+        ("sensitive_context", "autoSensitive"),
+        ("timeout", "autoTimeout"),
+        ("interrupted", "interrupted"),
+        ("unknown detail", "autoRefused"),
+    ] {
+        let row = serde_json::json!({"id":3,"result":{"isError":true,"structuredContent":{
+            "ok":false,"status":"auto_refused","automatic_retry":false,"click_allowed":false,"reason":reason}}});
+        assert_eq!(decode(row, 3, false, true), Err(code));
+    }
+}
+
+#[test]
+fn unavailable_transport_does_not_invent_zero_matches_or_a_refusal() {
+    for (reason, expected) in [
+        ("timeout", "autoTimeout"),
+        ("authorization", "denied"),
+        ("interrupted", "interrupted"),
+        ("completion_unknown", "uncertain"),
+        ("session", "transport"),
+        ("opaque", "autoUnavailable"),
+    ] {
+        let row = serde_json::json!({"id":3,"result":{"isError":true,"structuredContent":{
+            "ok":false,"status":"unavailable","reason":reason,"click_allowed":false,"automatic_retry":false}}});
+        assert_eq!(decode(row, 3, false, true), Err(expected));
     }
 }

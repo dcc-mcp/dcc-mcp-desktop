@@ -157,6 +157,13 @@ class PreviewTests(unittest.TestCase):
         for forbidden in ("--start-guide","--start-bot","--live","%*","WXWork.exe","if not defined DCC_BUDDY_PREVIEW_DIR"):
             self.assertNotIn(forbidden,script)
 
+    def test_automatic_shortcut_has_no_first_step_or_external_executable(self):
+        script = (launch.HERE / "open-smart-bot.cmd").read_text(encoding="utf-8")
+        self.assertIn('"%CLIENT%" --show-coach --open-smart-bot %COACH_LANG%', script)
+        for forbidden in ("--start-guide", "--start-bot", "--live", "%*", "WXWork.exe",
+                          "if not defined DCC_BUDDY_PREVIEW_DIR", "workbench_region_locate"):
+            self.assertNotIn(forbidden, script)
+
     def test_both_shell_launchers_forward_the_entire_binding(self):
         for script, mode in (("start-live.cmd", "--live"), ("start-navigation.cmd", "--live-preview")):
             wrapper = (launch.HERE / script).read_text(encoding="utf-8")

@@ -226,9 +226,21 @@ it.each(['zh-CN','en-US','ja-JP'])('continues read-only at Smart Bot without an 
   } });
 });
 
+it('keeps an older single-bot grant read-only when automatic presentation is unavailable', async () => {
+  const prepared = response(0);
+  wire.mockResolvedValueOnce({ ...prepared, target: { ...prepared.target, navigation: true, navigation_hints: true, navigation_bot: true } });
+  await mount();
+  await press('alreadyInWorkbench');
+  expect(button('autoBot')).toBeUndefined();
+  expect(button('locateBot')).toBeDefined();
+  expect(content()).toContain(t('botReadOnly'));
+  expect(content()).not.toContain(t('botOnlyInfo'));
+  expect(wire).toHaveBeenCalledTimes(1);
+});
+
 it('never inherits approval for the full route when starting at Smart Bot', async () => {
   const prepared = response(0);
-  wire.mockResolvedValueOnce({ ...prepared, target: { ...prepared.target, navigation: true, navigation_hints: true, navigation_bot: true } })
+  wire.mockResolvedValueOnce({ ...prepared, target: { ...prepared.target, navigation: true, navigation_hints: true, navigation_bot: true, workbench_auto: true } })
     .mockRejectedValueOnce('navigationRefused');
   await mount();
   await press('alreadyInWorkbench');
@@ -250,7 +262,7 @@ it('requires the resumed guide to hand over before presenting private steps or v
     signal = id => cb({ event: 'guide-surface-status', id: 1, payload: { session_id: id, code: 'handoffReady' } });
     return vi.fn();
   });
-  wire.mockResolvedValueOnce({ ...prepared, target: { ...prepared.target, navigation: true, navigation_hints: true, navigation_bot: true } })
+  wire.mockResolvedValueOnce({ ...prepared, target: { ...prepared.target, navigation: true, navigation_hints: true, navigation_bot: true, workbench_auto: true } })
     .mockResolvedValueOnce(response(1));
   await mount();
   await press('alreadyInWorkbench');
@@ -260,7 +272,25 @@ it('requires the resumed guide to hand over before presenting private steps or v
   await act(async () => signal('old'));
   expect(button('return')).toBeUndefined();
   await act(async () => signal('attempt'));
+  expect(content()).toContain(t('botHandoff'));
+  expect(content()).not.toContain(t('path'));
   expect(button('return')).toBeDefined();
   expect(content()).toContain(t('setup'));
   expect(content()).not.toContain(t('success'));
+});
+
+
+it.each(['zh-CN', 'en-US', 'ja-JP'])('reports an unverified app area without an implicit retry (%s)', async language => {
+  await i18n.changeLanguage(language);
+  const prepared = response(0);
+  wire.mockResolvedValueOnce({ ...prepared, target: { ...prepared.target, navigation: true, navigation_hints: true, navigation_bot: true, workbench_auto: true } })
+    .mockRejectedValueOnce('autoHostHidden');
+  await mount();
+  await press('alreadyInWorkbench');
+  await press('autoBot');
+  expect(wire).toHaveBeenCalledTimes(2);
+  expect(content()).toContain(t('errors.autoHostHidden'));
+  expect(content()).not.toContain(t('success'));
+  expect(button('return')).toBeUndefined();
+  expect(button('verify')).toBeUndefined();
 });

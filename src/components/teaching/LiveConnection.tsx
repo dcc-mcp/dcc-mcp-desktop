@@ -8,7 +8,7 @@ import { GuideHeading, primary, secondary } from './GuideHeading';
 
 type Session = {
   direct?: boolean;
-  target: { runtime: string; pid: number; hwnd: number; guide_target: boolean; navigation?: boolean; navigation_hints?: boolean; navigation_bot?: boolean } | null;
+  target: { runtime: string; pid: number; hwnd: number; guide_target: boolean; navigation?: boolean; navigation_hints?: boolean; navigation_bot?: boolean; workbench_auto?: boolean } | null;
   state: Snapshot;
   error?: string;
 };
@@ -142,9 +142,14 @@ export default function LiveConnection({ onClose, onSettings, verifyOnly = false
   const preparing = ['loading', 'launching', 'switching'].includes(busy);
   const retry = !!error && (!verifying || error === 'changed') && error !== 'incomplete';
   const action = error === 'notRunning' ? 'launch' : retry ? 'prepare' : away ? 'return' : 'open';
-  const allowAuto = resumeBot ? session?.target?.navigation_bot === true : session?.target?.navigation === true;
+  const allowAuto = resumeBot
+    ? session?.target?.navigation_bot === true && session.target.workbench_auto === true
+    : session?.target?.navigation === true;
   const waitingForBot = resumeBot && away && !botHandoff;
   const phase = done ? 'success' : verifying ? 'verification' : away ? 'private' : 'start';
+  const description = waitingForBot ? 'waitForBot'
+    : resumeBot && away ? 'botHandoff'
+      : resumeBot && phase === 'start' ? (allowAuto ? 'botOnlyInfo' : 'botReadOnly') : phase;
   return <section className="flex min-w-0 flex-col gap-3 text-sm leading-6 text-[var(--dcc-text)]">
     <GuideHeading label={t('badge')} title={t('entry')} />
     {session && <div className="flex flex-col gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3">
@@ -152,7 +157,7 @@ export default function LiveConnection({ onClose, onSettings, verifyOnly = false
         {done ? <CircleCheck size={17} className="text-[var(--dcc-connected)]" /> : <ShieldCheck size={17} />}
         {waitingForBot ? t('locateBot') : t('phase.' + phase)}
       </div>
-      <p>{t(waitingForBot ? 'waitForBot' : resumeBot && phase === 'start' ? 'botOnlyInfo' : phase)}</p>
+      <p>{t(description)}</p>
       {session.target && !away && !verifying && !done && <>
         {!resumeBot && <p className="text-xs leading-5 text-[var(--dcc-secondary)]">{t(session.target.navigation ? 'automatic' : session.target.guide_target ? 'scoped' : 'windowOnly')}</p>}
         <p className="break-words font-mono text-xs text-[var(--dcc-secondary)]">
@@ -161,7 +166,7 @@ export default function LiveConnection({ onClose, onSettings, verifyOnly = false
       </>}
     </div>}
     {away && !waitingForBot && <ol className="list-decimal space-y-1 pl-5">
-      <li>{t('path')}</li><li>{t('setup')}</li><li>{t('save')}</li>
+      {!resumeBot && <li>{t('path')}</li>}<li>{t('setup')}</li><li>{t('save')}</li>
     </ol>}
     {away && !busy && <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--dcc-secondary)]">
       <span>{t('recover')}</span><button type="button" className={secondary} onClick={() => void run('prepare')}>{t('restart')}</button>

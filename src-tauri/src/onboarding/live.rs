@@ -75,6 +75,8 @@ struct Attempt {
     epoch: u64,
     opening: bool,
     direct: bool,
+    #[cfg(windows)]
+    auto_guard: Option<std::os::windows::io::OwnedHandle>,
     armed: bool,
     sealed: bool,
     cleanup_failed: bool,
@@ -114,6 +116,8 @@ impl Attempt {
             epoch,
             opening: false,
             direct: false,
+            #[cfg(windows)]
+            auto_guard: None,
             armed: false,
             sealed: false,
             cleanup_failed: false,
@@ -169,6 +173,10 @@ impl Attempt {
     }
     fn returned(&mut self) -> Result<()> {
         self.step(Input::Checkpoint {})?;
+        #[cfg(windows)]
+        {
+            self.auto_guard = None;
+        }
         self.step(Input::Return {
             target: "client".into(),
         })?;
@@ -798,7 +806,15 @@ pub async fn live_guide<R: tauri::Runtime>(
                 if a.opening || binding.step_id != "open" {
                     return Err("busy");
                 }
-                start.validate(a.target.as_ref().ok_or("changed")?, automatic)?;
+                let target = a.target.as_ref().ok_or("changed")?;
+                start.validate(target, automatic)?;
+                if from_workbench && automatic && !target.workbench_auto {
+                    return Err("profileMismatch");
+                }
+                #[cfg(windows)]
+                if from_workbench && automatic {
+                    a.auto_guard = Some(native_surface::automatic::reserve()?);
+                }
                 a.opening = true;
                 Ok((
                     a.target.clone().ok_or("changed")?,

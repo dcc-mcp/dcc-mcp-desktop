@@ -14,11 +14,13 @@ use std::{
     time::Instant,
 };
 
+mod consent;
 pub(crate) mod diagnostics;
 mod driver;
 mod language;
 mod marker;
 mod paint;
+mod presentation;
 mod selector;
 mod startup;
 mod window;
@@ -31,8 +33,10 @@ enum Mode {
     Bind,
     CanResume,
     ResumeChoice,
+    AutoStart,
     Unconfirmed,
     AreaMissing,
+    AutoMissing,
     AreaAmbiguous,
     AreaExpired,
     AreaCancelled,
@@ -71,6 +75,8 @@ enum Action {
     Refresh,
 }
 enum Update {
+    Arm(Page, tokio::sync::oneshot::Sender<bool>),
+    Present(presentation::Request),
     Select(selector::Prompt),
     Heartbeat(Placement),
     Page(Page),
@@ -125,7 +131,8 @@ pub fn run_if_requested() -> bool {
     } else {
         None
     };
-    let resume_only = !fixture && locale == "--workbench";
+    let auto_start = !fixture && locale == "--open-smart-bot";
+    let resume_only = !fixture && (auto_start || locale == "--workbench");
     let lang = if resume_only {
         let raw = args
             .next()
@@ -164,7 +171,14 @@ pub fn run_if_requested() -> bool {
                     .build()
                     .map_err(|_| "cua")
                     .and_then(|rt| {
-                        rt.block_on(guide(&outgoing, actions, &stop, direct, resume_only))
+                        rt.block_on(guide(
+                            &outgoing,
+                            actions,
+                            &stop,
+                            direct,
+                            resume_only,
+                            auto_start,
+                        ))
                     });
                 let _ = outgoing.send(match result {
                     Ok(()) => Update::Done,
@@ -186,19 +200,34 @@ async fn guide(
     cancel: &AtomicBool,
     direct: Option<Direct>,
     resume_only: bool,
+    auto_start: bool,
 ) -> Result<(), &'static str> {
     let target = startup::resolve(tx, &actions, cancel, direct.is_some() || resume_only).await?;
     // The dedicated selection shortcut cannot silently downgrade to an
     // older provider. The ordinary guide retains its explicit read-only path.
-    if resume_only && !(target.navigation_bot && target.workbench_region) {
+    if resume_only && !(target.navigation_bot && (target.workbench_region || target.workbench_auto))
+    {
         return Err("runtimeMissing");
     }
     let mut attempt = Attempt::new(Some(target.clone()))?;
     if cancel.load(Ordering::Acquire) {
         return Err("interrupted");
     }
-    let (start, automatic) = if let Some(direct) = direct {
+    let (start, automatic) = if auto_start {
+        StartAt::Bot.validate(&target, true)?;
+        if !target.workbench_auto {
+            return Err("profileMismatch");
+        }
+        attempt.auto_guard = Some(native_surface::automatic::reserve()?);
+        // This switch is only used by the dedicated user-launched shortcut.
+        // Render the exact binding before asking for any navigation authority.
+        presentation::arm(tx, Page::auto_binding(&target), cancel).await?;
+        (StartAt::Bot, true)
+    } else if let Some(direct) = direct {
         direct.start.validate(&target, direct.automatic)?;
+        if direct.start == StartAt::Bot && direct.automatic && !target.workbench_auto {
+            return Err("profileMismatch");
+        }
         if !super::direct_target(&target, &direct.expected, &super::DIRECT_CONSUMED) {
             return Err("changed");
         }
@@ -253,14 +282,14 @@ async fn guide(
             StartAt::Bot.validate(&target, false)?;
             tx.send(Update::Page(Page::bot_binding(
                 &target,
-                target.navigation_bot,
+                target.navigation_bot && target.workbench_auto,
             )))
             .map_err(|_| "changed")?;
             (
                 StartAt::Bot,
                 startup::navigation_choice(
                     driver::choice(&actions, cancel).await?,
-                    target.navigation_bot,
+                    target.navigation_bot && target.workbench_auto,
                 )?,
             )
         } else {
@@ -271,6 +300,9 @@ async fn guide(
         }
     };
     start.validate(&target, automatic)?;
+    if automatic && start == StartAt::Bot && attempt.auto_guard.is_none() {
+        attempt.auto_guard = Some(native_surface::automatic::reserve()?);
+    }
     tx.send(Update::Page(Page::step(start.index(), Mode::Tracking)))
         .map_err(|_| "changed")?;
     let placement = native_surface::enter(&SURFACE, &target, true, cancel).await?;
@@ -441,6 +473,13 @@ mod tests {
         target.navigation_hints = true;
         assert_eq!(Page::binding(&target).mode, Mode::CanResume);
         assert_eq!(Page::bot_binding(&target, false).primary, "仅定位");
+        assert_eq!(Page::bot_binding(&target, true).primary, "自动打开机器人");
+        assert_eq!(Page::bot_binding(&target, true).secondary, "仅定位");
+        let waiting = Page::auto_binding(&target);
+        assert_eq!(waiting.mode, Mode::AutoStart);
+        assert_eq!(waiting.primary, "取消");
+        assert!(waiting.secondary.is_empty());
+        assert!(waiting.body.contains("PID=17") && waiting.body.contains("HWND=123"));
         assert!(Page::bot_binding(&target, false).secondary.is_empty());
         let mut attempt = Attempt::new(Some(target)).unwrap();
         attempt.arrived().unwrap();
@@ -450,6 +489,23 @@ mod tests {
         assert_eq!(attempt.runtime.binding().step_id, "workspace");
         assert!(advance(&mut attempt, 1).is_err());
         assert!(attempt.returned().is_err());
+    }
+
+    #[test]
+    fn an_unverified_workbench_host_is_not_a_missing_bot_or_a_grant_refusal() {
+        for lang in [
+            language::Locale::Chinese,
+            language::Locale::English,
+            language::Locale::Japanese,
+        ] {
+            language::set(lang);
+            let hidden = Page::error("autoHostHidden");
+            assert_ne!(hidden.body, Page::error("autoMissing").body);
+            assert_ne!(hidden.body, Page::error("navigationRefused").body);
+            assert_eq!(hidden.mode, Mode::Stopped);
+            assert_eq!(hidden.secondary, "");
+        }
+        language::set(language::Locale::Chinese);
     }
 
     #[test]

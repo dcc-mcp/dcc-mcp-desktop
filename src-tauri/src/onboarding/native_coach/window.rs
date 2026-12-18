@@ -47,12 +47,14 @@ struct View {
     dirty: bool,
     right: bool,
     printed: bool,
+    paint_count: u64,
+    cue_active: bool,
     started: Instant,
 }
 thread_local! {
     static UI:RefCell<View>=RefCell::new(View{
         marker:Marker::default(),pressed:None,redraw_marker:false,page:Page::waiting(),side:"window",offset:76,scale:1.,clicked:None,
-        active:false,shown:false,minimized:false,dirty:true,right:false,printed:false,started:Instant::now()
+        active:false,shown:false,minimized:false,dirty:true,right:false,printed:false,paint_count:0,cue_active:false,started:Instant::now()
     });
 }
 fn trace(event: &str) {
@@ -116,11 +118,16 @@ fn hit(v: &View, l: LPARAM) -> Option<Control> {
         return None;
     }
     if (141..r - 14).contains(&x) && !v.page.primary.is_empty() {
-        return Some(if v.page.mode == Mode::Stopped {
-            Control::Exit
-        } else {
-            Control::Proceed
-        });
+        return Some(
+            if matches!(
+                v.page.mode,
+                Mode::Stopped | Mode::AutoStart | Mode::Navigating
+            ) {
+                Control::Exit
+            } else {
+                Control::Proceed
+            },
+        );
     }
     if (14..134).contains(&x) && !v.page.secondary.is_empty() {
         return Some(Control::Locate);
@@ -243,13 +250,38 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 };
                 Canvas { dc, scale }.bubble(&page, side, offset, marked);
             }
-            EndPaint(hwnd, &ps);
+            // A queued update, covered layout, or unpainted window is not a cue.
+            if EndPaint(hwnd, &ps) != 0
+                && !dc.is_null()
+                && IsWindowVisible(hwnd) != 0
+                && ps.rcPaint.right > ps.rcPaint.left
+                && ps.rcPaint.bottom > ps.rcPaint.top
+            {
+                UI.with(|s| {
+                    let mut v = s.borrow_mut();
+                    v.paint_count = v.paint_count.wrapping_add(1);
+                });
+            }
             if !printed {
                 trace("first paint")
             }
             return 0;
         }
         WM_LBUTTONDOWN => {
+            // Pressing exit invalidates a pending action immediately, even if
+            // the release is later dragged outside the bubble.
+            let cancel_now = UI.with(|s| {
+                let mut v = s.borrow_mut();
+                if hit(&v, l) != Some(Control::Exit) {
+                    return false;
+                }
+                v.cue_active = false;
+                matches!(v.page.mode, Mode::AutoStart | Mode::Navigating)
+            });
+            if cancel_now {
+                PostQuitMessage(0);
+                return 0;
+            }
             begin_drag(hwnd, l);
             return 0;
         }
@@ -259,11 +291,16 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
         WM_DPICHANGED => {
             discard_marker(hwnd);
-            UI.with(|s| s.borrow_mut().side = "window");
+            UI.with(|s| {
+                let mut v = s.borrow_mut();
+                v.side = "window";
+                v.cue_active = false;
+            });
         }
         WM_CANCELMODE | WM_CAPTURECHANGED => {
             UI.with(|s| {
                 let mut v = s.borrow_mut();
+                v.cue_active = false;
                 if v.marker.cancel() {
                     v.redraw_marker = true;
                 }
@@ -304,6 +341,7 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         }
         WM_SHOWWINDOW => {
             if w == 0 {
+                UI.with(|s| s.borrow_mut().cue_active = false);
                 discard_marker(hwnd)
             }
             trace(if w != 0 {
@@ -533,6 +571,89 @@ unsafe fn position(own: HWND, p: Placement, anchor: Option<Rect>) -> Result<bool
     Ok(true)
 }
 
+/// Check the rectangle of our own painted cue, including the arrow. A
+/// passive hint can use spare screen space. An automatic action cannot.
+fn exact_cue(frame: Placement, target: Rect, bubble: Rect, side: &str, tip_y: i32) -> bool {
+    if !coach::contains(frame, bubble) || !coach::contains(frame, target) {
+        return false;
+    }
+    let aligned = match side {
+        "left" => bubble.x >= target.x.saturating_add(target.width),
+        "right" => bubble.x.saturating_add(bubble.width) <= target.x,
+        _ => false,
+    };
+    aligned && (target.y..target.y.saturating_add(target.height)).contains(&tip_y)
+}
+
+unsafe fn render_receipt(
+    own: HWND,
+    frame: Placement,
+    cue: super::native_surface::automatic::Cue,
+) -> Result<u64, &'static str> {
+    use super::native_surface::automatic::Cue;
+    let handle = own as usize as u64;
+    match cue {
+        Cue::Hold(_) | Cue::Offer(..) | Cue::AwaitOffer(..) | Cue::CloseOffer(_) => {
+            return Err("protocol")
+        }
+        Cue::Point(rect) => {
+            let old = UI.with(|s| {
+                let mut v = s.borrow_mut();
+                v.cue_active = false;
+                v.page = Page::step(1, Mode::Navigating);
+                diagnostics::page(&v.page);
+                v.paint_count
+            });
+            if !position(own, frame, Some(rect)).map_err(|_| "cueUnavailable")?
+                || IsWindowVisible(own) == 0
+                || IsIconic(own) != 0
+            {
+                return Err("cueUnavailable");
+            }
+            let mut bounds = RECT::default();
+            if GetWindowRect(own, &mut bounds) == 0 {
+                return Err("cueUnavailable");
+            }
+            let bubble = Rect {
+                x: bounds.left,
+                y: bounds.top,
+                width: bounds.right.saturating_sub(bounds.left),
+                height: bounds.bottom.saturating_sub(bounds.top),
+            };
+            let painted = UI.with(|s| {
+                let mut v = s.borrow_mut();
+                let tip_y = bubble.y.saturating_add(px(v.offset, v.scale));
+                v.cue_active = v.paint_count != old
+                    && exact_cue(frame, rect, bubble, v.side, tip_y)
+                    && v.pressed.is_none()
+                    && v.page.mode == Mode::Navigating;
+                v.cue_active
+            });
+            if !painted {
+                return Err("cueUnavailable");
+            }
+        }
+        Cue::Clear | Cue::Withdraw(_) => {
+            if let Cue::Withdraw(expected) = cue {
+                if expected != handle
+                    || IsWindowVisible(own) == 0
+                    || IsIconic(own) != 0
+                    || !UI.with(|s| s.borrow().cue_active)
+                {
+                    return Err("cueUnavailable");
+                }
+            }
+            UI.with(|s| s.borrow_mut().cue_active = false);
+            discard_marker(own);
+            ShowWindow(own, SW_HIDE);
+            if IsWindowVisible(own) != 0 {
+                return Err("cueUnavailable");
+            }
+        }
+    }
+    Ok(handle)
+}
+
 unsafe fn standalone(own: HWND) -> Result<(), ()> {
     let area = area(RECT::default()).ok_or(())?;
     let scale = dpi(own);
@@ -685,6 +806,9 @@ pub(super) fn run(
         let mut attached = false;
         let mut owner = None;
         let mut selector: Option<super::selector::Overlay> = None;
+        let mut proposal: Option<super::consent::Overlay> = None;
+        let mut proposal_error: Option<&'static str> = None;
+        let mut expired_button = None;
         let mut last = Instant::now();
         let mut stale = false;
         let mut closed = false;
@@ -713,6 +837,17 @@ pub(super) fn run(
                 if let Some((p, mark)) = redraw {
                     if attached && !stale && last.elapsed() <= Duration::from_millis(900) {
                         position(own, p, mark)?;
+                    }
+                }
+                if let Some(active) = proposal.as_mut() {
+                    if let Err(code) = active.tick() {
+                        if code == "autoExpired" {
+                            // Remember only that this HWND has already gone.
+                            // This cannot stand in for the provider's receipt.
+                            expired_button = Some(active.hwnd());
+                        }
+                        proposal_error = Some(code);
+                        proposal = None;
                     }
                 }
                 if let Some(active) = selector.as_mut() {
@@ -761,8 +896,90 @@ pub(super) fn run(
                 }
                 for event in events.try_iter() {
                     match event {
+                        Update::Arm(page, reply) => {
+                            if attached || page.mode != Mode::AutoStart || reply.is_closed() {
+                                let _ = reply.send(false);
+                                continue;
+                            }
+                            diagnostics::page(&page);
+                            let before = UI.with(|s| {
+                                let mut v = s.borrow_mut();
+                                v.page = page;
+                                v.paint_count
+                            });
+                            standalone(own)?;
+                            let ready = IsWindowVisible(own) != 0
+                                && IsIconic(own) == 0
+                                && UI.with(|s| s.borrow().paint_count != before);
+                            let _ = reply.send(ready);
+                        }
+                        Update::Present(request) => {
+                            let result = if !attached
+                                || owner != Some(request.owner)
+                                || selector.is_some()
+                                || cancel.load(Ordering::Acquire)
+                                || request.reply.is_closed()
+                            {
+                                Err("interrupted")
+                            } else {
+                                use super::native_surface::automatic::Cue;
+                                match request.cue {
+                                    Cue::Offer(area, deadline)
+                                        if proposal.is_none() && proposal_error.is_none() =>
+                                    {
+                                        discard_marker(own);
+                                        ShowWindow(own, SW_HIDE);
+                                        super::consent::Overlay::show(
+                                            request.owner,
+                                            request.frame,
+                                            area,
+                                            deadline,
+                                        )
+                                        .and_then(
+                                            |overlay| {
+                                                let handle = overlay.hwnd();
+                                                if handle == 0
+                                                    || handle == request.owner
+                                                    || handle == own as usize as u64
+                                                {
+                                                    return Err("cueUnavailable");
+                                                }
+                                                proposal = Some(overlay);
+                                                Ok(handle)
+                                            },
+                                        )
+                                    }
+                                    Cue::CloseOffer(expected) => {
+                                        let old = proposal.take();
+                                        let exact =
+                                            old.as_ref().is_some_and(|a| a.hwnd() == expected);
+                                        drop(old);
+                                        if exact
+                                            || (proposal_error == Some("autoExpired")
+                                                && expired_button.take() == Some(expected))
+                                        {
+                                            proposal_error = None;
+                                            Ok(expected)
+                                        } else {
+                                            Err(proposal_error.take().unwrap_or("cueUnavailable"))
+                                        }
+                                    }
+                                    _ if proposal.is_some() || proposal_error.is_some() => {
+                                        Err("interrupted")
+                                    }
+                                    other => render_receipt(own, request.frame, other),
+                                }
+                            };
+                            last = Instant::now();
+                            stale = false;
+                            let _ = request.reply.send(result);
+                        }
                         Update::Select(prompt) => {
-                            if !attached || owner != Some(prompt.owner) || selector.is_some() {
+                            if !attached
+                                || owner != Some(prompt.owner)
+                                || selector.is_some()
+                                || proposal.is_some()
+                            {
                                 return Err(());
                             }
                             discard_marker(own);
@@ -797,6 +1014,7 @@ pub(super) fn run(
                             attached = true;
                         }
                         Update::Frame(Some(p), rect) => {
+                            proposal = None;
                             if let Some(mut active) = selector.take() {
                                 active.abort()
                             }
@@ -822,6 +1040,7 @@ pub(super) fn run(
                             }
                         }
                         Update::Frame(None, _) => {
+                            proposal = None;
                             if let Some(mut active) = selector.take() {
                                 active.abort()
                             }
@@ -836,6 +1055,8 @@ pub(super) fn run(
                             if stale
                                 && attached
                                 && selector.is_none()
+                                && proposal.is_none()
+                                && proposal_error.is_none()
                                 && UI.with(|s| s.borrow().page.mode != Mode::AreaChoosing)
                             {
                                 UI.with(|s| {
@@ -856,6 +1077,7 @@ pub(super) fn run(
                             return Ok(());
                         }
                         Update::Detached(page) => {
+                            proposal = None;
                             if let Some(mut active) = selector.take() {
                                 active.abort()
                             }
@@ -868,6 +1090,7 @@ pub(super) fn run(
                             standalone(own)?;
                         }
                         Update::Finished(reason) => {
+                            proposal = None;
                             if let Some(mut active) = selector.take() {
                                 active.abort()
                             }
@@ -887,6 +1110,9 @@ pub(super) fn run(
                 if !closed && attached && !stale && last.elapsed() > Duration::from_millis(900) {
                     discard_marker(own);
                     diagnostics::record(Stage::Stale);
+                    if proposal.take().is_some() {
+                        proposal_error = Some("changed")
+                    }
                     if let Some(mut active) = selector.take() {
                         active.abort()
                     }
@@ -900,6 +1126,7 @@ pub(super) fn run(
             diagnostics::record(Stage::Cancelled);
         }
         cancel.store(true, Ordering::Release);
+        drop(proposal);
         if let Some(mut active) = selector.take() {
             active.abort()
         }
@@ -919,4 +1146,72 @@ pub(super) fn run(
         }
         result
     }
+}
+
+#[test]
+fn automatic_cues_cannot_cover_the_target_leave_the_host_or_point_elsewhere() {
+    let frame = Placement {
+        x: -780,
+        y: 120,
+        width: 1260,
+        height: 840,
+        scale: 1.5,
+        generation: Some([9; 32]),
+    };
+    let target = Rect {
+        x: -160,
+        y: 300,
+        width: 100,
+        height: 68,
+    };
+    let bubble = Rect {
+        x: -39,
+        y: 220,
+        width: 432,
+        height: 228,
+    };
+    assert!(exact_cue(frame, target, bubble, "left", 334));
+    assert!(exact_cue(
+        frame,
+        target,
+        Rect { x: -620, ..bubble },
+        "right",
+        334
+    ));
+    assert!(!exact_cue(frame, target, bubble, "window", 334));
+    assert!(!exact_cue(frame, target, bubble, "right", 334));
+    assert!(!exact_cue(frame, target, bubble, "left", 368));
+    assert!(!exact_cue(
+        frame,
+        target,
+        Rect { x: -90, ..bubble },
+        "left",
+        334
+    ));
+    assert!(!exact_cue(
+        frame,
+        target,
+        Rect { x: 170, ..bubble },
+        "left",
+        334
+    ));
+}
+
+#[test]
+fn automatic_prompt_cancel_is_never_a_proceed_command() {
+    UI.with(|s| {
+        let mut v = s.borrow_mut();
+        let page = v.page.clone();
+        for mode in [Mode::AutoStart, Mode::Navigating] {
+            v.page = if mode == Mode::AutoStart {
+                Page::auto_binding(&super::native_surface::NativeTarget::fixture())
+            } else {
+                Page::step(1, mode)
+            };
+            assert!(!v.page.primary.is_empty());
+            assert!(hit(&v, (125 << 16) | 200) == Some(Control::Exit));
+            assert!(hit(&v, (18 << 16) | 265) == Some(Control::Exit));
+        }
+        v.page = page;
+    });
 }

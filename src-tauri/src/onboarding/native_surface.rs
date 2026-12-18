@@ -1,5 +1,7 @@
 //! A bounded, exact-window DCC-CUA transport. No pixels, UI trees, text input or selectors.
 #[cfg(windows)]
+pub(crate) mod automatic;
+#[cfg(windows)]
 pub(crate) mod region;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -53,6 +55,9 @@ pub struct NativeTarget {
     pub navigation_hints: bool,
     pub navigation_bot: bool,
     pub workbench_region: bool,
+    pub workbench_auto: bool,
+    #[serde(skip)]
+    pub workbench_auto_consent: bool,
     #[serde(skip)]
     birth: u64,
     #[serde(skip)]
@@ -323,6 +328,16 @@ pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
         runtime,
         guide_target,
         navigation,
+        workbench_auto_consent: navigation
+            && manifest
+                .pointer("/host/capabilities")
+                .and_then(Value::as_array)
+                .is_some_and(|items| items.iter().any(|i| i == "workbench_auto_consent_v1")),
+        workbench_auto: navigation
+            && manifest
+                .pointer("/host/capabilities")
+                .and_then(Value::as_array)
+                .is_some_and(|items| items.iter().any(|i| i == "workbench_auto_v1")),
         workbench_region: navigation
             && manifest
                 .pointer("/host/capabilities")
@@ -382,6 +397,8 @@ pub(super) async fn local_fixture(hwnd: u64) -> Result<NativeTarget> {
         navigation_hints: false,
         navigation_bot: false,
         workbench_region: false,
+        workbench_auto: false,
+        workbench_auto_consent: false,
         foreground_at_discovery: false,
     })
 }
@@ -467,6 +484,38 @@ struct Connection {
     seq: u32,
 }
 
+// On Windows a minimized owner can still be reported as foreground
+// during the transition. Activation alone cannot restore that state.
+fn focus_operation(state: &Value) -> Option<&'static str> {
+    if state["minimized"] == true {
+        Some("restore_activate")
+    } else if state["foreground"] != true {
+        Some("activate")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn minimized_foreground_hosts_still_need_one_restore() {
+    assert_eq!(
+        focus_operation(&json!({"foreground":true,"minimized":true})),
+        Some("restore_activate")
+    );
+    assert_eq!(
+        focus_operation(&json!({"foreground":false,"minimized":true})),
+        Some("restore_activate")
+    );
+    assert_eq!(
+        focus_operation(&json!({"foreground":false,"minimized":false})),
+        Some("activate")
+    );
+    assert_eq!(
+        focus_operation(&json!({"foreground":true,"minimized":false})),
+        None
+    );
+}
+
 impl Connection {
     fn new(target: &NativeTarget) -> Result<Self> {
         let mut child = command(&target.provider.binary)
@@ -493,7 +542,12 @@ impl Connection {
         let is_guide = name == "dcc_cua_task_call"
             && matches!(
                 args["method"].as_str(),
-                Some("guide_target" | "navigation_observe" | "workbench_region_locate")
+                Some(
+                    "guide_target"
+                        | "navigation_observe"
+                        | "workbench_region_locate"
+                        | "workbench_auto_observe"
+                )
             );
         self.seq += 1;
         let mut line = json!({"id":self.seq,"name":name,"arguments":args}).to_string();
@@ -549,15 +603,10 @@ impl Connection {
         if prior.is_some_and(|p| p.generation != Some(generation)) {
             return Err("changed");
         }
-        let operation = if before["minimized"] == true {
-            "restore_activate"
-        } else {
-            "activate"
-        };
         if cancelled.load(Ordering::Acquire) {
             return Err("changed");
         }
-        if before["foreground"] != true {
+        if let Some(operation) = focus_operation(&before) {
             self.call(
                 "dcc_cua_task_call",
                 json!({"task_id":id,"method":"change_window_state",
@@ -1275,6 +1324,8 @@ impl NativeTarget {
             navigation_hints: false,
             navigation_bot: false,
             workbench_region: false,
+            workbench_auto: false,
+            workbench_auto_consent: false,
             provider: Arc::new(Provider {
                 binary: PathBuf::new(),
                 _image: None,
