@@ -1,6 +1,13 @@
 //! Only the embedded service may supply the minimal list and correlate an existing connection.
 //! No installation discovery, credential APIs, reconnect, new subscriptions, or message endpoints.
-use crate::cuemesh_host::{hosted_bearer_for_loopback_url, hosted_loopback_endpoint};
+#[cfg(test)]
+mod loopback_tests;
+
+use crate::cuemesh_host::hosted_bearer_for_loopback_url;
+#[cfg(not(test))]
+use crate::cuemesh_host::hosted_loopback_endpoint;
+#[cfg(test)]
+use loopback_tests::hosted_loopback_endpoint;
 use reqwest::{Client, RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
