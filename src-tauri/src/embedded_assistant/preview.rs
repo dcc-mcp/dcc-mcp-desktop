@@ -113,7 +113,7 @@ fn open_window(
     if !app.manage(Arc::clone(&preview)) {
         return Err("The preview window has already been configured".into());
     }
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::CustomProtocol(url))
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::CustomProtocol(url))
         .use_https_scheme(true)
         .devtools(false)
         .title("DCC Buddy Preview")
@@ -124,8 +124,21 @@ fn open_window(
                 && url.fragment().is_none()
                 && url.as_str().parse().is_ok_and(|uri| preview_uri(&uri))
         })
-        .on_new_window(|_, _| NewWindowResponse::Deny)
-        .build();
+        .on_new_window(|_, _| NewWindowResponse::Deny);
+    #[cfg(windows)]
+    let builder = if let Some(args) = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|win| win.label == "main")
+        .and_then(|win| win.additional_browser_args.as_deref())
+    {
+        builder.additional_browser_args(args)
+    } else {
+        builder
+    };
+    let window = builder.build();
     let window = window
         .inspect_err(|_| preview.closed.store(true, Ordering::Release))
         .map_err(|error| error.to_string())?;

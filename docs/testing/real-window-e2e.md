@@ -29,7 +29,7 @@ just test-ui-e2e .ui-e2e-output
 
 ### Windows (`x86_64-pc-windows-msvc`) — Live WebView2 CDP Bridge on Port `9333`
 
-The Windows desktop build exposes a gated WebView2 remote debugging bridge on **`http://127.0.0.1:9333`** (`src-tauri/src/debug_bridge.rs`, `CDP_PORT = 9333`). Debug builds enable it automatically; release builds can enable the WebView2 policy key for automation runs.
+The Windows desktop build exposes a gated WebView2 remote debugging bridge on **`http://127.0.0.1:9333`** (`src-tauri/src/debug_bridge.rs`, `CDP_PORT = 9333`, injected directly into Tauri's `WindowConfig.additional_browser_args` in `src-tauri/src/window_frame.rs`). Debug builds enable it automatically (overridable via `DCC_MCP_CDP_PORT` or disabled with `DCC_MCP_CDP_PORT=0`); release builds keep it disabled unless explicitly enabled via Settings or `DCC_MCP_CDP_PORT`. Automated runs also set `DCC_MCP_DESKTOP_ISOLATED=1` so the desktop shell boots with an isolated temporary WebView2 profile and never interferes with an existing user session.
 
 ```bash
 # Launch an isolated real CueMesh instance + isolated temp data directory +

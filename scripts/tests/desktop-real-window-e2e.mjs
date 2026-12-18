@@ -27,8 +27,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
-const CDP_PORT = 9333;
-const CDP_ENDPOINT = `http://127.0.0.1:${CDP_PORT}`;
+const DEFAULT_CDP_PORT = 9333;
 
 function parseArgs(argv) {
   const opts = {
@@ -36,12 +35,14 @@ function parseArgs(argv) {
     cuemesh: null,
     outDir: path.join(REPO_ROOT, '.real-window-e2e'),
     timeoutSec: 45,
+    cdpPort: DEFAULT_CDP_PORT,
   };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--desktop' && argv[i + 1]) opts.desktop = path.resolve(argv[++i]);
     else if (argv[i] === '--cuemesh' && argv[i + 1]) opts.cuemesh = path.resolve(argv[++i]);
     else if (argv[i] === '--out' && argv[i + 1]) opts.outDir = path.resolve(argv[++i]);
     else if (argv[i] === '--timeout' && argv[i + 1]) opts.timeoutSec = Number(argv[++i]) || 45;
+    else if (argv[i] === '--cdp-port' && argv[i + 1]) opts.cdpPort = Number(argv[++i]) || DEFAULT_CDP_PORT;
   }
   return opts;
 }
@@ -82,7 +83,7 @@ async function waitForHttpOk(url, timeoutMs, label) {
  * Ensure the Windows WebView2 per-executable CDP policy key is set for `exeName` so both
  * debug and release desktop executables expose `--remote-debugging-port=9333`.
  */
-function ensureWindowsCdpPolicy(exePath) {
+function ensureWindowsCdpPolicy(exePath, cdpPort) {
   if (process.platform !== 'win32') return () => {};
   const exeName = path.basename(exePath);
   const regKey = 'HKCU\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
@@ -104,7 +105,7 @@ function ensureWindowsCdpPolicy(exePath) {
 
   execFileSync(
     'reg',
-    ['add', regKey, '/v', exeName, '/t', 'REG_SZ', '/d', `--remote-debugging-port=${CDP_PORT}`, '/f'],
+    ['add', regKey, '/v', exeName, '/t', 'REG_SZ', '/d', `--remote-debugging-port=${cdpPort}`, '/f'],
     { stdio: 'ignore' },
   );
 
@@ -175,15 +176,26 @@ async function main() {
     path.join(REPO_ROOT, 'src-tauri', 'binaries', 'cuemesh-x86_64-pc-windows-msvc.exe'),
   ]);
 
+  const cdpEndpoint = `http://127.0.0.1:${opts.cdpPort}`;
   fs.mkdirSync(opts.outDir, { recursive: true });
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dcc-real-window-e2e-'));
-  const restorePolicy = ensureWindowsCdpPolicy(desktopBin);
+  const startupLogPath = path.join(opts.outDir, 'desktop-startup.log');
+  const restorePolicy = ensureWindowsCdpPolicy(desktopBin, opts.cdpPort);
 
   let cuemeshProc = null;
   let desktopProc = null;
   let cuemeshOrigin = null;
+  const stderrChunks = [];
 
   try {
+    const gatewayPort = await getFreePort();
+    const buddyPort = await getFreePort();
+    const embeddedCuePort = await getFreePort();
+    const registryDir = path.join(tempHome, 'registry');
+    const cueHome = path.join(tempHome, 'cuemesh-home');
+    fs.mkdirSync(registryDir, { recursive: true });
+    fs.mkdirSync(cueHome, { recursive: true });
+
     if (cuemeshBin) {
       const cmPort = await getFreePort();
       const cmDataDir = path.join(tempHome, 'cuemesh-data');
@@ -199,34 +211,74 @@ async function main() {
       );
       await waitForHttpOk(`${cuemeshOrigin}/health`, 20000, 'isolated CueMesh server');
       console.log(`  READY  Isolated CueMesh process on ${cuemeshOrigin}`);
+    } else {
+      cuemeshOrigin = `http://127.0.0.1:${embeddedCuePort}`;
     }
 
+    const runToken = path.basename(tempHome);
+    const buddyPipe = `\\\\.\\pipe\\agent-buddy-e2e-${runToken}`;
     const desktopEnv = {
       ...process.env,
+      DCC_MCP_DESKTOP_ISOLATED: '1',
+      DCC_MCP_CDP_PORT: String(opts.cdpPort),
+      DCC_MCP_DESKTOP_STARTUP_LOG: startupLogPath,
       DCC_BUDDY_HOME: tempHome,
       DCC_BUDDY_DATA_DIR: tempHome,
-      ...(cuemeshOrigin ? { CUEMESH_URL: cuemeshOrigin } : {}),
+      DCC_MCP_GATEWAY_PORT: String(gatewayPort),
+      DCC_MCP_REMOTE_PORT: '0',
+      DCC_MCP_REGISTRY_DIR: registryDir,
+      DCC_MCP_GATEWAY_ADMIN_DB: path.join(tempHome, 'gateway-admin.sqlite'),
+      AGENT_BUDDY_ENDPOINT: buddyPipe,
+      AGENT_BUDDY_HTTP_ADDR: `127.0.0.1:${buddyPort}`,
+      DCC_BUDDY_ENDPOINT: buddyPipe,
+      DCC_BUDDY_HTTP_ADDR: `127.0.0.1:${buddyPort}`,
+      DCC_BUDDY_CUEMESH_PORT: String(embeddedCuePort),
+      CUEMESH_HOME: cueHome,
+      CUEMESH_AUTO_UPGRADE: 'off',
+      ...(cuemeshBin ? { CUEMESH_URL: cuemeshOrigin } : {}),
     };
 
     desktopProc = spawn(desktopBin, [], {
+      cwd: path.dirname(desktopBin),
       env: desktopEnv,
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    desktopProc.stderr?.on('data', (chunk) => {
+      if (stderrChunks.length < 64) stderrChunks.push(chunk.toString('utf8'));
     });
 
-    await waitForHttpOk(
-      `${CDP_ENDPOINT}/json/list`,
-      opts.timeoutSec * 1000,
-      'Desktop WebView2 CDP debug bridge (port 9333)',
-    );
-    console.log(`  READY  Real desktop window WebView2 CDP bridge at ${CDP_ENDPOINT}`);
+    try {
+      await waitForHttpOk(
+        `${cdpEndpoint}/json/list`,
+        opts.timeoutSec * 1000,
+        `Desktop WebView2 CDP debug bridge (port ${opts.cdpPort})`,
+      );
+    } catch (waitErr) {
+      const startupLog = fs.existsSync(startupLogPath) ? fs.readFileSync(startupLogPath, 'utf8') : '(no startup log)';
+      const stderrText = stderrChunks.join('').trim() || '(empty stderr)';
+      console.error(`  DIAG  desktop exited=${desktopProc.exitCode} pid=${desktopProc.pid}`);
+      console.error(`  DIAG  startup log:\n${startupLog}`);
+      console.error(`  DIAG  stderr:\n${stderrText}`);
+      throw waitErr;
+    }
+    console.log(`  READY  Real desktop window WebView2 CDP bridge at ${cdpEndpoint}`);
 
-    const uiE2eArgs = ['--cdp', CDP_ENDPOINT, '--out', path.join(opts.outDir, 'ui-e2e')];
+    if (!cuemeshBin) {
+      await waitForHttpOk(
+        `${cuemeshOrigin}/api/v1/daemon/status`,
+        25000,
+        `embedded in-process CueMesh server (${cuemeshOrigin})`,
+      );
+      console.log(`  READY  Embedded in-process CueMesh server on ${cuemeshOrigin}`);
+    }
+
+    const uiE2eArgs = ['--cdp', cdpEndpoint, '--out', path.join(opts.outDir, 'ui-e2e')];
     if (cuemeshOrigin) uiE2eArgs.push('--cuemesh-origin', cuemeshOrigin);
     await runNodeScript(path.join(REPO_ROOT, 'scripts', 'tests', 'ui-e2e-automation.mjs'), uiE2eArgs);
 
     await runNodeScript(path.join(REPO_ROOT, 'scripts', 'tests', 'desktop-e2e-scenarios.mjs'), [
       '--cdp',
-      CDP_ENDPOINT,
+      cdpEndpoint,
       '--out',
       path.join(opts.outDir, 'scenarios'),
     ]);
@@ -238,7 +290,7 @@ async function main() {
           passed: true,
           desktopBin,
           cuemeshOrigin: cuemeshOrigin || 'embedded-desktop-cuemesh',
-          cdpEndpoint: CDP_ENDPOINT,
+          cdpEndpoint,
           finishedAt: new Date().toISOString(),
         },
         null,

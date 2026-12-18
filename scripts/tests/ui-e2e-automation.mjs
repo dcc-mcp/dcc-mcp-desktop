@@ -704,8 +704,21 @@ async function runSuite() {
       );
       if (opts.cuemeshOrigin) {
         await record('5. Real CueMesh backend reachability from live desktop session', async () => {
-          const resp = await fetch(`${opts.cuemeshOrigin.replace(/\/$/, '')}/health`);
-          assert.equal(resp.ok, true, `Isolated CueMesh health check failed: HTTP ${resp.status}`);
+          const base = opts.cuemeshOrigin.replace(/\/$/, '');
+          let okStatus = 0;
+          for (const endpoint of ['/api/v1/daemon/status', '/api/v1/health', '/health']) {
+            try {
+              const resp = await fetch(`${base}${endpoint}`);
+              if (resp.ok) {
+                okStatus = resp.status;
+                break;
+              }
+              okStatus = resp.status;
+            } catch {
+              // try next health endpoint
+            }
+          }
+          assert.equal(okStatus, 200, `Isolated CueMesh health check failed on ${base}: HTTP ${okStatus}`);
         });
       } else {
         recordSkipped(

@@ -298,7 +298,8 @@ fn run() {
         // SAFETY: called during single-threaded startup before Tauri/Tokio spawns worker threads.
         unsafe { std::env::set_var("DCC_MCP_DESKTOP_VERSION", env!("CARGO_PKG_VERSION")) };
     }
-    window_frame::configure_debug_cdp();
+    #[cfg(windows)]
+    window_frame::configure_debug_cdp(&mut context);
     let _ = window_frame::ensure_windows_headless_console();
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
         desktop_lifecycle::SingleInstanceBootstrap::Primary(state) => state,
