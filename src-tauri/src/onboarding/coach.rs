@@ -144,7 +144,12 @@ pub fn place<R: tauri::Runtime>(
         })
         .max_by_key(|area| monitor_score(*area, anchor))
         .ok_or("coach")?;
-    let (x, y, side) = location(area, anchor);
+    // A fixed-size WebView cannot use the compact native scale. Hide it
+    // before failing so its previous rectangle cannot cover the new target.
+    let Some((x, y, side, _)) = location(area, anchor, false) else {
+        window.hide().map_err(|_| "coach")?;
+        return Err("coach");
+    };
     window
         .set_position(PhysicalPosition::new(x, y))
         .map_err(|_| "coach")?;
@@ -207,43 +212,202 @@ fn anchor_monitor_wins_over_larger_intersection() {
     };
     assert!(monitor_score(left, Some(r)) > monitor_score(right, Some(r)));
     assert!(monitor_score(right, None) > monitor_score(left, None));
-    let (x, _, side) = location(left, Some(r));
+    let (x, _, side, _) = location(left, Some(r), true).unwrap();
     assert_eq!(side, "left");
     assert_eq!(x, -870 + 98 + 28);
 }
 
-// All inputs are physical desktop pixels, including monitors left of the primary.
-pub(super) fn location(p: Placement, anchor: Option<Rect>) -> (i32, i32, &'static str) {
-    let gap = (14. * p.scale) as i32;
-    let width = (WIDTH * p.scale).ceil() as i32;
-    let height = (HEIGHT * p.scale).ceil() as i32;
-    let right = p.x.saturating_add((p.width - width - gap).max(0));
-    let bottom = p.y.saturating_add((p.height - height - gap).max(0));
-    if let Some(r) = anchor {
-        let end = r.x.saturating_add(r.width);
-        let base = r.y.saturating_add(r.height);
-        if r.x >= p.x
-            && r.y >= p.y
-            && end <= p.x.saturating_add(p.width)
-            && base <= p.y.saturating_add(p.height)
+/// Place the entire bubble in the allowed physical work area. No position
+/// means the renderer must hide the old bubble, never clamp it over the target.
+/// Only the native renderer can scale its drawing and hit tests together.
+pub(super) fn location(
+    p: Placement,
+    anchor: Option<Rect>,
+    compact: bool,
+) -> Option<(i32, i32, &'static str, f64)> {
+    if !p.scale.is_finite() || p.scale <= 0. || p.width <= 0 || p.height <= 0 {
+        return None;
+    }
+    let right = p.x.checked_add(p.width)?;
+    let bottom = p.y.checked_add(p.height)?;
+    let fit = |scale: f64| {
+        let gap = (14. * scale).round() as i32;
+        let width = (WIDTH * scale).ceil() as i32;
+        let height = (HEIGHT * scale).ceil() as i32;
+        let max_x = right.checked_sub(width)?;
+        let max_y = bottom.checked_sub(height)?;
+        if max_x < p.x || max_y < p.y {
+            return None;
+        }
+        let edge = || {
+            Some((
+                max_x.saturating_sub(gap).max(p.x),
+                max_y.saturating_sub(gap).max(p.y),
+                "window",
+                scale,
+            ))
+        };
+        let Some(r) = anchor else { return edge() };
+        if r.width <= 0 || r.height <= 0 {
+            return None;
+        }
+        let end = r.x.checked_add(r.width)?;
+        let base = r.y.checked_add(r.height)?;
+        if end <= p.x || r.x >= right || base <= p.y || r.y >= bottom {
+            return edge();
+        }
+        // A straddling target still excludes its visible part. Do not point
+        // at a centre on a different monitor.
+        let center_x = r.x + r.width / 2;
+        let center_y = r.y + r.height / 2;
+        let points_here = (p.x..right).contains(&center_x) && (p.y..bottom).contains(&center_y);
+        let y = center_y.saturating_sub(height / 2).clamp(p.y, max_y);
+        if let Some(x) = end.checked_add(gap).filter(|x| *x <= max_x) {
+            return Some((x, y, if points_here { "left" } else { "window" }, scale));
+        }
+        if let Some(x) =
+            r.x.checked_sub(gap)?
+                .checked_sub(width)
+                .filter(|x| *x >= p.x)
         {
-            let y =
-                r.y.saturating_add(r.height / 2)
-                    .saturating_sub(height / 2)
-                    .clamp(p.y, bottom);
-            if end.saturating_add(gap) <= right {
-                return (end + gap, y, "left");
-            }
-            if r.x.saturating_sub(gap + width) >= p.x {
-                return (r.x - gap - width, y, "right");
-            }
-            if base.saturating_add(gap) <= bottom {
-                return (right, base + gap, "window");
-            }
-            if r.y.saturating_sub(gap + height) >= p.y {
-                return (right, r.y - gap - height, "window");
+            return Some((x, y, if points_here { "right" } else { "window" }, scale));
+        }
+        // The current renderer only draws side arrows. Vertical positions
+        // therefore use the existing non-directional presentation.
+        let x = center_x.saturating_sub(width / 2).clamp(p.x, max_x);
+        if let Some(y) = base.checked_add(gap).filter(|y| *y <= max_y) {
+            return Some((x, y, "window", scale));
+        }
+        let y = r.y.checked_sub(gap)?.checked_sub(height)?;
+        (y >= p.y).then_some((x, y, "window", scale))
+    };
+    if let Some(full) = fit(p.scale) {
+        return Some(full);
+    }
+    if !compact || anchor.is_none() {
+        return None;
+    }
+    // Preserve at least 70% of the requested DPI and never go below 100%.
+    // Limit to a small, deterministic set of sizes without mutating host DPI.
+    (1..=6).find_map(|step| {
+        let scale = p.scale * (1. - step as f64 * 0.05);
+        fit(scale.max(1.).min(p.scale))
+    })
+}
+
+#[cfg(test)]
+mod placement_tests {
+    use super::*;
+
+    fn area(width: i32, height: i32, scale: f64) -> Placement {
+        Placement {
+            x: -width,
+            y: -300,
+            width,
+            height,
+            scale,
+            generation: Some([7; 32]),
+        }
+    }
+
+    fn panel(p: Placement, r: Rect) -> (Rect, &'static str, f64) {
+        let (x, y, side, scale) = location(p, Some(r), true).unwrap();
+        let rect = Rect {
+            x,
+            y,
+            width: (WIDTH * scale).ceil() as i32,
+            height: (HEIGHT * scale).ceil() as i32,
+        };
+        assert!(contains(p, rect));
+        assert!(
+            rect.x + rect.width <= r.x
+                || rect.y + rect.height <= r.y
+                || rect.x >= r.x + r.width
+                || rect.y >= r.y + r.height
+        );
+        assert!(scale >= 1. && scale <= p.scale);
+        (rect, side, scale)
+    }
+
+    #[test]
+    fn small_work_areas_never_reuse_the_corner_under_a_centered_target() {
+        for (width, height) in [
+            (1280, 720),
+            (1366, 768),
+            (1440, 900),
+            (1920, 1080),
+            (2560, 1440),
+            (3840, 2160),
+        ] {
+            for scale in [1., 1.25, 1.5, 1.75, 2., 2.5] {
+                let mut p = area(width, height - (40. * scale) as i32, scale);
+                for origin in [-width, 0] {
+                    p.x = origin;
+                    for host_width in [width, (380. * scale) as i32] {
+                        let w = (64. * scale).round() as i32;
+                        let h = (26. * scale).round() as i32;
+                        for x in [0, (host_width - w) / 2, host_width - w] {
+                            for y in [0, (p.height - h) / 2, p.height - h] {
+                                panel(
+                                    p,
+                                    Rect {
+                                        x: p.x + x,
+                                        y: p.y + y,
+                                        width: w,
+                                        height: h,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-    (right, bottom, "window")
+
+    #[test]
+    fn prefer_full_size_then_shrink_or_decline_an_impossible_layout() {
+        let p = area(1280, 620, 2.5);
+        let r = Rect {
+            x: -720,
+            y: -23,
+            width: 160,
+            height: 65,
+        };
+        assert!(location(p, Some(r), false).is_none());
+        let (_, side, scale) = panel(p, r);
+        assert!(scale < p.scale && scale >= 1.75);
+        assert_eq!(side, "left");
+        let p = area(550, 800, 1.);
+        for (dy, above) in [(0, false), (780, true)] {
+            let r = Rect {
+                x: -331,
+                y: p.y + dy,
+                width: 106,
+                height: 20,
+            };
+            let (b, side, scale) = panel(p, r);
+            assert_eq!((side, scale), ("window", 1.));
+            assert_eq!(b.y < r.y, above);
+        }
+        assert!(location(
+            p,
+            Some(Rect {
+                x: p.x,
+                y: p.y,
+                width: p.width,
+                height: p.height
+            }),
+            true
+        )
+        .is_none());
+        assert!(location(area(260, 120, 1.), None, true).is_none());
+        let r = Rect {
+            x: -40,
+            y: -215,
+            width: 120,
+            height: 60,
+        };
+        assert_eq!(panel(p, r).1, "window");
+    }
 }

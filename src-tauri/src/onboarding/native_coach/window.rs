@@ -424,7 +424,13 @@ unsafe fn area(r: RECT) -> Option<RECT> {
         .then_some(m.rcWork)
 }
 
-unsafe fn position(own: HWND, p: Placement, anchor: Option<Rect>) -> Result<(), ()> {
+/// True only when a safe rectangle was actually assigned to the bubble.
+unsafe fn position(own: HWND, p: Placement, anchor: Option<Rect>) -> Result<bool, ()> {
+    if anchor.is_some_and(|r| !coach::contains(p, r)) {
+        ShowWindow(own, SW_HIDE);
+        diagnostics::record(Stage::Hidden);
+        return Ok(false);
+    }
     let host = RECT {
         left: p.x,
         top: p.y,
@@ -432,7 +438,6 @@ unsafe fn position(own: HWND, p: Placement, anchor: Option<Rect>) -> Result<(), 
         bottom: p.y.saturating_add(p.height),
     };
     let search = anchor
-        .filter(|r| coach::contains(p, *r))
         .map(|r| {
             let x = r.x.saturating_add(r.width / 2);
             let y = r.y.saturating_add(r.height / 2);
@@ -447,7 +452,8 @@ unsafe fn position(own: HWND, p: Placement, anchor: Option<Rect>) -> Result<(), 
     let work = area(search).ok_or(())?;
     let Some(mut p) = clip(p, work) else {
         ShowWindow(own, SW_HIDE);
-        return Ok(());
+        diagnostics::record(Stage::Hidden);
+        return Ok(false);
     };
     let mut dx = 0;
     let mut dy = 0;
@@ -462,16 +468,32 @@ unsafe fn position(own: HWND, p: Placement, anchor: Option<Rect>) -> Result<(), 
         p.scale = (dx as f64 / 96.).clamp(1., 4.);
     }
     if anchor.is_some() && (p.width < px(460, p.scale) || p.height < px(190, p.scale)) {
+        // A narrow host may need the rest of this monitor's work area.
         p.x = work.left;
         p.y = work.top;
         p.width = work.right - work.left;
         p.height = work.bottom - work.top;
     }
-    let (x, y, side) = coach::location(p, anchor);
+    let layout = coach::location(p, anchor, true).or_else(|| {
+        // A clipped or unusually small host can leave no valid side at all.
+        // Only the anchor monitor's work area is allowed as an alternative.
+        coach::location(
+            Placement {
+                x: work.left,
+                y: work.top,
+                width: work.right.saturating_sub(work.left),
+                height: work.bottom.saturating_sub(work.top),
+                ..p
+            },
+            anchor,
+            true,
+        )
+    });
+    // Reset the local paint state even when the previous arrow must be hidden.
+    let (x, y, side, scale) = layout.unwrap_or((p.x, p.y, "window", p.scale));
+    p.scale = scale;
     let w = px(coach::WIDTH as i32, p.scale);
     let h = px(coach::HEIGHT as i32, p.scale);
-    let x = x.clamp(work.left, (work.right - w).max(work.left));
-    let y = y.clamp(work.top, (work.bottom - h).max(work.top));
     let offset = anchor.map_or(76, |a| {
         (((a.y as f64 + a.height as f64 / 2. - y as f64) / p.scale).round() as i32).clamp(14, 138)
     });
@@ -481,6 +503,13 @@ unsafe fn position(own: HWND, p: Placement, anchor: Option<Rect>) -> Result<(), 
         v.side = side;
         v.offset = offset;
     });
+    if layout.is_none() {
+        discard_marker(own);
+        ShowWindow(own, SW_HIDE);
+        diagnostics::record(Stage::Hidden);
+        trace("bubble hidden: no safe placement");
+        return Ok(false);
+    }
     paint::shape(own, p.scale, side, offset);
     if SetWindowPos(
         own,
@@ -501,7 +530,7 @@ unsafe fn position(own: HWND, p: Placement, anchor: Option<Rect>) -> Result<(), 
         "right" => "arrow right",
         _ => "edge hint",
     });
-    Ok(())
+    Ok(true)
 }
 
 unsafe fn standalone(own: HWND) -> Result<(), ()> {
@@ -568,8 +597,9 @@ unsafe fn layout_fixture(host: HWND, own: HWND) -> Result<(), ()> {
         width: w,
         height: h,
     };
-    position(own, p, Some(rect))?;
-    trace("fixture bubble displayed");
+    if position(own, p, Some(rect))? {
+        trace("fixture bubble displayed");
+    }
     Ok(())
 }
 
@@ -788,7 +818,7 @@ pub(super) fn run(
                                 if point.is_some() {
                                     diagnostics::record(Stage::Marked)
                                 }
-                                position(own, p, rect.or(point))?
+                                position(own, p, rect.or(point))?;
                             }
                         }
                         Update::Frame(None, _) => {

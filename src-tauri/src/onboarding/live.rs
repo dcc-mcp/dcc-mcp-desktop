@@ -971,17 +971,23 @@ mod tests {
             scale: 2.,
             generation: Some([0; 32]),
         };
-        assert_eq!(location(p, None).2, "window");
+        assert_eq!(location(p, None, false).unwrap().2, "window");
         let r = Rect {
             x: -2110,
             y: 560,
             width: 128,
             height: 64,
         };
-        let (x, y, side) = location(p, Some(r));
+        let (x, y, side, _) = location(p, Some(r), false).unwrap();
         assert!(x >= r.x + r.width && y >= 0);
         assert_eq!(side, "left");
-        assert_eq!(location(p, Some(Rect { x: -200, ..r })).2, "right");
-        assert_eq!(location(p, Some(Rect { x: 20, ..r })).2, "window");
+        assert_eq!(
+            location(p, Some(Rect { x: -200, ..r }), false).unwrap().2,
+            "right"
+        );
+        assert_eq!(
+            location(p, Some(Rect { x: 20, ..r }), false).unwrap().2,
+            "window"
+        );
     }
 }
