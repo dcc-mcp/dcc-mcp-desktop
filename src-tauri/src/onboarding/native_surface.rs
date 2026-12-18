@@ -721,6 +721,7 @@ impl Connection {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+#[cfg_attr(test, derive(Debug))]
 pub struct Placement {
     pub generation: Option<[u8; 32]>,
     pub x: i32,

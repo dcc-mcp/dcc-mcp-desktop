@@ -31,6 +31,55 @@ fn translate(rect: Rect, a: Placement, b: Placement, one_shot_region: bool) -> O
     })
 }
 
+// Waiting for the application list holds only a window-state lease. A move
+// may carry a hint, but can never carry an approval or an input reference.
+struct WorkbenchPrompt {
+    frame: Option<Placement>,
+    anchor: Option<Rect>,
+    first: bool,
+}
+
+impl WorkbenchPrompt {
+    fn new(frame: Placement, anchor: Option<Rect>) -> Self {
+        Self {
+            frame: Some(frame),
+            anchor,
+            first: true,
+        }
+    }
+
+    fn update(
+        &mut self,
+        current: Option<Placement>,
+        action: Option<Action>,
+        mode: Mode,
+        mut send: impl FnMut(Update) -> Result<()>,
+    ) -> Result<Option<Placement>> {
+        // The adapter already checks the original HWND and native generation
+        // on every sample, including while hidden. Drop commands queued against
+        // the prior layout. Restoration must never resume a pending action.
+        if self.first || current != self.frame {
+            self.first = false;
+            self.anchor = match (self.frame, current, self.anchor) {
+                (Some(before), Some(after), Some(hint)) => translate(hint, before, after, false),
+                _ => None,
+            };
+            self.frame = current;
+            if current.is_some() {
+                send(Update::Page(Page::step(0, mode)))?;
+            }
+            send(Update::Frame(current, self.anchor))?;
+        } else if let Some(p) = current {
+            match action {
+                Some(Action::Proceed) => return Ok(Some(p)),
+                Some(_) => return Err("interrupted"),
+                None => send(Update::Heartbeat(p))?,
+            }
+        }
+        Ok(None)
+    }
+}
+
 pub(super) async fn choice(rx: &Receiver<Action>, stop: &AtomicBool) -> Result<Action> {
     while !stop.load(Ordering::Acquire) {
         match rx.try_recv() {
@@ -115,27 +164,26 @@ impl Driver<'_> {
                     };
                     // The button requests a new scoped workbench check only.
                     // It cannot submit a GuideKit fact or authorize a click.
-                    let mut proceed = false;
-                    let mut first = true;
+                    let mut prompt = WorkbenchPrompt::new(initial, anchor);
+                    let mut choice = Err("interrupted");
                     native_surface::follow(&SURFACE, target, initial, stop, |current| {
-                        if current != Some(initial) || stop.load(Ordering::Acquire) {
+                        if stop.load(Ordering::Acquire) {
                             return false;
                         }
-                        if first {
-                            first = false;
-                            return send(Update::Page(Page::step(0, mode))).is_ok()
-                                && send(Update::Frame(current, anchor)).is_ok();
-                        }
-                        if let Ok(action) = (&mut **actions).try_recv() {
-                            proceed = action == Action::Proceed;
+                        let mut queued = (&mut **actions).try_iter();
+                        let action = queued.next();
+                        if queued.next().is_some() {
                             return false;
                         }
-                        send(Update::Heartbeat(initial)).is_ok()
+                        match prompt.update(current, action, mode, send) {
+                            Ok(None) => return true,
+                            Ok(Some(frame)) => choice = Ok(frame),
+                            Err(code) => choice = Err(code),
+                        }
+                        false
                     })
                     .await?;
-                    if !proceed {
-                        return Err("changed");
-                    }
+                    initial = choice?;
                 }
                 Next::LocateWorkbench => return Err("protocol"),
             }
@@ -467,6 +515,113 @@ async fn select_once(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn passive_first_step_follows_moves_and_discards_approvals_across_restore() {
+        let frame = Placement {
+            x: 14,
+            y: 10,
+            width: 1280,
+            height: 810,
+            scale: 1.5,
+            generation: Some([9; 32]),
+        };
+        let hint = Rect {
+            x: 35,
+            y: 280,
+            width: 60,
+            height: 42,
+        };
+        let moved = Placement {
+            x: -1600,
+            y: 40,
+            ..frame
+        };
+        let resized = Placement {
+            width: 1050,
+            scale: 1.25,
+            ..moved
+        };
+        let mut prompt = WorkbenchPrompt::new(frame, Some(hint));
+        let mut frames = Vec::new();
+        let mut send = |update| {
+            match update {
+                Update::Frame(p, r) => frames.push((p, r)),
+                Update::Page(page) => assert_eq!(page.step, Some(0)),
+                Update::Heartbeat(_) => (),
+                _ => panic!("unexpected request from the passive prompt"),
+            }
+            Ok(())
+        };
+        let mode = Mode::CheckWorkbench;
+        for current in [
+            Some(frame),
+            Some(moved),
+            None,
+            None,
+            Some(moved),
+            Some(resized),
+        ] {
+            assert_eq!(
+                prompt.update(current, Some(Action::Proceed), mode, &mut send),
+                Ok(None)
+            );
+        }
+        assert_eq!(
+            prompt.update(Some(resized), None, mode, &mut send),
+            Ok(None)
+        );
+        assert_eq!(
+            prompt.update(Some(resized), Some(Action::Proceed), mode, &mut send),
+            Ok(Some(resized))
+        );
+        assert_eq!(frames.len(), 5);
+        assert_eq!(
+            frames[1],
+            (
+                Some(moved),
+                Some(Rect {
+                    x: -1579,
+                    y: 310,
+                    ..hint
+                })
+            )
+        );
+        assert_eq!(frames[2], (None, None));
+        assert_eq!(frames[3], (Some(moved), None));
+        assert_eq!(frames[4], (Some(resized), None));
+    }
+
+    #[test]
+    fn active_input_never_offers_a_rectangle_or_resumes_after_a_hidden_click() {
+        let p = Placement {
+            x: 0,
+            y: 0,
+            width: 990,
+            height: 611,
+            scale: 1.,
+            generation: Some([8; 32]),
+        };
+        let mut prompt = WorkbenchPrompt::new(p, None);
+        let mut send = |event| {
+            match event {
+                Update::Page(page) => assert_eq!(page.mode, Mode::InputActive),
+                Update::Frame(_, None) | Update::Heartbeat(_) => (),
+                _ => panic!("unverified target"),
+            }
+            Ok(())
+        };
+        for current in [None, Some(p), None, Some(p)] {
+            assert_eq!(
+                prompt.update(current, Some(Action::Proceed), Mode::InputActive, &mut send),
+                Ok(None)
+            );
+        }
+        assert_eq!(
+            prompt.update(Some(p), Some(Action::Refresh), Mode::InputActive, &mut send),
+            Err("interrupted")
+        );
+    }
+
     #[test]
     fn translating_an_anchor_requires_the_same_layout_and_generation() {
         let p = Placement {
