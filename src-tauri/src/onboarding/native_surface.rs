@@ -337,6 +337,45 @@ pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
     Ok(target)
 }
 
+#[cfg(all(windows, debug_assertions))]
+pub(super) async fn local_fixture(hwnd: u64) -> Result<NativeTarget> {
+    if hwnd == 0 || !super::live::fixture_enabled() {
+        return Err("wrong_window");
+    }
+    let (provider, runtime) = tokio::task::spawn_blocking(runtime_path)
+        .await
+        .map_err(|_| "cua")??;
+    let manifest: Value = serde_json::from_slice(&output(&provider.binary, &["manifest"]).await?)
+        .map_err(|_| "protocol")?;
+    if runtime != "1.31.0"
+        || manifest["version"] != runtime
+        || manifest["name"] != "dcc-cua"
+        || !manifest["host"]["capabilities"]
+            .as_array()
+            .is_some_and(|v| v.iter().any(|i| i == "scoped_navigation_hints_v1"))
+    {
+        return Err("runtimeMissing");
+    }
+    Ok(NativeTarget {
+        pid: std::process::id(),
+        hwnd,
+        birth: 0,
+        runtime,
+        provider,
+        guide_target: true,
+        navigation: false,
+        navigation_hints: false,
+        foreground_at_discovery: false,
+    })
+}
+
+pub(super) fn local_host(target: &NativeTarget) -> bool {
+    cfg!(all(debug_assertions, windows))
+        && target.pid == std::process::id()
+        && target.birth == 0
+        && super::live::fixture_enabled()
+}
+
 pub async fn launch(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
     match discover(spec).await {
         Err("notRunning") => {}
@@ -660,7 +699,8 @@ trait NavigationWire: Send {
                 .await;
             if let Err(
                 code @ ("interrupted" | "denied" | "protection" | "changed" | "navigationRefused"
-                | "guideRefused"),
+                | "guideRefused" | "navigationTimeout" | "targetUnavailable"
+                | "profileMismatch"),
             ) = result
             {
                 return Err(code);
@@ -812,7 +852,7 @@ pub async fn enter(
     transfer(spec, target, None, cancelled).await
 }
 
-async fn transfer(
+pub(super) async fn transfer(
     spec: &DccCuaSurfaceAdapter,
     target: &NativeTarget,
     prior: Option<Placement>,
@@ -851,7 +891,12 @@ async fn run(
     target: &NativeTarget,
     operation: Operation<'_>,
 ) -> Result<Response> {
-    if super::trusted_app::identity(target.pid, spec.install_relative)? != target.birth {
+    let fixture = local_host(target);
+    if fixture {
+        if !matches!(operation, Operation::Follow(..) | Operation::Focus(..)) {
+            return Err("wrong_window");
+        }
+    } else if super::trusted_app::identity(target.pid, spec.install_relative)? != target.birth {
         return Err("changed");
     }
     let mut session = target.provider.connection.lock().await;
@@ -861,6 +906,9 @@ async fn run(
     };
     let mut args = json!({"surface":"window","application_label":spec.label,
         "target_process_id":target.pid,"target_window_handle":target.hwnd,"allowed_actions":[]});
+    if fixture {
+        args["application_label"] = json!("DCC Buddy fixture")
+    }
     match operation {
         Operation::Focus(_, cancelled) => {
             if cancelled.load(Ordering::Acquire) {

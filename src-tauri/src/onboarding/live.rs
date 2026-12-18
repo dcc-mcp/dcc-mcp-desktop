@@ -201,6 +201,8 @@ impl LiveGuide {
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    #[cfg(all(windows, debug_assertions))]
+    Fixture {},
     Prepare {},
     Launch {},
     Existing {},
@@ -328,7 +330,7 @@ impl Route {
                 Navigation::Manual(1) | Navigation::Uncertain(0) => mode = "dispatched",
                 _ => mode = "manual",
             }
-        } else if target.guide_target {
+        } else if target.guide_target && !native_surface::local_host(&target) {
             let index = usize::from(binding.step_id == "bot");
             anchor = match native_surface::locate(&SURFACE, &target, index).await {
                 Ok(rect) => rect,
@@ -381,11 +383,29 @@ impl Route {
             }
             previous = current;
             first = false;
-            let apply = || -> Result<()> {
+            let mut apply = || -> Result<()> {
                 let Some(p) = current else {
                     window.hide().map_err(|_| "coach")?;
                     return publish(window, &binding, hint(state.clone(), "window", mode));
                 };
+                // The fixture's own fixed layout supplies a display-only synthetic
+                // target. It is never made into a provider reference or an input.
+                if native_surface::local_host(&target) {
+                    let cx = p.x
+                        + if binding.step_id == "bot" {
+                            p.width * 4 / 5
+                        } else {
+                            p.width / 5
+                        };
+                    let w = (128. * p.scale) as i32;
+                    let h = (48. * p.scale) as i32;
+                    anchor = Some(native_surface::Rect {
+                        x: cx - w / 2,
+                        y: p.y + (p.height - h) / 2,
+                        width: w,
+                        height: h,
+                    });
+                }
                 let marked = mark.and_then(|m| m.resolve(p));
                 let (side, offset) = coach::place(window, p, marked.or(anchor))?;
                 let mut reply = hint(
@@ -563,7 +583,8 @@ pub async fn guide_coach_done<R: tauri::Runtime>(
                     let reason = match code {
                         "changed" | "cleanup" | "interrupted" | "grantTimeout" | "coach"
                         | "protocol" | "transport" | "denied" | "protection" | "grantFailed"
-                        | "navigationRefused" | "guideRefused" => code,
+                        | "navigationRefused" | "guideRefused" | "navigationTimeout"
+                        | "targetUnavailable" | "profileMismatch" => code,
                         _ => "tracking",
                     };
                     let _ = window.emit_to(
@@ -583,6 +604,61 @@ pub async fn guide_coach_done<R: tauri::Runtime>(
     Ok(reply)
 }
 
+pub(super) fn fixture_enabled() -> bool {
+    cfg!(all(windows, debug_assertions))
+        && super::preview()
+        && std::env::var("DCC_BUDDY_GUIDE_FIXTURE").as_deref() == Ok("1")
+}
+
+// This isolated, debug-only fixture can only target its own native main
+// window. The one-use gate lets the operator report the exact binding before
+// any provider task starts. Neither the target nor an action comes from disk.
+#[cfg(all(windows, debug_assertions))]
+async fn attach_fixture<R: tauri::Runtime>(
+    window: &WebviewWindow<R>,
+    guide: &LiveGuide,
+) -> Result<Value> {
+    if !fixture_enabled() || window.label() != "main" {
+        return Err("wrong_window");
+    }
+    let hwnd = window.hwnd().map_err(|_| "coach")?.0 as usize as u64;
+    let target = native_surface::local_fixture(hwnd).await?;
+    let gate = std::env::current_exe()
+        .map_err(|_| "coach")?
+        .with_file_name(format!("fixture-{}-{}.ready", target.pid, hwnd));
+    crate::startup_milestone("guide fixture ready");
+    let start = Instant::now();
+    while !gate.is_file() {
+        if start.elapsed().as_secs() >= 1200 {
+            return Err("expired");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    }
+    if std::fs::read_to_string(&gate)
+        .map_err(|_| "changed")?
+        .trim()
+        != "provider=dcc-cua runtime=1.31.0"
+        || window.hwnd().map_err(|_| "changed")?.0 as usize as u64 != hwnd
+    {
+        return Err("changed");
+    }
+    std::fs::remove_file(&gate).map_err(|_| "changed")?;
+    crate::startup_milestone("guide fixture approved");
+    let mut attempt = Attempt::new(Some(target.clone()))?;
+    let placement = native_surface::transfer(&SURFACE, &target, None, &attempt.cancelled).await?;
+    attempt.arrived()?;
+    attempt.placement = Some(placement);
+    {
+        let mut slot = guide.0.lock().map_err(|_| "busy")?;
+        if slot.is_some() {
+            return Err("busy");
+        }
+        *slot = Some(attempt)
+    }
+    coach::show(window, &target, placement, "zh-CN")?;
+    Ok(Value::Null)
+}
+
 #[tauri::command]
 pub async fn live_guide<R: tauri::Runtime>(
     window: WebviewWindow<R>,
@@ -593,6 +669,14 @@ pub async fn live_guide<R: tauri::Runtime>(
         return Err("wrong_window");
     }
     match command {
+        #[cfg(all(windows, debug_assertions))]
+        Command::Fixture {} => {
+            let answer = attach_fixture(&window, &guide).await;
+            if answer.is_err() {
+                crate::startup_milestone("guide fixture failed")
+            }
+            answer
+        }
         Command::Prepare {} | Command::Launch {} | Command::Existing {} => {
             crate::startup_milestone("guide binding requested");
             let target = if matches!(command, Command::Existing {}) {

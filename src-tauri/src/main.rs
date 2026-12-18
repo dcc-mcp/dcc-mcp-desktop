@@ -172,8 +172,9 @@ fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSign
     {
         // A preview may be started while the user is already in the target app.
         // Present the entry without taking keyboard focus from that application.
-        let passive =
-            onboarding::preview() && std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1");
+        let passive = onboarding::preview()
+            && (std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1")
+                || std::env::var("DCC_BUDDY_GUIDE_FIXTURE").as_deref() == Ok("1"));
         if passive {
             let _ = window.set_focusable(false);
         }
@@ -315,13 +316,17 @@ fn run() {
             .iter_mut()
             .find(|w| w.label == "main")
             .expect("the desktop has a main window");
-        let page = if std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1") {
+        let page = if cfg!(debug_assertions)
+            && std::env::var("DCC_BUDDY_GUIDE_FIXTURE").as_deref() == Ok("1")
+        {
+            "guide.html?fixture=1"
+        } else if std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1") {
             "guide.html?live=1"
         } else {
             "guide.html"
         };
         main.url = tauri::WebviewUrl::App(page.into());
-        main.decorations = true;
+        main.decorations = !page.contains("fixture=1");
         main.width = 960.0;
         main.height = 700.0;
         main.min_width = Some(480.0);

@@ -100,12 +100,34 @@ function GuidePreview() {
   </main>;
 }
 
+// Only reachable in a separate debug preview. This host contains no accounts,
+// remote input, DCC bindings or connections. Its two anchors are layout fixtures.
+function CoachFixture() {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    void invoke('complete_startup');
+    void invoke('live_guide', { command: { op: 'fixture' } }).catch(() => setFailed(true));
+  }, []);
+  return <main className="relative h-screen w-full bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
+    <header className="flex items-center justify-between border-b border-[var(--dcc-divider)] p-5">
+      <strong>DCC Buddy · 小 C 跟随测试</strong>
+      <button className={secondary} onClick={() => void quitApp()}>关闭测试</button>
+    </header>
+    <p role="status" className="p-5 text-sm text-[var(--dcc-secondary)]">
+      {failed ? '测试未接管窗口，已停止。' : '独立测试宿主 · 模拟位置 · 不连接企业微信'}
+    </p>
+    {['工作台', '智能机器人'].map((name, index) =>
+      <div key={name} className="absolute flex h-12 w-32 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)]"
+        style={{ left: index ? '80%' : '20%', top: '50%' }}>{name}</div>)}
+  </main>;
+}
+
 const query = new URLSearchParams(globalThis.location?.search ?? '');
 if (query.get('companion') === '1') {
   for (const node of [document.documentElement, document.body, document.getElementById('root')]) {
     if (node?.style) node.style.background = 'transparent';
   }
 }
-createRoot(document.getElementById('root')!).render(query.get('companion') === '1'
+createRoot(document.getElementById('root')!).render(query.get('fixture') === '1' ? <CoachFixture /> : query.get('companion') === '1'
   ? <><GuideCoach language={query.get('lang') ?? 'en-US'} /><GuideMarker language={query.get('lang') ?? 'en-US'} /></>
   : <GuidePreview />);

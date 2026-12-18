@@ -149,6 +149,7 @@ def report_guide_timings(log, seen):
         "guide provider readiness failed", "guide grant timeout",
         "guide host hello failed", "guide host session failed", "guide interrupt unavailable",
         "guide companion requested", "guide companion show requested", "guide companion mounted",
+        "guide fixture ready", "guide fixture approved", "guide fixture failed",
         "guide exact reference", "guide anchor received", "guide manual fallback",
         "guide navigation delivered", "guide navigation uncertain",
     )
@@ -168,7 +169,7 @@ def desktop(binary, root, env):
     child = subprocess.Popen([binary], cwd=root, env=dict(env, DCC_MCP_DESKTOP_STARTUP_LOG=str(log)))
     print(f"DCC Buddy preview PID {child.pid}. Quit the preview to end this run.", flush=True)
     try:
-        if env.get("DCC_BUDDY_GUIDE_DIRECT"):
+        if env.get("DCC_BUDDY_GUIDE_DIRECT") or env.get("DCC_BUDDY_GUIDE_FIXTURE"):
             seen = set()
             while True:
                 try:
@@ -198,6 +199,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--client", action="store_true", help="Run only the preview (default)")
+    mode.add_argument("--coach-fixture", action="store_true", help="Open a private DCC Buddy host with a synthetic anchor")
     mode.add_argument("--live", action="store_true", help="Open the normal DCC Buddy client and WeCom guide")
     mode.add_argument("--live-preview", action="store_true", help="Open isolated navigation only, with no channel service")
     mode.add_argument("--blender", action="store_true", help="Add a private background Blender")
@@ -237,6 +239,8 @@ def main(argv=None):
     with tempfile.TemporaryDirectory(prefix="dcc-buddy-onboarding-") as directory:
         root = Path(directory)
         env = isolated_env(root)
+        if args.coach_fixture:
+            env["DCC_BUDDY_GUIDE_FIXTURE"]="1"
         if args.live_preview:
             env["DCC_BUDDY_GUIDE_LIVE"] = "1"
             if args.start_guide:

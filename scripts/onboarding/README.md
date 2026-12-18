@@ -141,3 +141,19 @@ and `guide companion mounted` to distinguish WebView startup, registration and h
 A `navigation_refused` or `guide_refused` reply stops that request. This provider deliberately
 omits the underlying reason. It does not imply the target identity was wrong. No provider
 message, account content or task reference is copied into the guide log.
+
+### Isolated companion fixture
+
+For a Windows debug build only, set `DCC_BUDDY_PREVIEW_DIR` to its directory and run
+`scripts\onboarding\start.cmd --coach-fixture`. This window displays two synthetic layout
+targets and deliberately connects to no accounts. The fixed layout positions check
+the product's native attachment, arrow, movement and lifetime. They do not test WeCom UIA.
+
+Use the reviewed provider's `list --pid PID --via local` to identify the main Tauri
+window of this process. Confirm and report provider, version, PID and HWND first.
+The fixture waits up to 20 minutes for a one-use text file named
+`fixture-PID-HWND.ready` beside this build, containing `provider=dcc-cua runtime=1.31.0`.
+The file synchronizes the operator and the fixture. It does not grant DCC-CUA access.
+Only the fixture's own main handle is eligible, and the provider must still approve
+its bounded window-state lease. Inspect or exercise the exact reported window using
+the project route only. Close the fixture with its own close button when finished.

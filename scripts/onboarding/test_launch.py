@@ -102,6 +102,20 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(env[key], "1")
             self.assertEqual(env["DCC_BUDDY_CUEMESH_PORT"], "0")
 
+    def test_coach_fixture_cannot_inherit_a_real_target(self):
+        with (patch.dict(os.environ, {"DCC_BUDDY_GUIDE_DIRECT": "1.31.0:123:456"}),
+              patch.object(launch, "check_client", return_value=self.client),
+              patch.object(launch, "desktop") as desktop):
+            launch.main(["--coach-fixture"])
+            env = desktop.call_args.args[2]
+            self.assertEqual(env["DCC_BUDDY_GUIDE_FIXTURE"], "1")
+            self.assertEqual(env[launch.ISOLATED], "1")
+            self.assertNotIn("DCC_BUDDY_GUIDE_DIRECT", env)
+            self.assertNotIn("DCC_BUDDY_GUIDE_LIVE", env)
+            with self.assertRaises(SystemExit):
+                launch.main(["--coach-fixture", "--start-guide", "1.31.0", "123", "456"])
+            desktop.assert_called_once()
+
     def test_direct_navigation_is_only_for_the_explicit_window_binding(self):
         with (patch.object(launch, "check_client", return_value=self.client),
               patch.object(launch, "desktop") as desktop):

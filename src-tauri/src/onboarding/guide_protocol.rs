@@ -86,7 +86,16 @@ pub(super) fn decode(mut message: Value, seq: u32, starting: bool, lookup: bool)
     // DCC-CUA intentionally projects navigation and guide errors to a
     // policy-safe status. Do not turn that into an invented binding failure.
     match data["status"].as_str() {
-        Some("navigation_refused") => return Err("navigationRefused"),
+        Some("navigation_refused") => {
+            let failure = match data["refusal_stage"].as_str() {
+                Some("authorization") => "denied",
+                Some("timeout") => "navigationTimeout",
+                Some("target_unavailable") => "targetUnavailable",
+                Some("profile_mismatch") => "profileMismatch",
+                _ => "navigationRefused",
+            };
+            return Err(failure);
+        }
         Some("guide_refused") => return Err("guideRefused"),
         _ => {}
     }
@@ -208,5 +217,21 @@ mod tests {
         );
         msg["result"]["structuredContent"]["error"] = json!("revoked");
         assert_eq!(decode(msg, 1, false, true), Err("interrupted"));
+    }
+}
+
+#[test]
+fn only_known_refusal_stages_are_projected_without_a_retry() {
+    for (phase, code) in [
+        ("authorization", "denied"),
+        ("timeout", "navigationTimeout"),
+        ("target_unavailable", "targetUnavailable"),
+        ("profile_mismatch", "profileMismatch"),
+        ("unexpected detail", "navigationRefused"),
+    ] {
+        let msg = serde_json::json!({"id":8,"result":{"isError":true,"structuredContent":{
+            "ok":false,"status":"navigation_refused","automatic_retry":false,"refusal_stage":phase
+        }}});
+        assert_eq!(decode(msg, 8, true, false), Err(code));
     }
 }
