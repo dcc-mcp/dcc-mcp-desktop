@@ -1128,5 +1128,30 @@
       "dailyTimeTitle": "毎日の自動通知デフォルト時刻",
       "dailyTimeDesc": "提案から日次要約オートメーションを作成する際の既定トリガー時刻。"
     }
+  },
+  "handoffs": {
+    "sectionAria": "委任タスクとクロスホスト引き継ぎ状態",
+    "heading": "引き継ぎ・委任タスク",
+    "activeCount": "{{count}} 件進行中",
+    "refresh": "引き継ぎ状態を更新",
+    "readOnlyRef": "読み取り専用参照",
+    "openResult": "結果を開く",
+    "copyDigestTitle": "読み取り専用スナップショットの SHA-256 をコピー",
+    "digestCopied": "スナップショットダイジェストをコピーしました",
+    "showHistory": "履歴 ({{count}})",
+    "hideHistory": "履歴を隠す",
+    "deliveredNotExecutedHint": "受信トレイへの配送確認のみであり、対象ホストでの実行やシーン変更を意味しません。",
+    "grantInvalidHint": "対象完了前にインスタンス権限が期限切れまたは失効したため、成功としては扱われません。",
+    "status": {
+      "queued": "待機中",
+      "deliveredToInbox": "受信トレイ配送済 · 対象処理待ち",
+      "running": "実行中",
+      "waitingForInput": "入力待ち",
+      "completed": "対象完了",
+      "failed": "失敗",
+      "expired": "権限期限切れ",
+      "revoked": "権限失効",
+      "cancelled": "キャンセル済"
+    }
   }
 }

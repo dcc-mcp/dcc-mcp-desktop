@@ -28,6 +28,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
+use crate::handoff_ledger::HandoffLedger;
 use axum::{
     body::Bytes,
     extract::{ConnectInfo, DefaultBodyLimit, State},
@@ -252,6 +253,7 @@ struct Grant {
 
 struct Grants {
     archive: ContextIndex,
+    ledger: Arc<HandoffLedger>,
     entries: Mutex<HashMap<String, Arc<Grant>>>,
     closed: AtomicBool,
 }
@@ -259,14 +261,24 @@ struct Grants {
 #[cfg(test)]
 impl Default for Grants {
     fn default() -> Self {
-        Self::new(ContextIndex::open_memory().unwrap())
+        Self::with_ledger(
+            ContextIndex::open_memory().unwrap(),
+            Arc::new(HandoffLedger::open_memory().unwrap()),
+        )
     }
 }
 
 impl Grants {
     fn new(archive: ContextIndex) -> Self {
+        let ledger = crate::handoff_ledger::shared_ledger()
+            .unwrap_or_else(|_| Arc::new(HandoffLedger::open_memory().expect("in-memory ledger")));
+        Self::with_ledger(archive, ledger)
+    }
+
+    fn with_ledger(archive: ContextIndex, ledger: Arc<HandoffLedger>) -> Self {
         Self {
             archive,
+            ledger,
             entries: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
         }
@@ -280,6 +292,10 @@ impl Grants {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for grant in grants.values() {
             grant.scope.revoked.store(true, Ordering::Release);
+            let _ = self.ledger.revoke_instance_handoffs(
+                &grant.scope.instance.instance_id.to_string(),
+                "broker_shutdown",
+            );
         }
         let retired = std::mem::take(&mut *grants);
         drop(grants);
@@ -298,6 +314,10 @@ impl Grants {
 
     fn revoke(&self, token: &str, grant: &Grant) -> Result<(), Failure> {
         grant.scope.revoked.store(true, Ordering::Release);
+        let _ = self.ledger.revoke_instance_handoffs(
+            &grant.scope.instance.instance_id.to_string(),
+            "grant_revoked",
+        );
         self.entries
             .lock()
             .map_err(|_| Failure::Unavailable)?

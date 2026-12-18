@@ -524,6 +524,8 @@ fn run() {
             commands::install_local_voice_runtime,
             commands::check_ecosystem_updates,
             commands::upgrade_ecosystem_component,
+            commands::list_durable_handoffs,
+            commands::upsert_delegated_handoff,
             app_updater::check_desktop_app_update,
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,

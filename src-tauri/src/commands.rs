@@ -576,6 +576,30 @@ pub async fn upgrade_ecosystem_component(
     crate::runtime_update::upgrade_ecosystem_component(&app, &component_id, channel).await
 }
 
+/// Return durable delegated and read-only cross-host handoff records (persisted across restarts).
+#[tauri::command]
+pub fn list_durable_handoffs(
+    session_id: Option<String>,
+    include_cross_host: Option<bool>,
+    limit: Option<usize>,
+) -> Result<Vec<dcc_mcp_desktop::handoff_ledger::DurableHandoffRecord>, String> {
+    let ledger = dcc_mcp_desktop::handoff_ledger::shared_ledger()?;
+    ledger.list(
+        session_id.as_deref(),
+        include_cross_host.unwrap_or(true),
+        limit.unwrap_or(40),
+    )
+}
+
+/// Persist or update a delegated subagent handoff record in the durable ledger.
+#[tauri::command]
+pub fn upsert_delegated_handoff(
+    input: dcc_mcp_desktop::handoff_ledger::UpsertDelegatedHandoffInput,
+) -> Result<dcc_mcp_desktop::handoff_ledger::DurableHandoffRecord, String> {
+    let ledger = dcc_mcp_desktop::handoff_ledger::shared_ledger()?;
+    ledger.upsert_delegated(input)
+}
+
 #[cfg(test)]
 mod cuemesh_quick_panel_tests {
     use super::CueMeshOpenLocation;
