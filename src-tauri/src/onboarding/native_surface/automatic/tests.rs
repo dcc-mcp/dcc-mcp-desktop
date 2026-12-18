@@ -99,6 +99,15 @@ fn automation_needs_a_new_capability_and_one_dedicated_scope() {
     t.workbench_auto = true;
     assert!(scope(&profile, &t, Destination::Rail).is_err());
     t.workbench_rail = true;
+    assert!(scope(&profile, &t, Destination::Panel).is_err());
+    t.workbench_panel = true;
+    let panel = scope(&profile, &t, Destination::Panel).unwrap();
+    assert_eq!(panel["navigation_profile"], "wecom_workbench_panel");
+    assert_eq!(
+        panel["allowed_actions"][0]["action"],
+        "workbench_panel_open"
+    );
+    assert_eq!(panel["allowed_methods"].as_array().unwrap().len(), 3);
     let rail = scope(&profile, &t, Destination::Rail).unwrap();
     assert_eq!(rail["navigation_profile"], "wecom_workbench_rail");
     assert_eq!(rail["allowed_actions"][0]["action"], "workbench_rail_open");
@@ -150,6 +159,66 @@ fn automation_needs_a_new_capability_and_one_dedicated_scope() {
         args["allowed_actions"],
         json!([{"action":"workbench_auto_open","input_kind":"navigation","authorization_category":"navigation","secret_input":false}])
     );
+}
+
+#[tokio::test]
+async fn a_highlighted_rail_never_dispatches_or_counts_as_a_robot_match() {
+    let mut wire = Wire::default();
+    wire.observed = json!({"ok":true,"status":"hint_only","click_allowed":false,
+        "context":"workbench_rail","highlighted":true,"automatic_retry":false,
+        "coordinate_space":"physical_desktop_pixels","bounds":{"x":-1220,"y":130,"width":54,"height":20}});
+    for dest in [Destination::Rail, Destination::Panel] {
+        let result = sequence(
+            &mut wire,
+            "fresh",
+            frame(),
+            &AtomicBool::new(false),
+            dest,
+            |cue| {
+                assert!(matches!(cue, Cue::Clear));
+                std::future::ready(Ok(88))
+            },
+        )
+        .await;
+        if dest == Destination::Rail {
+            assert!(matches!(result, Ok(Outcome::Hint(_))))
+        } else {
+            assert_eq!(result, Err("protocol"))
+        }
+        assert_eq!(wire.calls.len(), 1);
+        wire.calls.clear();
+    }
+}
+
+#[tokio::test]
+async fn the_panel_rejects_app_and_sidebar_receipts_and_only_paints_a_bot_cue() {
+    for context in ["workbench_rail", "workbench_apps", "workbench_panel"] {
+        let mut wire = Wire::default();
+        wire.observed["context"] = json!(context);
+        let result = sequence(
+            &mut wire,
+            "fresh",
+            frame(),
+            &AtomicBool::new(false),
+            Destination::Panel,
+            |cue| async move {
+                match cue {
+                    Cue::Clear | Cue::Point(_) | Cue::Withdraw(88) => {}
+                    Cue::Hold(88) => tokio::time::sleep(MIN_VISIBLE).await,
+                    _ => panic!("unexpected secondary scope"),
+                }
+                Ok(88)
+            },
+        )
+        .await;
+        if context == "workbench_panel" {
+            assert_eq!(result, Ok(Outcome::Dispatched));
+            assert_eq!(wire.calls.len(), 3);
+        } else {
+            assert_eq!(result, Err("protocol"));
+            assert_eq!(wire.calls.len(), 1);
+        }
+    }
 }
 
 #[tokio::test]

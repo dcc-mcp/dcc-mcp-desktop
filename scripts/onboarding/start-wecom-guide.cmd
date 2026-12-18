@@ -24,6 +24,11 @@ if /i "%~1"=="--rail-only" (
   set "SCOPE=rail"
   shift /1
 )
+if /i "%~1"=="--active-panel" (
+  if not "%SCOPE%"=="apps" exit /b 2
+  set "SCOPE=panel"
+  shift /1
+)
 if not "%~2"=="" exit /b 2
 if "%~1"=="" goto launch
 if /i "%~1"=="zh-CN" goto launch
@@ -32,11 +37,15 @@ if /i "%~1"=="ja-JP" set "COACH_LANG=ja-JP"
 if /i not "%~1"=="%COACH_LANG%" exit /b 2
 :launch
 if "%SCOPE%"=="rail" goto rail
+if "%SCOPE%"=="panel" goto panel
 if "%SCOPE%"=="both" goto both
 "%CLIENT%" --show-coach --guide-wecom %COACH_LANG%
 goto done
 :rail
 "%CLIENT%" --show-coach --open-workbench %COACH_LANG%
+goto done
+:panel
+"%CLIENT%" --show-coach --open-active-bot %COACH_LANG%
 goto done
 :both
 "%CLIENT%" --show-coach --guide-wecom-with-rail %COACH_LANG%

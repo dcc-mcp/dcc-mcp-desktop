@@ -191,6 +191,7 @@ class PreviewTests(unittest.TestCase):
         wrapper = (launch.HERE / "start-wecom-guide.cmd").read_text(encoding="utf-8")
         for file, option, entry in [
             ("open-workbench.cmd", "--rail-only", "--open-workbench"),
+            ("open-active-bot.cmd", "--active-panel", "--open-active-bot"),
             ("guide-from-sidebar.cmd", "--with-rail", "--guide-wecom-with-rail"),
         ]:
             script = (launch.HERE / file).read_text(encoding="utf-8")

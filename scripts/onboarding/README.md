@@ -100,12 +100,15 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 | 入口 | 本次允许的范围 |
 | --- | --- |
 | [只打开工作台](open-workbench.cmd) | 只在本机识别左栏的「工作台」，显示箭头，最多打开一次并结束。不查看应用列表。 |
+| [已在工作台，打开智能机器人](open-active-bot.cmd) | 只核对左栏选中状态，不点击左栏。在同一主窗的应用列表内识别唯一入口。 |
 | [从左栏开始完整引导](guide-from-sidebar.cmd) | 先执行左栏步骤并释放权限，再独立核对工作台应用区与「智能机器人」。 |
 | [常规引导](start-wecom-guide.cmd) | 保留原有控件定位和应用区流程，不启用左栏图像识别。 |
 
 左栏识别只支持已核对的中文横排布局。图标列、相邻导航项、完整标题和二次识别结果必须一致。
 超出范围、遮挡、输入事件变化或没有唯一按钮时均停止。不会读取头像、会话或输入框内容，也不存图。
-「只打开工作台」不会发起机器人识别。完整引导如果无法独立核实应用区，仍需本人检查高亮区后点一次「识别并打开」。
+「只打开工作台」不会发起机器人识别。左栏入口已经高亮时不会再次点击。
+从左栏进入应用列表的流程需要独立核对主窗、左栏高亮、同一进程唯一的应用子窗和文字与图标布局。
+任何一项无法核实都会停止，不会自动退到其他识别范围。常规引导仍保留原有的手动确认路径。
 两个左栏入口也可以从命令行用 `start-wecom-guide.cmd --rail-only en-US` 和 `start-wecom-guide.cmd --with-rail ja-JP` 启动。
 
 已登录并打开企微普通主窗时，双击 [start-wecom-guide.cmd](start-wecom-guide.cmd) 即可从第一步自动开始。
@@ -131,7 +134,15 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 自动路径不要求用户拖框。仅当提供方给出可供确认的固定应用范围时，请自行核实并点击一次确认按钮。
 若未匹配或存在多个入口，可在检查当前页面后自行点「重新识别」。中断、拒绝和不确定投递不会自动重试。
 
-### 同进程自绘应用区
+### 已选中工作台时免确认打开
+
+在用户明确授权本机核对固定左侧导航栏和应用列表后，使用 [open-active-bot.cmd](open-active-bot.cmd)。
+此入口只允许打开「智能机器人」，无需拖框或点击“识别并打开”。工作台文字与图标必须同时处于选中状态，
+同进程子窗和辅助功能面板必须对应唯一可见的应用列表。识别期间请保持窗口和鼠标静止。
+只有核实唯一的完整名称、图标及相邻应用，气泡已经显示且页面未变化时，才会向该图标投递一次点击。
+无法证明任何一项均停止，不会降级为手动范围确认，也不会查看配置页。
+
+### 仅授权应用区时的同进程自绘面板
 
 本地 DCC-CUA 的 `drawn_panel_v1` 能力会独立核对原生子窗口与辅助功能面板的归属和范围。
 普通控件仍优先。若只有一个可信自绘内容面板，系统会直接显示固定范围，无需拖框。
@@ -340,8 +351,8 @@ the project route only. Close the fixture with its own close button when finishe
 
 ### Provider used by the native guide
 
-For automatic opening use [the reviewed DCC-CUA 1.31.1 build](https://github.com/dcc-mcp/dcc-cua/blob/0bf6e06b1434aa4fb2fd6bd950043ac6f7748e1a/docs/drawn-panel.md)
-with SHA-256 `7d18ea1392b2f15ef39c89ce14ed7553deb0df8d6cb4690ed23b5ed3e49308be` under
+For automatic opening use [the reviewed DCC-CUA 1.31.1 build](https://github.com/dcc-mcp/dcc-cua/blob/c4b48df2bc8eb67bbf84646f5a81c9f35d7c54a4/docs/drawn-panel.md)
+with SHA-256 `de1590267dceb2f968d22a701214ef958c5d3fa0210ea38712cde894a5cd7a4b` under
 `guide-provider/dcc-cua.exe` beside the desktop executable. Verify the digest
 and the live manifest before starting. If this file is present and unreadable or
 unrecognized, the guide stops. The version alone cannot distinguish the earlier
