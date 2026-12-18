@@ -2,6 +2,7 @@ import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import i18n from '../../i18n';
 import GuideCoach from './GuideCoach';
 import { manualStep } from './GuideMarker';
@@ -10,6 +11,7 @@ import LiveConnection from './LiveConnection';
 import course from '../../../config/wecom-live.json';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 const wire = vi.mocked(invoke);
 const t = (key: string) => i18n.t('desktopGuide.live.' + key);
 let view: ReturnType<typeof create>;
@@ -175,4 +177,33 @@ it('shows the Buddy from initial discovery through an explicit grant failure', a
   expect(content()).toContain('/branding/portraits/chick.webp');
   expect(content()).toContain(t('errors.grantTimeout'));
   expect(button('return')).toBeUndefined();
+});
+
+it('retains an early scoped rejection even if the open reply arrives later', async () => {
+  const off = vi.fn();
+  let fail!: () => void;
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: { transformCallback: vi.fn() } });
+  vi.mocked(listen).mockImplementationOnce(async (_, cb) => {
+    fail = () => cb({ event: 'guide-surface-status', id: 1, payload: { session_id: 'attempt', code: 'navigationRefused' } });
+    return off;
+  });
+  wire.mockResolvedValueOnce(response(0)).mockImplementationOnce(async () => {
+    fail();
+    return response(1);
+  });
+  await mount();
+  await press('open');
+  expect(content()).toContain(t('errors.navigationRefused'));
+  expect(wire).toHaveBeenCalledTimes(2);
+  act(() => view.unmount());
+  expect(off).toHaveBeenCalledOnce();
+});
+
+it('resumes an existing desktop only at verification, with no external discovery', async () => {
+  wire.mockResolvedValueOnce({ ...response(5), target: null });
+  await act(async () => {
+    view = create(createElement(LiveConnection, { onClose: vi.fn(), onSettings: vi.fn(), verifyOnly: true }));
+  });
+  expect(wire).toHaveBeenCalledExactlyOnceWith('live_guide', { command: { op: 'existing' } });
+  expect(content()).toContain(t('verification'));
 });

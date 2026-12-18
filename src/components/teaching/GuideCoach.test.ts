@@ -252,3 +252,15 @@ it('does not initiate navigation when the progress subscription failed', async (
   await press(strings['zh-CN'].exit);
   expect(wire).toHaveBeenCalledExactlyOnceWith('guide_coach_done', { binding: null, refresh: false, exit: true });
 });
+
+it('keeps the second advisory target pointed and reserves delivery for receipts', async () => {
+  wire.mockResolvedValueOnce(hint(1, 'navigating', 'window'));
+  await mount('zh-CN');
+  await push(hint(2, 'anchor', 'right'));
+  expect(arrow().props['data-guide-arrow']).toBe('right');
+  expect(content()).not.toContain(strings['zh-CN'].dispatched);
+  expect(button(text('hide'))).toBeDefined();
+  await push(hint(2, 'uncertain', 'window'));
+  expect(content()).toContain(strings['zh-CN'].uncertain);
+  expect(button(text('locate'))).toBeUndefined();
+});

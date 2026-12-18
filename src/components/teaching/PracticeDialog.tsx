@@ -19,7 +19,7 @@ export function PracticeButton() {
   if (!isTauriRuntime()) return null;
 
   return <div className="flex max-w-full flex-col items-start gap-1">
-    {!requested && <button type="button" aria-haspopup="dialog" onClick={connect}
+    {!requested && <button type="button" aria-haspopup="dialog" onClick={() => connect()}
       className="inline-flex min-h-9 items-center whitespace-nowrap rounded-lg bg-[var(--dcc-text)] px-3 text-sm text-[var(--dcc-canvas)]">
       {t('desktopGuide.live.entry')}
     </button>}
@@ -38,6 +38,7 @@ export function PracticeButton() {
 export function PracticeDialog() {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
+  const verifyOnly = useGuidanceStore((s) => s.verifyGuideOnly);
   const live = useGuidanceStore((s) => s.liveGuideRequested);
   const [editing, setEditing] = useState(false);
   const close = useGuidanceStore((s) => s.closePractice);
@@ -63,7 +64,7 @@ export function PracticeDialog() {
     <Suspense fallback={<p role="status">{t(live ? 'desktopGuide.live.loading' : 'desktopGuide.practice.loading')}</p>}>
       {live ? <>
         <div hidden={editing}>
-          <LiveGuide onClose={close} onSettings={() => setEditing(true)} />
+          <LiveGuide verifyOnly={verifyOnly} onClose={close} onSettings={() => setEditing(true)} />
         </div>
         {editing && <div className="space-y-3">
           <header className="flex flex-wrap items-center justify-between gap-2">

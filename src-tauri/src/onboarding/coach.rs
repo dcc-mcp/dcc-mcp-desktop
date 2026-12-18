@@ -3,8 +3,8 @@ use super::native_surface::{NativeTarget, Placement, Rect};
 use tauri::{Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const LABEL: &str = "guide-coach";
-const WIDTH: f64 = 288.;
-const HEIGHT: f64 = 152.;
+pub(super) const WIDTH: f64 = 288.;
+pub(super) const HEIGHT: f64 = 152.;
 type Result<T> = std::result::Result<T, &'static str>;
 
 /// An explicitly user-marked point is presentation-only. It is scoped to one
@@ -142,7 +142,7 @@ pub fn place<R: tauri::Runtime>(
                 ..p
             })
         })
-        .max_by_key(|area| i64::from(area.width) * i64::from(area.height))
+        .max_by_key(|area| monitor_score(*area, anchor))
         .ok_or("coach")?;
     let (x, y, side) = location(area, anchor);
     window
@@ -156,6 +156,60 @@ pub fn place<R: tauri::Runtime>(
         })
         .unwrap_or(HEIGHT / 2.);
     Ok((side, offset))
+}
+
+pub(super) fn contains(p: Placement, r: Rect) -> bool {
+    r.width > 0
+        && r.height > 0
+        && r.x >= p.x
+        && r.y >= p.y
+        && r.x
+            .checked_add(r.width)
+            .is_some_and(|x| x <= p.x.saturating_add(p.width))
+        && r.y
+            .checked_add(r.height)
+            .is_some_and(|y| y <= p.y.saturating_add(p.height))
+}
+
+fn monitor_score(area: Placement, anchor: Option<Rect>) -> (bool, i64) {
+    let preferred = anchor.is_some_and(|r| {
+        let cx = r.x.saturating_add(r.width / 2);
+        let cy = r.y.saturating_add(r.height / 2);
+        (area.x..area.x.saturating_add(area.width)).contains(&cx)
+            && (area.y..area.y.saturating_add(area.height)).contains(&cy)
+    });
+    (preferred, i64::from(area.width) * i64::from(area.height))
+}
+
+#[test]
+fn anchor_monitor_wins_over_larger_intersection() {
+    let left = Placement {
+        x: -940,
+        y: -500,
+        width: 940,
+        height: 1200,
+        scale: 2.,
+        generation: None,
+    };
+    let right = Placement {
+        x: 0,
+        y: 0,
+        width: 1420,
+        height: 1080,
+        scale: 1.,
+        generation: None,
+    };
+    let r = Rect {
+        x: -870,
+        y: 30,
+        width: 98,
+        height: 60,
+    };
+    assert!(monitor_score(left, Some(r)) > monitor_score(right, Some(r)));
+    assert!(monitor_score(right, None) > monitor_score(left, None));
+    let (x, _, side) = location(left, Some(r));
+    assert_eq!(side, "left");
+    assert_eq!(x, -870 + 98 + 28);
 }
 
 // All inputs are physical desktop pixels, including monitors left of the primary.

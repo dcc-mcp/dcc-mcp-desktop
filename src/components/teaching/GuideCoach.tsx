@@ -8,7 +8,7 @@ import type { Snapshot } from '../../vendor/guidekit/runtime.js';
 import { primary, secondary } from './GuideHeading';
 import strings from './guideCoachLocales.json';
 
-type Mode = 'anchor' | 'window' | 'navigating' | 'manual' | 'dispatched';
+type Mode = 'anchor' | 'window' | 'navigating' | 'manual' | 'dispatched' | 'uncertain';
 type Hint = { state: Snapshot; side: 'window' | 'left' | 'right'; mode?: Mode; offset?: number | null };
 type Reply = Hint | { closed: true };
 type Action = 'initial' | 'refresh' | 'confirm' | 'exit';
@@ -34,7 +34,7 @@ function isHint(value: Reply): value is Hint {
 }
 
 function sealed(hint?: Hint) {
-  return hint?.mode === 'dispatched' && hint.state.step.id === 'bot';
+  return (hint?.mode === 'dispatched' || hint?.mode === 'uncertain') && hint.state.step.id === 'bot';
 }
 
 function useGuideCoach() {
@@ -204,7 +204,7 @@ export function GuideCoach({ language }: { language: string }) {
   const navigating = hint?.mode === 'navigating';
   const busy = !!pending || (!error && navigating);
   const bot = hint?.state.step.id === 'bot';
-  const dispatched = hint?.mode === 'dispatched';
+  const dispatched = hint?.mode === 'dispatched' || hint?.mode === 'uncertain';
   const { tip, expired } = usePointer(error || pending ? undefined : hint);
 
   useLayoutEffect(() => {
@@ -228,6 +228,7 @@ export function GuideCoach({ language }: { language: string }) {
   const instruction = error ? copy[error]
     : pending === 'exit' ? copy.closing
     : busy ? slow ? copy.wait : navigating ? copy.navigating : copy.preparing
+    : hint?.mode === 'uncertain' ? copy.uncertain
     : dispatched ? copy.dispatched
     : tip ? copy[tip.side]
     : expired ? copy.stale

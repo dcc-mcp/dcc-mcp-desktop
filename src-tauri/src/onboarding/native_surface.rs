@@ -225,6 +225,7 @@ fn runtime_path() -> Result<(Arc<Provider>, &'static str)> {
             continue;
         };
         let version = match digest.as_str() {
+            "4583055ef957463d4c7eab0dee14c75854bed9031e5dd489c58e498dc90a6c79" => "1.31.0",
             "4f51f1e80647c6096c354cfff92ab4350cf0a9a50825824bc0b9219b47d6da3f" => "1.31.0",
             "5f40af0c60a28ccf81ee60748ebd2d612d020ee521e2074e58ab14f0f01e3881" => "1.31.0",
             "b080b891d741ae90e827635026e9f6c1814ff3099450fa61e0f708a7b0a48da9" => "1.31.0",
@@ -565,6 +566,7 @@ enum Operation<'a> {
     Focus(Option<Placement>, &'a AtomicBool),
     Locate(usize),
     Observe(usize),
+    Geometry(Placement),
     Follow(
         Placement,
         &'a AtomicBool,
@@ -759,6 +761,27 @@ fn bounds(state: &Value) -> Result<[i32; 4]> {
     serde_json::from_value(state[key].clone()).map_err(|_| "changed")
 }
 
+fn validated_frame(state: &Value, mut initial: Placement) -> Result<Option<Placement>> {
+    if initial.generation.is_none() && state["native_instance"].is_object() {
+        initial.generation =
+            Some(Sha256::digest(state["native_instance"].to_string().as_bytes()).into())
+    }
+    frame(state, initial)
+}
+
+/// Resolve the provider's visible bounds and native generation before requesting
+/// an anchor. Inventory outer bounds are only suitable for the initial shell.
+pub(super) async fn authoritative(
+    spec: &DccCuaSurfaceAdapter,
+    target: &NativeTarget,
+    initial: Placement,
+) -> Result<Placement> {
+    match run(spec, target, Operation::Geometry(initial)).await? {
+        Response::Activated(p) => Ok(p),
+        _ => Err("changed"),
+    }
+}
+
 fn frame(state: &Value, initial: Placement) -> Result<Option<Placement>> {
     let generation: [u8; 32] =
         Sha256::digest(state["native_instance"].to_string().as_bytes()).into();
@@ -922,7 +945,7 @@ async fn run(
             args["allowed_methods"] = json!(["guide_target"]);
             args["guide_targets"] = json!(spec.targets);
         }
-        Operation::Follow(..) => {
+        Operation::Follow(..) | Operation::Geometry(_) => {
             args["observation_mode"] = json!("pixels_only");
             args["allowed_methods"] = json!(["get_window_state"]);
         }
@@ -946,15 +969,20 @@ async fn run(
         .as_str()
         .filter(|id| !id.is_empty())
         .ok_or("protocol")?;
-    let result =
-        if grant["ok"] == true
-            && grant["status"] == "started"
-            && grant["provider"] == "dcc-cua"
-            && grant["runtime_version"] == target.runtime
-            && grant["target"]["process_id"] == target.pid
-            && grant["target"]["window_handle"] == target.hwnd
-        {
-            match operation {
+    let result = if grant["ok"] == true
+        && grant["status"] == "started"
+        && grant["provider"] == "dcc-cua"
+        && grant["runtime_version"] == target.runtime
+        && grant["target"]["process_id"] == target.pid
+        && grant["target"]["window_handle"] == target.hwnd
+    {
+        match operation {
+            Operation::Geometry(initial) => match conn.state(id, target).await {
+                Ok(state) => validated_frame(&state, initial)
+                    .and_then(|p| p.ok_or("focus"))
+                    .map(Response::Activated),
+                Err(e) => Err(e),
+            },
             Operation::Follow(initial, cancelled, update) => {
                 conn.follow(id, target, initial, cancelled, update).await
             }
@@ -963,9 +991,13 @@ async fn run(
                 .focus(id, target, prior, cancelled)
                 .await
                 .map(Response::Activated),
-            Operation::Observe(index) => conn.call("dcc_cua_task_call",
-                json!({"task_id":id,"method":"navigation_observe","params":{"index":index}}))
-                .await.map(|data|Response::Point(hint_rect(&data).or_else(||unique_rect(&data)))),
+            Operation::Observe(index) => conn
+                .call(
+                    "dcc_cua_task_call",
+                    json!({"task_id":id,"method":"navigation_observe","params":{"index":index}}),
+                )
+                .await
+                .map(|data| Response::Point(hint_rect(&data).or_else(|| unique_rect(&data)))),
             Operation::Locate(index) => conn
                 .call(
                     "dcc_cua_task_call",
@@ -975,9 +1007,9 @@ async fn run(
                 .await
                 .map(|data| Response::Point(unique_rect(&data))),
         }
-        } else {
-            Err("changed")
-        };
+    } else {
+        Err("changed")
+    };
     let stopped = conn
         .call("stop_task", json!({"task_id":id}))
         .await
@@ -1145,6 +1177,7 @@ mod navigation_tests {
     struct Wire {
         calls: Vec<Value>,
         deny: Option<(usize, &'static str)>,
+        hint: Option<usize>,
     }
 
     impl NavigationWire for Wire {
@@ -1160,6 +1193,10 @@ mod navigation_tests {
             }
             if method == "navigation_observe" {
                 assert_eq!(args["params"], json!({"index":index}));
+                if self.hint == Some(index) {
+                    return Ok(json!({"ok":true,"status":"hint_only","click_allowed":false,
+                        "coordinate_space":"physical_desktop_pixels","bounds":{"x":-800,"y":40,"width":100,"height":30}}));
+                }
                 return Ok(
                     json!({"ok":true,"status":"unique","target_ref":token,"ttl_ms":3000,
                     "coordinate_space":"physical_desktop_pixels","bounds":{"x":-900,"y":42,"width":100,"height":45}}),
@@ -1169,6 +1206,31 @@ mod navigation_tests {
             assert_eq!(args["params"], json!({"index":index,"target_ref":token}));
             Ok(json!({"ok":true,"status":"dispatched","verified":false}))
         }
+    }
+
+    #[tokio::test]
+    async fn second_hint_preserves_geometry_without_second_click() {
+        let mut wire = Wire {
+            hint: Some(1),
+            ..Wire::default()
+        };
+        let mut clicked = Vec::new();
+        let result = wire
+            .navigate("scope", &AtomicBool::new(false), &mut |index, _| {
+                clicked.push(index);
+                Ok(())
+            })
+            .await;
+        assert!(matches!(
+            result,
+            Ok(Response::Navigation(Navigation::Hint(
+                1,
+                Rect { x: -800, .. }
+            )))
+        ));
+        assert_eq!(clicked, [0]);
+        assert_eq!(wire.calls.len(), 3);
+        assert_eq!(wire.calls.last().unwrap()["method"], "navigation_observe");
     }
 
     #[tokio::test]
@@ -1230,4 +1292,30 @@ fn advisory_geometry_can_never_authorize_input() {
     assert!(hint_rect(&v).is_none());
     v["status"] = json!("unique");
     assert!(reference(&v).is_none());
+}
+
+#[cfg(test)]
+mod geometry_regression {
+    use super::*;
+    #[test]
+    fn first_anchor_uses_provider_visible_bounds_and_detects_later_moves() {
+        let outer = Placement {
+            x: -1948,
+            y: -8,
+            width: 1936,
+            height: 1096,
+            scale: 1.5,
+            generation: None,
+        };
+        let mut state = json!({"native_instance":{"serial":1},"foreground":true,"visible":true,"minimized":false,
+            "bounds":[-1948,-8,1936,1096],"visible_bounds":[-1940,0,1920,1080],"dpi_scale":1.5});
+        let actual = validated_frame(&state, outer).unwrap().unwrap();
+        assert_eq!(actual.x, -1940);
+        assert!(actual.generation.is_some());
+        assert!(frame(&state, actual).unwrap() == Some(actual));
+        state["visible_bounds"][0] = json!(-1932);
+        assert!(frame(&state, actual).unwrap() != Some(actual));
+        state["native_instance"]["serial"] = json!(2);
+        assert!(validated_frame(&state, actual).is_err());
+    }
 }

@@ -16,7 +16,8 @@
     "stop": "窗口或会话已变化，请退出后重试。",
     "closing": "正在退出…",
     "stale": "位置已失效，请重新定位。",
-    "preparing": "正在定位…"
+    "preparing": "正在定位…",
+    "uncertain": "是否打开尚未确认，请自行核对页面。"
   },
   "en-US": {
     "name": "Xiao C",
@@ -35,7 +36,8 @@
     "stop": "Window or session changed. Exit and try again.",
     "closing": "Exiting…",
     "stale": "Position expired. Locate again.",
-    "preparing": "Locating…"
+    "preparing": "Locating…",
+    "uncertain": "Could not confirm the result. Check the page."
   },
   "ja-JP": {
     "name": "小C",
@@ -54,6 +56,7 @@
     "stop": "画面が変わりました。案内を終了し、やり直してください。",
     "closing": "終了中…",
     "stale": "位置を再検出してください。",
-    "preparing": "位置を確認中…"
+    "preparing": "位置を確認中…",
+    "uncertain": "結果は未確認です。画面を確認してください。"
   }
 }

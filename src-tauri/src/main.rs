@@ -291,7 +291,10 @@ fn start_portable_launcher() -> Result<bool, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 fn run() {
     #[cfg(windows)]
-    if !onboarding::preview() && start_portable_launcher().unwrap_or(false) {
+    if !onboarding::live::resume_pending()
+        && !onboarding::preview()
+        && start_portable_launcher().unwrap_or(false)
+    {
         return;
     }
     let mut context = tauri::generate_context!();
@@ -337,7 +340,10 @@ fn run() {
         // SAFETY: called during single-threaded startup before Tauri/Tokio spawns worker threads.
         unsafe { std::env::set_var("DCC_MCP_DESKTOP_VERSION", env!("CARGO_PKG_VERSION")) };
     }
-    if std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1") && !onboarding::preview() {
+    if (onboarding::live::resume_pending()
+        || std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1"))
+        && !onboarding::preview()
+    {
         if let Some(main) = context
             .config_mut()
             .app
@@ -706,6 +712,10 @@ fn run() {
 }
 
 fn main() {
+    #[cfg(windows)]
+    if onboarding::live::native_coach::run_if_requested() {
+        return;
+    }
     if std::env::var_os("DCC_MCP_DESKTOP_STARTUP_LOG").is_some() {
         std::panic::set_hook(Box::new(|panic| startup_diagnostic(&panic.to_string())));
         startup_milestone("desktop entry");

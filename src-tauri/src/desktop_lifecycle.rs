@@ -149,7 +149,9 @@ pub fn bootstrap_single_instance() -> SingleInstanceBootstrap {
             let transport = IpcKitControlTransport::new();
             let _ = transport.request_wakeup(
                 &layout.control_endpoint,
-                Some(if std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1") {
+                Some(if crate::onboarding::live::resume_pending(){
+                    "wecom-verify".to_string()
+                }else if std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1") {
                     "wecom-guide".to_string()
                 } else {
                     "show_main".to_string()

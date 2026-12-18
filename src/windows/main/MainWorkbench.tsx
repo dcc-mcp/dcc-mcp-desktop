@@ -898,14 +898,14 @@ export default function MainWorkbench() {
       }
     });
 
-    const openWeComGuide = () => {
+    const openWeComGuide = (verifyOnly = false) => {
       const store = useGuidanceStore.getState();
       store.requestSettingsTab('channels');
-      if (!store.practiceRequested) store.requestLiveGuide();
+      if (!store.practiceRequested) store.requestLiveGuide(verifyOnly);
     };
     const unlistenRoutePromise = subscribeMainRouteEvents((route) => {
-      if (route === 'wecom-guide' && isTauriRuntime()) {
-        openWeComGuide();
+      if ((route === 'wecom-guide' || route === 'wecom-verify') && isTauriRuntime()) {
+        openWeComGuide(route === 'wecom-verify');
         setRailView('settings');
         return;
       }

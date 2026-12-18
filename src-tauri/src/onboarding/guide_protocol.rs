@@ -88,7 +88,11 @@ pub(super) fn decode(mut message: Value, seq: u32, starting: bool, lookup: bool)
     match data["status"].as_str() {
         Some("navigation_refused") => {
             let failure = match data["refusal_stage"].as_str() {
-                Some("authorization") => "denied",
+                Some("authorization" | "authorization_denied") => "denied",
+                Some("scope") => "protocol",
+                Some("local_route") => "transport",
+                Some("capability") => "runtimeMissing",
+                Some("host_startup") => "grantFailed",
                 Some("timeout") => "navigationTimeout",
                 Some("target_unavailable") => "targetUnavailable",
                 Some("profile_mismatch") => "profileMismatch",
@@ -224,6 +228,11 @@ mod tests {
 fn only_known_refusal_stages_are_projected_without_a_retry() {
     for (phase, code) in [
         ("authorization", "denied"),
+        ("authorization_denied", "denied"),
+        ("scope", "protocol"),
+        ("local_route", "transport"),
+        ("capability", "runtimeMissing"),
+        ("host_startup", "grantFailed"),
         ("timeout", "navigationTimeout"),
         ("target_unavailable", "targetUnavailable"),
         ("profile_mismatch", "profileMismatch"),

@@ -1,4 +1,7 @@
 //! Progress belongs to GuideKit. Only trusted native operations can submit events.
+#[cfg(windows)]
+#[path = "native_coach/mod.rs"]
+pub mod native_coach;
 use super::{
     bound_channels, coach,
     native_surface::{
@@ -19,6 +22,10 @@ use tauri::{Emitter, Manager, State, WebviewWindow};
 
 const COURSE: &str = include_str!("../../../config/wecom-live.json");
 static DIRECT_CONSUMED: AtomicBool = AtomicBool::new(false);
+static RESUME: Mutex<Option<Attempt>> = Mutex::new(None);
+pub(crate) fn resume_pending() -> bool {
+    RESUME.lock().is_ok_and(|a| a.is_some())
+}
 
 fn direct_target(target: &NativeTarget, expected: &str, used: &AtomicBool) -> bool {
     target.pid != 0
@@ -279,6 +286,11 @@ impl Route {
             stop,
             automatic,
         } = self;
+        let placement = if placement.generation.is_none() && !native_surface::local_host(&target) {
+            native_surface::authoritative(&SURFACE, &target, placement).await?
+        } else {
+            placement
+        };
         let mut mode = "window";
         let mut anchor = None;
         if automatic {
@@ -322,12 +334,26 @@ impl Route {
                         a.sealed = true;
                         Ok(())
                     })?;
-                    return publish(window, &binding, hint(state, "window", "dispatched"));
+                    let status = if outcome == Navigation::Dispatched {
+                        "dispatched"
+                    } else {
+                        "uncertain"
+                    };
+                    return publish(window, &binding, hint(state, "window", status));
                 }
                 Navigation::Hint(0, rect) => anchor = Some(rect),
-                Navigation::Hint(1, _) => mode = "dispatched",
+                Navigation::Hint(1, rect) => {
+                    // Index one exists only after the first successful dispatch.
+                    // Keep the bot step pending for explicit human confirmation.
+                    (binding, state) = window.state::<LiveGuide>().with(&binding, |a| {
+                        a.confirm(&binding)?;
+                        Ok((a.runtime.binding(), a.runtime.state()))
+                    })?;
+                    anchor = Some(rect);
+                }
                 Navigation::Manual(1) if binding.step_id == "bot" => mode = "manual",
-                Navigation::Manual(1) | Navigation::Uncertain(0) => mode = "dispatched",
+                Navigation::Manual(1) => mode = "dispatched",
+                Navigation::Uncertain(0) => mode = "uncertain",
                 _ => mode = "manual",
             }
         } else if target.guide_target && !native_surface::local_host(&target) {
@@ -678,6 +704,23 @@ pub async fn live_guide<R: tauri::Runtime>(
             answer
         }
         Command::Prepare {} | Command::Launch {} | Command::Existing {} => {
+            if matches!(command, Command::Prepare {}) {
+                let mut pending = RESUME.lock().map_err(|_| "busy")?;
+                if pending.is_some() {
+                    let mut slot = guide.0.lock().map_err(|_| "busy")?;
+                    if slot.is_some() {
+                        return Err("busy");
+                    }
+                    let mut a = pending.take().ok_or("changed")?;
+                    a.runtime.tick(a.now())?;
+                    if a.runtime.binding().step_id != "subscribe" {
+                        return Err("changed");
+                    }
+                    let snapshot = a.snapshot();
+                    *slot = Some(a);
+                    return Ok(snapshot);
+                }
+            }
             crate::startup_milestone("guide binding requested");
             let target = if matches!(command, Command::Existing {}) {
                 None
@@ -755,16 +798,26 @@ pub async fn live_guide<R: tauri::Runtime>(
             } else {
                 "guide transfer refused"
             });
-            let (state, placement) = guide.with(&binding, |a| {
+            let (state, placement, arrival) = guide.with(&binding, |a| {
                 a.opening = false;
                 let placement = result?;
                 a.arrived()?;
                 a.armed = automatic && target.navigation;
                 a.placement = Some(placement);
-                Ok((a.snapshot(), placement))
+                Ok((a.snapshot(), placement, a.runtime.binding()))
             })?;
             crate::startup_milestone("guide companion requested");
-            if let Err(e) = coach::show(&window, &target, placement, &locale) {
+            #[cfg(windows)]
+            let show = if std::env::var("DCC_BUDDY_GUIDE_WEB_COACH").as_deref() == Ok("1") {
+                coach::show(&window, &target, placement, &locale)
+            } else {
+                native_coach::desktop(
+                    &window, &guide, arrival, target, placement, &locale, automatic,
+                )
+            };
+            #[cfg(not(windows))]
+            let show = coach::show(&window, &target, placement, &locale);
+            if let Err(e) = show {
                 coach::dismiss(&window);
                 return Err(e);
             }

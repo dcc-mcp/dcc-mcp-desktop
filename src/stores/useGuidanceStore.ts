@@ -136,7 +136,8 @@ export interface GuidanceStoreState extends PersistedGuidanceState {
   microTourOpen: boolean;
   practiceRequested: boolean;
   liveGuideRequested: boolean;
-  requestLiveGuide: () => void;
+  verifyGuideOnly: boolean;
+  requestLiveGuide: (verifyOnly?: boolean) => void;
   requestPractice: () => void;
   closePractice: () => void;
   microTourStep: number;
@@ -215,9 +216,10 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
     // the intent in memory until the workbench can show the native dialog.
     practiceRequested: false,
     liveGuideRequested: false,
-    requestLiveGuide: () => set({ practiceRequested: true, liveGuideRequested: true, microTourOpen: false }),
-    requestPractice: () => set({ practiceRequested: true, liveGuideRequested: false, microTourOpen: false }),
-    closePractice: () => set({ practiceRequested: false, liveGuideRequested: false }),
+    verifyGuideOnly: false,
+    requestLiveGuide: (verifyOnly = false) => set({ practiceRequested: true, liveGuideRequested: true, verifyGuideOnly: verifyOnly === true, microTourOpen: false }),
+    requestPractice: () => set({ practiceRequested: true, liveGuideRequested: false, verifyGuideOnly: false, microTourOpen: false }),
+    closePractice: () => set({ practiceRequested: false, liveGuideRequested: false, verifyGuideOnly: false }),
     checklistExpandedInSidebar: false,
     whatsNewOpen: false,
     whatsNewVersion: getBundledAppVersion(),
@@ -351,6 +353,7 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
         ...fresh,
         practiceRequested: false,
         liveGuideRequested: false,
+        verifyGuideOnly: false,
         wizardOpen: true,
         wizardStep: 1,
         microTourOpen: false,

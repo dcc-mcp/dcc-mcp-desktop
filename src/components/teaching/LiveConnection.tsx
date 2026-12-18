@@ -17,7 +17,8 @@ type Channel = { id: string; bot_name: string; connected: boolean };
 const title = 'desktopGuide.live';
 const problem = (reason: unknown) => typeof reason === 'string' && /^[a-zA-Z_]+$/.test(reason) ? reason : 'cua';
 
-export default function LiveConnection({ onClose, onSettings }: {
+export default function LiveConnection({ onClose, onSettings, verifyOnly = false }: {
+  verifyOnly?: boolean;
   onClose: () => void;
   onSettings?: () => void;
 }) {
@@ -37,6 +38,7 @@ export default function LiveConnection({ onClose, onSettings }: {
   }, [busy]);
   const current = useRef(0);
   const held = useRef('');
+  const terminal = useRef('');
   const pending = useRef(false);
   const binding = session?.state.binding;
   const done = session?.state.status === 'completed';
@@ -65,6 +67,7 @@ export default function LiveConnection({ onClose, onSettings }: {
       if (starting) {
         setSelected('');
         setChannels(undefined);
+        terminal.current = '';
         await release();
         setSession(undefined);
       }
@@ -87,7 +90,7 @@ export default function LiveConnection({ onClose, onSettings }: {
         if (token !== current.current) return;
         setSession(result);
       }
-      setError(result.error ?? '');
+      setError(terminal.current || result.error || '');
     } catch (cause) {
       if (token === current.current) setError(problem(cause));
     } finally {
@@ -100,25 +103,33 @@ export default function LiveConnection({ onClose, onSettings }: {
   }
   useEffect(() => {
     let mounted = true;
-    queueMicrotask(() => { if (mounted) void run('prepare'); });
+    let unsubscribe: (() => void) | undefined;
+    const start = async () => {
+      if (!mounted) return;
+      if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && (window.__TAURI_INTERNALS__ as { transformCallback?: unknown })?.transformCallback) {
+        try {
+          const off = await listen<{ session_id: string; code: string }>('guide-surface-status', ({ payload }) => {
+            if (!mounted || !held.current || held.current !== payload.session_id) return;
+            terminal.current = problem(payload.code);
+            setError(terminal.current);
+          });
+          if (!mounted) { off(); return; }
+          unsubscribe = off;
+        } catch {
+          if (mounted) { setError('transport'); setBusy(''); }
+          return;
+        }
+      }
+      if (mounted) void run(verifyOnly ? 'existing' : 'prepare');
+    };
+    queueMicrotask(() => { void start(); });
     return () => {
       mounted = false;
+      unsubscribe?.();
       current.current++;
       void release();
     };
   }, []);
-
-  useEffect(() => {
-    if (!away || typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
-    let alive = true;
-    const release = listen<{ session_id: string; code: string }>('guide-surface-status', ({ payload }) => {
-      if (alive && held.current && held.current === payload.session_id) setError(problem(payload.code));
-    });
-    return () => {
-      alive = false;
-      void release.then(stop => stop()).catch(() => undefined);
-    };
-  }, [away]);
 
   const preparing = ['loading', 'launching', 'switching'].includes(busy);
   const retry = !!error && (!verifying || error === 'changed') && error !== 'incomplete';

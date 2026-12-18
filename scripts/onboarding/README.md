@@ -68,6 +68,32 @@ vx python -B scripts/onboarding/test_launch.py
 ```
 
 两条命令运行同一组标准库测试，不构建应用、不启动桌面或 DCC。覆盖旧二进制拒绝、路径空格、环境隔离、错误实例、注册超时、退出清理以及专项测试精确匹配。旧的 `--previous-version 0.1.10` 只在本次临时配置中创建迁移记录，不更改安装版本。是否展示版本说明由客户端决定。
+## Windows 原生小 C
+
+在本工作树里先运行 [build-live.cmd](build-live.cmd)，再双击 [show-coach.cmd](show-coach.cmd)。
+气泡直接由 DCC Buddy 的 Windows 程序绘制，显示前不创建 WebView2、启动网关或连接模型。
+命令行可传入 `en-US` 或 `ja-JP`，默认中文。引导入口与独立测试窗口只使用随包的小 C 头像。
+
+1. 如果企业微信未运行，可主动选择打开。登录和扫码由本人完成。请先停在普通主窗。
+2. 核对气泡中的 `provider`、运行时、PID 和 HWND。选择「开始自动导航」或「仅指引」。
+   每次点击都需要新的、唯一的控件引用。若只收到几何提示，箭头只用于指路。
+   无唯一目标时可以重新定位或手动确认。权限被拒或结果不确定时不会自动重试。
+3. 准备创建或授权前选择「收起并交接」。程序先停止观察并释放控制，随后才能由本人处理敏感操作。
+4. 完成后选择「返回验证」。同一进程会将当前 GuideKit 会话带到正常客户端。
+   已有客户端接管时只发出打开验证页的请求，不转移控制授权或秘密。
+   在正式设置里自行绑定，选定已有通道，主动请求本次心跳验证。
+
+正常客户端的企微引导也默认使用这个原生气泡。旧 WebView 气泡仅在启动正式客户端前显式设置进程环境变量
+`DCC_BUDDY_GUIDE_WEB_COACH=1` 时使用。隔离导航入口不提供真实通道验证。
+
+### 独立原生测试宿主
+
+运行 `scripts\onboarding\show-coach.cmd --fixture`。仅调试构建支持这个独立的本地窗口。
+测试不启动企业微信，两个模拟目标用固定布局绘制，使用与正式气泡相同的绘制、定位、DPI 和所有者逻辑。
+运行日志首先给出 PID、宿主和气泡 HWND。通过项目 DCC-CUA 核对并报告绑定后再进行交互。
+测试宿主在前台显示气泡，最小化或切后台时收起，恢复后重新定位。关闭宿主或气泡即可结束，
+也会在 15 分钟后自动结束。本测试不验证企微控件可访问性、自动点击或机器人连接。
+
 ## 在真实企业微信中使用小 C
 
 首次构建请运行 [build-live.cmd](build-live.cmd)。仅在经过校验的运行时提供相应能力时，客户端才会显示自动导航入口。
@@ -87,9 +113,9 @@ version, numeric process ID and window handle. Select the built client directory
 navigation run. Direct launch only applies to a fresh client process. Reloading, changing
 language or switching to another window cannot replay the authorization.
 
-A native directional tip requires either a positive geometry match or a deliberate drag
-of the marker from the guide to the desired entry. A manual mark lasts only for that
-step and frame size. It is discarded on foreground loss and never authorizes a click.
+The native presenter only points at geometry provided by the scoped adapter. The optional
+WebView presenter also supports a manual marker, scoped to one step and frame size.
+A manual mark is discarded on foreground loss and never authorizes a click.
 The fixed two-step navigation profile requires a fresh single-use reference for each click.
 
 Double-click `scripts\onboarding\start-live.cmd` in the built worktree to open **DCC Buddy**.
@@ -157,3 +183,13 @@ The file synchronizes the operator and the fixture. It does not grant DCC-CUA ac
 Only the fixture's own main handle is eligible, and the provider must still approve
 its bounded window-state lease. Inspect or exercise the exact reported window using
 the project route only. Close the fixture with its own close button when finished.
+
+### Provider used by the native guide
+
+For this build, place the reviewed [DCC-CUA diagnostic build](https://github.com/dcc-mcp/dcc-cua/tree/ca9e15506479afa3fcc4b243a7fe0ab458f105e6)
+under `guide-provider/dcc-cua.exe` alongside the executable. The SHA-256 digest is
+`4583055ef957463d4c7eab0dee14c75854bed9031e5dd489c58e498dc90a6c79`. Capabilities
+are checked independently of the version string. A refusal may provide a closed stage
+code. Older providers can omit it and remain unsupported for automatic retry.
+The native palette and portrait provenance are pinned in
+`src-tauri/src/onboarding/native_coach/artwork.lock`.

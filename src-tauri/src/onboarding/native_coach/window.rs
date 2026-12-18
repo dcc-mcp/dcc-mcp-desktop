@@ -1,0 +1,601 @@
+//! Only this module owns HWNDs. Its Win32 calls render our own UI. The
+//! external HWND is used solely as the owner of a non-activating popup.
+use super::{
+    coach,
+    paint::{self, px, Canvas},
+    Action, Mode, Page, Placement, Rect, Update,
+};
+use std::{
+    cell::RefCell,
+    ptr::{null, null_mut},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, Sender},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::Gdi::*,
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{HiDpi::*, WindowsAndMessaging::*},
+};
+
+const CLASS: *const u16 = windows_sys::core::w!("DccBuddyNativeGuide");
+const TEST: *const u16 = windows_sys::core::w!("DccBuddyNativeHost");
+struct View {
+    page: Page,
+    side: &'static str,
+    offset: i32,
+    scale: f64,
+    clicked: Option<Action>,
+    active: bool,
+    shown: bool,
+    minimized: bool,
+    dirty: bool,
+    right: bool,
+    printed: bool,
+    started: Instant,
+}
+thread_local! {
+    static UI:RefCell<View>=RefCell::new(View{
+        page:Page::waiting(),side:"window",offset:76,scale:1.,clicked:None,
+        active:false,shown:false,minimized:false,dirty:true,right:false,printed:false,started:Instant::now()
+    });
+}
+fn trace(event: &str) {
+    let elapsed = UI.with(|s| s.borrow().started.elapsed().as_millis());
+    if std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .and_then(|v| v.to_str())
+        == Some("--native-coach-fixture")
+    {
+        println!("guide {event} elapsed_ms={elapsed}");
+    }
+}
+
+// Windows invokes these callbacks on the thread owning our registered classes.
+// Never hold a mutable RefCell borrow across a reentrant window operation.
+unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
+        WM_ERASEBKGND => return 1,
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let (page, side, offset, scale, printed) = UI.with(|s| {
+                let mut v = s.borrow_mut();
+                let prev = v.printed;
+                v.printed = true;
+                (v.page.clone(), v.side, v.offset, v.scale, prev)
+            });
+            if !dc.is_null() {
+                let page = if side == "window" {
+                    page.without_anchor()
+                } else {
+                    page
+                };
+                Canvas { dc, scale }.bubble(&page, side, offset);
+            }
+            EndPaint(hwnd, &ps);
+            if !printed {
+                trace("first paint")
+            }
+            return 0;
+        }
+        WM_LBUTTONUP => {
+            let close = UI.with(|s| {
+                let mut v = s.borrow_mut();
+                let x = (l as i16 as f64 / v.scale) as i32;
+                let y = ((l >> 16) as i16 as f64 / v.scale) as i32;
+                let r = if v.side == "right" { 277 } else { 288 };
+                if (r - 38..r).contains(&x) && (0..40).contains(&y) {
+                    return true;
+                }
+                if !(110..142).contains(&y) {
+                    return false;
+                }
+                if (141..r - 14).contains(&x) && !v.page.primary.is_empty() {
+                    if v.page.mode == Mode::Stopped {
+                        return true;
+                    }
+                    v.clicked = Some(Action::Proceed);
+                } else if (14..134).contains(&x) && !v.page.secondary.is_empty() {
+                    v.clicked = Some(Action::Locate)
+                }
+                false
+            });
+            if close {
+                PostQuitMessage(0);
+            }
+            return 0;
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            return 0;
+        }
+        WM_SHOWWINDOW => {
+            trace(if w != 0 {
+                "popup shown"
+            } else {
+                "popup hidden"
+            });
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, w, l)
+}
+
+// Fixed, account-free test host. This callback receives only our own layout
+// and lifecycle messages. It is never installed on another application's UI.
+unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => return 1,
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut r = RECT::default();
+            GetClientRect(hwnd, &mut r);
+            let scale = dpi(hwnd);
+            if !dc.is_null() {
+                Canvas { dc, scale }.fixture(
+                    (r.right as f64 / scale) as i32,
+                    (r.bottom as f64 / scale) as i32,
+                );
+            }
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        WM_MOVE | WM_SIZE | WM_SHOWWINDOW | WM_ACTIVATE | WM_DPICHANGED => {
+            UI.with(|s| {
+                let mut v = s.borrow_mut();
+                v.dirty = true;
+                match msg {
+                    WM_SHOWWINDOW => v.shown = w != 0,
+                    WM_SIZE => v.minimized = w == SIZE_MINIMIZED as usize,
+                    WM_ACTIVATE => v.active = w & 0xffff != WA_INACTIVE as usize,
+                    _ => {}
+                }
+            });
+            if msg == WM_DPICHANGED && l != 0 {
+                let r = *(l as *const RECT);
+                SetWindowPos(
+                    hwnd,
+                    null_mut(),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+            if msg == WM_SIZE {
+                trace(if w == SIZE_MINIMIZED as usize {
+                    "fixture minimized"
+                } else {
+                    "fixture sized"
+                })
+            }
+        }
+        WM_CLOSE => {
+            PostQuitMessage(0);
+            return 0;
+        }
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            return 0;
+        }
+        _ => {}
+    }
+    DefWindowProcW(hwnd, msg, w, l)
+}
+
+unsafe fn dpi(own: HWND) -> f64 {
+    (GetDpiForWindow(own) as f64 / 96.).clamp(1., 4.)
+}
+
+unsafe fn register(class: *const u16, proc: WNDPROC, instance: HINSTANCE) -> Result<(), ()> {
+    let spec = WNDCLASSW {
+        lpfnWndProc: proc,
+        hInstance: instance,
+        lpszClassName: class,
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        style: CS_HREDRAW | CS_VREDRAW,
+        ..Default::default()
+    };
+    if RegisterClassW(&spec) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+        return Err(());
+    }
+    Ok(())
+}
+
+fn clip(mut p: Placement, work: RECT) -> Option<Placement> {
+    let x = p.x.max(work.left);
+    let y = p.y.max(work.top);
+    let right = p.x.saturating_add(p.width).min(work.right);
+    let bottom = p.y.saturating_add(p.height).min(work.bottom);
+    if x >= right || y >= bottom {
+        return None;
+    }
+    p.x = x;
+    p.y = y;
+    p.width = right - x;
+    p.height = bottom - y;
+    Some(p)
+}
+
+unsafe fn area(r: RECT) -> Option<RECT> {
+    let mut m = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    (GetMonitorInfoW(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST), &mut m) != 0)
+        .then_some(m.rcWork)
+}
+
+unsafe fn position(own: HWND, p: Placement, anchor: Option<Rect>) -> Result<(), ()> {
+    let host = RECT {
+        left: p.x,
+        top: p.y,
+        right: p.x.saturating_add(p.width),
+        bottom: p.y.saturating_add(p.height),
+    };
+    let search = anchor
+        .filter(|r| coach::contains(p, *r))
+        .map(|r| {
+            let x = r.x.saturating_add(r.width / 2);
+            let y = r.y.saturating_add(r.height / 2);
+            RECT {
+                left: x,
+                top: y,
+                right: x.saturating_add(1),
+                bottom: y.saturating_add(1),
+            }
+        })
+        .unwrap_or(host);
+    let work = area(search).ok_or(())?;
+    let Some(mut p) = clip(p, work) else {
+        ShowWindow(own, SW_HIDE);
+        return Ok(());
+    };
+    let mut dx = 0;
+    let mut dy = 0;
+    if GetDpiForMonitor(
+        MonitorFromRect(&search, MONITOR_DEFAULTTONEAREST),
+        MDT_EFFECTIVE_DPI,
+        &mut dx,
+        &mut dy,
+    ) >= 0
+        && dx > 0
+    {
+        p.scale = (dx as f64 / 96.).clamp(1., 4.);
+    }
+    if anchor.is_some() && (p.width < px(460, p.scale) || p.height < px(190, p.scale)) {
+        p.x = work.left;
+        p.y = work.top;
+        p.width = work.right - work.left;
+        p.height = work.bottom - work.top;
+    }
+    let (x, y, side) = coach::location(p, anchor);
+    let w = px(coach::WIDTH as i32, p.scale);
+    let h = px(coach::HEIGHT as i32, p.scale);
+    let x = x.clamp(work.left, (work.right - w).max(work.left));
+    let y = y.clamp(work.top, (work.bottom - h).max(work.top));
+    let offset = anchor.map_or(76, |a| {
+        (((a.y as f64 + a.height as f64 / 2. - y as f64) / p.scale).round() as i32).clamp(14, 138)
+    });
+    UI.with(|s| {
+        let mut v = s.borrow_mut();
+        v.scale = p.scale;
+        v.side = side;
+        v.offset = offset;
+    });
+    paint::shape(own, p.scale, side, offset);
+    if SetWindowPos(
+        own,
+        HWND_TOP,
+        x,
+        y,
+        w,
+        h,
+        SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+    ) == 0
+    {
+        return Err(());
+    }
+    InvalidateRect(own, null(), 0);
+    UpdateWindow(own);
+    trace(match side {
+        "left" => "arrow left",
+        "right" => "arrow right",
+        _ => "edge hint",
+    });
+    Ok(())
+}
+
+unsafe fn standalone(own: HWND) -> Result<(), ()> {
+    let area = area(RECT::default()).ok_or(())?;
+    let scale = dpi(own);
+    let w = px(288, scale);
+    let h = px(152, scale);
+    let x = (area.left + area.right - w) / 2;
+    let y = (area.top + area.bottom - h) / 2;
+    UI.with(|s| {
+        let mut v = s.borrow_mut();
+        v.side = "window";
+        v.scale = scale;
+    });
+    paint::shape(own, scale, "window", 76);
+    if SetWindowPos(
+        own,
+        HWND_TOP,
+        x,
+        y,
+        w,
+        h,
+        SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
+    ) == 0
+    {
+        return Err(());
+    }
+    InvalidateRect(own, null(), 0);
+    UpdateWindow(own);
+    Ok(())
+}
+
+// No foreign HWND can reach this function: host is created in run() below.
+unsafe fn layout_fixture(host: HWND, own: HWND) -> Result<(), ()> {
+    let (active, right) = UI.with(|s| {
+        let mut v = s.borrow_mut();
+        v.dirty = false;
+        (v.shown && v.active && !v.minimized, v.right)
+    });
+    if !active {
+        ShowWindow(own, SW_HIDE);
+        trace("fixture bubble hidden");
+        return Ok(());
+    }
+    let mut bounds = RECT::default();
+    let mut point = POINT::default();
+    if GetClientRect(host, &mut bounds) == 0 || ClientToScreen(host, &mut point) == 0 {
+        return Err(());
+    }
+    let scale = dpi(host);
+    let p = Placement {
+        x: point.x,
+        y: point.y,
+        width: bounds.right,
+        height: bounds.bottom,
+        generation: None,
+        scale,
+    };
+    let w = px(128, scale);
+    let h = px(48, scale);
+    let rect = Rect {
+        x: p.x + if right { p.width * 4 / 5 } else { p.width / 5 } - w / 2,
+        y: p.y + (p.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    position(own, p, Some(rect))?;
+    trace("fixture bubble displayed");
+    Ok(())
+}
+
+pub(super) fn run(
+    fixture: bool,
+    started: Instant,
+    commands: Sender<Action>,
+    events: Receiver<Update>,
+    cancel: Arc<AtomicBool>,
+    worker: impl FnOnce(Arc<AtomicBool>) -> Option<std::thread::JoinHandle<()>>,
+) -> Result<(), ()> {
+    // SAFETY: windows, brushes and contexts are owned by this thread. Host
+    // geometry comes exclusively from DCC-CUA or the private fixture callback.
+    unsafe {
+        let prior_dpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let instance = GetModuleHandleW(null());
+        UI.with(|s| {
+            let mut v = s.borrow_mut();
+            v.started = started;
+            if fixture {
+                v.page = Page::fixture()
+            }
+        });
+        register(CLASS, Some(bubble_proc), instance)?;
+        let host = if fixture {
+            register(TEST, Some(host_proc), instance)?;
+            let h = CreateWindowExW(
+                0,
+                TEST,
+                windows_sys::core::w!("DCC Buddy · 小 C 原生窗口测试"),
+                WS_OVERLAPPEDWINDOW,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                1100,
+                720,
+                null_mut(),
+                null_mut(),
+                instance,
+                null(),
+            );
+            if h.is_null() {
+                return Err(());
+            }
+            h
+        } else {
+            null_mut()
+        };
+        let own = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            CLASS,
+            windows_sys::core::w!("DCC Buddy · 小 C"),
+            WS_POPUP,
+            0,
+            0,
+            288,
+            152,
+            host,
+            null_mut(),
+            instance,
+            null(),
+        );
+        if own.is_null() {
+            return Err(());
+        }
+        if fixture {
+            println!(
+                "native pid={} host={} bubble={}",
+                std::process::id(),
+                host as usize,
+                own as usize
+            );
+        }
+        if fixture {
+            ShowWindow(host, SW_SHOWNOACTIVATE);
+            UpdateWindow(host);
+            trace("fixture ready");
+        } else {
+            standalone(own)?
+        }
+        let thread = worker(cancel.clone());
+        let timer = SetTimer(own, 1, 50, None);
+        let mut msg = MSG::default();
+        let mut attached = false;
+        let mut last = Instant::now();
+        let mut stale = false;
+        let mut closed = false;
+        let mut last_press: Option<Instant> = None;
+        let result = (|| -> Result<(), ()> {
+            if timer == 0 {
+                return Err(());
+            }
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+                if started.elapsed() > Duration::from_secs(900) || cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                let clicked = UI.with(|s| s.borrow_mut().clicked.take());
+                if let Some(action) = clicked {
+                    if last_press.is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+                        continue;
+                    }
+                    last_press = Some(Instant::now());
+                    if fixture {
+                        UI.with(|s| {
+                            let mut v = s.borrow_mut();
+                            v.right = !v.right;
+                            v.page.title = if v.right {
+                                "智能机器人"
+                            } else {
+                                "工作台"
+                            }
+                            .into();
+                            v.dirty = true;
+                        });
+                    } else {
+                        UI.with(|s| {
+                            let mut v = s.borrow_mut();
+                            v.page = Page::waiting();
+                        });
+                        InvalidateRect(own, null(), 0);
+                        if commands.send(action).is_err() {
+                            break;
+                        }
+                    }
+                }
+                if fixture {
+                    if UI.with(|s| s.borrow().dirty) {
+                        layout_fixture(host, own)?
+                    }
+                    continue;
+                }
+                for event in events.try_iter() {
+                    match event {
+                        Update::Page(page) => {
+                            UI.with(|s| s.borrow_mut().page = page);
+                            InvalidateRect(own, null(), 0);
+                        }
+                        Update::Bind(parent) => {
+                            if parent == 0 {
+                                return Err(());
+                            }
+                            ShowWindow(own, SW_HIDE);
+                            SetLastError(0);
+                            if SetWindowLongPtrW(own, GWLP_HWNDPARENT, parent as isize) == 0
+                                && GetLastError() != 0
+                            {
+                                return Err(());
+                            }
+                            attached = true;
+                        }
+                        Update::Frame(Some(p), rect) => {
+                            last = Instant::now();
+                            stale = false;
+                            if attached {
+                                position(own, p, rect)?
+                            }
+                        }
+                        Update::Frame(None, _) => {
+                            ShowWindow(own, SW_HIDE);
+                            stale = true;
+                        }
+                        Update::Heartbeat(p) => {
+                            if stale && attached {
+                                UI.with(|s| {
+                                    let mut v = s.borrow_mut();
+                                    v.page = v.page.without_anchor();
+                                });
+                                position(own, p, None)?;
+                                stale = false;
+                            }
+                            last = Instant::now();
+                        }
+                        Update::Done => return Ok(()),
+                        Update::Detached(page) => {
+                            ShowWindow(own, SW_HIDE);
+                            SetWindowLongPtrW(own, GWLP_HWNDPARENT, 0);
+                            attached = false;
+                            UI.with(|s| s.borrow_mut().page = page);
+                            standalone(own)?;
+                        }
+                        Update::Finished(reason) => {
+                            if attached {
+                                ShowWindow(own, SW_HIDE);
+                                SetWindowLongPtrW(own, GWLP_HWNDPARENT, 0);
+                            }
+                            attached = false;
+                            UI.with(|s| s.borrow_mut().page = Page::error(reason));
+                            standalone(own)?;
+                            closed = true;
+                        }
+                    }
+                }
+                if !closed && attached && !stale && last.elapsed() > Duration::from_millis(900) {
+                    ShowWindow(own, SW_HIDE);
+                    stale = true;
+                }
+            }
+            Ok(())
+        })();
+        cancel.store(true, Ordering::Release);
+        KillTimer(own, timer);
+        DestroyWindow(own);
+        if !host.is_null() {
+            DestroyWindow(host);
+        }
+        // The quick guide and the normal Tauri loop may run successively on
+        // the same thread. Do not leak our WM_DESTROY's quit signal into it.
+        while PeekMessageW(&mut msg, null_mut(), WM_QUIT, WM_QUIT, PM_REMOVE) != 0 {}
+        if !prior_dpi.is_null() {
+            SetThreadDpiAwarenessContext(prior_dpi);
+        }
+        if let Some(t) = thread {
+            let _ = t.join();
+        }
+        result
+    }
+}
