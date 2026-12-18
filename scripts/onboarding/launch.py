@@ -142,6 +142,7 @@ def report_guide_timings(log, seen):
         "tauri initialized", "main webview created", "main window setup ready",
         "main navigation started", "main window watchdog expired", "main navigation finished",
         "main window revealed by watchdog", "main window revealed by frontend",
+        "main window revealed after frontend error", "main window show failed",
         "frontend requested main window reveal", "guide foreground confirmed",
         "guide binding requested", "guide binding ready", "guide provider verified",
         "guide transfer requested", "guide transfer ready", "guide transfer refused",
@@ -164,12 +165,46 @@ def report_guide_timings(log, seen):
             print(match[0], flush=True)
 
 
+def watch_startup(child, log, timeout=120):
+    """Report only known phases. A slow or delegated primary must never be terminated."""
+    deadline = time.monotonic() + timeout
+    seen = set()
+    while True:
+        try:
+            code = child.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            code = None
+        report_guide_timings(log, seen)
+        if any(value.startswith("main window revealed after frontend error ") or
+               value.startswith("main window show failed ") for value in seen):
+            raise RuntimeError("DCC Buddy could not load the main view. Check WebView2 and rebuild.")
+        if code is not None and code != 0:
+            raise RuntimeError(f"DCC Buddy exited with status {code} before startup completed.")
+        if any(value.startswith("frontend requested main window reveal ") for value in seen):
+            return
+        if code is not None:
+            if seen:
+                raise RuntimeError("DCC Buddy exited before the frontend acknowledged startup.")
+            print("An existing DCC Buddy instance may own the session. No direct action was replayed.", flush=True)
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError("No frontend acknowledgement yet. DCC Buddy was left running. Do not start another copy.")
+
+
+def regular_desktop(binary, env):
+    with tempfile.TemporaryDirectory(prefix="dcc-buddy-live-", ignore_cleanup_errors=True) as folder:
+        log = Path(folder) / "startup.log"
+        child = subprocess.Popen([binary], cwd=ROOT, env=dict(env, DCC_MCP_DESKTOP_STARTUP_LOG=str(log)))
+        print(f"DCC Buddy startup PID {child.pid}. Waiting for the main view.", flush=True)
+        watch_startup(child, log)
+
+
 def desktop(binary, root, env):
     log = root / "startup.log"
     child = subprocess.Popen([binary], cwd=root, env=dict(env, DCC_MCP_DESKTOP_STARTUP_LOG=str(log)))
     print(f"DCC Buddy preview PID {child.pid}. Quit the preview to end this run.", flush=True)
     try:
-        if env.get("DCC_BUDDY_GUIDE_DIRECT") or env.get("DCC_BUDDY_GUIDE_FIXTURE"):
+        if env.get("DCC_BUDDY_GUIDE_LIVE") or env.get("DCC_BUDDY_GUIDE_FIXTURE"):
             seen = set()
             while True:
                 try:
@@ -231,7 +266,7 @@ def main(argv=None):
             env["DCC_BUDDY_GUIDE_DIRECT"] = ":".join(args.start_guide)
         env.pop(PREVIEW, None)
         env.pop(ISOLATED, None)
-        subprocess.Popen([binary], cwd=ROOT, env=env)
+        regular_desktop(binary, env)
         return
     if args.check:
         print(f"Verified preview markers: {binary}")
@@ -264,7 +299,7 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, RuntimeError, ValueError, HTTPException, subprocess.SubprocessError) as error:
-        print(f"DCC Buddy preview: {error}", file=sys.stderr)
+        print(f"DCC Buddy: {error}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
         sys.exit(130)

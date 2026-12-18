@@ -65,12 +65,28 @@ class PreviewTests(unittest.TestCase):
         with (patch.dict(os.environ, {launch.PREVIEW: "1", launch.ISOLATED: "1"}),
               patch.object(launch, "check_client", return_value=self.client) as check,
               patch.object(launch.subprocess, "Popen") as spawn):
+            spawn.return_value.wait.return_value = 0
             launch.main(["--live"])
             check.assert_called_once_with(launch.DEBUG, live=True)
             env = spawn.call_args.kwargs["env"]
             self.assertEqual(env["DCC_BUDDY_GUIDE_LIVE"], "1")
             self.assertNotIn(launch.PREVIEW, env)
             self.assertNotIn(launch.ISOLATED, env)
+
+    def test_regular_launch_reports_a_watchdog_exit_without_killing_a_live_instance(self):
+        log = self.root / "startup.log"
+        log.write_text("main window watchdog expired elapsed_ms=6010\n", encoding="utf-8")
+        child = Mock()
+        child.wait.return_value = 0
+        with self.assertRaisesRegex(RuntimeError, "before the frontend"):
+            launch.watch_startup(child, log)
+        child.wait.side_effect = subprocess.TimeoutExpired("fixture", 0.5)
+        with self.assertRaisesRegex(RuntimeError, "left running"):
+            launch.watch_startup(child, log, timeout=0)
+        log.write_text("frontend requested main window reveal elapsed_ms=9300\n", encoding="utf-8")
+        launch.watch_startup(child, log, timeout=0)
+        child.terminate.assert_not_called()
+        child.kill.assert_not_called()
 
     def test_direct_console_only_reports_known_phases_once(self):
         log = self.root / "startup.log"
@@ -131,6 +147,7 @@ class PreviewTests(unittest.TestCase):
             self.assertIn(f'call "%~dp0start.cmd" {mode} %*', wrapper)
         with (patch.object(launch, "check_client", return_value=self.client),
               patch.object(launch.subprocess, "Popen") as spawn):
+            spawn.return_value.wait.return_value = 0
             launch.main(["--live", "--start-guide", "1.31.0", "123", "456"])
             self.assertEqual(spawn.call_args.kwargs["env"]["DCC_BUDDY_GUIDE_DIRECT"], "1.31.0:123:456")
             with patch.dict(os.environ, {"DCC_BUDDY_GUIDE_DIRECT": "1.31.0:123:456"}):
