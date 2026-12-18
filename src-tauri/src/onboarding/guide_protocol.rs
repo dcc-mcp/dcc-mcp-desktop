@@ -101,6 +101,8 @@ pub(super) fn decode(mut message: Value, seq: u32, starting: bool, lookup: bool)
             return Err(failure);
         }
         Some("guide_refused") => return Err("guideRefused"),
+        Some("region_refused") => return Err("regionRefused"),
+        Some("ocr_unavailable") => return Err("ocrUnavailable"),
         _ => {}
     }
     let raw_code = message["error"]["code"].as_i64();
@@ -147,7 +149,7 @@ pub(super) fn decode(mut message: Value, seq: u32, starting: bool, lookup: bool)
         && data["ok"] == false
         && matches!(
             data["status"].as_str(),
-            Some("missing" | "ambiguous" | "unavailable" | "hint_only")
+            Some("missing" | "ambiguous" | "unavailable")
         )
     {
         return Ok(message["result"]["structuredContent"].take());
@@ -242,5 +244,17 @@ fn only_known_refusal_stages_are_projected_without_a_retry() {
             "ok":false,"status":"navigation_refused","automatic_retry":false,"refusal_stage":phase
         }}});
         assert_eq!(decode(msg, 8, true, false), Err(code));
+    }
+}
+
+#[test]
+fn region_errors_retain_their_closed_distinctions() {
+    for status in ["missing", "ambiguous", "ocr_unavailable", "region_refused"] {
+        let row = serde_json::json!({"id":5,"result":{"isError":true,"structuredContent":{"status":status,"ok":false,"click_allowed":false,"automatic_retry":false}}});
+        match status {
+            "region_refused" => assert_eq!(decode(row, 5, false, true), Err("regionRefused")),
+            "ocr_unavailable" => assert_eq!(decode(row, 5, false, true), Err("ocrUnavailable")),
+            _ => assert_eq!(decode(row, 5, false, true).unwrap()["status"], status),
+        }
     }
 }

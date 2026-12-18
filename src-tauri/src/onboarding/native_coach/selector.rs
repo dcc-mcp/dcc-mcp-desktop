@@ -39,20 +39,48 @@ enum Hit {
     Drag,
 }
 
+// Keep the confirmation bar outside the selectable intersection, including
+// when the provider reports a narrow app tile on a scaled secondary display.
+pub(super) fn viewport(frame: Placement, limit: Limit) -> Option<Rect> {
+    let area = limit.candidate.unwrap_or(limit.bounds);
+    let height = px(48, frame.scale);
+    let width = area.width.max(px(530, frame.scale)).min(frame.width);
+    let right = frame.x.checked_add(frame.width)?;
+    let x = area.x.min(right.checked_sub(width)?);
+    let y = area.y.checked_sub(height)?;
+    let result = Rect {
+        x,
+        y,
+        width,
+        height: area.height.checked_add(height)?,
+    };
+    (width >= px(250, frame.scale)
+        && area.width >= 32
+        && area.height >= 12
+        && result.height <= i16::MAX.into()
+        && width <= i16::MAX.into()
+        && super::coach::contains(frame, result))
+    .then_some(result)
+}
+
 struct Draft {
     limit: Limit,
+    viewport: Rect,
     from: Option<(i32, i32)>,
     rect: Option<Rect>,
     pressed: Option<Hit>,
+    invalid: bool,
     done: Option<Selection>,
 }
 impl Draft {
-    fn new(limit: Limit) -> Self {
+    fn new(limit: Limit, viewport: Rect) -> Self {
         Self {
             limit,
+            viewport,
             from: None,
             rect: None,
             pressed: None,
+            invalid: false,
             done: None,
         }
     }
@@ -65,7 +93,7 @@ impl Draft {
             .div_ceil(1000)
     }
     fn hit(&self, x: i32, y: i32, scale: f64) -> Hit {
-        let right = self.limit.bounds.width;
+        let right = self.viewport.width;
         if (px(6, scale)..px(42, scale)).contains(&y) {
             if x >= right - px(78, scale) {
                 return Hit::Cancel;
@@ -83,15 +111,27 @@ impl Draft {
         let hit = self.hit(x, y, scale);
         self.pressed = Some(hit);
         if hit == Hit::Drag {
+            let bounds = self.limit.candidate.unwrap_or(self.limit.bounds);
+            let point = Rect {
+                x: self.viewport.x.saturating_add(x),
+                y: self.viewport.y.saturating_add(y),
+                width: 1,
+                height: 1,
+            };
+            if !super::native_surface::region::inside(bounds, point) {
+                self.pressed = None;
+                return false;
+            }
             self.from = Some((x, y));
             self.rect = None;
+            self.invalid = false;
             return true;
         }
         false
     }
     fn drag(&mut self, x: i32, y: i32) {
         let Some((left, top)) = self.from else { return };
-        let b = self.limit.bounds;
+        let b = self.viewport;
         let selection = Rect {
             x: b.x.saturating_add(left.min(x)),
             y: b.y.saturating_add(top.min(y)),
@@ -113,6 +153,7 @@ impl Draft {
             Some(Hit::Drag) => {
                 self.drag(x, y);
                 self.from = None;
+                self.invalid = self.rect.is_none();
             }
             Some(Hit::Cancel) if hit == Hit::Cancel => self.done = Some(Selection::Cancelled),
             Some(Hit::Confirm) if hit == Hit::Confirm => {
@@ -142,10 +183,18 @@ fn update(f: impl FnOnce(&mut State)) {
 
 unsafe fn paint(dc: HDC, s: &State) {
     let c = Canvas { dc, scale: s.scale };
-    let b = s.draft.limit.bounds;
+    let b = s.draft.viewport;
     let w = (b.width as f64 / s.scale) as i32;
     let h = (b.height as f64 / s.scale) as i32;
     c.block([0, 0, w + 1, h + 1], PANEL, 0);
+    if let Some(r) = s.draft.limit.candidate {
+        let left = ((r.x - b.x) as f64 / s.scale).round() as i32;
+        let top = ((r.y - b.y) as f64 / s.scale).round() as i32;
+        let right = left + (r.width as f64 / s.scale).round() as i32;
+        let bottom = top + (r.height as f64 / s.scale).round() as i32;
+        c.block([left, top, right, bottom], TEXT, 0);
+        c.block([left + 1, top + 1, right - 1, bottom - 1], INSET, 0);
+    }
     if let Some(r) = s.draft.rect {
         let x = ((r.x - b.x) as f64 / s.scale) as i32;
         let y = ((r.y - b.y) as f64 / s.scale) as i32;
@@ -160,11 +209,19 @@ unsafe fn paint(dc: HDC, s: &State) {
     c.label([8, 0, 57, 48], &countdown, 14, 700, ACTION, true);
     c.label(
         [60, 0, w - 183, 48],
-        tr(
-            "只框机器人图标和文字，不含聊天、扫码或凭据",
-            "Bot icon and label only. No chats or secrets.",
-            "ボットと文字のみ。会話や認証情報を含めないでください。",
-        ),
+        if s.draft.invalid {
+            tr(
+                "选区无效，请只框应用图标和文字",
+                "Invalid area. Select only the icon and label.",
+                "範囲を調整してください。",
+            )
+        } else {
+            tr(
+                "只框机器人图标和文字，不含聊天、扫码或凭据",
+                "Bot icon and label only. No chats or secrets.",
+                "ボットと文字のみ。会話や認証情報を含めないでください。",
+            )
+        },
         13,
         600,
         TEXT,
@@ -233,7 +290,8 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM) -> L
                 s.draft.done = Some(Selection::Cancelled)
             }
         }),
-        WM_RBUTTONUP | WM_CANCELMODE | WM_CLOSE | WM_DPICHANGED => {
+        WM_SHOWWINDOW if _w == 0 => update(|s| s.draft.done = Some(Selection::Cancelled)),
+        WM_RBUTTONUP | WM_CANCELMODE | WM_CLOSE | WM_DPICHANGED | WM_DESTROY => {
             update(|s| s.draft.done = Some(Selection::Cancelled))
         }
         _ => return DefWindowProcW(hwnd, msg, _w, l),
@@ -247,13 +305,9 @@ pub(super) struct Overlay {
 }
 impl Overlay {
     pub fn show(prompt: Prompt) -> Result<Self, ()> {
-        let b = prompt.limit.bounds;
+        let b = viewport(prompt.frame, prompt.limit).ok_or(())?;
         let scale = prompt.frame.scale;
-        if prompt.owner == 0
-            || b.width < px(330, scale)
-            || b.height < px(100, scale)
-            || prompt.limit.deadline <= Instant::now()
-        {
+        if prompt.owner == 0 || prompt.limit.deadline <= Instant::now() {
             let _ = prompt.reply.send(Selection::Cancelled);
             return Err(());
         }
@@ -288,13 +342,35 @@ impl Overlay {
             if hwnd.is_null() {
                 return Err(());
             }
+            // Limit the tint and mouse handling to our toolbar and the
+            // provider-approved intersection. The rest of the host is untouched.
+            let a = prompt.limit.candidate.unwrap_or(prompt.limit.bounds);
+            let bar_height = px(48, scale);
+            let outline = CreateRectRgn(0, 0, b.width, bar_height);
+            let patch = CreateRectRgn(
+                a.x - b.x,
+                bar_height,
+                a.x - b.x + a.width,
+                bar_height + a.height,
+            );
+            if outline.is_null()
+                || patch.is_null()
+                || CombineRgn(outline, outline, patch, RGN_OR) == 0
+                || SetWindowRgn(hwnd, outline, 0) == 0
+            {
+                DeleteObject(outline);
+                DeleteObject(patch);
+                DestroyWindow(hwnd);
+                return Err(());
+            }
+            DeleteObject(patch);
             if SetLayeredWindowAttributes(hwnd, 0, 125, LWA_ALPHA) == 0 {
                 DestroyWindow(hwnd);
                 return Err(());
             }
             CURRENT.with(|s| {
                 *s.borrow_mut() = Some(State {
-                    draft: Draft::new(prompt.limit),
+                    draft: Draft::new(prompt.limit, b),
                     scale,
                     seconds: 0,
                     reply: prompt.reply,
@@ -336,16 +412,23 @@ impl Overlay {
 impl Drop for Overlay {
     fn drop(&mut self) {
         let state = CURRENT.with(|s| s.borrow_mut().take());
-        unsafe {
+        let closed = unsafe {
             if GetCapture() == self.hwnd {
                 ReleaseCapture();
             }
             ShowWindow(self.hwnd, SW_HIDE);
-            DestroyWindow(self.hwnd);
-        }
-        // No confirmation can reach the provider until our overlay has gone.
+            DestroyWindow(self.hwnd) != 0
+        };
+        // A failed dismissal can never authorize recognition.
         if let Some(s) = state {
-            let _ = s.reply.send(s.draft.done.unwrap_or(Selection::Cancelled));
+            let decision = if closed && s.draft.remaining() > 0 {
+                s.draft.done.unwrap_or(Selection::Cancelled)
+            } else if closed {
+                Selection::Expired
+            } else {
+                Selection::Cancelled
+            };
+            let _ = s.reply.send(decision);
         }
     }
 }
@@ -354,15 +437,62 @@ impl Drop for Overlay {
 mod tests {
     use super::*;
     fn draft() -> Draft {
-        Draft::new(Limit {
+        let limit = Limit {
             bounds: Rect {
                 x: -2150,
                 y: -400,
                 width: 1300,
                 height: 780,
             },
+            candidate: None,
             deadline: Instant::now() + std::time::Duration::from_secs(60),
-        })
+        };
+        Draft::new(
+            limit,
+            Rect {
+                x: -2150,
+                y: -472,
+                width: 1300,
+                height: 852,
+            },
+        )
+    }
+
+    #[test]
+    fn a_narrow_candidate_gets_a_separate_toolbar_on_a_negative_dpi_scaled_monitor() {
+        let mut limit = draft().limit;
+        limit.candidate = Some(Rect {
+            x: -1080,
+            y: -170,
+            width: 170,
+            height: 70,
+        });
+        let p = Placement {
+            x: -2320,
+            y: -600,
+            width: 1520,
+            height: 1170,
+            generation: Some([2; 32]),
+            scale: 2.,
+        };
+        let v = viewport(p, limit).unwrap();
+        assert_eq!(v.y + 96, -170);
+        assert_eq!(v.x + v.width, -800);
+        assert!(v.width >= 660);
+        let mut d = Draft::new(limit, v);
+        assert!(!d.press(10, 104, 2.));
+        assert!(d.press(-1070 - v.x, 104, 2.));
+        d.release(-960 - v.x, 150, 2.);
+        assert_eq!(
+            d.rect,
+            Some(Rect {
+                x: -1070,
+                y: -162,
+                width: 110,
+                height: 46
+            })
+        );
+        assert!(d.done.is_none());
     }
     #[test]
     fn reverse_drag_at_negative_origin_requires_a_separate_confirmation() {
@@ -372,7 +502,7 @@ mod tests {
         assert!(d.done.is_none());
         let expected = Rect {
             x: -2000,
-            y: -250,
+            y: -322,
             width: 250,
             height: 200,
         };
@@ -385,9 +515,9 @@ mod tests {
     }
     #[test]
     fn empty_oversized_or_invalid_drags_never_submit() {
-        for end in [(1, 1), (1300, 780), (1301, 700), (-20, 400)] {
+        for end in [(1, 73), (1300, 852), (1301, 700), (-20, 400)] {
             let mut d = draft();
-            d.press(0, 0, 1.);
+            d.press(0, 72, 1.);
             d.release(end.0, end.1, 1.);
             d.press(1160, 22, 1.);
             d.release(1160, 22, 1.);

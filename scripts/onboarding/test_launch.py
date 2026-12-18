@@ -150,6 +150,13 @@ class PreviewTests(unittest.TestCase):
         self.assertNotIn("WXWork.exe",script)
         self.assertNotIn("%*",script)
 
+    def test_workbench_shortcut_never_selects_the_two_step_route(self):
+        script=(launch.HERE / "continue-bot.cmd").read_text(encoding="utf-8")
+        self.assertIn('"%CLIENT%" --show-coach --workbench %COACH_LANG%',script)
+        self.assertIn(r'if not exist "%DCC_BUDDY_PREVIEW_DIR%\guide-provider\dcc-cua.exe" goto missing', script)
+        for forbidden in ("--start-guide","--start-bot","--live","%*","WXWork.exe","if not defined DCC_BUDDY_PREVIEW_DIR"):
+            self.assertNotIn(forbidden,script)
+
     def test_both_shell_launchers_forward_the_entire_binding(self):
         for script, mode in (("start-live.cmd", "--live"), ("start-navigation.cmd", "--live-preview")):
             wrapper = (launch.HERE / script).read_text(encoding="utf-8")

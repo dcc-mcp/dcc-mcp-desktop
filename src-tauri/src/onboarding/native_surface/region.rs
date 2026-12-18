@@ -11,6 +11,7 @@ use std::{
 #[derive(Clone, Copy)]
 pub(crate) struct Limit {
     pub bounds: Rect,
+    pub candidate: Option<Rect>,
     pub deadline: Instant,
 }
 
@@ -26,6 +27,7 @@ pub(crate) enum Outcome {
     Cancelled,
     Expired,
     Missing,
+    Ambiguous,
     Hint(Rect),
 }
 
@@ -40,13 +42,31 @@ pub(crate) fn inside(outer: Rect, inner: Rect) -> bool {
             <= i64::from(outer.y) + i64::from(outer.height)
 }
 
+fn intersection(a: Rect, b: Rect) -> Option<Rect> {
+    let x = a.x.max(b.x);
+    let y = a.y.max(b.y);
+    let right = a.x.checked_add(a.width)?.min(b.x.checked_add(b.width)?);
+    let bottom = a.y.checked_add(a.height)?.min(b.y.checked_add(b.height)?);
+    if right <= x || bottom <= y {
+        return None;
+    }
+    Some(Rect {
+        x,
+        y,
+        width: right.checked_sub(x)?,
+        height: bottom.checked_sub(y)?,
+    })
+}
+
 impl Limit {
     pub(crate) fn accepts(&self, selection: Rect) -> bool {
         // A ceiling is not a selection. No full-window or full-region default.
         selection != self.bounds
-            && selection.width >= 8
-            && selection.height >= 8
+            && (32..=4096).contains(&selection.width)
+            && (12..=4096).contains(&selection.height)
+            && selection.width * selection.height <= 1_500_000
             && inside(self.bounds, selection)
+            && self.candidate.is_none_or(|area| inside(area, selection))
     }
 }
 
@@ -75,6 +95,8 @@ struct Pending {
 impl Pending {
     fn from_provider(data: &Value, frame: Placement, started: Instant) -> Result<Self> {
         if data["ok"] != true
+            || data["click_allowed"] != false
+            || !data["target_ref"].is_null()
             || data["status"] != "ready"
             || data["coordinate_space"] != "physical_desktop_pixels"
             || frame.generation.is_none()
@@ -97,9 +119,20 @@ impl Pending {
         {
             return Err("changed");
         }
+        let candidate = data
+            .get("candidate_bounds")
+            .map(|v| serde_json::from_value::<Rect>(v.clone()).map_err(|_| "protocol"))
+            .transpose()?;
+        let candidate = candidate
+            .map(|r| intersection(bounds, r).ok_or("changed"))
+            .transpose()?;
         let deadline = started + Duration::from_millis(ttl);
         Ok(Self {
-            limit: Limit { bounds, deadline },
+            limit: Limit {
+                bounds,
+                candidate,
+                deadline,
+            },
             token: token.to_owned(),
         })
     }
@@ -117,13 +150,12 @@ impl Pending {
 }
 
 fn advice(data: &Value, chosen: Rect) -> Result<Outcome> {
-    if data["ok"] == true {
-        if let Some(r) = super::hint_rect(data).filter(|r| inside(chosen, *r)) {
-            return Ok(Outcome::Hint(r));
-        }
+    if let Some(r) = super::hint_rect(data).filter(|r| inside(chosen, *r)) {
+        return Ok(Outcome::Hint(r));
     }
     match data["status"].as_str() {
-        Some("missing" | "ambiguous" | "unavailable") => Ok(Outcome::Missing),
+        Some("missing") => Ok(Outcome::Missing),
+        Some("ambiguous") => Ok(Outcome::Ambiguous),
         Some("expired") => Ok(Outcome::Expired),
         _ => Err("protocol"),
     }
@@ -230,7 +262,7 @@ mod tests {
             scale: 2.,
             generation: Some([1; 32]),
         };
-        let data = json!({"ok":true,"status":"ready","region_ref":"single-use","ttl_ms":60000,"coordinate_space":"physical_desktop_pixels","safe_bounds":{"x":-2000,"y":150,"width":1500,"height":1100}});
+        let data = json!({"ok":true,"status":"ready","click_allowed":false,"region_ref":"single-use","ttl_ms":60000,"coordinate_space":"physical_desktop_pixels","safe_bounds":{"x":-2000,"y":150,"width":1500,"height":1100}});
         (p, data)
     }
 
@@ -256,6 +288,61 @@ mod tests {
         );
     }
     #[test]
+    fn a_provider_candidate_only_narrows_the_manual_selection() {
+        let (frame, mut data) = settings();
+        data["candidate_bounds"] = json!({"x":-1800,"y":200,"width":500,"height":500});
+        let pending = Pending::from_provider(&data, frame, Instant::now()).unwrap();
+        let selection = Rect {
+            x: -1780,
+            y: 250,
+            width: 128,
+            height: 64,
+        };
+        assert!(pending.limit.accepts(selection));
+        assert!(!pending.limit.accepts(Rect {
+            x: -1880,
+            ..selection
+        }));
+        assert!(!pending.limit.accepts(Rect {
+            width: 31,
+            ..selection
+        }));
+        assert!(!pending.limit.accepts(Rect {
+            height: 11,
+            ..selection
+        }));
+        data["candidate_bounds"]["x"] = json!(-2200);
+        let clipped = Pending::from_provider(&data, frame, Instant::now()).unwrap();
+        assert_eq!(
+            clipped.limit.candidate,
+            Some(Rect {
+                x: -2000,
+                y: 200,
+                width: 300,
+                height: 500
+            })
+        );
+        data["candidate_bounds"]["x"] = json!(-2700);
+        assert!(Pending::from_provider(&data, frame, Instant::now()).is_err());
+        let large = Limit {
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 3000,
+                height: 2000,
+            },
+            candidate: None,
+            deadline: Instant::now(),
+        };
+        assert!(!large.accepts(Rect {
+            x: 0,
+            y: 0,
+            width: 2000,
+            height: 900
+        }));
+    }
+
+    #[test]
     fn region_response_never_grants_input() {
         let mut d = json!({"ok":true,"status":"hint_only","click_allowed":false,"coordinate_space":"physical_desktop_pixels","bounds":{"x":-1700,"y":380,"width":56,"height":20}});
         let r = Rect {
@@ -265,6 +352,18 @@ mod tests {
             height: 180,
         };
         assert!(matches!(advice(&d, r), Ok(Outcome::Hint(_))));
+        d["ok"] = json!(false);
+        assert!(advice(&d, r).is_err());
+        for (status, expected) in [
+            ("missing", Outcome::Missing),
+            ("ambiguous", Outcome::Ambiguous),
+        ] {
+            let row = json!({"id":1,"result":{"isError":true,"structuredContent":{
+                "status":status,"ok":false,"click_allowed":false,"automatic_retry":false}}});
+            let data = super::super::super::guide_protocol::decode(row, 1, false, true).unwrap();
+            assert!(advice(&data, r) == Ok(expected));
+        }
+        d["ok"] = json!(true);
         d["click_allowed"] = json!(true);
         assert!(advice(&d, r).is_err());
         d["click_allowed"] = json!(false);

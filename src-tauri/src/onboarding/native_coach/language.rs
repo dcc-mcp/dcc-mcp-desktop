@@ -76,7 +76,9 @@ impl Page {
     }
     pub(super) fn primary_action(&self) -> Action {
         match self.mode {
-            Mode::AreaMissing | Mode::AreaExpired | Mode::AreaCancelled => Action::Area,
+            Mode::AreaMissing | Mode::AreaAmbiguous | Mode::AreaExpired | Mode::AreaCancelled => {
+                Action::Area
+            }
             Mode::OfferLaunch => Action::OpenApp,
             Mode::Recover => Action::Recheck,
             _ => Action::Proceed,
@@ -206,6 +208,16 @@ impl Page {
                 "Open WeCom's main window.\nComplete sign-in privately.",
                 "WeCom のメイン画面を開いてください。\nログインはご自身で行ってください。",
             ),
+            "regionRefused" => tr(
+                "无法确认选区安全，已停止识别。\n请自行核对页面。",
+                "Selection was not accepted.\nCheck the page manually.",
+                "安全を確認できないため停止しました。\nご自身で画面を確認してください。",
+            ),
+            "ocrUnavailable" => tr(
+                "本机识别不可用，未执行点击。\n请自行核对机器人入口。",
+                "Local recognition unavailable.\nNo click was sent.",
+                "ローカル認識を利用できません。\nクリックは行いません。",
+            ),
             "runtimeMissing" | "profileMismatch" => tr(
                 "请核对本地 DCC-CUA 版本和配置。",
                 "Check your local DCC-CUA build.",
@@ -272,9 +284,14 @@ impl Page {
         };
         if matches!(
             mode,
-            Mode::AreaMissing | Mode::AreaExpired | Mode::AreaCancelled
+            Mode::AreaMissing | Mode::AreaAmbiguous | Mode::AreaExpired | Mode::AreaCancelled
         ) {
             let body = match mode {
+                Mode::AreaAmbiguous => tr(
+                    "匹配到多个入口，请只框一个。\n仅本机识别，不存图。",
+                    "Multiple matches. Select one entry.\nLocal only. No image saved.",
+                    "複数の候補があります。1 件のみ選択。\n端末内のみ。画像は保存しません。",
+                ),
                 Mode::AreaExpired => tr(
                     "本次框选已过期。可重新框选。\n仅本机识别，不存图。",
                     "Selection expired. Select again.\nLocal only. No saved image.",

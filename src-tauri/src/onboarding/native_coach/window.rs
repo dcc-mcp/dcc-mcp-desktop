@@ -685,8 +685,13 @@ pub(super) fn run(
                         position(own, p, mark)?;
                     }
                 }
-                if selector.as_mut().is_some_and(|s| s.tick()) {
-                    selector = None;
+                if let Some(active) = selector.as_mut() {
+                    if last.elapsed() > Duration::from_millis(900) {
+                        active.abort();
+                    }
+                    if active.tick() {
+                        selector = None;
+                    }
                 }
                 let clicked = UI.with(|s| s.borrow_mut().clicked.take());
                 if let Some(action) = clicked {
@@ -796,7 +801,13 @@ pub(super) fn run(
                             stale = true;
                         }
                         Update::Heartbeat(p) => {
-                            if stale && attached && selector.is_none() {
+                            // Only a full new frame may re-show the bubble after selection.
+                            // The provider must receive a clear, unobscured confirmed patch.
+                            if stale
+                                && attached
+                                && selector.is_none()
+                                && UI.with(|s| s.borrow().page.mode != Mode::AreaChoosing)
+                            {
                                 UI.with(|s| {
                                     let mut v = s.borrow_mut();
                                     v.page = v.page.without_anchor();

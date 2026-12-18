@@ -19,8 +19,9 @@ fn same_layout(a: Placement, b: Placement) -> bool {
     (a.width, a.height, a.scale, a.generation) == (b.width, b.height, b.scale, b.generation)
 }
 
-fn translate(rect: Rect, a: Placement, b: Placement) -> Option<Rect> {
-    if !same_layout(a, b) {
+fn translate(rect: Rect, a: Placement, b: Placement, one_shot_region: bool) -> Option<Rect> {
+    // A confirmed region applies only to its original physical frame.
+    if (one_shot_region && a != b) || !same_layout(a, b) {
         return None;
     }
     Some(Rect {
@@ -197,8 +198,8 @@ impl Driver<'_> {
                 first = false;
                 if let Some(p) = current {
                     if previous != current {
-                        anchor =
-                            previous.and_then(|a| anchor.and_then(|rect| translate(rect, a, p)));
+                        anchor = previous
+                            .and_then(|a| anchor.and_then(|rect| translate(rect, a, p, area_hint)));
                         if anchor.is_none() && seen_anchor {
                             changed_at = Some(Instant::now());
                         }
@@ -273,6 +274,7 @@ impl Driver<'_> {
                         Outcome::Cancelled => Mode::AreaCancelled,
                         Outcome::Expired => Mode::AreaExpired,
                         Outcome::Missing => Mode::AreaMissing,
+                        Outcome::Ambiguous => Mode::AreaAmbiguous,
                     };
                     // No recapture on change, timeout, cancellation or restoration.
                     recheck = false;
@@ -299,9 +301,7 @@ async fn select_once(
     events: &Sender<Update>,
     limit: Limit,
 ) -> Result<Selection> {
-    if limit.bounds.width < super::paint::px(330, frame.scale)
-        || limit.bounds.height < super::paint::px(100, frame.scale)
-    {
+    if super::selector::viewport(frame, limit).is_none() {
         return Ok(Selection::Cancelled);
     }
     let (tx, mut rx) = tokio::sync::oneshot::channel();
@@ -385,15 +385,17 @@ mod tests {
             y: 5,
             ..p
         };
+        assert_eq!(translate(r, p, moved, true), None);
+        assert_eq!(translate(r, p, p, true), Some(r));
         assert_eq!(
-            translate(r, p, moved),
+            translate(r, p, moved, false),
             Some(Rect {
                 x: -1750,
                 y: 240,
                 ..r
             })
         );
-        assert_eq!(translate(r, p, Placement { scale: 2., ..p }), None);
+        assert_eq!(translate(r, p, Placement { scale: 2., ..p }, false), None);
         assert_eq!(
             translate(
                 r,
@@ -401,10 +403,11 @@ mod tests {
                 Placement {
                     generation: Some([8; 32]),
                     ..p
-                }
+                },
+                false
             ),
             None
         );
-        assert_eq!(translate(r, p, Placement { width: 1600, ..p }), None);
+        assert_eq!(translate(r, p, Placement { width: 1600, ..p }, false), None);
     }
 }

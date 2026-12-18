@@ -228,6 +228,7 @@ fn runtime_path() -> Result<(Arc<Provider>, &'static str)> {
             continue;
         };
         let version = match digest.as_str() {
+            "bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97" => "1.31.0",
             "4583055ef957463d4c7eab0dee14c75854bed9031e5dd489c58e498dc90a6c79" => "1.31.0",
             "4f51f1e80647c6096c354cfff92ab4350cf0a9a50825824bc0b9219b47d6da3f" => "1.31.0",
             "5f40af0c60a28ccf81ee60748ebd2d612d020ee521e2074e58ab14f0f01e3881" => "1.31.0",
@@ -722,7 +723,8 @@ pub enum Navigation {
 }
 
 fn hint_rect(value: &Value) -> Option<Rect> {
-    if value["status"] != "hint_only"
+    if value["ok"] != true
+        || value["status"] != "hint_only"
         || value["click_allowed"] != false
         || !value["target_ref"].is_null()
         || value["coordinate_space"] != "physical_desktop_pixels"
@@ -1553,6 +1555,9 @@ mod navigation_tests {
 fn advisory_geometry_can_never_authorize_input() {
     let mut v = json!({"ok":true,"status":"hint_only","click_allowed":false,"coordinate_space":"physical_desktop_pixels","bounds":{"x":40,"y":10,"width":60,"height":18}});
     assert!(hint_rect(&v).is_some());
+    v["ok"] = json!(false);
+    assert!(hint_rect(&v).is_none());
+    v["ok"] = json!(true);
     assert!(reference(&v).is_none());
     v["target_ref"] = json!("unexpected");
     v["ttl_ms"] = json!(3000);

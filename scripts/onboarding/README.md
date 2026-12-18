@@ -95,6 +95,12 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 
 ### 已进入工作台时
 
+双击 [continue-bot.cmd](continue-bot.cmd) 直接到第二步的确认页。核对企微窗口绑定后，
+选择「仅定位」。如果未找到唯一入口，点击「框选入口」，拖框后再点击「确认识别」。
+此快捷方式仅使用当前工作树的构建和已打开的企微主窗。不会启动另一个企微实例。
+不要选中聊天、登录、扫码或密钥区域。只读定位不会自动打开机器人，也不会重放「工作台」。
+需要从已验证的工作台单独打开机器人时，请自行选择「仅打开机器人」。
+
 在小 C 确认页或正式客户端中选择「已在工作台」，然后单独选择定位或自动打开智能机器人。
 选择入口本身不会填写工作台完成事实。只有受限提供方能确认属于工作台的机器人入口时才允许推进。
 如果没有可验证的几何位置，请先自行核对页面。重新定位必须由本人发起，不会返回第一步点击。
@@ -112,7 +118,8 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 移出前台、调整窗口或失去目标会取消选择。过期后需重新主动框选。
 
 范围上限不能用作默认选区。确认后先收起遮挡层，客户端仅向本地 DCC-CUA 提交一次性范围与短期引用，
-不接收或存储图像。结果只用于气泡指向，不自动点击，更不会把框选当作机器人创建或连接验证。
+不接收或存储图像。若匹配到多个入口，可自行缩小选区重新确认。本机识别不可用或无法确认选区安全时，指引会停止并说明原因。
+结果只用于气泡指向，不自动点击，更不会把框选当作机器人创建或连接验证。失去前台或窗口几何变化会清除选区提示，不会重新取图。
 
 ### 手动标记与本地状态
 
@@ -227,8 +234,13 @@ the project route only. Close the fixture with its own close button when finishe
 
 ### Provider used by the native guide
 
-For this build, place the reviewed [DCC-CUA diagnostic build](https://github.com/dcc-mcp/dcc-cua/tree/ca9e15506479afa3fcc4b243a7fe0ab458f105e6)
-under `guide-provider/dcc-cua.exe` alongside the executable. The SHA-256 digest is
+The 0.1.12 client pins the reviewed [DCC-CUA 1.31.0 region build](https://github.com/dcc-mcp/dcc-cua/tree/858688524f50e8219a7e716f71d7b929b04da66a) with SHA-256
+bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97. Place it under
+`guide-provider/dcc-cua.exe` beside the application. Check the local manifest for both
+`scoped_navigation_bot_v1` and `workbench_region_v1`. A version string alone is insufficient.
+
+The earlier [DCC-CUA diagnostic build](https://github.com/dcc-mcp/dcc-cua/tree/ca9e15506479afa3fcc4b243a7fe0ab458f105e6)
+is accepted for restricted compatibility. Its SHA-256 digest is
 `4583055ef957463d4c7eab0dee14c75854bed9031e5dd489c58e498dc90a6c79`. Capabilities
 are checked independently of the version string. A refusal may provide a closed stage
 code. Older providers can omit it and remain unsupported for automatic retry.

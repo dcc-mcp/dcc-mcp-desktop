@@ -135,6 +135,8 @@
         "targetUnavailable": "The target is unavailable. Check the window before starting again.",
         "profileMismatch": "The navigation profile does not match this application. Automation stopped.",
         "navigationRefused": "DCC-CUA refused navigation. Review the current page. Nothing will be retried automatically.",
+        "regionRefused": "The selection could not be verified. Check Workbench manually.",
+        "ocrUnavailable": "Local recognition is unavailable. Check the Smart Bot entry manually. No click was sent.",
         "guideRefused": "DCC-CUA refused this read-only lookup. Guidance is paused.",
         "grantTimeout": "Window authorization timed out. Check the window again before continuing.",
         "interrupted": "Guidance was interrupted. No action will be retried automatically.",

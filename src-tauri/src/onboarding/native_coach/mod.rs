@@ -33,6 +33,7 @@ enum Mode {
     ResumeChoice,
     Unconfirmed,
     AreaMissing,
+    AreaAmbiguous,
     AreaExpired,
     AreaCancelled,
     AreaChoosing,
@@ -124,7 +125,16 @@ pub fn run_if_requested() -> bool {
     } else {
         None
     };
-    let lang = language::Locale::parse(&locale);
+    let resume_only = !fixture && locale == "--workbench";
+    let lang = if resume_only {
+        let raw = args
+            .next()
+            .and_then(|s| s.into_string().ok())
+            .unwrap_or_default();
+        language::Locale::parse(&raw)
+    } else {
+        language::Locale::parse(&locale)
+    };
     language::set(lang);
     if args.next().is_some() {
         std::process::exit(2)
@@ -153,7 +163,9 @@ pub fn run_if_requested() -> bool {
                     .enable_all()
                     .build()
                     .map_err(|_| "cua")
-                    .and_then(|rt| rt.block_on(guide(&outgoing, actions, &stop, direct)));
+                    .and_then(|rt| {
+                        rt.block_on(guide(&outgoing, actions, &stop, direct, resume_only))
+                    });
                 let _ = outgoing.send(match result {
                     Ok(()) => Update::Done,
                     Err(code) => Update::Finished(code),
@@ -173,8 +185,14 @@ async fn guide(
     mut actions: Receiver<Action>,
     cancel: &AtomicBool,
     direct: Option<Direct>,
+    resume_only: bool,
 ) -> Result<(), &'static str> {
-    let target = startup::resolve(tx, &actions, cancel, direct.is_some()).await?;
+    let target = startup::resolve(tx, &actions, cancel, direct.is_some() || resume_only).await?;
+    // The dedicated selection shortcut cannot silently downgrade to an
+    // older provider. The ordinary guide retains its explicit read-only path.
+    if resume_only && !(target.navigation_bot && target.workbench_region) {
+        return Err("runtimeMissing");
+    }
     let mut attempt = Attempt::new(Some(target.clone()))?;
     if cancel.load(Ordering::Acquire) {
         return Err("interrupted");
@@ -224,9 +242,13 @@ async fn guide(
         };
         (direct.start, auto)
     } else {
-        tx.send(Update::Page(Page::binding(&target)))
-            .map_err(|_| "changed")?;
-        let action = driver::choice(&actions, cancel).await?;
+        let action = if resume_only {
+            Action::Resume
+        } else {
+            tx.send(Update::Page(Page::binding(&target)))
+                .map_err(|_| "changed")?;
+            driver::choice(&actions, cancel).await?
+        };
         if action == Action::Resume {
             StartAt::Bot.validate(&target, false)?;
             tx.send(Update::Page(Page::bot_binding(
@@ -428,6 +450,39 @@ mod tests {
         assert_eq!(attempt.runtime.binding().step_id, "workspace");
         assert!(advance(&mut attempt, 1).is_err());
         assert!(attempt.returned().is_err());
+    }
+
+    #[test]
+    fn selection_results_do_not_imply_permission_or_completion() {
+        for locale in [
+            language::Locale::Chinese,
+            language::Locale::English,
+            language::Locale::Japanese,
+        ] {
+            language::set(locale);
+            let missing = Page::step(1, Mode::AreaMissing);
+            let multiple = Page::step(1, Mode::AreaAmbiguous);
+            assert_ne!(missing.body, multiple.body);
+            for mode in [
+                Mode::AreaMissing,
+                Mode::AreaAmbiguous,
+                Mode::AreaExpired,
+                Mode::AreaCancelled,
+            ] {
+                let page = Page::step(1, mode);
+                assert_eq!(page.primary_action(), Action::Area);
+                assert!(!marker::Marker::available(&page));
+            }
+            let unavailable = Page::error("ocrUnavailable");
+            let refused = Page::error("regionRefused");
+            assert_ne!(unavailable.body, refused.body);
+            assert!(unavailable.secondary.is_empty() && refused.secondary.is_empty());
+            assert_eq!(
+                Page::step(1, Mode::AreaMatched).without_anchor().mode,
+                Mode::Stale
+            );
+        }
+        language::set(language::Locale::Chinese);
     }
 
     #[test]

@@ -19,6 +19,9 @@ pub(crate) enum Stage {
     Missing,
     WorkbenchUnconfirmed,
     AreaSelection,
+    AreaAmbiguous,
+    RegionRefused,
+    OcrUnavailable,
     AreaCancelled,
     AreaExpired,
     ResumeSelected,
@@ -48,6 +51,8 @@ impl Stage {
     pub(super) fn failure(reason: &str) -> Self {
         match reason {
             "navigationRefused" | "guideRefused" => Self::Refused,
+            "regionRefused" => Self::RegionRefused,
+            "ocrUnavailable" => Self::OcrUnavailable,
             "denied" => Self::AuthorizationDenied,
             "grantTimeout" | "navigationTimeout" => Self::Timeout,
             "profileMismatch" => Self::ProfileMismatch,
@@ -132,6 +137,7 @@ pub(super) fn page(page: &Page) {
         Mode::ResumeChoice => Stage::ResumeSelected,
         Mode::AreaChoosing => Stage::AreaSelection,
         Mode::AreaMissing => Stage::Missing,
+        Mode::AreaAmbiguous => Stage::AreaAmbiguous,
         Mode::AreaExpired => Stage::AreaExpired,
         Mode::AreaCancelled => Stage::AreaCancelled,
         Mode::AreaMatched => Stage::HintOnly,
@@ -160,6 +166,8 @@ mod tests {
         );
         assert_eq!(Stage::failure("navigationRefused"), Stage::Refused);
         assert_eq!(Stage::failure("navigationTimeout"), Stage::Timeout);
+        assert_eq!(Stage::failure("regionRefused"), Stage::RegionRefused);
+        assert_eq!(Stage::failure("ocrUnavailable"), Stage::OcrUnavailable);
         assert_ne!(Stage::Dispatched, Stage::Verified);
     }
 }
