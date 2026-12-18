@@ -51,6 +51,67 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual(env["DCC_BUDDY_GUIDE_PREVIEW"], "1")
                 self.assertEqual(env["DCC_MCP_DESKTOP_ISOLATED"], "1")
 
+    def test_live_build_refuses_a_draft_without_the_channel_contract(self):
+        self.client.write_bytes(b"MZDCC_MCP_DESKTOP_ISOLATED\0DCC_BUDDY_GUIDE_PREVIEW")
+        with self.assertRaises(RuntimeError):
+            launch.check_client(self.debug, live=True)
+        self.client.write_bytes(self.client.read_bytes() + b"\0guide-channel-heartbeat-v1")
+        with self.assertRaises(RuntimeError):
+            launch.check_client(self.debug, live=True)
+        self.client.write_bytes(self.client.read_bytes() + b"\0DCC_BUDDY_GUIDE_DIRECT\0guide companion mounted")
+        self.assertEqual(launch.check_client(self.debug, live=True), self.client)
+
+    def test_live_mode_is_explicit_and_preserves_the_single_instance_guard(self):
+        with (patch.dict(os.environ, {launch.PREVIEW: "1", launch.ISOLATED: "1"}),
+              patch.object(launch, "check_client", return_value=self.client) as check,
+              patch.object(launch.subprocess, "Popen") as spawn):
+            launch.main(["--live"])
+            check.assert_called_once_with(launch.DEBUG, live=True)
+            env = spawn.call_args.kwargs["env"]
+            self.assertEqual(env["DCC_BUDDY_GUIDE_LIVE"], "1")
+            self.assertNotIn(launch.PREVIEW, env)
+            self.assertNotIn(launch.ISOLATED, env)
+
+    def test_direct_console_only_reports_known_phases_once(self):
+        log = self.root / "startup.log"
+        log.write_text("other data\nguide binding requested elapsed_ms=351\n"
+                       "guide extra content elapsed_ms=404\n", encoding="utf-8")
+        seen = set()
+        with patch("builtins.print") as report:
+            launch.report_guide_timings(log, seen)
+            launch.report_guide_timings(log, seen)
+            report.assert_called_once_with("guide binding requested elapsed_ms=351", flush=True)
+
+    def test_live_preview_never_starts_a_channel_service(self):
+        with (patch.object(launch, "check_client", return_value=self.client),
+              patch.object(launch, "desktop") as desktop):
+            launch.main(["--live-preview"])
+            env = desktop.call_args.args[2]
+            for key in [launch.PREVIEW, launch.ISOLATED, "DCC_BUDDY_GUIDE_LIVE"]:
+                self.assertEqual(env[key], "1")
+            self.assertEqual(env["DCC_BUDDY_CUEMESH_PORT"], "0")
+
+    def test_direct_navigation_is_only_for_the_explicit_window_binding(self):
+        with (patch.object(launch, "check_client", return_value=self.client),
+              patch.object(launch, "desktop") as desktop):
+            launch.main(["--live-preview", "--start-guide", "1.31.0", "123", "456"])
+            self.assertEqual(desktop.call_args.args[2]["DCC_BUDDY_GUIDE_DIRECT"], "1.31.0:123:456")
+            with self.assertRaises(SystemExit):
+                launch.main(["--live-preview", "--start-guide", "1.31.0", "123", "0"])
+            desktop.assert_called_once()
+
+    def test_both_shell_launchers_forward_the_entire_binding(self):
+        for script, mode in (("start-live.cmd", "--live"), ("start-navigation.cmd", "--live-preview")):
+            wrapper = (launch.HERE / script).read_text(encoding="utf-8")
+            self.assertIn(f'call "%~dp0start.cmd" {mode} %*', wrapper)
+        with (patch.object(launch, "check_client", return_value=self.client),
+              patch.object(launch.subprocess, "Popen") as spawn):
+            launch.main(["--live", "--start-guide", "1.31.0", "123", "456"])
+            self.assertEqual(spawn.call_args.kwargs["env"]["DCC_BUDDY_GUIDE_DIRECT"], "1.31.0:123:456")
+            with patch.dict(os.environ, {"DCC_BUDDY_GUIDE_DIRECT": "1.31.0:123:456"}):
+                launch.main(["--live"])
+                self.assertNotIn("DCC_BUDDY_GUIDE_DIRECT", spawn.call_args.kwargs["env"])
+
     def test_no_profile_or_auth_inheritance(self):
         overrides = {key: "unrelated" for key in ("DCC_BUDDY_HOME", "DCC_MCP_REGISTRY_DIR", "WEBVIEW2_USER_DATA_FOLDER",
                      "CUEMESH_TOKEN", "DCC_MCP_DESKTOP_CUEMESH_TOKEN", "DCC_BUDDY_ISOLATED_PROFILE_CLEANUP",

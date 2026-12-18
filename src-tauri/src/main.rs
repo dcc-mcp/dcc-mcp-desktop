@@ -170,13 +170,24 @@ fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSign
         .get_window("main")
         .filter(|w| !w.is_visible().unwrap_or(false))
     {
+        // A preview may be started while the user is already in the target app.
+        // Present the entry without taking keyboard focus from that application.
+        let passive =
+            onboarding::preview() && std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1");
+        if passive {
+            let _ = window.set_focusable(false);
+        }
         if window.show().is_ok() {
             startup_milestone(match signal {
                 StartupSignal::Committed => "main window revealed by frontend",
                 StartupSignal::LoadFailed => "main window revealed after frontend error",
                 StartupSignal::Watchdog => "main window revealed by watchdog",
             });
-            let _ = window.set_focus();
+            if passive {
+                let _ = window.set_focusable(true);
+            } else {
+                let _ = window.set_focus();
+            }
         } else {
             startup_milestone("main window show failed");
         }
@@ -282,9 +293,7 @@ fn run() {
     if !onboarding::preview() && start_portable_launcher().unwrap_or(false) {
         return;
     }
-    let context = tauri::generate_context!();
-    #[cfg(windows)]
-    let mut context = context;
+    let mut context = tauri::generate_context!();
     #[cfg(windows)]
     let isolated_profile = match isolated_webview_profile(&mut context) {
         Ok(profile) => profile,
@@ -306,7 +315,12 @@ fn run() {
             .iter_mut()
             .find(|w| w.label == "main")
             .expect("the desktop has a main window");
-        main.url = tauri::WebviewUrl::App("guide.html".into());
+        let page = if std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1") {
+            "guide.html?live=1"
+        } else {
+            "guide.html"
+        };
+        main.url = tauri::WebviewUrl::App(page.into());
         main.decorations = true;
         main.width = 960.0;
         main.height = 700.0;
@@ -318,7 +332,17 @@ fn run() {
         // SAFETY: called during single-threaded startup before Tauri/Tokio spawns worker threads.
         unsafe { std::env::set_var("DCC_MCP_DESKTOP_VERSION", env!("CARGO_PKG_VERSION")) };
     }
-    if !onboarding::preview() {
+    if std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1") && !onboarding::preview() {
+        if let Some(main) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+        {
+            main.url = tauri::WebviewUrl::App("index.html?view=settings&guide=wecom".into());
+        }
+    } else if !onboarding::preview() {
         window_frame::configure_debug_cdp();
     }
     let _ = window_frame::ensure_windows_headless_console();
@@ -351,6 +375,7 @@ fn run() {
     let app = builder
         .manage(Arc::clone(&lifecycle_state))
         .manage(onboarding::Practice::default())
+        .manage(onboarding::live::LiveGuide::default())
         .manage(dcc_mcp_desktop::voice_manager())
         .manage(browser_webview::EmbeddedBrowserState::new(browser_root))
         .plugin(tauri_plugin_process::init())
@@ -360,6 +385,10 @@ fn run() {
             if webview.label() == "main" {
                 if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                     webview.state::<onboarding::Practice>().reset();
+                    webview.state::<onboarding::live::LiveGuide>().reset();
+                    if let Some(coach) = webview.app_handle().get_webview_window("guide-coach") {
+                        let _ = coach.destroy();
+                    }
                 }
                 webview
                     .state::<StartupRevealState>()
@@ -374,6 +403,9 @@ fn run() {
             }
         })
         .on_window_event(move |window, event| {
+            if window.label() == "guide-coach" && matches!(event, WindowEvent::Destroyed) {
+                window.state::<onboarding::live::LiveGuide>().coach_closed();
+            }
             if window.label() == "main" {
                 match event {
                     WindowEvent::Resized(size) => {
@@ -404,6 +436,10 @@ fn run() {
                         }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
+                        window.state::<onboarding::live::LiveGuide>().reset();
+                        if let Some(coach) = window.app_handle().get_webview_window("guide-coach") {
+                            let _ = coach.destroy();
+                        }
                         if onboarding::preview()
                             || desktop_lifecycle::is_exiting(window.app_handle())
                         {
@@ -521,6 +557,10 @@ fn run() {
             onboarding::evaluate_dcc_onboarding,
             onboarding::practice::practice_command,
             onboarding::practice::practice_subscribe,
+            onboarding::live::live_guide,
+            onboarding::live::guide_coach_done,
+            onboarding::live::verify_live_channel,
+            onboarding::bound_channels::read_bound_channels,
             commands::install_dcc_bridge,
             commands::install_dcc_software,
             commands::uninstall_dcc_software,

@@ -1,0 +1,165 @@
+import { act, createElement } from 'react';
+import { create } from 'react-test-renderer';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
+import i18n from '../../i18n';
+import GuideCoach from './GuideCoach';
+import { manualStep } from './GuideMarker';
+import type { Snapshot } from '../../vendor/guidekit/runtime.js';
+import LiveConnection from './LiveConnection';
+import course from '../../../config/wecom-live.json';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+const wire = vi.mocked(invoke);
+const t = (key: string) => i18n.t('desktopGuide.live.' + key);
+let view: ReturnType<typeof create>;
+const button = (key: string) => view.root.findAllByType('button').find(b => b.children.includes(t(key)));
+const press = async (key: string) => {
+  const b = button(key);
+  expect(b, key).toBeDefined();
+  expect(b.props.disabled).not.toBe(true);
+  await act(async () => { b.props.onClick({ detail: 1 }); });
+};
+const content = () => JSON.stringify(view.toJSON());
+const response = (index: number, status = 'active') => ({
+  target: { pid: 123, hwnd: 456, runtime: '1.31.0', guide_target: true },
+  state: { step: course.steps[index], status, binding: {
+    session_id: 'attempt', seq: index + 1, surface: course.steps[index].surface, step_id: course.steps[index].id,
+  } },
+});
+const mount = (regular = true) => act(async () => { view = create(createElement(LiveConnection, { onClose: vi.fn(), onSettings: regular ? vi.fn() : undefined })); });
+beforeEach(async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  await i18n.changeLanguage('zh-CN');
+  wire.mockResolvedValue(null);
+});
+afterEach(() => {
+  act(() => view?.unmount());
+  vi.resetAllMocks();
+  vi.unstubAllGlobals();
+});
+
+it.each(['zh-CN', 'en-US', 'ja-JP'])('requires a fresh explicit verification after returning (%s)', async (language) => {
+  await i18n.changeLanguage(language);
+  wire.mockResolvedValueOnce(response(0)).mockResolvedValueOnce(response(1))
+    .mockResolvedValueOnce(response(5))
+    .mockResolvedValueOnce([{ id: 'selected', bot_name: 'Test', connected: true }])
+    .mockResolvedValueOnce({ ...response(5, 'failed'), error: 'unverified' })
+    .mockResolvedValueOnce(response(5, 'completed'));
+  await mount();
+  expect(content()).toContain('provider=dcc-cua');
+  expect(content()).not.toContain('desktopGuide.live.');
+  await press('open');
+  expect(content()).toContain(t('private'));
+  expect(view.root.findAllByType('input')).toHaveLength(0);
+  await press('return');
+  expect(button('verify').props.disabled).toBe(true);
+  expect(wire).toHaveBeenCalledTimes(3);
+  await press('list');
+  expect(view.root.findAllByType('input')).toHaveLength(0);
+  await act(async () => { view.root.findByType('select').props.onChange({ currentTarget: { value: 'selected' } }); });
+  for (const outcome of ['errors.unverified', 'success']) {
+    await press('verify');
+    expect(wire).toHaveBeenLastCalledWith('verify_live_channel', {
+      binding: response(5).state.binding, installationId: 'selected',
+    });
+    expect(content()).toContain(t(outcome));
+  }
+  expect(button('verify')).toBeUndefined();
+});
+
+it('does not launch until asked or resubmit an ambiguous switch', async () => {
+  wire.mockRejectedValueOnce('notRunning').mockResolvedValueOnce(response(0)).mockRejectedValueOnce('focus');
+  await mount();
+  expect(wire).toHaveBeenCalledTimes(1);
+  await press('launch');
+  expect(wire).toHaveBeenLastCalledWith('live_guide', { command: { op: 'launch' } });
+  await press('open');
+  expect(content()).toContain(t('errors.focus'));
+  expect(wire).toHaveBeenCalledTimes(3);
+  expect(button('return')).toBeUndefined();
+});
+
+it('only offers automatic navigation with a negotiated capability and explicit activation', async () => {
+  const session = response(0);
+  wire.mockResolvedValueOnce({ ...session, target: { ...session.target, navigation: true } })
+    .mockResolvedValueOnce(response(1)).mockResolvedValueOnce(null).mockResolvedValueOnce(session);
+  await mount();
+  expect(content()).toContain(t('automatic'));
+  expect(wire).toHaveBeenCalledTimes(1);
+  await press('autoOpen');
+  expect(wire).toHaveBeenLastCalledWith('live_guide', { command: {
+    op: 'open', binding: session.state.binding, locale: 'zh-CN', automatic: true,
+  } });
+  await press('restart');
+  expect(wire.mock.calls.slice(-2).map(([,args]) => (args as {command:{op:string}}).command.op))
+    .toEqual(['close', 'prepare']);
+  expect(button('autoOpen')).toBeUndefined();
+  expect(button('open')).toBeDefined();
+});
+
+it('keeps an existing channel pending and never opens a second subscription', async () => {
+  wire.mockResolvedValueOnce(response(0)).mockResolvedValueOnce(null)
+    .mockResolvedValueOnce({ ...response(5), target: null })
+    .mockResolvedValueOnce([{ id: 'selected', bot_name: 'Test bot', connected: true }])
+    .mockResolvedValueOnce([{ id: 'selected', bot_name: 'Test bot', connected: false }]);
+  await mount();
+  await press('existing');
+  await press('list');
+  await act(async () => view.root.findByType('select').props.onChange({ currentTarget: { value: 'selected' } }));
+  expect(content()).toContain(t('reportedOnline'));
+  await press('refresh');
+  expect(button('verify').props.disabled).toBe(true);
+  await act(async () => view.root.findByType('select').props.onChange({ currentTarget: { value: 'selected' } }));
+  expect(content()).toContain(t('reportedOffline'));
+  expect(button('verify').props.disabled).toBe(true);
+  expect(content()).not.toContain(t('success'));
+  expect(wire.mock.calls.some(([cmd]) => cmd === 'verify_live_channel')).toBe(false);
+});
+
+it('does not offer a credential form or report success in the isolated preview', async () => {
+  wire.mockResolvedValueOnce(response(0)).mockResolvedValueOnce(response(1)).mockResolvedValueOnce(response(5));
+  await mount(false);
+  await press('open');
+  await press('return');
+  expect(content()).toContain(t('noService'));
+  expect(button('verify')).toBeUndefined();
+  expect(view.root.findAllByType('input')).toHaveLength(0);
+});
+
+it('never enables visual marking for navigation, credentials or acknowledgements', () => {
+  const state = response(1).state as unknown as Snapshot;
+  expect(manualStep({ state, mode: 'manual' })).toEqual(state.binding);
+  for (const mode of ['navigating', 'dispatched', 'anchor']) {
+    expect(manualStep({ state, mode })).toBeUndefined();
+  }
+  for (const index of [0, 3, 4, 5]) {
+    expect(manualStep({ state: response(index).state as unknown as Snapshot, mode: 'window' })).toBeUndefined();
+  }
+});
+
+it('localizes two opt-in hints and does not treat the window edge as a label match', async () => {
+  wire.mockResolvedValueOnce({ state: response(1).state, side: 'window' })
+    .mockResolvedValueOnce({ state: response(2).state, side: 'window' })
+    .mockResolvedValueOnce({ closed: true });
+  await act(async () => { view = create(createElement(GuideCoach, { language: 'zh-CN' })); });
+  expect(content()).toContain(t('noMatch'));
+  expect(content()).toContain(t('workspace'));
+  await press('next');
+  expect(content()).toContain(t('bot'));
+  await press('hide');
+  expect(wire.mock.calls.map(([cmd]) => cmd)).toEqual(Array(3).fill('guide_coach_done'));
+  expect(view.root.findAllByType('input')).toHaveLength(0);
+});
+
+it('uses a native single-use binding once for an explicit direct launch', async () => {
+  const prepared = response(0);
+  wire.mockResolvedValueOnce({ ...prepared, direct: true, target: { ...prepared.target, navigation: true } })
+    .mockResolvedValueOnce(response(1));
+  await mount(false);
+  expect(wire).toHaveBeenLastCalledWith('live_guide', { command: {
+    op: 'open', binding: prepared.state.binding, locale: 'zh-CN', automatic: true,
+  } });
+  await act(async () => { await i18n.changeLanguage('en-US'); });
+  expect(wire).toHaveBeenCalledTimes(2);
+});

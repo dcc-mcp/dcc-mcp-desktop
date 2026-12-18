@@ -101,17 +101,22 @@ function renderWsStatusBadge(inst: WecomInstallation) {
 export function WeComBindingPanel({
   agentId,
   agentName,
+  initialTab = 'scan',
+  setupAction,
 }: {
   agentId: string;
   agentName: string;
+  initialTab?: WeComBindTab;
+  setupAction?: string;
 }) {
+  const setupOnly = !!setupAction;
   const { saveBotBinding, showToast } = useWorkbenchStore();
 
-  const [tab, setTab] = useState<WeComBindTab>('scan');
+  const [tab, setTab] = useState<WeComBindTab>(initialTab);
   const [installations, setInstallations] = useState<WecomInstallation[]>([]);
   const [discovered, setDiscovered] = useState<DiscoveredWecomCandidate[]>([]);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
-  const [loadingList, setLoadingList] = useState(true);
+  const [loadingList, setLoadingList] = useState(!setupOnly);
 
   // QR Scan Session State
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -132,7 +137,7 @@ export function WeComBindingPanel({
   const [secret, setSecret] = useState('');
   const [botName, setBotName] = useState('');
   const [webhookUrl, setWebhookUrl] = useState('');
-  const [verifyBeforeSave, setVerifyBeforeSave] = useState(true);
+  const [verifyBeforeSave, setVerifyBeforeSave] = useState(!setupOnly);
   const [probing, setProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<WecomProbeResult | null>(null);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
@@ -140,6 +145,7 @@ export function WeComBindingPanel({
   const [formError, setFormError] = useState<string | null>(null);
 
   const reloadInstallations = useCallback(async () => {
+    if (setupOnly) return;
     setLoadingList(true);
     try {
       const res = await listWecomInstallations(agentId);
@@ -154,7 +160,7 @@ export function WeComBindingPanel({
     } finally {
       if (mountedRef.current) setLoadingList(false);
     }
-  }, [agentId]);
+  }, [agentId, setupOnly]);
 
   const startQrSession = useCallback(async () => {
     setScanStatus('creating');
@@ -197,7 +203,7 @@ export function WeComBindingPanel({
 
   // Periodically refresh live WebSocket connection status while installations exist
   useEffect(() => {
-    if (installations.length === 0) return;
+    if (setupOnly || installations.length === 0) return;
     const timer = window.setInterval(() => {
       void listWecomInstallations(agentId)
         .then((res) => {
@@ -208,7 +214,7 @@ export function WeComBindingPanel({
         .catch(() => undefined);
     }, 5000);
     return () => window.clearInterval(timer);
-  }, [agentId, installations.length]);
+  }, [agentId, installations.length, setupOnly]);
 
   useEffect(() => {
     if (tab === 'scan' && !sessionId && scanStatus === 'creating') {
@@ -296,6 +302,7 @@ export function WeComBindingPanel({
   };
 
   const handleProbeCredentials = async () => {
+    if (setupOnly) return;
     if (!botId.trim() || !secret.trim()) {
       setFormError('请先填写 Bot ID 与 Secret 再进行连接探测');
       return;
@@ -330,7 +337,7 @@ export function WeComBindingPanel({
         secret: secret.trim(),
         bot_name: botName.trim() || `${agentName} · 企微助手`,
         webhook_url: webhookUrl.trim() || undefined,
-        verify: credMode === 'aibot_longconn' ? verifyBeforeSave : false,
+        verify: !setupOnly && credMode === 'aibot_longconn' && verifyBeforeSave,
       });
       await syncToWorkbenchBindings(res.installation);
       await reloadInstallations();
@@ -637,7 +644,7 @@ export function WeComBindingPanel({
             onSubmit={(e) => void handleByoSubmit(e)}
             className="space-y-3 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3.5"
           >
-            <div className="flex items-center gap-1.5 text-[11.5px]">
+            {!setupOnly && <div className="flex items-center gap-1.5 text-[11.5px]">
               <button
                 type="button"
                 onClick={() => setCredMode('aibot_longconn')}
@@ -660,7 +667,7 @@ export function WeComBindingPanel({
               >
                 群机器人 Webhook（仅推送）
               </button>
-            </div>
+            </div>}
 
             <label className="block space-y-1 text-[11.5px]">
               <span className="text-[var(--dcc-muted)]">机器人显示名称</span>
@@ -697,7 +704,7 @@ export function WeComBindingPanel({
                   />
                 </label>
 
-                <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-[var(--dcc-muted)]">
+                {!setupOnly && <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-[var(--dcc-muted)]">
                   <input
                     type="checkbox"
                     checked={verifyBeforeSave}
@@ -705,7 +712,7 @@ export function WeComBindingPanel({
                     className="accent-[var(--dcc-text)]"
                   />
                   <span>保存前实测企微 WebSocket 握手验活（推荐）</span>
-                </label>
+                </label>}
               </>
             ) : (
               <label className="block space-y-1 text-[11.5px]">
@@ -730,7 +737,7 @@ export function WeComBindingPanel({
             {formError && <div className="text-[11.5px] text-[var(--dcc-pr-error-fg)]">{formError}</div>}
 
             <div className="flex items-center gap-2">
-              {credMode === 'aibot_longconn' && (
+              {!setupOnly && credMode === 'aibot_longconn' && (
                 <button
                   type="button"
                   disabled={probing || submitting}
@@ -749,7 +756,7 @@ export function WeComBindingPanel({
                 {submitting ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
                 <span>
                   {credMode === 'aibot_longconn'
-                    ? '验证并绑定长连接机器人'
+                    ? (setupAction ?? '验证并绑定长连接机器人')
                     : '保存群 Webhook 推送通道'}
                 </span>
               </button>

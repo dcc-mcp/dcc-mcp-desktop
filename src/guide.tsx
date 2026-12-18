@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
-import { ArrowRightLeft, Cable, X } from 'lucide-react';
+import { ArrowRightLeft, Cable, MessagesSquare, X } from 'lucide-react';
+import GuideCoach from './components/teaching/GuideCoach';
+import { GuideMarker } from './components/teaching/GuideMarker';
+import LiveConnection from './components/teaching/LiveConnection';
 import { version } from '../package.json';
 import { getAvailableLocales, setAppLocale } from './i18n';
 import { quitApp } from './api/tauriCommands';
@@ -41,7 +44,8 @@ function LocalConnection({ onClose }: { onClose: () => void }) {
 
 function GuidePreview() {
   const { t, i18n } = useTranslation();
-  const [mode, setMode] = useState<'connection' | 'practice' | null>(null);
+  const [mode, setMode] = useState<'connection' | 'practice' | 'live' | null>(
+    query.get('live') === '1' ? 'live' : null);
   useEffect(() => { void invoke('complete_startup'); }, []);
   const close = () => setMode(null);
   return <main className="flex h-full flex-col overflow-y-auto bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
@@ -60,13 +64,23 @@ function GuidePreview() {
       {!mode && <p className="text-sm leading-6 text-[var(--dcc-secondary)]">{t('desktopGuide.intro')}</p>}
       {mode ? (
         <section className="space-y-4 rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-5">
-          {mode === 'practice' ? <WeComPractice onClose={close} /> : <>
+          {mode === 'live' ? <LiveConnection onClose={close} /> : mode === 'practice' ? <WeComPractice onClose={close} /> : <>
             <LocalConnection onClose={close} />
             <button className={secondary} type="button" onClick={close}>{t('desktopGuide.close')}</button>
           </>}
         </section>
       ) : (
         <div className="grid gap-3">
+          <button type="button" onClick={() => setMode('live')}
+            className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-4 text-left hover:bg-[var(--dcc-hover)]">
+            <MessagesSquare size={20} className="shrink-0 text-[var(--dcc-link)]" />
+            <span className="min-w-0 flex-1 py-3 text-base font-medium">
+              {t('desktopGuide.live.entry')}
+              <span className="mt-1 block text-sm font-normal leading-5 text-[var(--dcc-secondary)]">
+                {t('desktopGuide.live.summary')}
+              </span>
+            </span>
+          </button>
           {(['practice', 'connection'] as const).map((id) => {
             const Icon = id === 'practice' ? ArrowRightLeft : Cable;
             return <button key={id} type="button" onClick={() => setMode(id)}
@@ -86,4 +100,12 @@ function GuidePreview() {
   </main>;
 }
 
-createRoot(document.getElementById('root')!).render(<GuidePreview />);
+const query = new URLSearchParams(globalThis.location?.search ?? '');
+if (query.get('companion') === '1') {
+  for (const node of [document.documentElement, document.body, document.getElementById('root')]) {
+    if (node?.style) node.style.background = 'transparent';
+  }
+}
+createRoot(document.getElementById('root')!).render(query.get('companion') === '1'
+  ? <><GuideCoach language={query.get('lang') ?? 'en-US'} /><GuideMarker language={query.get('lang') ?? 'en-US'} /></>
+  : <GuidePreview />);

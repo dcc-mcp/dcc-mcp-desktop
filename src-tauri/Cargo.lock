@@ -1138,7 +1138,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-adapters"
 version = "0.12.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=6035180c271fc929027c003b36e12c269b118474#6035180c271fc929027c003b36e12c269b118474"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=1b294d564ae3d66bbb07ba46ac04f810d6568685#1b294d564ae3d66bbb07ba46ac04f810d6568685"
 dependencies = [
  "async-trait",
  "cuemesh-core",
@@ -1151,7 +1151,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-core"
 version = "0.12.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=6035180c271fc929027c003b36e12c269b118474#6035180c271fc929027c003b36e12c269b118474"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=1b294d564ae3d66bbb07ba46ac04f810d6568685#1b294d564ae3d66bbb07ba46ac04f810d6568685"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1166,7 +1166,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-evolution"
 version = "0.12.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=6035180c271fc929027c003b36e12c269b118474#6035180c271fc929027c003b36e12c269b118474"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=1b294d564ae3d66bbb07ba46ac04f810d6568685#1b294d564ae3d66bbb07ba46ac04f810d6568685"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1175,7 +1175,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-lifecycle"
 version = "0.12.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=6035180c271fc929027c003b36e12c269b118474#6035180c271fc929027c003b36e12c269b118474"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=1b294d564ae3d66bbb07ba46ac04f810d6568685#1b294d564ae3d66bbb07ba46ac04f810d6568685"
 dependencies = [
  "libc",
  "tokio",
@@ -1185,7 +1185,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-manifest"
 version = "0.12.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=6035180c271fc929027c003b36e12c269b118474#6035180c271fc929027c003b36e12c269b118474"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=1b294d564ae3d66bbb07ba46ac04f810d6568685#1b294d564ae3d66bbb07ba46ac04f810d6568685"
 dependencies = [
  "serde",
  "serde_json",
@@ -1196,7 +1196,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-persist"
 version = "0.12.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=6035180c271fc929027c003b36e12c269b118474#6035180c271fc929027c003b36e12c269b118474"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=1b294d564ae3d66bbb07ba46ac04f810d6568685#1b294d564ae3d66bbb07ba46ac04f810d6568685"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1218,7 +1218,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-server"
 version = "0.12.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=6035180c271fc929027c003b36e12c269b118474#6035180c271fc929027c003b36e12c269b118474"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=1b294d564ae3d66bbb07ba46ac04f810d6568685#1b294d564ae3d66bbb07ba46ac04f810d6568685"
 dependencies = [
  "aes",
  "axum",
@@ -1469,6 +1469,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-web-kit",
  "reqwest 0.13.5",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

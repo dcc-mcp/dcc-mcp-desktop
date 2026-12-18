@@ -1,4 +1,4 @@
-"""Launch one private DCC Buddy guide process. Never fall back to an installed client."""
+"""Launch the isolated guide by default. Only --live opens the normal DCC Buddy client."""
 
 import argparse
 from http.client import HTTPException
@@ -26,7 +26,7 @@ PREVIEW = "DCC_BUDDY_GUIDE_PREVIEW"
 ISOLATED = "DCC_MCP_DESKTOP_ISOLATED"
 
 
-def check_client(directory):
+def check_client(directory, *, live=False):
     binary = directory / CLIENT
     hint = "Run scripts\\onboarding\\build.cmd in this checkout."
     if not binary.is_file() or binary.stat().st_size < 2:
@@ -34,6 +34,9 @@ def check_client(directory):
     with binary.open("rb") as stream, mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as image:
         if image[:2] != b"MZ" or any(image.find(flag.encode("ascii")) < 0 for flag in (PREVIEW, ISOLATED)):
             raise RuntimeError(f"Not a DCC Buddy Guide Runtime preview. {hint}")
+        if live and any(image.find(flag) < 0 for flag in
+                        (b"guide-channel-heartbeat-v1", b"DCC_BUDDY_GUIDE_DIRECT", b"guide companion mounted")):
+            raise RuntimeError("This older build cannot start the direct guide. Run scripts/onboarding/build-live.cmd.")
     if (directory / "start-preview.ps1").exists() and (directory / "cuemesh.exe").exists():
         raise RuntimeError("Use the Cargo debug output directory, not a portable bundle")
     return binary
@@ -133,12 +136,45 @@ def verify(binary, root, env, instance):
     print(f"PASS {TEST}")
 
 
+def report_guide_timings(log, seen):
+    """Only project-owned phase names and monotonic times leave the isolated log."""
+    phases = (
+        "guide binding requested", "guide binding ready", "guide provider verified",
+        "guide transfer requested", "guide transfer ready", "guide transfer refused",
+        "guide grant requested", "guide grant received", "guide grant refused",
+        "guide host hello failed", "guide host session failed", "guide interrupt unavailable",
+        "guide companion requested", "guide companion show requested", "guide companion mounted",
+        "guide exact reference", "guide anchor received", "guide manual fallback",
+        "guide navigation delivered", "guide navigation uncertain",
+    )
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return
+    for line in lines:
+        match = re.search(r"(guide [a-z ]{1,50}) elapsed_ms=([0-9]+)", line)
+        if match and match[1] in phases and match[0] not in seen:
+            seen.add(match[0])
+            print(match[0], flush=True)
+
+
 def desktop(binary, root, env):
     log = root / "startup.log"
     child = subprocess.Popen([binary], cwd=root, env=dict(env, DCC_MCP_DESKTOP_STARTUP_LOG=str(log)))
     print(f"DCC Buddy preview PID {child.pid}. Quit the preview to end this run.", flush=True)
     try:
-        code = child.wait()
+        if env.get("DCC_BUDDY_GUIDE_DIRECT"):
+            seen = set()
+            while True:
+                try:
+                    code = child.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    report_guide_timings(log, seen)
+                    continue
+                report_guide_timings(log, seen)
+                break
+        else:
+            code = child.wait()
         if code:
             raise RuntimeError(f"DCC Buddy exited with status {code}")
         startup = log.read_bytes() if log.is_file() else b""
@@ -157,26 +193,49 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--client", action="store_true", help="Run only the preview (default)")
+    mode.add_argument("--live", action="store_true", help="Open the normal DCC Buddy client and WeCom guide")
+    mode.add_argument("--live-preview", action="store_true", help="Open isolated navigation only, with no channel service")
     mode.add_argument("--blender", action="store_true", help="Add a private background Blender")
     mode.add_argument("--fixture-check", action="store_true", help="Check only Blender registration and shutdown")
     mode.add_argument("--verify", action="store_true", help="Run the live Tauri integration test")
     mode.add_argument("--check", action="store_true", help="Check the preview binary without launching it")
     mode.add_argument("--build", action="store_true", help="Build the preview without launching it")
+    parser.add_argument("--start-guide", nargs=3, metavar=("RUNTIME", "PID", "HWND"),
+                        help="Start once against an explicitly approved, exact WeCom binding")
     parser.add_argument("--previous-version", help="Seed a previous version in the temporary profile")
     args = parser.parse_args(argv)
+    if args.start_guide:
+        version, pid, hwnd = args.start_guide
+        if (not (args.live or args.live_preview) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+                or not all(re.fullmatch(r"[1-9][0-9]{0,19}", value) for value in (pid, hwnd))
+                or int(pid) >= 2**32 or int(hwnd) >= 2**64):
+            parser.error("Expected --live or --live-preview and a positive exact binding")
     if args.previous_version and not re.fullmatch(r"\d+\.\d+\.\d+", args.previous_version):
         parser.error("Expected a numeric previous version, e.g. 0.1.10")
     if args.build:
         build_client()
         return
     test = build_test_binary() if args.verify else None
-    binary = None if args.verify or args.fixture_check else check_client(DEBUG)
+    binary = None if args.verify or args.fixture_check else check_client(DEBUG, live=True) if args.live or args.live_preview else check_client(DEBUG)
+    if args.live:
+        env = dict(os.environ, DCC_BUDDY_GUIDE_LIVE="1")
+        env.pop("DCC_BUDDY_GUIDE_DIRECT", None)
+        if args.start_guide:
+            env["DCC_BUDDY_GUIDE_DIRECT"] = ":".join(args.start_guide)
+        env.pop(PREVIEW, None)
+        env.pop(ISOLATED, None)
+        subprocess.Popen([binary], cwd=ROOT, env=env)
+        return
     if args.check:
         print(f"Verified preview markers: {binary}")
         return
     with tempfile.TemporaryDirectory(prefix="dcc-buddy-onboarding-") as directory:
         root = Path(directory)
         env = isolated_env(root)
+        if args.live_preview:
+            env["DCC_BUDDY_GUIDE_LIVE"] = "1"
+            if args.start_guide:
+                env["DCC_BUDDY_GUIDE_DIRECT"] = ":".join(args.start_guide)
         if args.previous_version:
             seed_previous_version(root, args.previous_version)
         if args.blender or args.fixture_check or args.verify:

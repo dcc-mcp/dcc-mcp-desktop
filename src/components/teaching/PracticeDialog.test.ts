@@ -11,7 +11,10 @@ const guidance = useGuidanceStore.getState();
 const updater = useDesktopUpdaterStore.getState();
 let tree: ReturnType<typeof create>;
 const nativeDialog = { showModal: vi.fn(), close: vi.fn() };
-const press = () => act(async () => { tree.root.findByType('button').props.onClick(); });
+const press = () => act(async () => {
+  tree.root.findAllByType('button').find((node) =>
+    node.children.some((label) => label === '企微模拟演练' || label === '取消等待'))!.props.onClick();
+});
 const render = async () => {
   await act(async () => {
     tree = create(createElement(Fragment, null, createElement(PracticeButton), createElement(PracticeDialog)), {

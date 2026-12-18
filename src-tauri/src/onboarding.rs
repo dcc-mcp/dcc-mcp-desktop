@@ -1,5 +1,10 @@
 //! The desktop owns discovery, immutable courses and the verification channel.
+pub mod bound_channels;
+mod coach;
+pub mod live;
+mod native_surface;
 pub mod practice;
+mod trusted_app;
 use crate::commands;
 use crate::workbench_bridge::{
     infer_dcc_app_from_server_name, parse_gateway_instances_payload, validate_loopback_http_url,
@@ -27,7 +32,17 @@ pub fn limit_preview(
 ) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     let restricted = preview();
     move |invoke| {
+        let companion = invoke.message.webview().label() == "guide-coach";
+        let event_listener = matches!(
+            invoke.message.command(),
+            "plugin:event|listen" | "plugin:event|unlisten"
+        );
+        if companion && !event_listener && invoke.message.command() != "guide_coach_done" {
+            invoke.resolver.reject("Unavailable in the guide companion");
+            return true;
+        }
         if restricted
+            && !(event_listener && (companion || invoke.message.webview().label() == "main"))
             && !matches!(
                 invoke.message.command(),
                 "complete_startup"
@@ -35,6 +50,10 @@ pub fn limit_preview(
                     | "evaluate_dcc_onboarding"
                     | "practice_command"
                     | "practice_subscribe"
+                    | "live_guide"
+                    | "guide_coach_done"
+                    | "verify_live_channel"
+                    | "read_bound_channels"
                     | "scan_dcc_installations"
                     | "quit_app"
             )

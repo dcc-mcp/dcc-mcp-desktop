@@ -16,6 +16,7 @@ import { onboardingChoices, resolveChoice, type Choice } from './onboardingTarge
 const steps = ['detect', 'select', 'connect', 'verify'] as const;
 
 export interface ConnectionActions {
+  onLive?: () => void;
   onPractice?: () => void;
   onClose: () => void;
   onComplete?: () => void;
@@ -32,7 +33,7 @@ interface ConnectionProps extends ConnectionActions {
 }
 
 export default function ConnectionForm({
-  onClose, onComplete, onRelease, onPractice, instances, windows, activeId, bind, openSetup, refreshInstances,
+  onClose, onComplete, onRelease, onPractice, onLive, instances, windows, activeId, bind, openSetup, refreshInstances,
 }: ConnectionProps) {
   const { t } = useTranslation();
   const [installed, setInstalled] = useState<DetectedDcc[]>([]);
@@ -167,6 +168,9 @@ export default function ConnectionForm({
       {!openSetup && !current?.target && !scanning && <p className="text-xs leading-5 text-[var(--dcc-secondary)]">{t('desktopGuide.fixtureHint')}</p>}
       {scanFailed && <p role="alert">{t('desktopGuide.scanError')}</p>}
       {error && <p role="alert" className="border-l-2 border-[var(--dcc-warning)] pl-3">{t('desktopGuide.' + error)}</p>}
+      {onLive && <button type="button" className={secondary + ' self-start font-medium'} onClick={onLive}>
+        {t('desktopGuide.live.entry')}
+      </button>}
       {onPractice && (
         <button type="button" className={secondary + ' self-start'} onClick={onPractice}>
           {t('desktopGuide.practice.entry')}

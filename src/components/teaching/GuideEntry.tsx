@@ -30,6 +30,7 @@ export function GuideEntry() {
   const controller = useRef<GuideKit | null>(null);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const launchPractice = useGuidanceStore((s) => s.requestPractice);
+  const launchLive = useGuidanceStore((s) => s.requestLiveGuide);
   const updating = useDesktopUpdaterStore((s) => s.updateModalOpen);
   const blocked = useGuidanceStore(guideBlocked) || updating;
   useOverlayOcclusion(Boolean(slot));
@@ -107,6 +108,7 @@ export function GuideEntry() {
       <Suspense fallback={<p>{t('desktopGuide.loading')}</p>}>
         <Connection onClose={() => controller.current?.dismiss()}
           onPractice={launchPractice}
+          onLive={launchLive}
           onComplete={() => controller.current?.emit('connection-verified')}
           onRelease={() => { controller.current?.dismiss(); useGuidanceStore.getState().openWhatsNew(); }} />
       </Suspense>, slot)}

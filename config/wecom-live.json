@@ -1,0 +1,62 @@
+{
+  "id": "dcc-buddy.wecom.live",
+  "version": 1,
+  "steps": [
+    {
+      "id": "open",
+      "surface": "client",
+      "kind": "handoff",
+      "anchor": "launch",
+      "target": "workbench",
+      "instruction": {
+        "key": "live.open",
+        "defaultText": "Switch to WeCom."
+      }
+    },
+    {
+      "id": "workspace",
+      "surface": "workbench",
+      "kind": "fact",
+      "anchor": "workspace",
+      "instruction": {"key":"live.workspace","defaultText":"Confirm that you opened Workbench."}
+    },
+    {
+      "id": "bot",
+      "surface": "workbench",
+      "kind": "fact",
+      "anchor": "bot",
+      "instruction": {"key":"live.bot","defaultText":"Confirm that you found Smart Bot."}
+    },
+    {
+      "id": "configure",
+      "surface": "workbench",
+      "kind": "private",
+      "anchor": "manual",
+      "instruction": {
+        "key": "live.configure",
+        "defaultText": "Configure the bot privately in WeCom."
+      }
+    },
+    {
+      "id": "back",
+      "surface": "workbench",
+      "kind": "return",
+      "anchor": "return",
+      "target": "client",
+      "instruction": {
+        "key": "live.back",
+        "defaultText": "Return to DCC Buddy."
+      }
+    },
+    {
+      "id": "subscribe",
+      "surface": "client",
+      "kind": "verify",
+      "anchor": "verify",
+      "instruction": {
+        "key": "live.subscribe",
+        "defaultText": "Verify a new subscription receipt."
+      }
+    }
+  ]
+}

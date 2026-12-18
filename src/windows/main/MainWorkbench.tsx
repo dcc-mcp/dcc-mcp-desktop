@@ -898,7 +898,17 @@ export default function MainWorkbench() {
       }
     });
 
+    const openWeComGuide = () => {
+      const store = useGuidanceStore.getState();
+      store.requestSettingsTab('channels');
+      if (!store.practiceRequested) store.requestLiveGuide();
+    };
     const unlistenRoutePromise = subscribeMainRouteEvents((route) => {
+      if (route === 'wecom-guide' && isTauriRuntime()) {
+        openWeComGuide();
+        setRailView('settings');
+        return;
+      }
       const mapping: Record<string, RailViewId> = {
         settings: 'settings',
         feed: 'feed',
@@ -919,6 +929,9 @@ export default function MainWorkbench() {
       if (initialView === 'assay' || initialView === 'review') {
         setRailView('assay');
       } else if (initialView === 'settings') {
+        if (new URLSearchParams(window.location.search).get('guide') === 'wecom' && isTauriRuntime()) {
+          openWeComGuide();
+        }
         setRailView('settings');
       }
     }

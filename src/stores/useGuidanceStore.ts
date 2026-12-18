@@ -135,6 +135,8 @@ export interface GuidanceStoreState extends PersistedGuidanceState {
   wizardStep: number;
   microTourOpen: boolean;
   practiceRequested: boolean;
+  liveGuideRequested: boolean;
+  requestLiveGuide: () => void;
   requestPractice: () => void;
   closePractice: () => void;
   microTourStep: number;
@@ -212,8 +214,10 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
     // Manual practice replaces the tour without marking it completed. Keep
     // the intent in memory until the workbench can show the native dialog.
     practiceRequested: false,
-    requestPractice: () => set({ practiceRequested: true, microTourOpen: false }),
-    closePractice: () => set({ practiceRequested: false }),
+    liveGuideRequested: false,
+    requestLiveGuide: () => set({ practiceRequested: true, liveGuideRequested: true, microTourOpen: false }),
+    requestPractice: () => set({ practiceRequested: true, liveGuideRequested: false, microTourOpen: false }),
+    closePractice: () => set({ practiceRequested: false, liveGuideRequested: false }),
     checklistExpandedInSidebar: false,
     whatsNewOpen: false,
     whatsNewVersion: getBundledAppVersion(),
@@ -346,6 +350,7 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
       set({
         ...fresh,
         practiceRequested: false,
+        liveGuideRequested: false,
         wizardOpen: true,
         wizardStep: 1,
         microTourOpen: false,

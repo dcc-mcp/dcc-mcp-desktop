@@ -68,3 +68,63 @@ vx python -B scripts/onboarding/test_launch.py
 ```
 
 两条命令运行同一组标准库测试，不构建应用、不启动桌面或 DCC。覆盖旧二进制拒绝、路径空格、环境隔离、错误实例、注册超时、退出清理以及专项测试精确匹配。旧的 `--previous-version 0.1.10` 只在本次临时配置中创建迁移记录，不更改安装版本。是否展示版本说明由客户端决定。
+## 在真实企业微信中使用小 C
+
+首次构建请运行 [build-live.cmd](build-live.cmd)。仅在经过校验的运行时提供相应能力时，客户端才会显示自动导航入口。
+
+双击 [start-live.cmd](start-live.cmd) 打开正常客户端的「设置 → 企微与消息通道 → 连接企业微信机器人」。如果已经运行旧版客户端，请先自行退出旧版，避免单实例机制只唤起旧窗。启动脚本不会强制退出任何客户端。
+
+如果只想体验独立浮窗和真实导航，双击 [start-navigation.cmd](start-navigation.cmd)。此模式不启动通道服务，不会把导航当成验证成功。首次使用时请先自行登录，停在企业微信的普通主窗。核对版本、PID、HWND 后选择「尝试自动导航」。未能唯一定位时请按小 C 的提示操作。如果意外关闭了小 C，请回到客户端选择「重新开始引导」。
+
+在创建、扫码、授权或填写凭据之前收起小 C。返回正常客户端后，在已有的通道设置中自行绑定，选择对应机器人，主动验证。验证检查此连接的新心跳回执，不另建订阅。
+
+### Native adapter and reproducible checks
+
+To launch straight into a guide for an approved foreground main window, use
+`start-live.cmd --start-guide RUNTIME PID HWND` with the exact previously reported
+version, numeric process ID and window handle. Select the built client directory using
+`DCC_BUDDY_PREVIEW_DIR`. Use `start-navigation.cmd --start-guide RUNTIME PID HWND` for an account-free
+navigation run. Direct launch only applies to a fresh client process. Reloading, changing
+language or switching to another window cannot replay the authorization.
+
+A native directional tip requires either a positive geometry match or a deliberate drag
+of the marker from the guide to the desired entry. A manual mark lasts only for that
+step and frame size. It is discarded on foreground loss and never authorizes a click.
+The fixed two-step navigation profile requires a fresh single-use reference for each click.
+
+Double-click `scripts\onboarding\start-live.cmd` in the built worktree to open **DCC Buddy**.
+You can also choose **设置 → 企微与消息通道 → 连接企业微信机器人** in the same build.
+If an older DCC Buddy already owns the desktop session, exit it yourself before starting
+the new build. The launcher does not stop another instance or replace a running bot.
+
+1. Check the provider, runtime, PID and HWND displayed for the selected main window.
+   Sign in yourself first. The application only accepts the official Program Files installation.
+2. Choose the navigation button. 小 C accompanies that window, hides when it leaves the
+   foreground and returns with it. If the provider cannot resolve one unique target,
+   follow the manual hints. Never enter credentials into the guide.
+3. Dismiss guidance before creating or configuring a bot. Use WeCom for these private steps.
+   Return to DCC Buddy and, if needed, bind the bot in the existing channel settings.
+4. Select the intended local channel and explicitly verify it. Only a new heartbeat receipt
+   for this request and the same subscribed connection completes the course. An unavailable
+   service, a reported online flag, or a different bot leaves it unverified. No extra
+   subscription or chat message is sent.
+
+The launcher uses `src-tauri\target\live-guide\debug` by default. For a different build
+set `DCC_BUDDY_PREVIEW_DIR` to its directory for that invocation. Use `start.cmd --live-preview`
+with the same directory to try navigation in a temporary profile without a channel service.
+This preview can never attest an actual connection. The separate practice course is simulated.
+
+The native adapter checks executable SHA-256 pins in `src-tauri/src/onboarding/native_surface.rs`
+and reads the local manifest. Place the reviewed binary under `guide-provider\dcc-cua.exe`
+beside the client. Build from the reviewed source and verify the exact resulting digest
+before adding any new pin. Version 1.31.0 alone does not imply support for
+[`guide_target_v1`](https://github.com/dcc-mcp/dcc-cua/blob/af0b5941258da2e4b320989bc71b3c01c7e064c4/docs/guide-target.md).
+That read-only grant cannot dispatch input. Only an additional `scoped_navigation_v1`
+capability permits the two ordinary entries under a separate, bounded navigation grant.
+For the original reference-based navigation build the reviewed source is `2ebef88a44af09e1b95b4c0c42458ba3d703d799`
+and the executable SHA-256 is `5f40af0c60a28ccf81ee60748ebd2d612d020ee521e2074e58ab14f0f01e3881`.
+See the [reviewed Windows navigation contract](https://github.com/dcc-mcp/dcc-cua/blob/bae1382020425cbda7977ddd9631b10197e47dbe/docs/scoped-navigation.md).
+No credentials are sent through this protocol.
+The hint-enabled preview additionally requires `scoped_navigation_hints_v1` and pins SHA-256
+`4f51f1e80647c6096c354cfff92ab4350cf0a9a50825824bc0b9219b47d6da3f`.
+The provider may return geometry without an input reference. Show the arrow only in that case.
