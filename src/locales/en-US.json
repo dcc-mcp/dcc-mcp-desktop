@@ -120,6 +120,13 @@
       "locating": "Checking the navigation target…",
       "hintError": "Cannot locate the target safely. Check WeCom or close this guide in DCC Buddy.",
       "errors": {
+        "protocol": "Required DCC-CUA response fields were missing. Guidance stopped.",
+        "transport": "Local DCC-CUA communication failed. Check the page before trying again.",
+        "denied": "Window access was denied. Guidance stopped.",
+        "protection": "Interruption protection is unavailable. Navigation did not start.",
+        "grantFailed": "DCC-CUA could not start a scoped session for this window.",
+        "navigationRefused": "DCC-CUA refused navigation. Review the current page. Nothing will be retried automatically.",
+        "guideRefused": "DCC-CUA refused this read-only lookup. Guidance is paused.",
         "grantTimeout": "Window authorization timed out. Check the window again before continuing.",
         "interrupted": "Guidance was interrupted. No action will be retried automatically.",
         "tracking": "Window tracking stopped. Check the target again before continuing.",

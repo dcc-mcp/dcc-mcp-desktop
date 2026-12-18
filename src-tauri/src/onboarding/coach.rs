@@ -54,7 +54,7 @@ fn mark_tracks_translation_but_never_an_untrusted_or_reflowed_frame() {
         y: -10,
         width: 1000,
         height: 760,
-        generation: [0; 32],
+        generation: Some([0; 32]),
         scale: 1.25,
     };
     let mark = Mark::new(p, -990, 12).unwrap();
@@ -64,7 +64,7 @@ fn mark_tracks_translation_but_never_an_untrusted_or_reflowed_frame() {
     assert!(mark.resolve(Placement { scale: 2., ..p }).is_none());
     assert!(mark
         .resolve(Placement {
-            generation: [8; 32],
+            generation: Some([8; 32]),
             ..p
         })
         .is_none());

@@ -139,9 +139,14 @@ def verify(binary, root, env, instance):
 def report_guide_timings(log, seen):
     """Only project-owned phase names and monotonic times leave the isolated log."""
     phases = (
+        "tauri initialized", "main webview created", "main window setup ready",
+        "main navigation started", "main window watchdog expired", "main navigation finished",
+        "main window revealed by watchdog", "main window revealed by frontend",
+        "frontend requested main window reveal", "guide foreground confirmed",
         "guide binding requested", "guide binding ready", "guide provider verified",
         "guide transfer requested", "guide transfer ready", "guide transfer refused",
         "guide grant requested", "guide grant received", "guide grant refused",
+        "guide provider readiness failed", "guide grant timeout",
         "guide host hello failed", "guide host session failed", "guide interrupt unavailable",
         "guide companion requested", "guide companion show requested", "guide companion mounted",
         "guide exact reference", "guide anchor received", "guide manual fallback",
@@ -152,7 +157,7 @@ def report_guide_timings(log, seen):
     except OSError:
         return
     for line in lines:
-        match = re.search(r"(guide [a-z ]{1,50}) elapsed_ms=([0-9]+)", line)
+        match = re.fullmatch(r"([a-z ]{1,64}) elapsed_ms=([0-9]+)", line)
         if match and match[1] in phases and match[0] not in seen:
             seen.add(match[0])
             print(match[0], flush=True)

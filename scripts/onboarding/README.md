@@ -125,6 +125,19 @@ For the original reference-based navigation build the reviewed source is `2ebef8
 and the executable SHA-256 is `5f40af0c60a28ccf81ee60748ebd2d612d020ee521e2074e58ab14f0f01e3881`.
 See the [reviewed Windows navigation contract](https://github.com/dcc-mcp/dcc-cua/blob/bae1382020425cbda7977ddd9631b10197e47dbe/docs/scoped-navigation.md).
 No credentials are sent through this protocol.
-The hint-enabled preview additionally requires `scoped_navigation_hints_v1` and pins SHA-256
+The [hint-enabled provider](https://github.com/dcc-mcp/dcc-cua/blob/6c4c6f9786f786cceda5af887fee193000a0a6a8/docs/scoped-navigation.md)
+additionally requires `scoped_navigation_hints_v1` and pins SHA-256
 `4f51f1e80647c6096c354cfff92ab4350cf0a9a50825824bc0b9219b47d6da3f`.
 The provider may return geometry without an input reference. Show the arrow only in that case.
+
+If an explicitly named host is already in front, direct launch rechecks the exact process,
+generation, window class, visibility and local window geometry. It can show the companion
+without requesting a focus change. The metadata confers no authority to inspect controls
+or send actions. If the user switches away during that check, navigation stops.
+
+The isolated direct launcher reports allowlisted monotonic startup phases. Compare
+`main webview created`, `frontend requested main window reveal`, `guide binding ready`
+and `guide companion mounted` to distinguish WebView startup, registration and handoff.
+A `navigation_refused` or `guide_refused` reply stops that request. This provider deliberately
+omits the underlying reason. It does not imply the target identity was wrong. No provider
+message, account content or task reference is copied into the guide log.

@@ -54,6 +54,8 @@ pub struct NativeTarget {
     birth: u64,
     #[serde(skip)]
     provider: Arc<Provider>,
+    #[serde(skip)]
+    foreground_at_discovery: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -67,9 +69,12 @@ struct Window {
     metadata_complete: bool,
     is_on_screen: bool,
     minimized: bool,
+    is_foreground: bool,
+    bounds: Option<Rect>,
+    dpi_scale: Option<f64>,
 }
 
-fn choose(bytes: &[u8], spec: &DccCuaSurfaceAdapter) -> Result<(u32, u64)> {
+fn choose_window(bytes: &[u8], spec: &DccCuaSurfaceAdapter) -> Result<Window> {
     // Ignore titles and every other field outside the discovery contract.
     let candidates: Vec<Window> = serde_json::from_slice(bytes).map_err(|_| "cua")?;
     let empty = candidates.is_empty();
@@ -88,7 +93,75 @@ fn choose(bytes: &[u8], spec: &DccCuaSurfaceAdapter) -> Result<(u32, u64)> {
     if eligible.next().is_some() {
         return Err("ambiguous");
     }
-    Ok((found.pid, found.window_id))
+    Ok(found)
+}
+
+#[cfg(test)]
+fn choose(bytes: &[u8], spec: &DccCuaSurfaceAdapter) -> Result<(u32, u64)> {
+    choose_window(bytes, spec).map(|w| (w.pid, w.window_id))
+}
+
+// Exact discovery metadata may position the companion, never authorize input.
+// The first live state read pins the native generation independently.
+fn foreground_geometry(window: &Window, target: &NativeTarget) -> Result<Placement> {
+    if window.pid != target.pid || window.window_id != target.hwnd {
+        return Err("changed");
+    }
+    if !window.is_foreground
+        || window.minimized
+        || !window.is_on_screen
+        || !window.metadata_complete
+        || window.owner_window_id != 0
+    {
+        return Err("focus");
+    }
+    let rect = window.bounds.ok_or("changed")?;
+    if rect.width < 1
+        || rect.height < 1
+        || rect.x.checked_add(rect.width).is_none()
+        || rect.y.checked_add(rect.height).is_none()
+    {
+        return Err("changed");
+    }
+    Ok(Placement {
+        generation: None,
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+        scale: window.dpi_scale.unwrap_or(1.).clamp(1., 4.),
+    })
+}
+
+#[test]
+fn only_the_current_foreground_owner_can_display_a_passive_hint() {
+    let mut w = Window {
+        pid: 17,
+        window_id: 123,
+        metadata_complete: true,
+        is_foreground: true,
+        is_on_screen: true,
+        bounds: Some(Rect {
+            x: -910,
+            y: 54,
+            width: 850,
+            height: 620,
+        }),
+        dpi_scale: Some(1.5),
+        ..Window::default()
+    };
+    let t = NativeTarget::fixture();
+    let frame = foreground_geometry(&w, &t).unwrap();
+    assert!(frame.generation.is_none());
+    assert_eq!(frame.x, -910);
+    w.is_foreground = false;
+    assert!(foreground_geometry(&w, &t).is_err());
+    w.is_foreground = true;
+    w.minimized = true;
+    assert!(foreground_geometry(&w, &t).is_err());
+    w.minimized = false;
+    w.window_id = 124;
+    assert!(foreground_geometry(&w, &t).is_err());
 }
 
 fn file_digest(file: &mut std::fs::File) -> std::io::Result<String> {
@@ -235,11 +308,13 @@ pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
         Some(items) => items,
         None => output(binary, &["list", "--app", spec.executable, "--via", "host"]).await?,
     };
-    let (pid, hwnd) = choose(&windows, spec)?;
+    let found = choose_window(&windows, spec)?;
+    let (pid, hwnd) = (found.pid, found.window_id);
     let target = NativeTarget {
         pid,
         hwnd,
         birth: super::trusted_app::identity(pid, spec.install_relative)?,
+        foreground_at_discovery: found.is_foreground && !found.minimized && found.is_on_screen,
         runtime,
         guide_target,
         navigation,
@@ -335,58 +410,18 @@ impl Connection {
             self.writer
                 .write_all(line.as_bytes())
                 .await
-                .map_err(|_| "cua")?;
+                .map_err(|_| "transport")?;
             let response = self
                 .lines
                 .next_line()
                 .await
-                .map_err(|_| "cua")?
-                .ok_or("cua")?;
-            let mut envelope: Value = serde_json::from_str(&response).map_err(|_| "cua")?;
-            if envelope["id"] != self.seq {
-                return Err("cua");
-            }
-            let failed = envelope["result"]["isError"] == true;
-            let data = envelope
-                .pointer_mut("/result/structuredContent")
-                .map(Value::take)
-                .ok_or("cua")?;
-            if failed && name == "start_task" {
-                let reason = data["error"].as_str().unwrap_or_default();
-                if reason.contains("Escape")
-                    || reason.contains("interrupt")
-                    || reason.contains("revoked")
-                {
-                    return Err("interrupted");
-                }
-                if reason.contains("timed out") {
-                    crate::startup_milestone("guide grant refused");
-                    return Err("grantTimeout");
-                }
-                crate::startup_milestone(if reason.contains("Host hello") {
-                    "guide host hello failed"
-                } else if reason.contains("open_session") {
-                    "guide host session failed"
-                } else if reason.contains("Escape hub") {
-                    "guide interrupt unavailable"
-                } else {
-                    "guide grant refused"
-                });
-            }
-            if failed
-                && !(is_guide
-                    && data["ok"] == false
-                    && matches!(
-                        data["status"].as_str(),
-                        Some("missing" | "ambiguous" | "unavailable" | "hint_only")
-                    ))
-            {
-                return Err("cua");
-            }
-            Ok(data)
+                .map_err(|_| "transport")?
+                .ok_or("transport")?;
+            let envelope: Value = serde_json::from_str(&response).map_err(|_| "protocol")?;
+            super::guide_protocol::decode(envelope, self.seq, name == "start_task", is_guide)
         })
         .await
-        .map_err(|_| "cua")?
+        .map_err(|_| "transport")?
     }
 
     async fn state(&mut self, id: &str, target: &NativeTarget) -> Result<Value> {
@@ -419,7 +454,7 @@ impl Connection {
         }
         let generation: [u8; 32] =
             Sha256::digest(before["native_instance"].to_string().as_bytes()).into();
-        if prior.is_some_and(|p| p.generation != generation) {
+        if prior.is_some_and(|p| p.generation != Some(generation)) {
             return Err("changed");
         }
         let operation = if before["minimized"] == true {
@@ -437,7 +472,7 @@ impl Connection {
                 "params":{"operation":operation}}),
             )
             .await
-            .map_err(|_| "focus")?;
+            .map_err(|e| if e == "cua" { "focus" } else { e })?;
         }
         // Activation is asynchronous. Read back only this exact generation,
         // without sending any second activation or stealing a later focus.
@@ -465,7 +500,7 @@ impl Connection {
             return Err("changed");
         }
         Ok(Placement {
-            generation,
+            generation: Some(generation),
             x,
             y,
             width,
@@ -477,7 +512,7 @@ impl Connection {
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Placement {
-    pub generation: [u8; 32],
+    pub generation: Option<[u8; 32]>,
     pub x: i32,
     pub y: i32,
     pub width: i32,
@@ -591,6 +626,11 @@ trait NavigationWire: Send {
             // The runtime issues the short-lived reference after matching. It
             // checks its own monotonic deadline and identity again on dispatch.
             let started = std::time::Instant::now();
+            if let Err(code) = observed {
+                if code != "unavailable" {
+                    return Err(code);
+                }
+            }
             if let Some(rect) = observed.as_ref().ok().and_then(hint_rect) {
                 return Ok(Response::Navigation(Navigation::Hint(index, rect)));
             }
@@ -618,6 +658,13 @@ trait NavigationWire: Send {
                 .request(json!({"task_id":id,"method":"navigation_click",
                 "params":{"index":index,"target_ref":token}}))
                 .await;
+            if let Err(
+                code @ ("interrupted" | "denied" | "protection" | "changed" | "navigationRefused"
+                | "guideRefused"),
+            ) = result
+            {
+                return Err(code);
+            }
             if !result.is_ok_and(|r| r["ok"] == true && r["status"] == "dispatched") {
                 return Ok(Response::Navigation(Navigation::Uncertain(index)));
             }
@@ -641,10 +688,18 @@ impl Connection {
         cancelled: &AtomicBool,
         update: &mut (dyn FnMut(Option<Placement>) -> bool + Send),
     ) -> Result<Response> {
+        let mut initial = initial;
         while !cancelled.load(Ordering::Acquire) {
             let state = timeout(Duration::from_secs(2), self.state(id, target))
                 .await
                 .map_err(|_| "changed")??;
+            if initial.generation.is_none() {
+                if !state["native_instance"].is_object() {
+                    return Err("changed");
+                }
+                initial.generation =
+                    Some(Sha256::digest(state["native_instance"].to_string().as_bytes()).into());
+            }
             let frame = frame(&state, initial)?;
             if cancelled.load(Ordering::Acquire) || !update(frame) {
                 break;
@@ -667,7 +722,7 @@ fn bounds(state: &Value) -> Result<[i32; 4]> {
 fn frame(state: &Value, initial: Placement) -> Result<Option<Placement>> {
     let generation: [u8; 32] =
         Sha256::digest(state["native_instance"].to_string().as_bytes()).into();
-    if generation != initial.generation {
+    if !state["native_instance"].is_object() || Some(generation) != initial.generation {
         return Err("changed");
     }
     if state["minimized"] != false || state["foreground"] != true || state["visible"] != true {
@@ -682,7 +737,7 @@ fn frame(state: &Value, initial: Placement) -> Result<Option<Placement>> {
         y,
         width,
         height,
-        generation,
+        generation: Some(generation),
         scale: state["dpi_scale"]
             .as_f64()
             .unwrap_or(initial.scale)
@@ -721,7 +776,43 @@ pub async fn navigate(
     }
 }
 
-pub async fn transfer(
+pub async fn enter(
+    spec: &DccCuaSurfaceAdapter,
+    target: &NativeTarget,
+    direct: bool,
+    cancelled: &AtomicBool,
+) -> Result<Placement> {
+    if direct && target.guide_target && target.foreground_at_discovery {
+        // A direct launch can already have the intended host in front. A
+        // changed foreground cancels this path instead of grabbing it back.
+        let pid = target.pid.to_string();
+        let hwnd = target.hwnd.to_string();
+        let bytes = output(
+            &target.provider.binary,
+            &[
+                "list",
+                "--pid",
+                &pid,
+                "--window-id",
+                &hwnd,
+                "--via",
+                "local",
+            ],
+        )
+        .await?;
+        if cancelled.load(Ordering::Acquire)
+            || super::trusted_app::identity(target.pid, spec.install_relative)? != target.birth
+        {
+            return Err("changed");
+        }
+        let geometry = foreground_geometry(&choose_window(&bytes, spec)?, target)?;
+        crate::startup_milestone("guide foreground confirmed");
+        return Ok(geometry);
+    }
+    transfer(spec, target, None, cancelled).await
+}
+
+async fn transfer(
     spec: &DccCuaSurfaceAdapter,
     target: &NativeTarget,
     prior: Option<Placement>,
@@ -803,7 +894,10 @@ async fn run(
     crate::startup_milestone("guide grant requested");
     let grant = conn.call("start_task", args).await?;
     crate::startup_milestone("guide grant received");
-    let id = grant["task_id"].as_str().ok_or("cua")?;
+    let id = grant["task_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .ok_or("protocol")?;
     let result =
         if grant["ok"] == true
             && grant["status"] == "started"
@@ -859,7 +953,7 @@ fn tracking_requires_the_original_visible_foreground_generation() {
         width: 1300,
         height: 900,
         scale: 1.,
-        generation,
+        generation: Some(generation),
     };
     let mut current = json!({"native_instance":instance,"foreground":true,"visible":true,"minimized":false,"bounds":[0,0,1300,900]});
     assert!(frame(&current, initial).unwrap() == Some(initial));
@@ -951,6 +1045,7 @@ impl NativeTarget {
                 connection: tokio::sync::Mutex::new(None),
             }),
             birth: 1,
+            foreground_at_discovery: false,
         }
     }
 }

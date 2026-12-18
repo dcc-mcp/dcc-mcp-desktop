@@ -120,6 +120,7 @@ export default function LiveConnection({ onClose, onSettings }: {
     };
   }, [away]);
 
+  const preparing = ['loading', 'launching', 'switching'].includes(busy);
   const retry = !!error && (!verifying || error === 'changed') && error !== 'incomplete';
   const action = error === 'notRunning' ? 'launch' : retry ? 'prepare' : away ? 'return' : 'open';
   const phase = done ? 'success' : verifying ? 'verification' : away ? 'private' : 'start';
@@ -170,8 +171,20 @@ export default function LiveConnection({ onClose, onSettings }: {
         {chosen && !busy && <p role="status">{t(chosen.connected ? 'reportedOnline' : 'reportedOffline')}</p>}
       </>}
     </>}
-    {busy && <p role="status">{t(busy)} {slow && t('slow')}</p>}
-    {error && <p role="alert" className="border-l-2 border-[var(--dcc-warning)] pl-3">
+    {(preparing || (retry && !verifying)) && (
+      <div className="flex min-w-0 items-center gap-3 rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] p-3">
+        <img width={48} height={48} aria-hidden alt="" className="shrink-0" src="/branding/portraits/chick.webp" />
+        <div className="min-w-0">
+          <strong className="text-xs text-[var(--dcc-link)]">{t('coach')}</strong>
+          <p role={preparing ? 'status' : 'alert'} className="break-words">
+            {preparing ? t(busy) : t('errors.' + error, { defaultValue: t('errors.cua') })}
+          </p>
+          {preparing && slow && <p className="text-xs leading-5 text-[var(--dcc-secondary)]">{t('slow')}</p>}
+        </div>
+      </div>
+    )}
+    {busy && !preparing && <p role="status">{t(busy)}</p>}
+    {error && (!retry || verifying) && <p role="alert" className="border-l-2 border-[var(--dcc-warning)] pl-3">
       {error === 'noService' && onSettings ? t('unavailable') : t('errors.' + error, { defaultValue: t('errors.cua') })}
     </p>}
     <footer className="flex flex-wrap items-center justify-end gap-2">

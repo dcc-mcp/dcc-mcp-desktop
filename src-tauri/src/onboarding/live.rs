@@ -67,6 +67,7 @@ struct Attempt {
     started: Instant,
     epoch: u64,
     opening: bool,
+    direct: bool,
     armed: bool,
     sealed: bool,
     cleanup_failed: bool,
@@ -105,6 +106,7 @@ impl Attempt {
             started: Instant::now(),
             epoch,
             opening: false,
+            direct: false,
             armed: false,
             sealed: false,
             cleanup_failed: false,
@@ -354,6 +356,9 @@ impl Route {
         let result = native_surface::follow(&SURFACE, &target, placement, &stop, |current| {
             let mark = window.state::<LiveGuide>().with(&binding, |a| {
                 a.visible_frame = current;
+                if let Some(frame) = current {
+                    a.placement = Some(frame)
+                }
                 if a.mark
                     .is_some_and(|m| current.and_then(|p| m.resolve(p)).is_none())
                 {
@@ -369,7 +374,8 @@ impl Route {
                 return true;
             }
             last_mark = mark;
-            let changed = previous != current;
+            let changed = previous.map(|p| (p.x, p.y, p.width, p.height, p.scale))
+                != current.map(|p| (p.x, p.y, p.width, p.height, p.scale));
             if changed {
                 anchor = None
             }
@@ -555,7 +561,9 @@ pub async fn guide_coach_done<R: tauri::Runtime>(
             if let Err(code) = result {
                 if !stop.load(Ordering::Acquire) {
                     let reason = match code {
-                        "changed" | "cleanup" | "interrupted" | "grantTimeout" | "coach" => code,
+                        "changed" | "cleanup" | "interrupted" | "grantTimeout" | "coach"
+                        | "protocol" | "transport" | "denied" | "protection" | "grantFailed"
+                        | "navigationRefused" | "guideRefused" => code,
                         _ => "tracking",
                     };
                     let _ = window.emit_to(
@@ -599,7 +607,7 @@ pub async fn live_guide<R: tauri::Runtime>(
                 return Err("busy");
             }
             crate::startup_milestone("guide binding ready");
-            let attempt = Attempt::new(target)?;
+            let mut attempt = Attempt::new(target)?;
             let mut state = attempt.snapshot();
             if matches!(command, Command::Prepare {})
                 && std::env::var("DCC_BUDDY_GUIDE_LIVE").as_deref() == Ok("1")
@@ -608,6 +616,7 @@ pub async fn live_guide<R: tauri::Runtime>(
                         .is_ok_and(|expected| direct_target(target, &expected, &DIRECT_CONSUMED))
                 })
             {
+                attempt.direct = true;
                 state["direct"] = json!(true);
             } else if matches!(command, Command::Prepare {})
                 && std::env::var_os("DCC_BUDDY_GUIDE_DIRECT").is_some()
@@ -644,15 +653,19 @@ pub async fn live_guide<R: tauri::Runtime>(
             locale,
             automatic,
         } => {
-            let (target, cancelled) = guide.with(&binding, |a| {
+            let (target, cancelled, direct) = guide.with(&binding, |a| {
                 if a.opening || binding.step_id != "open" {
                     return Err("busy");
                 }
                 a.opening = true;
-                Ok((a.target.clone().ok_or("changed")?, a.cancelled.clone()))
+                Ok((
+                    a.target.clone().ok_or("changed")?,
+                    a.cancelled.clone(),
+                    std::mem::take(&mut a.direct),
+                ))
             })?;
             crate::startup_milestone("guide transfer requested");
-            let result = native_surface::transfer(&SURFACE, &target, None, &cancelled).await;
+            let result = native_surface::enter(&SURFACE, &target, direct, &cancelled).await;
             crate::startup_milestone(if result.is_ok() {
                 "guide transfer ready"
             } else {
@@ -792,7 +805,7 @@ mod tests {
             width: 2200,
             height: 1400,
             scale: 2.,
-            generation: [0; 32],
+            generation: Some([0; 32]),
         };
         assert_eq!(location(p, None).2, "window");
         let r = Rect {

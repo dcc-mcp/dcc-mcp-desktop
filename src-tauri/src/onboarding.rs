@@ -1,6 +1,7 @@
 //! The desktop owns discovery, immutable courses and the verification channel.
 pub mod bound_channels;
 mod coach;
+mod guide_protocol;
 pub mod live;
 mod native_surface;
 pub mod practice;

@@ -82,6 +82,17 @@ class PreviewTests(unittest.TestCase):
             launch.report_guide_timings(log, seen)
             report.assert_called_once_with("guide binding requested elapsed_ms=351", flush=True)
 
+    def test_distinguishes_preload_and_frontend_commit_without_leaking_diagnostics(self):
+        log = self.root / "startup.log"
+        log.write_text("main window watchdog expired elapsed_ms=6100\n"
+                       "frontend requested main window reveal elapsed_ms=8000\n"
+                       "other guide binding ready elapsed_ms=9000\n", encoding="utf-8")
+        with patch("builtins.print") as report:
+            launch.report_guide_timings(log, set())
+        self.assertEqual([row.args[0] for row in report.call_args_list],
+                         ["main window watchdog expired elapsed_ms=6100",
+                          "frontend requested main window reveal elapsed_ms=8000"])
+
     def test_live_preview_never_starts_a_channel_service(self):
         with (patch.object(launch, "check_client", return_value=self.client),
               patch.object(launch, "desktop") as desktop):

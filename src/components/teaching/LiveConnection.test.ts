@@ -163,3 +163,16 @@ it('uses a native single-use binding once for an explicit direct launch', async 
   await act(async () => { await i18n.changeLanguage('en-US'); });
   expect(wire).toHaveBeenCalledTimes(2);
 });
+
+it('shows the Buddy from initial discovery through an explicit grant failure', async () => {
+  let finish!: (data: unknown) => void;
+  wire.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })).mockRejectedValueOnce('grantTimeout');
+  await mount(false);
+  expect(content()).toContain('/branding/portraits/chick.webp');
+  expect(content()).toContain(t('loading'));
+  await act(async () => finish(response(0)));
+  await press('open');
+  expect(content()).toContain('/branding/portraits/chick.webp');
+  expect(content()).toContain(t('errors.grantTimeout'));
+  expect(button('return')).toBeUndefined();
+});

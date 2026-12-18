@@ -1,0 +1,212 @@
+//! Map the two JSONL error envelopes to closed diagnostics. Provider text is
+//! inspected in memory only. It must never be forwarded to WebViews or logs.
+use serde_json::Value;
+type Result<T> = std::result::Result<T, &'static str>;
+
+fn classify(text: &str, starting: bool) -> Option<&'static str> {
+    let text: String = text
+        .chars()
+        .take(1536)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let contains = |choices: &[&str]| choices.iter().any(|s| text.contains(s));
+    if contains(&["escape hub", "execution fence", "interrupt monitor"]) {
+        return Some("protection");
+    }
+    if contains(&[
+        "interrupt",
+        "revoked",
+        "cancelled",
+        "canceled",
+        "user escape",
+        "expired",
+    ]) {
+        return Some("interrupted");
+    }
+    if contains(&[
+        "forbidden",
+        "access denied",
+        "permission denied",
+        "not authorized",
+        "authorization denied",
+        "rejected by policy",
+    ]) {
+        return Some("denied");
+    }
+    if contains(&["timed out", "timeout", "deadline exceeded"]) {
+        if starting {
+            crate::startup_milestone(if text.contains("hello") {
+                "guide host hello failed"
+            } else if text.contains("open_session") {
+                "guide host session failed"
+            } else if text.contains("readiness") {
+                "guide provider readiness failed"
+            } else {
+                "guide grant timeout"
+            });
+            return Some("grantTimeout");
+        }
+        return Some("transport");
+    }
+    if contains(&[
+        "window changed",
+        "window no longer",
+        "binding mismatch",
+        "target mismatch",
+        "stale target",
+    ]) {
+        return Some("changed");
+    }
+    if contains(&["foreground_activation_refused", "not foreground"]) {
+        return Some("focus");
+    }
+    if contains(&[
+        "invalid params",
+        "invalid arguments",
+        "unsupported",
+        "unknown method",
+        "unknown field",
+    ]) {
+        return Some("protocol");
+    }
+    None
+}
+
+pub(super) fn decode(mut message: Value, seq: u32, starting: bool, lookup: bool) -> Result<Value> {
+    if message["id"] != seq {
+        return Err("protocol");
+    }
+    let result = &message["result"];
+    let data = &result["structuredContent"];
+    let outer = !message["error"].is_null();
+    let failed = outer || result["isError"] == true || data["ok"] == false || !data.is_object();
+    if !failed {
+        return Ok(message["result"]["structuredContent"].take());
+    }
+    // DCC-CUA intentionally projects navigation and guide errors to a
+    // policy-safe status. Do not turn that into an invented binding failure.
+    match data["status"].as_str() {
+        Some("navigation_refused") => return Err("navigationRefused"),
+        Some("guide_refused") => return Err("guideRefused"),
+        _ => {}
+    }
+    let raw_code = message["error"]["code"].as_i64();
+    if matches!(raw_code, Some(-32600 | -32601 | -32602 | -32700)) {
+        return Err("protocol");
+    }
+    let mut kind = None;
+    for item in [&message["error"], &result["error"], &data["error"], data] {
+        for s in [
+            item.as_str(),
+            item["message"].as_str(),
+            item["code"].as_str(),
+            item["reason"].as_str(),
+            item["status"].as_str(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(code) = classify(s, starting) {
+                kind = Some(code);
+                break;
+            }
+        }
+        if kind.is_some() {
+            break;
+        }
+    }
+    if kind.is_none() {
+        if let Some(parts) = result["content"].as_array() {
+            kind = parts
+                .iter()
+                .take(4)
+                .filter_map(|part| part["text"].as_str())
+                .find_map(|s| classify(s, starting));
+        }
+    }
+    if let Some(code) = kind {
+        return Err(code);
+    }
+    // A negative observation is useful. An error or a missing envelope cannot
+    // convey a fresh reference or serve as a positive authorization.
+    if !outer
+        && lookup
+        && data["ok"] == false
+        && matches!(
+            data["status"].as_str(),
+            Some("missing" | "ambiguous" | "unavailable" | "hint_only")
+        )
+    {
+        return Ok(message["result"]["structuredContent"].take());
+    }
+    if outer {
+        return Err("transport");
+    }
+    if !data.is_object() {
+        return Err("protocol");
+    }
+    if starting {
+        return Err("grantFailed");
+    }
+    Err("cua")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn preserves_phase_without_returning_provider_data() {
+        for (row, code) in [
+            (
+                json!({"id":1,"result":{"isError":true,"structuredContent":{"ok":false,"status":"navigation_refused","automatic_retry":false}}}),
+                "navigationRefused",
+            ),
+            (
+                json!({"id":1,"result":{"isError":true,"structuredContent":{"ok":false,"status":"guide_refused"}}}),
+                "guideRefused",
+            ),
+            (
+                json!({"id":1,"error":{"code":-32602,"message":"invalid call"}}),
+                "protocol",
+            ),
+            (
+                json!({"id":1,"error":{"message":"connection lost"}}),
+                "transport",
+            ),
+            (
+                json!({"id":1,"result":{"isError":true,"content":[{"type":"text","text":"Host hello timed out (redacted)"}]}}),
+                "grantTimeout",
+            ),
+            (
+                json!({"id":1,"result":{"isError":true,"structuredContent":{"error":"timed out while starting Escape hub"}}}),
+                "protection",
+            ),
+            (
+                json!({"id":1,"result":{"isError":true,"structuredContent":{"error":{"message":"authorization denied"}}}}),
+                "denied",
+            ),
+            (json!({"id":1,"result":{"content":[]}}), "protocol"),
+            (
+                json!({"id":3,"result":{"structuredContent":{"ok":true}}}),
+                "protocol",
+            ),
+            (
+                json!({"id":1,"result":{"isError":true,"structuredContent":{"ok":false}}}),
+                "grantFailed",
+            ),
+        ] {
+            assert_eq!(decode(row, 1, true, false), Err(code))
+        }
+    }
+    #[test]
+    fn cancellation_overrides_advisory_status() {
+        let mut msg = json!({"id":1,"result":{"isError":true,"structuredContent":{"ok":false,"status":"missing"}}});
+        assert_eq!(
+            decode(msg.clone(), 1, false, true).unwrap()["status"],
+            "missing"
+        );
+        msg["result"]["structuredContent"]["error"] = json!("revoked");
+        assert_eq!(decode(msg, 1, false, true), Err("interrupted"));
+    }
+}
