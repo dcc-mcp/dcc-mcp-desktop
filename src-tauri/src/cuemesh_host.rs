@@ -1194,7 +1194,7 @@ mod tests {
             assert_eq!(net["loopback_only"], true);
             assert_eq!(net["web_bundle_hosted"], true);
 
-            // WeCom QR Scan Session
+            // WeCom QR Scan Session & live probe route (CueMesh v0.12.0+)
             let wecom_begin = client
                 .post(format!(
                     "{base}/api/v1/personal/voxy-lead/wecom/install/begin"
@@ -1204,6 +1204,31 @@ mod tests {
                 .await
                 .unwrap();
             assert!(wecom_begin.status().is_success());
+
+            let wecom_probe = client
+                .post(format!("{base}/api/v1/personal/voxy-lead/wecom/probe"))
+                .json(&json!({"bot_id": "", "secret": ""}))
+                .send()
+                .await
+                .unwrap();
+            assert_ne!(wecom_probe.status(), reqwest::StatusCode::NOT_FOUND);
+
+            // Personal WeChat (iLink) & Unified GitHub routes (CueMesh v0.12.0+)
+            let wechat_list = client
+                .get(format!(
+                    "{base}/api/v1/personal/voxy-lead/wechat/installations"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert!(wechat_list.status().is_success());
+
+            let github_status = client
+                .get(format!("{base}/api/v1/personal/voxy-lead/github/status"))
+                .send()
+                .await
+                .unwrap();
+            assert!(github_status.status().is_success());
 
             // 4G/5G Cloud Relay Status
             let relay_resp = client

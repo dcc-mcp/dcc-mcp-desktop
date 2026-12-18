@@ -1,7 +1,11 @@
 import React, { act } from 'react';
 import { create, type ReactTestRenderer } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
-import { RootErrorBoundary } from './RootErrorBoundary';
+import {
+  buildGitHubIssueUrl,
+  RootErrorBoundary,
+  sanitizeDiagnosticsText,
+} from './RootErrorBoundary';
 
 function ThrowingView({ shouldThrow }: { shouldThrow: boolean }) {
   if (shouldThrow) {
@@ -78,6 +82,9 @@ describe('RootErrorBoundary', () => {
       expect(
         renderer!.root.findAllByProps({ 'data-testid': 'root-error-boundary-copy' }),
       ).toHaveLength(0);
+      expect(
+        renderer!.root.findAllByProps({ 'data-testid': 'root-error-boundary-report-issue' }),
+      ).toHaveLength(0);
     } finally {
       if (renderer) {
         act(() => {
@@ -87,5 +94,32 @@ describe('RootErrorBoundary', () => {
       errSpy.mockRestore();
       (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prevAct;
     }
+  });
+
+  it('builds a sanitized 1-click GitHub Issue URL and renders the report button on desktop', () => {
+    expect(sanitizeDiagnosticsText('C:\\Users\\alice\\project\\foo.ts')).toBe(
+      'C:\\Users\\<user>\\project\\foo.ts',
+    );
+    expect(sanitizeDiagnosticsText('/Users/bob/app.tsx and /home/carol/bar.ts')).toBe(
+      '/Users/<user>/app.tsx and /home/<user>/bar.ts',
+    );
+
+    const err = new Error('Minified React error #300');
+    err.stack = 'Error: Minified React error #300\n    at C:\\Users\\alice\\MainWorkbench.js:57:1';
+    const url = buildGitHubIssueUrl({
+      surface: 'personal',
+      version: '0.1.9',
+      error: err,
+      componentStack: 'at InstanceSidebar\n    at MainWorkbench',
+      timestamp: '2026-12-16T11:43:14.368Z',
+    });
+
+    expect(url).toContain('https://github.com/dcc-mcp/dcc-mcp-desktop/issues/new?');
+    const parsed = new URL(url);
+    expect(parsed.searchParams.get('labels')).toBe('bug,crash-report');
+    expect(parsed.searchParams.get('title')).toContain('[Crash][v0.1.9][personal]');
+    expect(parsed.searchParams.get('body')).toContain('Minified React error #300');
+    expect(parsed.searchParams.get('body')).toContain('C:\\Users\\<user>\\MainWorkbench.js');
+    expect(parsed.searchParams.get('body')).not.toContain('alice');
   });
 });

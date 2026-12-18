@@ -69,11 +69,24 @@ export function findBrowserBinary() {
   return null;
 }
 
-export async function startDistPreviewServer(distDir = path.resolve(process.cwd(), 'dist')) {
+export async function startDistPreviewServer(
+  distDir = path.resolve(process.cwd(), 'dist'),
+  options = {},
+) {
   const resolvedDist = path.resolve(distDir);
   if (!fs.existsSync(path.join(resolvedDist, 'index.html'))) {
     throw new Error(`dist/index.html not found at ${resolvedDist}. Run \`npm run build\` first.`);
   }
+
+  const faultRate = Math.max(0, Math.min(0.5, Number(options?.faultRate) || 0));
+  let faultState = (Number(options?.seed) || 1337) >>> 0;
+  const nextFaultRoll = () => {
+    faultState = (faultState + 0x6d2b79f5) | 0;
+    let t = Math.imul(faultState ^ (faultState >>> 15), 1 | faultState);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  let injectedFaults = 0;
 
   const nowIso = new Date().toISOString();
   const sessions = [
@@ -154,6 +167,14 @@ export async function startDistPreviewServer(distDir = path.resolve(process.cwd(
       return;
     }
     if (p.startsWith('/api/')) {
+      if (faultRate > 0 && nextFaultRoll() < faultRate) {
+        injectedFaults += 1;
+        // Alternate between malformed partial payloads and transient 503 errors to catch missing null guards.
+        if (injectedFaults % 2 === 1) {
+          return sendJson(req, res, { ok: true, partial: true });
+        }
+        return sendJson(req, res, { ok: false, error: 'Injected chaos fault' }, 503);
+      }
       return sendJson(req, res, { ok: true, items: [], instances: [], artifacts: [], tasks: [], schedules: [], approvals: [], events: [], messages: [] });
     }
 
@@ -176,6 +197,7 @@ export async function startDistPreviewServer(distDir = path.resolve(process.cwd(
   return {
     origin,
     url: `${origin}/?cuemesh=${encodeURIComponent(origin)}`,
+    getInjectedFaultCount: () => injectedFaults,
     close: () =>
       new Promise((resolve) => {
         const timer = setTimeout(resolve, 1500);
@@ -237,7 +259,7 @@ export async function withLaunchRetry({ attempts = 3, launchOnce, onAttemptFailu
 }
 
 export class CdpSession {
-  constructor(wsUrl, { onException } = {}) {
+  constructor(wsUrl, { onException, onConsoleError } = {}) {
     this.ws = new WebSocket(wsUrl);
     this.nextId = 1;
     this.pending = new Map();
@@ -261,6 +283,14 @@ export class CdpSession {
         if (!raw.includes('chrome-extension://') && !raw.includes('extension://')) {
           onException(details);
         }
+      }
+      if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error' && onConsoleError) {
+        const args = Array.isArray(msg.params?.args) ? msg.params.args : [];
+        const text = args
+          .map((arg) => arg?.value ?? arg?.description ?? '')
+          .filter(Boolean)
+          .join(' ');
+        if (text) onConsoleError(text);
       }
       if (msg.id && this.pending.has(msg.id)) {
         const entry = this.pending.get(msg.id);
@@ -328,6 +358,7 @@ export async function launchHeadlessCdp({
   port = 9229,
   userDataDir,
   onException,
+  onConsoleError,
 } = {}) {
   const browser = findBrowserBinary();
   if (!browser) {
@@ -411,7 +442,7 @@ export async function launchHeadlessCdp({
         if (!pageTarget?.webSocketDebuggerUrl) {
           throw new Error(`CDP endpoint exposed no page target${stderrTail ? `: ${stderrTail}` : ''}`);
         }
-        const cdp = new CdpSession(pageTarget.webSocketDebuggerUrl, { onException });
+        const cdp = new CdpSession(pageTarget.webSocketDebuggerUrl, { onException, onConsoleError });
         await cdp.send('Page.enable');
         await cdp.send('Runtime.enable');
         await cdp.send('Emulation.setDeviceMetricsOverride', {

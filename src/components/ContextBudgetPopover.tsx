@@ -16,6 +16,8 @@ interface ContextBudgetPopoverProps {
   memoryLines?: number;
   memoryPct?: number;
   isRunning?: boolean;
+  statusTrayOpen?: boolean;
+  onToggleStatusTray?: () => void;
   onOpenMemory?: () => void;
   onCompacted?: (savedTokens: number) => void;
 }
@@ -40,6 +42,8 @@ export const ContextBudgetPopover = memo(function ContextBudgetPopover({
   memoryLines = 0,
   memoryPct = 8,
   isRunning = false,
+  statusTrayOpen = false,
+  onToggleStatusTray,
   onOpenMemory,
   onCompacted,
 }: ContextBudgetPopoverProps) {
@@ -132,14 +136,23 @@ export const ContextBudgetPopover = memo(function ContextBudgetPopover({
       <button
         ref={triggerRef}
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        data-testid="composer-context-ring-btn"
+        aria-pressed={onToggleStatusTray ? statusTrayOpen : open}
+        onClick={() => {
+          if (onToggleStatusTray) {
+            setOpen(false);
+            onToggleStatusTray();
+          } else {
+            setOpen((v) => !v);
+          }
+        }}
         title={
           hasTokenBudget
             ? `${t('contextBudget.title', 'Context Window')}: ${formatCompactTokens(usage?.contextUsed)} / ${formatCompactTokens(usage?.contextWindow)} (${pct}%)`
             : `${t('contextBudget.memoryFallback', 'Shared Memory')}: ${memoryLines}/200 (${pct}%)`
         }
         className={`inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 text-[10.5px] transition-colors ${
-          open
+          (onToggleStatusTray ? statusTrayOpen : open)
             ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
             : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
         }`}

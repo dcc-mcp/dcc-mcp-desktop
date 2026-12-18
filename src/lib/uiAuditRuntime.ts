@@ -225,6 +225,22 @@ export function runDomUiAudit(root: ParentNode = document): UiAuditReport {
     issues.push({ id: `aud_${issueSeq++}`, ...issue });
   };
 
+  // 0. Fatal React Error Boundary crash check (caught render errors MUST fail UI audit gates!)
+  const errorBoundaryEl = root.querySelector('[data-testid="root-error-boundary"]');
+  if (errorBoundaryEl) {
+    const errPreview = (errorBoundaryEl.querySelector('pre')?.textContent || '')
+      .trim()
+      .slice(0, 160);
+    pushIssue({
+      rule: 'runtime.error-boundary-triggered',
+      category: 'layout',
+      severity: 'error',
+      message: `RootErrorBoundary is active (caught render crash): ${errPreview || 'unknown error'}`,
+      selector: '[data-testid="root-error-boundary"]',
+      rect: rectOf(errorBoundaryEl),
+    });
+  }
+
   for (const el of allElements) {
     if (!isElementVisible(el)) continue;
     visibleElements += 1;
@@ -318,6 +334,48 @@ export function runDomUiAudit(root: ParentNode = document): UiAuditReport {
       });
     }
 
+    // 2b. Narrow rail scrollbar & horizontal leak guardrail (prevents thick native Windows scrollbars squeezing narrow columns)
+    const isScrollableY = style.overflowY === 'auto' || style.overflowY === 'scroll';
+    if (isScrollableY && rect.width > 0 && rect.width <= 140) {
+      const scrollbarWidth = el instanceof HTMLElement ? el.offsetWidth - el.clientWidth : 0;
+      if (scrollbarWidth > 10) {
+        pushIssue({
+          rule: 'layout.narrow-column-scrollbar',
+          category: 'layout',
+          severity: 'error',
+          message: `Narrow column (${rect.width}px) shows ${scrollbarWidth}px native scrollbar; apply .dcc-scroll-none or .dcc-scroll-thin`,
+          selector,
+          rect,
+          details: { width: rect.width, scrollbarWidth },
+        });
+      }
+      if (el.scrollWidth > el.clientWidth + 2) {
+        pushIssue({
+          rule: 'layout.narrow-column-horizontal-leak',
+          category: 'layout',
+          severity: 'error',
+          message: `Narrow column (${rect.width}px) overflows horizontally (${el.scrollWidth}px > ${el.clientWidth}px)`,
+          selector,
+          rect,
+          details: { scrollWidth: el.scrollWidth, clientWidth: el.clientWidth },
+        });
+      }
+    }
+
+    // 2c. Active dialog viewport bounds guardrail
+    if (el.getAttribute('role') === 'dialog') {
+      if (rect.x < -2 || rect.y < -2 || rect.x + rect.width > vw + 2 || rect.y + rect.height > vh + 2) {
+        pushIssue({
+          rule: 'layout.dialog-viewport-bounds',
+          category: 'layout',
+          severity: 'error',
+          message: `Dialog extends outside viewport (${rect.x},${rect.y} ${rect.width}x${rect.height} vs ${vw}x${vh})`,
+          selector,
+          rect,
+        });
+      }
+    }
+
     // 3. Interactive element ergonomics & accessibility
     const isInteractive =
       tag === 'button' ||
@@ -364,11 +422,31 @@ export function runDomUiAudit(root: ParentNode = document): UiAuditReport {
     }
   }
 
-  // 4. Interactive element overlap detection (only between non-ancestor visible peers)
+  // 4. Interactive element overlap detection (only between non-ancestor visible peers in the same stacking layer)
+  const resolveOverlayLayer = (el: Element): Element | null => {
+    const semanticOverlay = el.closest(
+      'dialog[open], [role="dialog"], [role="menu"], [role="listbox"], [data-popover-surface], .dcc-composer-popover',
+    );
+    if (semanticOverlay) return semanticOverlay;
+    let cur: Element | null = el;
+    while (cur && cur !== document.body && cur !== document.documentElement) {
+      const st = window.getComputedStyle(cur);
+      const z = Number.parseInt(st.zIndex, 10);
+      if ((st.position === 'fixed' || st.position === 'absolute') && Number.isFinite(z) && z >= 30) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  };
+
   for (let i = 0; i < interactiveBoxes.length; i += 1) {
     const a = interactiveBoxes[i];
+    const layerA = resolveOverlayLayer(a.el);
     for (let j = i + 1; j < interactiveBoxes.length; j += 1) {
       const b = interactiveBoxes[j];
+      const layerB = resolveOverlayLayer(b.el);
+      if (layerA !== layerB) continue;
       if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
       if (rectsOverlap(a.rect, b.rect, 6)) {
         pushIssue({

@@ -11,19 +11,37 @@ import type {
   EcosystemUpdateCheckReport,
 } from './tauriCommands';
 import type {
+  BeginWechatScanResponse,
   BeginWecomScanResponse,
   DccMcpBindingPolicy,
   DccMcpBindingSnapshot,
   EcosystemComponentCard,
   EcosystemComponentsSnapshot,
+  EcosystemHotUpdateTier,
   EcosystemUpdatePolicy,
   EcosystemUpgradeResult,
+  GitHubAppManifestPrepareResponse,
+  GitHubDeviceFlowBeginResponse,
+  GitHubDeviceFlowPollResponse,
+  GitHubStatusResponse,
+  GitHubWatchDeltaResponse,
+  ListWechatInstallationsPayload,
   ListWecomInstallationsPayload,
   RegisterWecomByoPayload,
+  UpdateGitHubConfigPayload,
+  WechatInstallation,
+  WechatScanStatusResponse,
   WecomInstallation,
+  WecomProbeResult,
   WecomScanStatusResponse,
 } from '../types/ecosystem';
-import { isTauriRuntime } from './workbenchCommands';
+import type { LivePrStatusResponse } from '../types/assay';
+import {
+  isTauriRuntime,
+  listMarketplaceSources,
+  listProgressiveSkills,
+  syncMarketplaceSource,
+} from './workbenchCommands';
 
 function resolveCandidateBases(): string[] {
   const active = cuemeshClient.getBaseUrl();
@@ -116,13 +134,41 @@ export async function confirmWecomScanSession(
 export async function registerWecomByo(
   agentId: string,
   payload: RegisterWecomByoPayload,
-): Promise<{ ok: boolean; installation: WecomInstallation }> {
-  return fetchJsonWithBridgeFallback<{ ok: boolean; installation: WecomInstallation }>(
+): Promise<{ ok: boolean; installation: WecomInstallation; probe?: WecomProbeResult | null }> {
+  return fetchJsonWithBridgeFallback<{
+    ok: boolean;
+    installation: WecomInstallation;
+    probe?: WecomProbeResult | null;
+  }>(
     `/api/v1/personal/${encodeURIComponent(agentId)}/wecom/byo`,
     {
       method: 'POST',
       body: JSON.stringify(payload),
     },
+  );
+}
+
+export async function probeWecomCredentials(
+  agentId: string,
+  bot_id: string,
+  secret: string,
+): Promise<WecomProbeResult> {
+  return fetchJsonWithBridgeFallback<WecomProbeResult>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wecom/probe`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ bot_id, secret }),
+    },
+  );
+}
+
+export async function reconnectWecomInstallation(
+  agentId: string,
+  installId: string,
+): Promise<{ ok: boolean; installation: WecomInstallation }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean; installation: WecomInstallation }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wecom/installations/${encodeURIComponent(installId)}/reconnect`,
+    { method: 'POST' },
   );
 }
 
@@ -133,6 +179,207 @@ export async function removeWecomInstallation(
   return fetchJsonWithBridgeFallback<{ ok: boolean; installations: WecomInstallation[] }>(
     `/api/v1/personal/${encodeURIComponent(agentId)}/wecom/installations/${encodeURIComponent(installId)}`,
     { method: 'DELETE' },
+  );
+}
+
+// ============================================================================
+// 1b. Personal WeChat (Tencent iLink) Native Rust QR Pairing & Bridge API
+// ============================================================================
+
+export async function listWechatInstallations(
+  agentId = 'voxy-lead',
+): Promise<ListWechatInstallationsPayload> {
+  return fetchJsonWithBridgeFallback<ListWechatInstallationsPayload>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/installations`,
+  );
+}
+
+export async function beginWechatScanInstall(
+  agentId = 'voxy-lead',
+  options?: { bot_name?: string },
+): Promise<BeginWechatScanResponse> {
+  return fetchJsonWithBridgeFallback<BeginWechatScanResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/install/begin`,
+    {
+      method: 'POST',
+      body: JSON.stringify(options ?? {}),
+    },
+  );
+}
+
+export async function pollWechatScanStatus(
+  agentId: string,
+  sessionId: string,
+): Promise<WechatScanStatusResponse> {
+  return fetchJsonWithBridgeFallback<WechatScanStatusResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/install/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+export async function verifyWechatScanPin(
+  agentId: string,
+  sessionId: string,
+  verify_code: string,
+): Promise<WechatScanStatusResponse> {
+  return fetchJsonWithBridgeFallback<WechatScanStatusResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/install/${encodeURIComponent(sessionId)}/verify`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ verify_code }),
+    },
+  );
+}
+
+export async function reconnectWechatInstallation(
+  agentId: string,
+  installId: string,
+): Promise<{ ok: boolean; installation: WechatInstallation }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean; installation: WechatInstallation }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/installations/${encodeURIComponent(installId)}/reconnect`,
+    { method: 'POST' },
+  );
+}
+
+export async function removeWechatInstallation(
+  agentId: string,
+  installId: string,
+): Promise<{ ok: boolean; installations: WechatInstallation[] }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean; installations: WechatInstallation[] }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/wechat/installations/${encodeURIComponent(installId)}`,
+    { method: 'DELETE' },
+  );
+}
+
+// ============================================================================
+// 1c. Unified CueMesh GitHub Integration (App Manifest / Device Flow / PAT / PRs)
+// ============================================================================
+
+export async function getGitHubStatus(
+  agentId = 'voxy-lead',
+  refresh = false,
+): Promise<GitHubStatusResponse> {
+  const qs = refresh ? '?refresh=true' : '';
+  return fetchJsonWithBridgeFallback<GitHubStatusResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/status${qs}`,
+  );
+}
+
+export async function updateGitHubConfig(
+  agentId = 'voxy-lead',
+  payload: UpdateGitHubConfigPayload,
+): Promise<GitHubStatusResponse> {
+  return fetchJsonWithBridgeFallback<GitHubStatusResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/config`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function disconnectGitHubToken(
+  agentId = 'voxy-lead',
+): Promise<{ ok: boolean }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/token`,
+    { method: 'DELETE' },
+  );
+}
+
+export async function beginGitHubDeviceFlow(
+  agentId = 'voxy-lead',
+  payload?: { client_id?: string; scope?: string },
+): Promise<GitHubDeviceFlowBeginResponse> {
+  return fetchJsonWithBridgeFallback<GitHubDeviceFlowBeginResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/device/begin`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    },
+  );
+}
+
+export async function pollGitHubDeviceFlow(
+  agentId: string,
+  sessionId: string,
+): Promise<GitHubDeviceFlowPollResponse> {
+  return fetchJsonWithBridgeFallback<GitHubDeviceFlowPollResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/device/${encodeURIComponent(sessionId)}`,
+  );
+}
+
+export async function prepareGitHubAppManifest(
+  agentId = 'voxy-lead',
+  payload?: { app_name?: string; org?: string; cuemesh_origin?: string },
+): Promise<GitHubAppManifestPrepareResponse> {
+  return fetchJsonWithBridgeFallback<GitHubAppManifestPrepareResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/app-manifest/prepare`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(payload ?? {}),
+        cuemesh_origin: payload?.cuemesh_origin || cuemeshClient.getBaseUrl() || resolveCueMeshOrigin(),
+      }),
+    },
+  );
+}
+
+export async function fetchCueMeshGitHubPrs(
+  agentId = 'voxy-lead',
+  options?: { force?: boolean; orgs?: string[] },
+): Promise<
+  LivePrStatusResponse & {
+    connected?: boolean;
+    auth_source?: string;
+    auth_error?: string;
+    login?: string | null;
+    pr_scope?: string;
+    gh_cli_installed?: boolean;
+    client_id_configured?: boolean;
+    pat_create_url?: string;
+  }
+> {
+  const params = new URLSearchParams();
+  if (options?.force) params.set('force', 'true');
+  if (options?.orgs && options.orgs.length > 0) params.set('orgs', options.orgs.join(','));
+  const qs = params.toString();
+  return fetchJsonWithBridgeFallback(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/prs${qs ? `?${qs}` : ''}`,
+  );
+}
+
+export async function submitGitHubPrReview(
+  agentId = 'voxy-lead',
+  payload: { repo: string; number: number; event: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES'; body: string },
+): Promise<{ ok: boolean }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/prs/review`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function mergeGitHubPr(
+  agentId = 'voxy-lead',
+  payload: { repo: string; number: number; merge_method: 'squash' | 'merge' | 'rebase'; commit_title?: string },
+): Promise<{ ok: boolean }> {
+  return fetchJsonWithBridgeFallback<{ ok: boolean }>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/prs/merge`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function checkGitHubWatchDeltas(
+  agentId = 'voxy-lead',
+): Promise<GitHubWatchDeltaResponse> {
+  return fetchJsonWithBridgeFallback<GitHubWatchDeltaResponse>(
+    `/api/v1/personal/${encodeURIComponent(agentId)}/github/watch/check`,
+    { method: 'POST' },
   );
 }
 
@@ -219,12 +466,24 @@ export function normalizeEcosystemComponentId(id: string): string {
       return 'dcc-cua';
     case 'cuemesh':
       return 'cuemesh';
+    case 'stagecut':
+    case 'stagecut-skills':
+    case 'skills':
+    case 'dcc-mcp-skills':
+      return 'stagecut-skills';
     case 'desktop':
     case 'dcc-mcp-desktop':
       return 'dcc-mcp-desktop';
     default:
       return id.trim();
   }
+}
+
+export function resolveHotUpdateTier(componentId: string): EcosystemHotUpdateTier {
+  const canonical = normalizeEcosystemComponentId(componentId);
+  if (canonical === 'stagecut-skills') return 'zero_restart_skill';
+  if (canonical === 'dcc-mcp-desktop') return 'desktop_client';
+  return 'atomic_sidecar';
 }
 
 interface CanonicalComponentMeta {
@@ -234,6 +493,7 @@ interface CanonicalComponentMeta {
   repo: string;
   upgrade_method: string;
   nativeKey: string;
+  hot_update_tier: EcosystemHotUpdateTier;
 }
 
 const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
@@ -244,6 +504,7 @@ const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
     repo: 'dcc-mcp/dcc-mcp-cli',
     upgrade_method: 'dccmcp update apply / verified GitHub release',
     nativeKey: 'cli',
+    hot_update_tier: 'atomic_sidecar',
   },
   {
     id: 'dcc-cua',
@@ -252,6 +513,7 @@ const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
     repo: 'dcc-mcp/dcc-cua',
     upgrade_method: 'dccmcp components ensure dcc-cua / verified release swap',
     nativeKey: 'dcc-cua',
+    hot_update_tier: 'atomic_sidecar',
   },
   {
     id: 'agent-buddy',
@@ -260,6 +522,7 @@ const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
     repo: 'dcc-mcp/agent-buddy',
     upgrade_method: 'verified agent-buddy release swap + live restart',
     nativeKey: 'agent-buddy-daemon',
+    hot_update_tier: 'atomic_sidecar',
   },
   {
     id: 'cuemesh',
@@ -268,14 +531,25 @@ const CANONICAL_COMPONENTS: CanonicalComponentMeta[] = [
     repo: 'dcc-mcp/cuemesh',
     upgrade_method: 'verified CueMesh release archive + SHA-256 atomic swap',
     nativeKey: 'cuemesh',
+    hot_update_tier: 'atomic_sidecar',
+  },
+  {
+    id: 'stagecut-skills',
+    name: 'StageCut & Skills Pack',
+    role_desc: 'Zero-restart StageCut demo renderer, showcase skills, and DCC-MCP skill bundles',
+    repo: 'dcc-mcp/stagecut',
+    upgrade_method: 'zero-restart skills registry sync & StageCut hot-reload',
+    nativeKey: 'stagecut',
+    hot_update_tier: 'zero_restart_skill',
   },
   {
     id: 'dcc-mcp-desktop',
     name: 'DCC Buddy',
-    role_desc: 'Tauri v2 desktop control plane and cross-host sidebar workbench',
+    role_desc: 'Tauri v2 desktop control plane, bundled @auroraview/agent-ui, and DCC sidebar',
     repo: 'dcc-mcp/dcc-mcp-desktop',
-    upgrade_method: 'Tauri signed release updater',
+    upgrade_method: 'Tauri signed release updater (quiet background staging)',
     nativeKey: 'desktop',
+    hot_update_tier: 'desktop_client',
   },
 ];
 
@@ -288,6 +562,7 @@ const DEFAULT_POLICY: EcosystemUpdatePolicy = {
     'dcc-cua': true,
     'agent-buddy': true,
     cuemesh: true,
+    'stagecut-skills': true,
     'dcc-mcp-desktop': true,
   },
 };
@@ -395,6 +670,7 @@ export function reconcileEcosystemSnapshot(
       update_available: updateAvailable,
       auto_upgrade: autoUpgrade,
       upgrade_method: meta?.upgrade_method || existing?.upgrade_method || '',
+      hot_update_tier: meta?.hot_update_tier ?? existing?.hot_update_tier ?? resolveHotUpdateTier(id),
     };
   });
 
@@ -510,6 +786,45 @@ export async function upgradeEcosystemComponent(
   channel?: string,
 ): Promise<EcosystemUpgradeResult> {
   const canonicalId = normalizeEcosystemComponentId(componentId);
+
+  // Zero-restart skills & StageCut pack hot-reload: sync marketplace registries and reload skills in place.
+  if (canonicalId === 'stagecut-skills' && isTauriRuntime()) {
+    const sources = await listMarketplaceSources();
+    let syncedSources = 0;
+    const syncErrors: string[] = [];
+    for (const src of sources) {
+      try {
+        await syncMarketplaceSource(src.id);
+        syncedSources += 1;
+      } catch (err) {
+        syncErrors.push(
+          `${src.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    if (sources.length > 0 && syncedSources === 0) {
+      throw new Error(
+        `Failed to sync skill registries (${syncErrors.join('; ') || 'unknown error'})`,
+      );
+    }
+    const skills = await listProgressiveSkills().catch(() => []);
+    const snapshot = await fetchEcosystemComponents().catch(() =>
+      reconcileEcosystemSnapshot({ policy: { ...DEFAULT_POLICY }, components: [] }),
+    );
+    const didUpgrade = syncedSources > 0;
+    return {
+      ...snapshot,
+      ok: true,
+      component_id: canonicalId,
+      executed: true,
+      upgraded: didUpgrade,
+      restart_required: false,
+      restarted: false,
+      message: didUpgrade
+        ? `Hot-reloaded ${syncedSources} skill registries and ${skills.length} skills without restart`
+        : `No external skill registries configured (${skills.length} active skills verified; nothing upgraded)`,
+    };
+  }
 
   if (isTauriRuntime()) {
     const report = await invoke<ComponentUpgradeReport>('upgrade_ecosystem_component', {

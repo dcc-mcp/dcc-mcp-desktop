@@ -53,6 +53,7 @@ import {
 } from '../../components/mobile/MobileBottomNav';
 import { MobileConversationBar } from '../../components/mobile/MobileConversationBar';
 import { UpdateReleaseModal } from '../../components/updater/UpdateReleaseModal';
+import { AnchoredMicroTourPopover } from '../../components/guidance/AnchoredMicroTourPopover';
 import { WorkbenchAvatar, selectWorkbenchAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import {
   normalizeWorkspaceModeId,
@@ -64,7 +65,12 @@ import { isStartFreshShortcut } from '../../lib/threadLifecycle';
 import {
   consumePostUpdateHandoff,
   startDesktopAutoUpdateDaemon,
+  useDesktopUpdaterStore,
 } from '../../services/desktopUpdater';
+import { useGuidanceStore } from '../../stores/useGuidanceStore';
+import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
+import { resolveHotUpdateTier } from '../../api/ecosystemClient';
+import { resolveFriendlyDccName, type UpdatableEcosystemItem } from '../../lib/proactiveNudges';
 import { resolveWorkbenchHost, useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { useTranslation } from 'react-i18next';
@@ -81,6 +87,16 @@ const PersonalAgentProfileModal = lazy(() =>
 );
 const ExternalImportModal = lazy(() =>
   import('./ExternalImportModal').then((m) => ({ default: m.ExternalImportModal })),
+);
+const OnboardingWizardModal = lazy(() =>
+  import('../../components/guidance/OnboardingWizardModal').then((m) => ({
+    default: m.OnboardingWizardModal,
+  })),
+);
+const WhatsNewShowcaseModal = lazy(() =>
+  import('../../components/guidance/WhatsNewShowcaseModal').then((m) => ({
+    default: m.WhatsNewShowcaseModal,
+  })),
 );
 import { PersonalMemoryView } from './PersonalMemoryView';
 import { RailSecondaryView } from './RailSecondaryViews';
@@ -576,6 +592,78 @@ export default function MainWorkbench() {
             }
             break;
           }
+          case 'propose_ecosystem_update': {
+            const rawItems = Array.isArray(params.components) ? params.components : [];
+            const items: UpdatableEcosystemItem[] = [];
+            for (const entry of rawItems) {
+              if (!entry || typeof entry !== 'object') continue;
+              const rec = entry as Record<string, unknown>;
+              const id = typeof rec.id === 'string' ? rec.id : '';
+              const latestVersion =
+                typeof rec.latestVersion === 'string'
+                  ? rec.latestVersion
+                  : typeof rec.latest_version === 'string'
+                    ? rec.latest_version
+                    : '';
+              if (!id || !latestVersion) continue;
+              items.push({
+                id,
+                name: typeof rec.name === 'string' && rec.name ? rec.name : id,
+                currentVersion:
+                  typeof rec.currentVersion === 'string'
+                    ? rec.currentVersion
+                    : typeof rec.installed_version === 'string'
+                      ? rec.installed_version
+                      : null,
+                latestVersion,
+                tier: resolveHotUpdateTier(id),
+              });
+            }
+            const summary = typeof params.summary === 'string' ? params.summary : undefined;
+            if (items.length > 0) {
+              useProactiveAgentStore.getState().pushAgentUpdateNotice({
+                components: items,
+                summary,
+                pushedAt: Date.now(),
+              });
+              useProactiveAgentStore.getState().pulseUpdateCorner();
+            }
+            break;
+          }
+          case 'propose_dcc_setup': {
+            const dccId = typeof params.dcc === 'string' ? params.dcc : '';
+            if (dccId) {
+              const displayName =
+                typeof params.displayName === 'string'
+                  ? params.displayName
+                  : resolveFriendlyDccName(dccId);
+              const version = typeof params.version === 'string' ? params.version : null;
+              if (params.autoOpen === true) {
+                void st.openDccSetupDrawer(dccId);
+              } else {
+                useProactiveAgentStore.getState().pushAgentDetectedDcc({
+                  dccId,
+                  displayName,
+                  version,
+                  executablePath:
+                    typeof params.executablePath === 'string' ? params.executablePath : null,
+                  source: 'agent_push',
+                });
+              }
+            }
+            break;
+          }
+          case 'open_update_corner': {
+            useProactiveAgentStore.getState().pulseUpdateCorner();
+            const updater = useDesktopUpdaterStore.getState();
+            if (updater.phase === 'available' || updater.phase === 'ready') {
+              updater.openUpdateModal();
+            } else {
+              useGuidanceStore.getState().requestSettingsTab('updates');
+              st.setRailView('settings');
+            }
+            break;
+          }
           default:
             break;
         }
@@ -597,6 +685,32 @@ export default function MainWorkbench() {
   );
   const exitModalOpen = useDesktopExitModalOpen();
   useEffect(() => startDesktopAutoUpdateDaemon(), []);
+
+  // Periodic visibility-aware proactive sensor sweep (installed DCCs + ecosystem hot-updates)
+  // and clean window helper for live diagnostics and interactive StageCut showcases.
+  useEffect(() => {
+    let disposed = false;
+    const poll = () => {
+      if (disposed) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void useProactiveAgentStore.getState().pollProactiveSensors({ checkRemoteUpdates: false });
+    };
+    const initialTimer = globalThis.setTimeout(poll, 4500);
+    const intervalId = globalThis.setInterval(poll, 30 * 60 * 1000);
+    const win = window as unknown as Record<string, unknown>;
+    win.__DCC_PROACTIVE_AGENT__ = {
+      getState: () => useProactiveAgentStore.getState(),
+      setPreviewSignals: (signals: Parameters<ReturnType<typeof useProactiveAgentStore.getState>['setPreviewSignals']>[0]) =>
+        useProactiveAgentStore.getState().setPreviewSignals(signals),
+      pulseUpdateCorner: () => useProactiveAgentStore.getState().pulseUpdateCorner(),
+    };
+    return () => {
+      disposed = true;
+      globalThis.clearTimeout(initialTimer);
+      globalThis.clearInterval(intervalId);
+      delete win.__DCC_PROACTIVE_AGENT__;
+    };
+  }, []);
 
   // After an auto-update relaunch, run non-destructive reconnect sweeps so
   // Gateway and already-running DCC instances resync without resetting active chats.
@@ -913,10 +1027,39 @@ export default function MainWorkbench() {
     showDockedAgentProfile &&
     (isCompactViewport ||
       (viewportWidth < 1140 && (showRightSplit || primarySidebarEligible)));
+  const wizardOpen = useGuidanceStore((s) => s.wizardOpen);
+  const whatsNewOpen = useGuidanceStore((s) => s.whatsNewOpen);
+  const microTourOpen = useGuidanceStore((s) => s.microTourOpen);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      let updateModalOpen = false;
+      try {
+        updateModalOpen = Boolean(useDesktopUpdaterStore.getState().updateModalOpen);
+      } catch {
+        updateModalOpen = false;
+      }
+      useGuidanceStore.getState().evaluateLaunchGuidance({
+        isEmbeddedDcc: host.isEmbeddedDcc,
+        isMobileWeb: isMobileHttpLayout,
+        isTauriDesktop: isTauriRuntime(),
+        updateModalOpen,
+      });
+    }, 220);
+    return () => window.clearTimeout(timer);
+  }, [host.isEmbeddedDcc, isMobileHttpLayout]);
+
+  useEffect(() => {
+    if (!rightPaneCollapsed && !host.isEmbeddedDcc && !isMobileHttpLayout) {
+      useGuidanceStore.getState().markChecklistFlag('openedRightSplit');
+    }
+  }, [rightPaneCollapsed, host.isEmbeddedDcc, isMobileHttpLayout]);
+
   const isRightContainerOverlay = showRightSplit && isCompactViewport;
   const overlayOccluding = Boolean(
     isProfileOverlay || exitModalOpen || goalsPanelOpen || importModalOpen || specialistModalOpen ||
-    botDrawerAgentId || lightboxImageUrl || filePickerOpen || overlayOcclusionCount > 0,
+    botDrawerAgentId || lightboxImageUrl || filePickerOpen || wizardOpen || whatsNewOpen ||
+    (microTourOpen && !host.isEmbeddedDcc) || overlayOcclusionCount > 0,
   );
 
   // Publish live deterministic state snapshot for Bombadil & CI invariant contracts (`window.__DCC_CONTRACT__`).
@@ -971,7 +1114,7 @@ export default function MainWorkbench() {
       ? effectiveDockedSidebarPx
       : 0);
   const dockedProfileWidth = showDockedAgentProfile && !isProfileOverlay ? 344 : 0;
-  const minCenterBreathPx = viewportWidth >= 1200 ? 340 : 300;
+  const minCenterBreathPx = viewportWidth >= 1200 ? 440 : 360;
   const maxAllowedDockedRightPx = Math.max(
     320,
     viewportWidth - dockedLeftWidth - dockedProfileWidth - minCenterBreathPx - 7,
@@ -1008,23 +1151,23 @@ export default function MainWorkbench() {
         {mobileConversation ? (
           <MobileConversationBar open={mobileThreads} setOpen={setMobileThreads} onPreview={showMobilePreview} />
         ) : (
-          <header className="flex min-h-[46px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3.5 pt-[env(safe-area-inset-top)] select-none">
+          <header className="flex min-h-[46px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3 pt-[env(safe-area-inset-top)] select-none">
             <button
               type="button"
               onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-              className="flex min-h-[44px] min-w-0 items-center gap-2 text-left"
+              className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 text-left"
             >
               <WorkbenchAvatar size={28} agentId={activeAgentId || leadAgentId} />
               <span className="min-w-0 truncate text-[13.5px] font-semibold text-[var(--dcc-text)]">
                 {runtimeConfig?.agentName || 'DCC Buddy'}
               </span>
-              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+              <span className="hidden min-[440px]:inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
                 <Smartphone size={10} />
                 <span>Mobile HTTP</span>
               </span>
             </button>
 
-            <div className="flex items-center gap-1">
+            <div className="flex shrink-0 items-center gap-0.5">
               {(
                 [
                   ['work', '任务'],
@@ -1040,7 +1183,7 @@ export default function MainWorkbench() {
                     setMobileTab('chat');
                     setRailView(viewId);
                   }}
-                  className={`rounded-lg px-2 py-1 text-[11px] ${
+                  className={`shrink-0 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] ${
                     mobileTab === 'chat' && railView === viewId
                       ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                       : 'text-[var(--dcc-muted)]'
@@ -1233,8 +1376,12 @@ export default function MainWorkbench() {
               </>
             )}
 
-            {/* When icon rail is hidden and sidebar is collapsed on a non-chat view, provide a crisp reopen button */}
-            {!showIconRail && sidebarCollapsed && railView !== 'home' && railView !== 'plugins' && (
+            {/* When icon rail and compact rail are both absent on a non-chat view, provide a crisp reopen button */}
+            {!showIconRail &&
+              compactRailFallbackPx === 0 &&
+              sidebarCollapsed &&
+              railView !== 'home' &&
+              railView !== 'plugins' && (
               <button
                 type="button"
                 onClick={toggleSidebar}
@@ -1354,6 +1501,17 @@ export default function MainWorkbench() {
       <Suspense fallback={null}>
         <ExternalImportModal />
       </Suspense>
+      {wizardOpen && (
+        <Suspense fallback={null}>
+          <OnboardingWizardModal />
+        </Suspense>
+      )}
+      {whatsNewOpen && (
+        <Suspense fallback={null}>
+          <WhatsNewShowcaseModal />
+        </Suspense>
+      )}
+      <AnchoredMicroTourPopover isEmbeddedDcc={host.isEmbeddedDcc} />
       <AgentBotBindingDrawer />
       <MuseGoalsDrawer />
       <WorkspaceFilePickerModal />

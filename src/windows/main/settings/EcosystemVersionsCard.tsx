@@ -34,7 +34,18 @@ import type {
 function componentName({ id, name }: EcosystemComponentCard) {
   if (id === 'dcc-mcp-desktop' || id === 'desktop') return 'DCC Buddy';
   if (id === 'agent-buddy' || id === 'dcc-buddy') return 'DCC Buddy Daemon';
+  if (id === 'stagecut-skills') return 'StageCut & Skills';
   return name;
+}
+
+function hotUpdateTierBadgeKey(comp: EcosystemComponentCard): string {
+  if (comp.hot_update_tier === 'zero_restart_skill' || comp.id === 'stagecut-skills') {
+    return 'proactive.updates.tierZeroRestart';
+  }
+  if (comp.hot_update_tier === 'desktop_client' || comp.id === 'dcc-mcp-desktop' || comp.id === 'desktop') {
+    return 'proactive.updates.tierDesktopClient';
+  }
+  return 'proactive.updates.tierAtomicSidecar';
 }
 
 const STALE_CHECK_MS = 15 * 60 * 1000;
@@ -343,7 +354,40 @@ export function EcosystemVersionsCard() {
         </button>
       </div>
 
-      {/* 5 Core Ecosystem Component Rows */}
+      {/* 3-Tier Hot-Update Strategy Strip */}
+      <div
+        data-testid="ecosystem-hot-update-tiers"
+        className="grid gap-2 sm:grid-cols-3"
+      >
+        {(
+          [
+            {
+              title: t('proactive.updates.tierZeroRestart'),
+              desc: t('proactive.updates.tierZeroRestartDesc'),
+            },
+            {
+              title: t('proactive.updates.tierAtomicSidecar'),
+              desc: t('proactive.updates.tierAtomicSidecarDesc'),
+            },
+            {
+              title: t('proactive.updates.tierDesktopClient'),
+              desc: t('proactive.updates.tierDesktopClientDesc'),
+            },
+          ] as const
+        ).map((tier) => (
+          <div
+            key={tier.title}
+            className="rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-2"
+          >
+            <div className="text-[11.5px] font-semibold text-[var(--dcc-text)]">{tier.title}</div>
+            <div className="mt-0.5 text-[10.5px] leading-[1.45] text-[var(--dcc-muted)]">
+              {tier.desc}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Core Ecosystem Component Rows */}
       <div className="divide-y divide-[var(--dcc-divider)] overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)]">
         {components.map((comp) => {
           const isBusy = upgradingId === comp.id;
@@ -357,6 +401,9 @@ export function EcosystemVersionsCard() {
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <strong className="text-[13px] text-[var(--dcc-text)]">{componentName(comp)}</strong>
+                  <span className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 py-[1px] font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
+                    {t(hotUpdateTierBadgeKey(comp))}
+                  </span>
                   <code className="rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[11px] text-[var(--dcc-text)]">
                     {comp.installed_version ? `v${comp.installed_version}` : '未安装'}
                   </code>

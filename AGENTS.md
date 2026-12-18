@@ -19,10 +19,23 @@ This repository is the Tauri v2 desktop control plane for `dcc-mcp`.
 - **Conversation motion**: Keep state-based React updates bounded. The shared DCC Buddy portrait samples its own atlas with the display clock, independent of React timers. Use the shared CSS activity indicator and semantic colour. Respect reduced motion. Show pets only during explicit running MCP or CUA calls for this session. Synchronize the reviewed source with `node scripts/vendor-conversation.mjs ../dcc-assistant` and verify with `--check`.
 - **Single-Source Workspace Grouping**: CueMesh owns canonical session metadata (`project_dir`, `git_branch`, `worktree_path`, `pinned`, `archived`, `updated_at`); the desktop client owns view projections (`Group By: Time | Project | Status`, `Sort By`).
 - **Continuous Drag / Range Controls (WebView2 & Chromium)**: Never rely solely on native `onChange` for `<input type="range">`, scrubbers, or track drags. Bind `onInput` + `onChange` together with `onPointerDown` / `onPointerMove` coordinate stepping (`getBoundingClientRect()`), render visible active-track progress + live tabular value readout, and verify real DOM value readback during automated or StageCut UI captures.
+- **Narrow Rail Scrollbars, Trigger Separation & Multi-Breakpoint Bounds**: Any narrow vertical rail or column (`<= 140px`) MUST use `.dcc-scroll-none` or `.dcc-scroll-thin` (`overflow-x: hidden`) so thick Windows native scrollbars never clip icons or trigger horizontal scrolling. Dropdown/select triggers MUST separate label text (`min-w-0 flex-1 truncate`) and trailing chevrons (`shrink-0`) with explicit `gap-2`. Dialogs MUST cap dimensions within `calc(100vh - 32px)` / `calc(100vw - 24px)` and pass `scripts/ai-ui-audit.mjs --matrix` across AuroraView Dock (`380x860`), Compact Desktop (`1080x720`), and Standard Desktop (`1440x900`).
 
 ## Validation
 
 Use the `vx` + `just` ecosystem as the single source of truth for local and CI tasks. Run `vx just validate` for the complete local gate. `vx.toml` declares tool versions only; all recipes live in the lowercase `justfile`.
+
+### Local Autonomous Chaos Testing (Mandatory for Local Agent Dev)
+
+Before committing non-trivial UI, routing, modal, or store changes locally, run our autonomous seeded chaos explorer against the built workbench (`dist/`):
+
+- Standard local chaos sweep (45 autonomous steps, random seed, multi-viewport resize across 380/1080/1280/1440):
+  `npm run test:chaos` (or `vx just test-chaos`)
+- Deep fuzzing + partial/503 API fault-injection sweep (120 steps, catches missing null-guards and React Error #300 / ErrorBoundary triggers):
+  `npm run test:chaos:deep` (or `vx just test-chaos 120 "" 0.08`)
+- Replay any failing run deterministically with the printed seed:
+  `node scripts/bombadil-chaos-verify.mjs --serve-dist --seed <SEED> --steps <STEP> --resize --fail-fast`
+- When `@antithesishq/bombadil` is installed locally, you can also run the native LTL property suite via `--engine bombadil` against `tests/bombadil/workbench.spec.ts`.
 
 ### Deterministic Guardrails (Assay)
 

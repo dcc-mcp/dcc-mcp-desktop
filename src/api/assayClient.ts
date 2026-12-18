@@ -5,6 +5,7 @@ import type {
   AssayTokensSummary,
   LivePrStatusResponse,
 } from '../types/assay';
+import { fetchCueMeshGitHubPrs } from './ecosystemClient';
 import { isTauriRuntime } from './workbenchCommands';
 
 export async function fetchAssayTelemetrySnapshot(options?: {
@@ -60,8 +61,22 @@ export async function updateAssayHookMode(
 export async function fetchLivePrStatuses(options?: {
   orgs?: string[];
   forceRefresh?: boolean;
+  agentId?: string;
 }): Promise<LivePrStatusResponse> {
   const force = options?.forceRefresh ?? false;
+
+  // Prefer CueMesh's native GitHub GraphQL sync (Vault OAuth/PAT -> env -> gh CLI, default `involves:@me`).
+  try {
+    const cm = await fetchCueMeshGitHubPrs(options?.agentId || 'voxy-lead', {
+      force,
+      orgs: options?.orgs,
+    });
+    if (cm && Array.isArray(cm.items)) {
+      return cm;
+    }
+  } catch {
+    // Fall back to legacy Tauri / Vite bridge when running against older CueMesh binaries
+  }
 
   if (isTauriRuntime()) {
     return invoke<LivePrStatusResponse>('get_live_pr_statuses', {

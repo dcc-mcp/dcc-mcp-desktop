@@ -89,6 +89,7 @@ import {
 } from '../../stores/useWorkbenchStore';
 import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { HybridComposer } from './HybridComposer';
+import { ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
 import { SubagentsHeaderControl } from '../../components/subagents/SubagentSessionSplitSurface';
 import {
   ThreadIssueHeaderPill,
@@ -597,17 +598,47 @@ const TurnItem = memo(function TurnItem({
             >
               <ActivityDots size="typing" />
             </div>
-          ) : !turn.streaming && !outcome &&
+          ) : !turn.streaming &&
             !turn.replyMarkdown &&
+            !turn.replyPictures?.length &&
             !turn.errorText &&
-            turn.steps.some((st) => st.status === 'failed') ? (
+            (phase === 'failed' || hasFailedSteps) ? (
             <div
-              role="status"
+              role="alert"
               aria-live="polite"
-              data-testid="muse-failed-indicator"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/25 bg-red-500/10 px-2.5 py-1.5 text-[11.5px] text-red-400"
+              data-testid={!outcome ? 'muse-failed-indicator' : 'failed-turn-recovery-card'}
+              className="mt-1.5 rounded-[11px] border border-[var(--dcc-border-strong)] border-l-[3px] border-l-[var(--dcc-failed)] bg-[var(--dcc-pane)] px-3.5 py-2.5 text-[12.5px] text-[var(--dcc-text)]"
             >
-              <span>{t('chat.runFailedCompact', '执行失败，请重试')}</span>
+              <div className="flex items-start gap-2.5">
+                <AlertCircle size={15} className="mt-0.5 shrink-0 text-[var(--dcc-failed)]" />
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="font-medium leading-snug text-[var(--dcc-text)]">
+                    {t('chat.runFailedCompact', '执行失败，请重试')}
+                  </div>
+                  <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
+                    {turn.steps.find((st) => st.status === 'failed')?.text ||
+                      turn.steps.find((st) => st.status === 'failed')?.toolName ||
+                      '当前模型执行中断或未返回有效内容，可直接重试或切换其他模型后再试。'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => void retryFailedTurn(turn.id)}
+                      className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[var(--dcc-ink-btn)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
+                    >
+                      <RotateCcw size={11.5} className="shrink-0" />
+                      <span>{t('chat.failure.retryBtn', 'Retry')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void startFreshSession()}
+                      className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                    >
+                      <span>{t('chat.startFreshBtn', 'Start Fresh')}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
           ) : null
         ) : (
@@ -1344,16 +1375,16 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     <main className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
       {embedded || mobile ? null : effectiveLayout.minimalPersonalHeader ? (
-        <header className="grid h-[48px] shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
+        <header className="grid h-[48px] shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           {/* Left: Clean Sidebar Toggle + Back to Main Chat when inside a Side Chat */}
-          <div className="flex min-w-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1">
             {sidebarCollapsed && (
               <button
                 type="button"
                 onClick={toggleSidebar}
                 title="展开侧边栏 (Ctrl+B)"
                 aria-label="展开侧边栏"
-                className="grid h-[28px] w-[28px] place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                className="grid h-[28px] w-[28px] shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 <PanelLeft size={14.5} />
               </button>
@@ -1375,13 +1406,13 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             type="button"
             onClick={() => setAgentProfileOpen(!agentProfileOpen)}
             title={`${agentDisplayName} · 个人档案与记忆 (Ctrl+Shift+I)`}
-            className="group inline-flex items-center justify-center gap-2 rounded-full px-2.5 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
+            className="group inline-flex min-w-0 max-w-full justify-self-center items-center justify-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
           >
             <span className="grid h-[24px] w-[24px] shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--dcc-card)]">
               <AssistantAvatar {...appearance} size={22} animate={chatAgentId === leadAgentId} />
             </span>
 
-            <span className="inline-flex items-center gap-1.5 text-[13.5px] font-medium tracking-[-0.01em] text-[var(--dcc-text)]">
+            <span className="inline-flex min-w-0 items-center gap-1 text-[13.5px] font-medium tracking-[-0.01em] text-[var(--dcc-text)]">
               <span className="max-w-[200px] truncate">
                 {isSideChat ? activeThread?.title || '支线对话' : agentDisplayName}
               </span>
@@ -2016,6 +2047,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
         </div>
       </div>
       </div>
+
+      {/* Proactive Personal Agent Nudge Strip (New DCC, Ecosystem Hot-Updates, Daily Reflection) */}
+      <ProactiveAgentCardStrip />
 
       {/* Bottom Calm Composer */}
       <HybridComposer embedded={embedded} submitMode={submitMode} bottomDock={bottomDock} />

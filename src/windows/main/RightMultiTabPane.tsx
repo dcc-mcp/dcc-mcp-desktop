@@ -301,8 +301,8 @@ export function RightMultiTabPane({
               >
                 {tab.kind === 'diff' ? (
                   <span className="font-mono-tabular text-[11px]">
-                    <span className="text-[#16a34a] dark:text-[#22c55e]">+{gitDiff.totalAdded}</span>{' '}
-                    <span className="text-[#dc2626] dark:text-[#f87171]">
+                    <span className="text-[var(--dcc-connected)]">+{gitDiff.totalAdded}</span>{' '}
+                    <span className="text-[var(--dcc-failed)]">
                       -{gitDiff.totalRemoved}
                     </span>
                   </span>
@@ -853,17 +853,21 @@ export function RightMultiTabPane({
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-[11.5px] font-medium text-[var(--dcc-muted)]">
-              {t('rightPane.changedFilesHeader', { count: gitDiff.files.length })}
-            </div>
+            {(() => {
+              const gitDiffFiles = Array.isArray(gitDiff?.files) ? gitDiff.files : [];
+              return (
+                <>
+                  <div className="text-[11.5px] font-medium text-[var(--dcc-muted)]">
+                    {t('rightPane.changedFilesHeader', { count: gitDiffFiles.length })}
+                  </div>
 
-            {gitDiff.files.length === 0 ? (
-              <div className="rounded-[12px] border border-dashed border-[var(--dcc-divider)] p-6 text-center text-[12px] text-[var(--dcc-muted)]">
-                {t('rightPane.noGitChanges')}
-              </div>
-            ) : (
-              <div className="space-y-1">
-                {gitDiff.files.slice(0, 32).map((file) => (
+                  {gitDiffFiles.length === 0 ? (
+                    <div className="rounded-[12px] border border-dashed border-[var(--dcc-divider)] p-6 text-center text-[12px] text-[var(--dcc-muted)]">
+                      {t('rightPane.noGitChanges')}
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {gitDiffFiles.slice(0, 32).map((file) => (
                   <button
                     key={file.relativePath}
                     type="button"
@@ -882,19 +886,22 @@ export function RightMultiTabPane({
                     </div>
                     <span className="shrink-0 font-mono-tabular text-[11px]">
                       {file.added > 0 && (
-                        <span className="text-[#16a34a] dark:text-[#22c55e]">+{file.added} </span>
+                        <span className="text-[var(--dcc-connected)]">+{file.added} </span>
                       )}
                       {file.removed > 0 && (
-                        <span className="text-[#dc2626] dark:text-[#f87171]">-{file.removed}</span>
+                        <span className="text-[var(--dcc-failed)]">-{file.removed}</span>
                       )}
                     </span>
                   </button>
                 ))}
-              </div>
-            )}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
           </div>
 
-          {gitDiff.patchPreview && (
+          {gitDiff?.patchPreview && (
             <div className="overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-code-block)]">
               <div className="border-b border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-3 py-1.5 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
                 git diff (live workspace)

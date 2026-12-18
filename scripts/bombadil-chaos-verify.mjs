@@ -1,29 +1,48 @@
 #!/usr/bin/env node
 /**
- * Cross-Platform Bombadil-Compatible Autonomous Chaos & Property Invariant Runner.
+ * Autonomous Curiosity-Guided Chaos & Property Invariant Explorer for DCC Buddy Desktop.
  *
- * Explores chaotic state transitions across DCC Buddy Desktop (workspace modes,
- * Live DCC Viewport Stage, Feed, Settings, Headless MCP Hub, keyboard shortcuts)
- * over pure headless Chrome/Chromium/Edge CDP (zero Playwright dependency) while
- * continuously asserting `window.__DCC_CONTRACT__.checkInvariants()` + zero uncaught
- * runtime exceptions.
+ * Unlike brittle hardcoded click scripts, this runner dynamically discovers live
+ * interactive DOM controls on every step, prioritizes least-visited views/tabs/modals
+ * via a deterministic seeded PRNG, fuzzes inputs/slash-commands/range-sliders/shortcuts,
+ * injects optional responsive viewport jumps & API fault responses, and continuously
+ * asserts `window.__DCC_CONTRACT__.checkInvariants()`, zero uncaught exceptions,
+ * zero React ErrorBoundary activations, and zero fatal console errors.
  *
- * Usage:
- *   node scripts/bombadil-chaos-verify.mjs --serve-dist --out ./.audit-output/bombadil-report.json
- *   node scripts/bombadil-chaos-verify.mjs --url "http://127.0.0.1:4173/?cuemesh=http://127.0.0.1:17488" --steps 16
+ * Local Agent / Developer Usage:
+ *   npm run test:chaos
+ *   npm run test:chaos:deep
+ *   node scripts/bombadil-chaos-verify.mjs --serve-dist --steps 60 --seed 42 --resize
+ *   node scripts/bombadil-chaos-verify.mjs --serve-dist --steps 100 --fault-rate 0.08 --resize
+ *   node scripts/bombadil-chaos-verify.mjs --serve-dist --engine bombadil
  */
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { launchHeadlessCdp, startDistPreviewServer } from './lib/cdp-preview-harness.mjs';
+import {
+  CHAOS_VIEWPORTS,
+  FUZZ_TEXT_CORPUS,
+  createPrng,
+  isFatalConsoleError,
+  selectNextChaosTarget,
+} from './lib/chaos-explorer.mjs';
 
 function parseArgs(argv) {
+  const isCiFlag = argv.includes('--ci') || process.env.CI === 'true';
   const opts = {
     url: 'http://127.0.0.1:4173/?cuemesh=http://127.0.0.1:17488',
     serveDist: false,
     distDir: path.resolve(process.cwd(), 'dist'),
-    steps: 16,
+    steps: isCiFlag ? 30 : 45,
+    seed: isCiFlag ? 20261217 : (Date.now() & 0x7fffffff) || 1337,
+    resize: !argv.includes('--no-resize'),
+    faultRate: 0,
+    engine: 'cdp',
+    failFast: false,
+    ci: isCiFlag,
     out: '',
     port: 9231,
   };
@@ -34,7 +53,15 @@ function parseArgs(argv) {
     else if (a === '--dist' && argv[i + 1]) {
       opts.serveDist = true;
       opts.distDir = path.resolve(argv[++i]);
-    } else if (a === '--steps' && argv[i + 1]) opts.steps = Number(argv[++i]);
+    } else if (a === '--steps' && argv[i + 1]) opts.steps = Math.max(1, Number(argv[++i]) || 30);
+    else if (a === '--seed' && argv[i + 1]) opts.seed = Number(argv[++i]) >>> 0;
+    else if (a === '--resize') opts.resize = true;
+    else if (a === '--no-resize') opts.resize = false;
+    else if (a === '--fault-rate' && argv[i + 1]) {
+      opts.faultRate = Math.max(0, Math.min(0.5, Number(argv[++i]) || 0));
+    } else if (a === '--engine' && argv[i + 1]) opts.engine = String(argv[++i]).toLowerCase();
+    else if (a === '--fail-fast') opts.failFast = true;
+    else if (a === '--ci') opts.ci = true;
     else if (a === '--out' && argv[i + 1]) opts.out = path.resolve(argv[++i]);
     else if (a === '--port' && argv[i + 1]) opts.port = Number(argv[++i]);
   }
@@ -45,189 +72,365 @@ async function waitMs(ms) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
+function buildReproducerCommand(opts, failingStep) {
+  const parts = ['node scripts/bombadil-chaos-verify.mjs'];
+  if (opts.serveDist) parts.push('--serve-dist');
+  else parts.push(`--url ${JSON.stringify(opts.url)}`);
+  parts.push(`--seed ${opts.seed}`);
+  parts.push(`--steps ${Math.max(1, failingStep)}`);
+  if (opts.resize) parts.push('--resize');
+  else parts.push('--no-resize');
+  if (opts.faultRate > 0) parts.push(`--fault-rate ${opts.faultRate}`);
+  parts.push('--fail-fast');
+  return parts.join(' ');
+}
+
+function runNativeBombadilEngine(targetUrl) {
+  const specPath = path.resolve(process.cwd(), 'tests/bombadil/workbench.spec.ts');
+  const cmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      cmd,
+      ['--no-install', '@antithesishq/bombadil', 'browser', 'test', targetUrl, specPath],
+      { stdio: 'inherit' },
+    );
+    child.once('error', (err) => {
+      reject(
+        new Error(
+          `Failed to invoke @antithesishq/bombadil (${err.message}). Install it locally or run with default --engine cdp.`,
+        ),
+      );
+    });
+    child.once('close', (code) => {
+      resolve(code ?? 1);
+    });
+  });
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
-  const previewServer = opts.serveDist ? await startDistPreviewServer(opts.distDir) : null;
+  const previewServer = opts.serveDist
+    ? await startDistPreviewServer(opts.distDir, {
+        faultRate: opts.faultRate,
+        seed: opts.seed,
+      })
+    : null;
   const targetUrl = previewServer ? previewServer.url : opts.url;
+
+  if (opts.engine === 'bombadil') {
+    try {
+      const code = await runNativeBombadilEngine(targetUrl);
+      process.exitCode = code;
+    } finally {
+      if (previewServer) await previewServer.close();
+    }
+    return;
+  }
+
+  const rng = createPrng(opts.seed);
   const userDataDir = path.join(os.tmpdir(), `dcc-bombadil-cdp-${process.pid}-${Date.now()}`);
 
   const pageErrors = [];
+  const fatalConsoleErrors = [];
   const violations = [];
-  const skipped = [];
   const trace = [];
+  const visitCounts = new Map();
 
+  const coverage = {
+    railViews: new Set(),
+    workspaceModes: new Set(),
+    viewports: new Set(['desktop-1440']),
+    uniqueControlsClicked: new Set(),
+    uniqueInputsFuzzed: new Set(),
+    rangesDragged: 0,
+    shortcutsDispatched: 0,
+    modalsEncountered: 0,
+  };
+
+  let activeViewport = { id: 'desktop-1440', width: 1440, height: 900 };
   let session = null;
+
   try {
     session = await launchHeadlessCdp({
-      width: 1440,
-      height: 900,
+      width: activeViewport.width,
+      height: activeViewport.height,
       port: opts.port,
       userDataDir,
       onException: (details) => {
-        pageErrors.push(details?.exception?.description || details?.text || 'Uncaught runtime exception');
+        pageErrors.push(
+          details?.exception?.description || details?.text || 'Uncaught runtime exception',
+        );
+      },
+      onConsoleError: (text) => {
+        if (isFatalConsoleError(text)) {
+          fatalConsoleErrors.push(text.slice(0, 600));
+        }
       },
     });
     const { cdp } = session;
-
-    const clickMatchingButton = (texts, selectors = []) =>
-      cdp.evalJs(`(() => {
-        for (const sel of ${JSON.stringify(selectors)}) {
-          const el = document.querySelector(sel);
-          if (el && el.getBoundingClientRect().width > 0) {
-            el.click();
-            return true;
-          }
-        }
-        const btns = Array.from(document.querySelectorAll('button'));
-        for (const txt of ${JSON.stringify(texts)}) {
-          const hit = btns.find((b) => {
-            const r = b.getBoundingClientRect();
-            if (r.width <= 0 || r.height <= 0) return false;
-            return (b.textContent || '').includes(txt) || (b.title || '').includes(txt) || (b.getAttribute('aria-label') || '').includes(txt);
-          });
-          if (hit) {
-            hit.click();
-            return true;
-          }
-        }
-        return false;
-      })()`);
 
     const dispatchKey = async (key, code, modifiers = 0) => {
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, modifiers });
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, modifiers });
     };
 
-    const checkState = async (stepName) => {
+    const discoverInteractiveControls = () =>
+      cdp.evalJs(`(() => {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const modalRoot = document.querySelector('dialog[open], [role="dialog"], [aria-modal="true"]');
+        const nodes = Array.from(
+          document.querySelectorAll(
+            'button, [role="button"], [role="tab"], [role="switch"], [role="menuitem"], input, textarea, select, a[href]'
+          )
+        );
+        const out = [];
+        for (let i = 0; i < nodes.length; i += 1) {
+          const el = nodes[i];
+          if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+          const style = window.getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 6 || r.height < 6) continue;
+          if (r.right <= 2 || r.bottom <= 2 || r.left >= vw - 2 || r.top >= vh - 2) continue;
+
+          const tag = el.tagName.toLowerCase();
+          const type = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+          if (tag === 'input' && ['hidden', 'file'].includes(type)) continue;
+
+          let kind = 'click';
+          const role = (el.getAttribute('role') || '').toLowerCase();
+          if (tag === 'input' && type === 'range') kind = 'range';
+          else if (tag === 'textarea' || (tag === 'input' && !['checkbox', 'radio', 'button', 'submit'].includes(type))) kind = 'input';
+          else if (tag === 'select') kind = 'select';
+          else if (role === 'tab') kind = 'tab';
+          else if (role === 'switch' || (tag === 'input' && type === 'checkbox')) kind = 'switch';
+
+          const cx = Math.max(4, Math.min(vw - 4, r.left + r.width / 2));
+          const cy = Math.max(4, Math.min(vh - 4, r.top + r.height / 2));
+
+          // Check hit-test so occluded background controls under a modal/overlay are skipped.
+          const topEl = document.elementFromPoint(cx, cy);
+          const hitSelf = topEl && (topEl === el || el.contains(topEl) || topEl.contains(el));
+          if (!hitSelf) continue;
+
+          out.push({
+            index: i,
+            tag,
+            type,
+            role,
+            kind,
+            inModal: Boolean(modalRoot && modalRoot.contains(el)),
+            testId: el.getAttribute('data-testid') || '',
+            ariaLabel: el.getAttribute('aria-label') || '',
+            title: el.getAttribute('title') || '',
+            label: (el.textContent || el.getAttribute('placeholder') || '').replace(/\\s+/g, ' ').trim().slice(0, 60),
+            href: tag === 'a' ? (el.getAttribute('href') || '') : '',
+            x: cx,
+            y: cy,
+            left: r.left,
+            width: r.width,
+            height: r.height,
+          });
+        }
+        return {
+          hasModal: Boolean(modalRoot && modalRoot.getBoundingClientRect().width > 0),
+          controls: out,
+        };
+      })()`);
+
+    const executeControlAction = async (target, stepIndex) => {
+      if (target.kind === 'range') {
+        const ratio = 0.15 + rng() * 0.7;
+        const startX = target.left + target.width * 0.5;
+        const endX = target.left + target.width * ratio;
+        await cdp.send('Input.dispatchMouseEvent', {
+          type: 'mouseMoved',
+          x: startX,
+          y: target.y,
+          buttons: 0,
+        });
+        await cdp.send('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x: startX,
+          y: target.y,
+          button: 'left',
+          buttons: 1,
+          clickCount: 1,
+        });
+        for (let s = 1; s <= 5; s += 1) {
+          const mx = startX + ((endX - startX) * s) / 5;
+          await cdp.send('Input.dispatchMouseEvent', {
+            type: 'mouseMoved',
+            x: mx,
+            y: target.y,
+            button: 'left',
+            buttons: 1,
+          });
+          await waitMs(22);
+        }
+        await cdp.send('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x: endX,
+          y: target.y,
+          button: 'left',
+          buttons: 0,
+          clickCount: 1,
+        });
+        coverage.rangesDragged += 1;
+        return `drag-range(${Math.round(ratio * 100)}%)`;
+      }
+
+      if (target.kind === 'input') {
+        const sample = FUZZ_TEXT_CORPUS[Math.floor(rng() * FUZZ_TEXT_CORPUS.length)];
+        await cdp.send('Input.dispatchMouseEvent', {
+          type: 'mousePressed',
+          x: target.x,
+          y: target.y,
+          button: 'left',
+          buttons: 1,
+          clickCount: 1,
+        });
+        await cdp.send('Input.dispatchMouseEvent', {
+          type: 'mouseReleased',
+          x: target.x,
+          y: target.y,
+          button: 'left',
+          buttons: 0,
+          clickCount: 1,
+        });
+        await cdp.evalJs(`(() => {
+          const el = document.activeElement;
+          if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return false;
+          const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+          if (setter) setter.call(el, ${JSON.stringify(sample)});
+          else el.value = ${JSON.stringify(sample)};
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`);
+        await waitMs(160);
+        // Exercise slash command selection or clean escape without leaving stale text.
+        if (sample === '/status' || sample === '/fast') {
+          await dispatchKey('Enter', 'Enter', 0);
+        } else if (sample.startsWith('/')) {
+          await dispatchKey('ArrowDown', 'ArrowDown', 0);
+          await waitMs(80);
+          await dispatchKey('Escape', 'Escape', 0);
+        }
+        coverage.uniqueInputsFuzzed.add(target.testId || target.ariaLabel || target.label || `input-${stepIndex}`);
+        return `fuzz-input(${JSON.stringify(sample.slice(0, 24))})`;
+      }
+
+      if (target.kind === 'select') {
+        await cdp.evalJs(`(() => {
+          const el = document.elementFromPoint(${target.x}, ${target.y});
+          const sel = el?.closest?.('select');
+          if (!sel || sel.options.length < 2) return false;
+          sel.selectedIndex = (sel.selectedIndex + 1) % sel.options.length;
+          sel.dispatchEvent(new Event('change', { bubbles: true }));
+          return true;
+        })()`);
+        return `cycle-select(${target.testId || target.ariaLabel || 'select'})`;
+      }
+
+      // Click / tab / switch via real CDP pointer coordinates
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: target.x,
+        y: target.y,
+        buttons: 0,
+      });
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: target.x,
+        y: target.y,
+        button: 'left',
+        buttons: 1,
+        clickCount: 1,
+      });
+      await cdp.send('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: target.x,
+        y: target.y,
+        button: 'left',
+        buttons: 0,
+        clickCount: 1,
+      });
+      return `click(${target.testId || target.ariaLabel || target.label || target.tag})`;
+    };
+
+    const checkState = async (stepIndex, actionDesc) => {
+      const prevPageErrCount = pageErrors.length;
+      const prevConsoleErrCount = fatalConsoleErrors.length;
       const result = await cdp.evalJs(`(() => {
         const api = window.__DCC_CONTRACT__;
         if (!api) return { missing: true };
-        return api.checkInvariants();
+        const res = api.checkInvariants();
+        let auditErrorDetails = [];
+        if (res?.snapshot?.uiAuditErrors > 0 && window.__DCC_UI_AUDIT__?.runFullAudit) {
+          try {
+            const full = window.__DCC_UI_AUDIT__.runFullAudit();
+            auditErrorDetails = (full?.issues || [])
+              .filter((iss) => iss.severity === 'error')
+              .slice(0, 8)
+              .map((iss) => ({ rule: iss.rule, selector: iss.selector, message: iss.message }));
+          } catch {}
+        }
+        return { ...res, auditErrorDetails };
       })()`);
-      trace.push({
-        step: stepName,
-        ok: Boolean(result?.ok),
-        workspaceMode: result?.snapshot?.workspaceMode,
-        railView: result?.snapshot?.railView,
-        activeRightTabKind: result?.snapshot?.activeRightTabKind,
-        uiAuditErrors: result?.snapshot?.uiAuditErrors,
-        telemetrySpanCount: result?.snapshot?.telemetrySpanCount,
-      });
-      if (!result || result.missing || !result.ok) {
-        violations.push({ step: stepName, result });
+
+      const snap = result?.snapshot;
+      if (snap?.railView) coverage.railViews.add(snap.railView);
+      if (snap?.workspaceMode) coverage.workspaceModes.add(snap.workspaceMode);
+
+      const ok =
+        Boolean(result && !result.missing && result.ok) &&
+        pageErrors.length === 0 &&
+        fatalConsoleErrors.length === 0;
+
+      const entry = {
+        step: stepIndex,
+        action: actionDesc,
+        viewport: activeViewport.id,
+        ok,
+        workspaceMode: snap?.workspaceMode,
+        railView: snap?.railView,
+        activeRightTabKind: snap?.activeRightTabKind,
+        errorBoundaryVisible: snap?.errorBoundaryVisible,
+        uiAuditErrors: snap?.uiAuditErrors,
+        newPageErrors: pageErrors.length - prevPageErrCount,
+        newFatalConsoleErrors: fatalConsoleErrors.length - prevConsoleErrCount,
+      };
+      trace.push(entry);
+
+      if (!ok) {
+        let screenshotPath = null;
+        try {
+          const outDir = opts.out ? path.dirname(opts.out) : os.tmpdir();
+          fs.mkdirSync(outDir, { recursive: true });
+          screenshotPath = path.join(outDir, `chaos-failure-seed-${opts.seed}-step-${stepIndex}.png`);
+          await cdp.screenshot(screenshotPath);
+        } catch {
+          screenshotPath = null;
+        }
+        violations.push({
+          step: stepIndex,
+          action: actionDesc,
+          viewport: activeViewport.id,
+          screenshotPath,
+          reproducer: buildReproducerCommand(opts, stepIndex),
+          failedChecks: (result?.checks || []).filter((c) => !c.ok),
+          auditErrorDetails: result?.auditErrorDetails || [],
+          result: result?.missing ? { missing: true } : undefined,
+        });
       }
+      return ok;
     };
 
-    const actions = [
-      {
-        name: 'initial-muse-mount',
-        run: async () => {
-          await waitMs(800);
-        },
-      },
-      {
-        name: 'open-settings-switch-workbench',
-        run: async () => {
-          if (await clickMatchingButton(['模式与设置', '设置'])) {
-            await waitMs(350);
-            await clickMatchingButton(['研发工作台', 'Studio']);
-            await waitMs(350);
-          }
-        },
-      },
-      {
-        name: 'inspect-headless-hub-and-probe-workbuddy',
-        run: async () => {
-          await cdp.evalJs(`(() => {
-            const card = document.querySelector('[data-testid="headless-service-hub-card"]');
-            if (card) card.scrollIntoView({ block: 'center' });
-          })()`);
-          await waitMs(250);
-          await clickMatchingButton([], ['[data-testid="headless-probe-workbuddy-btn"]']);
-          await waitMs(500);
-        },
-      },
-      {
-        name: 'return-from-settings',
-        run: async () => {
-          await clickMatchingButton(['返回主对话', '返回']);
-          await waitMs(400);
-        },
-      },
-      {
-        name: 'open-live-dcc-viewport-stage',
-        run: async () => {
-          await clickMatchingButton([], ['[data-testid="right-pane-open-live-viewport"]', '[data-testid="rail-open-dcc-viewport"]']);
-          await waitMs(550);
-        },
-      },
-      {
-        name: 'toggle-viewport-autofollow-and-annotate',
-        run: async () => {
-          // Autofollow lives inside the overflow tools popover. Open it first,
-          // otherwise the button is absent and the interaction would be a no-op.
-          const readAutofollow = () => cdp.evalJs(`(() => {
-            const el = document.querySelector('[data-testid="viewport-autofollow-btn"]');
-            if (!el) return null;
-            // The active indicator uses the --dcc-connected color; read the
-            // serialized markup rather than a CSS-escaped class selector.
-            return el.outerHTML.includes('--dcc-connected');
-          })()`);
-          if (await clickMatchingButton([], ['[data-testid="viewport-more-tools-btn"]'])) {
-            await waitMs(120);
-            const autofollowBefore = await readAutofollow();
-            if (await clickMatchingButton([], ['[data-testid="viewport-autofollow-btn"]'])) {
-              await waitMs(180);
-              const autofollowAfter = await readAutofollow();
-              if (autofollowBefore !== null && autofollowAfter !== null && autofollowBefore === autofollowAfter) {
-                violations.push({ step: 'toggle-viewport-autofollow', result: 'autofollow did not change state' });
-              }
-            }
-          } else {
-            skipped.push('viewport tools menu unavailable; autofollow not tested');
-          }
-          if (await clickMatchingButton([], ['[data-testid="viewport-annotate-btn"]'])) {
-            await waitMs(200);
-            await clickMatchingButton([], ['[data-testid="viewport-annotate-btn"]']);
-          }
-        },
-      },
-      {
-        name: 'visit-feed-and-back-via-alt-left',
-        run: async () => {
-          if (await clickMatchingButton(['灵感动态'])) {
-            await waitMs(450);
-            await dispatchKey('ArrowLeft', 'ArrowLeft', 1); // Alt = 1
-            await waitMs(350);
-          }
-        },
-      },
-      {
-        name: 'open-profile-drawer-and-escape',
-        run: async () => {
-          await dispatchKey('I', 'KeyI', 2 | 8); // Ctrl (2) + Shift (8)
-          await waitMs(350);
-          await dispatchKey('Escape', 'Escape', 0);
-          await waitMs(300);
-        },
-      },
-      {
-        name: 'switch-back-to-muse-personal-mode',
-        run: async () => {
-          if (await clickMatchingButton(['模式与设置', '设置'])) {
-            await waitMs(300);
-            await clickMatchingButton(['Muse', '极简个人助理', 'Companion']);
-            await waitMs(300);
-            await clickMatchingButton(['返回主对话', '返回']);
-            await waitMs(350);
-          }
-        },
-      },
-    ];
-
+    // Navigate and wait for workbench + contract bridge
     await cdp.send('Page.navigate', { url: targetUrl });
-    // Accept either supported mounted root (desktop or mobile) so a mobile
-    // target can proceed; a clean loading DOM still fails the gate.
     const mountedRoot = 'document.querySelector(".dcc-personal-workbench, [data-dcc-mobile]")';
     let ready = false;
     for (let i = 0; i < 60 && !ready; i += 1) {
@@ -235,21 +438,103 @@ async function main() {
       if (!ready) await waitMs(250);
     }
     if (!ready) throw new Error('Workbench/contract bridge did not become ready within 15s');
-    await waitMs(600);
+    await waitMs(450);
 
-    for (let i = 0; i < Math.min(opts.steps, actions.length); i += 1) {
-      const act = actions[i];
-      await act.run();
-      await checkState(act.name);
+    // Step 0 baseline check
+    await checkState(0, 'initial-mount');
+
+    let consecutiveModalSteps = 0;
+
+    for (let step = 1; step <= opts.steps; step += 1) {
+      const discovered = await discoverInteractiveControls();
+      if (discovered.hasModal) {
+        coverage.modalsEncountered += 1;
+        consecutiveModalSteps += 1;
+      } else {
+        consecutiveModalSteps = 0;
+      }
+
+      const snapNow = await cdp.evalJs('window.__DCC_CONTRACT__?.snapshot?.() ?? null');
+      const contextTag = `${snapNow?.workspaceMode || 'w'}:${snapNow?.railView || 'v'}:${discovered.hasModal ? 'modal' : 'page'}`;
+
+      let actionDesc = '';
+      const roll = rng();
+
+      // 1. Periodic Escape when inside a modal for several steps so exploration never traps itself.
+      if (discovered.hasModal && consecutiveModalSteps >= 4) {
+        await dispatchKey('Escape', 'Escape', 0);
+        coverage.shortcutsDispatched += 1;
+        actionDesc = 'key(Escape:exit-modal)';
+      }
+      // 2. Responsive viewport resize chaos across AuroraView Dock / Compact / Laptop / Desktop.
+      else if (opts.resize && step >= 4 && roll < 0.12) {
+        const nextVp = CHAOS_VIEWPORTS[Math.floor(rng() * CHAOS_VIEWPORTS.length)];
+        activeViewport = nextVp;
+        coverage.viewports.add(nextVp.id);
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width: nextVp.width,
+          height: nextVp.height,
+          deviceScaleFactor: 1,
+          mobile: false,
+        });
+        await waitMs(220);
+        actionDesc = `resize(${nextVp.id}:${nextVp.width}x${nextVp.height})`;
+      }
+      // 3. Keyboard shortcut chaos (Settings, Profile Drawer, Back, Escape, Tab).
+      else if (roll < 0.24 || discovered.controls.length === 0) {
+        const shortcuts = [
+          { name: 'Escape', run: () => dispatchKey('Escape', 'Escape', 0) },
+          { name: 'Ctrl+,', run: () => dispatchKey(',', 'Comma', 2) },
+          { name: 'Ctrl+Shift+I', run: () => dispatchKey('I', 'KeyI', 2 | 8) },
+          { name: 'Alt+ArrowLeft', run: () => dispatchKey('ArrowLeft', 'ArrowLeft', 1) },
+          { name: 'Tab', run: () => dispatchKey('Tab', 'Tab', 0) },
+        ];
+        const pickedKey = shortcuts[Math.floor(rng() * shortcuts.length)];
+        await pickedKey.run();
+        coverage.shortcutsDispatched += 1;
+        actionDesc = `key(${pickedKey.name})`;
+      }
+      // 4. Curiosity-guided autonomous DOM interaction.
+      else {
+        const chosen = selectNextChaosTarget(discovered.controls, visitCounts, rng, contextTag);
+        if (chosen) {
+          visitCounts.set(chosen.key, (visitCounts.get(chosen.key) ?? 0) + 1);
+          coverage.uniqueControlsClicked.add(chosen.key);
+          actionDesc = await executeControlAction(chosen.item, step);
+        } else {
+          await dispatchKey('Escape', 'Escape', 0);
+          actionDesc = 'key(Escape:no-safe-target)';
+        }
+      }
+
+      await waitMs(opts.ci ? 150 : 190);
+      const stepOk = await checkState(step, actionDesc);
+      if (!stepOk && opts.failFast) break;
     }
 
     const report = {
-      ok: pageErrors.length === 0 && violations.length === 0,
-      targetUrl,
+      ok: pageErrors.length === 0 && fatalConsoleErrors.length === 0 && violations.length === 0,
+      engine: 'autonomous-cdp-chaos',
+      seed: opts.seed,
+      stepsRequested: opts.steps,
       checkedStates: trace.length,
+      faultRate: opts.faultRate,
+      injectedFaults: previewServer?.getInjectedFaultCount?.() ?? 0,
+      targetUrl,
+      reproducer: buildReproducerCommand(opts, violations[0]?.step ?? opts.steps),
+      coverage: {
+        railViews: [...coverage.railViews],
+        workspaceModes: [...coverage.workspaceModes],
+        viewports: [...coverage.viewports],
+        uniqueControlsClicked: coverage.uniqueControlsClicked.size,
+        uniqueInputsFuzzed: coverage.uniqueInputsFuzzed.size,
+        rangesDragged: coverage.rangesDragged,
+        shortcutsDispatched: coverage.shortcutsDispatched,
+        modalsEncountered: coverage.modalsEncountered,
+      },
       pageErrors,
+      fatalConsoleErrors,
       violations,
-      skipped,
       trace,
     };
 

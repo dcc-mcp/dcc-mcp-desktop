@@ -28,6 +28,8 @@ interface ContractBridge {
     rightPaneCollapsed: boolean;
     activeRightTabKind: string | null;
     liveViewportStageMounted: boolean;
+    errorBoundaryVisible: boolean;
+    workbenchRootAlive: boolean;
     activeTurnHasDuplicateIds: boolean;
     uiAuditErrors: number;
     telemetrySpanCount: number;
@@ -40,6 +42,10 @@ const contract = extract((state: { window: Window & { __DCC_CONTRACT__?: Contrac
 
 // 1. Zero hard layout/overlap/clipping/contrast UI errors across any reachable state.
 export const zeroUiAuditErrors = always(() => (contract.current?.uiAuditErrors ?? 0) === 0);
+
+// 1b. React RootErrorBoundary must never trigger and root workbench must stay mounted.
+export const noErrorBoundaryActive = always(() => !(contract.current?.errorBoundaryVisible ?? false));
+export const workbenchRootAlive = always(() => contract.current?.workbenchRootAlive ?? true);
 
 // 2. Personal Agent clean context invariant: Muse mode never leaks developer project bar unless explicitly bound.
 export const personalAgentCleanContext = always(

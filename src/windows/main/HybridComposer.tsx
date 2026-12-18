@@ -15,12 +15,15 @@ import {
   Cpu,
   FileCode2,
   FolderOpen,
+  Gauge,
   HardDrive,
   ImagePlus,
+  Infinity as InfinityIcon,
   Lightbulb,
   ListPlus,
   MessageSquare,
   Mic,
+  Minimize2,
   MoreHorizontal,
   Palette,
   Pencil,
@@ -32,6 +35,7 @@ import {
   ShieldAlert,
   Sparkles,
   Square,
+  SquarePen,
   Target,
   Trash2,
   Type,
@@ -72,7 +76,17 @@ import { resolveProjectContextBarMode } from '../../lib/workbenchNavigation';
 import { ModelProviderLogo } from '../../components/ModelProviderLogo';
 import { ContextBudgetPopover } from '../../components/ContextBudgetPopover';
 import { AnchoredPopover } from '../../components/ui/AnchoredPopover';
-import { formatCompactTokens } from '../../api/contextBudgetClient';
+import { ComposerStatusTray } from '../../components/ComposerStatusTray';
+import { compactSessionNow, formatCompactTokens } from '../../api/contextBudgetClient';
+import {
+  filterSlashCommands,
+  matchExactSlashCommand,
+  type ComposerSlashCommandDef,
+  type ComposerSlashCommandId,
+  type HighlightSegment,
+} from '../../lib/slashCommands';
+import { executeGuidanceAction } from '../../lib/guidanceActions';
+import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { submitAction, submitShortcut, type SubmitMode } from '../../platform/dockTheme';
 import { playUiSound } from '../../lib/uiSounds';
@@ -254,11 +268,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     togglePendingSkill,
     selectModelOption,
     selectEffortOption,
+    selectTierOption,
     switchAgentBackend,
     openBrowserTab,
     openDccLiveViewportTab,
     openDccSetupDrawer,
     setPermissionMode,
+    persistentMode,
+    setPersistentMode,
+    composerStatusOpen,
+    setComposerStatusOpen,
     setVoiceListening,
     sendPrompt,
     cancelActiveRun,
@@ -298,16 +317,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const [effortPopoverOpen, setEffortPopoverOpen] = useState(false);
   const [skinPopoverOpen, setSkinPopoverOpen] = useState(false);
   const [workspaceBarExpanded, setWorkspaceBarExpanded] = useState(false);
-  const [continuousMode, setContinuousMode] = useState<boolean>(() => {
-    try {
-      return (
-        window.localStorage.getItem('dcc.execution.continuous') === '1' ||
-        window.localStorage.getItem('dcc.codex.continuous') === '1'
-      );
-    } catch {
-      return false;
-    }
-  });
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLButtonElement | null>(null);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
@@ -380,7 +389,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     [queuedPrompts, activeThread?.id],
   );
   const isRunning = Boolean(activeThread?.running);
-  useOverlayOcclusion(moreOpen);
   const detectedComposerLinks = useMemo(
     () => extractComposerHyperlinks(composerText, 3),
     [composerText],
@@ -454,14 +462,215 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     return { live, catalogRest };
   }, [instances, dccFilterQuery]);
 
-  const inlineMenu = useMemo(() => {
+  const fastMode = modelCatalog.currentTier === 'fast';
+
+  const toggleFastMode = useCallback(() => {
+    const nextTier = fastMode ? 'standard' : 'fast';
+    void selectTierOption(nextTier);
+    showToast(
+      nextTier === 'fast'
+        ? t('guidance.slash.fastEnabledToast')
+        : t('guidance.slash.fastDisabledToast'),
+    );
+  }, [fastMode, selectTierOption, showToast, t]);
+
+  const togglePersistentMode = useCallback(() => {
+    const next = !persistentMode;
+    setPersistentMode(next);
+    if (next) {
+      setPermissionMode('auto');
+    }
+    showToast(
+      next
+        ? t('guidance.slash.persistentEnabledToast')
+        : t('guidance.slash.persistentDisabledToast'),
+    );
+  }, [persistentMode, setPersistentMode, setPermissionMode, showToast, t]);
+
+  const executeSlashCommand = useCallback(
+    (cmdId: ComposerSlashCommandId) => {
+      switch (cmdId) {
+        case 'status':
+          setComposerStatusOpen(!composerStatusOpen);
+          return;
+        case 'fast':
+          toggleFastMode();
+          return;
+        case 'persistent':
+          togglePersistentMode();
+          return;
+        case 'compact': {
+          const sid = activeThread?.cuemeshSessionId;
+          if (!sid || isDraftThreadId(sid)) {
+            showToast(t('guidance.slash.compactDraftNotice'));
+            return;
+          }
+          void compactSessionNow(sid, { mode: 'managed' })
+            .then((res) => {
+              showToast(
+                t('contextBudget.compactedToast', {
+                  saved: formatCompactTokens(res.compaction.savedTokens),
+                  defaultValue: `Compacted · saved ${formatCompactTokens(res.compaction.savedTokens)} tokens`,
+                }),
+              );
+            })
+            .catch((err) => {
+              showToast(err instanceof Error ? err.message : String(err));
+            });
+          return;
+        }
+        case 'new':
+          void createNewThread(activeAgentId || leadAgentId);
+          return;
+        case 'tour':
+          executeGuidanceAction({ type: 'start_micro_tour' });
+          return;
+        case 'whats-new':
+          useGuidanceStore.getState().openWhatsNew();
+          return;
+      }
+    },
+    [
+      activeAgentId,
+      activeThread?.cuemeshSessionId,
+      composerStatusOpen,
+      createNewThread,
+      leadAgentId,
+      setComposerStatusOpen,
+      showToast,
+      t,
+      toggleFastMode,
+      togglePersistentMode,
+    ],
+  );
+
+  const slashCommandDefs = useMemo<ComposerSlashCommandDef[]>(
+    () => [
+      {
+        id: 'status',
+        command: 'status',
+        title: t('guidance.slash.statusTitle'),
+        description: t('guidance.slash.statusDesc'),
+        aliases: ['st', 'stat', 'usage', 'quota', 'limit', 'context', 'id', '状态', '用量', '限额'],
+        active: composerStatusOpen,
+      },
+      {
+        id: 'fast',
+        command: 'fast',
+        title: t('guidance.slash.fastTitle'),
+        description: fastMode
+          ? t('guidance.slash.fastDescDisable')
+          : t('guidance.slash.fastDescEnable'),
+        aliases: ['st', 'speed', 'turbo', 'tier', 'standard', '快速', '极速'],
+        active: fastMode,
+      },
+      {
+        id: 'persistent',
+        command: 'persistent',
+        title: t('guidance.slash.persistentTitle'),
+        description: persistentMode
+          ? t('guidance.slash.persistentDescDisable')
+          : t('guidance.slash.persistentDescEnable'),
+        aliases: ['st', 'goal', 'continuous', 'loop', 'long', '持续', '长任务'],
+        active: persistentMode,
+      },
+      {
+        id: 'compact',
+        command: 'compact',
+        title: t('guidance.slash.compactTitle'),
+        description: t('guidance.slash.compactDesc'),
+        aliases: ['compress', 'summarize', 'clear', '压缩', '上下文'],
+      },
+      {
+        id: 'new',
+        command: 'new',
+        title: t('guidance.slash.newTitle'),
+        description: t('guidance.slash.newDesc'),
+        aliases: ['chat', 'thread', 'fresh', '新对话', '新建'],
+      },
+      {
+        id: 'tour',
+        command: 'tour',
+        title: t('guidance.slash.tourTitle'),
+        description: t('guidance.slash.tourDesc'),
+        aliases: ['guide', 'help', 'onboarding', '导览', '引导'],
+      },
+      {
+        id: 'whats-new',
+        command: 'whats-new',
+        title: t('guidance.slash.whatsNewTitle'),
+        description: t('guidance.slash.whatsNewDesc'),
+        aliases: ['changelog', 'release', 'features', '新功能', '更新'],
+      },
+    ],
+    [composerStatusOpen, fastMode, persistentMode, t],
+  );
+
+  type InlineMenuItem = {
+    key: string;
+    group: string;
+    label: string;
+    sub: string;
+    slashId?: ComposerSlashCommandId;
+    titleSegments?: HighlightSegment[];
+    active?: boolean;
+    iconSource?: string;
+    isExtRoot?: boolean;
+    onSelect: () => void;
+  };
+
+  const inlineMenu = useMemo<InlineMenuItem[] | null>(() => {
     const match = composerText.match(/(?:^|\s)([@$/])([^\s@$/]*)$/);
     if (!match) return null;
     const trigger = match[1] as '@' | '$' | '/';
     const q = match[2].toLowerCase();
 
-    if (trigger === '$' || trigger === '/') {
-      const setupCommands = DCC_ECOSYSTEM_CATALOG.filter((c) => {
+    if (trigger === '/') {
+      const slashItems: InlineMenuItem[] = filterSlashCommands(q, slashCommandDefs).map(
+        ({ item, titleSegments }) => ({
+          key: `slash:${item.id}`,
+          group: '',
+          label: item.title,
+          sub: item.description,
+          slashId: item.id,
+          titleSegments,
+          active: item.active,
+          onSelect: () => executeSlashCommand(item.id),
+        }),
+      );
+
+      // Include DCC `/setup <dcc>` when user types `setup` or directly queries a DCC name
+      const wantsSetup = q.startsWith('setup') || (q.length >= 2 && slashItems.length === 0);
+      const setupItems: InlineMenuItem[] = wantsSetup
+        ? DCC_ECOSYSTEM_CATALOG.filter((c) => {
+            const stripped = q.replace(/^setup(?:-|:|\s)*/i, '');
+            return (
+              !stripped ||
+              c.id.toLowerCase().includes(stripped) ||
+              c.name.toLowerCase().includes(stripped)
+            );
+          })
+            .slice(0, 4)
+            .map((c) => ({
+              key: `setup:${c.id}`,
+              group: 'DCC Setup',
+              label: `/setup ${c.id}`,
+              sub: `${c.name} · 检查本机路径与官方 dccmcp 适配器安装`,
+              onSelect: () => {
+                if (!pendingDccRefs.includes(`dcc-target:${c.id}`)) {
+                  togglePendingDccRef(`dcc-target:${c.id}`);
+                }
+                void openDccSetupDrawer(c.id);
+              },
+            }))
+        : [];
+
+      const combined = [...slashItems, ...setupItems];
+      return combined.length > 0 ? combined : null;
+    }
+
+    if (trigger === '$') {
+      const setupCommands: InlineMenuItem[] = DCC_ECOSYSTEM_CATALOG.filter((c) => {
         if (!q) return ['maya', 'blender', 'houdini', 'unreal', 'krita', '3dsmax'].includes(c.id);
         const stripped = q.replace(/^setup(?:-|:|\s)*/i, '');
         return (
@@ -474,7 +683,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
         .map((c) => ({
           key: `setup:${c.id}`,
           group: '官方 DCC 接入配置',
-          label: `${trigger}setup ${c.id}`,
+          label: `$setup ${c.id}`,
           sub: `${c.name} · 检查本机路径与官方 dccmcp 适配器安装`,
           onSelect: () => {
             if (!pendingDccRefs.includes(`dcc-target:${c.id}`)) {
@@ -484,7 +693,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           },
         }));
 
-      const matchedSkills = skills
+      const matchedSkills: InlineMenuItem[] = skills
         .filter((s) => s.id.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
         .slice(0, 7)
         .map((s) => ({
@@ -496,12 +705,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             void togglePendingSkill(s.id);
           },
         }));
-      const combinedSlash = [...setupCommands, ...matchedSkills];
-      return combinedSlash.length > 0 ? combinedSlash : null;
+      const combinedSkills = [...setupCommands, ...matchedSkills];
+      return combinedSkills.length > 0 ? combinedSkills : null;
     }
 
     const liveAppKeys = new Set(instances.map((i) => normalizeDccKey(i.dccApp)));
-    const dccItems = instances
+    const dccItems: InlineMenuItem[] = instances
       .filter((i) => i.name.toLowerCase().includes(q) || i.dccApp.toLowerCase().includes(q))
       .slice(0, 6)
       .map((i) => ({
@@ -512,7 +721,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
         onSelect: () => togglePendingDccRef(i.id),
       }));
 
-    const catalogDccItems = DCC_ECOSYSTEM_CATALOG.filter(
+    const catalogDccItems: InlineMenuItem[] = DCC_ECOSYSTEM_CATALOG.filter(
       (c) =>
         !liveAppKeys.has(c.id) &&
         (c.name.toLowerCase().includes(q) ||
@@ -528,7 +737,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
         onSelect: () => togglePendingDccRef(`dcc-target:${c.id}`),
       }));
 
-    const fileItems = workspaceFiles
+    const fileItems: InlineMenuItem[] = workspaceFiles
       .filter(
         (f) => f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q),
       )
@@ -611,6 +820,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     return combined.length > 0 ? combined : null;
   }, [
     composerText,
+    slashCommandDefs,
+    executeSlashCommand,
     skills,
     instances,
     pendingDccRefs,
@@ -657,6 +868,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       })
       .slice(0, 12);
   }, [extSessions, extMentionSource, extMentionQuery]);
+
+  useOverlayOcclusion(
+    plusMenuOpen ||
+      modelPopoverOpen ||
+      effortPopoverOpen ||
+      skinPopoverOpen ||
+      moreOpen ||
+      extMentionOpen ||
+      Boolean(inlineMenu && inlineMenu.length > 0),
+  );
 
   const applyInlineItem = (index: number) => {
     if (!inlineMenu || !inlineMenu[index]) return;
@@ -822,6 +1043,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       ev.preventDefault();
       if (embedded) ev.stopPropagation();
       if (action === 'send' && canSend) {
+        const directSlash = matchExactSlashCommand(composerText);
+        if (directSlash) {
+          setComposerText('');
+          executeSlashCommand(directSlash);
+          return;
+        }
         void handleSubmitWithExternalRefs();
       }
     }
@@ -1118,181 +1345,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           </div>
         )}
 
-        {/* Cascading @ Cross-App Session Picker (Icon-First Source Filter + Search) */}
-        {extMentionOpen && (
-          <div
-            data-testid="mention-ext-picker"
-            className="absolute bottom-full left-0 right-0 z-50 mb-2 rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2.5"
-            style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-          >
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setExtMentionOpen(false)}
-                  className="grid h-6 w-6 place-items-center rounded-[6px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                  title="关闭"
-                >
-                  <ArrowLeft size={13} />
-                </button>
-                <span className="text-[12px] font-semibold text-[var(--dcc-text)]">
-                  引用跨端会话
-                </span>
-              </div>
-
-              {/* Icon-Only Client Filter Bar */}
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  data-testid="mention-ext-filter-all"
-                  onClick={() => setExtMentionSource('all')}
-                  title="全部客户端"
-                  className={`rounded-[6px] px-1.5 py-0.5 text-[10.5px] transition-colors ${
-                    extMentionSource === 'all'
-                      ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                      : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                  }`}
-                >
-                  全部
-                </button>
-                {extPickerSources.map((srcId) => {
-                  const active = extMentionSource === srcId;
-                  return (
-                    <button
-                      key={srcId}
-                      type="button"
-                      data-testid={`mention-ext-filter-${srcId}`}
-                      onClick={() => setExtMentionSource(active ? 'all' : srcId)}
-                      title={externalSourceLabel(srcId)}
-                      className={`grid h-[24px] w-[24px] place-items-center rounded-[6px] transition-colors ${
-                        active
-                          ? 'bg-[var(--dcc-active)] ring-1 ring-[var(--dcc-border-strong)]'
-                          : 'opacity-75 hover:bg-[var(--dcc-hover)] hover:opacity-100'
-                      }`}
-                    >
-                      <ExternalSourceIcon source={srcId} size={14} />
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="relative mb-2">
-              <Search
-                size={12.5}
-                className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
-              />
-              <input
-                autoFocus
-                data-testid="mention-ext-search"
-                value={extMentionQuery}
-                onChange={(e) => setExtMentionQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') {
-                    setExtMentionOpen(false);
-                    textareaRef.current?.focus();
-                  }
-                }}
-                placeholder="搜索跨端会话标题、仓库或分支…"
-                className="h-[30px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-3 text-[12px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:outline-none"
-              />
-            </div>
-
-            <div className="max-h-[210px] space-y-0.5 overflow-y-auto">
-              {extPickerSessions.length === 0 ? (
-                <div className="px-2.5 py-4 text-center text-[11.5px] text-[var(--dcc-muted)]">
-                  未找到匹配的跨端会话
-                </div>
-              ) : (
-                extPickerSessions.map((sess, idx) => (
-                  <button
-                    key={`${sess.source}:${sess.external_id}`}
-                    type="button"
-                    data-testid={`mention-ext-row-${idx}`}
-                    onClick={() => {
-                      void attachExternalRef(sess, externalRefDraftKey);
-                      setExtMentionOpen(false);
-                      showToast(`已压缩引用 ${externalSourceLabel(sess.source)} 会话`);
-                      window.setTimeout(() => textareaRef.current?.focus(), 30);
-                    }}
-                    className="flex w-full items-center justify-between gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)]"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <ExternalSourceIcon source={sess.source} size={15} showTooltip />
-                      <div className="min-w-0">
-                        <div className="truncate text-[12px] font-medium text-[var(--dcc-text)]">
-                          {sess.title}
-                        </div>
-                        {sess.space_name && (
-                          <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                            {sess.space_name}
-                            {sess.git_branch ? ` · ${sess.git_branch}` : ''}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                      {sess.message_count} 条
-                    </span>
-                  </button>
-                ))
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Inline @ / $ / / Autocomplete Menu */}
-        {!extMentionOpen && inlineMenu && inlineMenu.length > 0 && (
-          <div
-            data-testid="composer-inline-mention-menu"
-            className="absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[248px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5"
-            style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-          >
-            {inlineMenu.map((item, idx) => {
-              const active = idx === acIndex % inlineMenu.length;
-              const typedItem = item as typeof item & { iconSource?: string; isExtRoot?: boolean };
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  data-testid={typedItem.isExtRoot ? 'mention-ext-root' : undefined}
-                  onMouseEnter={() => setAcIndex(idx)}
-                  onClick={() => applyInlineItem(idx)}
-                  className={`flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-1.5 text-left transition-colors ${
-                    active ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-2">
-                    {typedItem.isExtRoot ? (
-                      <span className="inline-flex shrink-0 items-center -space-x-1">
-                        {extPickerSources.slice(0, 4).map((sid) => (
-                          <span
-                            key={sid}
-                            className="inline-flex rounded-full bg-[var(--dcc-card)] p-[1px] ring-1 ring-[var(--dcc-divider)]"
-                          >
-                            <ExternalSourceIcon source={sid} size={12} />
-                          </span>
-                        ))}
-                      </span>
-                    ) : typedItem.iconSource ? (
-                      <ExternalSourceIcon source={typedItem.iconSource} size={14.5} />
-                    ) : null}
-                    <div className="min-w-0">
-                      <div className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
-                        {item.label}
-                      </div>
-                      <div className="truncate text-[11px] text-[var(--dcc-muted)]">{item.sub}</div>
-                    </div>
-                  </div>
-                  <span className="shrink-0 rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 text-[10px] text-[var(--dcc-muted)]">
-                    {item.group}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
         {/* Docked active goals bar attached above the composer */}
         {showDockedOngoingGoal && primaryOngoingGoal && (
           <div
@@ -1428,31 +1480,296 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           onOpenWebLink={(url, label) => openBrowserTab(url, label)}
         />
 
-        {/* Unified Single-Surface Composer Box (Skin-aware radius, smooth pill geometry on compact single-line engineering mode) */}
-        <div
-          style={
-            showDockedOngoingGoal
-              ? {
-                  borderTopLeftRadius: '0px',
-                  borderTopRightRadius: '0px',
-                  borderBottomLeftRadius: 'var(--dcc-composer-radius, 20px)',
-                  borderBottomRightRadius: 'var(--dcc-composer-radius, 20px)',
-                }
-              : workspaceMode === 'studio' &&
-                  !composerText.includes('\n') &&
-                  pendingFiles.length === 0 &&
-                  pendingImages.length === 0 &&
-                  pendingFeedRefs.length === 0 &&
-                  pendingThreadRefs.length === 0 &&
-                  pendingDccRefs.length === 0 &&
-                  pendingSkillIds.length === 0 &&
-                  !quotedSelection
-                ? { borderRadius: '24px' }
-                : { borderRadius: 'var(--dcc-composer-radius, 20px)' }
+        {/* Docked Inline Status Card (`/status` or Context Ring) */}
+        <ComposerStatusTray
+          open={composerStatusOpen}
+          sessionId={activeThread?.cuemeshSessionId ?? null}
+          memoryLines={personalMemoryGauge?.lines ?? 0}
+          isRunning={isRunning}
+          fastMode={fastMode}
+          persistentMode={persistentMode}
+          onClose={() => setComposerStatusOpen(false)}
+          onToggleFast={toggleFastMode}
+          onTogglePersistent={togglePersistentMode}
+          onCompacted={(saved) =>
+            showToast(
+              t('contextBudget.compactedToast', {
+                saved: formatCompactTokens(saved),
+                defaultValue: `Compacted · saved ${formatCompactTokens(saved)} tokens`,
+              }),
+            )
           }
-          data-dcc-slot="composer"
-          className="dcc-composer-box relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
-        >
+        />
+
+        {/* Unified Single-Surface Composer Box + Tightly Anchored Slash / Mention Palette */}
+        <div className="relative z-10">
+          {/* Cascading @ Cross-App Session Picker (Icon-First Source Filter + Search) */}
+          {extMentionOpen && (
+            <div
+              data-testid="mention-ext-picker"
+              className="absolute bottom-full left-0 right-0 z-50 mb-2 rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2.5"
+              style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+            >
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setExtMentionOpen(false)}
+                    className="grid h-6 w-6 place-items-center rounded-[6px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                    title="关闭"
+                  >
+                    <ArrowLeft size={13} />
+                  </button>
+                  <span className="text-[12px] font-semibold text-[var(--dcc-text)]">
+                    引用跨端会话
+                  </span>
+                </div>
+
+                {/* Icon-Only Client Filter Bar */}
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="mention-ext-filter-all"
+                    onClick={() => setExtMentionSource('all')}
+                    title="全部客户端"
+                    className={`rounded-[6px] px-1.5 py-0.5 text-[10.5px] transition-colors ${
+                      extMentionSource === 'all'
+                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                        : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+                    }`}
+                  >
+                    全部
+                  </button>
+                  {extPickerSources.map((srcId) => {
+                    const active = extMentionSource === srcId;
+                    return (
+                      <button
+                        key={srcId}
+                        type="button"
+                        data-testid={`mention-ext-filter-${srcId}`}
+                        onClick={() => setExtMentionSource(active ? 'all' : srcId)}
+                        title={externalSourceLabel(srcId)}
+                        className={`grid h-[24px] w-[24px] place-items-center rounded-[6px] transition-colors ${
+                          active
+                            ? 'bg-[var(--dcc-active)] ring-1 ring-[var(--dcc-border-strong)]'
+                            : 'opacity-75 hover:bg-[var(--dcc-hover)] hover:opacity-100'
+                        }`}
+                      >
+                        <ExternalSourceIcon source={srcId} size={14} />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="relative mb-2">
+                <Search
+                  size={12.5}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+                />
+                <input
+                  autoFocus
+                  data-testid="mention-ext-search"
+                  value={extMentionQuery}
+                  onChange={(e) => setExtMentionQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setExtMentionOpen(false);
+                      textareaRef.current?.focus();
+                    }
+                  }}
+                  placeholder="搜索跨端会话标题、仓库或分支…"
+                  className="h-[30px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-3 text-[12px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:outline-none"
+                />
+              </div>
+
+              <div className="max-h-[210px] space-y-0.5 overflow-y-auto">
+                {extPickerSessions.length === 0 ? (
+                  <div className="px-2.5 py-4 text-center text-[11.5px] text-[var(--dcc-muted)]">
+                    未找到匹配的跨端会话
+                  </div>
+                ) : (
+                  extPickerSessions.map((sess, idx) => (
+                    <button
+                      key={`${sess.source}:${sess.external_id}`}
+                      type="button"
+                      data-testid={`mention-ext-row-${idx}`}
+                      onClick={() => {
+                        void attachExternalRef(sess, externalRefDraftKey);
+                        setExtMentionOpen(false);
+                        showToast(`已压缩引用 ${externalSourceLabel(sess.source)} 会话`);
+                        window.setTimeout(() => textareaRef.current?.focus(), 30);
+                      }}
+                      className="flex w-full items-center justify-between gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--dcc-hover)]"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <ExternalSourceIcon source={sess.source} size={15} showTooltip />
+                        <div className="min-w-0">
+                          <div className="truncate text-[12px] font-medium text-[var(--dcc-text)]">
+                            {sess.title}
+                          </div>
+                          {sess.space_name && (
+                            <div className="truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                              {sess.space_name}
+                              {sess.git_branch ? ` · ${sess.git_branch}` : ''}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
+                        {sess.message_count} 条
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {!extMentionOpen && inlineMenu && inlineMenu.length > 0 && (
+            <div
+              data-testid="composer-inline-menu"
+              className="dcc-scroll-thin absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[264px] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5"
+              style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
+            >
+              {inlineMenu.map((item, idx) => {
+                const active = idx === acIndex % inlineMenu.length;
+                if (item.slashId) {
+                  const SlashIcon =
+                    item.slashId === 'status'
+                      ? Gauge
+                      : item.slashId === 'fast'
+                        ? Zap
+                        : item.slashId === 'persistent'
+                          ? InfinityIcon
+                          : item.slashId === 'compact'
+                            ? Minimize2
+                            : item.slashId === 'new'
+                              ? SquarePen
+                              : item.slashId === 'tour'
+                                ? Compass
+                                : Sparkles;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      data-testid={`slash-cmd-${item.slashId}`}
+                      onMouseEnter={() => setAcIndex(idx)}
+                      onClick={() => applyInlineItem(idx)}
+                      className={`flex w-full items-center justify-between gap-3 rounded-[9px] px-3 py-2 text-left transition-colors ${
+                        active ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
+                      }`}
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                        <SlashIcon
+                          size={14.5}
+                          strokeWidth={1.75}
+                          className={`shrink-0 ${
+                            active || item.active
+                              ? 'text-[var(--dcc-text)]'
+                              : 'text-[var(--dcc-muted)]'
+                          }`}
+                        />
+                        <span className="shrink-0 whitespace-nowrap text-[13px] font-medium text-[var(--dcc-secondary)]">
+                          {item.titleSegments ? (
+                            item.titleSegments.map((seg, sIdx) => (
+                              <span
+                                key={sIdx}
+                                className={
+                                  seg.matched
+                                    ? 'font-semibold text-[var(--dcc-text)]'
+                                    : active
+                                      ? 'text-[var(--dcc-text)]'
+                                      : ''
+                                }
+                              >
+                                {seg.text}
+                              </span>
+                            ))
+                          ) : (
+                            <span className={active ? 'text-[var(--dcc-text)]' : ''}>
+                              {item.label}
+                            </span>
+                          )}
+                        </span>
+                        <span className="min-w-0 truncate text-[12.5px] text-[var(--dcc-muted)]">
+                          {item.sub}
+                        </span>
+                      </div>
+                      {item.active && (
+                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)]" />
+                      )}
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    data-testid={item.isExtRoot ? 'mention-ext-root' : undefined}
+                    onMouseEnter={() => setAcIndex(idx)}
+                    onClick={() => applyInlineItem(idx)}
+                    className={`flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-1.5 text-left transition-colors ${
+                      active ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      {item.isExtRoot ? (
+                        <span className="inline-flex shrink-0 items-center -space-x-1">
+                          {extPickerSources.slice(0, 4).map((sid) => (
+                            <span
+                              key={sid}
+                              className="inline-flex rounded-full bg-[var(--dcc-card)] p-[1px] ring-1 ring-[var(--dcc-divider)]"
+                            >
+                              <ExternalSourceIcon source={sid} size={12} />
+                            </span>
+                          ))}
+                        </span>
+                      ) : item.iconSource ? (
+                        <ExternalSourceIcon source={item.iconSource} size={14.5} />
+                      ) : null}
+                      <div className="min-w-0">
+                        <div className="truncate font-mono-tabular text-[12px] font-medium text-[var(--dcc-text)]">
+                          {item.label}
+                        </div>
+                        <div className="truncate text-[11px] text-[var(--dcc-muted)]">{item.sub}</div>
+                      </div>
+                    </div>
+                    {item.group && (
+                      <span className="shrink-0 rounded bg-[var(--dcc-hover)] px-1.5 py-0.5 text-[10px] text-[var(--dcc-muted)]">
+                        {item.group}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div
+            style={
+              showDockedOngoingGoal && !composerStatusOpen
+                ? {
+                    borderTopLeftRadius: '0px',
+                    borderTopRightRadius: '0px',
+                    borderBottomLeftRadius: 'var(--dcc-composer-radius, 20px)',
+                    borderBottomRightRadius: 'var(--dcc-composer-radius, 20px)',
+                  }
+                : workspaceMode === 'studio' &&
+                    !composerText.includes('\n') &&
+                    pendingFiles.length === 0 &&
+                    pendingImages.length === 0 &&
+                    pendingFeedRefs.length === 0 &&
+                    pendingThreadRefs.length === 0 &&
+                    pendingDccRefs.length === 0 &&
+                    pendingSkillIds.length === 0 &&
+                    !quotedSelection
+                  ? { borderRadius: '24px' }
+                  : { borderRadius: 'var(--dcc-composer-radius, 20px)' }
+            }
+            data-dcc-slot="composer"
+            className="dcc-composer-box relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
+          >
           {quotedSelection && (() => {
             const urlMatch = quotedSelection.match(/\((https?:\/\/[^\s)]+)\)/);
             const urlStr = urlMatch?.[1] || '';
@@ -2243,7 +2560,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               </div>
 
               {/* 1. Decoupled Model & Backend Pill (Prioritizes primary Claude/Codex models at top!) */}
-              <div className="relative min-w-0 shrink">
+              <div className="relative min-w-[44px] shrink overflow-hidden">
                 <button
                   ref={modelBtnRef}
                   type="button"
@@ -2260,6 +2577,15 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                       : 'border-transparent text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
                   }`}
                 >
+                  {fastMode && (
+                    <Zap
+                      size={12.5}
+                      strokeWidth={2}
+                      fill="currentColor"
+                      data-testid="composer-fast-bolt"
+                      className="shrink-0 text-[var(--dcc-text)]"
+                    />
+                  )}
                   <ModelProviderLogo
                     modelId={currentModelObj?.value || modelCatalog.currentModel || activeBackend}
                     size={13.5}
@@ -2611,11 +2937,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 </AnchoredPopover>
               </div>
 
-              {/* 2b. Unified Cross-Runtime Execution Strategy Pill (auto -> plan -> continuous)
-                  Unifies vendor-specific terminology (Claude Code Plan Mode, Codex Continuous Run, CueMesh Autonomy) */}
+              {/* 2b. Unified Cross-Runtime Execution Strategy Pill (auto -> plan -> persistent)
+                  Unifies vendor-specific terminology (Claude Code Plan Mode, Codex Persistent / Continuous Run, CueMesh Autonomy) */}
               {(() => {
                 const modeKey =
-                  continuousMode
+                  persistentMode
                     ? 'continuous'
                     : permissionMode === 'approval'
                       ? 'plan'
@@ -2623,22 +2949,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 const cycleUnifiedExecutionMode = () => {
                   if (modeKey === 'auto') {
                     setPermissionMode('approval');
-                    setContinuousMode(false);
-                    try { window.localStorage.setItem('dcc.execution.continuous', '0'); } catch {}
+                    setPersistentMode(false);
                     showToast(
                       `执行策略：计划审批 · ${activeBackend === 'claude-code' ? 'Claude Plan Mode' : 'Codex Plan Gate'}`,
                     );
                   } else if (modeKey === 'plan') {
                     setPermissionMode('auto');
-                    setContinuousMode(true);
-                    try { window.localStorage.setItem('dcc.execution.continuous', '1'); } catch {}
-                    showToast(
-                      `执行策略：持续推进 · ${activeBackend === 'codex' ? 'Codex Continuous' : 'CueMesh Goal Loop'}`,
-                    );
+                    setPersistentMode(true);
+                    showToast(t('guidance.slash.persistentEnabledToast'));
                   } else {
                     setPermissionMode('auto');
-                    setContinuousMode(false);
-                    try { window.localStorage.setItem('dcc.execution.continuous', '0'); } catch {}
+                    setPersistentMode(false);
                     showToast('执行策略：标准自动执行');
                   }
                 };
@@ -2650,10 +2971,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     onClick={cycleUnifiedExecutionMode}
                     title={
                       modeKey === 'continuous'
-                        ? '统一执行策略：持续推进（映射 Codex Continuous / CueMesh 自主推进 · 点击切换）'
+                        ? 'Persistent 模式：持续处理长时间运行的任务（/persistent 可随时切换）'
                         : modeKey === 'plan'
                           ? '统一执行策略：计划审批（映射 Claude Plan Mode / 写入前确认 · 点击切换）'
-                          : '统一执行策略：标准执行（点击切换 计划审批 / 持续推进）'
+                          : '统一执行策略：标准执行（点击切换 计划审批 / Persistent 模式）'
                     }
                     className={`inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11px] transition-all active:scale-[0.98] ${
                       modeKey === 'continuous'
@@ -2664,12 +2985,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     }`}
                   >
                     {modeKey === 'continuous' ? (
-                      <Zap size={12.5} strokeWidth={1.7} className="shrink-0" />
+                      <InfinityIcon size={13.5} strokeWidth={1.85} className="shrink-0" />
                     ) : (
                       <Lightbulb size={12.5} strokeWidth={1.7} className="shrink-0" />
                     )}
                     <span className="dcc-toolbar-secondary-label">
-                      {modeKey === 'continuous' ? '持续推进' : modeKey === 'plan' ? '计划审批' : '标准'}
+                      {modeKey === 'continuous' ? 'Persistent' : modeKey === 'plan' ? '计划审批' : '标准'}
                     </span>
                   </button>
                 );
@@ -2813,6 +3134,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     memoryLines={personalMemoryGauge?.lines ?? 0}
                     memoryPct={personalMemoryGauge?.pct ?? 8}
                     isRunning={isRunning}
+                    statusTrayOpen={composerStatusOpen}
+                    onToggleStatusTray={() => setComposerStatusOpen(!composerStatusOpen)}
                     onOpenMemory={() => setRailView('memory')}
                     onCompacted={(saved) =>
                       showToast(
@@ -2924,7 +3247,15 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 <button
                   type="button"
                   disabled={!canSend}
-                  onClick={() => void handleSubmitWithExternalRefs()}
+                  onClick={() => {
+                    const directSlash = matchExactSlashCommand(composerText);
+                    if (directSlash) {
+                      setComposerText('');
+                      executeSlashCommand(directSlash);
+                      return;
+                    }
+                    void handleSubmitWithExternalRefs();
+                  }}
                   data-dcc-slot="send"
                   aria-label={sendTitle}
                   className={`dcc-send inline-flex h-[30px] shrink-0 items-center whitespace-nowrap justify-center rounded-full transition-all active:scale-[0.94] ${
@@ -2954,6 +3285,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 </button>
               )}
             </div>
+          </div>
           </div>
         </div>
         {submitMode && (

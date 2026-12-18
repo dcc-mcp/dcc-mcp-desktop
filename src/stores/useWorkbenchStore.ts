@@ -31,6 +31,8 @@ import {
 } from '../config/workspaceModes';
 import type { MagpieArtifactSummary } from '../types/artifacts';
 import { normalizeDccKey, resolveDccReferenceMeta } from '../components/DccBrandLogo';
+import { loadEmulatorPrefs } from '../lib/emulatorPrefs';
+import { loadOrchestrationPolicy } from '../lib/orchestrationPolicy';
 import { buildRunOptions } from '../lib/runOptions';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
@@ -982,6 +984,8 @@ export interface WorkbenchState {
   modelCatalog: SessionModelCatalog;
   modelCatalogRequestId: number;
   permissionMode: 'auto' | 'approval';
+  persistentMode: boolean;
+  composerStatusOpen: boolean;
 
   // Specialist Agent Creator & IM Bot Bindings (Feishu / DingTalk / WeCom)
   specialistModalOpen: boolean;
@@ -1141,6 +1145,8 @@ export interface WorkbenchState {
   setAutoSpeakReplies: (enabled: boolean) => void;
   setVoiceListening: (listening: boolean) => void;
   setPermissionMode: (mode: 'auto' | 'approval') => void;
+  setPersistentMode: (enabled: boolean) => void;
+  setComposerStatusOpen: (open: boolean) => void;
   showToast: (msg: string) => void;
 
   // Multi-Agent & CueMesh Session Actions
@@ -1151,6 +1157,7 @@ export interface WorkbenchState {
   setLeadAgent: (agentId: string) => Promise<void>;
   selectModelOption: (modelValue: string) => Promise<void>;
   selectEffortOption: (effortValue: string) => Promise<void>;
+  selectTierOption: (tierValue: 'standard' | 'fast') => Promise<void>;
   createNewThread: (agentId?: string) => Promise<string | null>;
   dispatchCodingTaskFromPersonal: (opts?: {
     prompt?: string;
@@ -1346,7 +1353,7 @@ export interface WorkbenchState {
     prompt: string;
     notifyBotBindingId?: string | null;
     enabled?: boolean;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   toggleAutomationJob: (id: string, enabled: boolean) => Promise<void>;
   runAutomationJobNow: (id: string) => Promise<void>;
   deleteAutomationJob: (id: string) => Promise<void>;
@@ -1916,11 +1923,23 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       { value: 'high', label: 'High' },
     ],
     currentEffort: 'medium',
-    tiers: ['standard'],
+    tiers: ['standard', 'fast'],
     currentTier: 'standard',
   },
   modelCatalogRequestId: 0,
   permissionMode: initialPrefs.permissionMode ?? 'auto',
+  persistentMode: (() => {
+    try {
+      return (
+        typeof window !== 'undefined' &&
+        (window.localStorage.getItem('dcc.execution.continuous') === '1' ||
+          window.localStorage.getItem('dcc.codex.continuous') === '1')
+      );
+    } catch {
+      return false;
+    }
+  })(),
+  composerStatusOpen: false,
 
   specialistModalOpen: false,
   botDrawerAgentId: null,
@@ -2129,15 +2148,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   setWorkspaceMode: (workspaceMode, options) => {
     const applyDefaults = options?.applyDefaults !== false;
     const preset = resolveWorkspaceModePreset(workspaceMode);
+    const canonicalMode = preset.id;
     const nextOverrides: WorkspaceLayoutOverrides = applyDefaults ? {} : get().layoutOverrides;
-    const effective = resolveEffectiveLayoutConfig(workspaceMode, nextOverrides);
+    const effective = resolveEffectiveLayoutConfig(canonicalMode, nextOverrides);
     const nextChatSkin = applyDefaults ? effective.recommendedChatSkin : get().chatSkin;
     const nextReasoning = applyDefaults
       ? effective.recommendedReasoningMode
       : get().reasoningDisplayMode;
 
     savePrefs({
-      workspaceMode,
+      workspaceMode: canonicalMode,
       layoutOverrides: nextOverrides,
       chatSkin: nextChatSkin,
       reasoningDisplayMode: nextReasoning,
@@ -2147,12 +2167,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       get().brightness,
       nextChatSkin,
       get().chatFont,
-      workspaceMode,
+      canonicalMode,
     );
 
     const isWide = typeof window === 'undefined' ? true : window.innerWidth >= 1080;
     set({
-      workspaceMode,
+      workspaceMode: canonicalMode,
       layoutOverrides: nextOverrides,
       chatSkin: nextChatSkin,
       reasoningDisplayMode: nextReasoning,
@@ -2389,6 +2409,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     savePrefs({ permissionMode });
     set({ permissionMode });
   },
+
+  setPersistentMode: (persistentMode) => {
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('dcc.execution.continuous', persistentMode ? '1' : '0');
+      }
+    } catch {
+      // Ignore storage quota errors.
+    }
+    set({ persistentMode });
+  },
+
+  setComposerStatusOpen: (composerStatusOpen) => set({ composerStatusOpen }),
 
   showToast: (msg) => {
     set({ toastMessage: msg });
@@ -2824,6 +2857,31 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           effortValue,
         )
         .catch(() => undefined);
+    }
+  },
+
+  selectTierOption: async (tierValue) => {
+    const { modelCatalog, activeThreadId, threads } = get();
+    const activeThread = threads.find((t) => t.id === activeThreadId);
+    const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
+    if (
+      modelCatalog.preferenceScope &&
+      (!agentId ||
+        !cuemeshClient.isCurrentModelCatalog(
+          modelCatalog,
+          agentId,
+          activeThread?.cuemeshSessionId,
+        ))
+    ) {
+      return;
+    }
+    const nextTiers = modelCatalog.tiers.includes(tierValue)
+      ? modelCatalog.tiers
+      : [...modelCatalog.tiers, tierValue];
+    const updated = { ...modelCatalog, tiers: nextTiers, currentTier: tierValue };
+    set({ modelCatalog: updated, modelCatalogRequestId: get().modelCatalogRequestId + 1 });
+    if (agentId) {
+      cuemeshClient.rememberModelSelection(updated, agentId, activeThread?.cuemeshSessionId);
     }
   },
 
@@ -4400,6 +4458,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const runOptions = buildRunOptions({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,
+        persistentMode: get().persistentMode,
+        orchestrationPolicy: loadOrchestrationPolicy(),
+        emulatorPrefs: loadEmulatorPrefs(),
       });
 
       const explicitMentionedDcc =
@@ -4956,6 +5017,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const runOptions = buildRunOptions({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,
+        persistentMode: get().persistentMode,
+        orchestrationPolicy: loadOrchestrationPolicy(),
+        emulatorPrefs: loadEmulatorPrefs(),
       });
       const steeredRun = await cuemeshClient.steerPersonalRun({
         runId: targetRunId,
@@ -6051,8 +6115,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const automations = await cuemeshClient.saveAutomation({ ...params, agentId: targetAgent });
       set({ automations });
       get().showToast(`✓ 已保存定时任务：${params.name}`);
+      return true;
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
+      return false;
     }
   },
 

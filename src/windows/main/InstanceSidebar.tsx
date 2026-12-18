@@ -125,6 +125,8 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     );
   }, [sceneOutlinerObjects, outlinerQuery]);
 
+  // All hooks MUST run unconditionally before any early return to avoid React Error #300
+  // when transitioning between `home`, `plugins`, and `files` rail views.
   const onlineFiltered = useMemo(() => {
     const q = dccFilter.trim().toLowerCase();
     return instances.filter((inst) => {
@@ -365,6 +367,8 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
                 type="button"
                 onClick={() => void openDccSetupDrawer(null)}
                 title="关闭配置卡片"
+                data-testid="dcc-setup-drawer-close"
+                aria-label="关闭 DCC 接入面板"
                 className="rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 <X size={12} />
@@ -438,20 +442,20 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
                   </div>
 
                   {/* Official dccmcp CLI plan & consent-gated install */}
-                  {activeSetupStatus.officialAdapter.available && (
+                  {activeSetupStatus.officialAdapter?.available && (
                     <div className="space-y-1.5 border-t border-[var(--dcc-divider)] pt-2">
                       <div className="flex items-center justify-between text-[10.5px] text-[var(--dcc-muted)]">
                         <span className="inline-flex items-center gap-1">
                           <Terminal size={11} />
                           <span>官方 {activeSetupStatus.dccmcpVersion || 'dccmcp'} 接入</span>
                         </span>
-                        {activeSetupStatus.officialAdapter.instructionsUrl && (
+                        {activeSetupStatus.officialAdapter?.instructionsUrl && (
                           <button
                             type="button"
                             onClick={() =>
                               openBrowserTab(
-                                activeSetupStatus.officialAdapter.instructionsUrl!,
-                                `${activeSetupStatus.officialAdapter.name} install.md`,
+                                activeSetupStatus.officialAdapter!.instructionsUrl!,
+                                `${activeSetupStatus.officialAdapter?.name || activeSetupStatus.displayName} install.md`,
                               )
                             }
                             className="inline-flex items-center gap-0.5 text-[var(--dcc-link)] hover:underline"
@@ -484,7 +488,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
                           生成安装计划
                         </button>
 
-                        {activeSetupStatus.officialAdapter.catalogInstallAvailable && (
+                        {activeSetupStatus.officialAdapter?.catalogInstallAvailable && (
                           <button
                             type="button"
                             disabled={dccSetupInstalling}

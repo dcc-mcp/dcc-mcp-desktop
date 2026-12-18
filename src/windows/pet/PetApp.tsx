@@ -41,6 +41,8 @@ export default function PetApp() {
 
   const [pinned, setPinned] = useState(true);
   const [yieldHidden, setYieldHidden] = useState(false);
+  const [hoverTranslucent, setHoverTranslucent] = useState(false);
+  const [draggingPet, setDraggingPet] = useState(false);
   const [promptOpen, setPromptOpen] = useState(false);
   const [promptText, setPromptText] = useState('');
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
@@ -156,14 +158,23 @@ export default function PetApp() {
     verify: t('pet.phaseVerify'),
   };
 
+  const isInteracting = promptOpen || contextMenuOpen || Boolean(approvalCmd) || draggingPet;
+  const resolvedOpacity = yieldHidden ? 0 : hoverTranslucent && !isInteracting ? 0.34 : 1;
+
   return (
     <div
+      data-pet-hover-fade={hoverTranslucent && !isInteracting ? 'true' : 'false'}
+      onPointerEnter={() => setHoverTranslucent(true)}
+      onPointerLeave={() => {
+        setHoverTranslucent(false);
+        setDraggingPet(false);
+      }}
       onContextMenu={(ev) => {
         ev.preventDefault();
         setContextMenuOpen((v) => !v);
       }}
-      style={{ opacity: yieldHidden ? 0 : 1 }}
-      className="relative flex h-full w-full flex-col items-center justify-end p-2 transition-opacity duration-75 select-none"
+      style={{ opacity: resolvedOpacity }}
+      className="relative flex h-full w-full flex-col items-center justify-end p-2 transition-opacity duration-200 select-none"
     >
       {approvalCmd && (
         <div className="mb-1 flex w-[248px] items-center justify-between gap-2 rounded-xl border border-[#3b82f6]/40 bg-[#18191f]/95 px-2.5 py-1.5 text-[11px] text-[#eef0f4] shadow-lg">
@@ -250,9 +261,11 @@ export default function PetApp() {
       <div
         onMouseDown={(ev) => {
           if ((ev.target as HTMLElement).closest('button,input')) return;
+          setDraggingPet(true);
           triggerPawTap();
           windowStartDragging();
         }}
+        onMouseUp={() => setDraggingPet(false)}
         className="group relative flex w-[252px] flex-col items-center rounded-2xl border border-white/10 bg-[#16171c]/90 px-2.5 pb-2 pt-1.5 shadow-xl backdrop-blur-md"
         data-tauri-drag-region
       >

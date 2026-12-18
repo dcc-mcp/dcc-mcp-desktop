@@ -26,7 +26,11 @@ test-frontend: install
 
 test-ai-ui-audit out=".audit-output": build-frontend
     vx node scripts/ai-ui-audit.mjs --serve-dist --fail-on-error --out "{{out}}"
-    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --out "{{out}}/bombadil-report.json"
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --ci --seed 20261217 --steps 30 --out "{{out}}/bombadil-report.json"
+
+# Local autonomous seeded chaos explorer (fresh seed every run, responsive resize + optional fault injection)
+test-chaos steps="45" seed="" fault_rate="0": build-frontend
+    vx node scripts/bombadil-chaos-verify.mjs --serve-dist --steps "{{steps}}" --resize {{ if seed != "" { "--seed " + seed } else { "" } }} {{ if fault_rate != "0" { "--fault-rate " + fault_rate } else { "" } }}
 
 test-assistant-web:
     vx python -B scripts/tests/test_stage_assistant_web.py
