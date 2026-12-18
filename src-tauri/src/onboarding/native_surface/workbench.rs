@@ -45,6 +45,20 @@ fn plan(report: &Value, consent: bool) -> Result<Next> {
         Some("overlay_exclusion") => return Err("protection"),
         _ => {}
     }
+    // A custom-drawn child is not a missing external process. Require
+    // agreement on both its instance and its permitted interior before
+    // offering a review. This plan never substitutes for the user's gesture.
+    if report["same_process_panel"] == true && report["confirmed_region_supported"] == true {
+        if !consent
+            || report["known_layout"] != true
+            || report["drawn_panel_bound"] != true
+            || report["drawn_panel_area"] != true
+            || report["same_process_multiple_panels"] != false
+            || report["visible_foreign"] != false
+        {
+            return Err("autoArea");
+        }
+    }
     // A signed opaque shell can only produce a user-confirmed proposal.
     // It does not prove that Workbench (or a particular app) is open.
     if report["confirmed_region_supported"] == true
@@ -315,5 +329,33 @@ mod tests {
             Ok(Next::Delivered)
         );
         assert_eq!(wire.0, ["navigation_observe", "navigation_click"]);
+    }
+}
+
+#[cfg(test)]
+mod drawn_panel_tests {
+    use super::*;
+    #[test]
+    fn a_verified_same_process_child_requests_only_a_fresh_application_check() {
+        let facts = json!({"ok":true,"status":"probed","reason":"no_visible_foreign",
+            "click_allowed":false,"automatic_retry":false,"same_process_panel":true,
+            "same_process_multiple_panels":false,"visible_foreign":false,"known_layout":true,
+            "drawn_panel_bound":true,"drawn_panel_area":true,"confirmed_region_supported":true});
+        assert_eq!(plan(&facts, true), Ok(Next::CheckBot));
+        assert_eq!(plan(&facts, false), Err("autoArea"));
+        for key in [
+            "drawn_panel_bound",
+            "drawn_panel_area",
+            "known_layout",
+            "visible_foreign",
+            "same_process_multiple_panels",
+        ] {
+            let mut stale = facts.clone();
+            stale[key] = Value::Null;
+            assert_eq!(plan(&stale, true), Err("autoArea"));
+        }
+        let mut editing = facts.clone();
+        editing["reason"] = json!("input_active");
+        assert_eq!(plan(&editing, true), Ok(Next::InputActive));
     }
 }

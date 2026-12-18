@@ -271,6 +271,7 @@ fn runtime_path() -> Result<(Arc<Provider>, &'static str)> {
             continue;
         };
         let (version, local_route) = match digest.as_str() {
+            "7d18ea1392b2f15ef39c89ce14ed7553deb0df8d6cb4690ed23b5ed3e49308be" => ("1.31.1", true),
             "920d78a97272be1e448cb32b46eac343cd780d94f3e0424ccc6e57553f881236" => ("1.31.1", true),
             "6b7c73b89c3d52f28d6cc13f8d554e5750a373ead3e01f682c6874113db797e7" => ("1.31.0", true),
             "bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97" => ("1.31.0", true),

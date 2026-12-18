@@ -116,6 +116,15 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 自动路径不要求用户拖框。仅当提供方给出可供确认的固定应用范围时，请自行核实并点击一次确认按钮。
 若未匹配或存在多个入口，可在检查当前页面后自行点「重新识别」。中断、拒绝和不确定投递不会自动重试。
 
+### 同进程自绘应用区
+
+本地 DCC-CUA 的 `drawn_panel_v1` 能力会独立核对原生子窗口与辅助功能面板的归属和范围。
+普通控件仍优先。若只有一个可信自绘内容面板，系统会直接显示固定范围，无需拖框。
+范围内只能有应用列表。含聊天、登录、二维码、搜索或密钥时按 Esc 退出。
+确认安全后，本人点击一次「识别并打开」，等待期间保持鼠标静止。
+系统只在本机识别该范围，不保存图像。唯一匹配并核实气泡可见后才会自动打开普通入口。
+配置和授权由本人完成。返回 DCC Buddy 后读取本机绑定并验证原连接的新心跳。
+
 ### 已在企业微信工作台时
 
 仅在已登录并停留在普通工作台的应用列表时，双击 [open-smart-bot.cmd](open-smart-bot.cmd)。
@@ -316,8 +325,8 @@ the project route only. Close the fixture with its own close button when finishe
 
 ### Provider used by the native guide
 
-For automatic opening use [the reviewed DCC-CUA 1.31.1 build](https://github.com/dcc-mcp/dcc-cua/blob/ba3308dd7fc3e0148688fafa93785b0779717f32/docs/workbench-auto.md)
-with SHA-256 `920d78a97272be1e448cb32b46eac343cd780d94f3e0424ccc6e57553f881236` under
+For automatic opening use [the reviewed DCC-CUA 1.31.1 build](https://github.com/dcc-mcp/dcc-cua/blob/0bf6e06b1434aa4fb2fd6bd950043ac6f7748e1a/docs/drawn-panel.md)
+with SHA-256 `7d18ea1392b2f15ef39c89ce14ed7553deb0df8d6cb4690ed23b5ed3e49308be` under
 `guide-provider/dcc-cua.exe` beside the desktop executable. Verify the digest
 and the live manifest before starting. If this file is present and unreadable or
 unrecognized, the guide stops. The version alone cannot distinguish the earlier
