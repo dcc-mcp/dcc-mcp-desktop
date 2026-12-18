@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { GraduationCap } from 'lucide-react';
@@ -13,11 +13,10 @@ import '../../vendor/guidekit/guidekit.css';
 import './guideTheme.css';
 
 const Connection = lazy(() => import('./DccOnboarding'));
-const Practice = lazy(() => import('./WeComPractice'));
 
 export function guideBlocked(state: Pick<ReturnType<typeof useGuidanceStore.getState>,
-  'wizardOpen' | 'microTourOpen' | 'whatsNewOpen'>) {
-  return state.wizardOpen || state.microTourOpen || state.whatsNewOpen;
+  'wizardOpen' | 'microTourOpen' | 'whatsNewOpen' | 'practiceRequested'>) {
+  return state.wizardOpen || state.microTourOpen || state.whatsNewOpen || state.practiceRequested;
 }
 
 function canOpen() {
@@ -30,16 +29,10 @@ export function GuideEntry() {
   const anchor = useRef<HTMLButtonElement>(null);
   const controller = useRef<GuideKit | null>(null);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
-  const [practice, setPractice] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const launchPractice = useGuidanceStore((s) => s.requestPractice);
   const updating = useDesktopUpdaterStore((s) => s.updateModalOpen);
   const blocked = useGuidanceStore(guideBlocked) || updating;
-  const launchPractice = useCallback(() => {
-    if (!canOpen()) return;
-    controller.current?.dismiss();
-    setPractice(true);
-  }, []);
-  useOverlayOcclusion(Boolean(slot || practice));
+  useOverlayOcclusion(Boolean(slot));
 
   useEffect(() => {
     if (!root.current) return;
@@ -70,7 +63,7 @@ export function GuideEntry() {
     controller.current = kit;
     kit.start();
     const off = useWorkbenchStore.subscribe((next, prior) => {
-      if (next.instances === prior.instances || kit.current()?.id === 'connection' || dialog.current?.open) return;
+      if (next.instances === prior.instances || kit.current()?.id === 'connection') return;
       const guidance = useGuidanceStore.getState();
       if (guideBlocked(guidance) || useDesktopUpdaterStore.getState().updateModalOpen ||
           (next.overlayOcclusionCount && !kit.current())) return;
@@ -81,16 +74,14 @@ export function GuideEntry() {
       } else if (next.instances.some((i) => i.online)) kit.update({ disconnected: false });
     });
     const openConnection = () => { if (canOpen()) kit.replay('connection'); };
-    window.addEventListener('dcc-buddy:practice-wecom', launchPractice);
     window.addEventListener('dcc-buddy:guide-connect', openConnection);
     return () => {
       off();
-      window.removeEventListener('dcc-buddy:practice-wecom', launchPractice);
       window.removeEventListener('dcc-buddy:guide-connect', openConnection);
       kit.destroy();
       controller.current = null;
     };
-  }, [i18n, launchPractice]);
+  }, [i18n]);
 
   useEffect(() => {
     const kit = controller.current;
@@ -98,15 +89,8 @@ export function GuideEntry() {
   }, [i18n.language]);
 
   useEffect(() => {
-    if (blocked) {
-      controller.current?.dismiss();
-      setPractice(false);
-    }
+    if (blocked) controller.current?.dismiss();
   }, [blocked]);
-  useEffect(() => {
-    if (practice && !blocked) dialog.current?.showModal();
-    else dialog.current?.close();
-  }, [practice, blocked]);
 
   return <>
     <button type="button" ref={anchor} disabled={blocked} aria-haspopup="dialog" aria-expanded={!!slot}
@@ -126,12 +110,5 @@ export function GuideEntry() {
           onComplete={() => controller.current?.emit('connection-verified')}
           onRelease={() => { controller.current?.dismiss(); useGuidanceStore.getState().openWhatsNew(); }} />
       </Suspense>, slot)}
-    <dialog ref={dialog} onCancel={() => setPractice(false)} onKeyDown={(event) => event.stopPropagation()}
-      onDoubleClick={(event) => event.stopPropagation()} aria-label={t('desktopGuide.practice.entry')}
-      className="m-auto max-h-[calc(100vh-32px)] w-[456px] max-w-[calc(100vw-24px)] overflow-auto rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-5 text-[var(--dcc-text)] shadow-xl backdrop:bg-black/40">
-      {practice && <Suspense fallback={<p>{t('desktopGuide.loading')}</p>}>
-        <Practice onClose={() => setPractice(false)} />
-      </Suspense>}
-    </dialog>
   </>;
 }

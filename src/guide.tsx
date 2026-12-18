@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { useTranslation } from 'react-i18next';
 import { ArrowRightLeft, Cable, X } from 'lucide-react';
+import { version } from '../package.json';
 import { getAvailableLocales, setAppLocale } from './i18n';
 import { quitApp } from './api/tauriCommands';
 import type { BuddyInstance, LiveDccEndpoint } from './types/workbench';
@@ -45,7 +46,7 @@ function GuidePreview() {
   const close = () => setMode(null);
   return <main className="flex h-full flex-col overflow-y-auto bg-[var(--dcc-canvas)] text-[var(--dcc-text)]">
     <header className="flex shrink-0 items-center gap-3 border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-5 py-3">
-      <strong className="min-w-0 flex-1 truncate">DCC Buddy</strong>
+      <strong className="min-w-0 flex-1 truncate">DCC Buddy <span className="text-xs font-normal text-[var(--dcc-secondary)]">v{version} · {t('desktopGuide.previewLabel')}</span></strong>
       <select aria-label={t('desktopGuide.language')} className="rounded-lg border border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-2 py-1 text-sm"
         value={i18n.language} onChange={(e) => void setAppLocale(e.target.value)}>
         {getAvailableLocales().map((item) => <option key={item.code} value={item.code}>{item.nativeName}</option>)}
@@ -55,7 +56,6 @@ function GuidePreview() {
       </button>
     </header>
     <div className="m-auto w-full max-w-[560px] space-y-5 p-6">
-      <p className="text-xs text-[var(--dcc-secondary)]">{t('desktopGuide.previewLabel')}</p>
       <h1 className="text-[28px] font-semibold leading-9">{t('desktopGuide.entry')}</h1>
       {!mode && <p className="text-sm leading-6 text-[var(--dcc-secondary)]">{t('desktopGuide.intro')}</p>}
       {mode ? (
@@ -72,7 +72,12 @@ function GuidePreview() {
             return <button key={id} type="button" onClick={() => setMode(id)}
               className="flex min-h-16 w-full items-center gap-3 rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-4 text-left hover:bg-[var(--dcc-hover)]">
               <Icon size={20} className="shrink-0 text-[var(--dcc-secondary)]" />
-              <span className="min-w-0 flex-1 truncate text-base font-medium">{t('desktopGuide.' + (id === 'practice' ? 'practice.entry' : 'connection'))}</span>
+              <span className="min-w-0 flex-1 py-3 text-base font-medium">
+                {t('desktopGuide.' + (id === 'practice' ? 'practice.entry' : 'connection'))}
+                {id === 'practice' && <span className="mt-1 block text-sm font-normal leading-5 text-[var(--dcc-secondary)]">
+                  {t('desktopGuide.practice.notice')}
+                </span>}
+              </span>
             </button>;
           })}
         </div>

@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { openExternalUrl, pickProjectFolderNative } from '../../../api/workbenchCommands';
 import { exportTelemetryJson, getTelemetryPerfSnapshot, getTelemetrySummary } from '../../../lib/telemetryLogger';
+import { PracticeButton } from '../../../components/teaching/PracticeDialog';
 import { DesktopCloseBehaviorCard } from '../../../components/shell/DesktopExitPrompt';
 import { AssistantAvatar } from '../../../components/AssistantAvatar';
 import {
@@ -884,10 +885,7 @@ export function CodexSettingsWorkspace() {
                     为主智能体绑定企业微信智能机器人（长连接免公网 IP）、飞书、钉钉或 Webhook 通道。
                   </p>
                 </div>
-                <button type="button" className="inline-flex min-h-8 shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--dcc-border-strong)] px-3 text-sm hover:bg-[var(--dcc-hover)]"
-                  onClick={() => window.dispatchEvent(new CustomEvent('dcc-buddy:practice-wecom'))}>
-                  {t('desktopGuide.practice.entry')}
-                </button>
+                <PracticeButton />
                 <button
                   type="button"
                   onClick={() => setBotDrawerAgentId('voxy-lead')}

@@ -43,8 +43,9 @@ function snapshot(id: string, status: Snapshot['status'] = 'active', seq = 1): S
   const checkpoint = course.steps.findIndex((item) => item.id === id);
   const step = course.steps[checkpoint] as Step;
   const surface = status === 'waiting' || status === 'returning' ? step.target! : step.surface;
+  const facts = course.steps.slice(0, checkpoint).filter((item) => item.kind === 'fact').map((item) => item.id);
   return {
-    step, status, total: course.steps.length, facts: [],
+    step, status, total: course.steps.length, facts,
     binding: {
       v: 1, session_id: 'test', guide_id: course.id, step_id: id, checkpoint, surface,
       seq, correlation_id: 1, expires_at: null,
@@ -100,12 +101,22 @@ it.each(Object.keys(locales) as (keyof typeof locales)[])('renders the complete 
   for (const [i, [label, action]] of actions.entries()) {
     const { binding, status, step } = steps[i];
     expect(text()).toContain(copy.badge);
-    expect(text()).toContain(binding.surface === 'client' ? copy.client : copy.workbench);
+    expect(text()).toContain(copy.notice);
+    expect(view.root.findByProps({ 'aria-current': 'location' }).children).toContain(
+      binding.surface === 'client' ? copy.client : copy.workbench);
+    const phase = status === 'active' ? step.id : status;
+    expect(view.root.findByType('h3').children).toContain(copy.result[phase as keyof typeof copy.result]);
+    if (step.kind === 'fact') {
+      expect(button(label).props['aria-current']).toBe('step');
+      expect(view.root.findAllByType('li').map((row) => row.props['data-selected']).filter(Boolean))
+        .toEqual(steps[i].facts);
+    }
     if (status === 'active') expect(text()).toContain(copy.lesson[step.id as keyof typeof copy.lesson]);
     expect(text()).not.toContain('desktopGuide.practice.');
     expect(view.root.findByType('progress').props.value).toBe(status === 'completed' ? steps[i].total : binding.checkpoint);
     if (step.kind === 'private') {
       expect(buttons().map((item) => item.children.join('')).sort()).toEqual([copy.ack, copy.cancel].sort());
+      expect(view.root.findAllByType('ul')).toHaveLength(0);
       expect(view.root.findAll((item) => ['input', 'textarea', 'select', 'iframe', 'dialog'].includes(item.type)
         || item.props.contentEditable || item.props.onKeyDown || item.props.onPaste)).toHaveLength(0);
       expect(text()).not.toContain('gk-layer');
@@ -133,6 +144,7 @@ it('retains the same session and step across locale changes, pause, resume and c
   expect(dispatch).toHaveBeenCalledTimes(2);
   await click(ja.resume);
   expect(text()).toContain(ja.lesson.workspace);
+  expect(text()).toContain(ja.restored);
   await click(ja.cancel);
   expect(text()).toContain(ja.cancelled);
   await click(ja.close);
@@ -151,12 +163,47 @@ it('forces one failure, then waits for an explicit new verification after retry'
   expect(dispatch).toHaveBeenCalledTimes(2);
   await click(zh.retry);
   expect(text()).toContain(zh.lesson.subscribed);
+  expect(text()).toContain(zh.retryReady);
   const verify = button(zh.actions.subscribed).props.onClick;
-  await act(async () => { fail({ detail: 1 }); verify({ detail: 2 }); });
+  await act(async () => { fail({ detail: 1 }); });
   expect(dispatch).toHaveBeenCalledTimes(3);
   expect(failOnce).toHaveBeenCalledOnce();
-  await click(zh.actions.subscribed);
+  await act(async () => { verify({ detail: 2 }); verify({ detail: 3 }); });
+  expect(dispatch).toHaveBeenCalledTimes(4);
   expect(text()).toContain(zh.completed);
+});
+
+it('accepts a fast click on each new control but never auto-confirms the private step', async () => {
+  const { dispatch } = session(snapshot('open'), snapshot('open', 'waiting', 2), snapshot('workspace', 'active', 3),
+    snapshot('assistant', 'active', 4), snapshot('manual', 'active', 5), snapshot('configured', 'active', 6));
+  await mount();
+  const labels = [zh.actions.open, zh.enter, zh.actions.workspace, zh.actions.assistant];
+  for (const [index, label] of labels.entries()) {
+    const press = button(label).props.onClick;
+    await act(async () => { press({ detail: index + 1 }); press({ detail: index + 2 }); });
+    expect(dispatch).toHaveBeenCalledTimes(index + 2);
+  }
+  await act(async () => { button(zh.ack).props.onClick({ detail: 2 }); });
+  expect(text()).toContain(zh.ackSeparately);
+  expect(dispatch).toHaveBeenCalledTimes(5);
+  await click(zh.ack);
+  expect(text()).toContain(zh.result.configured);
+  expect(dispatch).toHaveBeenCalledTimes(6);
+});
+
+it('shows in-flight feedback and warns when the runtime returns an unchanged snapshot', async () => {
+  const initial = snapshot('workspace');
+  const { dispatch } = session(initial);
+  let finish!: (value: Snapshot) => void;
+  dispatch.mockReturnValueOnce(new Promise<Snapshot>((resolve) => { finish = resolve; }));
+  await mount();
+  await click(zh.actions.workspace);
+  expect(text()).toContain(zh.working);
+  expect(button(zh.actions.workspace).props.disabled).toBe(true);
+  await act(async () => { finish(initial); });
+  expect(text()).toContain(zh.actionError);
+  expect(text()).not.toContain(zh.result.assistant);
+  expect(button(zh.actions.workspace).props.disabled).toBe(false);
 });
 
 it('refreshes an expired request without automatically repeating the original action', async () => {

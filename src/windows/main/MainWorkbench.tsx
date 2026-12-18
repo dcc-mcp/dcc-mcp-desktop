@@ -53,6 +53,7 @@ import {
 } from '../../components/mobile/MobileBottomNav';
 import { MobileConversationBar } from '../../components/mobile/MobileConversationBar';
 import { UpdateReleaseModal } from '../../components/updater/UpdateReleaseModal';
+import { PracticeDialog } from '../../components/teaching/PracticeDialog';
 import { AnchoredMicroTourPopover } from '../../components/guidance/AnchoredMicroTourPopover';
 import { WorkbenchAvatar, selectWorkbenchAppearance, useWorkbenchAppearance } from '../../components/WorkbenchAvatar';
 import {
@@ -1512,6 +1513,7 @@ export default function MainWorkbench() {
         </Suspense>
       )}
       <AnchoredMicroTourPopover isEmbeddedDcc={host.isEmbeddedDcc} />
+      {isTauriRuntime() && <PracticeDialog />}
       <AgentBotBindingDrawer />
       <MuseGoalsDrawer />
       <WorkspaceFilePickerModal />
