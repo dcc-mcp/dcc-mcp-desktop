@@ -47,6 +47,7 @@ struct View {
     dirty: bool,
     right: bool,
     printed: bool,
+    fixture_banner: Option<&'static str>,
     paint_count: u64,
     cue_active: bool,
     started: Instant,
@@ -54,17 +55,18 @@ struct View {
 thread_local! {
     static UI:RefCell<View>=RefCell::new(View{
         marker:Marker::default(),pressed:None,redraw_marker:false,page:Page::waiting(),side:"window",offset:76,scale:1.,clicked:None,
-        active:false,shown:false,minimized:false,dirty:true,right:false,printed:false,paint_count:0,cue_active:false,started:Instant::now()
+        active:false,shown:false,minimized:false,dirty:true,right:false,printed:false,fixture_banner:None,paint_count:0,cue_active:false,started:Instant::now()
     });
 }
 fn trace(event: &str) {
     let elapsed = UI.with(|s| s.borrow().started.elapsed().as_millis());
-    if std::env::args_os()
-        .nth(1)
-        .as_deref()
-        .and_then(|v| v.to_str())
-        == Some("--native-coach-fixture")
-        && !diagnostics::enabled()
+    if matches!(
+        std::env::args_os()
+            .nth(1)
+            .as_deref()
+            .and_then(|v| v.to_str()),
+        Some("--native-coach-fixture" | "--native-coach-flow")
+    ) && !diagnostics::enabled()
     {
         println!("guide {event} elapsed_ms={elapsed}");
     }
@@ -370,6 +372,7 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 Canvas { dc, scale }.fixture(
                     (r.right as f64 / scale) as i32,
                     (r.bottom as f64 / scale) as i32,
+                    UI.with(|s| s.borrow().fixture_banner),
                 );
             }
             EndPaint(hwnd, &ps);
@@ -607,6 +610,10 @@ unsafe fn render_receipt(
                 let mut v = s.borrow_mut();
                 v.cue_active = false;
                 v.page = Page::step(1, Mode::Navigating);
+                if v.fixture_banner.is_some() {
+                    v.page.title = "智能机器人 · 测试".into();
+                    v.page.body = "仅检查指向与撤下，不点击。\n未连接真实账号。".into();
+                }
                 diagnostics::page(&v.page);
                 v.paint_count
             });
@@ -702,6 +709,14 @@ unsafe fn layout_fixture(host: HWND, own: HWND) -> Result<(), ()> {
         trace("fixture bubble hidden");
         return Ok(());
     }
+    let (p, rect) = fixture_geometry(host, right)?;
+    if position(own, p, Some(rect))? {
+        trace("fixture bubble displayed")
+    }
+    Ok(())
+}
+
+unsafe fn fixture_geometry(host: HWND, right: bool) -> Result<(Placement, Rect), ()> {
     let mut bounds = RECT::default();
     let mut point = POINT::default();
     if GetClientRect(host, &mut bounds) == 0 || ClientToScreen(host, &mut point) == 0 {
@@ -716,18 +731,87 @@ unsafe fn layout_fixture(host: HWND, own: HWND) -> Result<(), ()> {
         generation: None,
         scale,
     };
-    let w = px(128, scale);
-    let h = px(48, scale);
-    let rect = Rect {
-        x: p.x + if right { p.width * 4 / 5 } else { p.width / 5 } - w / 2,
-        y: p.y + (p.height - h) / 2,
-        width: w,
-        height: h,
+    // Match the exact logical-to-physical rounding of Canvas::fixture.
+    let width = (p.width as f64 / scale) as i32;
+    let height = (p.height as f64 / scale) as i32;
+    let cx = if right { width * 4 / 5 } else { width / 5 };
+    let cy = height / 2;
+    Ok((
+        p,
+        Rect {
+            x: p.x + px(cx - 64, scale),
+            y: p.y + px(cy - 24, scale),
+            width: px(cx + 64, scale) - px(cx - 64, scale),
+            height: px(cy + 24, scale) - px(cy - 24, scale),
+        },
+    ))
+}
+
+#[cfg(debug_assertions)]
+unsafe fn advance_fixture(
+    host: HWND,
+    own: HWND,
+    flow: &mut super::fixture_flow::Flow,
+) -> Result<bool, ()> {
+    use super::fixture_flow::State;
+    let active = UI.with(|s| {
+        let v = s.borrow();
+        v.shown && v.active && !v.minimized
+    });
+    let current = if active {
+        Some(fixture_geometry(host, true)?)
+    } else {
+        None
     };
-    if position(own, p, Some(rect))? {
-        trace("fixture bubble displayed");
+    let prior = flow.state;
+    let next = flow.tick(Instant::now(), current, |cue| {
+        let (frame, _) = current.ok_or(())?;
+        let before = Watch::after_request(&cue);
+        let handle = render_receipt(own, frame, cue).map_err(|_| ())?;
+        let visible = IsWindowVisible(own) != 0;
+        if (before == Watch::Visible) != visible {
+            return Err(());
+        }
+        Ok(handle)
+    })?;
+    if next != prior {
+        trace(match next {
+            State::Looking => "synthetic lookup concealed",
+            State::Painted => "synthetic arrow painted",
+            State::Private => "synthetic arrow withdrawn private pending",
+            State::Stopped => "synthetic host stopped",
+            State::Waiting => return Err(()),
+        });
+        if next == State::Painted {
+            flow.painted_at(Instant::now());
+        }
+        UI.with(|s| s.borrow_mut().fixture_banner = Some(next.label()));
+        InvalidateRect(host, null(), 0);
+        UpdateWindow(host);
     }
-    Ok(())
+    Ok(next == State::Stopped)
+}
+
+/// Only visible guidance depends on a metadata heartbeat. A clear command
+/// is deliberate suppression during observation, not a dropped heartbeat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Watch {
+    Concealed,
+    Visible,
+    Stale,
+}
+impl Watch {
+    fn after_request(cue: &super::native_surface::automatic::Cue) -> Self {
+        use super::native_surface::automatic::Cue;
+        if matches!(cue, Cue::Point(_) | Cue::Offer(..)) {
+            Self::Visible
+        } else {
+            Self::Concealed
+        }
+    }
+    fn timed_out(self, elapsed: Duration) -> bool {
+        self == Self::Visible && elapsed > Duration::from_millis(900)
+    }
 }
 
 pub(super) fn run(
@@ -750,6 +834,17 @@ pub(super) fn run(
                 v.page = Page::fixture()
             }
         });
+        #[cfg(debug_assertions)]
+        let mut flow = if fixture
+            && std::env::args_os().nth(1).as_deref()
+                == Some(std::ffi::OsStr::new("--native-coach-flow"))
+        {
+            let flow = super::fixture_flow::Flow::new(started)?;
+            UI.with(|s| s.borrow_mut().fixture_banner = Some(flow.state.label()));
+            Some(flow)
+        } else {
+            None
+        };
         register(CLASS, Some(bubble_proc), instance)?;
         let host = if fixture {
             register(TEST, Some(host_proc), instance)?;
@@ -816,7 +911,7 @@ pub(super) fn run(
         let mut proposal_error: Option<&'static str> = None;
         let mut expired_button = None;
         let mut last = Instant::now();
-        let mut stale = false;
+        let mut watch = Watch::Concealed;
         let mut closed = false;
         let mut last_press: Option<Instant> = None;
         let result = (|| -> Result<(), ()> {
@@ -841,7 +936,7 @@ pub(super) fn run(
                     v.marker.frame().map(|p| (p, v.marker.point()))
                 });
                 if let Some((p, mark)) = redraw {
-                    if attached && !stale && last.elapsed() <= Duration::from_millis(900) {
+                    if attached && watch == Watch::Visible && !watch.timed_out(last.elapsed()) {
                         position(own, p, mark)?;
                     }
                 }
@@ -851,6 +946,7 @@ pub(super) fn run(
                             // Remember only that this HWND has already gone.
                             // This cannot stand in for the provider's receipt.
                             expired_button = Some(active.hwnd());
+                            watch = Watch::Concealed;
                         }
                         proposal_error = Some(code);
                         proposal = None;
@@ -895,6 +991,13 @@ pub(super) fn run(
                     }
                 }
                 if fixture {
+                    #[cfg(debug_assertions)]
+                    if let Some(current) = flow.as_mut() {
+                        if advance_fixture(host, own, current)? {
+                            break;
+                        }
+                        continue;
+                    }
                     if UI.with(|s| s.borrow().dirty) {
                         layout_fixture(host, own)?
                     }
@@ -920,6 +1023,7 @@ pub(super) fn run(
                             let _ = reply.send(ready);
                         }
                         Update::Present(request) => {
+                            let requested = Watch::after_request(&request.cue);
                             let result = if !attached
                                 || owner != Some(request.owner)
                                 || selector.is_some()
@@ -977,7 +1081,11 @@ pub(super) fn run(
                                 }
                             };
                             last = Instant::now();
-                            stale = false;
+                            watch = if result.is_ok() {
+                                requested
+                            } else {
+                                Watch::Concealed
+                            };
                             let _ = request.reply.send(result);
                         }
                         Update::Select(prompt) => {
@@ -991,7 +1099,7 @@ pub(super) fn run(
                             discard_marker(own);
                             ShowWindow(own, SW_HIDE);
                             last = Instant::now();
-                            stale = false;
+                            watch = Watch::Visible;
                             selector = Some(super::selector::Overlay::show(prompt)?);
                         }
                         Update::Page(page) => {
@@ -1016,6 +1124,7 @@ pub(super) fn run(
                             {
                                 return Err(());
                             }
+                            watch = Watch::Concealed;
                             owner = Some(parent);
                             attached = true;
                         }
@@ -1025,10 +1134,10 @@ pub(super) fn run(
                                 active.abort()
                             }
                             last = Instant::now();
-                            if stale {
+                            if watch == Watch::Stale {
                                 diagnostics::record(Stage::Restored)
                             }
-                            stale = false;
+                            watch = Watch::Visible;
                             if attached {
                                 let point = UI.with(|s| {
                                     let mut v = s.borrow_mut();
@@ -1042,7 +1151,9 @@ pub(super) fn run(
                                 if point.is_some() {
                                     diagnostics::record(Stage::Marked)
                                 }
-                                position(own, p, rect.or(point))?;
+                                if !position(own, p, rect.or(point))? {
+                                    watch = Watch::Concealed;
+                                }
                             }
                         }
                         Update::Frame(None, _) => {
@@ -1053,12 +1164,12 @@ pub(super) fn run(
                             discard_marker(own);
                             diagnostics::record(Stage::Hidden);
                             ShowWindow(own, SW_HIDE);
-                            stale = true;
+                            watch = Watch::Stale;
                         }
                         Update::Heartbeat(p) => {
                             // Only a full new frame may re-show the bubble after selection.
                             // The provider must receive a clear, unobscured confirmed patch.
-                            if stale
+                            if watch == Watch::Stale
                                 && attached
                                 && selector.is_none()
                                 && proposal.is_none()
@@ -1073,8 +1184,11 @@ pub(super) fn run(
                                     diagnostics::record(Stage::Restored);
                                     diagnostics::page(&page);
                                 });
-                                position(own, p, None)?;
-                                stale = false;
+                                watch = if position(own, p, None)? {
+                                    Watch::Visible
+                                } else {
+                                    Watch::Concealed
+                                };
                             }
                             last = Instant::now();
                         }
@@ -1113,7 +1227,7 @@ pub(super) fn run(
                         }
                     }
                 }
-                if !closed && attached && !stale && last.elapsed() > Duration::from_millis(900) {
+                if !closed && attached && watch.timed_out(last.elapsed()) {
                     discard_marker(own);
                     diagnostics::record(Stage::Stale);
                     if proposal.take().is_some() {
@@ -1123,7 +1237,7 @@ pub(super) fn run(
                         active.abort()
                     }
                     ShowWindow(own, SW_HIDE);
-                    stale = true;
+                    watch = Watch::Stale;
                 }
             }
             Ok(())
@@ -1220,4 +1334,26 @@ fn automatic_prompt_cancel_is_never_a_proceed_command() {
         }
         v.page = page;
     });
+}
+
+#[test]
+fn deliberate_suppression_never_times_out_or_reappears_between_callbacks() {
+    use super::native_surface::automatic::Cue;
+    let wait = Duration::from_millis(1600);
+    for cue in [Cue::Clear, Cue::Withdraw(11), Cue::CloseOffer(12)] {
+        let state = Watch::after_request(&cue);
+        assert_eq!(state, Watch::Concealed);
+        assert!(!state.timed_out(wait));
+    }
+    let rect = Rect {
+        x: 50,
+        y: 20,
+        width: 140,
+        height: 45,
+    };
+    for cue in [Cue::Point(rect), Cue::Offer(rect, Instant::now() + wait)] {
+        let visible = Watch::after_request(&cue);
+        assert!(!visible.timed_out(Duration::from_millis(900)));
+        assert!(visible.timed_out(Duration::from_millis(901)));
+    }
 }

@@ -178,6 +178,21 @@ authorization denial, on a private page, or after an uncertain dispatch.
 `WaitingHuman` 等待本人配置，`AwaitingVerification` 表示尚未验证。只有使用本次新心跳回执才会出现 `Verified`。
 如果原本已经打开的客户端接管，后续验证结果显示在该客户端，控制台不跨进程传递状态。
 
+### 原生气泡交接回归
+
+在调试构建目录运行 `show-coach.cmd --fixture-flow`。该开关只创建本进程空白测试窗和小 C，
+不发现或连接企业微信，不接受外部目标、点击请求或真实验证事件。
+它先输出两个测试窗口的绑定，保持后台。按项目要求报告提供方、版本、PID 和两个 HWND，
+获得授权后仅激活本次自建宿主。合成定位会主动收起气泡 1.25 秒，
+随后用生产渲染器指向测试入口，显示约 3.3 秒以便核实，再收起并停留在独立课程的人工步骤。
+移动、失焦、最小化或绘制失败都会中止本轮检查。测试不会向任何控件投递操作。
+
+`Stale` 只表示已显示的指引连续 900 毫秒未收到窗口状态。
+`ClearedForLookup` 表示主动隐藏指引，定位期间不依赖持续刷新的提示窗。
+`AutoStarting`、`AutoBound`、`AutoObserving`、`AutoConfirmed`、
+`AutoPresenting`、`AutoOpening` 和 `AutoReleased` 区分授权、定位、呈现和释放。
+只保留固定枚举与单调耗时，不记录用户界面、窗口标识、坐标或实际提供方错误文本。
+
 ### 独立原生测试宿主
 
 运行 `scripts\onboarding\show-coach.cmd --fixture`。仅调试构建支持这个独立的本地窗口。
@@ -270,7 +285,7 @@ the product's native attachment, arrow, movement and lifetime. They do not test 
 Use the reviewed provider's `list --pid PID --via local` to identify the main Tauri
 window of this process. Confirm and report provider, version, PID and HWND first.
 The fixture waits up to 20 minutes for a one-use text file named
-`fixture-PID-HWND.ready` beside this build, containing `provider=dcc-cua runtime=1.31.0`.
+`fixture-PID-HWND.ready` beside this build, containing `provider=dcc-cua runtime=VERSION` with the exact version returned by the pinned manifest.
 The file synchronizes the operator and the fixture. It does not grant DCC-CUA access.
 Only the fixture's own main handle is eligible, and the provider must still approve
 its bounded window-state lease. Inspect or exercise the exact reported window using
@@ -278,11 +293,10 @@ the project route only. Close the fixture with its own close button when finishe
 
 ### Provider used by the native guide
 
-For automatic opening use [the reviewed DCC-CUA build](https://github.com/dcc-mcp/dcc-cua/blob/b76f1db4f17dfd06207bf43edf55123ec4f23a4e/docs/workbench-auto.md)
-with SHA-256 `6b7c73b89c3d52f28d6cc13f8d554e5750a373ead3e01f682c6874113db797e7` under
+For automatic opening use [the reviewed DCC-CUA 1.31.1 build](https://github.com/dcc-mcp/dcc-cua/blob/de4a3583a0f01680f7d8c2238050a5a5b465682f/docs/workbench-auto.md)
+with SHA-256 `41fa1ba420cebf9b5b5d8cacc6551eb8ee4234bcf8bf1c8f96f173f9959e1bb6` under
 `guide-provider/dcc-cua.exe` beside the desktop executable. Verify the digest
-and the live manifest before starting. All earlier builds lack at least one
-capability required for the automatic confirmation path.
+and the live manifest before starting. The previous 1.31.0 build does not include the revised visible client geometry checks and diagnostics.
 
 The earlier [DCC-CUA 1.31.0 region build](https://github.com/dcc-mcp/dcc-cua/tree/858688524f50e8219a7e716f71d7b929b04da66a) has SHA-256
 bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97. Place it under

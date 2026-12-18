@@ -15,6 +15,31 @@ pub(crate) enum Stage {
     Workspace,
     Bot,
     Locating,
+    EnterRequested,
+    EnterConfirmed,
+    FrameChecking,
+    FrameConfirmed,
+    FrameGeometryChanged,
+    FrameGenerationChanged,
+    ForegroundLost,
+    AutoStarting,
+    AutoStartFailed,
+    AutoBound,
+    AutoBindingMismatch,
+    AutoObserving,
+    AutoObservationFailed,
+    AutoObserved,
+    AutoConfirming,
+    AutoConfirmFailed,
+    AutoConfirmed,
+    AutoPresenting,
+    AutoPresentationFailed,
+    AutoOpening,
+    AutoOpenFailed,
+    AutoReleased,
+    ClearedForLookup,
+    ArrowInvalidated,
+    TargetUnavailable,
     Navigation,
     PendingConsent,
     CuePainted,
@@ -27,6 +52,14 @@ pub(crate) enum Stage {
     RegionRefused,
     OcrUnavailable,
     AutoWorkbench,
+    ShellGeometry,
+    RootStructure,
+    StartupFailed,
+    ProtectionUnavailable,
+    ProtocolMismatch,
+    TransportFailed,
+    ProviderGeometryChanged,
+    ProviderFocusLost,
     AutoArea,
     AutoCards,
     AutoAccessibility,
@@ -75,6 +108,14 @@ impl Stage {
             "autoExpired" => Self::AutoExpired,
             "cueUnavailable" => Self::CueUnavailable,
             "autoWorkbench" => Self::AutoWorkbench,
+            "autoShellGeometry" => Self::ShellGeometry,
+            "autoRootStructure" => Self::RootStructure,
+            "protection" => Self::ProtectionUnavailable,
+            "protocol" => Self::ProtocolMismatch,
+            "transport" => Self::TransportFailed,
+            "grantFailed" => Self::StartupFailed,
+            "autoGeometryChanged" => Self::ProviderGeometryChanged,
+            "autoFocusLost" => Self::ProviderFocusLost,
             "autoArea" => Self::AutoArea,
             "autoCards" => Self::AutoCards,
             "autoAccessibility" => Self::AutoAccessibility,
@@ -92,7 +133,9 @@ impl Stage {
             "denied" => Self::AuthorizationDenied,
             "grantTimeout" | "navigationTimeout" => Self::Timeout,
             "profileMismatch" => Self::ProfileMismatch,
-            "changed" | "targetUnavailable" => Self::TargetChanged,
+            "changed" => Self::TargetChanged,
+            "targetUnavailable" => Self::TargetUnavailable,
+            "focus" => Self::ForegroundLost,
             "interrupted" => Self::Cancelled,
             "expired" => Self::Expired,
             "cleanup" => Self::CleanupUnconfirmed,
@@ -183,7 +226,7 @@ pub(super) fn page(page: &Page) {
         Mode::Unknown => Stage::OutcomeUnknown,
         Mode::Matched => Stage::HintOnly,
         Mode::Missing => Stage::Missing,
-        Mode::Stale => Stage::Stale,
+        Mode::Stale => Stage::ArrowInvalidated,
         Mode::Return => Stage::WaitingHuman,
         _ => return,
     };
@@ -205,5 +248,15 @@ mod tests {
         assert_eq!(Stage::failure("regionRefused"), Stage::RegionRefused);
         assert_eq!(Stage::failure("ocrUnavailable"), Stage::OcrUnavailable);
         assert_ne!(Stage::Dispatched, Stage::Verified);
+        assert_ne!(Stage::failure("grantFailed"), Stage::failure("denied"));
+        assert_ne!(
+            Stage::failure("changed"),
+            Stage::failure("targetUnavailable")
+        );
+        assert_ne!(
+            Stage::failure("autoGeometryChanged"),
+            Stage::failure("autoShellGeometry")
+        );
+        assert_ne!(Stage::failure("focus"), Stage::failure("autoFocusLost"));
     }
 }

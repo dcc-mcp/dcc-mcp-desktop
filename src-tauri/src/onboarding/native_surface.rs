@@ -41,6 +41,7 @@ pub struct GuideTarget {
 // a step change, and a failed stop drops the process instead of caching it.
 struct Provider {
     binary: PathBuf,
+    local_route: bool,
     _image: Option<std::fs::File>,
     connection: tokio::sync::Mutex<Option<Connection>>,
 }
@@ -232,19 +233,21 @@ fn runtime_path() -> Result<(Arc<Provider>, &'static str)> {
         let Ok(digest) = file_digest(&mut file) else {
             continue;
         };
-        let version = match digest.as_str() {
-            "6b7c73b89c3d52f28d6cc13f8d554e5750a373ead3e01f682c6874113db797e7" => "1.31.0",
-            "bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97" => "1.31.0",
-            "4583055ef957463d4c7eab0dee14c75854bed9031e5dd489c58e498dc90a6c79" => "1.31.0",
-            "4f51f1e80647c6096c354cfff92ab4350cf0a9a50825824bc0b9219b47d6da3f" => "1.31.0",
-            "5f40af0c60a28ccf81ee60748ebd2d612d020ee521e2074e58ab14f0f01e3881" => "1.31.0",
-            "b080b891d741ae90e827635026e9f6c1814ff3099450fa61e0f708a7b0a48da9" => "1.31.0",
-            "fa74a90bdb9a84e6c2d662698a7e2c453c296d113ad0c70a116b890c323af779" => "1.30.1",
-            "3dce95b07d4154ef5904b92b1561a9c8ebd3cea44870ec3ce4e9639e685ae9eb" => "1.29.0",
+        let (version, local_route) = match digest.as_str() {
+            "41fa1ba420cebf9b5b5d8cacc6551eb8ee4234bcf8bf1c8f96f173f9959e1bb6" => ("1.31.1", true),
+            "6b7c73b89c3d52f28d6cc13f8d554e5750a373ead3e01f682c6874113db797e7" => ("1.31.0", true),
+            "bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97" => ("1.31.0", true),
+            "4583055ef957463d4c7eab0dee14c75854bed9031e5dd489c58e498dc90a6c79" => ("1.31.0", true),
+            "4f51f1e80647c6096c354cfff92ab4350cf0a9a50825824bc0b9219b47d6da3f" => ("1.31.0", true),
+            "5f40af0c60a28ccf81ee60748ebd2d612d020ee521e2074e58ab14f0f01e3881" => ("1.31.0", true),
+            "b080b891d741ae90e827635026e9f6c1814ff3099450fa61e0f708a7b0a48da9" => ("1.31.0", true),
+            "fa74a90bdb9a84e6c2d662698a7e2c453c296d113ad0c70a116b890c323af779" => ("1.30.1", false),
+            "3dce95b07d4154ef5904b92b1561a9c8ebd3cea44870ec3ce4e9639e685ae9eb" => ("1.29.0", false),
             _ => continue,
         };
         let provider = Provider {
             binary: path,
+            local_route,
             _image: Some(file),
             connection: tokio::sync::Mutex::new(None),
         };
@@ -277,6 +280,37 @@ async fn output(path: &Path, args: &[&str]) -> Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
+fn guide_capability(manifest: &Value, runtime: &str, local_route: bool) -> Result<bool> {
+    if manifest["version"] != runtime || manifest["name"] != "dcc-cua" {
+        return Err("runtimeMissing");
+    }
+    let exact = manifest["host"]["capabilities"]
+        .as_array()
+        .is_some_and(|list| list.iter().any(|item| item == "guide_target_v1"));
+    // Never fall back to a different Host when a pinned local artifact is incomplete.
+    if local_route && !exact {
+        return Err("runtimeMissing");
+    }
+    Ok(local_route && exact)
+}
+
+#[test]
+fn local_transport_requires_a_matching_pin_and_manifest_not_a_specific_patch() {
+    let manifest =
+        json!({"name":"dcc-cua","version":"1.31.1","host":{"capabilities":["guide_target_v1"]}});
+    assert_eq!(guide_capability(&manifest, "1.31.1", true), Ok(true));
+    assert_eq!(
+        guide_capability(&manifest, "1.31.0", true),
+        Err("runtimeMissing")
+    );
+    let bare = json!({"name":"dcc-cua","version":"1.31.1","host":{"capabilities":[]}});
+    assert_eq!(
+        guide_capability(&bare, "1.31.1", true),
+        Err("runtimeMissing")
+    );
+    assert_eq!(guide_capability(&manifest, "1.31.1", false), Ok(false));
+}
+
 pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
     let (provider, runtime) = tokio::task::spawn_blocking(runtime_path)
         .await
@@ -284,7 +318,7 @@ pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
     crate::startup_milestone("guide provider verified");
     let binary = &provider.binary;
     let (metadata, local_windows) = tokio::try_join!(output(binary, &["manifest"]), async {
-        if runtime == "1.31.0" {
+        if provider.local_route {
             output(
                 binary,
                 &["list", "--app", spec.executable, "--via", "local"],
@@ -296,17 +330,9 @@ pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
         }
     })?;
     let manifest: Value = serde_json::from_slice(&metadata).map_err(|_| "cua")?;
-    if manifest["version"] != runtime || manifest["name"] != "dcc-cua" {
-        return Err("runtimeMissing");
-    }
-    let guide_target = manifest
-        .pointer("/host/capabilities")
-        .and_then(Value::as_array)
-        .is_some_and(|items| items.iter().any(|item| item == "guide_target_v1"));
-    if runtime == "1.31.0" && !guide_target {
-        return Err("runtimeMissing");
-    }
-    let navigation = spec.navigation_profile.is_some()
+    let guide_target = guide_capability(&manifest, runtime, provider.local_route)?;
+    let navigation = guide_target
+        && spec.navigation_profile.is_some()
         && manifest
             .pointer("/host/capabilities")
             .and_then(Value::as_array)
@@ -378,9 +404,7 @@ pub(super) async fn local_fixture(hwnd: u64) -> Result<NativeTarget> {
         .map_err(|_| "cua")??;
     let manifest: Value = serde_json::from_slice(&output(&provider.binary, &["manifest"]).await?)
         .map_err(|_| "protocol")?;
-    if runtime != "1.31.0"
-        || manifest["version"] != runtime
-        || manifest["name"] != "dcc-cua"
+    if !guide_capability(&manifest, runtime, provider.local_route)?
         || !manifest["host"]["capabilities"]
             .as_array()
             .is_some_and(|v| v.iter().any(|i| i == "scoped_navigation_hints_v1"))
@@ -954,6 +978,10 @@ fn frame(state: &Value, initial: Placement) -> Result<Option<Placement>> {
     let generation: [u8; 32] =
         Sha256::digest(state["native_instance"].to_string().as_bytes()).into();
     if !state["native_instance"].is_object() || Some(generation) != initial.generation {
+        #[cfg(windows)]
+        super::live::native_coach::diagnostics::record(
+            super::live::native_coach::diagnostics::Stage::FrameGenerationChanged,
+        );
         return Err("changed");
     }
     if state["minimized"] != false || state["foreground"] != true || state["visible"] != true {
@@ -1330,6 +1358,7 @@ impl NativeTarget {
             workbench_auto_consent: false,
             provider: Arc::new(Provider {
                 binary: PathBuf::new(),
+                local_route: true,
                 _image: None,
                 connection: tokio::sync::Mutex::new(None),
             }),
@@ -1369,7 +1398,7 @@ async fn verify_installed_surface_metadata() {
         targets: &[],
     };
     let target = discover(&spec).await.expect("metadata discovery");
-    assert!(target.guide_target && target.runtime == "1.31.0");
+    assert!(target.guide_target && target.provider.local_route);
     assert!(target.pid > 0 && target.hwnd > 0 && target.birth > 0);
     let next = discover(&spec).await.unwrap();
     assert_eq!(

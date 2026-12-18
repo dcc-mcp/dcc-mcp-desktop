@@ -108,6 +108,10 @@ pub(super) fn decode(mut message: Value, seq: u32, starting: bool, lookup: bool)
         Some("unavailable") if data["reason"].is_string() => {
             return Err(match data["reason"].as_str() {
                 Some("target" | "modal") => "autoTarget",
+                Some("shell_geometry") => "autoShellGeometry",
+                Some("geometry_changed") => "autoGeometryChanged",
+                Some("focus_lost") => "autoFocusLost",
+                Some("occluded") => "autoOccluded",
                 Some("stale") => "autoExpired",
                 Some("interrupted") => "interrupted",
                 Some("desktop_unavailable" | "overlay_exclusion") => "protection",
@@ -123,6 +127,12 @@ pub(super) fn decode(mut message: Value, seq: u32, starting: bool, lookup: bool)
         Some("region_refused") => return Err("regionRefused"),
         Some("auto_refused") => {
             return Err(match data["reason"].as_str() {
+                Some("shell_geometry") => "autoShellGeometry",
+                Some("geometry_changed") => "autoGeometryChanged",
+                Some("focus_lost") => "autoFocusLost",
+                Some("authorization") => "denied",
+                Some("root_structure") => "autoRootStructure",
+                Some("overlay_exclusion") => "protection",
                 Some("workbench_unverified") => "autoWorkbench",
                 Some("area_unverified") => "autoArea",
                 Some("cards_unverified") => "autoCards",
@@ -315,6 +325,12 @@ fn region_errors_retain_their_closed_distinctions() {
 #[test]
 fn auto_refusal_projects_only_documented_reason_codes() {
     for (reason, code) in [
+        ("root_structure", "autoRootStructure"),
+        ("overlay_exclusion", "protection"),
+        ("shell_geometry", "autoShellGeometry"),
+        ("geometry_changed", "autoGeometryChanged"),
+        ("focus_lost", "autoFocusLost"),
+        ("authorization", "denied"),
         ("workbench_unverified", "autoWorkbench"),
         ("area_unverified", "autoArea"),
         ("cards_unverified", "autoCards"),

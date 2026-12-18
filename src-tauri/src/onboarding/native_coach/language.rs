@@ -233,6 +233,9 @@ impl Page {
                 "A guide is already in progress.\nFinish or close it first.",
                 "進行中の案内があります。\n先に終了してください。",
             ),
+            "autoShellGeometry"=>tr("无法核对工作台与窗口边框，已停止。","Workbench bounds do not align.","枠とウィンドウの位置を確認できません。"),
+            "autoGeometryChanged"=>tr("窗口位置或缩放已变，已停止。","Window size or position changed.","ウィンドウの位置や倍率が変わりました。"),
+            "autoFocusLost"=>tr("工作台已离开前台，已停止。","Workbench lost focus. Stopped.","作業画面が非アクティブになりました。"),
             "autoWorkbench" => tr(
                 "尚未确认工作台处于选中状态。\n请保持应用列表可见，未点击。",
                 "Workbench is not verified as active.\nShow the app list. No click sent.",

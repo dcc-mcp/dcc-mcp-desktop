@@ -164,6 +164,19 @@ class PreviewTests(unittest.TestCase):
                           "if not defined DCC_BUDDY_PREVIEW_DIR", "workbench_region_locate"):
             self.assertNotIn(forbidden, script)
 
+    def test_diagnostic_switch_preserves_the_launcher_directory(self):
+        for name in ("show-coach.cmd", "continue-bot.cmd", "open-smart-bot.cmd"):
+            script=(launch.HERE / name).read_text(encoding="utf-8")
+            self.assertIn("shift /1",script)
+            self.assertNotIn("  shift\n",script)
+
+    def test_native_rehearsal_is_a_separate_no_target_switch(self):
+        script = (launch.HERE / "show-coach.cmd").read_text(encoding="utf-8")
+        self.assertIn('if /i "%~1"=="--fixture-flow" goto flow', script)
+        self.assertIn(':flow\n"%CLIENT%" --native-coach-flow\ngoto done', script)
+        self.assertNotIn("1.31.0", script)
+        self.assertNotIn("1.31.1", script)
+
     def test_both_shell_launchers_forward_the_entire_binding(self):
         for script, mode in (("start-live.cmd", "--live"), ("start-navigation.cmd", "--live-preview")):
             wrapper = (launch.HERE / script).read_text(encoding="utf-8")

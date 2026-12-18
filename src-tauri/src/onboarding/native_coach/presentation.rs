@@ -98,6 +98,11 @@ fn visible_interval(
         return Err("interrupted");
     }
     if current != Some(initial) {
+        diagnostics::record(if current.is_some() {
+            Stage::FrameGeometryChanged
+        } else {
+            Stage::ForegroundLost
+        });
         return Err("changed");
     }
     Ok(elapsed >= MIN_VISIBLE)
@@ -156,10 +161,13 @@ pub(super) async fn present(
         .await?;
         complete?;
         return Ok(handle);
-    } else if matches!(cue, Cue::Clear | Cue::Point(_) | Cue::Offer(..))
-        && native_surface::authoritative(&SURFACE, target, frame).await? != frame
-    {
-        return Err("changed");
+    } else if matches!(cue, Cue::Point(_) | Cue::Offer(..)) {
+        diagnostics::record(Stage::FrameChecking);
+        if native_surface::authoritative(&SURFACE, target, frame).await? != frame {
+            diagnostics::record(Stage::FrameGeometryChanged);
+            return Err("changed");
+        }
+        diagnostics::record(Stage::FrameConfirmed);
     }
     if matches!(cue, Cue::Withdraw(_)) {
         diagnostics::record(Stage::CueProven)
@@ -169,7 +177,8 @@ pub(super) async fn present(
         Cue::Point(_) => diagnostics::record(Stage::CuePainted),
         Cue::Withdraw(_) => diagnostics::record(Stage::CueWithdrawn),
         Cue::Offer(..) => diagnostics::record(Stage::PendingConsent),
-        Cue::Clear | Cue::Hold(_) | Cue::CloseOffer(_) | Cue::AwaitOffer(..) => {}
+        Cue::Clear => diagnostics::record(Stage::ClearedForLookup),
+        Cue::Hold(_) | Cue::CloseOffer(_) | Cue::AwaitOffer(..) => {}
     }
     Ok(hwnd)
 }

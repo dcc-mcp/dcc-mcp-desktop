@@ -75,12 +75,26 @@ impl Driver<'_> {
         start.validate(target, automatic)?;
         send(Update::Bind(target.hwnd))?;
         send(Update::Page(Page::step(start.index(), Mode::Tracking)))?;
-        send(Update::Frame(Some(initial), None))?;
-        // An inventory rectangle can include the DWM frame. Obtain authoritative
-        // visible bounds before aligning any reference, not a pixel tolerance.
-        if initial.generation.is_none() {
-            initial = native_surface::authoritative(&SURFACE, target, initial).await?;
+        let automatic_bot = automatic && start == StartAt::Bot;
+        if !automatic_bot {
             send(Update::Frame(Some(initial), None))?;
+        }
+        // Do the first generation-bound check before opening the automatic
+        // task. Bind already hid the bootstrap UI. There is no target yet and
+        // no reason to subscribe to a second grant while starting the first.
+        if initial.generation.is_none() || automatic_bot {
+            use super::diagnostics::{record, Stage};
+            record(Stage::FrameChecking);
+            let current = native_surface::authoritative(&SURFACE, target, initial).await?;
+            if initial.generation.is_some() && current != initial {
+                record(Stage::FrameGeometryChanged);
+                return Err("changed");
+            }
+            initial = current;
+            record(Stage::FrameConfirmed);
+            if !automatic_bot {
+                send(Update::Frame(Some(initial), None))?;
+            }
         }
         let mut step = start.index();
         let mut pending_workspace = start == StartAt::Bot;
@@ -88,7 +102,7 @@ impl Driver<'_> {
         let mut locate = !automatic;
         let mut sent = false;
         let mut area_mode = Mode::AreaMissing;
-        if automatic && start == StartAt::Bot {
+        if automatic_bot {
             use native_surface::automatic::{self, Outcome};
             let result = automatic::open(&SURFACE, target, initial, stop, |cue| {
                 super::presentation::present(events, target, initial, stop, cue)

@@ -3,6 +3,7 @@
 use super::{
     Connection, DccCuaSurfaceAdapter, NativeTarget, NavigationWire, Placement, Rect, Result,
 };
+use crate::onboarding::live::native_coach::diagnostics::{record, Stage};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::{
@@ -164,6 +165,7 @@ where
     let response_deadline = deadline + Duration::from_secs(10);
     let waiting = display(Cue::AwaitOffer(hwnd, response_deadline, done.clone()));
     let confirm = async {
+        record(Stage::AutoConfirming);
         let response = match active(stop, deadline) {
             Ok(()) => {
                 wire.request(json!({"task_id":id,"method":"workbench_auto_confirm",
@@ -172,6 +174,9 @@ where
             }
             Err(code) => Err(code),
         };
+        if !response.as_ref().is_ok_and(|data| data["ok"] == true) {
+            record(Stage::AutoConfirmFailed);
+        }
         done.store(true, Ordering::Release);
         response
     };
@@ -197,6 +202,7 @@ where
     if !super::region::inside(area, rect) {
         return Err("autoArea");
     }
+    record(Stage::AutoConfirmed);
     Ok(hit)
 }
 
@@ -223,9 +229,17 @@ where
     if cue == 0 || stop.load(Ordering::Acquire) {
         return Err("interrupted");
     }
+    record(Stage::AutoObserving);
     let observation = wire
         .request(json!({"task_id":id,"method":"workbench_auto_observe","params":{}}))
         .await;
+    record(
+        if observation.as_ref().is_ok_and(|data| data["ok"] == true) {
+            Stage::AutoObserved
+        } else {
+            Stage::AutoObservationFailed
+        },
+    );
     let result = match observation {
         Ok(plan) if plan["status"] == "confirmation_required" => {
             if !supports_consent {
@@ -280,6 +294,7 @@ where
     // The provider checks its own presenter twice. Run those checks during
     // one visible interval, using a distinct, warmed state-only connection to
     // monitor focus. Await both paths, including cleanup on a negative result.
+    record(Stage::AutoPresenting);
     let visible = Instant::now();
     if expires.saturating_duration_since(visible) <= MIN_VISIBLE {
         return Err("autoExpired");
@@ -289,6 +304,9 @@ where
             "params":{"target_ref":target_ref,"cue_hwnd":cue}})),
         display(Cue::Hold(cue))
     );
+    if held.is_err() || proof.is_err() {
+        record(Stage::AutoPresentationFailed)
+    }
     let held = held?;
     let proof = proof?;
     if proof["ok"] != true
@@ -314,10 +332,14 @@ where
         return Err("cueUnavailable");
     }
     active(stop, expires)?;
+    record(Stage::AutoOpening);
     let reply = wire
         .request(json!({"task_id":id,"method":"workbench_auto_open",
         "params":{"target_ref":target_ref,"presentation_ref":presentation}}))
         .await;
+    if reply.is_err() {
+        record(Stage::AutoOpenFailed)
+    }
     match reply {
         Ok(v) if v["ok"] == true && v["status"] == "dispatched" => Ok(Outcome::Dispatched),
         // Only closed, explicit pre-dispatch refusals can be reported as
@@ -349,10 +371,15 @@ where
     {
         return Err("changed");
     }
+    record(Stage::AutoStarting);
     let mut conn = Connection::new(target)?;
-    let grant = conn.call("start_task", args).await?;
+    let grant = conn
+        .call("start_task", args)
+        .await
+        .inspect_err(|_| record(Stage::AutoStartFailed))?;
     let id = token(&grant, "task_id")?;
     let result = if super::bound(&grant, target) {
+        record(Stage::AutoBound);
         sequence(
             &mut conn,
             id,
@@ -363,9 +390,11 @@ where
         )
         .await
     } else {
+        record(Stage::AutoBindingMismatch);
         Err("changed")
     };
     super::release(&mut conn, id).await?;
+    record(Stage::AutoReleased);
     result
 }
 

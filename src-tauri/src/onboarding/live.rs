@@ -673,7 +673,7 @@ async fn attach_fixture<R: tauri::Runtime>(
     if std::fs::read_to_string(&gate)
         .map_err(|_| "changed")?
         .trim()
-        != "provider=dcc-cua runtime=1.31.0"
+        != format!("provider=dcc-cua runtime={}", target.runtime)
         || window.hwnd().map_err(|_| "changed")?.0 as usize as u64 != hwnd
     {
         return Err("changed");

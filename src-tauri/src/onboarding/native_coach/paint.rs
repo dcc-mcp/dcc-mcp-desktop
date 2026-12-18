@@ -245,7 +245,7 @@ impl Canvas {
         }
     }
 
-    pub(super) fn fixture(&self, w: i32, h: i32) {
+    pub(super) fn fixture(&self, w: i32, h: i32, banner: Option<&str>) {
         self.block([0, 0, w + 1, h + 1], CANVAS, 0);
         self.label(
             [22, 18, w - 20, 50],
@@ -257,7 +257,7 @@ impl Canvas {
         );
         self.label(
             [22, 54, w - 20, 80],
-            "独立空白宿主   /   模拟位置   /   未连接企业微信",
+            banner.unwrap_or("独立空白宿主   /   模拟位置   /   未连接企业微信"),
             14,
             400,
             SECONDARY,

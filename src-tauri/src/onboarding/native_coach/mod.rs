@@ -17,6 +17,8 @@ use std::{
 mod consent;
 pub(crate) mod diagnostics;
 mod driver;
+#[cfg(debug_assertions)]
+mod fixture_flow;
 mod language;
 mod marker;
 mod paint;
@@ -97,7 +99,7 @@ pub fn run_if_requested() -> bool {
     let mut args = std::env::args_os().skip(1);
     let fixture = match args.next().as_deref().and_then(|s| s.to_str()) {
         Some("--show-coach") => false,
-        Some("--native-coach-fixture") if cfg!(debug_assertions) => true,
+        Some("--native-coach-fixture" | "--native-coach-flow") if cfg!(debug_assertions) => true,
         _ => return false,
     };
     let locale = args
@@ -305,7 +307,9 @@ async fn guide(
     }
     tx.send(Update::Page(Page::step(start.index(), Mode::Tracking)))
         .map_err(|_| "changed")?;
+    diagnostics::record(diagnostics::Stage::EnterRequested);
     let placement = native_surface::enter(&SURFACE, &target, true, cancel).await?;
+    diagnostics::record(diagnostics::Stage::EnterConfirmed);
     attempt.arrived()?;
     driver::Driver {
         target: &target,
