@@ -27,6 +27,7 @@ import {
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RightTab } from '../../types/workbench';
 import { RichMarkdown } from '../RichMarkdown';
+import { DurableHandoffList } from '../handoffs/DurableHandoffList';
 
 const ZH_SUBAGENT_LABELS: Partial<AgentSubagentPaneLabels> = {
   operatorName: '操作者',
@@ -181,6 +182,19 @@ export function SubagentSessionSplitSurface({ tab }: { tab: RightTab }) {
       data-testid={`subagent-split-surface-${sessionId}`}
       className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]"
     >
+      {parentSessionId && (
+        <div className="shrink-0 px-3 pt-2">
+          <DurableHandoffList
+            sessionId={parentSessionId}
+            includeCrossHost
+            compact
+            onCopySnapshotDigest={(digest) => {
+              void navigator.clipboard?.writeText(digest).catch(() => undefined);
+              showToast(`Copied snapshot digest ${digest.slice(0, 8)}`);
+            }}
+          />
+        </div>
+      )}
       <AgentSubagentSessionPane
         worker={worker}
         messages={mappedMessages}

@@ -1128,5 +1128,30 @@
       "dailyTimeTitle": "Default daily briefing time",
       "dailyTimeDesc": "Preferred local time used when creating a suggested daily summary automation."
     }
+  },
+  "handoffs": {
+    "sectionAria": "Delegated and cross-host handoff status",
+    "heading": "Handoffs & Delegated Work",
+    "activeCount": "{{count}} active",
+    "refresh": "Refresh handoff status",
+    "readOnlyRef": "Read-only ref",
+    "openResult": "Result",
+    "copyDigestTitle": "Copy read-only snapshot SHA-256",
+    "digestCopied": "Copied read-only snapshot digest",
+    "showHistory": "Trace ({{count}})",
+    "hideHistory": "Hide trace",
+    "deliveredNotExecutedHint": "Inbox delivery receipt only — target host has not executed or modified its scene.",
+    "grantInvalidHint": "Backing instance grant expired or was revoked before target completion.",
+    "status": {
+      "queued": "Queued",
+      "deliveredToInbox": "Delivered to inbox · awaiting target",
+      "running": "Running",
+      "waitingForInput": "Waiting for input",
+      "completed": "Completed by target",
+      "failed": "Failed",
+      "expired": "Grant expired",
+      "revoked": "Grant revoked",
+      "cancelled": "Cancelled"
+    }
   }
 }

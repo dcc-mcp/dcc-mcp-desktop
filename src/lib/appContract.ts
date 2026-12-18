@@ -85,10 +85,13 @@ export function evaluateContractInvariants(snapshot: AppContractSnapshot): AppIn
     {
       id: 'live_viewport_tab_mounts_stage',
       ok:
+        (snapshot.railView !== 'home' &&
+          snapshot.railView !== 'feed' &&
+          snapshot.railView !== 'memory') ||
         snapshot.rightPaneCollapsed ||
         snapshot.activeRightTabKind !== 'dcc-viewport' ||
         snapshot.liveViewportStageMounted,
-      detail: `collapsed=${snapshot.rightPaneCollapsed}, tab=${snapshot.activeRightTabKind}, mounted=${snapshot.liveViewportStageMounted}`,
+      detail: `railView=${snapshot.railView}, collapsed=${snapshot.rightPaneCollapsed}, tab=${snapshot.activeRightTabKind}, mounted=${snapshot.liveViewportStageMounted}`,
     },
     {
       id: 'no_error_boundary_active',

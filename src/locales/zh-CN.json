@@ -1128,5 +1128,30 @@
       "dailyTimeTitle": "每日定时总结默认时间",
       "dailyTimeDesc": "当个人助理建议创建每日自动通知或巡检任务时，默认使用的触发时间。"
     }
+  },
+  "handoffs": {
+    "sectionAria": "委派任务与跨宿主交接状态",
+    "heading": "任务委派与跨宿主交接",
+    "activeCount": "{{count}} 进行中",
+    "refresh": "刷新交接状态",
+    "readOnlyRef": "只读引用",
+    "openResult": "查看结果",
+    "copyDigestTitle": "复制只读快照 SHA-256 摘要",
+    "digestCopied": "已复制只读快照摘要",
+    "showHistory": "状态轨迹 ({{count}})",
+    "hideHistory": "收起轨迹",
+    "deliveredNotExecutedHint": "仅证明已投递至目标收件箱，不代表目标宿主已执行或修改场景。",
+    "grantInvalidHint": "底层实例授权在目标完成前已过期或被吊销，不会按成功处理。",
+    "status": {
+      "queued": "排队中",
+      "deliveredToInbox": "已投递至收件箱 · 待目标处理",
+      "running": "执行中",
+      "waitingForInput": "等待输入",
+      "completed": "目标已完成",
+      "failed": "执行失败",
+      "expired": "授权已过期",
+      "revoked": "授权已吊销",
+      "cancelled": "已取消"
+    }
   }
 }

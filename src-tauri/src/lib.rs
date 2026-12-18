@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 pub mod app_migration;
 #[cfg(windows)]
 pub mod embedded_assistant;
+pub mod handoff_ledger;
 pub mod project_folder;
 pub mod voice;
 

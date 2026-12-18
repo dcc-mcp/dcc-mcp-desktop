@@ -91,6 +91,7 @@ import {
 import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { HybridComposer } from './HybridComposer';
 import { ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
+import { DurableHandoffList } from '../../components/handoffs/DurableHandoffList';
 import { SubagentsHeaderControl } from '../../components/subagents/SubagentSessionSplitSurface';
 import {
   ThreadIssueHeaderPill,
@@ -1144,6 +1145,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     createNewThread,
     togglePinThread,
     openArtifactTab,
+    openSessionTab,
     sendPrompt,
     startFreshSession,
     syncPersonalTimeline,
@@ -1959,6 +1961,25 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             chatSkin === 'compact-td' ? 'space-y-4' : 'space-y-6'
           }`}
         >
+          <DurableHandoffList
+            sessionId={activeThread?.cuemeshSessionId ?? null}
+            includeCrossHost
+            onOpenSubagentResult={(rec) => {
+              if (rec.resultRef?.sessionId) {
+                openSessionTab({
+                  sessionId: rec.resultRef.sessionId,
+                  parentSessionId: rec.resultRef.parentSessionId || activeThread?.cuemeshSessionId || '',
+                  agentId: rec.targetAgentId || 'subagent',
+                  title: rec.targetLabel,
+                  label: rec.targetLabel,
+                });
+              }
+            }}
+            onCopySnapshotDigest={(digest) => {
+              void navigator.clipboard?.writeText(digest).catch(() => undefined);
+              showToast(t('handoffs.digestCopied', 'Copied read-only snapshot digest'));
+            }}
+          />
           {activeThread?.cuemeshSessionId === 'personal_voxy-lead' && (personalHasMore || (personalEpisodes?.length ?? 0) > 0) && (
             <div className="flex flex-col items-center gap-2 pb-1">
               {personalHasMore && (

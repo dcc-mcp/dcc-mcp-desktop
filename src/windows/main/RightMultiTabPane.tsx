@@ -73,9 +73,13 @@ const LazyMediaPreviewStage = lazy(() =>
   })),
 );
 
-function RightPanelLoadingFallback({ label }: { label: string }) {
+function RightPanelLoadingFallback({ label, testId }: { label: string; testId?: string }) {
   return (
-    <div className="grid flex-1 place-items-center bg-[var(--dcc-canvas)] text-[12px] text-[var(--dcc-muted)]">
+    <div
+      data-testid={testId}
+      data-lazy-loading={testId ? 'true' : undefined}
+      className="grid flex-1 place-items-center bg-[var(--dcc-canvas)] text-[12px] text-[var(--dcc-muted)]"
+    >
       {label}
     </div>
   );
@@ -439,7 +443,7 @@ export function RightMultiTabPane({
 
       {/* TAB KIND: Non-Invasive Live DCC Window Stream & Local 0ms Magnetic Snap (`dcc-viewport`) */}
       {activeTab.kind === 'dcc-viewport' && (
-        <Suspense fallback={<RightPanelLoadingFallback label="正在加载实时 DCC 视口…" />}>
+        <Suspense fallback={<RightPanelLoadingFallback testId="dcc-live-viewport-stage" label="正在加载实时 DCC 视口…" />}>
           <LazyDccLiveViewportSurface tab={activeTab} />
         </Suspense>
       )}

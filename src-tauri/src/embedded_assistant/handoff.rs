@@ -2,6 +2,7 @@
 //! No receiver runtime is entered while a sender's conversation is locked.
 
 use super::{Failure, Grant, Grants, Instance, Runtime, SendMessage};
+use crate::handoff_ledger::{CrossHostDeliveryInput, HandoffStatus};
 use cuemesh_persist::context_index::ContextRecord;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -277,13 +278,19 @@ impl Grants {
             .put(&partition, &row)
             .await
             .map_err(|_| Failure::Unavailable)?;
+        let expires_instant = (Instant::now() + TTL)
+            .min(owner.scope.expiry)
+            .min(recipient.scope.expiry);
+        let remaining_secs = expires_instant
+            .saturating_duration_since(Instant::now())
+            .as_secs() as i64;
+        let expires_at_rfc3339 =
+            (chrono::Utc::now() + chrono::Duration::seconds(remaining_secs.max(1))).to_rfc3339();
         let incoming = Packet {
             id,
             source: Arc::downgrade(owner),
             recipient: target,
-            expires: (Instant::now() + TTL)
-                .min(owner.scope.expiry)
-                .min(recipient.scope.expiry),
+            expires: expires_instant,
             locator,
             digest: digest.clone(),
         };
@@ -306,6 +313,31 @@ impl Grants {
                 .map_err(|_| Failure::Unavailable)?;
             return Err(error);
         }
+        // Persist durable cross-host state as `delivered_to_inbox` (strictly read-only,
+        // never shown as executed by the target).
+        let _ = self
+            .ledger
+            .record_cross_host_delivery(CrossHostDeliveryInput {
+                handoff_id: id.to_string(),
+                source_session_id: session.to_owned(),
+                source_instance_id: owner.scope.instance.instance_id.to_string(),
+                source_label: source_label.clone(),
+                target_instance_id: recipient.scope.instance.instance_id.to_string(),
+                target_label: target_label.clone(),
+                target_instance: identity(&recipient.scope.instance),
+                summary: row.summary.clone(),
+                detail: detail.clone(),
+                sha256: digest.clone(),
+                result_ref: json!({
+                    "kind": "handoff_snapshot",
+                    "handoffId": id,
+                    "contextId": session,
+                    "sha256": digest,
+                    "readOnly": true,
+                }),
+                expires_at: expires_at_rfc3339,
+                idempotency_key: request.to_string(),
+            });
         crate::startup_diagnostic(&format!(
             "assistant handoff delivered: id={id} source={} instance={} target={} instance={} sha256={digest}",
             owner.scope.instance.pid,owner.scope.instance.instance_id,
@@ -413,6 +445,14 @@ impl Grants {
         }
         sender.scope.authorize()?;
         recipient.scope.authorize()?;
+        // Transition the durable ledger from `delivered_to_inbox` to `running` once
+        // the recipient explicitly reads the snapshot; never mark it completed here.
+        let _ = self.ledger.transition(
+            &id.to_string(),
+            HandoffStatus::Running,
+            "recipient_referenced_snapshot",
+            None,
+        );
         Ok(json!({"snapshot":data,"sha256":reference.digest}))
     }
 
