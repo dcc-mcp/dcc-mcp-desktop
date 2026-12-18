@@ -433,3 +433,37 @@ async fn the_button_expires_independently_of_a_post_gesture_provider_reply() {
     assert_eq!(result.unwrap()["status"], "unique");
     assert_eq!(wire.calls.len(), 1);
 }
+
+#[tokio::test]
+async fn missing_and_ambiguous_after_confirmation_are_recoverable_without_replaying() {
+    for (code, outcome) in [
+        ("autoMissing", Outcome::Missing),
+        ("autoAmbiguous", Outcome::Ambiguous),
+    ] {
+        let mut wire = proposal();
+        wire.consent = Some(Err(code));
+        let mut closed = false;
+        let result = sequence(
+            &mut wire,
+            "fresh",
+            frame(),
+            &AtomicBool::new(false),
+            true,
+            |cue| {
+                std::future::ready(Ok(match cue {
+                    Cue::Clear => 88,
+                    Cue::Offer(..) | Cue::AwaitOffer(..) => 89,
+                    Cue::CloseOffer(89) => {
+                        closed = true;
+                        89
+                    }
+                    _ => panic!("negative observation led to input"),
+                }))
+            },
+        )
+        .await;
+        assert_eq!(result, Ok(outcome));
+        assert!(closed);
+        assert_eq!(&*wire.events.lock().unwrap(), &["observe", "confirm"]);
+    }
+}

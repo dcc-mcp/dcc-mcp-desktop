@@ -233,6 +233,7 @@ fn runtime_path() -> Result<(Arc<Provider>, &'static str)> {
             continue;
         };
         let version = match digest.as_str() {
+            "6b7c73b89c3d52f28d6cc13f8d554e5750a373ead3e01f682c6874113db797e7" => "1.31.0",
             "bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97" => "1.31.0",
             "4583055ef957463d4c7eab0dee14c75854bed9031e5dd489c58e498dc90a6c79" => "1.31.0",
             "4f51f1e80647c6096c354cfff92ab4350cf0a9a50825824bc0b9219b47d6da3f" => "1.31.0",
@@ -547,6 +548,7 @@ impl Connection {
                         | "navigation_observe"
                         | "workbench_region_locate"
                         | "workbench_auto_observe"
+                        | "workbench_auto_confirm"
                 )
             );
         self.seq += 1;

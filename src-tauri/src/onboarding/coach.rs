@@ -281,18 +281,29 @@ pub(super) fn location(
         let y = r.y.checked_sub(gap)?.checked_sub(height)?;
         (y >= p.y).then_some((x, y, "window", scale))
     };
-    if let Some(full) = fit(p.scale) {
-        return Some(full);
+    let mut fallback = fit(p.scale);
+    if !compact
+        || anchor.is_none()
+        || p.scale <= 1.
+        || matches!(fallback, Some((_, _, "left" | "right", _)))
+    {
+        return fallback;
     }
-    if !compact || anchor.is_none() {
-        return None;
+    // An action requires a side arrow. A full-size vertical placement must
+    // not mask a slightly smaller side placement that fits on this monitor.
+    // Keep the largest vertical option for passive hints if no arrow fits.
+    for step in 1..=6 {
+        let scale = (p.scale * (1. - step as f64 * 0.05)).max(1.);
+        let choice = fit(scale);
+        if matches!(choice, Some((_, _, "left" | "right", _))) {
+            return choice;
+        }
+        fallback = fallback.or(choice);
+        if scale == 1. {
+            break;
+        }
     }
-    // Preserve at least 70% of the requested DPI and never go below 100%.
-    // Limit to a small, deterministic set of sizes without mutating host DPI.
-    (1..=6).find_map(|step| {
-        let scale = p.scale * (1. - step as f64 * 0.05);
-        fit(scale.max(1.).min(p.scale))
-    })
+    fallback
 }
 
 #[cfg(test)]
@@ -362,6 +373,25 @@ mod placement_tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn compact_side_arrow_beats_a_full_vertical_slot_for_automatic_guidance() {
+        let mut p = area(1000, 850, 1.5);
+        for x in [-1000, 0] {
+            p.x = x;
+            let target = Rect {
+                x: x + 420,
+                y: p.y + 375,
+                width: 160,
+                height: 100,
+            };
+            assert_eq!(location(p, Some(target), false).unwrap().2, "window");
+            let (overlay, side, scale) = panel(p, target);
+            assert_eq!(side, "left");
+            assert!((scale - 1.35).abs() < 0.001);
+            assert!(overlay.x >= target.x + target.width);
         }
     }
 

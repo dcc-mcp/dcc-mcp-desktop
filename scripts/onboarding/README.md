@@ -102,7 +102,8 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 
 DCC-CUA 仅在本机核对应用区和「智能机器人」入口，不保存或上传图像。只有唯一匹配才可能触发一次打开。
 如工作台未提供足够的控件结构，受信任的运行时可先给出固定的应用区轮廓，无需拖框。
-仅当框内全是工作台的应用图标和文字时，才可本人点一次「仅识别框内应用并打开智能机器人」（窄窗显示「识别并打开」）。
+仅当框内全是工作台的应用图标和文字时，才可本人点一次「我确认高亮区仅为工作台应用列表，识别并打开」（窄窗显示「识别并打开」）。
+按钮出现后请稍候片刻，点击后保持鼠标静止，直到核对完成。若未能唯一识别，请自行选择「重新定位」，程序不会自动重试。
 如框内有聊天、扫码、凭据或其他内容，请按 Esc 退出。超时、切换窗口或拒绝时不继续。
 这一步仅在提供方要求确认时出现，授权只适用于本次框内范围。
 小 C 在入口旁绘制带箭头的气泡，保留至少 620 毫秒。DCC-CUA 在此期间核实提示窗。
@@ -277,7 +278,13 @@ the project route only. Close the fixture with its own close button when finishe
 
 ### Provider used by the native guide
 
-The 0.1.12 client pins the reviewed [DCC-CUA 1.31.0 region build](https://github.com/dcc-mcp/dcc-cua/tree/858688524f50e8219a7e716f71d7b929b04da66a) with SHA-256
+For automatic opening use [the reviewed DCC-CUA build](https://github.com/dcc-mcp/dcc-cua/blob/b76f1db4f17dfd06207bf43edf55123ec4f23a4e/docs/workbench-auto.md)
+with SHA-256 `6b7c73b89c3d52f28d6cc13f8d554e5750a373ead3e01f682c6874113db797e7` under
+`guide-provider/dcc-cua.exe` beside the desktop executable. Verify the digest
+and the live manifest before starting. All earlier builds lack at least one
+capability required for the automatic confirmation path.
+
+The earlier [DCC-CUA 1.31.0 region build](https://github.com/dcc-mcp/dcc-cua/tree/858688524f50e8219a7e716f71d7b929b04da66a) has SHA-256
 bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97. Place it under
 `guide-provider/dcc-cua.exe` beside the application. Check the local manifest for both
 `scoped_navigation_bot_v1` and `workbench_region_v1`. A version string alone is insufficient.

@@ -121,9 +121,9 @@ fn layout(frame: Placement, area: Rect) -> Option<Layout> {
 fn caption(full: bool) -> &'static str {
     if full {
         tr(
-            "仅识别框内应用并打开智能机器人",
-            "Scan apps in this box only and open Smart Bot",
-            "枠内のアプリだけを認識してスマートボットを開く",
+            "我确认高亮区仅为工作台应用列表，识别并打开",
+            "I confirm only Workbench apps are outlined. Scan and open",
+            "枠内はアプリ一覧のみと確認して、認識して開く",
         )
     } else {
         tr("识别并打开", "Scan and open", "認識して開く")
@@ -435,29 +435,48 @@ unsafe fn button(dc: HDC, r: RECT, scale: f64) -> bool {
             return false;
         }
         let old = SelectObject(dc, font);
-        let mut box_rect = RECT {
-            left: size + 2 * inset,
-            right: r.right - inset,
-            ..r
-        };
-        let painted = !old.is_null()
-            && SetTextColor(dc, INK) != CLR_INVALID
-            && SetBkMode(dc, TRANSPARENT as i32) != 0
-            && [true, false].into_iter().any(|full| {
-                let label: Vec<u16> = caption(full).encode_utf16().collect();
+        // Keep the physical confirmation button stationary. Both lines
+        // are drawn into the same HWND, including at fractional DPI.
+        let draw_line = |top: i32, bottom: i32, options: [&str; 2]| {
+            let mut text_box = RECT {
+                left: size + 2 * inset,
+                top,
+                right: r.right - inset,
+                bottom,
+            };
+            options.into_iter().any(|caption| {
+                let label: Vec<u16> = caption.encode_utf16().collect();
                 let count = label.len() as i32;
                 let mut extent = SIZE::default();
                 GetTextExtentPoint32W(dc, label.as_ptr(), count, &mut extent) != 0
-                    && extent.cx <= box_rect.right - box_rect.left
-                    && extent.cy <= box_rect.bottom
+                    && extent.cx <= text_box.right - text_box.left
+                    && extent.cy <= bottom - top
                     && DrawTextW(
                         dc,
                         label.as_ptr(),
                         count,
-                        &mut box_rect,
+                        &mut text_box,
                         DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
                     ) > 0
-            });
+            })
+        };
+        let middle = r.bottom / 2;
+        let painted = !old.is_null()
+            && SetTextColor(dc, INK) != CLR_INVALID
+            && SetBkMode(dc, TRANSPARENT as i32) != 0
+            && draw_line(0, middle, [caption(true), caption(false)])
+            && draw_line(
+                middle,
+                r.bottom,
+                [
+                    tr(
+                        "请稍候再点，点后保持鼠标静止",
+                        "Pause briefly. Keep the pointer still after clicking.",
+                        "少し待って押し、その後はマウスを動かさないでください。",
+                    ),
+                    tr("点后请勿移动", "Keep still", "押した後は静止"),
+                ],
+            );
         if !old.is_null() {
             SelectObject(dc, old);
         }

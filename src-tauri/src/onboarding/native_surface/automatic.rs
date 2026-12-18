@@ -186,6 +186,11 @@ where
         Err("cueUnavailable") if Instant::now() >= deadline => return Err("autoExpired"),
         other => other?,
     };
+    match hit["status"].as_str() {
+        Some("missing") => return Err("autoMissing"),
+        Some("ambiguous") => return Err("autoAmbiguous"),
+        _ => {}
+    }
     let rect = super::unique_rect(&hit)
         .or_else(|| super::hint_rect(&hit))
         .ok_or("protocol")?;
@@ -218,21 +223,24 @@ where
     if cue == 0 || stop.load(Ordering::Acquire) {
         return Err("interrupted");
     }
-    let observation = match wire
+    let observation = wire
         .request(json!({"task_id":id,"method":"workbench_auto_observe","params":{}}))
-        .await
-    {
+        .await;
+    let result = match observation {
+        Ok(plan) if plan["status"] == "confirmation_required" => {
+            if !supports_consent {
+                return Err("profileMismatch");
+            }
+            confirm_proposal(wire, id, frame, stop, &mut display, cue, plan).await
+        }
+        result => result,
+    };
+    // Negative findings are the same before and after the optional physical
+    // gesture. Offer a manual choice after releasing this lease, never replay.
+    let observation = match result {
         Err("autoMissing") => return Ok(Outcome::Missing),
         Err("autoAmbiguous") => return Ok(Outcome::Ambiguous),
         other => other?,
-    };
-    let observation = if observation["status"] == "confirmation_required" {
-        if !supports_consent {
-            return Err("profileMismatch");
-        }
-        confirm_proposal(wire, id, frame, stop, &mut display, cue, observation).await?
-    } else {
-        observation
     };
     let received = Instant::now();
     if stop.load(Ordering::Acquire) {

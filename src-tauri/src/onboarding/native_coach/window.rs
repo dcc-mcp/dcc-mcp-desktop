@@ -506,11 +506,17 @@ unsafe fn position(own: HWND, p: Placement, anchor: Option<Rect>) -> Result<bool
         p.scale = (dx as f64 / 96.).clamp(1., 4.);
     }
     if anchor.is_some() && (p.width < px(460, p.scale) || p.height < px(190, p.scale)) {
-        // A narrow host may need the rest of this monitor's work area.
-        p.x = work.left;
-        p.y = work.top;
-        p.width = work.right - work.left;
-        p.height = work.bottom - work.top;
+        // Prefer an arrow inside the owner. Only a passive hint may end
+        // up using space elsewhere on its monitor.
+        if !matches!(
+            coach::location(p, anchor, true),
+            Some((_, _, "left" | "right", _))
+        ) {
+            p.x = work.left;
+            p.y = work.top;
+            p.width = work.right - work.left;
+            p.height = work.bottom - work.top;
+        }
     }
     let layout = coach::location(p, anchor, true).or_else(|| {
         // A clipped or unusually small host can leave no valid side at all.
