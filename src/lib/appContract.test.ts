@@ -30,6 +30,7 @@ function baseSnapshot(overrides: Partial<AppContractSnapshot> = {}): AppContract
     errorBoundaryVisible: false,
     workbenchRootAlive: true,
     uiAuditErrors: 0,
+    uiAuditStatus: 'ok',
     telemetrySpanCount: 2,
     ...overrides,
   };
@@ -53,11 +54,12 @@ describe('buildAppContractSnapshot bridge lookups', () => {
     const snapshot = buildAppContractSnapshot();
     expect(runFullAudit).toHaveBeenCalledTimes(1);
     expect(getTraceWaterfall).toHaveBeenCalledTimes(1);
+    expect(snapshot.uiAuditStatus).toBe('ok');
     expect(snapshot.uiAuditErrors).toBe(2);
     expect(snapshot.telemetrySpanCount).toBe(5);
   });
 
-  it('falls back to zero when a bridge method is missing or throws', () => {
+  it('reports unavailable or error status instead of zero when the UI audit bridge is missing or throws (#93)', () => {
     vi.stubGlobal('window', {
       __DCC_UI_AUDIT__: { version: '1.0.0' },
       __DCC_TELEMETRY__: {
@@ -66,9 +68,29 @@ describe('buildAppContractSnapshot bridge lookups', () => {
         },
       },
     });
-    const snapshot = buildAppContractSnapshot();
-    expect(snapshot.uiAuditErrors).toBe(0);
-    expect(snapshot.telemetrySpanCount).toBe(0);
+    const missingSnapshot = buildAppContractSnapshot();
+    expect(missingSnapshot.uiAuditStatus).toBe('unavailable');
+    expect(missingSnapshot.uiAuditErrors).toBeNull();
+    expect(missingSnapshot.telemetrySpanCount).toBe(0);
+    expect(
+      evaluateContractInvariants(missingSnapshot).find((c) => c.id === 'ui_audit_zero_errors')?.ok,
+    ).toBe(false);
+
+    vi.stubGlobal('window', {
+      __DCC_UI_AUDIT__: {
+        version: '1.0.0',
+        runFullAudit: () => {
+          throw new Error('audit boom');
+        },
+      },
+    });
+    const errorSnapshot = buildAppContractSnapshot();
+    expect(errorSnapshot.uiAuditStatus).toBe('error');
+    expect(errorSnapshot.uiAuditErrors).toBeNull();
+    expect(errorSnapshot.uiAuditError).toContain('audit boom');
+    expect(
+      evaluateContractInvariants(errorSnapshot).find((c) => c.id === 'ui_audit_zero_errors')?.ok,
+    ).toBe(false);
   });
 });
 

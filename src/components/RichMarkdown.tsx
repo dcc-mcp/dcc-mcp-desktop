@@ -65,7 +65,11 @@ import {
 } from '../lib/markdownLinks';
 import { computeClampedPointPosition } from './ui/AnchoredPopover';
 import { FileReferenceChip } from './ui/WorkspacePrimitives';
-import { markdownParts, useMarkdownSnapshot } from './richMarkdownStream';
+import {
+  completeStreamingInlineMarkdown,
+  markdownParts,
+  useMarkdownSnapshot,
+} from './richMarkdownStream';
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
 import {
   AgUiInteractiveCard,
@@ -972,7 +976,16 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
   );
 
   // Completion flushes the text, but must not move cards to a different React parent.
-  const parts = useMemo(() => markdownParts(normalizedContent), [normalizedContent]);
+  const parts = useMemo(() => {
+    const split = markdownParts(normalizedContent);
+    if (!streaming || split.length === 0) return split;
+    const lastIdx = split.length - 1;
+    const completedTail = completeStreamingInlineMarkdown(split[lastIdx]);
+    if (completedTail === split[lastIdx]) return split;
+    const next = split.slice();
+    next[lastIdx] = completedTail;
+    return next;
+  }, [normalizedContent, streaming]);
 
   const components = useMemo<Components>(
     () => ({

@@ -279,7 +279,7 @@ describe('RichMarkdown stream', () => {
   it('matches one complete parse at intermediate Markdown boundaries', () => {
     const start = 'Reference [id] in an earlier block.\n\n' + prefix;
     const tail = [
-      'some `text', '`\n\n', '[id]', ': ', 'https://example.org', '\n\n',
+      'some `text`', '\n\n', '[id]', ': ', 'https://example.org', '\n\n',
       '| A | B |', '\n|---|---|', '\n| 1 | 2 |\n\n', '~~~md\n', '[[', 'a]]\n\n',
       'text\n~~~', '\n\n> [!NOTE]\n> check', '\n\n- one\n\n', '- two',
     ];
@@ -288,6 +288,63 @@ describe('RichMarkdown stream', () => {
       content += delta;
       expect(html(content, true)).toBe(html(content, false));
     }
+  });
+
+  it('completes unfinished trailing inline Markdown while streaming and renders verbatim once finished', () => {
+    // Strong emphasis
+    const streamingStrong = html('Check **bold text', true);
+    expect(streamingStrong).toContain('<strong');
+    expect(streamingStrong).not.toContain('**bold');
+    const finishedStrong = html('Check **bold text', false);
+    expect(finishedStrong).not.toContain('<strong');
+    expect(finishedStrong).toContain('**bold text');
+
+    // Half-arrived closing strong emphasis (`**bold*`)
+    expect(html('Check **bold*', true)).toContain('<strong');
+    expect(html('Check **bold*', true)).not.toContain('bold*');
+
+    // Single emphasis & nested strong+em
+    expect(html('Notice *italic span', true)).toContain('<em');
+    expect(html('Nested **strong and *italic', true)).toContain('<strong');
+    expect(html('Nested **strong and *italic', true)).toContain('<em');
+
+    // Strikethrough (`~~strike` and `~~strike~`)
+    expect(html('Old ~~deprecated', true)).toContain('<del');
+    expect(html('Old ~~deprecated~', true)).toContain('<del');
+
+    // Inline code span
+    expect(html('Run `dccmcp status', true)).toContain('<code');
+    expect(html('Run `dccmcp status', true)).not.toContain('`dccmcp');
+    expect(html('Run `dccmcp status', false)).not.toContain('<code');
+
+    // Unfinished inline link `[label](url`
+    const streamingLink = html('Read [the guide](https://example.org/docs', true);
+    expect(streamingLink).toContain('<a ');
+    expect(streamingLink).toContain('the guide');
+    expect(streamingLink).not.toContain('[the guide](');
+    expect(streamingLink).toContain('https://example.org/docs');
+    const finishedLink = html('Read [the guide](https://example.org/docs', false);
+    expect(finishedLink).toContain('[the guide](');
+
+    // Ambiguous bare trailing markers and snake_case identifiers stay untouched
+    expect(stream.completeStreamingInlineMarkdown('hello **')).toBe('hello **');
+    expect(stream.completeStreamingInlineMarkdown('hello *')).toBe('hello *');
+    expect(stream.completeStreamingInlineMarkdown('hello ~~')).toBe('hello ~~');
+    expect(stream.completeStreamingInlineMarkdown('foo_bar_baz')).toBe('foo_bar_baz');
+    expect(stream.completeStreamingInlineMarkdown('- item\n* bullet')).toBe('- item\n* bullet');
+
+    // Open fenced code blocks are NEVER rewritten
+    const openFence = '```ts\nconst x = "**not bold `not code";';
+    expect(stream.completeStreamingInlineMarkdown(openFence)).toBe(openFence);
+
+    // Completed earlier blocks stay untouched during inline tail updates
+    parses.length = 0;
+    render(prefix + 'Working on **asset');
+    expect(parses).toEqual([prefix, 'Working on **asset**']);
+    expect(output()).toContain('asset');
+    parses.length = 0;
+    render(prefix + 'Working on **asset check**', { streaming: false });
+    expect(parses).toEqual(['Working on **asset check**']);
   });
 
   it.each([
