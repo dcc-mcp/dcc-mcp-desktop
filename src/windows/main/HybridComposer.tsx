@@ -957,15 +957,18 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
   const handleSteerWithExternalRefs = useCallback(async () => {
     if (chatUnsupported) return;
-    const initiatingThreadId = useWorkbenchStore.getState().activeThreadId;
+    const storeState = useWorkbenchStore.getState();
+    const initiatingThreadId = storeState.activeThreadId;
+    const initiatingThread = storeState.threads.find((th) => th.id === initiatingThreadId);
+    const isPersonal = Boolean(initiatingThread?.cuemeshSessionId?.startsWith('personal_'));
     const draftKey = resolveExternalRefDraftKey(initiatingThreadId);
-    const originalUserBody = useWorkbenchStore.getState().composerText;
+    const originalUserBody = storeState.composerText;
     const prepared = preparePromptWithExternalRefs(draftKey);
     if (!prepared.ready) return;
     if (prepared.combinedText !== undefined) {
       setComposerText(prepared.combinedText);
     }
-    await steerActiveTurn(undefined, 'preempt', {
+    await steerActiveTurn(undefined, isPersonal ? 'steer' : 'preempt', {
       targetThreadId: initiatingThreadId ?? undefined,
       fallbackComposerText: originalUserBody,
       onAborted: () => {
@@ -1091,13 +1094,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           });
         }
       },
-      onFinal: (finalText) => {
-        setComposerText(finalText);
+      onFinal: (finalText, meta) => {
         if (finalText.trim()) {
+          setComposerText(finalText);
           setComposerVoiceMeta({
             inputModality: 'voice_dictation',
-            provider: voiceEngine,
-            locale,
+            provider: meta?.provider ?? voiceEngine,
+            locale: meta?.locale ?? locale,
             possibleHomophones: true,
           });
         }
@@ -1311,9 +1314,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                         type="button"
                         onClick={() => {
                           removeQueuedPrompt(qp.id);
-                          void steerActiveTurn(qp.text, 'preempt');
+                          const isPersonal = Boolean(
+                            activeThread?.cuemeshSessionId?.startsWith('personal_'),
+                          );
+                          void steerActiveTurn(qp.text, isPersonal ? 'steer' : 'preempt');
                         }}
-                        title="立即插队打断当前回复并发送"
+                        title={
+                          activeThread?.cuemeshSessionId?.startsWith('personal_')
+                            ? '优先发给主助理（后台运行中的任务不会被取消）'
+                            : '立即插队打断当前回复并发送'
+                        }
                         className="grid h-7 w-7 place-items-center rounded-lg hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                       >
                         <ArrowRight size={13.5} />
@@ -3225,10 +3235,18 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   onClick={() => void handleSteerWithExternalRefs()}
                   aria-label={t('composer.steer')}
                   className="dcc-steer inline-flex h-[30px] shrink-0 items-center whitespace-nowrap gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-all hover:bg-[var(--dcc-active)] active:scale-[0.96]"
-                  title="实时打断当前任务并按最新输入调整方向"
+                  title={
+                    activeThread?.cuemeshSessionId?.startsWith('personal_')
+                      ? '立即发送给主助理调度（保持后台任务继续运行）'
+                      : '实时打断当前任务并按最新输入调整方向'
+                  }
                 >
                   <Zap size={11.5} className="text-[var(--dcc-warning)]" />
-                  <span>{t('composer.steer')}</span>
+                  <span>
+                    {activeThread?.cuemeshSessionId?.startsWith('personal_')
+                      ? t('composer.steerPersonal')
+                      : t('composer.steer')}
+                  </span>
                 </button>
               )}
 

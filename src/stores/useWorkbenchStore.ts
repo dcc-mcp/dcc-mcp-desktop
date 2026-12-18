@@ -3146,6 +3146,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           gitBranch,
           worktreePath,
         });
+        if (!sess || typeof sess.id !== 'string' || !sess.id.trim()) {
+          throw new Error('Invalid session response: missing session id');
+        }
         const materialized: WorkbenchThread = {
           id: sess.id,
           cuemeshSessionId: sess.id,
@@ -3540,7 +3543,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   deleteThread: async (threadId) => {
     const target = get().threads.find((t) => t.id === threadId);
-    if (!target || target.cuemeshSessionId.startsWith('personal_')) {
+    if (!target || target.cuemeshSessionId?.startsWith('personal_')) {
       get().showToast(i18n.t('threadMenu.cannotDeleteInbox', 'Primary inbox cannot be deleted'));
       return;
     }
@@ -3567,7 +3570,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   archiveThread: async (threadId) => {
     const target = get().threads.find((t) => t.id === threadId);
-    if (!target || target.cuemeshSessionId.startsWith('personal_')) return;
+    if (!target || target.cuemeshSessionId?.startsWith('personal_')) return;
     await cuemeshClient
       .updateSessionMeta(target.cuemeshSessionId, { archived: true })
       .catch(() => undefined);
@@ -3588,6 +3591,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         sourceSessionId: source.cuemeshSessionId,
         targetAgentId: source.agentId,
       });
+      if (!forkedSess || typeof forkedSess.id !== 'string' || !forkedSess.id.trim()) {
+        throw new Error('Invalid fork response: missing session id');
+      }
       const hist = await cuemeshClient
         .getSessionMessages(forkedSess.id)
         .catch(() => ({ messages: [], event_cursor: -1 }));
@@ -3625,7 +3631,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         !t.pinned &&
         !t.running &&
         t.id !== activeThreadId &&
-        !t.cuemeshSessionId.startsWith('personal_') &&
+        !t.cuemeshSessionId?.startsWith('personal_') &&
         (t.turns.length === 0 &&
           (/^ses_[0-9a-f]{8,}/i.test(t.title.trim()) ||
             t.title.trim() === '新聊天' ||
@@ -4254,7 +4260,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               ...t,
               running: true,
               title:
-                !t.cuemeshSessionId.startsWith('personal_') && t.turns.length === 0 && rawText
+                !t.cuemeshSessionId?.startsWith('personal_') && t.turns.length === 0 && rawText
                   ? rawText.slice(0, 36)
                   : t.title,
               turns: [...t.turns, optimisticTurn],
@@ -4786,7 +4792,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const refreshPlan = planPostRunRefresh({
         steps: completedTurn?.steps ?? [],
         replyMarkdown: completedReplyText,
-        isPersonalThread: thread!.cuemeshSessionId.startsWith('personal_'),
+        isPersonalThread: Boolean(thread!.cuemeshSessionId?.startsWith('personal_')),
       });
       if (refreshPlan.refreshLiveDccsAndFiles) {
         void get().refreshLiveDccsAndFiles();
@@ -4890,7 +4896,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  steerActiveTurn: async (note, mode = 'preempt', opts) => {
+  steerActiveTurn: async (note, mode, opts) => {
     const initiatingThreadId = opts?.targetThreadId ?? get().activeThreadId;
     const text = (note ?? get().composerText).trim();
     if (!text) return;
@@ -4916,11 +4922,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       restoreOriginatingDraft();
       return;
     }
-    const targetRunId =
-      activeThread.activeRunId ||
-      (activeThread.cuemeshSessionId?.startsWith('personal_')
-        ? get().activeLanes[0]?.run_id
-        : undefined);
+    const isPersonalSession = Boolean(activeThread.cuemeshSessionId?.startsWith('personal_'));
+    const effectiveMode: 'preempt' | 'steer' = mode ?? (isPersonalSession ? 'steer' : 'preempt');
+    // For personal-assistant sessions, never fall back to an arbitrary background lane
+    // (`activeLanes[0]`); target only the thread's active dispatcher run or explicit main lane.
+    const dispatcherLane = isPersonalSession
+      ? get().activeLanes.find(
+          (lane) => lane.lane_id === 'main' || lane.lane_id === 'dispatcher',
+        )
+      : undefined;
+    const targetRunId = activeThread.activeRunId || dispatcherLane?.run_id;
     if (targetRunId && isSuppressed(targetRunId)) {
       restoreOriginatingDraft();
       return;
@@ -4932,7 +4943,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         threadId: activeThread.id,
         sessionId: activeThread.cuemeshSessionId,
         targetRunId,
-        mode,
+        mode: effectiveMode,
         textLength: text.length,
       },
     });
@@ -4946,7 +4957,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         };
       });
     }
-    if (!targetRunId || !activeThread.cuemeshSessionId?.startsWith('personal_')) {
+    if (!isPersonalSession) {
       if (targetRunId) {
         await get().cancelLaneRun(targetRunId);
       }
@@ -4971,9 +4982,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return;
     }
 
+    // Personal-assistant session with no active dispatcher run (e.g. only background parallel
+    // lanes are running): route directly to the main dispatcher without cancelling any lane.
+    if (!targetRunId) {
+      const currentState = get();
+      const targetThread = currentState.threads.find((t) => t.id === activeThread.id);
+      if (currentState.activeThreadId !== activeThread.id || !targetThread) {
+        restoreOriginatingDraft();
+        return;
+      }
+      await get().sendPrompt(text);
+      return;
+    }
+
     const personalId = activeThread.id;
-    const personalSession = activeThread.cuemeshSessionId;
-    if (mode === 'preempt') suspendRun(targetRunId, personalSession);
+    const personalSession = activeThread.cuemeshSessionId!;
+    if (effectiveMode === 'preempt') suspendRun(targetRunId, personalSession);
 
     const turnId = `turn_steer_${Date.now()}`;
     const startedAtMs = performance.now();
@@ -4999,9 +5023,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((s) => ({
       threads: s.threads.map((t) => {
         if (t.id !== personalId) return t;
-        // Immediately settle the preempted turn(s) so two "thinking..." spinners never collide.
+        // Only settle the prior turn locally when explicitly preempting; non-cancelling
+        // personal steer keeps background runs alive in place.
         const settledTurns =
-          mode === 'preempt'
+          effectiveMode === 'preempt'
             ? t.turns.map((tr) =>
                 tr.streaming && (!targetRunId || !tr.runId || tr.runId === targetRunId)
                   ? { ...tr, streaming: false }
@@ -5025,12 +5050,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const steeredRun = await cuemeshClient.steerPersonalRun({
         runId: targetRunId,
         note: text,
-        mode,
+        mode: effectiveMode,
         source: 'desktop',
         options: runOptions,
       });
       accepted = true;
-      if (mode === 'preempt') {
+      if (effectiveMode === 'preempt') {
         void confirmPersonalStop(targetRunId).finally(() => pendingStops.delete(targetRunId));
       }
       void get().refreshActiveLanes();
@@ -5111,7 +5136,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       void get().syncPersonalTimeline();
     } catch (err) {
       if (!accepted) {
-        if (mode === 'preempt') pendingStops.delete(targetRunId);
+        if (effectiveMode === 'preempt') pendingStops.delete(targetRunId);
         set((s) => ({
           threads: s.threads.map((t) =>
             t.id !== personalId
@@ -5184,6 +5209,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         targetAgentId: destAgentId,
         throughSeq: turn?.seq,
       });
+      if (!forkedSess || typeof forkedSess.id !== 'string' || !forkedSess.id.trim()) {
+        throw new Error('Invalid fork response: missing session id');
+      }
       const hist = await cuemeshClient
         .getSessionMessages(forkedSess.id)
         .catch(() => ({ messages: [], event_cursor: -1 }));

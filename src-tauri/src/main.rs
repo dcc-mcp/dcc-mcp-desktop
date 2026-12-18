@@ -354,7 +354,8 @@ fn run() {
             main.url = tauri::WebviewUrl::App("index.html?view=settings&guide=wecom".into());
         }
     } else if !onboarding::preview() {
-        window_frame::configure_debug_cdp();
+        #[cfg(windows)]
+        window_frame::configure_debug_cdp(&mut context);
     }
     let _ = window_frame::ensure_windows_headless_console();
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
@@ -609,8 +610,14 @@ fn run() {
             commands::get_component_versions,
             commands::get_voice_runtime_manifest,
             commands::install_local_voice_runtime,
+            commands::get_local_voice_status,
+            commands::set_local_voice_enabled,
+            commands::remove_local_voice_runtime,
+            commands::transcribe_local_voice,
             commands::check_ecosystem_updates,
             commands::upgrade_ecosystem_component,
+            commands::list_durable_handoffs,
+            commands::upsert_delegated_handoff,
             app_updater::check_desktop_app_update,
             app_updater::install_desktop_app_update,
             app_updater::prepare_for_desktop_update,

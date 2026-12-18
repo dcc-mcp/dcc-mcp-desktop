@@ -1,6 +1,6 @@
 [package]
 name = "dcc-mcp-desktop"
-version = "0.1.11"
+version = "0.1.12"
 description = "DCC Buddy desktop client for the DCC-MCP gateway"
 authors = ["DCC-MCP Team"]
 edition = "2021"
@@ -11,10 +11,14 @@ name = "dcc-buddy-service"
 path = "src/assistant_service.rs"
 required-features = ["assistant-service"]
 
+[workspace]
+members = [".", "crates/dcc-voice-bridge"]
+
 [build-dependencies]
 tauri-build = { version = "2.5.1", features = [] }
 
 [dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "1b294d564ae3d66bbb07ba46ac04f810d6568685" }
@@ -26,6 +30,7 @@ agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag =
 agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["admin-persist-sqlite"] }
 dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
+dcc-voice-bridge = { path = "crates/dcc-voice-bridge" }
 flate2 = "1.1"
 guidekit = { git = "https://github.com/dcc-mcp/guidekit.git", rev = "cae8b5ad2b50699fdbf9489e71a949359953cd1b" }
 hmac = "0.12"
@@ -49,7 +54,6 @@ uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 hyper-util = { version = "0.1", features = ["client-legacy"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 windows-capture = "2.0.1"

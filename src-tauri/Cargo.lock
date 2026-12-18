@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-desktop"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "agent-buddy-client",
  "agent-buddy-protocol",
@@ -1460,6 +1460,7 @@ dependencies = [
  "cuemesh-server",
  "dcc-mcp-gateway",
  "dcc-mcp-sdk",
+ "dcc-voice-bridge",
  "flate2",
  "guidekit",
  "hmac 0.12.1",
@@ -1957,6 +1958,20 @@ dependencies = [
  "tracing",
  "uuid",
  "workspace-hack",
+]
+
+[[package]]
+name = "dcc-voice-bridge"
+version = "0.1.12"
+dependencies = [
+ "axum",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sidecarkit",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

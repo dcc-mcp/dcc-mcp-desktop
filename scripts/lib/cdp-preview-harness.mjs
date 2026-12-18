@@ -32,10 +32,11 @@ export function findBrowserBinary() {
   const candidates =
     process.platform === 'win32'
       ? [
-          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-          'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+          // Prefer Chrome over Edge on Windows because Edge Startup Boost can exit 0 on --headless=new.
           'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
           'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+          'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+          'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
         ]
       : process.platform === 'darwin'
         ? [
@@ -132,7 +133,20 @@ export async function startDistPreviewServer(
         agents: [{ id: 'voxy-lead', name: 'DCC Buddy', avatar: 'fold', role: 'lead', online: true }],
       });
     }
-    if (p === '/api/v1/sessions') return sendJson(req, res, { sessions });
+    if (p === '/api/v1/sessions') {
+      if (req.method === 'POST') {
+        const created = {
+          id: `ses_preview_${sessions.length + 1}`,
+          agent_id: 'voxy-lead',
+          title: 'New Conversation',
+          pinned: false,
+          updated_at: new Date().toISOString(),
+        };
+        sessions.push(created);
+        return sendJson(req, res, created, 201);
+      }
+      return sendJson(req, res, { sessions });
+    }
     if (p === '/api/v1/personal/voxy-lead/timeline') {
       return sendJson(req, res, {
         identity_name: 'DCC Buddy',

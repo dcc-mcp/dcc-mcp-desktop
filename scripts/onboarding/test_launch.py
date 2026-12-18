@@ -223,10 +223,20 @@ class PreviewTests(unittest.TestCase):
               patch("builtins.print")):
             launch.main(["--build"])
             commands = [c.args[0] for c in run.call_args_list]
-            self.assertEqual([cmd[2] for cmd in commands], ["fetch-sidecars-windows", "build-frontend", "build"])
+            self.assertEqual([cmd[2] for cmd in commands],
+                             ["fetch-sidecars-windows", "build-voice-bridge", "build-frontend", "build"])
+            self.assertEqual(commands[1][-1], "x86_64-pc-windows-msvc")
             self.assertEqual(commands[-1][commands[-1].index("--target-dir") + 1], str(self.debug.parent))
             self.assertIn("--locked", commands[-1])
             check.assert_called_once_with(self.debug)
+
+    def test_reuses_a_staged_voice_bridge_without_launching_any_service(self):
+        folder = self.root / "src-tauri" / "binaries"
+        folder.mkdir(parents=True)
+        (folder / "dcc-voice-bridge-x86_64-pc-windows-msvc.exe").touch()
+        with patch.object(launch, "ROOT", self.root), patch("launch.subprocess.run") as run:
+            launch.ensure_voice_bridge()
+            run.assert_not_called()
 
     def test_verify_must_run_the_exact_ignored_test(self):
         env = {"TMP": str(self.root)}

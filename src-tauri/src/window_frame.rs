@@ -421,46 +421,120 @@ pub fn install_webview2_recovery(window: &WebviewWindow<tauri::Wry>) {
 #[cfg(not(windows))]
 pub fn install_webview2_recovery(_window: &WebviewWindow<tauri::Wry>) {}
 
-/// Enables WebView2 Chrome DevTools Protocol (CDP) in debug builds (default port
-/// 9222, overridable via `DCC_MCP_CDP_PORT`, set `0` to disable) before Tauri
-/// initializes the WebView2 environment.
-#[cfg(windows)]
-pub fn configure_debug_cdp() {
-    let port = match std::env::var("DCC_MCP_CDP_PORT") {
-        Ok(raw) => {
-            let trimmed = raw.trim();
-            if trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
-                return;
-            }
-            trimmed.to_string()
-        }
-        Err(_) => {
-            if cfg!(debug_assertions) {
-                "9222".to_string()
-            } else {
-                return;
-            }
-        }
-    };
+#[cfg_attr(not(windows), allow(dead_code))]
+const DEFAULT_WEBVIEW2_BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 
-    let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
-    if existing.contains("--remote-debugging-port") {
-        return;
+#[cfg_attr(not(windows), allow(dead_code))]
+fn resolve_debug_cdp_port(
+    env_port: Option<&str>,
+    debug_build: bool,
+    bridge_enabled: bool,
+) -> Option<u16> {
+    if let Some(raw) = env_port {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed == "0" || trimmed.eq_ignore_ascii_case("false") {
+            return None;
+        }
+        return trimmed.parse::<u16>().ok().filter(|port| *port > 0);
     }
-
-    let next_args = if existing.trim().is_empty() {
-        format!("--remote-debugging-port={port}")
+    if debug_build || bridge_enabled {
+        Some(crate::debug_bridge::CDP_PORT)
     } else {
-        format!("{existing} --remote-debugging-port={port}")
-    };
-    // SAFETY: Called once at process startup in `run()` before spawning threads or WebView2.
-    unsafe {
-        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", next_args);
+        None
     }
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+fn build_webview2_browser_args(existing: Option<&str>, port: u16) -> String {
+    let base = existing
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(DEFAULT_WEBVIEW2_BROWSER_ARGS);
+    if base.contains("--remote-debugging-port") {
+        base.to_string()
+    } else {
+        format!("{base} --remote-debugging-port={port}")
+    }
+}
+
+/// Returns the shared WebView2 `AdditionalBrowserArguments` when the CDP debug
+/// bridge is enabled via `DCC_MCP_CDP_PORT`, the saved debug bridge toggle, or a
+/// debug build. Every window sharing the default WebView2 user-data directory
+/// must pass identical browser arguments so WebView2 does not reject secondary
+/// windows with an environment options mismatch.
+#[cfg(windows)]
+pub fn desktop_webview2_browser_args() -> Option<String> {
+    let env_port = std::env::var("DCC_MCP_CDP_PORT").ok();
+    let port = resolve_debug_cdp_port(
+        env_port.as_deref(),
+        cfg!(debug_assertions),
+        crate::debug_bridge::is_enabled(),
+    )?;
+    Some(build_webview2_browser_args(None, port))
+}
+
 #[cfg(not(windows))]
-pub fn configure_debug_cdp() {}
+#[allow(dead_code)]
+pub fn desktop_webview2_browser_args() -> Option<String> {
+    None
+}
+
+/// Inject WebView2 remote debugging arguments into the Tauri window configs
+/// before `wry` creates the WebView2 environment.
+///
+/// `wry` always supplies programmatic `AdditionalBrowserArguments` when building
+/// the WebView2 environment, which causes WebView2 to ignore the
+/// `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` environment variable; modern Edge
+/// WebView2 runtimes on non-domain-joined Windows machines also ignore HKCU
+/// policy overrides. Applying the flag directly on every shared-profile window
+/// config guarantees CDP works reliably in debug builds, opt-in release builds,
+/// and Windows CI runners.
+#[cfg(windows)]
+pub fn configure_debug_cdp<R: tauri::Runtime>(context: &mut tauri::Context<R>) {
+    let Some(args) = desktop_webview2_browser_args() else {
+        return;
+    };
+
+    for window in &mut context.config_mut().app.windows {
+        let merged = match window.additional_browser_args.as_deref() {
+            Some(existing) if !existing.trim().is_empty() => {
+                if existing.contains("--remote-debugging-port") {
+                    existing.to_string()
+                } else {
+                    let port = resolve_debug_cdp_port(
+                        std::env::var("DCC_MCP_CDP_PORT").ok().as_deref(),
+                        cfg!(debug_assertions),
+                        crate::debug_bridge::is_enabled(),
+                    )
+                    .unwrap_or(crate::debug_bridge::CDP_PORT);
+                    build_webview2_browser_args(Some(existing), port)
+                }
+            }
+            _ => args.clone(),
+        };
+        window.additional_browser_args = Some(merged);
+    }
+
+    let existing_env = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+    if !existing_env.contains("--remote-debugging-port") {
+        let port = resolve_debug_cdp_port(
+            std::env::var("DCC_MCP_CDP_PORT").ok().as_deref(),
+            cfg!(debug_assertions),
+            crate::debug_bridge::is_enabled(),
+        )
+        .unwrap_or(crate::debug_bridge::CDP_PORT);
+        let next_env = if existing_env.trim().is_empty() {
+            format!("--remote-debugging-port={port}")
+        } else {
+            format!("{existing_env} --remote-debugging-port={port}")
+        };
+        // SAFETY: Called once at process startup in `run()` before spawning threads or WebView2.
+        unsafe {
+            std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", next_env);
+        }
+    }
+}
 
 /// Result of installing a headless/hidden Windows console host on a GUI process.
 #[allow(dead_code)]
@@ -893,5 +967,32 @@ mod tests {
         assert!(limiter.allow(10_000));
         assert!(!limiter.allow(15_000));
         assert!(limiter.allow(32_000));
+    }
+
+    #[test]
+    fn resolves_debug_cdp_port_and_preserves_wry_default_args() {
+        assert_eq!(resolve_debug_cdp_port(Some("0"), true, true), None);
+        assert_eq!(resolve_debug_cdp_port(Some("false"), true, true), None);
+        assert_eq!(
+            resolve_debug_cdp_port(Some("9444"), false, false),
+            Some(9444)
+        );
+        assert_eq!(
+            resolve_debug_cdp_port(None, true, false),
+            Some(crate::debug_bridge::CDP_PORT)
+        );
+        assert_eq!(
+            resolve_debug_cdp_port(None, false, true),
+            Some(crate::debug_bridge::CDP_PORT)
+        );
+        assert_eq!(resolve_debug_cdp_port(None, false, false), None);
+
+        let args = build_webview2_browser_args(None, 9333);
+        assert!(args.contains("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
+        assert!(args.contains("--autoplay-policy=no-user-gesture-required"));
+        assert!(args.contains("--remote-debugging-port=9333"));
+
+        let deduped = build_webview2_browser_args(Some("--remote-debugging-port=9333"), 9444);
+        assert_eq!(deduped, "--remote-debugging-port=9333");
     }
 }

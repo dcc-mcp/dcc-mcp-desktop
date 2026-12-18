@@ -28,19 +28,13 @@ import {
   X,
 } from 'lucide-react';
 import { LIVE_BRIDGE_HTTP } from '../../api/workbenchCommands';
-import { MagpieArtifactSurface } from '../../components/artifacts/MagpieArtifactSurface';
-import { StandardBrowserSurface } from '../../components/browser/StandardBrowserSurface';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
-import { RightMarkdownEditorSurface } from '../../components/editor/RightMarkdownEditorSurface';
 import {
   FloatingLinkContextMenu,
   resolvePreviewableImageUrl,
   RichMarkdown,
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
-import { DccLiveViewportSurface } from '../../components/viewport/DccLiveViewportSurface';
-import { SubagentSessionSplitSurface } from '../../components/subagents/SubagentSessionSplitSurface';
-import { MediaPreviewStage } from '../../components/ui/MediaPreviewStage';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
 const LazyUniversalAssetViewport = lazy(() =>
@@ -48,6 +42,48 @@ const LazyUniversalAssetViewport = lazy(() =>
     default: m.UniversalAssetViewport,
   })),
 );
+const LazyMagpieArtifactSurface = lazy(() =>
+  import('../../components/artifacts/MagpieArtifactSurface').then((m) => ({
+    default: m.MagpieArtifactSurface,
+  })),
+);
+const LazyStandardBrowserSurface = lazy(() =>
+  import('../../components/browser/StandardBrowserSurface').then((m) => ({
+    default: m.StandardBrowserSurface,
+  })),
+);
+const LazyRightMarkdownEditorSurface = lazy(() =>
+  import('../../components/editor/RightMarkdownEditorSurface').then((m) => ({
+    default: m.RightMarkdownEditorSurface,
+  })),
+);
+const LazyDccLiveViewportSurface = lazy(() =>
+  import('../../components/viewport/DccLiveViewportSurface').then((m) => ({
+    default: m.DccLiveViewportSurface,
+  })),
+);
+const LazySubagentSessionSplitSurface = lazy(() =>
+  import('../../components/subagents/SubagentSessionSplitSurface').then((m) => ({
+    default: m.SubagentSessionSplitSurface,
+  })),
+);
+const LazyMediaPreviewStage = lazy(() =>
+  import('../../components/ui/MediaPreviewStage').then((m) => ({
+    default: m.MediaPreviewStage,
+  })),
+);
+
+function RightPanelLoadingFallback({ label, testId }: { label: string; testId?: string }) {
+  return (
+    <div
+      data-testid={testId}
+      data-lazy-loading={testId ? 'true' : undefined}
+      className="grid flex-1 place-items-center bg-[var(--dcc-canvas)] text-[12px] text-[var(--dcc-muted)]"
+    >
+      {label}
+    </div>
+  );
+}
 
 export function RightMultiTabPane({
   widthRatio,
@@ -392,13 +428,25 @@ export function RightMultiTabPane({
       </div>
 
       {/* TAB KIND: Codex-style Named Subagent Split Session (`session`) */}
-      {activeTab.kind === 'session' && <SubagentSessionSplitSurface tab={activeTab} />}
+      {activeTab.kind === 'session' && (
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载子智能体会话视图…" />}>
+          <LazySubagentSessionSplitSurface tab={activeTab} />
+        </Suspense>
+      )}
 
       {/* TAB KIND: Personal Memory & Workspace Markdown Editor (`editor`) */}
-      {activeTab.kind === 'editor' && <RightMarkdownEditorSurface tab={activeTab} />}
+      {activeTab.kind === 'editor' && (
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载 Markdown 编辑器…" />}>
+          <LazyRightMarkdownEditorSurface tab={activeTab} />
+        </Suspense>
+      )}
 
       {/* TAB KIND: Non-Invasive Live DCC Window Stream & Local 0ms Magnetic Snap (`dcc-viewport`) */}
-      {activeTab.kind === 'dcc-viewport' && <DccLiveViewportSurface tab={activeTab} />}
+      {activeTab.kind === 'dcc-viewport' && (
+        <Suspense fallback={<RightPanelLoadingFallback testId="dcc-live-viewport-stage" label="正在加载实时 DCC 视口…" />}>
+          <LazyDccLiveViewportSurface tab={activeTab} />
+        </Suspense>
+      )}
 
       {/* TAB KIND: Universal 3D Model, EXR/HDR, Folder & Pending Asset Preview (`asset`) */}
       {activeTab.kind === 'asset' && activeLoadedFile && (
@@ -563,18 +611,20 @@ export function RightMultiTabPane({
             </div>
           </div>
 
-          <MediaPreviewStage
-            url={activeTab.url}
-            title={activeTab.title}
-            mediaKind={activeTab.mediaKind === 'video' ? 'video' : 'image'}
-            videoRef={mediaVideoRef}
-            videoLoop={videoLoop}
-            onVideoFrameChange={(f) => {
-              if (f !== videoFrame) setVideoFrame(f);
-            }}
-            onZoomLightbox={(u) => setLightboxImageUrl(u)}
-            onCopiedPath={() => showToast('已复制媒体路径')}
-          />
+          <Suspense fallback={<RightPanelLoadingFallback label="正在加载媒体预览舞台…" />}>
+            <LazyMediaPreviewStage
+              url={activeTab.url}
+              title={activeTab.title}
+              mediaKind={activeTab.mediaKind === 'video' ? 'video' : 'image'}
+              videoRef={mediaVideoRef}
+              videoLoop={videoLoop}
+              onVideoFrameChange={(f) => {
+                if (f !== videoFrame) setVideoFrame(f);
+              }}
+              onZoomLightbox={(u) => setLightboxImageUrl(u)}
+              onCopiedPath={() => showToast('已复制媒体路径')}
+            />
+          </Suspense>
         </div>
       )}
 
@@ -1036,26 +1086,30 @@ export function RightMultiTabPane({
 
       {/* TAB KIND: Magpie-Compatible Interactive Artifacts & Gateway `#3069` Review Ledger (`artifact`) */}
       {activeTab.kind === 'artifact' && (
-        <MagpieArtifactSurface
-          initialArtifactId={activeTab.artifactId}
-          initialGatewayReviewId={activeTab.gatewayReviewId}
-          agentDisplayName={runtimeConfig?.agentName || 'DCC Buddy'}
-          onOpenTopLevelUrl={(url, title) => openBrowserTab(url, title)}
-          onSendFeedbackToAgent={(feedback) => {
-            setComposerText(feedback);
-            useWorkbenchStore.setState({ railView: 'home' });
-            showToast('已将评审批注填入对话主脑输入框');
-          }}
-        />
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载交互式 Artifact 面板…" />}>
+          <LazyMagpieArtifactSurface
+            initialArtifactId={activeTab.artifactId}
+            initialGatewayReviewId={activeTab.gatewayReviewId}
+            agentDisplayName={runtimeConfig?.agentName || 'DCC Buddy'}
+            onOpenTopLevelUrl={(url, title) => openBrowserTab(url, title)}
+            onSendFeedbackToAgent={(feedback) => {
+              setComposerText(feedback);
+              useWorkbenchStore.setState({ railView: 'home' });
+              showToast('已将评审批注填入对话主脑输入框');
+            }}
+          />
+        </Suspense>
       )}
 
       {/* TAB KIND: Standard Full-Kernel Built-in Browser (`browser`) */}
       {activeTab.kind === 'browser' && (
-        <StandardBrowserSurface
-          tab={activeTab}
-          anyModalOpen={anyModalOpen}
-          onOpenLightbox={(url) => setLightboxImageUrl(url)}
-        />
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载内置浏览器容器…" />}>
+          <LazyStandardBrowserSurface
+            tab={activeTab}
+            anyModalOpen={anyModalOpen}
+            onOpenLightbox={(url) => setLightboxImageUrl(url)}
+          />
+        </Suspense>
       )}
 
       <FloatingLinkContextMenu menu={ctxMenu} onClose={() => setCtxMenu(null)} />

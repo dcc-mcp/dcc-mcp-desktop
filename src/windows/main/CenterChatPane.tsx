@@ -1,6 +1,7 @@
 import { isBusyActivity } from '../../lib/assistantExecution';
 import { AgentInputModalityBadge } from '@auroraview/agent-ui/composer-controls';
 import { useConversationScroll } from '../../hooks/useConversationScroll';
+import { useVirtualWindow } from '../../hooks/useVirtualWindow';
 import { ActivityDots } from '../../vendor/conversation/ActivityDots';
 import { ConversationGallery } from '../../components/ConversationGallery';
 import { SessionImageGallery } from '../../components/SessionImageGallery';
@@ -90,6 +91,7 @@ import {
 import type { ChatSkinId, ChatTurn } from '../../types/workbench';
 import { HybridComposer } from './HybridComposer';
 import { ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
+import { DurableHandoffList } from '../../components/handoffs/DurableHandoffList';
 import { SubagentsHeaderControl } from '../../components/subagents/SubagentSessionSplitSurface';
 import {
   ThreadIssueHeaderPill,
@@ -1143,6 +1145,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     createNewThread,
     togglePinThread,
     openArtifactTab,
+    openSessionTab,
     sendPrompt,
     startFreshSession,
     syncPersonalTimeline,
@@ -1336,6 +1339,26 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   );
 
   const [highlightedTurnKey, setHighlightedTurnKey] = useState<string | null>(null);
+  const highlightedTurnIdx = useMemo(() => {
+    if (!highlightedTurnKey) return null;
+    const found = turns.findIndex(
+      (tr, idx) =>
+        highlightedTurnKey === tr.id ||
+        highlightedTurnKey === tr.runId ||
+        highlightedTurnKey === String(idx),
+    );
+    return found >= 0 ? found : null;
+  }, [highlightedTurnKey, turns]);
+  const turnWindow = useVirtualWindow({
+    scrollRef,
+    itemCount: turns.length,
+    estimatedItemHeight: 168,
+    threshold: 24,
+    overscan: 5,
+    pinnedToEnd: true,
+    resetKey: activeThread?.id ?? null,
+    alwaysIncludeIndex: highlightedTurnIdx,
+  });
 
   const handleJumpToTurn = (target: { turnAnchor?: string; turnIndex?: number }) => {
     let el: Element | null = null;
@@ -1938,6 +1961,25 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             chatSkin === 'compact-td' ? 'space-y-4' : 'space-y-6'
           }`}
         >
+          <DurableHandoffList
+            sessionId={activeThread?.cuemeshSessionId ?? null}
+            includeCrossHost
+            onOpenSubagentResult={(rec) => {
+              if (rec.resultRef?.sessionId) {
+                openSessionTab({
+                  sessionId: rec.resultRef.sessionId,
+                  parentSessionId: rec.resultRef.parentSessionId || activeThread?.cuemeshSessionId || '',
+                  agentId: rec.targetAgentId || 'subagent',
+                  title: rec.targetLabel,
+                  label: rec.targetLabel,
+                });
+              }
+            }}
+            onCopySnapshotDigest={(digest) => {
+              void navigator.clipboard?.writeText(digest).catch(() => undefined);
+              showToast(t('handoffs.digestCopied', 'Copied read-only snapshot digest'));
+            }}
+          />
           {activeThread?.cuemeshSessionId === 'personal_voxy-lead' && (personalHasMore || (personalEpisodes?.length ?? 0) > 0) && (
             <div className="flex flex-col items-center gap-2 pb-1">
               {personalHasMore && (
@@ -2004,7 +2046,11 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             </div>
           )}
 
-          {turns.map((turn, idx) => {
+          {turnWindow.virtualized && turnWindow.topSpacerPx > 0 && (
+            <div style={{ height: turnWindow.topSpacerPx }} aria-hidden="true" />
+          )}
+          {turns.slice(turnWindow.startIndex, turnWindow.endIndex).map((turn, sliceIdx) => {
+            const idx = turnWindow.startIndex + sliceIdx;
             const prevTs = idx > 0 ? turns[idx - 1]?.timestamp : '';
             const showTimestamp = idx === 0 || (Boolean(turn.timestamp) && turn.timestamp !== prevTs);
             const isHighlighted =
@@ -2014,6 +2060,11 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             return (
               <div
                 key={turn.id}
+                ref={
+                  turnWindow.virtualized
+                    ? (node) => turnWindow.measureRow(idx, node)
+                    : undefined
+                }
                 data-turn-id={turn.id}
                 data-turn-index={idx}
                 className={
@@ -2029,6 +2080,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
               </div>
             );
           })}
+          {turnWindow.virtualized && turnWindow.bottomSpacerPx > 0 && (
+            <div style={{ height: turnWindow.bottomSpacerPx }} aria-hidden="true" />
+          )}
 
           {pendingApprovals.length > 0 && activeSessionId && (
             <div id="pending-approvals-anchor" className="space-y-2.5 pt-1">

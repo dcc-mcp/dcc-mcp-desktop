@@ -2385,7 +2385,7 @@ export class CueMeshClient {
         method: 'POST',
         jsonBody: {
           note: params.note,
-          mode: params.mode || 'preempt',
+          mode: params.mode || 'steer',
           source: params.source || 'desktop',
           options: params.options ?? {},
         },

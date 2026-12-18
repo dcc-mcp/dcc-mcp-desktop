@@ -28,6 +28,8 @@ export interface AppContractStateInput {
   activeTurnHasDuplicateIds: boolean;
 }
 
+export type UiAuditStatus = 'ok' | 'unavailable' | 'error';
+
 export interface AppContractSnapshot extends AppContractStateInput {
   timestamp: string;
   projectContextBarVisible: boolean;
@@ -35,7 +37,9 @@ export interface AppContractSnapshot extends AppContractStateInput {
   headlessHubMounted: boolean;
   errorBoundaryVisible: boolean;
   workbenchRootAlive: boolean;
-  uiAuditErrors: number;
+  uiAuditErrors: number | null;
+  uiAuditStatus: UiAuditStatus;
+  uiAuditError?: string;
   telemetrySpanCount: number;
 }
 
@@ -81,10 +85,13 @@ export function evaluateContractInvariants(snapshot: AppContractSnapshot): AppIn
     {
       id: 'live_viewport_tab_mounts_stage',
       ok:
+        (snapshot.railView !== 'home' &&
+          snapshot.railView !== 'feed' &&
+          snapshot.railView !== 'memory') ||
         snapshot.rightPaneCollapsed ||
         snapshot.activeRightTabKind !== 'dcc-viewport' ||
         snapshot.liveViewportStageMounted,
-      detail: `collapsed=${snapshot.rightPaneCollapsed}, tab=${snapshot.activeRightTabKind}, mounted=${snapshot.liveViewportStageMounted}`,
+      detail: `railView=${snapshot.railView}, collapsed=${snapshot.rightPaneCollapsed}, tab=${snapshot.activeRightTabKind}, mounted=${snapshot.liveViewportStageMounted}`,
     },
     {
       id: 'no_error_boundary_active',
@@ -98,8 +105,10 @@ export function evaluateContractInvariants(snapshot: AppContractSnapshot): AppIn
     },
     {
       id: 'ui_audit_zero_errors',
-      ok: snapshot.uiAuditErrors === 0,
-      detail: `uiAuditErrors=${snapshot.uiAuditErrors}`,
+      ok: snapshot.uiAuditStatus === 'ok' && snapshot.uiAuditErrors === 0,
+      detail: `status=${snapshot.uiAuditStatus}, uiAuditErrors=${String(snapshot.uiAuditErrors)}${
+        snapshot.uiAuditError ? `, error=${snapshot.uiAuditError}` : ''
+      }`,
     },
   ];
   return checks;
@@ -140,11 +149,26 @@ export function buildAppContractSnapshot(): AppContractSnapshot {
   const telApi: DccTelemetryGlobal | undefined =
     typeof window !== 'undefined' ? window.__DCC_TELEMETRY__ : undefined;
 
-  let uiAuditErrors = 0;
-  try {
-    uiAuditErrors = auditApi?.runFullAudit()?.counts?.error ?? 0;
-  } catch {
-    uiAuditErrors = 0;
+  let uiAuditErrors: number | null = null;
+  let uiAuditStatus: UiAuditStatus = 'unavailable';
+  let uiAuditError: string | undefined;
+  if (typeof auditApi?.runFullAudit === 'function') {
+    try {
+      const result = auditApi.runFullAudit();
+      const errCount = result?.counts?.error;
+      if (typeof errCount === 'number' && Number.isFinite(errCount)) {
+        uiAuditErrors = errCount;
+        uiAuditStatus = 'ok';
+      } else {
+        uiAuditErrors = null;
+        uiAuditStatus = 'error';
+        uiAuditError = 'runFullAudit() returned an invalid counts.error value';
+      }
+    } catch (err) {
+      uiAuditErrors = null;
+      uiAuditStatus = 'error';
+      uiAuditError = err instanceof Error ? err.message : String(err);
+    }
   }
   let telemetrySpanCount = 0;
   try {
@@ -162,6 +186,8 @@ export function buildAppContractSnapshot(): AppContractSnapshot {
     errorBoundaryVisible: isElementVisible('[data-testid="root-error-boundary"]'),
     workbenchRootAlive: isElementVisible('.dcc-personal-workbench, [data-dcc-mobile]'),
     uiAuditErrors,
+    uiAuditStatus,
+    ...(uiAuditError ? { uiAuditError } : {}),
     telemetrySpanCount,
   };
 }

@@ -5,8 +5,10 @@ use std::path::{Path, PathBuf};
 pub mod app_migration;
 #[cfg(windows)]
 pub mod embedded_assistant;
+pub mod handoff_ledger;
 pub mod project_folder;
 pub mod voice;
+pub use dcc_voice_bridge as voice_bridge;
 
 /// Desktop chat and the embedded broker share one native microphone owner.
 pub fn voice_manager() -> std::sync::Arc<voice::VoiceManager> {

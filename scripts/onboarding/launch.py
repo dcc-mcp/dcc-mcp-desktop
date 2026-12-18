@@ -103,18 +103,27 @@ def cargo(mode):
     return command, env
 
 
+def ensure_voice_bridge():
+    target = "x86_64-pc-windows-msvc"
+    binary = ROOT / "src-tauri" / "binaries" / f"dcc-voice-bridge-{target}.exe"
+    if not binary.is_file():
+        subprocess.run([VX, "just", "build-voice-bridge", target], cwd=ROOT, check=True)
+
+
 def build_client():
     command, env = cargo("build")
     tools = ("dcc-mcp-server", "dccmcp", "agent-buddy-daemon", "dcc-cua")
     if not all((ROOT / "src-tauri" / "binaries" / f"{tool}-x86_64-pc-windows-msvc.exe").is_file()
                for tool in tools):
         subprocess.run([VX, "just", "fetch-sidecars-windows"], cwd=ROOT, check=True)
+    ensure_voice_bridge()
     subprocess.run([VX, "just", "build-frontend"], cwd=ROOT, check=True)
     subprocess.run(command, cwd=ROOT, env=env, check=True)
     print(f"Built {check_client(DEBUG)}")
 
 
 def build_test_binary():
+    ensure_voice_bridge()
     command, env = cargo("test")
     output = subprocess.check_output(command + ["--no-run", "--message-format=json"], cwd=ROOT, env=env)
     for line in output.splitlines():
