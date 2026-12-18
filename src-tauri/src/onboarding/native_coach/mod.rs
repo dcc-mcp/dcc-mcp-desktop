@@ -103,12 +103,14 @@ struct Direct {
 enum RailRequest {
     Off,
     WorkbenchOnly,
+    PanelOnly,
     FullGuide,
 }
 impl RailRequest {
     fn parse(arg: &str) -> Self {
         match arg {
             "--start-rail" | "--open-workbench" => Self::WorkbenchOnly,
+            "--start-panel" | "--open-active-bot" => Self::PanelOnly,
             "--guide-wecom-with-rail" => Self::FullGuide,
             _ => Self::Off,
         }
@@ -120,7 +122,7 @@ fn shortcut(arg: &str) -> Option<StartAt> {
         "--guide-wecom" | "--open-workbench" | "--guide-wecom-with-rail" => {
             Some(StartAt::Workspace)
         }
-        "--open-smart-bot" => Some(StartAt::Bot),
+        "--open-smart-bot" | "--open-active-bot" => Some(StartAt::Bot),
         _ => None,
     }
 }
@@ -141,7 +143,7 @@ pub fn run_if_requested() -> bool {
     let direct = if !fixture
         && matches!(
             locale.as_str(),
-            "--start-guide" | "--start-rail" | "--start-bot" | "--hint-bot"
+            "--start-guide" | "--start-rail" | "--start-bot" | "--start-panel" | "--hint-bot"
         ) {
         let values = args
             .by_ref()
@@ -243,6 +245,10 @@ async fn guide(
 ) -> Result<(), &'static str> {
     let exact = direct.is_some() || resume_only || auto_start.is_some();
     let target = startup::resolve(tx, &actions, cancel, exact).await?;
+    let panel = matches!(rail, RailRequest::PanelOnly | RailRequest::FullGuide);
+    if panel && !target.workbench_panel {
+        return Err("profileMismatch");
+    }
     if rail != RailRequest::Off && (!exact || !target.workbench_rail || !target.workbench_auto) {
         return Err("profileMismatch");
     }
@@ -268,7 +274,7 @@ async fn guide(
         // This switch is only used by the dedicated user-launched shortcut.
         // Render the exact binding before asking for any navigation authority.
         let mut page = Page::auto_binding(&target, start);
-        if rail != RailRequest::Off {
+        if matches!(rail, RailRequest::WorkbenchOnly | RailRequest::FullGuide) {
             page.title = language::rail_title(rail == RailRequest::WorkbenchOnly).into();
         }
         presentation::arm(tx, page, cancel).await?;
@@ -295,9 +301,13 @@ async fn guide(
             page.title = language::rail_title(true).into();
             page.secondary = "";
         }
+        if rail == RailRequest::PanelOnly {
+            page.secondary = "";
+        }
         tx.send(Update::Page(page)).map_err(|_| "changed")?;
         let (submit, answer) = mpsc::sync_channel(1);
         let verb = match (direct.start, direct.automatic) {
+            (StartAt::Bot, true) if rail == RailRequest::PanelOnly => "start-panel",
             (StartAt::Workspace, true) if rail == RailRequest::WorkbenchOnly => "start-rail",
             (StartAt::Workspace, _) => "start",
             (StartAt::Bot, false) => "hint-bot",
@@ -355,7 +365,9 @@ async fn guide(
         }
     };
     start.validate(&target, automatic)?;
-    if rail != RailRequest::Off && (!automatic || start != StartAt::Workspace) {
+    if rail != RailRequest::Off
+        && (!automatic || (rail == RailRequest::PanelOnly) != (start == StartAt::Bot))
+    {
         return Err("profileMismatch");
     }
     if automatic && (start == StartAt::Bot || target.workbench_auto) && attempt.auto_guard.is_none()
@@ -370,27 +382,29 @@ async fn guide(
     attempt.arrived()?;
     let end = deadline::for_attempt(&attempt)?;
     deadline::run(end, cancel, async {
-        let (placement, start) = if rail != RailRequest::Off {
-            let original = driver::open_workbench(&target, placement, cancel, tx).await?;
-            if rail == RailRequest::WorkbenchOnly {
-                // This entry owns no app-area grant. A delivery acknowledgement
-                // is not a fact about the loaded page or about account setup.
-                return Ok(());
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(650)).await;
-            if cancel.load(Ordering::Acquire) {
-                return Err("interrupted");
-            }
-            let fresh = native_surface::authoritative(&SURFACE, &target, original).await?;
-            if fresh != original {
-                return Err("changed");
-            }
-            (fresh, StartAt::Bot)
-        } else {
-            (placement, start)
-        };
+        let (placement, start) =
+            if matches!(rail, RailRequest::WorkbenchOnly | RailRequest::FullGuide) {
+                let original = driver::open_workbench(&target, placement, cancel, tx).await?;
+                if rail == RailRequest::WorkbenchOnly {
+                    // This entry owns no app-area grant. A delivery acknowledgement
+                    // is not a fact about the loaded page or about account setup.
+                    return Ok(());
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(650)).await;
+                if cancel.load(Ordering::Acquire) {
+                    return Err("interrupted");
+                }
+                let fresh = native_surface::authoritative(&SURFACE, &target, original).await?;
+                if fresh != original {
+                    return Err("changed");
+                }
+                (fresh, StartAt::Bot)
+            } else {
+                (placement, start)
+            };
         driver::Driver {
             target: &target,
+            panel,
             stop: cancel,
             events: tx,
             actions: &mut actions,
@@ -475,6 +489,7 @@ pub(super) fn desktop<R: tauri::Runtime>(
                     let mut expected = binding;
                     let mut driver = driver::Driver {
                         target: &target,
+                        panel: false,
                         stop: &flag,
                         events: &tx,
                         actions: &mut actions,
@@ -566,6 +581,12 @@ mod tests {
             RailRequest::WorkbenchOnly
         );
         assert_eq!(shortcut("--open-workbench"), Some(StartAt::Workspace));
+        assert_eq!(shortcut("--open-active-bot"), Some(StartAt::Bot));
+        assert_eq!(
+            RailRequest::parse("--open-active-bot"),
+            RailRequest::PanelOnly
+        );
+        assert_eq!(RailRequest::parse("--start-panel"), RailRequest::PanelOnly);
         assert_eq!(
             RailRequest::parse("--guide-wecom-with-rail"),
             RailRequest::FullGuide

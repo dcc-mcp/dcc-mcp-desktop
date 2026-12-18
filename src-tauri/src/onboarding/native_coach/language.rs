@@ -237,6 +237,16 @@ impl Page {
             "",
         )
     }
+    pub(super) fn highlighted_workbench() -> Self {
+        let mut page = Self::step(0, Mode::Navigating);
+        page.body = tr(
+            "工作台已高亮。\n小C 不会重复点击。",
+            "Workbench is highlighted.\nNo additional click.",
+            "ワークベンチが選択されています。\n再クリックは行いません。",
+        )
+        .into();
+        page
+    }
     pub(super) fn error(reason: &str) -> Self {
         let body = match reason {
             "railUnverified" => tr(

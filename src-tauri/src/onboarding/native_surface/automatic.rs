@@ -66,6 +66,7 @@ pub(crate) fn reserve() -> Result<std::os::windows::io::OwnedHandle> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Destination {
     Rail,
+    Panel,
     Apps { confirmation: bool },
 }
 
@@ -89,6 +90,10 @@ fn scope(
         "workbench_auto_open",
     ];
     let (profile, action) = match destination {
+        Destination::Panel if target.workbench_panel && target.workbench_rail => {
+            ("wecom_workbench_panel", "workbench_panel_open")
+        }
+        Destination::Panel => return Err("profileMismatch"),
         Destination::Rail if target.workbench_rail => {
             ("wecom_workbench_rail", "workbench_rail_open")
         }
@@ -285,6 +290,14 @@ where
     }
     let inside = |r: &Rect| super::super::coach::contains(frame, *r);
     if let Some(rect) = super::hint_rect(&observation).filter(inside) {
+        if destination == Destination::Panel
+            || (destination == Destination::Rail
+                && (observation["context"] != "workbench_rail"
+                    || observation["highlighted"] != true
+                    || observation["automatic_retry"] != false))
+        {
+            return Err("protocol");
+        }
         return Ok(Outcome::Hint(rect));
     }
     match observation["status"].as_str() {
@@ -296,6 +309,10 @@ where
                 && match destination {
                     Destination::Rail => {
                         observation["context"] == "workbench_rail"
+                            && observation["source"] == "local_ocr"
+                    }
+                    Destination::Panel => {
+                        observation["context"] == "workbench_panel"
                             && observation["source"] == "local_ocr"
                     }
                     Destination::Apps { .. } => observation["context"] == "workbench_apps",
@@ -333,7 +350,7 @@ where
     let expires = received + Duration::from_millis(ttl);
     let point = match destination {
         Destination::Rail => Cue::Workspace(rect),
-        Destination::Apps { .. } => Cue::Point(rect),
+        Destination::Apps { .. } | Destination::Panel => Cue::Point(rect),
     };
     if display(point).await? != cue {
         return Err("cueUnavailable");

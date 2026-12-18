@@ -123,6 +123,34 @@ pub(super) async fn open_workbench(
             record(Stage::WorkbenchDelivered);
             Ok(frame)
         }
+        Ok(Outcome::Hint(rect)) => {
+            // A highlighted entry may be pointed out, never clicked again.
+            // No provider reference remains. The panel gets its own proof.
+            events
+                .send(Update::Page(Page::highlighted_workbench()))
+                .map_err(|_| "interrupted")?;
+            events
+                .send(Update::Frame(Some(frame), Some(rect)))
+                .map_err(|_| "interrupted")?;
+            record(Stage::WorkbenchHighlighted);
+            let since = Instant::now();
+            let mut shown = false;
+            native_surface::follow(&SURFACE, target, frame, stop, |current| {
+                if current != Some(frame) || stop.load(Ordering::Acquire) {
+                    return false;
+                }
+                shown = since.elapsed() >= Duration::from_millis(1050);
+                !shown && events.send(Update::Heartbeat(frame)).is_ok()
+            })
+            .await?;
+            events
+                .send(Update::Frame(None, None))
+                .map_err(|_| "interrupted")?;
+            if !shown || stop.load(Ordering::Acquire) {
+                return Err("interrupted");
+            }
+            Ok(frame)
+        }
         Ok(_)
         | Err("autoArea" | "autoCards" | "autoUnavailable" | "autoMissing" | "autoAmbiguous") => {
             Err("railUnverified")
@@ -133,6 +161,7 @@ pub(super) async fn open_workbench(
 
 pub(super) struct Driver<'a> {
     pub target: &'a NativeTarget,
+    pub panel: bool,
     pub stop: &'a AtomicBool,
     pub events: &'a Sender<Update>,
     pub actions: &'a mut Receiver<Action>,
@@ -148,6 +177,7 @@ impl Driver<'_> {
     ) -> Result<()> {
         let Self {
             target,
+            panel,
             stop,
             events,
             actions,
@@ -309,8 +339,12 @@ impl Driver<'_> {
                 // Only the explicit Retry control can enter this branch.
                 // A new attempt may never recycle the previous bot grant.
                 use native_surface::automatic::{self, Outcome};
-                let destination = automatic::Destination::Apps {
-                    confirmation: target.workbench_auto_consent,
+                let destination = if *panel {
+                    automatic::Destination::Panel
+                } else {
+                    automatic::Destination::Apps {
+                        confirmation: target.workbench_auto_consent,
+                    }
                 };
                 match automatic::open(&SURFACE, target, initial, stop, destination, |cue| {
                     super::presentation::present(events, target, initial, stop, cue)

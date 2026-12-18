@@ -100,12 +100,15 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 | 入口 | 本次允许的范围 |
 | --- | --- |
 | [只打开工作台](open-workbench.cmd) | 只在本机识别左栏的「工作台」，显示箭头，最多打开一次并结束。不查看应用列表。 |
+| [已在工作台，打开智能机器人](open-active-bot.cmd) | 只核对左栏选中状态，不点击左栏。在同一主窗的应用列表内识别唯一入口。 |
 | [从左栏开始完整引导](guide-from-sidebar.cmd) | 先执行左栏步骤并释放权限，再独立核对工作台应用区与「智能机器人」。 |
 | [常规引导](start-wecom-guide.cmd) | 保留原有控件定位和应用区流程，不启用左栏图像识别。 |
 
 左栏识别只支持已核对的中文横排布局。图标列、相邻导航项、完整标题和二次识别结果必须一致。
 超出范围、遮挡、输入事件变化或没有唯一按钮时均停止。不会读取头像、会话或输入框内容，也不存图。
-「只打开工作台」不会发起机器人识别。完整引导如果无法独立核实应用区，仍需本人检查高亮区后点一次「识别并打开」。
+「只打开工作台」不会发起机器人识别。左栏入口已经高亮时不会再次点击。
+从左栏进入应用列表的流程需要独立核对主窗、左栏高亮、同一进程唯一的应用子窗和文字与图标布局。
+任何一项无法核实都会停止，不会自动退到其他识别范围。常规引导仍保留原有的手动确认路径。
 两个左栏入口也可以从命令行用 `start-wecom-guide.cmd --rail-only en-US` 和 `start-wecom-guide.cmd --with-rail ja-JP` 启动。
 
 已登录并打开企微普通主窗时，双击 [start-wecom-guide.cmd](start-wecom-guide.cmd) 即可从第一步自动开始。
@@ -331,15 +334,17 @@ the project route only. Close the fixture with its own close button when finishe
 
 ### Provider used by the native guide
 
-For automatic opening use [the reviewed DCC-CUA 1.31.1 build](https://github.com/dcc-mcp/dcc-cua/blob/6e9b0888f8affc4270c54bf7ae8e50d2b231e852/docs/workbench-auto.md)
-with SHA-256 `2202b3d7ebb56648ac9f99a690a85ca69feb91fb40e0a3dc7f5e35b4bacbfd79` under
+For automatic opening use [the reviewed DCC-CUA 1.31.1 build](https://github.com/dcc-mcp/dcc-cua/blob/1b685b61ea5c8a856793e70ccbe122b6d58ba9d8/docs/workbench-auto.md)
+with SHA-256 `318dbe56a5399ee128c5dce38da92563a157b9b39c674be23cb102ad69f2f8aa` under
 `guide-provider/dcc-cua.exe` beside the desktop executable. Verify the digest
 and the live manifest before starting. If this file is present and unreadable or
 unrecognized, the guide stops. The version alone cannot distinguish the earlier
 1.31.1 builds from this one with independent sidebar and app-area grants.
 Require `workbench_rail_v1` for the horizontal sidebar. Only the explicit sidebar
 shortcuts may request that scope. The Workbench-only route exits after dispatch
-and never starts Smart Bot recognition.
+and never starts Smart Bot recognition. The combined guide and the active-panel
+shortcut also require `workbench_panel_v1`. These entries verify the selected
+sidebar locally before checking the independently bound application list.
 
 The earlier [DCC-CUA 1.31.0 region build](https://github.com/dcc-mcp/dcc-cua/tree/858688524f50e8219a7e716f71d7b929b04da66a) has SHA-256
 bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97. Place it under
