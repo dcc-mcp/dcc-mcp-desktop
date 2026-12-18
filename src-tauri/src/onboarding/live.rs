@@ -727,7 +727,7 @@ pub async fn live_guide<R: tauri::Runtime>(
             let target = if matches!(command, Command::Existing {}) {
                 None
             } else if matches!(command, Command::Launch {}) {
-                Some(native_surface::launch(&SURFACE).await?)
+                Some(native_surface::launch(&SURFACE, None).await?)
             } else {
                 Some(native_surface::discover(&SURFACE).await?)
             };

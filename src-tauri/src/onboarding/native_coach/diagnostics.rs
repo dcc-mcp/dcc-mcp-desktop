@@ -9,6 +9,8 @@ use std::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stage {
     Started,
+    LaunchOffered,
+    AwaitingRecheck,
     Binding,
     Workspace,
     Bot,
@@ -119,6 +121,8 @@ pub(super) fn page(page: &Page) {
     }
     let next = match page.mode {
         Mode::Tracking => Stage::Locating,
+        Mode::OfferLaunch => Stage::LaunchOffered,
+        Mode::Recover => Stage::AwaitingRecheck,
         Mode::Bind => Stage::Binding,
         Mode::Navigating => Stage::Navigation,
         Mode::Delivered | Mode::Sent => Stage::Dispatched,

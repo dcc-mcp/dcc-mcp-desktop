@@ -377,29 +377,65 @@ pub(super) fn local_host(target: &NativeTarget) -> bool {
         && super::live::fixture_enabled()
 }
 
-pub async fn launch(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
-    match discover(spec).await {
-        Err("notRunning") => {}
-        result => return result,
+fn valid_launch_path(relative: &Path, executable: &str) -> bool {
+    relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+        && relative.file_name() == Some(std::ffi::OsStr::new(executable))
+}
+
+#[test]
+fn launch_paths_are_relative_and_must_match_the_declared_executable() {
+    assert!(valid_launch_path(
+        Path::new("WXWork/WXWork.exe"),
+        "WXWork.exe"
+    ));
+    for path in ["", "../WXWork.exe", "/WXWork.exe", "WXWork/Other.exe"] {
+        assert!(!valid_launch_path(Path::new(path), "WXWork.exe"));
+    }
+}
+
+pub(super) fn launch_candidate(spec: &DccCuaSurfaceAdapter) -> Result<PathBuf> {
+    if !valid_launch_path(Path::new(spec.install_relative), spec.executable) {
+        return Err("installation");
     }
     // A tray-only process may have no enumerable windows. Do not launch a
     // second instance just because its first window is hidden or loading.
     if super::trusted_app::running(spec.executable)? {
         return Err("tray");
     }
-    let path = super::trusted_app::installation(spec.install_relative).ok_or("installation")?;
+    super::trusted_app::installation(spec.install_relative).ok_or("installation")
+}
+
+pub async fn launch(
+    spec: &DccCuaSurfaceAdapter,
+    cancel: Option<&AtomicBool>,
+) -> Result<NativeTarget> {
+    // Recheck at the point of use. A user may have started the application
+    // independently while the launch offer was visible.
+    match discover(spec).await {
+        Err("notRunning") => {}
+        result => return result,
+    }
+    let path = launch_candidate(spec)?;
     let mut child = Command::new(&path);
     child
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .current_dir(path.parent().ok_or("installation")?);
+    if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err("interrupted");
+    }
     let mut process = child.spawn().map_err(|_| "installation")?;
     tokio::spawn(async move {
         let _ = process.wait().await;
     });
     for _ in 0..4 {
         tokio::time::sleep(Duration::from_millis(800)).await;
+        if cancel.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err("interrupted");
+        }
         match discover(spec).await {
             Err("notRunning" | "tray") => continue,
             result => return result,

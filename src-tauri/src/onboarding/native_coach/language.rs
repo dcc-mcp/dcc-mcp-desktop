@@ -1,4 +1,4 @@
-use super::{native_surface::NativeTarget, Mode, Page};
+use super::{native_surface::NativeTarget, Action, Mode, Page};
 use std::cell::Cell;
 
 #[derive(Clone, Copy)]
@@ -74,9 +74,68 @@ impl Page {
             "",
         )
     }
+    pub(super) fn primary_action(&self) -> Action {
+        match self.mode {
+            Mode::OfferLaunch => Action::OpenApp,
+            Mode::Recover => Action::Recheck,
+            _ => Action::Proceed,
+        }
+    }
+
+    pub(super) fn launching() -> Self {
+        Self::new(
+            Mode::Waiting,
+            tr("正在打开企业微信", "Opening WeCom", "WeCom を起動中"),
+            tr(
+                "请自行完成登录或扫码。\n找到普通主窗后再确认导航。",
+                "Complete sign-in privately.\nConfirm the new window to continue.",
+                "ログインはご自身で。\nメイン画面を確認して進んでください。",
+            ),
+            "",
+            "",
+        )
+    }
+
+    pub(super) fn recover(reason: &str) -> Self {
+        let body = match reason {
+            "installation" => tr(
+                "未确认官方安装位置。\n请先检查企业微信的安装。",
+                "Could not verify the installation.\nCheck WeCom in Program Files.",
+                "インストール先を確認できません。\nWeCom の導入状況をご確認ください。",
+            ),
+            "tray" => tr(
+                "企业微信可能在托盘或登录中。\n请自行打开普通主窗再检测。",
+                "WeCom may be in the tray.\nShow its main window, then retry.",
+                "トレイやログイン画面を確認し、\nメイン画面を開いて再検出してください。",
+            ),
+            "login" => tr(
+                "尚未找到普通主窗。请自行完成\n登录或扫码，然后重新检测。",
+                "Waiting for the main window.\nSign in privately, then check again.",
+                "メイン画面を待っています。\nログイン後に再検出してください。",
+            ),
+            "ambiguous" => tr(
+                "检测到多个企业微信主窗。\n请只保留目标主窗可见。",
+                "Multiple WeCom windows found.\nLeave only one main window visible.",
+                "メイン画面が複数あります。\n対象の画面のみ表示してください。",
+            ),
+            _ => tr(
+                "未找到可用的 DCC-CUA。\n请检查本机引导组件。",
+                "DCC-CUA is unavailable.\nCheck the local provider.",
+                "DCC-CUA が利用できません。\n構成を確認してください。",
+            ),
+        };
+        Self::new(
+            Mode::Recover,
+            tr("需要确认主窗", "Check WeCom", "画面を確認"),
+            body,
+            tr("重新检测", "Check again", "再検出"),
+            "",
+        )
+    }
+
     pub(super) fn launch() -> Self {
         Self::new(
-            Mode::Bind,
+            Mode::OfferLaunch,
             tr("企业微信未运行", "WeCom is closed", "WeCom は未起動です"),
             tr(
                 "打开后请自行登录。\n仅在普通主窗开始导航。",

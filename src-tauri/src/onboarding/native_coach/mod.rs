@@ -19,11 +19,14 @@ mod driver;
 mod language;
 mod marker;
 mod paint;
+mod startup;
 mod window;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
     Waiting,
+    OfferLaunch,
+    Recover,
     Bind,
     Tracking,
     Missing,
@@ -47,8 +50,10 @@ struct Page {
     primary: &'static str,
     secondary: &'static str,
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Action {
+    OpenApp,
+    Recheck,
     Proceed,
     Locate,
     Refresh,
@@ -139,28 +144,19 @@ async fn guide(
     cancel: &AtomicBool,
     direct: Option<String>,
 ) -> Result<(), &'static str> {
-    let target = match native_surface::discover(&SURFACE).await {
-        Err("notRunning") if direct.is_none() => {
-            tx.send(Update::Page(Page::launch()))
-                .map_err(|_| "changed")?;
-            if driver::choice(&actions, cancel).await? != Action::Proceed {
-                return Err("interrupted");
-            }
-            native_surface::launch(&SURFACE).await?
-        }
-        other => other?,
-    };
+    let target = startup::resolve(tx, &actions, cancel, direct.is_some()).await?;
     let mut attempt = Attempt::new(Some(target.clone()))?;
     if cancel.load(Ordering::Acquire) {
         return Err("interrupted");
     }
+    if let Some(expected) = &direct {
+        if !target.navigation || !super::direct_target(&target, expected, &super::DIRECT_CONSUMED) {
+            return Err("changed");
+        }
+    }
     tx.send(Update::Page(Page::binding(&target)))
         .map_err(|_| "changed")?;
     let automatic = if let Some(expected) = direct {
-        if !target.navigation || !super::direct_target(&target, &expected, &super::DIRECT_CONSUMED)
-        {
-            return Err("changed");
-        }
         let (submit, answer) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let mut line = String::new();
@@ -177,7 +173,7 @@ async fn guide(
                 return Err("interrupted");
             }
             if let Ok(action) = actions.try_recv() {
-                break action == Action::Proceed;
+                break startup::navigation_choice(action, target.navigation)?;
             }
             if answer.try_recv().is_ok() {
                 break true;
@@ -185,7 +181,7 @@ async fn guide(
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
         }
     } else {
-        driver::choice(&actions, cancel).await? == Action::Proceed && target.navigation
+        startup::navigation_choice(driver::choice(&actions, cancel).await?, target.navigation)?
     };
     tx.send(Update::Page(Page::step(0, Mode::Tracking)))
         .map_err(|_| "changed")?;

@@ -281,7 +281,7 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 }
                 match pressed {
                     Some(Control::Exit) => return true,
-                    Some(Control::Proceed) => v.clicked = Some(Action::Proceed),
+                    Some(Control::Proceed) => v.clicked = Some(v.page.primary_action()),
                     Some(Control::Locate) => v.clicked = Some(Action::Locate),
                     None => {}
                 }

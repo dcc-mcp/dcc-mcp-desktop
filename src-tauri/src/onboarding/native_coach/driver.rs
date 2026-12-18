@@ -219,7 +219,7 @@ impl Driver<'_> {
                 }
                 Some(Action::Locate) => recheck = true,
                 Some(Action::Refresh) => recheck = false,
-                None => return Err("changed"),
+                Some(Action::OpenApp | Action::Recheck) | None => return Err("changed"),
             }
             locate = true;
         }
