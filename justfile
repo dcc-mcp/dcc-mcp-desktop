@@ -205,6 +205,18 @@ test-ui-control:
 test-ui-e2e out="":
     vx node scripts/tests/ui-e2e-automation.mjs {{ if out != "" { "--out " + out } else { "" } }}
 
+test-ui-scenarios out=".e2e-scenarios-output": build-frontend
+    vx node scripts/tests/desktop-e2e-scenarios.mjs --visual-check --out "{{out}}"
+
+test-ui-scenarios-update-baselines out=".e2e-scenarios-output": build-frontend
+    vx node scripts/tests/desktop-e2e-scenarios.mjs --update-baselines --out "{{out}}"
+
+test-ui-real-window out=".real-window-e2e":
+    vx node scripts/tests/desktop-real-window-e2e.mjs --out "{{out}}"
+
+test-native-tray-close out=".tray-e2e-output":
+    vx node scripts/tests/native-tray-close-e2e.mjs --out "{{out}}"
+
 test-sidecars-1to1 target="x86_64-pc-windows-msvc": (fetch-sidecars target)
     vx node scripts/ci/smoke-sidecars.mjs {{target}}
 
