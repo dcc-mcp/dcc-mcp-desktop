@@ -70,6 +70,7 @@ pub(crate) enum Stage {
     AutoChild,
     AutoHostHidden,
     AutoOccluded,
+    InputActive,
     AutoMissing,
     AutoAmbiguous,
     AutoSensitive,
@@ -126,6 +127,7 @@ impl Stage {
             "autoChild" => Self::AutoChild,
             "autoHostHidden" => Self::AutoHostHidden,
             "autoOccluded" => Self::AutoOccluded,
+            "autoInputActive" => Self::InputActive,
             "autoMissing" => Self::AutoMissing,
             "autoAmbiguous" => Self::AutoAmbiguous,
             "autoSensitive" => Self::AutoSensitive,
@@ -226,6 +228,7 @@ pub(super) fn page(page: &Page) {
         Mode::AreaCancelled => Stage::AreaCancelled,
         Mode::AreaMatched => Stage::HintOnly,
         Mode::Unconfirmed | Mode::CheckWorkbench => Stage::WorkbenchUnconfirmed,
+        Mode::InputActive => Stage::InputActive,
         Mode::Navigating => Stage::Navigation,
         Mode::Delivered | Mode::Sent => Stage::Dispatched,
         Mode::Unknown => Stage::OutcomeUnknown,
@@ -263,5 +266,9 @@ mod tests {
             Stage::failure("autoShellGeometry")
         );
         assert_ne!(Stage::failure("focus"), Stage::failure("autoFocusLost"));
+        assert_ne!(
+            Stage::failure("autoInputActive"),
+            Stage::failure("autoOccluded")
+        );
     }
 }

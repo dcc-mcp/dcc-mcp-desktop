@@ -95,12 +95,20 @@ DCC-CUA 的固定摘要用于校验引导组件，企业微信自身通过安装
 
 ### 从第一步重新引导
 
+已登录并打开企微普通主窗时，双击 [start-wecom-guide.cmd](start-wecom-guide.cmd) 即可从第一步自动开始。
+小 C 会先显示本次窗口绑定，提供「取消」。它只使用当前目录配套的客户端和定位组件，
+不会沿用旧进度、旧坐标或旧授权。该入口要求唯一的普通主窗，不会另开企微实例。
+
 双击 [show-coach.cmd](show-coach.cmd)，核实本次企微主窗绑定，选择「开始自动导航」。
 如未运行，先选择「打开企业微信」并自行登录。本次会话独立于已有的引导、授权和验证回执。
 受信任的提供方先检查工作台结构。若已显示工作台，则直接检查智能机器人入口。
 尚未进入工作台时，只有取得经验证的唯一导航目标才允许显示气泡并投递一次打开工作台的请求。
 如果无法核实工作台，第一步只提供「已在工作台」。请自行显示应用列表后再选择它，
 本次选择只允许进一步核对，不等于完成工作台、机器人配置或连接验证。
+
+若企微仍显示输入光标，小 C 会暂停，提示退出输入并打开工作台。此时不会读取图像或点击。
+看到应用列表后点「已在工作台」才会重新核对。若输入仍在进行，本次识别会停止。
+企微的标题栏和窗口阴影会单独校验，不能充当应用入口。高分屏上的高亮范围在显示前确定，确认后不会扩大。
 
 第一步结束时释放其权限，随后使用单独的应用区任务定位智能机器人。
 自动路径不要求用户拖框。仅当提供方给出可供确认的固定应用范围时，请自行核实并点击一次确认按钮。
@@ -306,10 +314,12 @@ the project route only. Close the fixture with its own close button when finishe
 
 ### Provider used by the native guide
 
-For automatic opening use [the reviewed DCC-CUA 1.31.1 build](https://github.com/dcc-mcp/dcc-cua/blob/de4a3583a0f01680f7d8c2238050a5a5b465682f/docs/workbench-auto.md)
-with SHA-256 `41fa1ba420cebf9b5b5d8cacc6551eb8ee4234bcf8bf1c8f96f173f9959e1bb6` under
+For automatic opening use [the reviewed DCC-CUA 1.31.1 build](https://github.com/dcc-mcp/dcc-cua/blob/ba3308dd7fc3e0148688fafa93785b0779717f32/docs/workbench-auto.md)
+with SHA-256 `920d78a97272be1e448cb32b46eac343cd780d94f3e0424ccc6e57553f881236` under
 `guide-provider/dcc-cua.exe` beside the desktop executable. Verify the digest
-and the live manifest before starting. The previous 1.31.0 build does not include the revised visible client geometry checks and diagnostics.
+and the live manifest before starting. If this file is present and unreadable or
+unrecognized, the guide stops. The version alone cannot distinguish the earlier
+1.31.1 build from the build with title bar, shadow and active text input checks.
 
 The earlier [DCC-CUA 1.31.0 region build](https://github.com/dcc-mcp/dcc-cua/tree/858688524f50e8219a7e716f71d7b929b04da66a) has SHA-256
 bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97. Place it under

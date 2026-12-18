@@ -1323,12 +1323,13 @@ fn automatic_prompt_cancel_is_never_a_proceed_command() {
     UI.with(|s| {
         let mut v = s.borrow_mut();
         let page = v.page.clone();
-        for mode in [Mode::AutoStart, Mode::Navigating] {
-            v.page = if mode == Mode::AutoStart {
-                Page::auto_binding(&super::native_surface::NativeTarget::fixture())
-            } else {
-                Page::step(1, mode)
-            };
+        let target = super::native_surface::NativeTarget::fixture();
+        for pending in [
+            Page::auto_binding(&target, super::StartAt::Workspace),
+            Page::auto_binding(&target, super::StartAt::Bot),
+            Page::step(1, Mode::Navigating),
+        ] {
+            v.page = pending;
             assert!(!v.page.primary.is_empty());
             assert!(hit(&v, (125 << 16) | 200) == Some(Control::Exit));
             assert!(hit(&v, (18 << 16) | 265) == Some(Control::Exit));

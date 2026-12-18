@@ -195,6 +195,42 @@ fn file_digest(file: &mut std::fs::File) -> std::io::Result<String> {
         .collect())
 }
 
+fn runtime_candidates(
+    preview: Option<PathBuf>,
+    fallback: [Option<PathBuf>; 3],
+) -> Result<[Option<PathBuf>; 3]> {
+    // A bundled guide runtime is an atomic part of the build. An unreadable,
+    // broken or obsolete file must never select an older installation.
+    let Some(path) = preview else {
+        return Ok(fallback);
+    };
+    match path.symlink_metadata() {
+        Ok(_) => Ok([Some(path), None, None]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(fallback),
+        Err(_) => Err("runtimeMissing"),
+    }
+}
+
+#[test]
+fn a_present_guide_runtime_never_falls_back_to_the_installed_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let preview = dir.path().join("dcc-cua.exe");
+    let fallback = [
+        None,
+        Some(PathBuf::from("installed")),
+        Some(PathBuf::from("bundled")),
+    ];
+    assert_eq!(
+        runtime_candidates(Some(preview.clone()), fallback.clone()).unwrap(),
+        fallback
+    );
+    std::fs::write(&preview, b"unrecognized candidate").unwrap();
+    assert_eq!(
+        runtime_candidates(Some(preview.clone()), fallback).unwrap(),
+        [Some(preview), None, None]
+    );
+}
+
 fn runtime_path() -> Result<(Arc<Provider>, &'static str)> {
     // Neither a webview nor an untrusted PATH can choose a control binary.
     let installed =
@@ -211,10 +247,8 @@ fn runtime_path() -> Result<(Arc<Provider>, &'static str)> {
         .as_ref()
         .and_then(|path| path.parent())
         .map(|dir| dir.join("guide-provider/dcc-cua.exe"));
-    for path in [preview, isolated, installed, bundled]
-        .into_iter()
-        .flatten()
-    {
+    let candidates = runtime_candidates(preview, [isolated, installed, bundled])?;
+    for path in candidates.into_iter().flatten() {
         if !path.is_absolute() || !path.ends_with("dcc-cua.exe") {
             continue;
         }
@@ -237,7 +271,7 @@ fn runtime_path() -> Result<(Arc<Provider>, &'static str)> {
             continue;
         };
         let (version, local_route) = match digest.as_str() {
-            "41fa1ba420cebf9b5b5d8cacc6551eb8ee4234bcf8bf1c8f96f173f9959e1bb6" => ("1.31.1", true),
+            "920d78a97272be1e448cb32b46eac343cd780d94f3e0424ccc6e57553f881236" => ("1.31.1", true),
             "6b7c73b89c3d52f28d6cc13f8d554e5750a373ead3e01f682c6874113db797e7" => ("1.31.0", true),
             "bbd812bbae57ef7ce9f7cd347c409538b6c6aac0f9e4812c76a554d4abe95b97" => ("1.31.0", true),
             "4583055ef957463d4c7eab0dee14c75854bed9031e5dd489c58e498dc90a6c79" => ("1.31.0", true),

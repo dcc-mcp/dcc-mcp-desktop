@@ -107,7 +107,12 @@ impl Driver<'_> {
             }
             match route {
                 Next::CheckBot | Next::Delivered => {}
-                Next::Manual(anchor) => {
+                Next::Manual(_) | Next::InputActive => {
+                    let (mode, anchor) = if let Next::Manual(anchor) = route {
+                        (Mode::CheckWorkbench, anchor)
+                    } else {
+                        (Mode::InputActive, None)
+                    };
                     // The button requests a new scoped workbench check only.
                     // It cannot submit a GuideKit fact or authorize a click.
                     let mut proceed = false;
@@ -118,7 +123,7 @@ impl Driver<'_> {
                         }
                         if first {
                             first = false;
-                            return send(Update::Page(Page::step(0, Mode::CheckWorkbench))).is_ok()
+                            return send(Update::Page(Page::step(0, mode))).is_ok()
                                 && send(Update::Frame(current, anchor)).is_ok();
                         }
                         if let Ok(action) = (&mut **actions).try_recv() {

@@ -18,6 +18,7 @@ pub(crate) enum Next {
     CheckBot,
     LocateWorkbench,
     Manual(Option<Rect>),
+    InputActive,
     Delivered,
 }
 
@@ -33,6 +34,9 @@ fn plan(report: &Value, consent: bool) -> Result<Next> {
     }
     match report["reason"].as_str() {
         Some("sensitive_context") => return Err("autoSensitive"),
+        // The first step may keep a passive prompt. It has no authority
+        // to look up or click either entry while the user is editing.
+        Some("input_active") => return Ok(Next::InputActive),
         Some("interrupted") => return Err("interrupted"),
         Some("authorization") => return Err("denied"),
         Some("focus_lost") => return Err("autoFocusLost"),
@@ -196,7 +200,7 @@ where
             record(Stage::WorkbenchCandidate);
             return Ok(Next::CheckBot);
         }
-        Next::Manual(anchor) => return Ok(Next::Manual(anchor)),
+        paused @ (Next::Manual(_) | Next::InputActive) => return Ok(paused),
         Next::LocateWorkbench => {}
         Next::Delivered => return Err("protocol"),
     }
@@ -226,6 +230,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn text_input_preempts_both_an_application_offer_and_a_navigation_request() {
+        let mut report = json!({"ok":true,"status":"probed","click_allowed":false,
+            "automatic_retry":false,"reason":"input_active","workbench_selected":false,
+            "workbench_landmark":false,"confirmed_region_supported":false});
+        assert_eq!(plan(&report, false), Ok(Next::InputActive));
+        report["known_layout"] = json!(true);
+        report["confirmed_region_supported"] = json!(true);
+        report["workbench_selected"] = json!(true);
+        assert_eq!(plan(&report, true), Ok(Next::InputActive));
+        report["target_ref"] = json!("unexpected");
+        assert_eq!(plan(&report, true), Err("protocol"));
+    }
     #[test]
     fn a_probe_can_skip_navigation_but_never_creates_input_authority() {
         let mut report = json!({"ok":true,"status":"probed","click_allowed":false,"automatic_retry":false,

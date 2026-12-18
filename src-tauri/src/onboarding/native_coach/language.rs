@@ -1,4 +1,4 @@
-use super::{native_surface::NativeTarget, Action, Mode, Page};
+use super::{native_surface::NativeTarget, Action, Mode, Page, StartAt};
 use std::cell::Cell;
 
 #[derive(Clone, Copy)]
@@ -193,15 +193,17 @@ impl Page {
         page.secondary = if automatic { manual } else { "" };
         page
     }
-    pub(super) fn auto_binding(target: &NativeTarget) -> Self {
+    pub(super) fn auto_binding(target: &NativeTarget, start: StartAt) -> Self {
         let mut page = Self::binding(target);
         page.mode = Mode::AutoStart;
-        page.title = tr(
-            "即将打开智能机器人",
-            "Opening Smart Bot",
-            "ボットを開きます",
-        )
-        .into();
+        if start == StartAt::Bot {
+            page.title = tr(
+                "即将打开智能机器人",
+                "Opening Smart Bot",
+                "ボットを開きます",
+            )
+            .into();
+        }
         page.primary = tr("取消", "Cancel", "キャンセル");
         page.secondary = "";
         page
@@ -264,6 +266,11 @@ impl Page {
                 "工作台应用区被其他窗口遮挡。\n请移开遮挡窗口，未执行点击。",
                 "Another window covers the app area.\nUncover Workbench. No click sent.",
                 "他の画面がアプリ領域を隠しています。\n重なった画面を移動してください。",
+            ),
+            "autoInputActive" => tr(
+                "检测到输入光标，已停止识别。\n请退出输入后再试。",
+                "Text input is active. Scan stopped.\nLeave the text field and try again.",
+                "入力中のため認識を停止しました。\n入力を終了してからお試しください。",
             ),
             "autoMissing" => tr(
                 "未找到智能机器人入口。",
@@ -444,15 +451,24 @@ impl Page {
             page.step = Some(1);
             return page;
         }
-        if mode == Mode::CheckWorkbench {
-            let mut page = Self::new(
-                mode,
-                title,
+        if matches!(mode, Mode::CheckWorkbench | Mode::InputActive) {
+            let instructions = if mode == Mode::InputActive {
+                tr(
+                    "请退出输入，打开左侧「工作台」。\n看到应用列表后再继续。",
+                    "Leave the text field. Open Workbench\nfrom the sidebar to see the app list.",
+                    "入力を終了し、左側のワークベンチで\nアプリ一覧を表示してください。",
+                )
+            } else {
                 tr(
                     "无法确认工作台，未执行点击。\n请显示应用列表，再继续。",
                     "Workbench unverified. No click.\nShow the app list to continue.",
                     "ワークベンチを確認できません。\nアプリ一覧を表示してください。",
-                ),
+                )
+            };
+            let mut page = Self::new(
+                mode,
+                title,
+                instructions,
                 tr("已在工作台", "App list visible", "一覧を表示済み"),
                 "",
             );

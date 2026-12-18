@@ -170,6 +170,16 @@ class PreviewTests(unittest.TestCase):
             self.assertIn("shift /1",script)
             self.assertNotIn("  shift\n",script)
 
+    def test_fresh_wecom_guide_is_one_local_request_with_no_inherited_target(self):
+        script = (launch.HERE / "start-wecom-guide.cmd").read_text(encoding="utf-8")
+        self.assertIn('"%CLIENT%" --show-coach --guide-wecom %COACH_LANG%', script)
+        self.assertIn('set "DCC_BUDDY_GUIDE_DIRECT="', script)
+        self.assertIn('set "DCC_BUDDY_GUIDE_FIXTURE="', script)
+        self.assertIn('set "DCC_BUDDY_PREVIEW_DIR=%~dp0', script)
+        self.assertIn(r'guide-provider\dcc-cua.exe', script)
+        for banned in ("--open-smart-bot", "--start-bot", "--start-guide", "%*", "if not defined DCC_BUDDY_PREVIEW_DIR"):
+            self.assertNotIn(banned, script)
+
     def test_native_rehearsal_is_a_separate_no_target_switch(self):
         script = (launch.HERE / "show-coach.cmd").read_text(encoding="utf-8")
         self.assertIn('if /i "%~1"=="--fixture-flow" goto flow', script)

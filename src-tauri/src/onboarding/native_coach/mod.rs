@@ -38,6 +38,7 @@ enum Mode {
     AutoStart,
     Unconfirmed,
     CheckWorkbench,
+    InputActive,
     AreaMissing,
     AutoMissing,
     AutoAmbiguous,
@@ -97,6 +98,14 @@ struct Direct {
     automatic: bool,
 }
 
+fn shortcut(arg: &str) -> Option<StartAt> {
+    match arg {
+        "--guide-wecom" => Some(StartAt::Workspace),
+        "--open-smart-bot" => Some(StartAt::Bot),
+        _ => None,
+    }
+}
+
 pub fn run_if_requested() -> bool {
     let mut args = std::env::args_os().skip(1);
     let fixture = match args.next().as_deref().and_then(|s| s.to_str()) {
@@ -135,9 +144,9 @@ pub fn run_if_requested() -> bool {
     } else {
         None
     };
-    let auto_start = !fixture && locale == "--open-smart-bot";
-    let resume_only = !fixture && (auto_start || locale == "--workbench");
-    let lang = if resume_only {
+    let auto_start = if fixture { None } else { shortcut(&locale) };
+    let resume_only = !fixture && locale == "--workbench";
+    let lang = if resume_only || auto_start.is_some() {
         let raw = args
             .next()
             .and_then(|s| s.into_string().ok())
@@ -204,9 +213,10 @@ async fn guide(
     cancel: &AtomicBool,
     direct: Option<Direct>,
     resume_only: bool,
-    auto_start: bool,
+    auto_start: Option<StartAt>,
 ) -> Result<(), &'static str> {
-    let target = startup::resolve(tx, &actions, cancel, direct.is_some() || resume_only).await?;
+    let exact = direct.is_some() || resume_only || auto_start.is_some();
+    let target = startup::resolve(tx, &actions, cancel, exact).await?;
     // The dedicated selection shortcut cannot silently downgrade to an
     // older provider. The ordinary guide retains its explicit read-only path.
     if resume_only && !(target.navigation_bot && (target.workbench_region || target.workbench_auto))
@@ -217,16 +227,19 @@ async fn guide(
     if cancel.load(Ordering::Acquire) {
         return Err("interrupted");
     }
-    let (start, automatic) = if auto_start {
-        StartAt::Bot.validate(&target, true)?;
-        if !target.workbench_auto {
+    let (start, automatic) = if let Some(start) = auto_start {
+        start.validate(&target, true)?;
+        if !target.workbench_auto
+            || !target.navigation_bot
+            || (start == StartAt::Workspace && !target.workbench_probe)
+        {
             return Err("profileMismatch");
         }
         attempt.auto_guard = Some(native_surface::automatic::reserve()?);
         // This switch is only used by the dedicated user-launched shortcut.
         // Render the exact binding before asking for any navigation authority.
-        presentation::arm(tx, Page::auto_binding(&target), cancel).await?;
-        (StartAt::Bot, true)
+        presentation::arm(tx, Page::auto_binding(&target, start), cancel).await?;
+        (start, true)
     } else if let Some(direct) = direct {
         direct.start.validate(&target, direct.automatic)?;
         if direct.start == StartAt::Bot && direct.automatic && !target.workbench_auto {
@@ -474,6 +487,48 @@ mod tests {
     }
 
     #[test]
+    fn fresh_shortcut_begins_at_workbench_and_never_inherits_the_continuation() {
+        assert_eq!(shortcut("--guide-wecom"), Some(StartAt::Workspace));
+        assert_eq!(shortcut("--open-smart-bot"), Some(StartAt::Bot));
+        for ordinary in [
+            "--workbench",
+            "--start-guide",
+            "zh-CN",
+            "--guide-wecom-extra",
+        ] {
+            assert_eq!(shortcut(ordinary), None);
+        }
+        let target = native_surface::NativeTarget::fixture();
+        let page = Page::auto_binding(&target, StartAt::Workspace);
+        assert!(page.title.contains("工作台"));
+        assert_eq!(page.mode, Mode::AutoStart);
+        assert_eq!(page.primary, "取消");
+        assert!(page.secondary.is_empty());
+        assert!(page.body.contains("PID=17") && page.body.contains("HWND=123"));
+    }
+
+    #[test]
+    fn active_input_only_offers_a_fresh_check_in_all_three_locales() {
+        for (locale, label, instruction) in [
+            ("zh-CN", "已在工作台", "退出输入"),
+            ("en-US", "App list visible", "Leave the text field"),
+            ("ja-JP", "一覧を表示済み", "入力を終了"),
+        ] {
+            language::set(language::Locale::parse(locale));
+            let pending = Page::step(0, Mode::InputActive);
+            assert_eq!(pending.step, Some(0));
+            assert!(pending.body.contains(instruction));
+            assert_eq!(pending.primary, label);
+            assert!(pending.secondary.is_empty());
+            assert!(!marker::Marker::available(&pending));
+            let stopped = Page::error("autoInputActive");
+            assert_eq!(stopped.mode, Mode::Stopped);
+            assert!(stopped.secondary.is_empty());
+        }
+        language::set(language::Locale::Chinese);
+    }
+
+    #[test]
     fn an_unverified_first_step_offers_only_a_recheck_not_a_manual_rectangle() {
         let pending = Page::step(0, Mode::CheckWorkbench);
         assert_eq!(pending.primary, "已在工作台");
@@ -496,7 +551,7 @@ mod tests {
         assert_eq!(Page::bot_binding(&target, false).primary, "仅定位");
         assert_eq!(Page::bot_binding(&target, true).primary, "自动打开机器人");
         assert_eq!(Page::bot_binding(&target, true).secondary, "仅定位");
-        let waiting = Page::auto_binding(&target);
+        let waiting = Page::auto_binding(&target, StartAt::Bot);
         assert_eq!(waiting.mode, Mode::AutoStart);
         assert_eq!(waiting.primary, "取消");
         assert!(waiting.secondary.is_empty());
