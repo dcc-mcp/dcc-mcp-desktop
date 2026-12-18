@@ -1309,7 +1309,11 @@ mod tests {
 
     #[test]
     fn loopback_endpoint_enforces_secret_path_origin_and_warmup_readiness() {
-        tauri::async_runtime::block_on(async {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
             let dir = tempfile::tempdir().unwrap();
             let runner = Arc::new(FakeRunner::new(vec![
                 RuntimeInvocationResult {

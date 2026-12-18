@@ -7,10 +7,24 @@
 //! - Automatically falls back from AVX2 to non-AVX2 on Windows illegal instruction (`0xc000001d`).
 //! - Terminates cleanly along with any active inference child when parent stdin closes.
 
-use dcc_mcp_desktop::voice_bridge::{
-    generate_secret_path, run_standalone_bridge, BridgeServerConfig,
-};
+use dcc_voice_bridge::{generate_secret_path, run_standalone_bridge, BridgeServerConfig};
 use std::path::PathBuf;
+
+fn resolve_default_dcc_buddy_home() -> PathBuf {
+    for key in ["DCC_BUDDY_HOME", "DCC_BUDDY_DATA_DIR"] {
+        if let Some(explicit) = std::env::var_os(key).filter(|v| !v.is_empty()) {
+            return PathBuf::from(explicit);
+        }
+    }
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
+    } else {
+        std::env::var_os("HOME")
+    };
+    home.map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join(".dcc-buddy")
+}
 
 fn parse_args() -> Result<BridgeServerConfig, String> {
     let mut args = std::env::args().skip(1);
@@ -54,7 +68,7 @@ fn parse_args() -> Result<BridgeServerConfig, String> {
         fallback_runtime,
         model_path: model_path.ok_or_else(|| "--model is required".to_owned())?,
         state_path: state_path.unwrap_or_else(|| {
-            dcc_mcp_desktop::resolve_dcc_buddy_home()
+            resolve_default_dcc_buddy_home()
                 .join("voice-runtimes")
                 .join("voice-bridge-state.json")
         }),
