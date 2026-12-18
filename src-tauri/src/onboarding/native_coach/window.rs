@@ -96,6 +96,7 @@ unsafe fn desktop_point(own: HWND, l: LPARAM) -> Option<POINT> {
 
 #[derive(PartialEq, Copy, Clone)]
 enum Control {
+    Resume,
     Exit,
     Proceed,
     Locate,
@@ -107,6 +108,9 @@ fn hit(v: &View, l: LPARAM) -> Option<Control> {
     let r = if v.side == "right" { 277 } else { 288 };
     if (r - 38..r).contains(&x) && (0..40).contains(&y) {
         return Some(Control::Exit);
+    }
+    if v.page.mode == Mode::CanResume && (143..236).contains(&x) && (5..30).contains(&y) {
+        return Some(Control::Resume);
     }
     if !(110..142).contains(&y) {
         return None;
@@ -281,6 +285,7 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 }
                 match pressed {
                     Some(Control::Exit) => return true,
+                    Some(Control::Resume) => v.clicked = Some(Action::Resume),
                     Some(Control::Proceed) => v.clicked = Some(v.page.primary_action()),
                     Some(Control::Locate) => v.clicked = Some(Action::Locate),
                     None => {}

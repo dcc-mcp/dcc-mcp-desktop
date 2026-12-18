@@ -207,3 +207,60 @@ it('resumes an existing desktop only at verification, with no external discovery
   expect(wire).toHaveBeenCalledExactlyOnceWith('live_guide', { command: { op: 'existing' } });
   expect(content()).toContain(t('verification'));
 });
+
+it.each(['zh-CN','en-US','ja-JP'])('continues read-only at Smart Bot without an initial Workbench click (%s)', async language => {
+  await i18n.changeLanguage(language);
+  const prepared = response(0);
+  wire.mockResolvedValueOnce({ ...prepared, target: { ...prepared.target, navigation: true, navigation_hints: true, navigation_bot: false } })
+    .mockResolvedValueOnce(response(1));
+  await mount();
+  await press('alreadyInWorkbench');
+  expect(wire).toHaveBeenCalledTimes(1);
+  expect(button('autoOpen')).toBeUndefined();
+  expect(button('autoBot')).toBeUndefined();
+  await press('locateBot');
+  expect(button('return')).toBeUndefined();
+  expect(content()).toContain(t('waitForBot'));
+  expect(wire).toHaveBeenLastCalledWith('live_guide', { command: {
+    op: 'open', binding: prepared.state.binding, locale: language, from_workbench: true,
+  } });
+});
+
+it('never inherits approval for the full route when starting at Smart Bot', async () => {
+  const prepared = response(0);
+  wire.mockResolvedValueOnce({ ...prepared, target: { ...prepared.target, navigation: true, navigation_hints: true, navigation_bot: true } })
+    .mockRejectedValueOnce('navigationRefused');
+  await mount();
+  await press('alreadyInWorkbench');
+  expect(button('guideOnly')).toBeDefined();
+  await press('autoBot');
+  expect(wire).toHaveBeenCalledTimes(2);
+  expect(wire).toHaveBeenLastCalledWith('live_guide', { command: {
+    op: 'open', binding: prepared.state.binding, locale: 'zh-CN', from_workbench: true, automatic: true,
+  } });
+  expect(content()).toContain(t('errors.navigationRefused'));
+  expect(button('return')).toBeUndefined();
+});
+
+it('requires the resumed guide to hand over before presenting private steps or verification', async () => {
+  const prepared = response(0);
+  let signal!: (id: string) => void;
+  vi.stubGlobal('window', { __TAURI_INTERNALS__: { transformCallback: vi.fn() } });
+  vi.mocked(listen).mockImplementationOnce(async (_, cb) => {
+    signal = id => cb({ event: 'guide-surface-status', id: 1, payload: { session_id: id, code: 'handoffReady' } });
+    return vi.fn();
+  });
+  wire.mockResolvedValueOnce({ ...prepared, target: { ...prepared.target, navigation: true, navigation_hints: true, navigation_bot: true } })
+    .mockResolvedValueOnce(response(1));
+  await mount();
+  await press('alreadyInWorkbench');
+  await press('autoBot');
+  expect(button('return')).toBeUndefined();
+  expect(content()).not.toContain(t('setup'));
+  await act(async () => signal('old'));
+  expect(button('return')).toBeUndefined();
+  await act(async () => signal('attempt'));
+  expect(button('return')).toBeDefined();
+  expect(content()).toContain(t('setup'));
+  expect(content()).not.toContain(t('success'));
+});

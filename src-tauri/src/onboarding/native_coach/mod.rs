@@ -2,7 +2,7 @@
 //! Only the shared surface adapter handles other applications or delivers input.
 use super::{
     coach,
-    native_surface::{self, Placement, Rect},
+    native_surface::{self, Placement, Rect, StartAt},
     Attempt, SURFACE,
 };
 use std::{
@@ -28,6 +28,9 @@ enum Mode {
     OfferLaunch,
     Recover,
     Bind,
+    CanResume,
+    ResumeChoice,
+    Unconfirmed,
     Tracking,
     Missing,
     Matched,
@@ -52,6 +55,7 @@ struct Page {
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action {
+    Resume,
     OpenApp,
     Recheck,
     Proceed,
@@ -68,6 +72,12 @@ enum Update {
     Finished(&'static str),
 }
 
+struct Direct {
+    expected: String,
+    start: StartAt,
+    automatic: bool,
+}
+
 pub fn run_if_requested() -> bool {
     let mut args = std::env::args_os().skip(1);
     let fixture = match args.next().as_deref().and_then(|s| s.to_str()) {
@@ -81,7 +91,11 @@ pub fn run_if_requested() -> bool {
         .unwrap_or_else(|| "zh-CN".into());
     // Interactive operator mode supports one explicit, reported binding. It
     // never consumes a prior launch, persisted approval or input event.
-    let direct = if !fixture && locale == "--start-guide" {
+    let direct = if !fixture
+        && matches!(
+            locale.as_str(),
+            "--start-guide" | "--start-bot" | "--hint-bot"
+        ) {
         let values = args
             .by_ref()
             .take(3)
@@ -90,7 +104,15 @@ pub fn run_if_requested() -> bool {
         if values.len() != 3 {
             std::process::exit(2)
         }
-        Some(values.join(":"))
+        Some(Direct {
+            expected: values.join(":"),
+            start: if locale == "--start-guide" {
+                StartAt::Workspace
+            } else {
+                StartAt::Bot
+            },
+            automatic: locale != "--hint-bot",
+        })
     } else {
         None
     };
@@ -142,48 +164,84 @@ async fn guide(
     tx: &Sender<Update>,
     mut actions: Receiver<Action>,
     cancel: &AtomicBool,
-    direct: Option<String>,
+    direct: Option<Direct>,
 ) -> Result<(), &'static str> {
     let target = startup::resolve(tx, &actions, cancel, direct.is_some()).await?;
     let mut attempt = Attempt::new(Some(target.clone()))?;
     if cancel.load(Ordering::Acquire) {
         return Err("interrupted");
     }
-    if let Some(expected) = &direct {
-        if !target.navigation || !super::direct_target(&target, expected, &super::DIRECT_CONSUMED) {
+    let (start, automatic) = if let Some(direct) = direct {
+        direct.start.validate(&target, direct.automatic)?;
+        if !super::direct_target(&target, &direct.expected, &super::DIRECT_CONSUMED) {
             return Err("changed");
         }
-    }
-    tx.send(Update::Page(Page::binding(&target)))
-        .map_err(|_| "changed")?;
-    let automatic = if let Some(expected) = direct {
+        let mut page = if direct.start == StartAt::Bot {
+            Page::bot_binding(&target, direct.automatic)
+        } else {
+            Page::binding(&target)
+        };
+        // A bound operator command must never change scope in response to a
+        // stale launch or a second, unrelated command.
+        if page.mode == Mode::CanResume {
+            page.mode = Mode::Bind;
+        }
+        tx.send(Update::Page(page)).map_err(|_| "changed")?;
         let (submit, answer) = mpsc::sync_channel(1);
+        let verb = match (direct.start, direct.automatic) {
+            (StartAt::Workspace, _) => "start",
+            (StartAt::Bot, false) => "hint-bot",
+            (StartAt::Bot, true) => "start-bot",
+        };
+        let expected = format!("{verb} {}", direct.expected);
         std::thread::spawn(move || {
             let mut line = String::new();
-            if std::io::stdin().read_line(&mut line).is_ok()
-                && line.trim() == format!("start {expected}")
-            {
+            if std::io::stdin().read_line(&mut line).is_ok() && line.trim() == expected {
                 let _ = submit.send(());
             }
         });
         println!("guide ready for explicit confirmation");
         let until = Instant::now() + std::time::Duration::from_secs(300);
-        loop {
+        let auto = loop {
             if cancel.load(Ordering::Acquire) || Instant::now() >= until {
                 return Err("interrupted");
             }
             if let Ok(action) = actions.try_recv() {
-                break startup::navigation_choice(action, target.navigation)?;
+                break startup::navigation_choice(action, direct.automatic)?;
             }
             if answer.try_recv().is_ok() {
-                break true;
+                break direct.automatic;
             }
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-        }
+        };
+        (direct.start, auto)
     } else {
-        startup::navigation_choice(driver::choice(&actions, cancel).await?, target.navigation)?
+        tx.send(Update::Page(Page::binding(&target)))
+            .map_err(|_| "changed")?;
+        let action = driver::choice(&actions, cancel).await?;
+        if action == Action::Resume {
+            StartAt::Bot.validate(&target, false)?;
+            tx.send(Update::Page(Page::bot_binding(
+                &target,
+                target.navigation_bot,
+            )))
+            .map_err(|_| "changed")?;
+            (
+                StartAt::Bot,
+                startup::navigation_choice(
+                    driver::choice(&actions, cancel).await?,
+                    target.navigation_bot,
+                )?,
+            )
+        } else {
+            (
+                StartAt::Workspace,
+                startup::navigation_choice(action, target.navigation)?,
+            )
+        }
     };
-    tx.send(Update::Page(Page::step(0, Mode::Tracking)))
+    start.validate(&target, automatic)?;
+    tx.send(Update::Page(Page::step(start.index(), Mode::Tracking)))
         .map_err(|_| "changed")?;
     let placement = native_surface::enter(&SURFACE, &target, true, cancel).await?;
     attempt.arrived()?;
@@ -193,7 +251,9 @@ async fn guide(
         events: tx,
         actions: &mut actions,
     }
-    .drive(placement, automatic, |index| advance(&mut attempt, index))
+    .drive(placement, start, automatic, |index| {
+        advance(&mut attempt, index)
+    })
     .await?;
     // The private checkpoint owns no provider, listener, geometry or token.
     drop(target);
@@ -235,6 +295,7 @@ pub(super) fn desktop<R: tauri::Runtime>(
     initial: Placement,
     locale: &str,
     automatic: bool,
+    start: StartAt,
 ) -> super::Result<()> {
     use tauri::{Emitter, Manager};
     let lang = language::Locale::parse(locale);
@@ -272,7 +333,7 @@ pub(super) fn desktop<R: tauri::Runtime>(
                         .build()
                         .map_err(|_| "cua")
                         .and_then(|rt| {
-                            rt.block_on(driver.drive(initial, automatic, |index| {
+                            rt.block_on(driver.drive(initial, start, automatic, |index| {
                                 if flag.load(Ordering::Acquire) {
                                     return Err("interrupted");
                                 }
@@ -284,6 +345,17 @@ pub(super) fn desktop<R: tauri::Runtime>(
                                 Ok(())
                             }))
                         });
+                    if result.is_ok() && start == StartAt::Bot {
+                        // Only after the provider is released and the human has
+                        // explicitly confirmed the second step.
+                        let _ = app.emit_to(
+                            "main",
+                            "guide-surface-status",
+                            serde_json::json!({
+                                "session_id":expected.session_id,"code":"handoffReady"
+                            }),
+                        );
+                    }
                     if let Err(code) = result {
                         diagnostics::record(diagnostics::Stage::failure(code));
                         let _ = app.emit_to(
@@ -330,6 +402,24 @@ mod tests {
         assert!(full.body.contains("PID=17"));
         assert!(full.body.contains("HWND=123"));
         assert!(Page::error("navigationRefused").secondary.is_empty());
+    }
+
+    #[test]
+    fn requesting_continuation_is_not_evidence_of_workbench_or_bot_completion() {
+        let mut target = native_surface::NativeTarget::fixture();
+        target.navigation = true;
+        target.navigation_hints = true;
+        assert_eq!(Page::binding(&target).mode, Mode::CanResume);
+        assert_eq!(Page::bot_binding(&target, false).primary, "仅定位");
+        assert!(Page::bot_binding(&target, false).secondary.is_empty());
+        let mut attempt = Attempt::new(Some(target)).unwrap();
+        attempt.arrived().unwrap();
+        let pending = Page::step(1, Mode::Unconfirmed);
+        assert!(pending.primary.is_empty());
+        assert!(!marker::Marker::available(&pending));
+        assert_eq!(attempt.runtime.binding().step_id, "workspace");
+        assert!(advance(&mut attempt, 1).is_err());
+        assert!(attempt.returned().is_err());
     }
 
     #[test]

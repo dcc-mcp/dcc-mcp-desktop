@@ -1,7 +1,7 @@
 //! The renderer never authorizes a click. Both entry points use the exact same
 //! profile and GuideKit events as the desktop. A timed-out action is never replayed.
 use super::{
-    native_surface::{self, NativeTarget, Navigation, Placement, Rect},
+    native_surface::{self, NativeTarget, Navigation, Placement, Rect, StartAt},
     Action, Mode, Page, Update, SURFACE,
 };
 use std::{
@@ -53,6 +53,7 @@ impl Driver<'_> {
     pub async fn drive(
         &mut self,
         mut initial: Placement,
+        start: StartAt,
         automatic: bool,
         mut confirm: impl FnMut(usize) -> Result<()> + Send,
     ) -> Result<()> {
@@ -69,8 +70,9 @@ impl Driver<'_> {
         if stop.load(Ordering::Acquire) {
             return Err("interrupted");
         }
+        start.validate(target, automatic)?;
         send(Update::Bind(target.hwnd))?;
-        send(Update::Page(Page::step(0, Mode::Tracking)))?;
+        send(Update::Page(Page::step(start.index(), Mode::Tracking)))?;
         send(Update::Frame(Some(initial), None))?;
         // An inventory rectangle can include the DWM frame. Obtain authoritative
         // visible bounds before aligning any reference, not a pixel tolerance.
@@ -78,7 +80,8 @@ impl Driver<'_> {
             initial = native_surface::authoritative(&SURFACE, target, initial).await?;
             send(Update::Frame(Some(initial), None))?;
         }
-        let mut step = 0;
+        let mut step = start.index();
+        let mut pending_workspace = start == StartAt::Bot;
         let mut anchor = None;
         let mut locate = !automatic;
         let mut sent = false;
@@ -86,25 +89,28 @@ impl Driver<'_> {
             if !target.navigation {
                 return Err("runtimeMissing");
             }
-            let outcome = native_surface::navigate(&SURFACE, target, stop, |index, rect| {
-                if stop.load(Ordering::Acquire) {
-                    return Err("interrupted");
-                }
-                if index == 1 {
-                    confirm(0)?;
-                    step = 1;
-                }
-                send(Update::Page(Page::step(index, Mode::Navigating)))?;
-                send(Update::Frame(Some(initial), Some(rect)))
-            })
-            .await?;
+            let outcome =
+                native_surface::navigate_from(&SURFACE, target, start, stop, |index, rect| {
+                    if stop.load(Ordering::Acquire) {
+                        return Err("interrupted");
+                    }
+                    if index == 1 {
+                        confirm(0)?;
+                        pending_workspace = false;
+                        step = 1;
+                    }
+                    send(Update::Page(Page::step(index, Mode::Navigating)))?;
+                    send(Update::Frame(Some(initial), Some(rect)))
+                })
+                .await?;
             if stop.load(Ordering::Acquire) {
                 return Err("interrupted");
             }
             match outcome {
                 Navigation::Hint(index, rect) => {
-                    if index == 1 && step == 0 {
+                    if index == 1 && (step == 0 || pending_workspace) {
                         confirm(0)?;
+                        pending_workspace = false;
                         step = 1;
                     }
                     anchor = Some(rect);
@@ -137,7 +143,16 @@ impl Driver<'_> {
             if locate {
                 send(Update::Page(Page::step(step, Mode::Tracking)))?;
                 send(Update::Frame(Some(initial), None))?;
-                anchor = native_surface::locate(&SURFACE, target, step).await?;
+                anchor = native_surface::locate_from(&SURFACE, target, start, step).await?;
+                // A continuation request alone cannot certify Workbench. Only
+                // a scoped robot match within that surface may advance it.
+                if pending_workspace && anchor.is_some() {
+                    if stop.load(Ordering::Acquire) {
+                        return Err("interrupted");
+                    }
+                    confirm(0)?;
+                    pending_workspace = false;
+                }
             }
             let mut previous = Some(initial);
             let mut first = true;
@@ -182,7 +197,9 @@ impl Driver<'_> {
                         }
                     }
                     initial = p;
-                    let mode = if sent {
+                    let mode = if pending_workspace {
+                        Mode::Unconfirmed
+                    } else if sent {
                         Mode::Sent
                     } else if anchor.is_some() {
                         Mode::Matched
@@ -209,6 +226,9 @@ impl Driver<'_> {
             // retries on refusal, failed transport, or an absent target.
             match pending {
                 Some(Action::Proceed) => {
+                    if pending_workspace {
+                        return Err("incomplete");
+                    }
                     confirm(step)?;
                     if step == 1 {
                         return Ok(());
@@ -219,7 +239,9 @@ impl Driver<'_> {
                 }
                 Some(Action::Locate) => recheck = true,
                 Some(Action::Refresh) => recheck = false,
-                Some(Action::OpenApp | Action::Recheck) | None => return Err("changed"),
+                Some(Action::OpenApp | Action::Recheck | Action::Resume) | None => {
+                    return Err("changed")
+                }
             }
             locate = true;
         }

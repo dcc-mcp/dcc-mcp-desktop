@@ -218,6 +218,8 @@ pub enum Command {
         locale: String,
         #[serde(default)]
         automatic: bool,
+        #[serde(default)]
+        from_workbench: bool,
     },
     Return {
         binding: Binding,
@@ -781,11 +783,22 @@ pub async fn live_guide<R: tauri::Runtime>(
             binding,
             locale,
             automatic,
+            from_workbench,
         } => {
+            let start = if from_workbench {
+                native_surface::StartAt::Bot
+            } else {
+                native_surface::StartAt::Workspace
+            };
+            #[cfg(not(windows))]
+            if from_workbench {
+                return Err("profileMismatch");
+            }
             let (target, cancelled, direct) = guide.with(&binding, |a| {
                 if a.opening || binding.step_id != "open" {
                     return Err("busy");
                 }
+                start.validate(a.target.as_ref().ok_or("changed")?, automatic)?;
                 a.opening = true;
                 Ok((
                     a.target.clone().ok_or("changed")?,
@@ -810,11 +823,13 @@ pub async fn live_guide<R: tauri::Runtime>(
             })?;
             crate::startup_milestone("guide companion requested");
             #[cfg(windows)]
-            let show = if std::env::var("DCC_BUDDY_GUIDE_WEB_COACH").as_deref() == Ok("1") {
+            let show = if !from_workbench
+                && std::env::var("DCC_BUDDY_GUIDE_WEB_COACH").as_deref() == Ok("1")
+            {
                 coach::show(&window, &target, placement, &locale)
             } else {
                 native_coach::desktop(
-                    &window, &guide, arrival, target, placement, &locale, automatic,
+                    &window, &guide, arrival, target, placement, &locale, automatic, start,
                 )
             };
             #[cfg(not(windows))]

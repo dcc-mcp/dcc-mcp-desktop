@@ -153,7 +153,11 @@ impl Page {
         );
         let only = tr("仅指引", "Hints only", "案内のみ");
         Self::new(
-            Mode::Bind,
+            if target.navigation_hints {
+                Mode::CanResume
+            } else {
+                Mode::Bind
+            },
             tr(
                 "工作台 → 智能机器人",
                 "Workbench → Bot",
@@ -167,6 +171,19 @@ impl Page {
             },
             if target.navigation { only } else { "" },
         )
+    }
+    pub(super) fn bot_binding(target: &NativeTarget, automatic: bool) -> Self {
+        let mut page = Self::binding(target);
+        page.mode = Mode::ResumeChoice;
+        page.title = tr("只查智能机器人", "Smart Bot only", "スマートボットのみ").into();
+        let manual = tr("仅定位", "Locate only", "位置のみ");
+        page.primary = if automatic {
+            tr("仅打开机器人", "Open bot only", "ボットを開く")
+        } else {
+            manual
+        };
+        page.secondary = if automatic { manual } else { "" };
+        page
     }
     pub(super) fn handoff() -> Self {
         Self::new(
@@ -252,6 +269,21 @@ impl Page {
                 "2 / 2   スマートボット",
             )
         };
+        if mode == Mode::Unconfirmed {
+            let mut page = Self::new(
+                mode,
+                title,
+                tr(
+                    "未能核实工作台内的机器人入口。\n请确认页面后重新定位。",
+                    "Could not verify this entry in\nWorkbench. Check the page first.",
+                    "ワークベンチ内の項目を確認できません。\n画面の確認後に再検出してください。",
+                ),
+                "",
+                tr("重新定位", "Locate again", "再検出"),
+            );
+            page.step = Some(1);
+            return page;
+        }
         let body = match mode {
             Mode::Matched => tr(
                 "箭头指向当前入口。\n请自行打开并确认。",

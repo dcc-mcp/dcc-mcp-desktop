@@ -8,7 +8,7 @@ import { GuideHeading, primary, secondary } from './GuideHeading';
 
 type Session = {
   direct?: boolean;
-  target: { runtime: string; pid: number; hwnd: number; guide_target: boolean; navigation?: boolean } | null;
+  target: { runtime: string; pid: number; hwnd: number; guide_target: boolean; navigation?: boolean; navigation_hints?: boolean; navigation_bot?: boolean } | null;
   state: Snapshot;
   error?: string;
 };
@@ -27,6 +27,8 @@ export default function LiveConnection({ onClose, onSettings, verifyOnly = false
   const [error, setError] = useState('');
   const [channels, setChannels] = useState<Channel[]>();
   const [selected, setSelected] = useState('');
+  const [resumeBot, setResumeBot] = useState(false);
+  const [botHandoff, setBotHandoff] = useState(false);
   const chosen = channels?.find(item => item.id === selected);
   const [busy, setBusy] = useState('loading');
   const [slow, setSlow] = useState(false);
@@ -65,6 +67,8 @@ export default function LiveConnection({ onClose, onSettings, verifyOnly = false
       }
       const starting = op === 'prepare' || op === 'launch' || op === 'existing';
       if (starting) {
+        if (op !== 'prepare') setResumeBot(false);
+        setBotHandoff(false);
         setSelected('');
         setChannels(undefined);
         terminal.current = '';
@@ -75,7 +79,7 @@ export default function LiveConnection({ onClose, onSettings, verifyOnly = false
       let result = op === 'verify'
         ? await invoke<Session>('verify_live_channel', { binding, installationId: selected })
         : await invoke<Session>('live_guide', { command: starting ? { op }
-          : op === 'open' ? { op, binding, locale: i18n.language, ...(automatic ? { automatic } : {}) } : { op, binding } });
+          : op === 'open' ? { op, binding, locale: i18n.language, ...(resumeBot ? { from_workbench: true } : {}), ...(automatic ? { automatic } : {}) } : { op, binding } });
       if (token !== current.current) {
         if (starting) void invoke('live_guide', { command: { op: 'close', session_id: result.state.binding.session_id } }).catch(() => {});
         return;
@@ -110,6 +114,10 @@ export default function LiveConnection({ onClose, onSettings, verifyOnly = false
         try {
           const off = await listen<{ session_id: string; code: string }>('guide-surface-status', ({ payload }) => {
             if (!mounted || !held.current || held.current !== payload.session_id) return;
+            if (payload.code === 'handoffReady') {
+              if (!terminal.current) setBotHandoff(true);
+              return;
+            }
             terminal.current = problem(payload.code);
             setError(terminal.current);
           });
@@ -134,23 +142,25 @@ export default function LiveConnection({ onClose, onSettings, verifyOnly = false
   const preparing = ['loading', 'launching', 'switching'].includes(busy);
   const retry = !!error && (!verifying || error === 'changed') && error !== 'incomplete';
   const action = error === 'notRunning' ? 'launch' : retry ? 'prepare' : away ? 'return' : 'open';
+  const allowAuto = resumeBot ? session?.target?.navigation_bot === true : session?.target?.navigation === true;
+  const waitingForBot = resumeBot && away && !botHandoff;
   const phase = done ? 'success' : verifying ? 'verification' : away ? 'private' : 'start';
   return <section className="flex min-w-0 flex-col gap-3 text-sm leading-6 text-[var(--dcc-text)]">
     <GuideHeading label={t('badge')} title={t('entry')} />
     {session && <div className="flex flex-col gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3">
       <div className="flex items-center gap-2 font-medium">
         {done ? <CircleCheck size={17} className="text-[var(--dcc-connected)]" /> : <ShieldCheck size={17} />}
-        {t('phase.' + phase)}
+        {waitingForBot ? t('locateBot') : t('phase.' + phase)}
       </div>
-      <p>{t(phase)}</p>
+      <p>{t(waitingForBot ? 'waitForBot' : resumeBot && phase === 'start' ? 'botOnlyInfo' : phase)}</p>
       {session.target && !away && !verifying && !done && <>
-        <p className="text-xs leading-5 text-[var(--dcc-secondary)]">{t(session.target.navigation ? 'automatic' : session.target.guide_target ? 'scoped' : 'windowOnly')}</p>
+        {!resumeBot && <p className="text-xs leading-5 text-[var(--dcc-secondary)]">{t(session.target.navigation ? 'automatic' : session.target.guide_target ? 'scoped' : 'windowOnly')}</p>}
         <p className="break-words font-mono text-xs text-[var(--dcc-secondary)]">
           provider=dcc-cua runtime={session.target.runtime} PID={session.target.pid} HWND={session.target.hwnd}
         </p>
       </>}
     </div>}
-    {away && <ol className="list-decimal space-y-1 pl-5">
+    {away && !waitingForBot && <ol className="list-decimal space-y-1 pl-5">
       <li>{t('path')}</li><li>{t('setup')}</li><li>{t('save')}</li>
     </ol>}
     {away && !busy && <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--dcc-secondary)]">
@@ -198,13 +208,16 @@ export default function LiveConnection({ onClose, onSettings, verifyOnly = false
     {error && (!retry || verifying) && <p role="alert" className="border-l-2 border-[var(--dcc-warning)] pl-3">
       {error === 'noService' && onSettings ? t('unavailable') : t('errors.' + error, { defaultValue: t('errors.cua') })}
     </p>}
+    {!busy && !verifying && !done && action==='open' && (session?.target?.navigation_hints || resumeBot) &&
+      <button type="button" className={secondary + ' self-start'} aria-pressed={resumeBot}
+        onClick={() => setResumeBot(value => !value)}>{t(resumeBot ? 'wholeGuide' : 'alreadyInWorkbench')}</button>}
     <footer className="flex flex-wrap items-center justify-end gap-2">
       <button type="button" className={secondary + ' mr-auto'} onClick={onClose}>{t('close')}</button>
-      {!done && !busy && !verifying && action === 'open' && session?.target?.navigation &&
+      {!done && !busy && !verifying && action === 'open' && allowAuto &&
         <button type="button" className={secondary} onClick={() => void run('open')}>{t('guideOnly')}</button>}
-      {!done && !busy && (retry || !verifying) &&
-        <button type="button" className={primary + ' !min-h-10'} onClick={() => void run(action, action === 'open' && session?.target?.navigation === true)}>
-          {action === 'open' && <ExternalLink size={15} />}{t(action === 'open' && session?.target?.navigation ? 'autoOpen' : action)}
+      {!done && !busy && (!waitingForBot || retry) && (retry || !verifying) &&
+        <button type="button" className={primary + ' !min-h-10'} disabled={action === 'open' && resumeBot && !session?.target?.navigation_hints} onClick={() => void run(action, action === 'open' && allowAuto)}>
+          {action === 'open' && <ExternalLink size={15} />}{t(action === 'open' && resumeBot ? (allowAuto ? 'autoBot' : 'locateBot') : action === 'open' && allowAuto ? 'autoOpen' : action)}
         </button>}
       {verifying && !!onSettings && !retry &&
         <button type="button" className={primary + ' !min-h-10'} disabled={!chosen?.connected || !!busy}

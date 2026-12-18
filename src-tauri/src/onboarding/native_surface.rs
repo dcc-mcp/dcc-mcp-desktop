@@ -48,8 +48,8 @@ pub struct NativeTarget {
     pub runtime: &'static str,
     pub guide_target: bool,
     pub navigation: bool,
-    #[serde(skip)]
-    navigation_hints: bool,
+    pub navigation_hints: bool,
+    pub navigation_bot: bool,
     #[serde(skip)]
     birth: u64,
     #[serde(skip)]
@@ -319,6 +319,11 @@ pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
         runtime,
         guide_target,
         navigation,
+        navigation_bot: navigation
+            && manifest
+                .pointer("/host/capabilities")
+                .and_then(Value::as_array)
+                .is_some_and(|items| items.iter().any(|i| i == "scoped_navigation_bot_v1")),
         navigation_hints: navigation
             && manifest
                 .pointer("/host/capabilities")
@@ -366,6 +371,7 @@ pub(super) async fn local_fixture(hwnd: u64) -> Result<NativeTarget> {
         guide_target: true,
         navigation: false,
         navigation_hints: false,
+        navigation_bot: false,
         foreground_at_discovery: false,
     })
 }
@@ -598,17 +604,70 @@ pub struct Placement {
 
 /// A user gesture must already have selected and displayed the exact target.
 type Progress<'a> = dyn FnMut(usize, Rect) -> Result<()> + Send + 'a;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartAt {
+    Workspace,
+    Bot,
+}
+
+impl StartAt {
+    pub fn index(self) -> usize {
+        usize::from(self == Self::Bot)
+    }
+    pub fn validate(self, target: &NativeTarget, automatic: bool) -> Result<()> {
+        if self == Self::Bot && (!target.navigation_hints || (automatic && !target.navigation_bot))
+        {
+            return Err("profileMismatch");
+        }
+        if automatic && !target.navigation {
+            return Err("runtimeMissing");
+        }
+        Ok(())
+    }
+
+    fn authorize(
+        self,
+        spec: &DccCuaSurfaceAdapter,
+        target: &NativeTarget,
+        automatic: bool,
+        args: &mut Value,
+    ) -> Result<()> {
+        self.validate(target, automatic)?;
+        let single = self == Self::Bot && target.navigation_bot;
+        let profile = if single {
+            "wecom_workbench_robot_only"
+        } else {
+            spec.navigation_profile.ok_or("profileMismatch")?
+        };
+        args["navigation_profile"] = json!(profile);
+        args["observation_mode"] = json!("semantic");
+        args["allowed_methods"] = json!(["navigation_observe"]);
+        args["allowed_actions"] = json!([]);
+        if automatic {
+            let action = if single {
+                "navigation_click_bot"
+            } else {
+                "navigation_click"
+            };
+            args["allowed_methods"] = json!(["navigation_observe", "navigation_click"]);
+            args["allowed_actions"] = json!([{"action":action,"input_kind":"navigation",
+                "authorization_category":"navigation","secret_input":false}]);
+        }
+        Ok(())
+    }
+}
+
 enum Operation<'a> {
     Focus(Option<Placement>, &'a AtomicBool),
     Locate(usize),
-    Observe(usize),
+    Observe(StartAt, usize),
     Geometry(Placement),
     Follow(
         Placement,
         &'a AtomicBool,
         &'a mut (dyn FnMut(Option<Placement>) -> bool + Send),
     ),
-    Navigate(&'a AtomicBool, &'a mut Progress<'a>),
+    Navigate(StartAt, &'a AtomicBool, &'a mut Progress<'a>),
 }
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -686,8 +745,19 @@ trait NavigationWire: Send {
         cancelled: &AtomicBool,
         point: &mut Progress<'_>,
     ) -> Result<Response> {
-        for index in 0..2 {
-            if index == 1 {
+        self.navigate_from(id, StartAt::Workspace, cancelled, point)
+            .await
+    }
+
+    async fn navigate_from(
+        &mut self,
+        id: &str,
+        start: StartAt,
+        cancelled: &AtomicBool,
+        point: &mut Progress<'_>,
+    ) -> Result<Response> {
+        for index in start.index()..2 {
+            if index == 1 && start == StartAt::Workspace {
                 // Only one read of the destination is allowed after dispatch.
                 // Give the host a moment to materialize its new navigation items.
                 tokio::time::sleep(Duration::from_millis(650)).await;
@@ -864,12 +934,26 @@ pub async fn navigate(
     spec: &DccCuaSurfaceAdapter,
     target: &NativeTarget,
     cancelled: &AtomicBool,
+    point: impl FnMut(usize, Rect) -> Result<()> + Send,
+) -> Result<Navigation> {
+    navigate_from(spec, target, StartAt::Workspace, cancelled, point).await
+}
+
+pub async fn navigate_from(
+    spec: &DccCuaSurfaceAdapter,
+    target: &NativeTarget,
+    start: StartAt,
+    cancelled: &AtomicBool,
     mut point: impl FnMut(usize, Rect) -> Result<()> + Send,
 ) -> Result<Navigation> {
-    if !target.navigation {
-        return Ok(Navigation::Manual(0));
-    }
-    match run(spec, target, Operation::Navigate(cancelled, &mut point)).await? {
+    start.validate(target, true)?;
+    match run(
+        spec,
+        target,
+        Operation::Navigate(start, cancelled, &mut point),
+    )
+    .await?
+    {
         Response::Navigation(outcome) => Ok(outcome),
         _ => Err("cua"),
     }
@@ -928,6 +1012,19 @@ pub async fn locate(
     target: &NativeTarget,
     index: usize,
 ) -> Result<Option<Rect>> {
+    locate_from(spec, target, StartAt::Workspace, index).await
+}
+
+pub async fn locate_from(
+    spec: &DccCuaSurfaceAdapter,
+    target: &NativeTarget,
+    start: StartAt,
+    index: usize,
+) -> Result<Option<Rect>> {
+    start.validate(target, false)?;
+    if index < start.index() {
+        return Err("profileMismatch");
+    }
     if !target.guide_target {
         return Ok(None);
     }
@@ -935,7 +1032,7 @@ pub async fn locate(
         return Err("changed");
     }
     let operation = if target.navigation && target.navigation_hints {
-        Operation::Observe(index)
+        Operation::Observe(start, index)
     } else {
         Operation::Locate(index)
     };
@@ -985,18 +1082,13 @@ async fn run(
             args["observation_mode"] = json!("pixels_only");
             args["allowed_methods"] = json!(["get_window_state"]);
         }
-        Operation::Observe(_) => {
-            args["navigation_profile"] = json!(spec.navigation_profile.ok_or("cua")?);
-            args["observation_mode"] = json!("semantic");
-            args["allowed_methods"] = json!(["navigation_observe"]);
+        Operation::Observe(start, index) => {
+            if index < start.index() {
+                return Err("profileMismatch");
+            }
+            start.authorize(spec, target, false, &mut args)?;
         }
-        Operation::Navigate(..) => {
-            args["navigation_profile"] = json!(spec.navigation_profile.ok_or("cua")?);
-            args["observation_mode"] = json!("semantic");
-            args["allowed_methods"] = json!(["navigation_observe", "navigation_click"]);
-            args["allowed_actions"] = json!([{"action":"navigation_click","input_kind":"navigation",
-                "authorization_category":"navigation","secret_input":false}]);
-        }
+        Operation::Navigate(start, ..) => start.authorize(spec, target, true, &mut args)?,
     }
     crate::startup_milestone("guide grant requested");
     let grant = conn.call("start_task", args).await?;
@@ -1022,12 +1114,17 @@ async fn run(
             Operation::Follow(initial, cancelled, update) => {
                 conn.follow(id, target, initial, cancelled, update).await
             }
-            Operation::Navigate(cancelled, point) => conn.navigate(id, cancelled, point).await,
+            Operation::Navigate(StartAt::Workspace, cancelled, point) => {
+                conn.navigate(id, cancelled, point).await
+            }
+            Operation::Navigate(StartAt::Bot, cancelled, point) => {
+                conn.navigate_from(id, StartAt::Bot, cancelled, point).await
+            }
             Operation::Focus(prior, cancelled) => conn
                 .focus(id, target, prior, cancelled)
                 .await
                 .map(Response::Activated),
-            Operation::Observe(index) => conn
+            Operation::Observe(_, index) => conn
                 .call(
                     "dcc_cua_task_call",
                     json!({"task_id":id,"method":"navigation_observe","params":{"index":index}}),
@@ -1155,6 +1252,7 @@ impl NativeTarget {
             guide_target: false,
             navigation: false,
             navigation_hints: false,
+            navigation_bot: false,
             provider: Arc::new(Provider {
                 binary: PathBuf::new(),
                 _image: None,
@@ -1241,6 +1339,119 @@ mod navigation_tests {
             assert_eq!(method, "navigation_click");
             assert_eq!(args["params"], json!({"index":index,"target_ref":token}));
             Ok(json!({"ok":true,"status":"dispatched","verified":false}))
+        }
+    }
+
+    #[test]
+    fn continuation_has_separate_authority_and_never_downgrades_automatic_to_step_zero() {
+        let spec = DccCuaSurfaceAdapter {
+            executable: "host.exe",
+            install_relative: "Host/host.exe",
+            class: "Host",
+            label: "Host",
+            navigation_profile: Some("wecom_workbench_robot"),
+            targets: &[],
+        };
+        let mut t = NativeTarget::fixture();
+        let mut args = json!({});
+        assert_eq!(
+            StartAt::Bot.authorize(&spec, &t, false, &mut args),
+            Err("profileMismatch")
+        );
+        t.navigation = true;
+        t.navigation_hints = true;
+        StartAt::Bot.authorize(&spec, &t, false, &mut args).unwrap();
+        assert_eq!(
+            args,
+            json!({"navigation_profile":"wecom_workbench_robot","allowed_methods":["navigation_observe"],"allowed_actions":[],"observation_mode":"semantic"})
+        );
+        assert_eq!(
+            StartAt::Bot.authorize(&spec, &t, true, &mut args),
+            Err("profileMismatch")
+        );
+        t.navigation_bot = true;
+        StartAt::Bot.authorize(&spec, &t, true, &mut args).unwrap();
+        assert_eq!(args["navigation_profile"], "wecom_workbench_robot_only");
+        assert_eq!(
+            args["allowed_methods"],
+            json!(["navigation_observe", "navigation_click"])
+        );
+        assert_eq!(
+            args["allowed_actions"],
+            json!([{"action":"navigation_click_bot","input_kind":"navigation","authorization_category":"navigation","secret_input":false}])
+        );
+        StartAt::Bot.authorize(&spec, &t, false, &mut args).unwrap();
+        assert_eq!(args["navigation_profile"], "wecom_workbench_robot_only");
+        assert_eq!(args["allowed_actions"], json!([]));
+        assert_eq!(args["allowed_methods"], json!(["navigation_observe"]));
+    }
+
+    #[tokio::test]
+    async fn bot_only_observation_cannot_address_the_workbench_index() {
+        let mut t = NativeTarget::fixture();
+        t.guide_target = true;
+        t.navigation = true;
+        t.navigation_hints = true;
+        t.navigation_bot = true;
+        let spec = DccCuaSurfaceAdapter {
+            executable: "host.exe",
+            install_relative: "Host/host.exe",
+            class: "Host",
+            label: "Host",
+            navigation_profile: Some("wecom_workbench_robot"),
+            targets: &[],
+        };
+        assert_eq!(
+            locate_from(&spec, &t, StartAt::Bot, 0).await,
+            Err("profileMismatch")
+        );
+    }
+
+    #[tokio::test]
+    async fn continuation_issues_at_most_one_bot_click_and_never_requests_index_zero() {
+        for (hint, deny, count) in [
+            (None, None, 2),
+            (Some(1), None, 1),
+            (None, Some((1, "navigation_observe")), 1),
+            (None, Some((1, "navigation_click")), 2),
+        ] {
+            let mut wire = Wire {
+                hint,
+                deny,
+                ..Wire::default()
+            };
+            let result = wire
+                .navigate_from(
+                    "scope",
+                    StartAt::Bot,
+                    &AtomicBool::new(false),
+                    &mut |i, _| {
+                        assert_eq!(i, 1);
+                        Ok(())
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(wire.calls.len(), count);
+            assert!(wire.calls.iter().all(|call| call["params"]["index"] == 1));
+            match (hint, deny) {
+                (Some(_), _) => assert!(matches!(
+                    result,
+                    Response::Navigation(Navigation::Hint(1, _))
+                )),
+                (_, Some((1, "navigation_click"))) => assert!(matches!(
+                    result,
+                    Response::Navigation(Navigation::Uncertain(1))
+                )),
+                (_, Some(_)) => assert!(matches!(
+                    result,
+                    Response::Navigation(Navigation::Manual(1))
+                )),
+                _ => assert!(matches!(
+                    result,
+                    Response::Navigation(Navigation::Dispatched)
+                )),
+            }
         }
     }
 

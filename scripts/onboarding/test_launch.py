@@ -141,6 +141,15 @@ class PreviewTests(unittest.TestCase):
                 launch.main(["--live-preview", "--start-guide", "1.31.0", "123", "0"])
             desktop.assert_called_once()
 
+    def test_native_launcher_keeps_user_paths_out_of_the_host_contract(self):
+        script=(launch.HERE / "show-coach.cmd").read_text(encoding="utf-8")
+        self.assertIn('"%CLIENT%" --show-coach %COACH_LANG%', script)
+        self.assertIn('"%CLIENT%" --show-coach "%~1" "%~2" "%~3" "%~4"', script)
+        self.assertIn('if /i "%~1"=="--hint-bot" goto bot', script)
+        self.assertIn('if /i "%~1"=="--start-bot" goto bot', script)
+        self.assertNotIn("WXWork.exe",script)
+        self.assertNotIn("%*",script)
+
     def test_both_shell_launchers_forward_the_entire_binding(self):
         for script, mode in (("start-live.cmd", "--live"), ("start-navigation.cmd", "--live-preview")):
             wrapper = (launch.HERE / script).read_text(encoding="utf-8")

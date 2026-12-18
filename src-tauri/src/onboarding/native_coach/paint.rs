@@ -161,6 +161,18 @@ impl Canvas {
             ACTION
         };
         let marking = super::marker::Marker::available(page);
+        let resume = page.mode == Mode::CanResume;
+        if resume {
+            self.block([143, 5, 236, 30], INSET, 6);
+            self.label(
+                [143, 5, 236, 30],
+                super::language::tr("已在工作台", "In Workbench", "移動済み"),
+                12,
+                600,
+                ACTION,
+                true,
+            );
+        }
         if marking {
             use super::language::tr;
             let handle = super::marker::HANDLE;
@@ -180,7 +192,7 @@ impl Canvas {
         }
         self.label(
             [l + 66, 8, r - 36, 28],
-            if marking {
+            if marking || resume {
                 "小 C"
             } else {
                 "DCC Buddy  ·  小 C"
@@ -219,7 +231,7 @@ impl Canvas {
         if !page.primary.is_empty() {
             self.block([141, 110, r - 14, 141], ACTION, 7);
             self.label([141, 110, r - 14, 141], page.primary, 13, 600, INK, true);
-        } else {
+        } else if page.secondary.is_empty() {
             self.block([l + 14, 124, r - 14, 127], INSET, 0);
             self.block([l + 14, 124, l + 92, 127], ACTION, 0);
         }
