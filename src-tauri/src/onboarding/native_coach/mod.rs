@@ -14,8 +14,10 @@ use std::{
     time::Instant,
 };
 
+pub(crate) mod diagnostics;
 mod driver;
 mod language;
+mod marker;
 mod paint;
 mod window;
 
@@ -30,6 +32,7 @@ enum Mode {
     Fixture,
     Navigating,
     Delivered,
+    Sent,
     Unknown,
     Stale,
     Return,
@@ -37,6 +40,7 @@ enum Mode {
 
 #[derive(Clone)]
 struct Page {
+    step: Option<usize>,
     mode: Mode,
     title: String,
     body: String,
@@ -89,6 +93,9 @@ pub fn run_if_requested() -> bool {
     language::set(lang);
     if args.next().is_some() {
         std::process::exit(2)
+    }
+    if !fixture {
+        diagnostics::start()
     }
     let started = Instant::now();
     let cancel = Arc::new(AtomicBool::new(false));
@@ -200,6 +207,7 @@ async fn guide(
         return Err("changed");
     }
     attempt.returned()?;
+    diagnostics::record(diagnostics::Stage::AwaitingVerification);
     let mut pending = super::RESUME.lock().map_err(|_| "busy")?;
     *pending = Some(attempt);
     Ok(())
@@ -212,6 +220,7 @@ fn advance(a: &mut Attempt, index: usize) -> super::Result<()> {
     }
     a.confirm(&b)?;
     if index == 1 {
+        diagnostics::record(diagnostics::Stage::WaitingHuman);
         a.sealed = true;
         a.placement = None;
         a.hint = None;
@@ -280,6 +289,7 @@ pub(super) fn desktop<R: tauri::Runtime>(
                             }))
                         });
                     if let Err(code) = result {
+                        diagnostics::record(diagnostics::Stage::failure(code));
                         let _ = app.emit_to(
                             "main",
                             "guide-surface-status",

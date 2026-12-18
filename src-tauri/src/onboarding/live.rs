@@ -721,6 +721,8 @@ pub async fn live_guide<R: tauri::Runtime>(
                     return Ok(snapshot);
                 }
             }
+            #[cfg(windows)]
+            native_coach::diagnostics::start();
             crate::startup_milestone("guide binding requested");
             let target = if matches!(command, Command::Existing {}) {
                 None
@@ -835,6 +837,10 @@ pub async fn live_guide<R: tauri::Runtime>(
                     return Err("incomplete");
                 }
                 a.returned()?;
+                #[cfg(windows)]
+                native_coach::diagnostics::record(
+                    native_coach::diagnostics::Stage::AwaitingVerification,
+                );
                 a.arrival = None;
                 a.snapshot()
             };
@@ -881,6 +887,12 @@ pub async fn verify_live_channel<R: tauri::Runtime>(
         } else {
             Input::Failure {}
         })?;
+        #[cfg(windows)]
+        native_coach::diagnostics::record(if result.is_ok() {
+            native_coach::diagnostics::Stage::Verified
+        } else {
+            native_coach::diagnostics::Stage::Unverified
+        });
         let mut state = a.snapshot();
         if let Err(error) = result {
             state["error"] = json!(error)

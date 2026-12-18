@@ -1,5 +1,9 @@
 @echo off
 setlocal DisableDelayedExpansion
+if /i "%~1"=="--diagnostics" (
+  set "DCC_BUDDY_GUIDE_DIAGNOSTICS=1"
+  shift
+)
 set "DCC_MCP_DESKTOP_ISOLATED="
 set "DCC_BUDDY_GUIDE_PREVIEW="
 set "DCC_BUDDY_GUIDE_LIVE="

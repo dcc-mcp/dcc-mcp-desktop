@@ -113,7 +113,7 @@ impl Canvas {
         }
     }
 
-    pub(super) fn bubble(&self, page: &Page, side: &str, _offset: i32) {
+    pub(super) fn bubble(&self, page: &Page, side: &str, _offset: i32, marked: bool) {
         self.block(
             [0, 0, 289, 153],
             if side == "window" { INSET } else { ACTION },
@@ -160,9 +160,31 @@ impl Canvas {
         } else {
             ACTION
         };
+        let marking = super::marker::Marker::available(page);
+        if marking {
+            use super::language::tr;
+            let handle = super::marker::HANDLE;
+            self.block(handle, INSET, 6);
+            self.label(
+                handle,
+                if marked {
+                    tr("⊕ 重新标记", "⊕ Re-mark", "⊕ 再指定")
+                } else {
+                    tr("⊕ 标记位置", "⊕ Drag mark", "⊕ 位置指定")
+                },
+                12,
+                600,
+                ACTION,
+                true,
+            );
+        }
         self.label(
             [l + 66, 8, r - 36, 28],
-            "DCC Buddy  ·  小 C",
+            if marking {
+                "小 C"
+            } else {
+                "DCC Buddy  ·  小 C"
+            },
             12,
             600,
             accent,
@@ -170,7 +192,16 @@ impl Canvas {
         );
         self.label([l + 66, 28, r - 32, 59], &page.title, 17, 600, TEXT, false);
         self.label([r - 36, 6, r - 4, 38], "×", 20, 500, SECONDARY, true);
-        for (i, line) in page.body.lines().take(2).enumerate() {
+        let description = if marked && marking {
+            super::language::tr(
+                "这是你的标记，仅供指引。\n请自行打开后再确认。",
+                "Your mark is a visual hint only.\nOpen the entry before confirming.",
+                "手動の目印です。対象を開いてから\n確認してください。",
+            )
+        } else {
+            &page.body
+        };
+        for (i, line) in description.lines().take(2).enumerate() {
             let top = 62 + i as i32 * 20;
             self.label(
                 [l + 14, top, r - 10, top + 20],

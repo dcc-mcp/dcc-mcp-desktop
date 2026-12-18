@@ -30,7 +30,7 @@ pub(super) fn tr(zh: &'static str, en: &'static str, ja: &'static str) -> &'stat
 impl Page {
     pub(super) fn without_anchor(&self) -> Page {
         if self.mode == Mode::Matched {
-            Self::step(usize::from(self.title.starts_with('2')), Mode::Stale)
+            Self::step(self.step.unwrap_or(0), Mode::Stale)
         } else {
             self.clone()
         }
@@ -44,6 +44,7 @@ impl Page {
         secondary: &'static str,
     ) -> Self {
         Self {
+            step: None,
             mode,
             title: title.into(),
             body: body.into(),
@@ -208,6 +209,11 @@ impl Page {
                 "Opening this entry…\nPlease do not click again.",
                 "移動中です。\n繰り返しクリックしないでください。",
             ),
+            Mode::Sent => tr(
+                "已请求打开工作台。请核对页面，\n确认后再定位智能机器人。",
+                "Workbench requested. Check the page\nbefore moving to Smart Bot.",
+                "画面を確認してから次の項目に\n進んでください。",
+            ),
             Mode::Delivered => tr(
                 "已发出导航请求，请核对页面。\n确认前不要进入创建或授权页面。",
                 "Request sent. Check the page.\nConfirm before private setup.",
@@ -224,14 +230,14 @@ impl Page {
                 "位置が変わりました。\n再検出または手動で確認してください。",
             ),
             _ if index == 0 => tr(
-                "未找到唯一入口。请在企微侧栏\n打开工作台，或重新定位。",
-                "No unique match. Open Workbench\nin the sidebar or locate again.",
-                "一意の対象がありません。\nサイドバーから手動で開いてください。",
+                "未找到唯一入口。把「标记位置」\n拖到工作台，仅供指引。",
+                "No unique match. Drag Mark to\nWorkbench for a visual hint.",
+                "一意の対象がありません。\n「位置指定」を項目までドラッグ。",
             ),
             _ => tr(
-                "未找到唯一入口。请在工作台\n找到智能机器人，配置前收起。",
-                "No unique match. Find Smart Bot.\nDismiss before private setup.",
-                "対象が一意ではありません。\n見つけたら設定の前に閉じてください。",
+                "未找到唯一入口。可拖动标记到\n智能机器人，配置前收起。",
+                "Drag Mark to Smart Bot for a hint.\nDismiss before private setup.",
+                "「位置指定」を項目までドラッグ。\n設定の前に閉じてください。",
             ),
         };
         let busy = matches!(mode, Mode::Tracking | Mode::Navigating);
@@ -242,11 +248,13 @@ impl Page {
         } else {
             tr("收起并交接", "Hand over", "案内を終了")
         };
-        let secondary = if busy || matches!(mode, Mode::Delivered | Mode::Unknown) {
+        let secondary = if busy || matches!(mode, Mode::Sent | Mode::Delivered | Mode::Unknown) {
             ""
         } else {
             tr("重新定位", "Locate again", "再検出")
         };
-        Self::new(mode, title, body, primary, secondary)
+        let mut page = Self::new(mode, title, body, primary, secondary);
+        page.step = Some(index);
+        page
     }
 }

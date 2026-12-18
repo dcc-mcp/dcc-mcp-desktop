@@ -1,0 +1,149 @@
+//! Opt-in, stdout-only tracing. Only the closed enums below reach the writer.
+use super::{Mode, Page};
+use std::{
+    io::Write,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stage {
+    Started,
+    Binding,
+    Workspace,
+    Bot,
+    Locating,
+    Navigation,
+    Missing,
+    HintOnly,
+    Marked,
+    Dispatched,
+    OutcomeUnknown,
+    WaitingHuman,
+    AwaitingVerification,
+    Verified,
+    Unverified,
+    Cancelled,
+    Expired,
+    Stale,
+    Hidden,
+    Restored,
+    Refused,
+    Unavailable,
+    CleanupUnconfirmed,
+    AuthorizationDenied,
+    Timeout,
+    TargetChanged,
+    ProfileMismatch,
+}
+
+impl Stage {
+    pub(super) fn failure(reason: &str) -> Self {
+        match reason {
+            "navigationRefused" | "guideRefused" => Self::Refused,
+            "denied" => Self::AuthorizationDenied,
+            "grantTimeout" | "navigationTimeout" => Self::Timeout,
+            "profileMismatch" => Self::ProfileMismatch,
+            "changed" | "targetUnavailable" => Self::TargetChanged,
+            "interrupted" => Self::Cancelled,
+            "expired" => Self::Expired,
+            "cleanup" => Self::CleanupUnconfirmed,
+            "uncertain" => Self::OutcomeUnknown,
+            _ => Self::Unavailable,
+        }
+    }
+}
+
+struct Clock {
+    start: Instant,
+    last: Option<Stage>,
+    step: Option<usize>,
+}
+static TRACE: Mutex<Option<Clock>> = Mutex::new(None);
+
+fn line(stage: Stage, elapsed: Duration) -> String {
+    format!("guide status={stage:?} elapsed_ms={}", elapsed.as_millis())
+}
+
+pub(super) fn enabled() -> bool {
+    std::env::var("DCC_BUDDY_GUIDE_DIAGNOSTICS").as_deref() == Ok("1")
+}
+
+pub(crate) fn start() {
+    if !enabled() {
+        return;
+    }
+    if let Ok(mut slot) = TRACE.lock() {
+        *slot = Some(Clock {
+            start: Instant::now(),
+            last: None,
+            step: None,
+        });
+    }
+    record(Stage::Started)
+}
+
+fn write(clock: &mut Clock, stage: Stage) {
+    if matches!(clock.last, Some(Stage::Expired | Stage::Verified)) || clock.last == Some(stage) {
+        return;
+    }
+    clock.last = Some(stage);
+    let _ = writeln!(
+        std::io::stdout().lock(),
+        "{}",
+        line(stage, clock.start.elapsed())
+    );
+}
+pub(crate) fn record(stage: Stage) {
+    if let Ok(mut slot) = TRACE.lock() {
+        if let Some(clock) = slot.as_mut() {
+            write(clock, stage)
+        }
+    }
+}
+pub(super) fn page(page: &Page) {
+    let Ok(mut slot) = TRACE.lock() else { return };
+    let Some(clock) = slot.as_mut() else { return };
+    if let Some(index) = page.step {
+        if clock.step != page.step {
+            clock.step = page.step;
+            write(
+                clock,
+                if index == 0 {
+                    Stage::Workspace
+                } else {
+                    Stage::Bot
+                },
+            );
+        }
+    }
+    let next = match page.mode {
+        Mode::Tracking => Stage::Locating,
+        Mode::Bind => Stage::Binding,
+        Mode::Navigating => Stage::Navigation,
+        Mode::Delivered | Mode::Sent => Stage::Dispatched,
+        Mode::Unknown => Stage::OutcomeUnknown,
+        Mode::Matched => Stage::HintOnly,
+        Mode::Missing => Stage::Missing,
+        Mode::Stale => Stage::Stale,
+        Mode::Return => Stage::WaitingHuman,
+        _ => return,
+    };
+    write(clock, next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn status_records_are_closed_and_never_include_provider_messages() {
+        let stage = Stage::failure("untrusted detail 123");
+        assert_eq!(
+            line(stage, Duration::from_millis(42)),
+            "guide status=Unavailable elapsed_ms=42"
+        );
+        assert_eq!(Stage::failure("navigationRefused"), Stage::Refused);
+        assert_eq!(Stage::failure("navigationTimeout"), Stage::Timeout);
+        assert_ne!(Stage::Dispatched, Stage::Verified);
+    }
+}

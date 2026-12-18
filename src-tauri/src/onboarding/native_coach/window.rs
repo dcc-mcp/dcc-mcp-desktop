@@ -5,6 +5,10 @@ use super::{
     paint::{self, px, Canvas},
     Action, Mode, Page, Placement, Rect, Update,
 };
+use super::{
+    diagnostics::{self, Stage},
+    marker::Marker,
+};
 use std::{
     cell::RefCell,
     ptr::{null, null_mut},
@@ -19,12 +23,19 @@ use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{HiDpi::*, WindowsAndMessaging::*},
+    UI::{
+        HiDpi::*,
+        Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
+        WindowsAndMessaging::*,
+    },
 };
 
 const CLASS: *const u16 = windows_sys::core::w!("DccBuddyNativeGuide");
 const TEST: *const u16 = windows_sys::core::w!("DccBuddyNativeHost");
 struct View {
+    marker: Marker,
+    pressed: Option<Control>,
+    redraw_marker: bool,
     page: Page,
     side: &'static str,
     offset: i32,
@@ -40,7 +51,7 @@ struct View {
 }
 thread_local! {
     static UI:RefCell<View>=RefCell::new(View{
-        page:Page::waiting(),side:"window",offset:76,scale:1.,clicked:None,
+        marker:Marker::default(),pressed:None,redraw_marker:false,page:Page::waiting(),side:"window",offset:76,scale:1.,clicked:None,
         active:false,shown:false,minimized:false,dirty:true,right:false,printed:false,started:Instant::now()
     });
 }
@@ -51,9 +62,151 @@ fn trace(event: &str) {
         .as_deref()
         .and_then(|v| v.to_str())
         == Some("--native-coach-fixture")
+        && !diagnostics::enabled()
     {
         println!("guide {event} elapsed_ms={elapsed}");
     }
+}
+
+// Receive only this bubble's own mouse messages. Never install global hooks
+// or read the cursor, input queue, or any other application's client area.
+unsafe fn release_owned(own: HWND) {
+    if GetCapture() == own {
+        ReleaseCapture();
+    }
+}
+
+unsafe fn discard_marker(own: HWND) {
+    UI.with(|s| {
+        let mut v = s.borrow_mut();
+        v.marker.clear();
+        v.redraw_marker = false;
+        v.pressed = None;
+    });
+    release_owned(own);
+}
+
+unsafe fn desktop_point(own: HWND, l: LPARAM) -> Option<POINT> {
+    let mut p = POINT {
+        x: l as i16 as i32,
+        y: (l >> 16) as i16 as i32,
+    };
+    (ClientToScreen(own, &mut p) != 0).then_some(p)
+}
+
+#[derive(PartialEq, Copy, Clone)]
+enum Control {
+    Exit,
+    Proceed,
+    Locate,
+}
+
+fn hit(v: &View, l: LPARAM) -> Option<Control> {
+    let x = (l as i16 as f64 / v.scale) as i32;
+    let y = ((l >> 16) as i16 as f64 / v.scale) as i32;
+    let r = if v.side == "right" { 277 } else { 288 };
+    if (r - 38..r).contains(&x) && (0..40).contains(&y) {
+        return Some(Control::Exit);
+    }
+    if !(110..142).contains(&y) {
+        return None;
+    }
+    if (141..r - 14).contains(&x) && !v.page.primary.is_empty() {
+        return Some(if v.page.mode == Mode::Stopped {
+            Control::Exit
+        } else {
+            Control::Proceed
+        });
+    }
+    if (14..134).contains(&x) && !v.page.secondary.is_empty() {
+        return Some(Control::Locate);
+    }
+    None
+}
+
+unsafe fn begin_drag(own: HWND, l: LPARAM) {
+    let local = (l as i16 as i32, (l >> 16) as i16 as i32);
+    let eligible = UI.with(|s| {
+        let mut v = s.borrow_mut();
+        v.pressed = hit(&v, l);
+        if !Marker::available(&v.page) {
+            return false;
+        }
+        let [left, top, right, bottom] = super::marker::HANDLE.map(|n| px(n, v.scale));
+        (left..right).contains(&local.0) && (top..bottom).contains(&local.1)
+    });
+    if !eligible {
+        return;
+    }
+    let Some(p) = desktop_point(own, l) else {
+        return;
+    };
+    let started = UI.with(|s| {
+        let mut v = s.borrow_mut();
+        let page = v.page.clone();
+        let scale = v.scale;
+        v.pressed = None;
+        v.marker.begin(&page, local, (p.x, p.y), scale)
+    });
+    if started {
+        SetCapture(own);
+        if GetCapture() != own {
+            UI.with(|s| s.borrow_mut().marker.cancel());
+        }
+    }
+}
+
+unsafe fn move_drag(own: HWND, l: LPARAM, w: WPARAM) {
+    let drag = UI.with(|s| s.borrow().marker.drag());
+    let Some(drag) = drag else { return };
+    if w & 1 == 0 || GetCapture() != own {
+        release_owned(own);
+        return;
+    }
+    let Some(p) = desktop_point(own, l) else {
+        return;
+    };
+    if !UI.with(|s| s.borrow().marker.inside(p.x, p.y)) {
+        release_owned(own);
+        return;
+    }
+    // Follow the user's drag with our non-activating window. Windows limits
+    // capture on background windows to their own visible surface.
+    SetWindowPos(
+        own,
+        null_mut(),
+        p.x.saturating_sub(drag.offset.0),
+        p.y.saturating_sub(drag.offset.1),
+        0,
+        0,
+        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+    );
+}
+
+unsafe fn end_drag(own: HWND, l: LPARAM) -> bool {
+    if !UI.with(|s| s.borrow().marker.drag().is_some()) {
+        return false;
+    }
+    let end = if GetCapture() == own {
+        desktop_point(own, l)
+    } else {
+        None
+    };
+    let saved = UI.with(|s| {
+        let mut v = s.borrow_mut();
+        v.redraw_marker = true;
+        if let Some(point) = end {
+            v.marker.end((point.x, point.y))
+        } else {
+            v.marker.cancel();
+            false
+        }
+    });
+    release_owned(own);
+    if saved {
+        diagnostics::record(Stage::Marked);
+    }
+    true
 }
 
 // Windows invokes these callbacks on the thread owning our registered classes.
@@ -65,11 +218,18 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut ps);
-            let (page, side, offset, scale, printed) = UI.with(|s| {
+            let (page, side, offset, scale, printed, marked) = UI.with(|s| {
                 let mut v = s.borrow_mut();
                 let prev = v.printed;
                 v.printed = true;
-                (v.page.clone(), v.side, v.offset, v.scale, prev)
+                (
+                    v.page.clone(),
+                    v.side,
+                    v.offset,
+                    v.scale,
+                    prev,
+                    v.marker.point().is_some(),
+                )
             });
             if !dc.is_null() {
                 let page = if side == "window" {
@@ -77,7 +237,7 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
                 } else {
                     page
                 };
-                Canvas { dc, scale }.bubble(&page, side, offset);
+                Canvas { dc, scale }.bubble(&page, side, offset, marked);
             }
             EndPaint(hwnd, &ps);
             if !printed {
@@ -85,25 +245,45 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             }
             return 0;
         }
+        WM_LBUTTONDOWN => {
+            begin_drag(hwnd, l);
+            return 0;
+        }
+        WM_MOUSEMOVE => {
+            move_drag(hwnd, l, w);
+            return 0;
+        }
+        WM_DPICHANGED => {
+            discard_marker(hwnd);
+            UI.with(|s| s.borrow_mut().side = "window");
+        }
+        WM_CANCELMODE | WM_CAPTURECHANGED => {
+            UI.with(|s| {
+                let mut v = s.borrow_mut();
+                if v.marker.cancel() {
+                    v.redraw_marker = true;
+                }
+                v.pressed = None;
+            });
+            if msg == WM_CANCELMODE {
+                release_owned(hwnd);
+            }
+        }
         WM_LBUTTONUP => {
+            if end_drag(hwnd, l) {
+                return 0;
+            }
             let close = UI.with(|s| {
                 let mut v = s.borrow_mut();
-                let x = (l as i16 as f64 / v.scale) as i32;
-                let y = ((l >> 16) as i16 as f64 / v.scale) as i32;
-                let r = if v.side == "right" { 277 } else { 288 };
-                if (r - 38..r).contains(&x) && (0..40).contains(&y) {
-                    return true;
-                }
-                if !(110..142).contains(&y) {
+                let pressed = v.pressed.take();
+                if pressed != hit(&v, l) {
                     return false;
                 }
-                if (141..r - 14).contains(&x) && !v.page.primary.is_empty() {
-                    if v.page.mode == Mode::Stopped {
-                        return true;
-                    }
-                    v.clicked = Some(Action::Proceed);
-                } else if (14..134).contains(&x) && !v.page.secondary.is_empty() {
-                    v.clicked = Some(Action::Locate)
+                match pressed {
+                    Some(Control::Exit) => return true,
+                    Some(Control::Proceed) => v.clicked = Some(Action::Proceed),
+                    Some(Control::Locate) => v.clicked = Some(Action::Locate),
+                    None => {}
                 }
                 false
             });
@@ -113,10 +293,14 @@ unsafe extern "system" fn bubble_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             return 0;
         }
         WM_DESTROY => {
+            discard_marker(hwnd);
             PostQuitMessage(0);
             return 0;
         }
         WM_SHOWWINDOW => {
+            if w == 0 {
+                discard_marker(hwnd)
+            }
             trace(if w != 0 {
                 "popup shown"
             } else {
@@ -445,7 +629,7 @@ pub(super) fn run(
         if own.is_null() {
             return Err(());
         }
-        if fixture {
+        if fixture && !diagnostics::enabled() {
             println!(
                 "native pid={} host={} bubble={}",
                 std::process::id(),
@@ -475,8 +659,24 @@ pub(super) fn run(
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
-                if started.elapsed() > Duration::from_secs(900) || cancel.load(Ordering::Acquire) {
+                if started.elapsed() > Duration::from_secs(900) {
+                    diagnostics::record(Stage::Expired);
                     break;
+                }
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                let redraw = UI.with(|s| {
+                    let mut v = s.borrow_mut();
+                    if !std::mem::take(&mut v.redraw_marker) {
+                        return None;
+                    }
+                    v.marker.frame().map(|p| (p, v.marker.point()))
+                });
+                if let Some((p, mark)) = redraw {
+                    if attached && !stale && last.elapsed() <= Duration::from_millis(900) {
+                        position(own, p, mark)?;
+                    }
                 }
                 let clicked = UI.with(|s| s.borrow_mut().clicked.take());
                 if let Some(action) = clicked {
@@ -484,6 +684,7 @@ pub(super) fn run(
                         continue;
                     }
                     last_press = Some(Instant::now());
+                    discard_marker(own);
                     if fixture {
                         UI.with(|s| {
                             let mut v = s.borrow_mut();
@@ -516,6 +717,13 @@ pub(super) fn run(
                 for event in events.try_iter() {
                     match event {
                         Update::Page(page) => {
+                            if UI.with(|s| {
+                                let v = s.borrow();
+                                v.page.mode != page.mode || v.page.step != page.step
+                            }) {
+                                discard_marker(own);
+                            }
+                            diagnostics::page(&page);
                             UI.with(|s| s.borrow_mut().page = page);
                             InvalidateRect(own, null(), 0);
                         }
@@ -534,12 +742,29 @@ pub(super) fn run(
                         }
                         Update::Frame(Some(p), rect) => {
                             last = Instant::now();
+                            if stale {
+                                diagnostics::record(Stage::Restored)
+                            }
                             stale = false;
                             if attached {
-                                position(own, p, rect)?
+                                let point = UI.with(|s| {
+                                    let mut v = s.borrow_mut();
+                                    let page = v.page.clone();
+                                    v.marker.bind(&page, Some(p), rect);
+                                    v.marker.point()
+                                });
+                                if UI.with(|s| s.borrow().marker.drag().is_none()) {
+                                    release_owned(own)
+                                }
+                                if point.is_some() {
+                                    diagnostics::record(Stage::Marked)
+                                }
+                                position(own, p, rect.or(point))?
                             }
                         }
                         Update::Frame(None, _) => {
+                            discard_marker(own);
+                            diagnostics::record(Stage::Hidden);
                             ShowWindow(own, SW_HIDE);
                             stale = true;
                         }
@@ -548,14 +773,23 @@ pub(super) fn run(
                                 UI.with(|s| {
                                     let mut v = s.borrow_mut();
                                     v.page = v.page.without_anchor();
+                                    let page = v.page.clone();
+                                    v.marker.bind(&page, Some(p), None);
+                                    diagnostics::record(Stage::Restored);
+                                    diagnostics::page(&page);
                                 });
                                 position(own, p, None)?;
                                 stale = false;
                             }
                             last = Instant::now();
                         }
-                        Update::Done => return Ok(()),
+                        Update::Done => {
+                            closed = true;
+                            return Ok(());
+                        }
                         Update::Detached(page) => {
+                            discard_marker(own);
+                            diagnostics::page(&page);
                             ShowWindow(own, SW_HIDE);
                             SetWindowLongPtrW(own, GWLP_HWNDPARENT, 0);
                             attached = false;
@@ -563,6 +797,8 @@ pub(super) fn run(
                             standalone(own)?;
                         }
                         Update::Finished(reason) => {
+                            discard_marker(own);
+                            diagnostics::record(Stage::failure(reason));
                             if attached {
                                 ShowWindow(own, SW_HIDE);
                                 SetWindowLongPtrW(own, GWLP_HWNDPARENT, 0);
@@ -575,12 +811,17 @@ pub(super) fn run(
                     }
                 }
                 if !closed && attached && !stale && last.elapsed() > Duration::from_millis(900) {
+                    discard_marker(own);
+                    diagnostics::record(Stage::Stale);
                     ShowWindow(own, SW_HIDE);
                     stale = true;
                 }
             }
             Ok(())
         })();
+        if !closed && started.elapsed() <= Duration::from_secs(900) && !fixture {
+            diagnostics::record(Stage::Cancelled);
+        }
         cancel.store(true, Ordering::Release);
         KillTimer(own, timer);
         DestroyWindow(own);

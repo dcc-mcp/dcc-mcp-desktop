@@ -81,6 +81,7 @@ impl Driver<'_> {
         let mut step = 0;
         let mut anchor = None;
         let mut locate = !automatic;
+        let mut sent = false;
         if automatic {
             if !target.navigation {
                 return Err("runtimeMissing");
@@ -123,6 +124,7 @@ impl Driver<'_> {
                     return confirm(1);
                 }
                 Navigation::Uncertain(_) => return Err("uncertain"),
+                Navigation::Manual(1) if step == 0 => sent = true,
                 Navigation::Manual(_) => {}
             }
         }
@@ -142,7 +144,7 @@ impl Driver<'_> {
             let mut pending = None;
             let mut changed_at = None;
             let seen_anchor = anchor.is_some();
-            let mut observed = Instant::now();
+
             native_surface::follow(&SURFACE, target, initial, stop, |current| {
                 if let Ok(a) = (&mut **actions).try_recv() {
                     if current.is_some() {
@@ -162,11 +164,9 @@ impl Driver<'_> {
                             pending = Some(Action::Refresh);
                             return false;
                         }
-                        if anchor.is_some() && observed.elapsed() > Duration::from_millis(2400) {
-                            anchor = None;
-                            let _ = send(Update::Page(Page::step(step, Mode::Stale)));
-                            let _ = send(Update::Frame(Some(p), None));
-                        } else if send(Update::Heartbeat(p)).is_err() {
+                        // The click reference was consumed and cannot be reused.
+                        // Keep a visual hint only while fresh metadata still agrees.
+                        if send(Update::Heartbeat(p)).is_err() {
                             return false;
                         }
                     }
@@ -180,12 +180,11 @@ impl Driver<'_> {
                         if anchor.is_none() && seen_anchor {
                             changed_at = Some(Instant::now());
                         }
-                        if anchor.is_some() {
-                            observed = Instant::now()
-                        }
                     }
                     initial = p;
-                    let mode = if anchor.is_some() {
+                    let mode = if sent {
+                        Mode::Sent
+                    } else if anchor.is_some() {
                         Mode::Matched
                     } else if seen_anchor {
                         Mode::Stale
@@ -215,6 +214,7 @@ impl Driver<'_> {
                         return Ok(());
                     }
                     step = 1;
+                    sent = false;
                     recheck = true;
                 }
                 Some(Action::Locate) => recheck = true,
