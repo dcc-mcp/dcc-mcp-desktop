@@ -19,6 +19,7 @@ mod driver;
 mod language;
 mod marker;
 mod paint;
+mod selector;
 mod startup;
 mod window;
 
@@ -31,6 +32,11 @@ enum Mode {
     CanResume,
     ResumeChoice,
     Unconfirmed,
+    AreaMissing,
+    AreaExpired,
+    AreaCancelled,
+    AreaChoosing,
+    AreaMatched,
     Tracking,
     Missing,
     Matched,
@@ -55,6 +61,7 @@ struct Page {
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action {
+    Area,
     Resume,
     OpenApp,
     Recheck,
@@ -63,6 +70,7 @@ enum Action {
     Refresh,
 }
 enum Update {
+    Select(selector::Prompt),
     Heartbeat(Placement),
     Page(Page),
     Bind(u64),

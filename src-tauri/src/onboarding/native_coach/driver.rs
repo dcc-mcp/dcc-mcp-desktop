@@ -1,5 +1,6 @@
 //! The renderer never authorizes a click. Both entry points use the exact same
 //! profile and GuideKit events as the desktop. A timed-out action is never replayed.
+use super::native_surface::region::{self, Limit, Outcome, Selection};
 use super::{
     native_surface::{self, NativeTarget, Navigation, Placement, Rect, StartAt},
     Action, Mode, Page, Update, SURFACE,
@@ -136,11 +137,17 @@ impl Driver<'_> {
         }
 
         let mut recheck = true;
+        let mut area_hint = false;
+        let mut area_mode = Mode::AreaMissing;
+        let region_enabled =
+            start == StartAt::Bot && target.workbench_region && target.navigation_bot;
         loop {
             if stop.load(Ordering::Acquire) {
                 return Err("interrupted");
             }
             if locate {
+                area_hint = false;
+                area_mode = Mode::AreaMissing;
                 send(Update::Page(Page::step(step, Mode::Tracking)))?;
                 send(Update::Frame(Some(initial), None))?;
                 anchor = native_surface::locate_from(&SURFACE, target, start, step).await?;
@@ -169,7 +176,7 @@ impl Driver<'_> {
                 }
                 if current == previous && !first {
                     if let Some(p) = current {
-                        if !recheck && changed_at.is_none() && anchor.is_some() {
+                        if !area_hint && !recheck && changed_at.is_none() && anchor.is_some() {
                             recheck = true;
                         }
                         if recheck
@@ -198,7 +205,13 @@ impl Driver<'_> {
                     }
                     initial = p;
                     let mode = if pending_workspace {
-                        Mode::Unconfirmed
+                        if region_enabled {
+                            area_mode
+                        } else {
+                            Mode::Unconfirmed
+                        }
+                    } else if area_hint && anchor.is_some() {
+                        Mode::AreaMatched
                     } else if sent {
                         Mode::Sent
                     } else if anchor.is_some() {
@@ -237,15 +250,115 @@ impl Driver<'_> {
                     sent = false;
                     recheck = true;
                 }
+                Some(Action::Area) if pending_workspace && region_enabled => {
+                    send(Update::Page(Page::step(1, Mode::AreaChoosing)))?;
+                    let result = region::locate(&SURFACE, target, initial, stop, |limit| {
+                        select_once(target, initial, stop, events, limit)
+                    })
+                    .await?;
+                    if stop.load(Ordering::Acquire) {
+                        return Err("interrupted");
+                    }
+                    anchor = None;
+                    area_mode = match result {
+                        Outcome::Hint(rect) => {
+                            // A display hint proves only the entry in the explicitly
+                            // selected area. It can never become an input reference.
+                            confirm(0)?;
+                            pending_workspace = false;
+                            anchor = Some(rect);
+                            area_hint = true;
+                            Mode::AreaMatched
+                        }
+                        Outcome::Cancelled => Mode::AreaCancelled,
+                        Outcome::Expired => Mode::AreaExpired,
+                        Outcome::Missing => Mode::AreaMissing,
+                    };
+                    // No recapture on change, timeout, cancellation or restoration.
+                    recheck = false;
+                    locate = false;
+                    continue;
+                }
                 Some(Action::Locate) => recheck = true,
                 Some(Action::Refresh) => recheck = false,
-                Some(Action::OpenApp | Action::Recheck | Action::Resume) | None => {
+                Some(Action::OpenApp | Action::Recheck | Action::Resume | Action::Area) | None => {
                     return Err("changed")
                 }
             }
             locate = true;
         }
     }
+}
+
+// Retain a separate state-only lease during selection. Drop the pending
+// acknowledgement on any loss of foreground or change of frame/generation.
+async fn select_once(
+    target: &NativeTarget,
+    frame: Placement,
+    stop: &AtomicBool,
+    events: &Sender<Update>,
+    limit: Limit,
+) -> Result<Selection> {
+    if limit.bounds.width < super::paint::px(330, frame.scale)
+        || limit.bounds.height < super::paint::px(100, frame.scale)
+    {
+        return Ok(Selection::Cancelled);
+    }
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let mut prompt = Some(super::selector::Prompt {
+        frame,
+        limit,
+        owner: target.hwnd,
+        reply: tx,
+    });
+    let mut decision = Selection::Cancelled;
+    let mut hide_confirmed = None;
+    let mut rejected = false;
+    native_surface::follow(&SURFACE, target, frame, stop, |current| {
+        if current != Some(frame) || stop.load(Ordering::Acquire) {
+            rejected = true;
+            return false;
+        }
+        if Instant::now() >= limit.deadline {
+            decision = Selection::Expired;
+            return false;
+        }
+        if let Some(p) = prompt.take() {
+            if events.send(Update::Select(p)).is_err() {
+                return false;
+            }
+        }
+        if events.send(Update::Heartbeat(frame)).is_err() {
+            return false;
+        }
+        if let Some(choice) = hide_confirmed.take() {
+            decision = choice;
+            return false;
+        }
+        match rx.try_recv() {
+            Ok(s @ Selection::Confirmed(_)) => {
+                // The renderer has destroyed the selector. Require another
+                // exact foreground sample before submitting the rectangle.
+                hide_confirmed = Some(s);
+                true
+            }
+            Ok(s) => {
+                decision = s;
+                false
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => true,
+            Err(_) => false,
+        }
+    })
+    .await?;
+    drop(rx);
+    if stop.load(Ordering::Acquire) {
+        return Err("interrupted");
+    }
+    if rejected {
+        return Ok(Selection::Cancelled);
+    }
+    Ok(decision)
 }
 
 #[cfg(test)]

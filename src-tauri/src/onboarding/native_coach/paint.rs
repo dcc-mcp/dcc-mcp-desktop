@@ -10,14 +10,14 @@ use windows_sys::Win32::{
 const fn rgb(hex: u32) -> COLORREF {
     (hex & 0x00ff00) | (hex >> 16) | ((hex & 255) << 16)
 }
-const CANVAS: u32 = rgb(0x0D1728);
-const PANEL: u32 = rgb(0x142338);
-const INSET: u32 = rgb(0x20344D);
-const TEXT: u32 = rgb(0xF1F7FC);
-const SECONDARY: u32 = rgb(0xB2C4D9);
-const ACTION: u32 = rgb(0x57D4F3);
-const INK: u32 = rgb(0x102544);
-const WARNING: u32 = rgb(0xFFC373);
+pub(super) const CANVAS: u32 = rgb(0x0D1728);
+pub(super) const PANEL: u32 = rgb(0x142338);
+pub(super) const INSET: u32 = rgb(0x20344D);
+pub(super) const TEXT: u32 = rgb(0xF1F7FC);
+pub(super) const SECONDARY: u32 = rgb(0xB2C4D9);
+pub(super) const ACTION: u32 = rgb(0x57D4F3);
+pub(super) const INK: u32 = rgb(0x102544);
+pub(super) const WARNING: u32 = rgb(0xFFC373);
 const PORTRAIT: &[u8] = include_bytes!("../../../../public/branding/portraits/chick.webp");
 
 fn pixels() -> &'static [u8] {
@@ -57,7 +57,7 @@ impl Canvas {
             bottom,
         }
     }
-    fn block(&self, area: [i32; 4], color: u32, radius: i32) {
+    pub(super) fn block(&self, area: [i32; 4], color: u32, radius: i32) {
         let r = self.rect(area);
         let d = px(radius * 2, self.scale);
         // SAFETY: self.dc belongs to the current paint message; neither object
@@ -75,7 +75,15 @@ impl Canvas {
         }
     }
 
-    fn label(&self, area: [i32; 4], label: &str, size: i32, weight: i32, color: u32, center: bool) {
+    pub(super) fn label(
+        &self,
+        area: [i32; 4],
+        label: &str,
+        size: i32,
+        weight: i32,
+        color: u32,
+        center: bool,
+    ) {
         let mut r = self.rect(area);
         let text: Vec<_> = label.encode_utf16().collect();
         let align = if center { DT_CENTER } else { DT_LEFT };

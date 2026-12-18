@@ -1,4 +1,6 @@
 //! A bounded, exact-window DCC-CUA transport. No pixels, UI trees, text input or selectors.
+#[cfg(windows)]
+pub(crate) mod region;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -50,6 +52,7 @@ pub struct NativeTarget {
     pub navigation: bool,
     pub navigation_hints: bool,
     pub navigation_bot: bool,
+    pub workbench_region: bool,
     #[serde(skip)]
     birth: u64,
     #[serde(skip)]
@@ -319,6 +322,11 @@ pub async fn discover(spec: &DccCuaSurfaceAdapter) -> Result<NativeTarget> {
         runtime,
         guide_target,
         navigation,
+        workbench_region: navigation
+            && manifest
+                .pointer("/host/capabilities")
+                .and_then(Value::as_array)
+                .is_some_and(|items| items.iter().any(|i| i == "workbench_region_v1")),
         navigation_bot: navigation
             && manifest
                 .pointer("/host/capabilities")
@@ -372,6 +380,7 @@ pub(super) async fn local_fixture(hwnd: u64) -> Result<NativeTarget> {
         navigation: false,
         navigation_hints: false,
         navigation_bot: false,
+        workbench_region: false,
         foreground_at_discovery: false,
     })
 }
@@ -483,7 +492,7 @@ impl Connection {
         let is_guide = name == "dcc_cua_task_call"
             && matches!(
                 args["method"].as_str(),
-                Some("guide_target" | "navigation_observe")
+                Some("guide_target" | "navigation_observe" | "workbench_region_locate")
             );
         self.seq += 1;
         let mut line = json!({"id":self.seq,"name":name,"arguments":args}).to_string();
@@ -725,7 +734,7 @@ fn hint_rect(value: &Value) -> Option<Rect> {
 
 fn reference(value: &Value) -> Option<(&str, Duration)> {
     unique_rect(value)?;
-    if value["click_allowed"] == false {
+    if value["click_allowed"] != true {
         return None;
     }
     let token = value["target_ref"].as_str()?.trim();
@@ -1042,6 +1051,26 @@ pub async fn locate_from(
     }
 }
 
+fn bound(grant: &Value, target: &NativeTarget) -> bool {
+    grant["ok"] == true
+        && grant["status"] == "started"
+        && grant["provider"] == "dcc-cua"
+        && grant["runtime_version"] == target.runtime
+        && grant["target"]["process_id"] == target.pid
+        && grant["target"]["window_handle"] == target.hwnd
+}
+
+async fn release(conn: &mut Connection, id: &str) -> Result<()> {
+    let stopped = conn
+        .call("stop_task", json!({"task_id":id}))
+        .await
+        .map_err(|_| "cleanup")?;
+    if stopped["status"] != "stopped" || stopped["cleanup"]["success"] != true {
+        return Err("cleanup");
+    }
+    Ok(())
+}
+
 async fn run(
     spec: &DccCuaSurfaceAdapter,
     target: &NativeTarget,
@@ -1097,13 +1126,7 @@ async fn run(
         .as_str()
         .filter(|id| !id.is_empty())
         .ok_or("protocol")?;
-    let result = if grant["ok"] == true
-        && grant["status"] == "started"
-        && grant["provider"] == "dcc-cua"
-        && grant["runtime_version"] == target.runtime
-        && grant["target"]["process_id"] == target.pid
-        && grant["target"]["window_handle"] == target.hwnd
-    {
+    let result = if bound(&grant, target) {
         match operation {
             Operation::Geometry(initial) => match conn.state(id, target).await {
                 Ok(state) => validated_frame(&state, initial)
@@ -1143,13 +1166,7 @@ async fn run(
     } else {
         Err("changed")
     };
-    let stopped = conn
-        .call("stop_task", json!({"task_id":id}))
-        .await
-        .map_err(|_| "cleanup")?;
-    if stopped["status"] != "stopped" || stopped["cleanup"]["success"] != true {
-        return Err("cleanup");
-    }
+    release(&mut conn, id).await?;
     if result.is_ok() {
         *session = Some(conn);
     }
@@ -1194,13 +1211,15 @@ fn tracking_requires_the_original_visible_foreground_generation() {
 #[test]
 fn navigation_requires_unique_fresh_single_use_references() {
     let ok = json!({"ok":true,"status":"unique","coordinate_space":"physical_desktop_pixels",
-        "bounds":{"x":-1200,"y":30,"width":90,"height":21},"ttl_ms":700,"target_ref":"single-use"});
+        "bounds":{"x":-1200,"y":30,"width":90,"height":21},"click_allowed":true,"ttl_ms":700,"target_ref":"single-use"});
     assert_eq!(
         reference(&ok),
         Some(("single-use", Duration::from_millis(700)))
     );
     for (key, bad) in [
         ("ttl_ms", json!(0)),
+        ("click_allowed", Value::Null),
+        ("click_allowed", json!(false)),
         ("target_ref", json!(" ")),
         ("status", json!("missing")),
         ("status", json!("ambiguous")),
@@ -1253,6 +1272,7 @@ impl NativeTarget {
             navigation: false,
             navigation_hints: false,
             navigation_bot: false,
+            workbench_region: false,
             provider: Arc::new(Provider {
                 binary: PathBuf::new(),
                 _image: None,
@@ -1332,7 +1352,7 @@ mod navigation_tests {
                         "coordinate_space":"physical_desktop_pixels","bounds":{"x":-800,"y":40,"width":100,"height":30}}));
                 }
                 return Ok(
-                    json!({"ok":true,"status":"unique","target_ref":token,"ttl_ms":3000,
+                    json!({"ok":true,"status":"unique","click_allowed":true,"target_ref":token,"ttl_ms":3000,
                     "coordinate_space":"physical_desktop_pixels","bounds":{"x":-900,"y":42,"width":100,"height":45}}),
                 );
             }

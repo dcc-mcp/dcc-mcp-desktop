@@ -29,7 +29,7 @@ pub(super) fn tr(zh: &'static str, en: &'static str, ja: &'static str) -> &'stat
 }
 impl Page {
     pub(super) fn without_anchor(&self) -> Page {
-        if self.mode == Mode::Matched {
+        if matches!(self.mode, Mode::Matched | Mode::AreaMatched) {
             Self::step(self.step.unwrap_or(0), Mode::Stale)
         } else {
             self.clone()
@@ -76,6 +76,7 @@ impl Page {
     }
     pub(super) fn primary_action(&self) -> Action {
         match self.mode {
+            Mode::AreaMissing | Mode::AreaExpired | Mode::AreaCancelled => Action::Area,
             Mode::OfferLaunch => Action::OpenApp,
             Mode::Recover => Action::Recheck,
             _ => Action::Proceed,
@@ -269,6 +270,37 @@ impl Page {
                 "2 / 2   スマートボット",
             )
         };
+        if matches!(
+            mode,
+            Mode::AreaMissing | Mode::AreaExpired | Mode::AreaCancelled
+        ) {
+            let body = match mode {
+                Mode::AreaExpired => tr(
+                    "本次框选已过期。可重新框选。\n仅本机识别，不存图。",
+                    "Selection expired. Select again.\nLocal only. No saved image.",
+                    "選択期限が切れました。\n端末内のみ。画像は保存しません。",
+                ),
+                Mode::AreaCancelled => tr(
+                    "已取消。可重新框选图标和文字。\n仅本机识别，不存图。",
+                    "Cancelled. Select the icon and label.\nLocal only. No saved image.",
+                    "キャンセルしました。\n端末内のみ。画像は保存しません。",
+                ),
+                _ => tr(
+                    "未定位。请框选机器人图标和文字。\n仅本机识别，不存图。",
+                    "Select the bot icon and label.\nLocal only. No saved image.",
+                    "ボットのアイコンと文字を選択。\n端末内のみ。画像は保存しません。",
+                ),
+            };
+            let mut page = Self::new(
+                mode,
+                title,
+                body,
+                tr("框选入口", "Select area", "範囲選択"),
+                tr("重新定位", "Locate again", "再検出"),
+            );
+            page.step = Some(1);
+            return page;
+        }
         if mode == Mode::Unconfirmed {
             let mut page = Self::new(
                 mode,
@@ -285,6 +317,16 @@ impl Page {
             return page;
         }
         let body = match mode {
+            Mode::AreaChoosing => tr(
+                "正在准备本地框选…\n不含聊天、扫码或凭据。",
+                "Preparing a local selection…\nExclude chats and credentials.",
+                "範囲選択を準備中…\n会話や認証情報は含めないでください。",
+            ),
+            Mode::AreaMatched => tr(
+                "本地识别仅供指引，不会自动点击。\n请自行打开后再确认。",
+                "Local hint only. No automatic click.\nOpen the entry, then confirm.",
+                "端末内の目印です。クリックしません。\nご自身で開いてから確認してください。",
+            ),
             Mode::Matched => tr(
                 "箭头指向当前入口。\n请自行打开并确认。",
                 "Follow the arrow.\nOpen the entry, then confirm.",
@@ -331,7 +373,7 @@ impl Page {
                 "「位置指定」を項目までドラッグ。\n設定の前に閉じてください。",
             ),
         };
-        let busy = matches!(mode, Mode::Tracking | Mode::Navigating);
+        let busy = matches!(mode, Mode::Tracking | Mode::Navigating | Mode::AreaChoosing);
         let primary = if busy {
             ""
         } else if index == 0 {

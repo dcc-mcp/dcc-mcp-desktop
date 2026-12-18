@@ -653,6 +653,8 @@ pub(super) fn run(
         let timer = SetTimer(own, 1, 50, None);
         let mut msg = MSG::default();
         let mut attached = false;
+        let mut owner = None;
+        let mut selector: Option<super::selector::Overlay> = None;
         let mut last = Instant::now();
         let mut stale = false;
         let mut closed = false;
@@ -682,6 +684,9 @@ pub(super) fn run(
                     if attached && !stale && last.elapsed() <= Duration::from_millis(900) {
                         position(own, p, mark)?;
                     }
+                }
+                if selector.as_mut().is_some_and(|s| s.tick()) {
+                    selector = None;
                 }
                 let clicked = UI.with(|s| s.borrow_mut().clicked.take());
                 if let Some(action) = clicked {
@@ -721,6 +726,16 @@ pub(super) fn run(
                 }
                 for event in events.try_iter() {
                     match event {
+                        Update::Select(prompt) => {
+                            if !attached || owner != Some(prompt.owner) || selector.is_some() {
+                                return Err(());
+                            }
+                            discard_marker(own);
+                            ShowWindow(own, SW_HIDE);
+                            last = Instant::now();
+                            stale = false;
+                            selector = Some(super::selector::Overlay::show(prompt)?);
+                        }
                         Update::Page(page) => {
                             if UI.with(|s| {
                                 let v = s.borrow();
@@ -743,9 +758,13 @@ pub(super) fn run(
                             {
                                 return Err(());
                             }
+                            owner = Some(parent);
                             attached = true;
                         }
                         Update::Frame(Some(p), rect) => {
+                            if let Some(mut active) = selector.take() {
+                                active.abort()
+                            }
                             last = Instant::now();
                             if stale {
                                 diagnostics::record(Stage::Restored)
@@ -768,13 +787,16 @@ pub(super) fn run(
                             }
                         }
                         Update::Frame(None, _) => {
+                            if let Some(mut active) = selector.take() {
+                                active.abort()
+                            }
                             discard_marker(own);
                             diagnostics::record(Stage::Hidden);
                             ShowWindow(own, SW_HIDE);
                             stale = true;
                         }
                         Update::Heartbeat(p) => {
-                            if stale && attached {
+                            if stale && attached && selector.is_none() {
                                 UI.with(|s| {
                                     let mut v = s.borrow_mut();
                                     v.page = v.page.without_anchor();
@@ -793,6 +815,9 @@ pub(super) fn run(
                             return Ok(());
                         }
                         Update::Detached(page) => {
+                            if let Some(mut active) = selector.take() {
+                                active.abort()
+                            }
                             discard_marker(own);
                             diagnostics::page(&page);
                             ShowWindow(own, SW_HIDE);
@@ -802,6 +827,9 @@ pub(super) fn run(
                             standalone(own)?;
                         }
                         Update::Finished(reason) => {
+                            if let Some(mut active) = selector.take() {
+                                active.abort()
+                            }
                             discard_marker(own);
                             diagnostics::record(Stage::failure(reason));
                             if attached {
@@ -818,6 +846,9 @@ pub(super) fn run(
                 if !closed && attached && !stale && last.elapsed() > Duration::from_millis(900) {
                     discard_marker(own);
                     diagnostics::record(Stage::Stale);
+                    if let Some(mut active) = selector.take() {
+                        active.abort()
+                    }
                     ShowWindow(own, SW_HIDE);
                     stale = true;
                 }
@@ -828,6 +859,9 @@ pub(super) fn run(
             diagnostics::record(Stage::Cancelled);
         }
         cancel.store(true, Ordering::Release);
+        if let Some(mut active) = selector.take() {
+            active.abort()
+        }
         KillTimer(own, timer);
         DestroyWindow(own);
         if !host.is_null() {
