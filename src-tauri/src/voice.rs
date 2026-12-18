@@ -69,6 +69,7 @@ impl VoiceManager {
     }
 
     pub fn stop_all(&self) {
+        crate::voice_bridge::VoiceBridgeSupervisor::shared().stop();
         #[cfg(windows)]
         let process = {
             let mut active = self.lock_active();

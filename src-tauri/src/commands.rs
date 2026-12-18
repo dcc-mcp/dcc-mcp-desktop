@@ -559,6 +559,122 @@ pub async fn install_local_voice_runtime(
     .map_err(|e| format!("voice runtime install task failed to join: {e}"))?
 }
 
+/// Return manifest metadata, installation state, enablement, and bridge health for Settings (#99).
+#[tauri::command]
+pub async fn get_local_voice_status(
+    app: AppHandle<Wry>,
+) -> Result<crate::voice_runtime::LocalVoiceStatusSnapshot, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    tauri::async_runtime::spawn_blocking(move || crate::voice_runtime::inspect_local_status(&base))
+        .await
+        .map_err(|e| format!("local voice status task failed to join: {e}"))?
+}
+
+/// Enable or disable managed local voice transcription; starts or stops the bridge supervisor.
+#[tauri::command]
+pub async fn set_local_voice_enabled(
+    app: AppHandle<Wry>,
+    enabled: bool,
+    model_id: Option<String>,
+) -> Result<crate::voice_runtime::LocalVoiceStatusSnapshot, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    tauri::async_runtime::spawn_blocking(move || {
+        let state_path = crate::voice_runtime::state_file_path(&base);
+        let mut persisted =
+            dcc_mcp_desktop::voice_bridge::VoiceBridgePersistedState::load(&state_path);
+        if enabled {
+            let (primary, fallback, model, variant) =
+                crate::voice_runtime::resolve_installed_paths(&base, model_id.as_deref())?;
+            let status_before = crate::voice_runtime::inspect_local_status(&base)?;
+            persisted.enabled = true;
+            persisted.installed_version = Some(status_before.runtime_version);
+            if let Some(m) = model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(status_before.selected_model.as_deref())
+            {
+                persisted.selected_model = Some(m.to_owned());
+            }
+            persisted.save(&state_path)?;
+            if let Err(err) = dcc_mcp_desktop::voice_bridge::VoiceBridgeSupervisor::shared()
+                .ensure_started(&primary, fallback.as_deref(), &model, &state_path, &variant)
+            {
+                persisted.enabled = false;
+                let _ = persisted.save(&state_path);
+                return Err(err);
+            }
+        } else {
+            persisted.enabled = false;
+            persisted.save(&state_path)?;
+            dcc_mcp_desktop::voice_bridge::VoiceBridgeSupervisor::shared().stop();
+        }
+        crate::voice_runtime::inspect_local_status(&base)
+    })
+    .await
+    .map_err(|e| format!("set_local_voice_enabled failed to join: {e}"))?
+}
+
+/// Stop the bridge and remove installed local voice runtime & models cleanly.
+#[tauri::command]
+pub async fn remove_local_voice_runtime(
+    app: AppHandle<Wry>,
+) -> Result<crate::voice_runtime::LocalVoiceStatusSnapshot, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::voice_runtime::remove_local_install(&base)?;
+        crate::voice_runtime::inspect_local_status(&base)
+    })
+    .await
+    .map_err(|e| format!("remove_local_voice_runtime failed to join: {e}"))?
+}
+
+/// Transcribe base64-encoded PCM WAV audio through the authenticated loopback voice bridge.
+#[tauri::command]
+pub async fn transcribe_local_voice(
+    app: AppHandle<Wry>,
+    audio_base64: String,
+    language: Option<String>,
+) -> Result<dcc_mcp_desktop::voice_bridge::BridgeTranscribeResponse, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let wav_bytes = STANDARD
+        .decode(audio_base64.trim())
+        .map_err(|e| format!("invalid base64 audio payload: {e}"))?;
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    tauri::async_runtime::spawn_blocking(move || {
+        let state_path = crate::voice_runtime::state_file_path(&base);
+        let persisted = dcc_mcp_desktop::voice_bridge::VoiceBridgePersistedState::load(&state_path);
+        if !persisted.enabled {
+            return Err("local voice dictation is disabled".to_owned());
+        }
+        let (primary, fallback, model, variant) = crate::voice_runtime::resolve_installed_paths(
+            &base,
+            persisted.selected_model.as_deref(),
+        )?;
+        let supervisor = dcc_mcp_desktop::voice_bridge::VoiceBridgeSupervisor::shared();
+        supervisor.ensure_started(&primary, fallback.as_deref(), &model, &state_path, &variant)?;
+        supervisor.transcribe_wav(wav_bytes, language.as_deref())
+    })
+    .await
+    .map_err(|e| format!("transcribe_local_voice failed to join: {e}"))?
+}
+
 #[tauri::command]
 pub async fn check_ecosystem_updates(
     app: AppHandle<Wry>,

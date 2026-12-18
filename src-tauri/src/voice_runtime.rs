@@ -803,6 +803,166 @@ pub fn install_local(
     })
 }
 
+/// Summary of an available local speech model from the declarative manifest.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalVoiceModelSummary {
+    pub id: String,
+    pub file: String,
+    pub size_bytes: u64,
+    pub installed: bool,
+    pub path: Option<String>,
+}
+
+/// Combined install, enablement, and bridge health snapshot returned to Settings UI (#99).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalVoiceStatusSnapshot {
+    pub supported: bool,
+    pub target: String,
+    pub runtime_id: String,
+    pub runtime_version: String,
+    pub runtime_size_bytes: u64,
+    pub installed: bool,
+    pub runtime_path: Option<String>,
+    pub variant: Option<String>,
+    pub enabled: bool,
+    pub selected_model: Option<String>,
+    pub models: Vec<LocalVoiceModelSummary>,
+    pub bridge: dcc_mcp_desktop::voice_bridge::LocalVoiceBridgeStatus,
+}
+
+/// Path to the persisted enablement / AVX2 fallback state file.
+pub fn state_file_path(base_dir: &Path) -> PathBuf {
+    base_dir.join("voice-bridge-state.json")
+}
+
+/// Inspect installed local voice runtime, models, and bridge state without performing network I/O.
+pub fn inspect_local_status(base_dir: &Path) -> Result<LocalVoiceStatusSnapshot, String> {
+    let manifest = load_manifest()?;
+    let version = manifest.runtime_version().to_string();
+    let runtime_id = manifest
+        .runtime
+        .get("id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("whisper.cpp")
+        .to_string();
+    let target = current_target_key().to_string();
+    let persisted =
+        dcc_mcp_desktop::voice_bridge::VoiceBridgePersistedState::load(&state_file_path(base_dir));
+
+    let preferred_variant = persisted.preferred_variant.as_deref();
+    let selected_variant = select_installable_variant(&manifest, &target, preferred_variant)
+        .or_else(|_| select_installable_variant(&manifest, &target, None))
+        .ok();
+
+    let runtime_size_bytes = selected_variant
+        .map(|v| v.artifact.archive_size.or(v.artifact.size).unwrap_or(0))
+        .unwrap_or(0);
+
+    let runtime_dir = versioned_target_dir(base_dir, &version, &target);
+    let runtime_primary_name = selected_variant.map(|v| {
+        v.artifact
+            .files
+            .iter()
+            .find(|f| f.primary)
+            .map(|f| safe_file_name(&f.name))
+            .unwrap_or_else(|| installed_file_name(&v.artifact))
+    });
+    let runtime_path = runtime_primary_name
+        .map(|name| runtime_dir.join(name))
+        .filter(|p| p.is_file());
+
+    let models_dir = versioned_target_dir(base_dir, &version, "models");
+    let models: Vec<LocalVoiceModelSummary> = manifest
+        .models
+        .iter()
+        .map(|m| {
+            let file_name = safe_file_name(&m.file);
+            let candidate = models_dir.join(&file_name);
+            let exists = candidate.is_file();
+            LocalVoiceModelSummary {
+                id: m.id.clone(),
+                file: file_name,
+                size_bytes: m.artifact.size.or(m.artifact.archive_size).unwrap_or(0),
+                installed: exists,
+                path: exists.then(|| candidate.to_string_lossy().into_owned()),
+            }
+        })
+        .collect();
+
+    let selected_model = persisted
+        .selected_model
+        .clone()
+        .or_else(|| models.iter().find(|m| m.installed).map(|m| m.id.clone()))
+        .or_else(|| models.first().map(|m| m.id.clone()));
+
+    let has_selected_model = selected_model
+        .as_deref()
+        .and_then(|id| models.iter().find(|m| m.id == id))
+        .is_some_and(|m| m.installed);
+    let installed = runtime_path.is_some() && has_selected_model;
+
+    Ok(LocalVoiceStatusSnapshot {
+        supported: selected_variant.is_some(),
+        target,
+        runtime_id,
+        runtime_version: version,
+        runtime_size_bytes,
+        installed,
+        runtime_path: runtime_path.map(|p| p.to_string_lossy().into_owned()),
+        variant: selected_variant.map(|v| v.id.clone()),
+        enabled: installed && persisted.enabled,
+        selected_model,
+        models,
+        bridge: dcc_mcp_desktop::voice_bridge::VoiceBridgeSupervisor::shared().status(),
+    })
+}
+
+/// Resolve verified installed runtime and model paths required to start the voice bridge.
+pub fn resolve_installed_paths(
+    base_dir: &Path,
+    model_id: Option<&str>,
+) -> Result<(PathBuf, Option<PathBuf>, PathBuf, String), String> {
+    let status = inspect_local_status(base_dir)?;
+    let primary = status
+        .runtime_path
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .ok_or_else(|| "local voice runtime is not installed".to_owned())?;
+    let chosen_model_id = model_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(status.selected_model.as_deref())
+        .ok_or_else(|| "no local voice model selected".to_owned())?;
+    let model = status
+        .models
+        .iter()
+        .find(|m| m.id == chosen_model_id && m.installed)
+        .and_then(|m| m.path.as_ref())
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .ok_or_else(|| format!("local voice model '{chosen_model_id}' is not installed"))?;
+    let variant = status.variant.unwrap_or_else(|| "default".to_owned());
+    // Both AVX2 and non-AVX2 variants share the pinned release binary with runtime dispatch;
+    // keep the fallback handle explicitly populated so 0xc000001d recovery always has a target.
+    let fallback = Some(primary.clone());
+    Ok((primary, fallback, model, variant))
+}
+
+/// Remove installed local voice runtime, models, and persisted enablement cleanly.
+pub fn remove_local_install(base_dir: &Path) -> Result<(), String> {
+    let _guard = INSTALL_LOCK
+        .lock()
+        .map_err(|_| "voice runtime install lock poisoned".to_owned())?;
+    dcc_mcp_desktop::voice_bridge::VoiceBridgeSupervisor::shared().stop();
+    if base_dir.exists() {
+        fs::remove_dir_all(base_dir)
+            .map_err(|e| format!("failed to remove local voice runtime directory: {e}"))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

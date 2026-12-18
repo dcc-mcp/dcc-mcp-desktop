@@ -1153,5 +1153,33 @@
       "revoked": "Grant revoked",
       "cancelled": "Cancelled"
     }
+  },
+  "localVoice": {
+    "title": "Local Offline Voice & DCC Glossary",
+    "subtitle": "Install the SHA-256 verified local speech runtime for private offline dictation across composer, CueMesh, and embedded DCC panels, with automatic fallback if unavailable.",
+    "badgeReady": "Local Ready",
+    "badgeEnabled": "Enabled",
+    "runtimeLabel": "Pinned Runtime",
+    "downloadSize": "Estimated download: {{size}}",
+    "modelLabel": "Speech Model",
+    "installedShort": "Installed",
+    "oneClickInstall": "Download & enable local voice",
+    "phaseDownloading": "Downloading & verifying SHA-256…",
+    "phaseVerifying": "Verifying integrity…",
+    "phaseEnabling": "Starting local voice bridge…",
+    "enableBtn": "Enable local voice",
+    "disableBtn": "Disable local voice",
+    "removeBtn": "Remove runtime",
+    "enabledToast": "Local offline voice verified and enabled",
+    "disabledToast": "Local offline voice disabled (using existing dictation path)",
+    "removedToast": "Local voice runtime removed",
+    "modelVerifyFailed": "Model download or SHA-256 verification failed ({{error}}). Local voice remains disabled and existing dictation is unchanged.",
+    "avx2FallbackNotice": "CPU without AVX2 detected — automatically using the non-AVX2 fallback runtime.",
+    "glossaryTitle": "Offline DCC Domain Glossary",
+    "glossaryCount": "{{builtin}} built-in · {{custom}} custom",
+    "glossaryDesc": "Normalizes mixed Chinese/English DCC terms (Maya, Houdini, CueMesh, USD Stage, poleVectorConstraint) and your studio terms completely offline without LLM calls.",
+    "glossaryPlaceholder": "Add custom studio term (e.g. RigControlNode)…",
+    "glossaryAdd": "Add",
+    "glossaryTestPlaceholder": "Test offline glossary (e.g. \"检查胡迪尼里的 pole vector constraint\")…"
   }
 }

@@ -57,15 +57,17 @@ check-rust:
     vx cargo check --manifest-path src-tauri/Cargo.toml
 
 fmt-check:
-    vx cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+    vx cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 
 clippy target="x86_64-unknown-linux-gnu":
     just fetch-sidecars {{target}}
-    vx cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+    just build-voice-bridge {{target}}
+    vx cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --all-targets -- -D warnings
 
 test-rust target="x86_64-unknown-linux-gnu":
     just fetch-sidecars {{target}}
-    vx cargo test --manifest-path src-tauri/Cargo.toml
+    just build-voice-bridge {{target}}
+    vx cargo test --manifest-path src-tauri/Cargo.toml --workspace
 
 test target="x86_64-unknown-linux-gnu": test-frontend (test-rust target) check-versions
 
@@ -231,17 +233,23 @@ validate target="x86_64-unknown-linux-gnu": test-assistant-web build-frontend fm
 
 desktop-smoke target: install
     just fetch-sidecars {{target}}
+    just build-voice-bridge {{target}}
     vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --no-bundle
+
+build-voice-bridge target:
+    vx cargo build --manifest-path src-tauri/Cargo.toml -p dcc-voice-bridge --bin dcc-voice-bridge --target {{target}} --release
+    vx node scripts/ci/stage-voice-bridge.mjs {{target}}
 
 desktop-bundle target bundles: install
     just fetch-sidecars {{target}}
+    just build-voice-bridge {{target}}
     vx node node_modules/@tauri-apps/cli/tauri.js build --target {{target}} --bundles {{bundles}}
 
-desktop-preview-windows cuemesh output: install (fetch-sidecars "x86_64-pc-windows-msvc")
+desktop-preview-windows cuemesh output: install (fetch-sidecars "x86_64-pc-windows-msvc") (build-voice-bridge "x86_64-pc-windows-msvc")
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/windows/build-preview.ps1 -CueMeshExecutable "{{cuemesh}}" -OutputDirectory "{{output}}"
 
 # Keeps the shared release on CueMesh's HTTP origin, not inside the Tauri webview.
-desktop-preview-windows-assistant cuemesh output archive sha256: install (fetch-sidecars "x86_64-pc-windows-msvc")
+desktop-preview-windows-assistant cuemesh output archive sha256: install (fetch-sidecars "x86_64-pc-windows-msvc") (build-voice-bridge "x86_64-pc-windows-msvc")
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File scripts/windows/build-preview.ps1 -CueMeshExecutable "{{cuemesh}}" -OutputDirectory "{{output}}" -AssistantWebArchive "{{archive}}" -AssistantWebSha256 "{{sha256}}"
 
 verify-bundle platform target="":

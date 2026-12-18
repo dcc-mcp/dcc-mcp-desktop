@@ -1094,13 +1094,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           });
         }
       },
-      onFinal: (finalText) => {
-        setComposerText(finalText);
+      onFinal: (finalText, meta) => {
         if (finalText.trim()) {
+          setComposerText(finalText);
           setComposerVoiceMeta({
             inputModality: 'voice_dictation',
-            provider: voiceEngine,
-            locale,
+            provider: meta?.provider ?? voiceEngine,
+            locale: meta?.locale ?? locale,
             possibleHomophones: true,
           });
         }
