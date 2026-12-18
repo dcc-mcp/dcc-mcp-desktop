@@ -58,3 +58,23 @@ test('GitHubConnectionCard and CodeReviewPrView remove hardcoded orgs and wire C
     'fallback PR orgs must no longer hardcode dcc-mcp/try-auroraview/vx-org',
   );
 });
+
+test('CodeRabbit hardening regressions stay enforced across review drafts, chaos runner, and proactive updates', () => {
+  const review = readRel('src/windows/main/CodeReviewPrView.tsx');
+  assert.match(review, /reviewDraftsByPr/, 'PR review drafts must be isolated per PR ID');
+
+  const chaos = readRel('scripts/bombadil-chaos-verify.mjs');
+  assert.doesNotMatch(chaos, /spawnSync/, 'native bombadil runner must use async spawn so preview server responds');
+  assert.match(chaos, /import \{ spawn \} from 'node:child_process'/);
+
+  const proactiveStore = readRel('src/stores/useProactiveAgentStore.ts');
+  assert.match(proactiveStore, /previewSimulated/, 'only explicit local preview notices may simulate upgrades');
+  assert.doesNotMatch(
+    proactiveStore,
+    /updater\.installUpdate\(/,
+    'non-disruptive hot update must never silently run the destructive desktop installer mid-session',
+  );
+
+  const whatsNew = readRel('src/components/guidance/WhatsNewShowcaseModal.tsx');
+  assert.match(whatsNew, /dcc-scroll-thin-responsive/, 'What\'s New master rail must allow horizontal scroll at narrow widths');
+});

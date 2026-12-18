@@ -358,7 +358,8 @@ export function ProactiveAgentCardStrip() {
                     prompt,
                     enabled: true,
                   })
-                    .then(() => {
+                    .then((created) => {
+                      if (!created) return;
                       dismissReflectionToday();
                       showToast(
                         t('proactive.reflection.automationCreatedToast', {

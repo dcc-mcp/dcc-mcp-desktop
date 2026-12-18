@@ -17,7 +17,7 @@
  *   node scripts/bombadil-chaos-verify.mjs --serve-dist --engine bombadil
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -88,17 +88,23 @@ function buildReproducerCommand(opts, failingStep) {
 function runNativeBombadilEngine(targetUrl) {
   const specPath = path.resolve(process.cwd(), 'tests/bombadil/workbench.spec.ts');
   const cmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  const result = spawnSync(
-    cmd,
-    ['--no-install', '@antithesishq/bombadil', 'browser', 'test', targetUrl, specPath],
-    { stdio: 'inherit' },
-  );
-  if (result.error) {
-    throw new Error(
-      `Failed to invoke @antithesishq/bombadil (${result.error.message}). Install it locally or run with default --engine cdp.`,
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      cmd,
+      ['--no-install', '@antithesishq/bombadil', 'browser', 'test', targetUrl, specPath],
+      { stdio: 'inherit' },
     );
-  }
-  return result.status ?? 1;
+    child.once('error', (err) => {
+      reject(
+        new Error(
+          `Failed to invoke @antithesishq/bombadil (${err.message}). Install it locally or run with default --engine cdp.`,
+        ),
+      );
+    });
+    child.once('close', (code) => {
+      resolve(code ?? 1);
+    });
+  });
 }
 
 async function main() {
@@ -113,7 +119,7 @@ async function main() {
 
   if (opts.engine === 'bombadil') {
     try {
-      const code = runNativeBombadilEngine(targetUrl);
+      const code = await runNativeBombadilEngine(targetUrl);
       process.exitCode = code;
     } finally {
       if (previewServer) await previewServer.close();

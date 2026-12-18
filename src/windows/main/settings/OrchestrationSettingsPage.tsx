@@ -14,64 +14,31 @@ import {
 } from 'lucide-react';
 import { openExternalUrl } from '../../../api/workbenchCommands';
 import { AGENT_PLATFORM_CATALOG } from '../../../config/platformDownloads';
+import {
+  formatOrchestrationPolicyDirective,
+  loadOrchestrationPolicy,
+  saveOrchestrationPolicy,
+  type OrchestrationPolicy,
+} from '../../../lib/orchestrationPolicy';
 import { useGuidanceStore } from '../../../stores/useGuidanceStore';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
-
-interface OrchestrationPolicy {
-  maxNestingDepth: number;
-  autoCloseCompletedWorkers: boolean;
-  allowCoordinatorApproval: boolean;
-}
-
-const POLICY_STORAGE_KEY = 'dcc_buddy_orchestration_policy_v1';
-
-function loadPolicy(): OrchestrationPolicy {
-  try {
-    const raw = window.localStorage.getItem(POLICY_STORAGE_KEY);
-    if (!raw) {
-      return {
-        maxNestingDepth: 4,
-        autoCloseCompletedWorkers: true,
-        allowCoordinatorApproval: false,
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<OrchestrationPolicy>;
-    return {
-      maxNestingDepth:
-        typeof parsed.maxNestingDepth === 'number' &&
-        parsed.maxNestingDepth >= 1 &&
-        parsed.maxNestingDepth <= 8
-          ? parsed.maxNestingDepth
-          : 4,
-      autoCloseCompletedWorkers: parsed.autoCloseCompletedWorkers !== false,
-      allowCoordinatorApproval: Boolean(parsed.allowCoordinatorApproval),
-    };
-  } catch {
-    return {
-      maxNestingDepth: 4,
-      autoCloseCompletedWorkers: true,
-      allowCoordinatorApproval: false,
-    };
-  }
-}
-
-function savePolicy(policy: OrchestrationPolicy): void {
-  try {
-    window.localStorage.setItem(POLICY_STORAGE_KEY, JSON.stringify(policy));
-  } catch {
-    // Ignore storage errors in restricted environments.
-  }
-}
 
 const STUB_INSTALL_CMD = 'cuemesh skills install-stub orchestration --all';
 const STUB_INSPECT_CMD = 'cuemesh skills get orchestration';
 
 export function OrchestrationSettingsPage() {
   const { t } = useTranslation();
-  const { cuemeshAgents, cuemeshRuntimes, detectedAgents, showToast, refreshRuntimeConfig } =
-    useWorkbenchStore();
+  const {
+    cuemeshAgents,
+    cuemeshRuntimes,
+    detectedAgents,
+    showToast,
+    refreshRuntimeConfig,
+    setComposerText,
+    setRailView,
+  } = useWorkbenchStore();
   const { checklistFlags, markChecklistFlag } = useGuidanceStore();
-  const [policy, setPolicy] = useState<OrchestrationPolicy>(() => loadPolicy());
+  const [policy, setPolicy] = useState<OrchestrationPolicy>(() => loadOrchestrationPolicy());
   const [rechecking, setRechecking] = useState(false);
 
   const installed = checklistFlags.installedOrchestration;
@@ -97,10 +64,12 @@ export function OrchestrationSettingsPage() {
   const updatePolicy = (patch: Partial<OrchestrationPolicy>) => {
     setPolicy((prev) => {
       const next = { ...prev, ...patch };
-      savePolicy(next);
+      saveOrchestrationPolicy(next);
       return next;
     });
   };
+
+  const policyDirective = useMemo(() => formatOrchestrationPolicyDirective(policy), [policy]);
 
   const handleInstallStub = async () => {
     markChecklistFlag('installedOrchestration');
@@ -125,43 +94,38 @@ export function OrchestrationSettingsPage() {
         icon: ArrowRightLeft,
         title: t('guidance.orchestration.patternHandoffTitle'),
         desc: t('guidance.orchestration.patternHandoffDesc'),
-        prompt:
-          'Use cuemesh CLI orchestration to hand off the current DCC scene review task with full context to a fresh worker.',
+        prompt: `Use cuemesh CLI orchestration (${policyDirective}) to hand off the current DCC scene review task with full context to a fresh worker.`,
       },
       {
         id: 'worktree',
         icon: GitBranch,
         title: t('guidance.orchestration.patternWorktreeTitle'),
         desc: t('guidance.orchestration.patternWorktreeDesc'),
-        prompt:
-          'Hand off this branch implementation to an agent running in a separate git worktree via cuemesh tasks create.',
+        prompt: `Hand off this branch implementation to an agent running in a separate git worktree via cuemesh tasks create (${policyDirective}).`,
       },
       {
         id: 'staged',
         icon: Layers,
         title: t('guidance.orchestration.patternStagedTitle'),
         desc: t('guidance.orchestration.patternStagedDesc'),
-        prompt:
-          'Run a staged CueMesh workflow: stage 1 audit scene topology, stage 2 fix normals, stage 3 verify render.',
+        prompt: `Run a staged CueMesh workflow (${policyDirective}): stage 1 audit scene topology, stage 2 fix normals, stage 3 verify render.`,
       },
       {
         id: 'parallel',
         icon: Split,
         title: t('guidance.orchestration.patternParallelTitle'),
         desc: t('guidance.orchestration.patternParallelDesc'),
-        prompt:
-          'Split independent Maya, Houdini, and Blender validation checks across parallel CueMesh worker agents.',
+        prompt: `Split independent Maya, Houdini, and Blender validation checks across parallel CueMesh worker agents (${policyDirective}).`,
       },
       {
         id: 'pr',
         icon: Workflow,
         title: t('guidance.orchestration.patternPrTitle'),
         desc: t('guidance.orchestration.patternPrDesc'),
-        prompt:
-          'Assign each sub-agent its own git worktree so parallel feature changes can be reviewed as small focused PRs.',
+        prompt: `Assign each sub-agent its own git worktree so parallel feature changes can be reviewed as small focused PRs (${policyDirective}).`,
       },
     ],
-    [t],
+    [t, policyDirective],
   );
 
   return (
@@ -349,6 +313,14 @@ export function OrchestrationSettingsPage() {
             checked={policy.allowCoordinatorApproval}
             onChange={(checked) => updatePolicy({ allowCoordinatorApproval: checked })}
           />
+
+          <div
+            data-testid="orchestration-active-policy-pill"
+            className="flex items-center justify-between gap-2 rounded-[9px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-3 py-2 font-mono-tabular text-[11px] text-[var(--dcc-muted)]"
+          >
+            <span className="min-w-0 truncate">runOptions.orchestration · {policyDirective}</span>
+            <span className="shrink-0 text-[var(--dcc-connected)]">已接入对话调度</span>
+          </div>
         </div>
       </section>
 
@@ -372,6 +344,8 @@ export function OrchestrationSettingsPage() {
                 type="button"
                 onClick={() => {
                   void navigator.clipboard?.writeText(pattern.prompt).catch(() => undefined);
+                  setComposerText(pattern.prompt);
+                  setRailView('home');
                   showToast(t('guidance.orchestration.patternCopiedToast', { title: pattern.title }));
                 }}
                 className="flex items-start gap-2.5 rounded-[11px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"

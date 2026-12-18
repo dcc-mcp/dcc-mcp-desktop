@@ -1100,6 +1100,7 @@
     "updateCorner": {
       "title": "DCC Buddy 更新",
       "nonDisruptiveHint": "更新中も端末やチャットセッションは中断されません",
+      "desktopRestartHint": "デスクトップ本体の更新には再起動の確認が必要です（実行中のセッションを終了します）",
       "hotCountBadge": "{{count}} 件のホット更新",
       "action": "今すぐ更新",
       "updating": "更新中…"

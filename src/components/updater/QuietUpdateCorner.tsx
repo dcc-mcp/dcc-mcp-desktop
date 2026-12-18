@@ -124,7 +124,9 @@ export function QuietUpdateCorner() {
           ? hotUpdateProgressLabel
           : desktopPhase === 'downloading'
             ? t('desktopUpdate.pillDownloading', { percent: clampedPercent })
-            : t('proactive.updateCorner.nonDisruptiveHint')}
+            : summary.effectiveDesktopVersion
+              ? t('proactive.updateCorner.desktopRestartHint')
+              : t('proactive.updateCorner.nonDisruptiveHint')}
       </p>
 
       <div className="mt-2 flex items-center justify-between gap-2">

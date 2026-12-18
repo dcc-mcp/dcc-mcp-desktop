@@ -181,7 +181,7 @@ export interface SpacesDccAppGroup {
   items: SpacesDccChildItem[];
 }
 
-const DCC_DISPLAY_NAMES: Record<string, string> = {
+const DCC_DISPLAY_NAMES: Record<string, string> = Object.assign(Object.create(null), {
   speedtree: 'SpeedTree',
   maya: 'Maya',
   blender: 'Blender',
@@ -200,13 +200,21 @@ const DCC_DISPLAY_NAMES: Record<string, string> = {
   godot: 'Godot',
   katana: 'Katana',
   mari: 'Mari',
-};
+});
+
+function escapeRegExp(literal: string): string {
+  return literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 export function formatDccAppDisplayName(dccApp: string): string {
   const key = dccApp.trim().toLowerCase().replace(/[\s_-]+/g, '');
-  if (DCC_DISPLAY_NAMES[key]) return DCC_DISPLAY_NAMES[key];
+  if (Object.prototype.hasOwnProperty.call(DCC_DISPLAY_NAMES, key)) {
+    return DCC_DISPLAY_NAMES[key];
+  }
   const lower = dccApp.trim().toLowerCase();
-  if (DCC_DISPLAY_NAMES[lower]) return DCC_DISPLAY_NAMES[lower];
+  if (Object.prototype.hasOwnProperty.call(DCC_DISPLAY_NAMES, lower)) {
+    return DCC_DISPLAY_NAMES[lower];
+  }
   if (!lower) return 'DCC';
   return lower.charAt(0).toUpperCase() + lower.slice(1);
 }
@@ -245,9 +253,8 @@ export function resolveDistinctDccInstanceLabel(
     cleanedName.toLowerCase() !== appDisplay
   ) {
     // Strip redundant leading app name prefix like "SpeedTree - oak.spm" -> "oak.spm"
-    const stripped = cleanedName
-      .replace(new RegExp(`^${appKey}\\s*[-–—:|·]\\s*`, 'i'), '')
-      .trim();
+    const prefixRe = appKey ? new RegExp(`^${escapeRegExp(appKey)}\\s*[-–—:|·]\\s*`, 'i') : null;
+    const stripped = (prefixRe ? cleanedName.replace(prefixRe, '') : cleanedName).trim();
     if (stripped && stripped.toLowerCase() !== appKey && stripped.toLowerCase() !== appDisplay) {
       return stripped;
     }

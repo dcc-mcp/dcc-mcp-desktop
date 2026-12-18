@@ -788,34 +788,41 @@ export async function upgradeEcosystemComponent(
   const canonicalId = normalizeEcosystemComponentId(componentId);
 
   // Zero-restart skills & StageCut pack hot-reload: sync marketplace registries and reload skills in place.
-  if (canonicalId === 'stagecut-skills') {
+  if (canonicalId === 'stagecut-skills' && isTauriRuntime()) {
+    const sources = await listMarketplaceSources();
     let syncedSources = 0;
-    if (isTauriRuntime()) {
-      const sources = await listMarketplaceSources().catch(() => []);
-      for (const src of sources) {
-        await syncMarketplaceSource(src.id)
-          .then(() => {
-            syncedSources += 1;
-          })
-          .catch(() => undefined);
+    const syncErrors: string[] = [];
+    for (const src of sources) {
+      try {
+        await syncMarketplaceSource(src.id);
+        syncedSources += 1;
+      } catch (err) {
+        syncErrors.push(
+          `${src.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
+    }
+    if (sources.length > 0 && syncedSources === 0) {
+      throw new Error(
+        `Failed to sync skill registries (${syncErrors.join('; ') || 'unknown error'})`,
+      );
     }
     const skills = await listProgressiveSkills().catch(() => []);
     const snapshot = await fetchEcosystemComponents().catch(() =>
       reconcileEcosystemSnapshot({ policy: { ...DEFAULT_POLICY }, components: [] }),
     );
+    const didUpgrade = syncedSources > 0;
     return {
       ...snapshot,
       ok: true,
       component_id: canonicalId,
       executed: true,
-      upgraded: true,
+      upgraded: didUpgrade,
       restart_required: false,
       restarted: false,
-      message:
-        syncedSources > 0
-          ? `Hot-reloaded ${syncedSources} skill registries and ${skills.length} skills without restart`
-          : `Reloaded ${skills.length} active skills in place (zero restart required)`,
+      message: didUpgrade
+        ? `Hot-reloaded ${syncedSources} skill registries and ${skills.length} skills without restart`
+        : `No external skill registries configured (${skills.length} active skills verified; nothing upgraded)`,
     };
   }
 

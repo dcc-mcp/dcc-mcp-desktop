@@ -61,6 +61,8 @@ export interface AgentPushedUpdateNotice {
   components: UpdatableEcosystemItem[];
   summary?: string;
   pushedAt: number;
+  /** Strictly set only by local dev/preview harnesses, never by live agent notices. */
+  previewSimulated?: boolean;
 }
 
 export type ProactiveNudge =

@@ -279,7 +279,7 @@ export function WhatsNewShowcaseModal() {
             {/* Master Rail */}
             <nav
               aria-label={t('guidance.whatsNew.highlightsNav')}
-              className="dcc-scroll-thin flex shrink-0 gap-1.5 overflow-x-auto border-b border-[var(--dcc-divider)] p-3 sm:w-[244px] sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r"
+              className="dcc-scroll-thin-responsive flex shrink-0 gap-1.5 overflow-x-auto border-b border-[var(--dcc-divider)] p-3 sm:w-[244px] sm:flex-col sm:overflow-x-hidden sm:overflow-y-auto sm:border-b-0 sm:border-r"
             >
               {features.map((feat, idx) => {
                 const active = idx === selectedIdx;

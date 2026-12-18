@@ -1209,6 +1209,23 @@ button:focus-visible {
   border-radius: 99px;
 }
 
+/* Responsive scroll rails that scroll horizontally on narrow layouts and vertically on wide layouts. */
+.dcc-scroll-thin-responsive {
+  scrollbar-width: thin;
+  scrollbar-color: var(--dcc-border-strong) transparent;
+}
+.dcc-scroll-thin-responsive::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+.dcc-scroll-thin-responsive::-webkit-scrollbar-track {
+  background: transparent;
+}
+.dcc-scroll-thin-responsive::-webkit-scrollbar-thumb {
+  background: var(--dcc-border-strong);
+  border-radius: 99px;
+}
+
 /* Subtle cool-slate top sheen for Create Bot / Worktree matte modals (zero neon glare). */
 .dcc-modal-sheen {
   background-image: radial-gradient(

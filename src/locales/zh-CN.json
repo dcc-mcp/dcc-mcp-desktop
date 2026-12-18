@@ -1100,6 +1100,7 @@
     "updateCorner": {
       "title": "DCC Buddy 生态更新",
       "nonDisruptiveHint": "更新期间你的终端与对话会话不会中断",
+      "desktopRestartHint": "客户端本体更新需确认并重启，点击后将在安装前安全关闭会话",
       "hotCountBadge": "{{count}} 项生态热更新",
       "action": "立即更新",
       "updating": "更新中…"

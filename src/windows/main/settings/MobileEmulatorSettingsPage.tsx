@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
@@ -6,69 +6,23 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  Play,
   RefreshCw,
   Smartphone,
   Terminal,
 } from 'lucide-react';
+import { cuemeshClient } from '../../../api/cuemeshClient';
 import { openExternalUrl, pickProjectFolderNative } from '../../../api/workbenchCommands';
 import { ANDROID_STUDIO_DOWNLOAD_URL } from '../../../config/platformDownloads';
 import { JustInTimeSkillBar } from '../../../components/guidance/WhatsNewShowcaseModal';
+import {
+  buildEmulatorCliCommands,
+  buildEmulatorExecutionPrompt,
+  loadEmulatorPrefs,
+  saveEmulatorPrefs,
+  type EmulatorPrefs,
+} from '../../../lib/emulatorPrefs';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
-
-interface EmulatorPrefs {
-  enabled: boolean;
-  sdkPath: string;
-  defaultDevice: 'last_used' | 'pixel_9_api35' | 'webview_mobile';
-  cliSkillInstalled: boolean;
-}
-
-const EMULATOR_STORAGE_KEY = 'dcc_buddy_emulator_prefs_v1';
-
-function loadEmulatorPrefs(): EmulatorPrefs {
-  try {
-    const raw = window.localStorage.getItem(EMULATOR_STORAGE_KEY);
-    if (!raw) {
-      return {
-        enabled: true,
-        sdkPath: '',
-        defaultDevice: 'last_used',
-        cliSkillInstalled: false,
-      };
-    }
-    const parsed = JSON.parse(raw) as Partial<EmulatorPrefs>;
-    return {
-      enabled: parsed.enabled !== false,
-      sdkPath: typeof parsed.sdkPath === 'string' ? parsed.sdkPath : '',
-      defaultDevice:
-        parsed.defaultDevice === 'pixel_9_api35' || parsed.defaultDevice === 'webview_mobile'
-          ? parsed.defaultDevice
-          : 'last_used',
-      cliSkillInstalled: Boolean(parsed.cliSkillInstalled),
-    };
-  } catch {
-    return {
-      enabled: true,
-      sdkPath: '',
-      defaultDevice: 'last_used',
-      cliSkillInstalled: false,
-    };
-  }
-}
-
-function saveEmulatorPrefs(prefs: EmulatorPrefs): void {
-  try {
-    window.localStorage.setItem(EMULATOR_STORAGE_KEY, JSON.stringify(prefs));
-  } catch {
-    // Ignore storage errors in restricted environments.
-  }
-}
-
-const CLI_COMMANDS = [
-  'cuemesh emulator list --json',
-  'cuemesh emulator attach "Pixel 9" --json',
-  'cuemesh emulator tap 0.5 0.7 --json',
-  'cuemesh emulator type "hello" --json',
-];
 
 const EXAMPLE_PROMPTS = [
   'Using CueMesh CLI, attach to the active Android emulator, open DCC Buddy Mobile pairing, complete onboarding, and report any unclear step.',
@@ -78,7 +32,7 @@ const EXAMPLE_PROMPTS = [
 
 export function MobileEmulatorSettingsPage() {
   const { t } = useTranslation();
-  const { showToast } = useWorkbenchStore();
+  const { showToast, setComposerText, setRailView, openBrowserTab } = useWorkbenchStore();
   const [prefs, setPrefs] = useState<EmulatorPrefs>(() => loadEmulatorPrefs());
 
   const updatePrefs = (patch: Partial<EmulatorPrefs>) => {
@@ -90,6 +44,30 @@ export function MobileEmulatorSettingsPage() {
   };
 
   const sdkReady = Boolean(prefs.sdkPath.trim());
+  const canLaunchTarget = prefs.enabled && (prefs.defaultDevice === 'webview_mobile' || sdkReady);
+  const cliCommands = useMemo(() => buildEmulatorCliCommands(prefs), [prefs]);
+  const parameterizedPrompts = useMemo(
+    () => EXAMPLE_PROMPTS.map((p) => buildEmulatorExecutionPrompt(p, prefs)),
+    [prefs],
+  );
+
+  const handleLaunchConfiguredTarget = () => {
+    if (!prefs.enabled) return;
+    if (prefs.defaultDevice === 'webview_mobile') {
+      const baseOrigin = cuemeshClient.getBaseUrl() || 'http://127.0.0.1:7474';
+      openBrowserTab(baseOrigin, 'Mobile WebView Preview');
+      setRailView('home');
+      showToast(`已在内置 WebView 打开移动预览：${baseOrigin}`);
+      return;
+    }
+    if (!sdkReady) {
+      showToast('请先选择 Android SDK 目录，或将默认设备切换为内置 WebView 移动预览');
+      return;
+    }
+    setComposerText(parameterizedPrompts[0]);
+    setRailView('home');
+    showToast('已携带 Android SDK 与设备配置发送至 Agent 对话');
+  };
 
   const handleLocateSdk = async () => {
     const picked = await pickProjectFolderNative();
@@ -178,8 +156,9 @@ export function MobileEmulatorSettingsPage() {
               </button>
               <button
                 type="button"
+                disabled={!prefs.enabled}
                 onClick={() => void handleLocateSdk()}
-                className="inline-flex h-[30px] items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                className="inline-flex h-[30px] items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <FolderOpen size={12} />
                 <span>{t('guidance.emulator.locateSdkBtn')}</span>
@@ -198,20 +177,44 @@ export function MobileEmulatorSettingsPage() {
               {t('guidance.emulator.onOpenDesc')}
             </p>
           </div>
-          <select
-            value={prefs.defaultDevice}
-            onChange={(e) =>
-              updatePrefs({
-                defaultDevice: e.target.value as EmulatorPrefs['defaultDevice'],
-              })
-            }
-            aria-label={t('guidance.emulator.onOpenTitle')}
-            className="h-[32px] shrink-0 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[12px] text-[var(--dcc-text)] focus:border-[var(--dcc-border-strong)] focus:outline-none"
-          >
-            <option value="last_used">{t('guidance.emulator.deviceLastUsed')}</option>
-            <option value="pixel_9_api35">Android Pixel 9 (API 35)</option>
-            <option value="webview_mobile">{t('guidance.emulator.deviceWebView')}</option>
-          </select>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <select
+              disabled={!prefs.enabled}
+              value={prefs.defaultDevice}
+              onChange={(e) =>
+                updatePrefs({
+                  defaultDevice: e.target.value as EmulatorPrefs['defaultDevice'],
+                })
+              }
+              aria-label={t('guidance.emulator.onOpenTitle')}
+              className="h-[32px] shrink-0 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[12px] text-[var(--dcc-text)] focus:border-[var(--dcc-border-strong)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <option value="last_used">{t('guidance.emulator.deviceLastUsed')}</option>
+              <option value="pixel_9_api35">Android Pixel 9 (API 35)</option>
+              <option value="webview_mobile">{t('guidance.emulator.deviceWebView')}</option>
+            </select>
+            <button
+              type="button"
+              data-testid="emulator-launch-configured-btn"
+              disabled={!canLaunchTarget}
+              onClick={handleLaunchConfiguredTarget}
+              title={
+                !prefs.enabled
+                  ? '请先启用手机模拟器集成'
+                  : !canLaunchTarget
+                    ? '需先指定 Android SDK 路径，或切换为内置 WebView 移动预览'
+                    : undefined
+              }
+              className="inline-flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 text-[12px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+            >
+              <Play size={11.5} />
+              <span>
+                {prefs.defaultDevice === 'webview_mobile'
+                  ? '打开移动预览'
+                  : '应用配置并调用 Agent'}
+              </span>
+            </button>
+          </div>
         </div>
       </section>
 
@@ -271,15 +274,16 @@ export function MobileEmulatorSettingsPage() {
             {t('guidance.emulator.commonCommandsTitle')}
           </div>
           <div className="grid gap-1.5 sm:grid-cols-2">
-            {CLI_COMMANDS.map((cmd) => (
+            {cliCommands.map((cmd) => (
               <button
                 key={cmd}
                 type="button"
+                disabled={!prefs.enabled}
                 onClick={() => {
                   void navigator.clipboard?.writeText(cmd).catch(() => undefined);
                   showToast(`${t('guidance.common.copied')}: ${cmd}`);
                 }}
-                className="flex items-center justify-between gap-2 rounded-[8px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-left font-mono-tabular text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                className="flex items-center justify-between gap-2 rounded-[8px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-left font-mono-tabular text-[11px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <span className="min-w-0 truncate">{cmd}</span>
                 <Copy size={11} className="shrink-0 text-[var(--dcc-muted)]" />
@@ -294,15 +298,18 @@ export function MobileEmulatorSettingsPage() {
             {t('guidance.emulator.examplePromptsTitle')}
           </div>
           <div className="space-y-1.5">
-            {EXAMPLE_PROMPTS.map((prompt, idx) => (
+            {parameterizedPrompts.map((prompt, idx) => (
               <button
                 key={idx}
                 type="button"
+                disabled={!prefs.enabled}
                 onClick={() => {
                   void navigator.clipboard?.writeText(prompt).catch(() => undefined);
+                  setComposerText(prompt);
+                  setRailView('home');
                   showToast(t('guidance.common.copied'));
                 }}
-                className="flex w-full items-start justify-between gap-3 rounded-[9px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-3 py-2.5 text-left text-[11.5px] leading-[1.5] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                className="flex w-full items-start justify-between gap-3 rounded-[9px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-3 py-2.5 text-left text-[11.5px] leading-[1.5] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <span className="min-w-0 flex-1">&ldquo;{prompt}&rdquo;</span>
                 <Copy size={12} className="mt-0.5 shrink-0 text-[var(--dcc-muted)]" />

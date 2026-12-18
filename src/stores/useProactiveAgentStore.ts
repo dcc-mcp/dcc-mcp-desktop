@@ -61,6 +61,7 @@ export interface ProactiveHotUpdateOutcome {
   upgradedIds: string[];
   failedIds: string[];
   desktopTriggered: boolean;
+  desktopRequiresRestartConfirm: boolean;
   summary: string;
 }
 
@@ -204,6 +205,8 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
         agentPushedUpdate:
           signals.agentPushedUpdate !== undefined
             ? signals.agentPushedUpdate
+              ? { ...signals.agentPushedUpdate, previewSimulated: true }
+              : null
             : state.agentPushedUpdate,
         agentPushedDcc:
           signals.agentPushedDcc !== undefined ? signals.agentPushedDcc : state.agentPushedDcc,
@@ -237,6 +240,7 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
           upgradedIds: [],
           failedIds: [],
           desktopTriggered: false,
+          desktopRequiresRestartConfirm: false,
           summary: 'Update already running',
         };
       }
@@ -248,13 +252,16 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
 
       const upgradedIds: string[] = [];
       const failedIds: string[] = [];
-      let desktopTriggered = false;
+      const desktopTriggered = false;
+      let desktopRequiresRestartConfirm = false;
 
       try {
         const nonDesktopItems = items.filter((it) => it.tier !== 'desktop_client');
         const hasDesktop =
           Boolean(options?.includeDesktopClient) &&
           items.some((it) => it.tier === 'desktop_client');
+        const previewNotice = get().agentPushedUpdate;
+        const isSimulatedPreview = Boolean(previewNotice?.previewSimulated);
 
         for (const item of nonDesktopItems) {
           set({
@@ -268,17 +275,21 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
               item.id,
               get().ecosystemPolicy?.channel || 'stable',
             );
-            upgradedIds.push(item.id);
             if (Array.isArray(res.components) && res.components.length > 0) {
               set({
                 ecosystemComponents: res.components,
                 ecosystemPolicy: res.policy,
               });
             }
+            if (res.upgraded === false) {
+              failedIds.push(item.id);
+            } else {
+              upgradedIds.push(item.id);
+            }
           } catch {
-            // In preview/headless mode without native sidecar endpoints, record as completed
-            // only if the component came strictly from a preview signal; otherwise record failure.
-            if (get().agentPushedUpdate?.components.some((c) => c.id === item.id)) {
+            // Only simulate completion in an explicitly flagged local preview harness;
+            // real agent-pushed update failures must always remain recorded in failedIds.
+            if (isSimulatedPreview && previewNotice?.components.some((c) => c.id === item.id)) {
               upgradedIds.push(item.id);
             } else {
               failedIds.push(item.id);
@@ -286,16 +297,22 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
           }
         }
 
+        // Desktop client self-installation shuts down managed subsystems and active agent sessions
+        // in `src-tauri/src/app_updater.rs`. Never run it silently as a non-disruptive hot-update;
+        // instead pulse the Update Corner and open explicit restart confirmation when desktop-only.
         if (hasDesktop) {
+          desktopRequiresRestartConfirm = true;
+          get().pulseUpdateCorner();
           const updater = useDesktopUpdaterStore.getState();
-          if (updater.phase === 'available' || updater.phase === 'ready') {
-            set({ hotUpdateProgressLabel: '正在后台静默下载 DCC Buddy 客户端更新…' });
-            desktopTriggered = true;
-            void updater.installUpdate({ restartAfterInstall: false }).catch(() => undefined);
+          if (
+            nonDesktopItems.length === 0 &&
+            (updater.phase === 'available' || updater.phase === 'ready')
+          ) {
+            updater.openUpdateModal();
           }
         }
 
-        // Clear applied items from pushed preview signals and local ecosystem list so the card reflects completion.
+        // Clear confirmed upgraded items from local ecosystem state and pushed notice.
         if (upgradedIds.length > 0) {
           const doneSet = new Set(upgradedIds);
           set((state) => ({
@@ -322,12 +339,20 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
 
         const summary =
           failedIds.length > 0
-            ? `已完成 ${upgradedIds.length} 项热更新，${failedIds.length} 项需要前往设置页重试`
-            : desktopTriggered
-              ? `已完成 ${upgradedIds.length} 项生态热更新，客户端更新已在后台准备`
+            ? `已完成 ${upgradedIds.length} 项热更新，${failedIds.length} 项更新未完成，请前往设置页查看`
+            : desktopRequiresRestartConfirm
+              ? nonDesktopItems.length > 0
+                ? `已完成 ${upgradedIds.length} 项零中断生态热更新；DCC Buddy 客户端更新需要重启生效，请在左下角更新卡片确认安装`
+                : 'DCC Buddy 客户端更新需要重启并结束当前会话，请在弹窗或左下角更新卡片确认安装'
               : `已完成 ${upgradedIds.length} 项零中断生态热更新`;
 
-        return { upgradedIds, failedIds, desktopTriggered, summary };
+        return {
+          upgradedIds,
+          failedIds,
+          desktopTriggered,
+          desktopRequiresRestartConfirm,
+          summary,
+        };
       } finally {
         set({
           hotUpdateRunning: false,

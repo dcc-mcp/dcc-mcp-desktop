@@ -88,9 +88,16 @@ export function CodeReviewPrView() {
   const [askDraft, setAskDraft] = useState('');
   const [githubSetupOpen, setGithubSetupOpen] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [inlineReviewOpen, setInlineReviewOpen] = useState(false);
-  const [reviewEvent, setReviewEvent] = useState<'APPROVE' | 'COMMENT' | 'REQUEST_CHANGES'>('COMMENT');
-  const [reviewBody, setReviewBody] = useState('');
+  const [reviewDraftsByPr, setReviewDraftsByPr] = useState<
+    Record<
+      string,
+      {
+        open: boolean;
+        event: 'APPROVE' | 'COMMENT' | 'REQUEST_CHANGES';
+        body: string;
+      }
+    >
+  >({});
   const [submittingReview, setSubmittingReview] = useState(false);
   const [mergingPr, setMergingPr] = useState(false);
   const [confirmMergeMethod, setConfirmMergeMethod] = useState<'squash' | 'merge' | 'rebase' | null>(null);
@@ -220,20 +227,56 @@ export function CodeReviewPrView() {
     showToast(`已复制 PR 链接：${pr.repo}#${pr.number}`);
   };
 
+  const activeReviewDraft = selectedPr
+    ? reviewDraftsByPr[selectedPr.id] ?? { open: false, event: 'COMMENT' as const, body: '' }
+    : { open: false, event: 'COMMENT' as const, body: '' };
+  const inlineReviewOpen = activeReviewDraft.open;
+  const reviewEvent = activeReviewDraft.event;
+  const reviewBody = activeReviewDraft.body;
+
+  const updateSelectedReviewDraft = useCallback(
+    (
+      prId: string,
+      patch: Partial<{
+        open: boolean;
+        event: 'APPROVE' | 'COMMENT' | 'REQUEST_CHANGES';
+        body: string;
+      }>,
+    ) => {
+      setReviewDraftsByPr((prev) => {
+        const cur = prev[prId] ?? { open: false, event: 'COMMENT' as const, body: '' };
+        return {
+          ...prev,
+          [prId]: { ...cur, ...patch },
+        };
+      });
+    },
+    [],
+  );
+
   const handleSubmitRealReview = async (ev: React.FormEvent) => {
     ev.preventDefault();
     if (!selectedPr) return;
+    const targetPr = selectedPr;
+    const draft = reviewDraftsByPr[targetPr.id] ?? {
+      open: false,
+      event: 'COMMENT' as const,
+      body: '',
+    };
     setSubmittingReview(true);
     try {
       await submitGitHubPrReview('voxy-lead', {
-        repo: selectedPr.repo,
-        number: selectedPr.number,
-        event: reviewEvent,
-        body: reviewBody.trim(),
+        repo: targetPr.repo,
+        number: targetPr.number,
+        event: draft.event,
+        body: draft.body.trim(),
       });
-      setInlineReviewOpen(false);
-      setReviewBody('');
-      showToast(`已提交 ${reviewEvent} 审查至 ${selectedPr.repo}#${selectedPr.number}`);
+      setReviewDraftsByPr((prev) => {
+        const next = { ...prev };
+        delete next[targetPr.id];
+        return next;
+      });
+      showToast(`已提交 ${draft.event} 审查至 ${targetPr.repo}#${targetPr.number}`);
       await loadPrs(true);
     } catch (err) {
       showToast(err instanceof Error ? err.message : '提交 GitHub 审查失败');
@@ -314,6 +357,7 @@ export function CodeReviewPrView() {
           setShowAllChecks(false);
           setReviewMenuOpen(false);
           setMergeMenuOpen(false);
+          setConfirmMergeMethod(null);
         }}
         className={`group flex w-full items-start gap-2 rounded-[9px] px-2.5 py-2 text-left transition-colors ${
           active
@@ -579,7 +623,7 @@ export function CodeReviewPrView() {
                       data-testid="codex-pr-open-inline-review"
                       onClick={() => {
                         setReviewMenuOpen(false);
-                        setInlineReviewOpen(true);
+                        updateSelectedReviewDraft(selectedPr.id, { open: true });
                       }}
                       className="flex w-full items-start justify-between gap-2 rounded-[8px] px-2.5 py-2 text-left transition-colors hover:bg-[var(--dcc-hover)]"
                     >
@@ -773,7 +817,7 @@ export function CodeReviewPrView() {
                         </span>
                         <button
                           type="button"
-                          onClick={() => setInlineReviewOpen(false)}
+                          onClick={() => updateSelectedReviewDraft(selectedPr.id, { open: false })}
                           className="text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
                         >
                           <X size={13} />
@@ -790,7 +834,7 @@ export function CodeReviewPrView() {
                           <button
                             key={opt.id}
                             type="button"
-                            onClick={() => setReviewEvent(opt.id)}
+                            onClick={() => updateSelectedReviewDraft(selectedPr.id, { event: opt.id })}
                             className={`rounded-[7px] border px-2.5 py-1 text-[11.5px] ${
                               reviewEvent === opt.id
                                 ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
@@ -804,7 +848,9 @@ export function CodeReviewPrView() {
                       <textarea
                         rows={3}
                         value={reviewBody}
-                        onChange={(e) => setReviewBody(e.target.value)}
+                        onChange={(e) =>
+                          updateSelectedReviewDraft(selectedPr.id, { body: e.target.value })
+                        }
                         placeholder={
                           reviewEvent === 'APPROVE'
                             ? '可选：补充通过说明（如 LGTM）…'
@@ -816,7 +862,7 @@ export function CodeReviewPrView() {
                       <div className="flex justify-end gap-2">
                         <button
                           type="button"
-                          onClick={() => setInlineReviewOpen(false)}
+                          onClick={() => updateSelectedReviewDraft(selectedPr.id, { open: false })}
                           className="rounded-[7px] border border-[var(--dcc-card-border)] px-3 py-1 text-[11.5px] text-[var(--dcc-secondary)]"
                         >
                           取消

@@ -31,6 +31,8 @@ import {
 } from '../config/workspaceModes';
 import type { MagpieArtifactSummary } from '../types/artifacts';
 import { normalizeDccKey, resolveDccReferenceMeta } from '../components/DccBrandLogo';
+import { loadEmulatorPrefs } from '../lib/emulatorPrefs';
+import { loadOrchestrationPolicy } from '../lib/orchestrationPolicy';
 import { buildRunOptions } from '../lib/runOptions';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
@@ -1351,7 +1353,7 @@ export interface WorkbenchState {
     prompt: string;
     notifyBotBindingId?: string | null;
     enabled?: boolean;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   toggleAutomationJob: (id: string, enabled: boolean) => Promise<void>;
   runAutomationJobNow: (id: string) => Promise<void>;
   deleteAutomationJob: (id: string) => Promise<void>;
@@ -2862,6 +2864,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { modelCatalog, activeThreadId, threads } = get();
     const activeThread = threads.find((t) => t.id === activeThreadId);
     const agentId = activeThread?.agentId || get().activeAgentId || get().leadAgentId;
+    if (
+      modelCatalog.preferenceScope &&
+      (!agentId ||
+        !cuemeshClient.isCurrentModelCatalog(
+          modelCatalog,
+          agentId,
+          activeThread?.cuemeshSessionId,
+        ))
+    ) {
+      return;
+    }
     const nextTiers = modelCatalog.tiers.includes(tierValue)
       ? modelCatalog.tiers
       : [...modelCatalog.tiers, tierValue];
@@ -4446,6 +4459,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,
         persistentMode: get().persistentMode,
+        orchestrationPolicy: loadOrchestrationPolicy(),
+        emulatorPrefs: loadEmulatorPrefs(),
       });
 
       const explicitMentionedDcc =
@@ -5003,6 +5018,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         modelCatalog: currentCatalog,
         permissionMode: get().permissionMode,
         persistentMode: get().persistentMode,
+        orchestrationPolicy: loadOrchestrationPolicy(),
+        emulatorPrefs: loadEmulatorPrefs(),
       });
       const steeredRun = await cuemeshClient.steerPersonalRun({
         runId: targetRunId,
@@ -6098,8 +6115,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const automations = await cuemeshClient.saveAutomation({ ...params, agentId: targetAgent });
       set({ automations });
       get().showToast(`✓ 已保存定时任务：${params.name}`);
+      return true;
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
+      return false;
     }
   },
 

@@ -127,6 +127,29 @@ function findHookOrderViolations(filePath: string, sourceText: string): HookOrde
     }
   }
 
+  function unwrapComponentFn(expr: ts.Expression): ts.ArrowFunction | ts.FunctionExpression | null {
+    if (ts.isArrowFunction(expr) || ts.isFunctionExpression(expr)) return expr;
+    if (ts.isParenthesizedExpression(expr)) return unwrapComponentFn(expr.expression);
+    if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr)) {
+      return unwrapComponentFn(expr.expression);
+    }
+    if (ts.isCallExpression(expr) && expr.arguments.length > 0) {
+      let callee = '';
+      if (ts.isIdentifier(expr.expression)) {
+        callee = expr.expression.text;
+      } else if (ts.isPropertyAccessExpression(expr.expression)) {
+        callee = expr.expression.name.text;
+      }
+      if (callee === 'memo' || callee === 'forwardRef') {
+        const firstArg = expr.arguments[0];
+        if (firstArg && !ts.isSpreadElement(firstArg)) {
+          return unwrapComponentFn(firstArg);
+        }
+      }
+    }
+    return null;
+  }
+
   function visit(node: ts.Node) {
     if (ts.isFunctionDeclaration(node) && node.name && node.body) {
       if (/^[A-Z]|^use[A-Z]/.test(node.name.text)) {
@@ -134,8 +157,9 @@ function findHookOrderViolations(filePath: string, sourceText: string): HookOrde
       }
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
       if (/^[A-Z]|^use[A-Z]/.test(node.name.text)) {
-        if (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer)) {
-          inspectComponentBody(node.name.text, node.initializer.body);
+        const componentFn = unwrapComponentFn(node.initializer);
+        if (componentFn) {
+          inspectComponentBody(node.name.text, componentFn.body);
         }
       }
     }
@@ -159,6 +183,25 @@ describe('React Rules-of-Hooks static AST gate', () => {
     const found = findHookOrderViolations('BrokenSidebar.tsx', buggy);
     expect(found).toHaveLength(1);
     expect(found[0]?.hook).toBe('useMemo');
+  });
+
+  it('catches hooks placed after an early return inside memo and forwardRef wrappers', () => {
+    const buggyWrapped = `
+      const BrokenMemo = memo(function BrokenMemo({ open }: { open: boolean }) {
+        if (!open) return null;
+        const [count] = useState(0);
+        return <div>{count}</div>;
+      });
+      const BrokenForward = React.memo(React.forwardRef<HTMLDivElement, { ready: boolean }>((props, ref) => {
+        if (!props.ready) return null;
+        useEffect(() => {}, []);
+        return <div ref={ref} />;
+      }));
+    `;
+    const found = findHookOrderViolations('BrokenWrapped.tsx', buggyWrapped);
+    expect(found).toHaveLength(2);
+    expect(found.map((v) => v.component)).toEqual(['BrokenMemo', 'BrokenForward']);
+    expect(found.map((v) => v.hook)).toEqual(['useState', 'useEffect']);
   });
 
   it('guarantees zero hook-ordering violations across all components and custom hooks in src/', () => {

@@ -187,4 +187,22 @@ describe('dccTopology', () => {
       resolveDistinctDccInstanceLabel({ dccApp: 'houdini', scene: 'fx/smoke_v04.hip' }, 0),
     ).toBe('smoke_v04.hip');
   });
+
+  it('guards against Object.prototype keys and regex metacharacters in untrusted dcc_type values', () => {
+    expect(formatDccAppDisplayName('constructor')).toBe('Constructor');
+    expect(formatDccAppDisplayName('toString')).toBe('Tostring');
+    expect(formatDccAppDisplayName('__proto__')).toBe('__proto__');
+    expect(
+      resolveDistinctDccInstanceLabel(
+        { dccApp: 'constructor', name: 'Custom host', scene: null },
+        0,
+      ),
+    ).toBe('Custom host');
+    expect(
+      resolveDistinctDccInstanceLabel({ dccApp: '(', name: 'Custom host', scene: null }, 0),
+    ).toBe('Custom host');
+    expect(
+      resolveDistinctDccInstanceLabel({ dccApp: 'c++', name: 'c++ - main.cpp', scene: null }, 0),
+    ).toBe('main.cpp');
+  });
 });
