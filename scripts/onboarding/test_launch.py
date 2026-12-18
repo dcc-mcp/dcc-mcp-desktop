@@ -1,0 +1,182 @@
+"""No window, real account, gateway, build or DCC is required for these checks."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from blender_host import check_config
+import fixture
+import launch
+
+
+class PreviewTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="guide preview with spaces ")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.debug = self.root / "target" / "debug"
+        self.debug.mkdir(parents=True)
+        self.client = self.debug / launch.CLIENT
+
+    def test_binary_gate_rejects_missing_old_or_portable_clients(self):
+        with self.assertRaises(RuntimeError):
+            launch.check_client(self.debug)
+        for data in (b"", b"MZDCC_MCP_DESKTOP_ISOLATED", b"MZDCC_BUDDY_GUIDE_PREVIEW"):
+            self.client.write_bytes(data)
+            with self.assertRaises(RuntimeError):
+                launch.check_client(self.debug)
+        self.client.write_bytes(b"MZDCC_MCP_DESKTOP_ISOLATED\0DCC_BUDDY_GUIDE_PREVIEW")
+        self.assertEqual(launch.check_client(self.debug), self.client)
+        for name in ("start-preview.ps1", "cuemesh.exe"):
+            (self.debug / name).touch()
+        with self.assertRaises(RuntimeError):
+            launch.check_client(self.debug)
+
+    def test_default_and_client_never_start_or_probe_blender(self):
+        for args in ([], ["--client"]):
+            with (patch.object(launch, "check_client", return_value=self.client),
+                  patch.object(launch, "desktop") as desktop, patch.object(launch, "blender_fixture") as host,
+                  patch.object(launch, "build_client") as build):
+                launch.main(args)
+                host.assert_not_called()
+                build.assert_not_called()
+                binary, directory, env = desktop.call_args.args
+                self.assertEqual(binary, self.client)
+                self.assertFalse(directory.exists())
+                self.assertEqual(env["DCC_BUDDY_GUIDE_PREVIEW"], "1")
+                self.assertEqual(env["DCC_MCP_DESKTOP_ISOLATED"], "1")
+
+    def test_no_profile_or_auth_inheritance(self):
+        overrides = {key: "unrelated" for key in ("DCC_BUDDY_HOME", "DCC_MCP_REGISTRY_DIR", "WEBVIEW2_USER_DATA_FOLDER",
+                     "CUEMESH_TOKEN", "DCC_MCP_DESKTOP_CUEMESH_TOKEN", "DCC_BUDDY_ISOLATED_PROFILE_CLEANUP",
+                     "DCC_MCP_REMOTE_PORT", "PYTHONPATH", "HTTP_PROXY", "DCC_MCP_CDP_PORT")}
+        with patch.dict(os.environ, overrides):
+            env = launch.isolated_env(self.root)
+            self.assertNotIn("unrelated", env.values())
+            self.assertEqual(os.environ["DCC_BUDDY_HOME"], "unrelated")
+        for key in ("DCC_BUDDY_HOME", "DCC_MCP_REGISTRY_DIR", "DCC_BUDDY_DATA_DIR",
+                    "APPDATA", "LOCALAPPDATA", "USERPROFILE", "TMP", "CUEMESH_HOME"):
+            self.assertTrue(Path(env[key]).is_relative_to(self.root))
+        self.assertEqual(env["DCC_MCP_REMOTE_PORT"], "0")
+        self.assertEqual(env["DCC_MCP_CDP_PORT"], "0")
+        self.assertEqual(env["DCC_MCP_HOST"], "127.0.0.1")
+        self.assertGreater(int(env["DCC_MCP_GATEWAY_PORT"]), 0)
+
+    def test_previous_version_only_seeds_a_new_demo_ledger(self):
+        env = launch.isolated_env(self.root)
+        launch.seed_previous_version(self.root, "0.1.10")
+        ledger = Path(env["DCC_BUDDY_HOME"]) / "migrations" / "state-ledger.json"
+        self.assertEqual(json.loads(ledger.read_text())["lastAppVersion"], "0.1.10")
+        with self.assertRaises(FileExistsError):
+            launch.seed_previous_version(self.root, "0.1.9")
+
+    def test_waits_for_only_the_owned_profile(self):
+        profile = self.root / "TMP" / "dcc-buddy-webview2-test"
+        profile.mkdir(parents=True)
+        peer = self.root / "TMP" / "other"
+        peer.mkdir()
+        with self.assertRaises(TimeoutError):
+            launch.wait_for_webview_cleanup(self.root, timeout=0)
+        with patch("launch.time.sleep", side_effect=lambda _: profile.rmdir()):
+            launch.wait_for_webview_cleanup(self.root)
+        self.assertTrue(peer.exists())
+
+    def test_zero_exit_before_tauri_is_not_success(self):
+        child = Mock()
+        child.wait.return_value = 0
+        child.poll.return_value = 0
+        with patch("launch.subprocess.Popen", return_value=child) as spawn, patch("builtins.print"):
+            with self.assertRaisesRegex(RuntimeError, "before Tauri"):
+                launch.desktop(self.client, self.root, {})
+            self.assertEqual(spawn.call_args.args[0], [self.client])
+            child.terminate.assert_not_called()
+
+    def test_native_setup_without_a_mounted_guide_is_not_success(self):
+        child = Mock()
+        child.wait.return_value = 0
+        child.poll.return_value = 0
+        (self.root / "startup.log").write_text("tauri initialized", encoding="ascii")
+        with patch("launch.subprocess.Popen", return_value=child), patch("builtins.print"):
+            with self.assertRaisesRegex(RuntimeError, "guide did not mount"):
+                launch.desktop(self.client, self.root, {})
+
+    def test_build_uses_same_output_and_never_launches(self):
+        with (patch.object(launch, "DEBUG", self.debug), patch.object(launch, "ROOT", self.root),
+              patch("launch.subprocess.run") as run, patch.object(launch, "check_client") as check,
+              patch("builtins.print")):
+            launch.main(["--build"])
+            commands = [c.args[0] for c in run.call_args_list]
+            self.assertEqual([cmd[2] for cmd in commands], ["fetch-sidecars-windows", "build-frontend", "build"])
+            self.assertEqual(commands[-1][commands[-1].index("--target-dir") + 1], str(self.debug.parent))
+            self.assertIn("--locked", commands[-1])
+            check.assert_called_once_with(self.debug)
+
+    def test_verify_must_run_the_exact_ignored_test(self):
+        env = {"TMP": str(self.root)}
+        with patch("launch.subprocess.run") as run:
+            run.return_value = SimpleNamespace(returncode=0, stdout=b"test result: ok. 0 passed;")
+            with self.assertRaises(RuntimeError):
+                launch.verify(self.client, self.root, env, "fixture")
+            args = run.call_args
+            self.assertEqual(args.args[0][1:4], ["--exact", launch.TEST, "--ignored"])
+            self.assertEqual(args.kwargs["env"]["DCC_BUDDY_TEST_INSTANCE"], "fixture")
+            self.assertNotIn("DCC_BUDDY_TEST_INSTANCE", env)
+
+
+class FixtureTests(unittest.TestCase):
+    def test_refuses_foreign_process_port_or_endpoint(self):
+        ready = {"pid": 123, "port": 42000, "instance_id": "fixture"}
+        item = dict(ready, dcc_type="blender", host="127.0.0.1", mcp_url="http://127.0.0.1:42000/mcp")
+        self.assertEqual(fixture.registered_instance([item], 123, ready), "fixture")
+        for change in ({"pid": 999}, {"host": "0.0.0.0"}, {"port": 42}, {"stale": True},
+                       {"mcp_url": "http://127.0.0.1:42001/mcp"}, {"instance_id": "other"},
+                       {"mcp_url": "http://example.invalid/mcp"}, {"dcc_type": "other"}):
+            with self.assertRaises(RuntimeError):
+                fixture.registered_instance([{**item, **change}], 123, ready)
+        with self.assertRaises(RuntimeError):
+            fixture.registered_instance([item, item], 123, ready)
+
+    def test_config_must_be_loopback_before_start(self):
+        root = Path.cwd().resolve()
+        cfg = SimpleNamespace(host="127.0.0.1", gateway_port=41100, gateway_remote_host="127.0.0.1",
+                              gateway_remote_port=0, registry_dir=str(root))
+        server = SimpleNamespace(_config=cfg, _enable_gateway_failover=False)
+        check_config(server, root, 41100)
+        for item in ({"host": "0.0.0.0"}, {"gateway_remote_port": 41101}, {"gateway_remote_host": "0.0.0.0"},
+                     {"gateway_port": 0}, {"registry_dir": str(root.parent)}):
+            with self.assertRaises(RuntimeError):
+                check_config(SimpleNamespace(_config=SimpleNamespace(**{**vars(cfg), **item}),
+                                             _enable_gateway_failover=False), root, 41100)
+
+    def test_startup_failure_still_stops_owned_process(self):
+        child = Mock()
+        child.poll.return_value = None
+        child.wait.side_effect = [subprocess.TimeoutExpired("fixture", 15), 0]
+        with (tempfile.TemporaryDirectory() as name, patch("fixture.inventory", return_value=[]),
+              patch("fixture.subprocess.Popen", return_value=child) as spawn,
+              patch("fixture.wait_for_registration", side_effect=TimeoutError("registration"))):
+            root = Path(name)
+            with self.assertRaisesRegex(TimeoutError, "registration"):
+                with fixture.blender_fixture(root, {}, Path(__file__), Path(__file__)):
+                    self.fail("Unregistered host")
+            self.assertTrue((root / "stop").exists())
+            child.kill.assert_called_once()
+            self.assertIn("--background", spawn.call_args.args[0])
+            self.assertIn("--factory-startup", spawn.call_args.args[0])
+
+    def test_inventory_rejects_shared_registry(self):
+        with tempfile.TemporaryDirectory() as name, patch("fixture.subprocess.run") as run:
+            root = Path(name)
+            run.return_value = SimpleNamespace(returncode=0, stdout=b'{"instances":[],"registry_dir":"wrong"}')
+            with self.assertRaises(RuntimeError):
+                fixture.inventory(root / "tool.exe", root, {"DCC_MCP_REGISTRY_DIR": str(root)})
+            self.assertEqual(run.call_args.args[0][:4], [root / "tool.exe", "--gateway", "local", "--no-auto-gateway"])
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

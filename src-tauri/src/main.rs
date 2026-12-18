@@ -20,6 +20,7 @@ mod feed_engine;
 mod lan_diagnostics;
 mod live_call;
 mod live_call_commands;
+mod onboarding;
 mod provisioner;
 mod runtime_update;
 mod script_automation;
@@ -34,7 +35,11 @@ mod window_frame;
 mod workbench_bridge;
 
 #[cfg(windows)]
-use embedded_assistant::preview::restrict_invoke;
+fn restrict_invoke(
+    handler: impl Fn(tauri::ipc::Invoke<Wry>) -> bool + Send + Sync + 'static,
+) -> impl Fn(tauri::ipc::Invoke<Wry>) -> bool + Send + Sync + 'static {
+    onboarding::limit_preview(embedded_assistant::preview::restrict_invoke(handler))
+}
 
 #[cfg(not(windows))]
 fn restrict_invoke(
@@ -274,7 +279,7 @@ fn start_portable_launcher() -> Result<bool, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 fn run() {
     #[cfg(windows)]
-    if start_portable_launcher().unwrap_or(false) {
+    if !onboarding::preview() && start_portable_launcher().unwrap_or(false) {
         return;
     }
     let context = tauri::generate_context!();
@@ -292,13 +297,30 @@ fn run() {
     };
     #[cfg(windows)]
     let browser_root = isolated_profile.as_ref().map(|profile| profile.path());
+    #[cfg(windows)]
+    if onboarding::preview() {
+        let main = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|w| w.label == "main")
+            .expect("the desktop has a main window");
+        main.url = tauri::WebviewUrl::App("guide.html".into());
+        main.decorations = true;
+        main.width = 960.0;
+        main.height = 700.0;
+        main.min_width = Some(480.0);
+    }
     #[cfg(not(windows))]
     let browser_root = None;
     if std::env::var_os("DCC_MCP_DESKTOP_VERSION").is_none() {
         // SAFETY: called during single-threaded startup before Tauri/Tokio spawns worker threads.
         unsafe { std::env::set_var("DCC_MCP_DESKTOP_VERSION", env!("CARGO_PKG_VERSION")) };
     }
-    window_frame::configure_debug_cdp();
+    if !onboarding::preview() {
+        window_frame::configure_debug_cdp();
+    }
     let _ = window_frame::ensure_windows_headless_console();
     let lifecycle_state = match desktop_lifecycle::bootstrap_single_instance() {
         desktop_lifecycle::SingleInstanceBootstrap::Primary(state) => state,
@@ -328,6 +350,7 @@ fn run() {
 
     let app = builder
         .manage(Arc::clone(&lifecycle_state))
+        .manage(onboarding::Practice::default())
         .manage(dcc_mcp_desktop::voice_manager())
         .manage(browser_webview::EmbeddedBrowserState::new(browser_root))
         .plugin(tauri_plugin_process::init())
@@ -335,6 +358,9 @@ fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_page_load(|webview, payload| {
             if webview.label() == "main" {
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                    webview.state::<onboarding::Practice>().reset();
+                }
                 webview
                     .state::<StartupRevealState>()
                     .update_fallback(|fallback| {
@@ -378,7 +404,9 @@ fn run() {
                         }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
-                        if desktop_lifecycle::is_exiting(window.app_handle()) {
+                        if onboarding::preview()
+                            || desktop_lifecycle::is_exiting(window.app_handle())
+                        {
                             return;
                         }
                         api.prevent_close();
@@ -401,6 +429,10 @@ fn run() {
         .setup(move |app| {
             startup_milestone("tauri setup entered");
             desktop_lifecycle::attach_app_handle(app.handle(), &lifecycle_state);
+            if onboarding::preview() {
+                await_startup_reveal(app.handle(), startup_receiver);
+                return Ok(());
+            }
 
             // Execute ordered, idempotent disk migrations and pre-upgrade backup snapshots
             // before any subsystem opens SQLite databases, manifests, or sidecar binaries.
@@ -485,6 +517,10 @@ fn run() {
             commands::scan_local_agents,
             commands::provision_agent,
             commands::scan_dcc_installations,
+            onboarding::guide_instances,
+            onboarding::evaluate_dcc_onboarding,
+            onboarding::practice::practice_command,
+            onboarding::practice::practice_subscribe,
             commands::install_dcc_bridge,
             commands::install_dcc_software,
             commands::uninstall_dcc_software,

@@ -1461,7 +1461,9 @@ dependencies = [
  "dcc-mcp-gateway",
  "dcc-mcp-sdk",
  "flate2",
+ "guidekit",
  "hmac 0.12.1",
+ "hyper-util",
  "image",
  "objc2",
  "objc2-foundation",
@@ -2906,6 +2908,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "guidekit"
+version = "0.1.0"
+source = "git+https://github.com/dcc-mcp/guidekit.git?rev=cae8b5ad2b50699fdbf9489e71a949359953cd1b#cae8b5ad2b50699fdbf9489e71a949359953cd1b"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -1,0 +1,26 @@
+{
+  "id": "dcc-buddy-first-connection",
+  "version": 1,
+  "steps": [
+    {
+      "id": "detect",
+      "instruction": "打开一款已安装的创作软件，再重新检测。便携版可以先启动软件和 DCC-MCP 适配器。",
+      "condition": "dcc.detected"
+    },
+    {
+      "id": "select",
+      "instruction": "选择要连接的软件。若有多个运行实例，请按进程号或端口选择目标。",
+      "condition": "dcc.selected"
+    },
+    {
+      "id": "connect",
+      "instruction": "在目标软件中启用 DCC-MCP 适配器，等待它连接到当前网关。需要帮助时打开连接设置。",
+      "condition": "dcc.connected"
+    },
+    {
+      "id": "verify",
+      "instruction": "点击「验证连接」，向选中的本机实例发送只读握手。不会读取或修改场景。",
+      "condition": "dcc.verified"
+    }
+  ]
+}

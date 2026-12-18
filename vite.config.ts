@@ -36,6 +36,7 @@ export default defineConfig({
       input: {
         main: resolve(projectDir, 'index.html'),
         tray: resolve(projectDir, 'tray.html'),
+        guide: resolve(projectDir, 'guide.html'),
       },
     },
   },

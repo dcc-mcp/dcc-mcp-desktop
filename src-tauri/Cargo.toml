@@ -27,6 +27,7 @@ agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["admin-persist-sqlite"] }
 dcc-mcp-sdk = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["control-plane", "marketplace", "gateway-admin"] }
 flate2 = "1.1"
+guidekit = { git = "https://github.com/dcc-mcp/guidekit.git", rev = "cae8b5ad2b50699fdbf9489e71a949359953cd1b" }
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
@@ -46,6 +47,7 @@ tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
+hyper-util = { version = "0.1", features = ["client-legacy"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 webview2-com = "0.39"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }

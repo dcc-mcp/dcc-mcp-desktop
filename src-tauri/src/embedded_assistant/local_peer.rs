@@ -107,7 +107,7 @@ fn token_user(process: HANDLE) -> Option<Vec<usize>> {
         .then_some(buffer)
 }
 
-pub(super) fn matches(peer: SocketAddr, listener: SocketAddr, expected_pid: u32) -> bool {
+pub fn matches(peer: SocketAddr, listener: SocketAddr, expected_pid: u32) -> bool {
     if expected_pid == 0 || owner_pid(peer, listener) != Some(expected_pid) {
         return false;
     }

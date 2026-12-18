@@ -1118,7 +1118,7 @@ fn workbench_http_client() -> &'static reqwest::Client {
     })
 }
 
-fn validate_loopback_http_url(raw: &str) -> Result<(Url, String), String> {
+pub(crate) fn validate_loopback_http_url(raw: &str) -> Result<(Url, String), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 8192 || trimmed.chars().any(char::is_control) {
         return Err("Invalid loopback HTTP URL".to_string());

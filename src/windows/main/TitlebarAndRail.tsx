@@ -10,7 +10,6 @@ import {
   Copy,
   FolderKanban,
   GitPullRequest,
-  GraduationCap,
   Layers,
   LayoutGrid,
   MessageCircle,
@@ -37,6 +36,7 @@ import {
   openDesktopQuitConfirm,
   requestDesktopWindowClose,
 } from '../../components/shell/DesktopExitPrompt';
+import { GuideEntry } from '../../components/teaching/GuideEntry';
 import { DesktopUpdateIndicator } from '../../components/updater/DesktopUpdateIndicator';
 import { resolveWorkspaceModePreset } from '../../config/workspaceModes';
 import {
@@ -130,15 +130,7 @@ export function CustomTitlebar() {
 
       <div className="flex shrink-0 items-center gap-0.5">
         <DesktopUpdateIndicator />
-        <button
-          type="button"
-          onClick={() => window.dispatchEvent(new CustomEvent('dcc:toggle-teaching-flow'))}
-          className="grid h-[24px] w-[26px] place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          title="教学引导模式（灵动岛）"
-          aria-label="教学引导模式"
-        >
-          <GraduationCap size={13} />
-        </button>
+        <GuideEntry />
         <button
           type="button"
           onClick={() => setFilePickerOpen(true)}

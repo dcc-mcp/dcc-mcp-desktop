@@ -618,6 +618,13 @@ export function OnboardingWizardModal() {
                     {t('guidance.wizard.dccSetupTip')}
                   </span>
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <button type="button" className="inline-flex min-h-7 shrink-0 items-center whitespace-nowrap rounded-lg border border-[var(--dcc-border-strong)] px-2.5 text-xs hover:bg-[var(--dcc-hover)]"
+                      onClick={() => {
+                        closeWizard('skipped');
+                        window.dispatchEvent(new CustomEvent('dcc-buddy:guide-connect'));
+                      }}>
+                      {t('desktopGuide.verify')}
+                    </button>
                     <button
                       type="button"
                       data-testid="onboarding-setup-dcc-now-btn"

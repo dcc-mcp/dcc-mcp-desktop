@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "id": "wecom-mock",
+  "steps": [
+    {
+      "id": "open",
+      "surface": "client",
+      "kind": "handoff",
+      "anchor": "open",
+      "instruction": {
+        "key": "lesson.open",
+        "defaultText": "打开模拟企业微信工作台。练习不会连接真实账号。"
+      },
+      "target": "workbench"
+    },
+    {
+      "id": "workspace",
+      "surface": "workbench",
+      "kind": "fact",
+      "anchor": "workspace",
+      "instruction": {
+        "key": "lesson.workspace",
+        "defaultText": "在模拟企业微信中选择工作台。"
+      }
+    },
+    {
+      "id": "assistant",
+      "surface": "workbench",
+      "kind": "fact",
+      "anchor": "assistant",
+      "instruction": {
+        "key": "lesson.assistant",
+        "defaultText": "在工作台里选择智能机器人。"
+      }
+    },
+    {
+      "id": "manual",
+      "surface": "workbench",
+      "kind": "private",
+      "anchor": "boundary",
+      "instruction": {
+        "key": "lesson.manual",
+        "defaultText": "真实场景中请由本人在外部应用处理敏感步骤。此处不收集任何内容，请勿输入或粘贴信息。"
+      }
+    },
+    {
+      "id": "configured",
+      "surface": "workbench",
+      "kind": "fact",
+      "anchor": "configured",
+      "instruction": {
+        "key": "lesson.configured",
+        "defaultText": "检查模拟配置已生效。通道仍未验证。"
+      }
+    },
+    {
+      "id": "return",
+      "surface": "workbench",
+      "kind": "return",
+      "anchor": "return",
+      "instruction": {
+        "key": "lesson.return",
+        "defaultText": "带着本次练习的关联状态返回 DCC Buddy。"
+      },
+      "target": "client"
+    },
+    {
+      "id": "subscribed",
+      "surface": "client",
+      "kind": "verify",
+      "anchor": "subscribe",
+      "instruction": {
+        "key": "lesson.subscribed",
+        "defaultText": "发起本轮模拟订阅。只有本次通道返回匹配的确认，练习才会完成。"
+      }
+    }
+  ]
+}

@@ -10,6 +10,7 @@ mod host_profile;
 mod inspection;
 mod lifetime;
 mod local_peer;
+pub use local_peer::matches as matches_local_peer;
 pub mod preferences;
 mod presentation;
 pub mod preview;
