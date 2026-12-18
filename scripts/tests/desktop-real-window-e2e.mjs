@@ -65,6 +65,17 @@ function getFreePort() {
   });
 }
 
+function isLoopbackPortFree(port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.once('listening', () => {
+      srv.close(() => resolve(true));
+    });
+    srv.listen(port, '127.0.0.1');
+  });
+}
+
 async function waitForHttpOk(url, timeoutMs, label) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -199,6 +210,12 @@ async function main() {
     path.join(REPO_ROOT, 'src-tauri', 'binaries', 'cuemesh-x86_64-pc-windows-msvc.exe'),
   ]);
 
+  const cdpFree = await isLoopbackPortFree(opts.cdpPort);
+  assert.ok(
+    cdpFree,
+    `Requested CDP port 127.0.0.1:${opts.cdpPort} is already occupied by another process. Stop the existing instance or pass --cdp-port <free-port> so the runner never attaches to a different desktop window.`,
+  );
+
   const cdpEndpoint = `http://127.0.0.1:${opts.cdpPort}`;
   fs.mkdirSync(opts.outDir, { recursive: true });
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'dcc-real-window-e2e-'));
@@ -213,29 +230,41 @@ async function main() {
   try {
     const gatewayPort = await getFreePort();
     const buddyPort = await getFreePort();
-    const embeddedCuePort = await getFreePort();
+    const cuemeshPort = await getFreePort();
     const registryDir = path.join(tempHome, 'registry');
     const cueHome = path.join(tempHome, 'cuemesh-home');
     fs.mkdirSync(registryDir, { recursive: true });
     fs.mkdirSync(cueHome, { recursive: true });
+    cuemeshOrigin = `http://127.0.0.1:${cuemeshPort}`;
 
     if (cuemeshBin) {
-      const cmPort = await getFreePort();
       const cmDataDir = path.join(tempHome, 'cuemesh-data');
       fs.mkdirSync(cmDataDir, { recursive: true });
-      cuemeshOrigin = `http://127.0.0.1:${cmPort}`;
       cuemeshProc = spawn(
         cuemeshBin,
-        ['serve', '--host', '127.0.0.1', '--port', String(cmPort), '--data-dir', cmDataDir],
+        [
+          'serve',
+          '--mode',
+          'local',
+          '--bind',
+          `127.0.0.1:${cuemeshPort}`,
+          '--dir',
+          cmDataDir,
+          '--database',
+          path.join(cmDataDir, 'cuemesh.sqlite'),
+        ],
         {
-          env: { ...process.env, DCC_BUDDY_HOME: tempHome },
+          env: {
+            ...process.env,
+            DCC_BUDDY_HOME: tempHome,
+            CUEMESH_HOME: cueHome,
+            CUEMESH_AUTO_UPGRADE: 'off',
+          },
           stdio: 'ignore',
         },
       );
-      await waitForHttpOk(`${cuemeshOrigin}/health`, 20000, 'isolated CueMesh server');
+      await waitForHttpOk(`${cuemeshOrigin}/api/v1/daemon/status`, 20000, 'isolated CueMesh server');
       console.log(`  READY  Isolated CueMesh process on ${cuemeshOrigin}`);
-    } else {
-      cuemeshOrigin = `http://127.0.0.1:${embeddedCuePort}`;
     }
 
     const runToken = path.basename(tempHome);
@@ -255,10 +284,9 @@ async function main() {
       AGENT_BUDDY_HTTP_ADDR: `127.0.0.1:${buddyPort}`,
       DCC_BUDDY_ENDPOINT: buddyPipe,
       DCC_BUDDY_HTTP_ADDR: `127.0.0.1:${buddyPort}`,
-      DCC_BUDDY_CUEMESH_PORT: String(embeddedCuePort),
+      DCC_BUDDY_CUEMESH_PORT: String(cuemeshPort),
       CUEMESH_HOME: cueHome,
       CUEMESH_AUTO_UPGRADE: 'off',
-      ...(cuemeshBin ? { CUEMESH_URL: cuemeshOrigin } : {}),
     };
 
     desktopProc = spawn(desktopBin, [], {

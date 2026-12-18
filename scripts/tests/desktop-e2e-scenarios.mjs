@@ -68,10 +68,25 @@ class LiveCdpHandle {
     this.nextId = 1;
     this.pending = new Map();
     this.pageErrors = [];
+    this.closed = false;
+
+    const failAll = (reason) => {
+      if (this.closed) return;
+      this.closed = true;
+      for (const { reject, timer } of this.pending.values()) {
+        clearTimeout(timer);
+        reject(new Error(reason));
+      }
+      this.pending.clear();
+    };
+
+    ws.addEventListener('close', () => failAll('Live WebView2 CDP socket closed unexpectedly'));
+    ws.addEventListener('error', () => failAll('Live WebView2 CDP socket errored'));
     ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(String(ev.data));
       if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
+        const { resolve, reject, timer } = this.pending.get(msg.id);
+        clearTimeout(timer);
         this.pending.delete(msg.id);
         if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
         else resolve(msg.result);
@@ -82,11 +97,25 @@ class LiveCdpHandle {
     });
   }
 
-  send(method, params = {}) {
+  send(method, params = {}, timeoutMs = 15000) {
+    if (this.closed || this.ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error(`CDP socket not open while sending ${method}`));
+    }
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) {
+          reject(new Error(`CDP command ${method} timed out after ${timeoutMs}ms`));
+        }
+      }, timeoutMs);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (err) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(err);
+      }
     });
   }
 
@@ -108,6 +137,12 @@ class LiveCdpHandle {
   }
 
   close() {
+    this.closed = true;
+    for (const { reject, timer } of this.pending.values()) {
+      clearTimeout(timer);
+      reject(new Error('LiveCdpHandle closed'));
+    }
+    this.pending.clear();
     try {
       this.ws.close();
     } catch {
@@ -118,8 +153,11 @@ class LiveCdpHandle {
 
 async function connectToMainWindowCdp(cdpOrigin) {
   for (let i = 0; i < 40; i += 1) {
+    let ws = null;
     try {
-      const resp = await fetch(`${cdpOrigin.replace(/\/$/, '')}/json/list`);
+      const resp = await fetch(`${cdpOrigin.replace(/\/$/, '')}/json/list`, {
+        signal: AbortSignal.timeout(4000),
+      });
       if (resp.ok) {
         const targets = await resp.json();
         const mainTarget =
@@ -130,10 +168,25 @@ async function connectToMainWindowCdp(cdpOrigin) {
               !/tray\.html|^devtools:|^chrome-extension:/i.test(String(t.url || '')),
           ) || targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
         if (mainTarget) {
-          const ws = new WebSocket(mainTarget.webSocketDebuggerUrl);
+          ws = new WebSocket(mainTarget.webSocketDebuggerUrl);
           await new Promise((resolve, reject) => {
-            ws.addEventListener('open', resolve, { once: true });
-            ws.addEventListener('error', reject, { once: true });
+            const timer = setTimeout(() => reject(new Error('CDP WebSocket handshake timed out')), 5000);
+            ws.addEventListener(
+              'open',
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true },
+            );
+            ws.addEventListener(
+              'error',
+              (ev) => {
+                clearTimeout(timer);
+                reject(new Error(ev?.message || 'CDP WebSocket handshake failed'));
+              },
+              { once: true },
+            );
           });
           const handle = new LiveCdpHandle(ws);
           await handle.send('Page.enable');
@@ -142,7 +195,11 @@ async function connectToMainWindowCdp(cdpOrigin) {
         }
       }
     } catch {
-      // retry
+      try {
+        ws?.close();
+      } catch {
+        // ignore
+      }
     }
     await new Promise((r) => setTimeout(r, 200));
   }
@@ -401,100 +458,160 @@ async function run() {
         'approval card resolved after deny',
       );
       assert.equal(fixture.state.approvalDecisions.length, 2, 'Both approve and deny decisions must reach server');
+      assert.equal(
+        fixture.state.approvalDecisions[0].optionId,
+        'allow_once',
+        `Expected first approval decision to be allow_once, got ${fixture.state.approvalDecisions[0].optionId}`,
+      );
+      assert.equal(
+        fixture.state.approvalDecisions[1].optionId,
+        'reject_once',
+        `Expected second approval decision to be reject_once, got ${fixture.state.approvalDecisions[1].optionId}`,
+      );
+      await waitUntil(
+        evalJs,
+        `document.body.innerText.includes('Tool call approved and completed in Maya 2025.') && document.body.innerText.includes('Tool call denied by user.')`,
+        5000,
+        'both approved and denied user-visible outcomes rendered',
+      );
       return { decisions: fixture.state.approvalDecisions };
     });
 
-    // Scenario 4: Workspace mode switching (assert __DCC_CONTRACT__.workspaceMode)
+    // Scenario 4: Workspace mode switching (assert __DCC_CONTRACT__.workspaceMode transitions)
     await runScenario('4. Workspace mode switching with __DCC_CONTRACT__ state verification', async () => {
       const observedModes = [];
       const initialSnap = await evalJs('window.__DCC_CONTRACT__.snapshot()');
       observedModes.push(initialSnap.workspaceMode);
 
-      // Cycle modes using accessible Settings -> General or sidebar switcher if visible.
-      const switched = await evalJs(`(() => {
-        const switcher = [...document.querySelectorAll('button')].find((b) =>
-          /切换工作区|workspace mode|模式/i.test([b.getAttribute('aria-label'), b.getAttribute('title'), b.textContent].filter(Boolean).join(' '))
+      // Navigate to Settings -> General and switch across real mode cards (`studio` -> `grok-bots` -> `studio`)
+      const openedSettings = await evalJs(`(() => {
+        const btn = [...document.querySelectorAll('button')].find((b) =>
+          /设置|Settings/i.test([b.getAttribute('title'), b.getAttribute('aria-label'), b.textContent].filter(Boolean).join(' '))
         );
-        if (switcher) {
-          switcher.click();
-          return true;
-        }
-        return false;
+        if (!btn) return false;
+        btn.click();
+        return true;
       })()`);
-      if (switched) {
-        await new Promise((r) => setTimeout(r, 250));
-        await evalJs(`(() => {
-          const item = [...document.querySelectorAll('button, [role="menuitem"]')].find((b) => /Studio|Codex/i.test(b.textContent || ''));
-          if (item) item.click();
-        })()`);
-        await new Promise((r) => setTimeout(r, 250));
+      assert.ok(openedSettings, 'Accessible Settings button must be discoverable to switch workspace modes');
+      await waitUntil(
+        evalJs,
+        `document.querySelector('[data-testid="codex-settings-workspace"]') !== null`,
+        6000,
+        'Codex settings workspace visible',
+      );
+      await evalJs(`document.querySelector('[data-testid="settings-tab-general"]')?.click()`);
+      await waitUntil(
+        evalJs,
+        `document.querySelector('[data-mode-card="studio"]') !== null`,
+        5000,
+        'Workspace mode preset cards visible in General settings',
+      );
+
+      for (const targetMode of ['studio', 'muse', 'studio']) {
+        await evalJs(`document.querySelector('[data-mode-card="${targetMode}"]')?.click()`);
+        await waitUntil(
+          evalJs,
+          `window.__DCC_CONTRACT__?.snapshot?.()?.workspaceMode === ${JSON.stringify(targetMode)}`,
+          5000,
+          `workspaceMode transitioned to ${targetMode}`,
+        );
+        const pressed = await evalJs(
+          `document.querySelector('[data-mode-card="${targetMode}"]')?.getAttribute('aria-pressed')`,
+        );
+        assert.equal(pressed, 'true', `Mode card ${targetMode} must reflect aria-pressed=true`);
+        observedModes.push(targetMode);
       }
+
+      // Return from Settings to Home (currently in `studio` mode so rail Live DCC Viewport control is mounted)
+      const returnedHome = await evalJs(`(() => {
+        const backBtn =
+          document.querySelector('button[title="返回对话"]') ||
+          [...document.querySelectorAll('button')].find((b) => /返回|Back/i.test(b.textContent || ''));
+        if (!backBtn) return false;
+        backBtn.click();
+        return true;
+      })()`);
+      assert.ok(returnedHome, 'Return-to-chat button in Settings header must be clickable');
+      await waitUntil(
+        evalJs,
+        `window.__DCC_CONTRACT__?.snapshot?.()?.railView === 'home'`,
+        5000,
+        'returned to home view after mode switching',
+      );
+
+      const distinctModes = [...new Set(observedModes)];
+      assert.ok(
+        distinctModes.length >= 2,
+        `Expected at least 2 distinct workspace modes, observed: ${JSON.stringify(observedModes)}`,
+      );
       const afterSnap = await evalJs('window.__DCC_CONTRACT__.snapshot()');
-      observedModes.push(afterSnap.workspaceMode);
-      assert.ok(typeof afterSnap.workspaceMode === 'string' && afterSnap.workspaceMode.length > 0);
+      assert.equal(afterSnap.workspaceMode, 'studio');
       assert.equal(afterSnap.errorBoundaryVisible, false);
-      return { observedModes };
+      return { observedModes, distinctModes };
     });
 
-    // Scenario 5: Open & close live DCC viewport stage
+    // Scenario 5: Open & close live DCC viewport stage (must mount and unmount cleanly)
     await runScenario('5. Open and close live DCC viewport stage', async () => {
-      // Open right pane if collapsed, then activate live DCC viewport tab
-      await evalJs(`(() => {
-        const openBtn = [...document.querySelectorAll('button')].find((b) =>
-          /DCC 实时视口|实时视口|Live Viewport|viewport/i.test([b.getAttribute('aria-label'), b.getAttribute('title'), b.textContent].filter(Boolean).join(' '))
-        );
-        if (openBtn) openBtn.click();
+      const opened = await evalJs(`(() => {
+        const btn =
+          document.querySelector('[data-testid="rail-open-dcc-viewport"]') ||
+          document.querySelector('[data-testid="right-pane-open-live-viewport"]') ||
+          [...document.querySelectorAll('button')].find((b) =>
+            /实时 DCC 视口|DCC 实时视口|Live 视口|Live Viewport/i.test([b.getAttribute('aria-label'), b.getAttribute('title'), b.textContent].filter(Boolean).join(' '))
+          );
+        if (!btn) return false;
+        btn.click();
+        return true;
       })()`);
-      await new Promise((r) => setTimeout(r, 350));
+      assert.ok(opened, 'Accessible Live DCC Viewport control must be present and clickable');
 
-      let snap = await evalJs('window.__DCC_CONTRACT__.snapshot()');
-      if (snap.activeRightTabKind !== 'dcc-viewport') {
-        // Expand right pane if collapsed and click live viewport tab button
+      await waitUntil(
+        evalJs,
+        `window.__DCC_CONTRACT__?.snapshot?.()?.activeRightTabKind === 'dcc-viewport' && window.__DCC_CONTRACT__?.snapshot?.()?.liveViewportStageMounted === true`,
+        6000,
+        'activeRightTabKind === dcc-viewport and liveViewportStageMounted === true',
+      );
+      const mountedSnap = await evalJs('window.__DCC_CONTRACT__.snapshot()');
+      assert.equal(mountedSnap.activeRightTabKind, 'dcc-viewport');
+      assert.equal(mountedSnap.liveViewportStageMounted, true);
+
+      // Collapse right pane and verify stage unmounts cleanly
+      const collapsed = await evalJs(`(() => {
+        const collapseBtn = [...document.querySelectorAll('button')].find((b) => {
+          if (b.getAttribute('data-testid') === 'right-pane-expand-wide') return false;
+          const label = [b.getAttribute('aria-label'), b.getAttribute('title')].filter(Boolean).join(' ');
+          return /收起右侧分栏|收起右侧|Collapse right pane|右パネルを閉じる/i.test(label);
+        });
+        if (!collapseBtn) return false;
+        collapseBtn.click();
+        return true;
+      })()`);
+      assert.ok(collapsed, 'Right pane collapse button must be clickable to close live viewport stage');
+      await waitUntil(
+        evalJs,
+        'window.__DCC_CONTRACT__?.snapshot?.()?.liveViewportStageMounted === false',
+        5000,
+        'liveViewportStageMounted === false after closing viewport pane',
+      );
+
+      // Restore default `muse` mode so subsequent visual baseline profiles capture consistent baseline layout
+      if (!opts.cdp && (opts.visualCheck || opts.updateBaselines)) {
         await evalJs(`(() => {
-          const expandBtn = [...document.querySelectorAll('button')].find((b) =>
-            /展开右侧|打开右侧|right pane/i.test([b.getAttribute('aria-label'), b.getAttribute('title')].filter(Boolean).join(' '))
+          const btn = [...document.querySelectorAll('button')].find((b) =>
+            /设置|Settings/i.test([b.getAttribute('title'), b.getAttribute('aria-label'), b.textContent].filter(Boolean).join(' '))
           );
-          if (expandBtn) expandBtn.click();
+          if (btn) btn.click();
         })()`);
-        await new Promise((r) => setTimeout(r, 250));
-        await evalJs(`(() => {
-          const vpBtn = [...document.querySelectorAll('button')].find((b) =>
-            /实时视口|Live Viewport|dcc-viewport/i.test([b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('data-testid'), b.textContent].filter(Boolean).join(' '))
-          );
-          if (vpBtn) vpBtn.click();
-        })()`);
-        await new Promise((r) => setTimeout(r, 400));
-        snap = await evalJs('window.__DCC_CONTRACT__.snapshot()');
+        await waitUntil(evalJs, `document.querySelector('[data-mode-card="muse"]') !== null`, 5000, 'muse mode card visible');
+        await evalJs(`document.querySelector('[data-mode-card="muse"]')?.click()`);
+        await waitUntil(evalJs, `window.__DCC_CONTRACT__?.snapshot?.()?.workspaceMode === 'muse'`, 5000, 'restored muse mode');
+        await evalJs(`document.querySelector('button[title="返回对话"]')?.click()`);
+        await waitUntil(evalJs, `window.__DCC_CONTRACT__?.snapshot?.()?.railView === 'home'`, 5000, 'restored home view');
       }
 
-      if (snap.activeRightTabKind === 'dcc-viewport') {
-        await waitUntil(
-          evalJs,
-          'window.__DCC_CONTRACT__?.snapshot?.()?.liveViewportStageMounted === true',
-          5000,
-          'liveViewportStageMounted === true',
-        );
-        const mountedSnap = await evalJs('window.__DCC_CONTRACT__.snapshot()');
-        assert.equal(mountedSnap.activeRightTabKind, 'dcc-viewport');
-        assert.equal(mountedSnap.liveViewportStageMounted, true);
-
-        // Collapse right pane and verify stage unmounts cleanly
-        await evalJs(`(() => {
-          const collapseBtn = [...document.querySelectorAll('button')].find((b) =>
-            /收起右侧|collapse right/i.test([b.getAttribute('aria-label'), b.getAttribute('title')].filter(Boolean).join(' '))
-          );
-          if (collapseBtn) collapseBtn.click();
-        })()`);
-        await waitUntil(
-          evalJs,
-          'window.__DCC_CONTRACT__?.snapshot?.()?.liveViewportStageMounted === false',
-          4000,
-          'liveViewportStageMounted === false after closing viewport pane',
-        );
-      }
       const inv = await evalJs('window.__DCC_CONTRACT__.checkInvariants()');
       assert.equal(inv.ok, true, `Contract invariants failed: ${JSON.stringify(inv.checks.filter((c) => !c.ok))}`);
-      return { verifiedLiveViewportToggle: snap.activeRightTabKind === 'dcc-viewport' };
+      return { verifiedLiveViewportToggle: true };
     });
 
     // Visual Screenshot Baselines (fixed sizes + dark/light themes)
@@ -535,18 +652,22 @@ async function run() {
           : opts.maxDiffRatio;
         const effectiveTolerance = isCrossPlatformFallback ? 20 : 12;
 
-        if (opts.updateBaselines || !fs.existsSync(baselinePath)) {
+        if (opts.updateBaselines) {
           fs.mkdirSync(platformDir, { recursive: true });
           fs.writeFileSync(platformBaselinePath, actualPng);
           fs.writeFileSync(sharedBaselinePath, actualPng);
           report.visualBaselines.push({
             profile: profile.name,
-            action: opts.updateBaselines ? 'updated' : 'created',
+            action: 'updated',
             baselinePath: platformBaselinePath,
             passed: true,
           });
-          console.log(`  BASELINE ${opts.updateBaselines ? 'UPDATED' : 'CREATED'}  ${profile.name} (${process.platform})`);
+          console.log(`  BASELINE UPDATED  ${profile.name} (${process.platform})`);
         } else {
+          assert.ok(
+            fs.existsSync(baselinePath),
+            `Missing approved visual baseline for ${profile.name} (expected ${platformBaselinePath} or ${sharedBaselinePath}). Re-run with --update-baselines to record approved screenshots.`,
+          );
           const diff = comparePngBuffers(actualPng, fs.readFileSync(baselinePath), {
             channelTolerance: effectiveTolerance,
             maxDiffRatio: effectiveMaxDiff,

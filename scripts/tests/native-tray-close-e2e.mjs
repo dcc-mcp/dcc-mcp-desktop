@@ -18,12 +18,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../..');
+const CLOSE_BEHAVIOR_STORAGE_KEY = 'dcc_buddy_close_behavior_v1';
 
 function parseArgs(argv) {
   const opts = {
@@ -44,6 +46,17 @@ function locateBinary(candidates) {
     if (c && fs.existsSync(c)) return c;
   }
   return null;
+}
+
+function getFreePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
 }
 
 function runDccCua(cuaBin, args) {
@@ -68,28 +81,142 @@ function waitMs(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+async function setClosePreferenceViaCdp(cdpPort, pref) {
+  const origin = `http://127.0.0.1:${cdpPort}`;
+  let target = null;
+  for (let i = 0; i < 40; i += 1) {
+    try {
+      const resp = await fetch(`${origin}/json/list`, { signal: AbortSignal.timeout(3000) });
+      if (resp.ok) {
+        const list = await resp.json();
+        target = list.find(
+          (t) =>
+            t.type === 'page' &&
+            t.webSocketDebuggerUrl &&
+            !/tray\.html|^devtools:|^chrome-extension:/i.test(String(t.url || '')),
+        );
+        if (target) break;
+      }
+    } catch {
+      // retry while WebView2 boots
+    }
+    await waitMs(250);
+  }
+  assert.ok(target?.webSocketDebuggerUrl, `Desktop WebView2 CDP endpoint did not come ready on port ${cdpPort}`);
+
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('CDP handshake timed out')), 5000);
+    ws.addEventListener(
+      'open',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+    ws.addEventListener(
+      'error',
+      () => {
+        clearTimeout(timer);
+        reject(new Error('CDP handshake error'));
+      },
+      { once: true },
+    );
+  });
+
+  try {
+    const evalJs = (expression) =>
+      new Promise((resolve, reject) => {
+        const id = Math.floor(Math.random() * 100000) + 1;
+        const timer = setTimeout(() => reject(new Error('CDP Runtime.evaluate timed out')), 8000);
+        const onMsg = (ev) => {
+          const msg = JSON.parse(String(ev.data));
+          if (msg.id !== id) return;
+          clearTimeout(timer);
+          ws.removeEventListener('message', onMsg);
+          if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+          else resolve(msg.result?.result?.value);
+        };
+        ws.addEventListener('message', onMsg);
+        ws.send(
+          JSON.stringify({
+            id,
+            method: 'Runtime.evaluate',
+            params: { expression, returnByValue: true, awaitPromise: true },
+          }),
+        );
+      });
+
+    // Wait for workbench mount, dismiss first-run wizard if shown, and write the exact localStorage key
+    // read by `DesktopExitPrompt.tsx` (`dcc_buddy_close_behavior_v1`).
+    for (let i = 0; i < 30; i += 1) {
+      const ready = await evalJs('Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.workbenchRootAlive)');
+      if (ready) break;
+      await waitMs(250);
+    }
+    const stored = await evalJs(`(() => {
+      localStorage.setItem(${JSON.stringify(CLOSE_BEHAVIOR_STORAGE_KEY)}, ${JSON.stringify(pref)});
+      const modal = document.querySelector('[data-testid="onboarding-wizard-modal"]');
+      if (modal) {
+        const skip = [...modal.querySelectorAll('button')].find((b) =>
+          /跳过|skip|稍后|关闭|close/i.test([b.getAttribute('aria-label'), b.getAttribute('title'), b.textContent].filter(Boolean).join(' '))
+        );
+        if (skip) skip.click();
+      }
+      return localStorage.getItem(${JSON.stringify(CLOSE_BEHAVIOR_STORAGE_KEY)});
+    })()`);
+    assert.equal(stored, pref, `Expected ${CLOSE_BEHAVIOR_STORAGE_KEY} to persist as ${pref}, got ${stored}`);
+  } finally {
+    try {
+      ws.close();
+    } catch {
+      // ignore
+    }
+  }
+}
+
 async function verifyPreference({ desktopBin, cuaBin, pref }) {
   const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), `dcc-tray-e2e-${pref}-`));
-  const prefFile = path.join(tempHome, 'desktop-close-preference.json');
-  fs.writeFileSync(prefFile, JSON.stringify({ close_behavior: pref }), 'utf8');
+  const cdpPort = await getFreePort();
+  const gatewayPort = await getFreePort();
+  const buddyPort = await getFreePort();
+  const cuePort = await getFreePort();
+  const registryDir = path.join(tempHome, 'registry');
+  const cueHome = path.join(tempHome, 'cuemesh-home');
+  fs.mkdirSync(registryDir, { recursive: true });
+  fs.mkdirSync(cueHome, { recursive: true });
 
   const child = spawn(desktopBin, [], {
+    cwd: path.dirname(desktopBin),
     env: {
       ...process.env,
+      DCC_MCP_DESKTOP_ISOLATED: '1',
+      DCC_MCP_CDP_PORT: String(cdpPort),
       DCC_BUDDY_HOME: tempHome,
       DCC_BUDDY_DATA_DIR: tempHome,
-      DCC_CLOSE_PREFERENCE: pref,
+      DCC_MCP_GATEWAY_PORT: String(gatewayPort),
+      DCC_MCP_REMOTE_PORT: '0',
+      DCC_MCP_REGISTRY_DIR: registryDir,
+      DCC_MCP_GATEWAY_ADMIN_DB: path.join(tempHome, 'gateway-admin.sqlite'),
+      AGENT_BUDDY_HTTP_ADDR: `127.0.0.1:${buddyPort}`,
+      DCC_BUDDY_HTTP_ADDR: `127.0.0.1:${buddyPort}`,
+      DCC_BUDDY_CUEMESH_PORT: String(cuePort),
+      CUEMESH_HOME: cueHome,
+      CUEMESH_AUTO_UPGRADE: 'off',
     },
     stdio: 'ignore',
   });
 
   try {
-    // Wait for window to become discoverable via dcc-cua
+    await setClosePreferenceViaCdp(cdpPort, pref);
+
+    // Wait for window to become discoverable via pinned `dcc-cua list --json`
     let foundWindow = false;
     for (let i = 0; i < 30; i += 1) {
       try {
-        const winList = runDccCua(cuaBin, ['windows', '--json']);
-        if (winList.includes(String(child.pid)) || /DCC Buddy/i.test(winList)) {
+        const winList = runDccCua(cuaBin, ['list', '--json']);
+        if (winList.includes(String(child.pid))) {
           foundWindow = true;
           break;
         }
@@ -98,20 +225,16 @@ async function verifyPreference({ desktopBin, cuaBin, pref }) {
       }
       await waitMs(500);
     }
-    assert.ok(foundWindow, `Desktop main window did not appear for preference=${pref}`);
+    assert.ok(foundWindow, `Desktop main window did not appear in dcc-cua list for preference=${pref}`);
 
-    // Send native Alt+F4 close request via dcc-cua scoped to PID
-    try {
-      runDccCua(cuaBin, ['hotkey', '--pid', String(child.pid), 'Alt+F4']);
-    } catch {
-      // Fallback: check if process already exited or hid
-    }
+    // Send native Alt+F4 close request via pinned `dcc-cua hotkey --pid <pid> --key ALT --key F4`
+    runDccCua(cuaBin, ['hotkey', '--pid', String(child.pid), '--key', 'ALT', '--key', 'F4']);
     await waitMs(1500);
 
     const aliveAfterClose = isProcessAlive(child.pid);
     let visibleAfterClose = false;
     try {
-      const afterList = runDccCua(cuaBin, ['windows', '--json']);
+      const afterList = runDccCua(cuaBin, ['list', '--json']);
       visibleAfterClose = afterList.includes(String(child.pid));
     } catch {
       visibleAfterClose = false;
@@ -130,7 +253,8 @@ async function verifyPreference({ desktopBin, cuaBin, pref }) {
     return { pref, aliveAfterClose, visibleAfterClose, passed: true };
   } finally {
     try {
-      child.kill();
+      child.kill('SIGKILL');
+      child.unref();
     } catch {
       // ignore
     }
