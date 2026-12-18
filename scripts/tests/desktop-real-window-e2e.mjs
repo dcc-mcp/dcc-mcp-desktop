@@ -127,13 +127,36 @@ function ensureWindowsCdpPolicy(exePath, cdpPort) {
 function killProcessTree(proc) {
   if (!proc?.pid) return;
   try {
-    if (process.platform === 'win32') {
-      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], { stdio: 'ignore' });
-    } else {
-      proc.kill('SIGTERM');
-    }
+    proc.stderr?.destroy();
+    proc.stdout?.destroy();
   } catch {
-    // already exited
+    // ignore stream cleanup failure
+  }
+  if (process.platform === 'win32') {
+    try {
+      execFileSync('taskkill', ['/PID', String(proc.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        timeout: 5000,
+      });
+    } catch {
+      // Fall back to direct termination when taskkill is unavailable or intercepted
+    }
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      // already exited
+    }
+  } else {
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      // already exited
+    }
+  }
+  try {
+    proc.unref();
+  } catch {
+    // ignore
   }
 }
 
