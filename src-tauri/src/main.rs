@@ -319,11 +319,66 @@ fn start_portable_launcher() -> Result<bool, String> {
     Ok(true)
 }
 
+fn startup_blocked(error: &str) {
+    let message = format!("DCC Buddy could not open this profile.\n\n{error}\n\nKeep your data. Check free space and access permissions before retrying.");
+    startup_diagnostic(&message);
+    eprintln!("{message}");
+    #[cfg(windows)]
+    if !desktop_lifecycle::is_isolated_mode() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let text: Vec<u16> = message.encode_utf16().chain([0]).collect();
+        let title: Vec<u16> = "DCC Buddy".encode_utf16().chain([0]).collect();
+        // SAFETY: Both NUL-terminated buffers live through the synchronous call.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                text.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+}
+
+fn migration_paths() -> dcc_mcp_desktop::app_migration::MigrationRuntimePaths {
+    dcc_mcp_desktop::app_migration::MigrationRuntimePaths::for_current_host(Some(
+        include_str!("../../config/sidecars.json").to_string(),
+    ))
+}
+
+#[cfg(windows)]
+fn prepare_portable_profile() -> Result<(), String> {
+    let paths = migration_paths();
+    if std::env::var_os("DCC_BUDDY_HOME").is_none()
+        || paths.cuemesh_home != paths.dcc_buddy_home.join("CueMesh")
+        || std::env::var_os("CUEMESH_DATABASE_URL").as_deref()
+            != Some(paths.cuemesh_home.join("cue.db").as_os_str())
+    {
+        return Err("Missing portable profile paths".into());
+    }
+    dcc_mcp_desktop::app_migration::open_profile(&paths, env!("CARGO_PKG_VERSION"))?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 fn run() {
     #[cfg(windows)]
-    if start_portable_launcher().unwrap_or(false) {
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--prepare-portable-profile"))
+    {
+        // No Tauri runtime or dialogs here. The launcher reports a failed gate.
+        if let Err(error) = prepare_portable_profile() {
+            startup_diagnostic(&error);
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
         return;
+    }
+    #[cfg(windows)]
+    match start_portable_launcher() {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => return startup_blocked(&error),
     }
     #[cfg(windows)]
     let cua_token = cua_navigation::take_token();
@@ -358,19 +413,13 @@ fn run() {
 
     // Tauri can create configured WebViews before setup. Gate both windows and
     // background writers after single-instance election and before building the app.
-    let migration_paths = dcc_mcp_desktop::app_migration::MigrationRuntimePaths::for_current_host(
-        Some(include_str!("../../config/sidecars.json").to_string()),
-    );
-    let migration_report = dcc_mcp_desktop::app_migration::run_startup_migrations(
-        &migration_paths,
+    let (_profile_lease, migration_report) = match dcc_mcp_desktop::app_migration::open_profile(
+        &migration_paths(),
         &context.package_info().version.to_string(),
-    );
-    if let Err(error) = migration_report.ensure_ready() {
-        let message = format!("DCC Buddy startup blocked: {error}");
-        startup_diagnostic(&message);
-        eprintln!("{message}");
-        return;
-    }
+    ) {
+        Ok(profile) => profile,
+        Err(error) => return startup_blocked(&error),
+    };
     startup_milestone(&format!(
         "disk migration complete schema={} steps={}",
         migration_report.current_schema_version,

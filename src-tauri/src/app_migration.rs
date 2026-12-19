@@ -19,6 +19,9 @@
 //!    `schema_version` never corrupts or overwrites the ledger; instead it
 //!    flags `downgrade_detected = true` and preserves on-disk state.
 
+mod files;
+
+use files::{copy_snapshot_file, ensure_directory, sync_directory};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fs;
@@ -252,6 +255,20 @@ impl MigrationRuntimePaths {
     pub fn for_current_host(sidecar_pins_json: Option<String>) -> Self {
         let dcc_buddy_home = crate::resolve_dcc_buddy_home();
         let cuemesh_home = crate::resolve_cuemesh_home();
+        if std::env::var_os("CUEMESH_DATABASE_URL").as_deref()
+            == Some(cuemesh_home.join("cue.db").as_os_str())
+        {
+            // A portable service owns its own store. Never import the installed
+            // account's legacy DB or retire its user-bin overrides here.
+            return Self {
+                dcc_buddy_home,
+                cuemesh_home,
+                legacy_cuemesh_home: None,
+                user_bin_dir: None,
+                bundled_bin_dir: None,
+                sidecar_pins_json: None,
+            };
+        }
         let home_dir = if cfg!(windows) {
             std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
         } else {
@@ -322,19 +339,8 @@ fn ledger_path(dcc_buddy_home: &Path) -> PathBuf {
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create dir {} failed: {e}", parent.display()))?;
-    }
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| format!("serialize failed: {e}"))?;
-    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
-        .map_err(|e| format!("create temporary ledger: {e}"))?;
-    std::io::Write::write_all(&mut tmp, &bytes)
-        .and_then(|_| tmp.as_file().sync_all())
-        .map_err(|e| format!("flush temporary ledger: {e}"))?;
-    tmp.persist(path)
-        .map(|_| ())
-        .map_err(|e| format!("replace {}: {e}", path.display()))
+    files::write_atomic(path, &bytes).map_err(|e| format!("persist {}: {e}", path.display()))
 }
 
 fn copy_manifests(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -346,10 +352,10 @@ fn copy_manifests(src: &Path, dst: &Path) -> std::io::Result<()> {
         if kind.is_dir() {
             copy_manifests(&entry.path(), &to)?;
         } else if kind.is_file() {
-            fs::copy(entry.path(), to)?;
+            copy_snapshot_file(&entry.path(), &to)?;
         }
     }
-    Ok(())
+    sync_directory(dst)
 }
 
 fn sanitize_version_token(ver: &str) -> String {
@@ -391,38 +397,47 @@ fn database_source(paths: &MigrationRuntimePaths) -> std::io::Result<Option<Path
 
 fn has_existing_user_state(paths: &MigrationRuntimePaths) -> std::io::Result<bool> {
     Ok(database_source(paths)?.is_some()
+        || paths.cuemesh_home.join("cue.db").try_exists()?
         || paths.cuemesh_home.join("manifests").try_exists()?
         || paths.dcc_buddy_home.join("feed").try_exists()?
         || !config_files(&paths.dcc_buddy_home)?.is_empty())
 }
 
 fn snapshot_files(paths: &MigrationRuntimePaths, snapshot: &Path) -> std::io::Result<()> {
-    if let Some(db) = database_source(paths)? {
-        let data = snapshot.join("cuemesh-data");
-        fs::create_dir(&data)?;
+    let data = snapshot.join("cuemesh-data");
+    let portable = paths.cuemesh_home.join("cue.db");
+    for (db, name) in [
+        (database_source(paths)?, "cuemesh.db"),
+        (portable.try_exists()?.then_some(portable), "cue.db"),
+    ] {
+        let Some(db) = db else { continue };
+        fs::create_dir_all(&data)?;
         // The SQLite backup API includes committed WAL frames in one self-contained file.
         let source =
             rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .map_err(std::io::Error::other)?;
+        let copy = data.join(name);
         source
-            .backup(rusqlite::MAIN_DB, data.join("cuemesh.db"), None)
+            .backup(rusqlite::MAIN_DB, &copy, None)
             .map_err(std::io::Error::other)?;
+        fs::File::options().write(true).open(copy)?.sync_all()?;
+        sync_directory(&data)?;
     }
     let manifests = paths.cuemesh_home.join("manifests");
     if manifests.try_exists()? {
         copy_manifests(&manifests, &snapshot.join("manifests"))?;
     }
     for path in config_files(&paths.dcc_buddy_home)? {
-        fs::copy(
+        copy_snapshot_file(
             &path,
-            snapshot.join(path.file_name().expect("directory entry")),
+            &snapshot.join(path.file_name().expect("directory entry")),
         )?;
     }
     let ledger = ledger_path(&paths.dcc_buddy_home);
     if ledger.try_exists()? {
-        fs::copy(&ledger, snapshot.join(LEDGER_FILE_NAME))?;
+        copy_snapshot_file(&ledger, &snapshot.join(LEDGER_FILE_NAME))?;
     }
-    Ok(())
+    sync_directory(snapshot)
 }
 
 /// Publish only complete snapshots. Failed copies never count towards retention.
@@ -432,7 +447,7 @@ pub fn create_pre_upgrade_backup(
     to_version: &str,
 ) -> Result<Option<PathBuf>, String> {
     let backups_root = paths.dcc_buddy_home.join(BACKUPS_REL_DIR);
-    fs::create_dir_all(&backups_root).map_err(|e| format!("create backups directory: {e}"))?;
+    ensure_directory(&backups_root).map_err(|e| format!("create backups directory: {e}"))?;
     let staging = tempfile::tempdir_in(&backups_root).map_err(|e| e.to_string())?;
     snapshot_files(paths, staging.path()).map_err(|e| format!("pre-upgrade snapshot: {e}"))?;
     let snapshot_dir = backups_root.join(format!(
@@ -442,6 +457,7 @@ pub fn create_pre_upgrade_backup(
         now_epoch_ms(),
     ));
     fs::rename(staging.path(), &snapshot_dir).map_err(|e| format!("commit backup: {e}"))?;
+    sync_directory(&backups_root).map_err(|e| format!("flush backups directory: {e}"))?;
     Ok(Some(snapshot_dir))
 }
 
@@ -457,8 +473,18 @@ fn prune_old_pre_upgrade_backups(backups_root: &Path, keep: usize, active: Optio
             let (versions, timestamp) = name.strip_prefix(PRE_UPGRADE_PREFIX)?.rsplit_once('-')?;
             let (from, to) = versions.split_once("-to-")?;
             timestamp.parse::<u64>().ok()?;
-            SimpleSemver::parse(from)?;
-            SimpleSemver::parse(to)?;
+            // The snapshot producer encodes the build metadata separator '+' as '_'.
+            for token in [from, to] {
+                if let Some((_, build)) = token.split_once('_') {
+                    if build.split('.').any(|part| {
+                        part.is_empty()
+                            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    }) {
+                        return None;
+                    }
+                }
+                SimpleSemver::parse(&token.replacen('_', "+", 1))?;
+            }
             entry.file_type().ok()?.is_dir().then_some((name, path))
         })
         .collect();
@@ -505,7 +531,7 @@ fn step_1_normalize_legacy_layout(
         paths.cuemesh_home.join("workspace"),
         paths.cuemesh_home.join("run"),
     ] {
-        fs::create_dir_all(&dir)
+        ensure_directory(&dir)
             .map_err(|e| format!("ensure directory {} failed: {e}", dir.display()))?;
     }
 
@@ -514,11 +540,7 @@ fn step_1_normalize_legacy_layout(
     if !target.try_exists().map_err(|e| e.to_string())? {
         if let Some(source) = backup_dir.map(|dir| dir.join("cuemesh-data/cuemesh.db")) {
             if source.try_exists().map_err(|e| e.to_string())? {
-                let staged = tempfile::NamedTempFile::new_in(&data).map_err(|e| e.to_string())?;
-                fs::copy(source, staged.path())
-                    .map_err(|e| format!("stage legacy database: {e}"))?;
-                staged
-                    .persist_noclobber(&target)
+                files::copy_new(&source, &target)
                     .map_err(|e| format!("import legacy database: {e}"))?;
                 return Ok("canonical dirs ready; imported legacy database".to_string());
             }
@@ -575,7 +597,10 @@ fn step_2_reconcile_user_bin_sidecars(
         };
         let bin_name = exe_name_for_platform(&entry.name);
         let user_binary = user_bin.join(&bin_name);
-        if !user_binary.is_file() {
+        if !user_binary
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_file())
+        {
             continue;
         }
         // Only retire a user override if a newer bundled copy actually exists next to the executable
@@ -590,6 +615,12 @@ fn step_2_reconcile_user_bin_sidecars(
 
         // Read companion `.version` stamp if available (fast, zero subprocess spawn during boot).
         let stamp_path = user_bin.join(format!("{}.version", entry.name));
+        if !stamp_path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_file())
+        {
+            continue;
+        }
         let user_ver = fs::read_to_string(&stamp_path)
             .ok()
             .and_then(|s| SimpleSemver::parse(&s));
@@ -601,17 +632,8 @@ fn step_2_reconcile_user_bin_sidecars(
                     .join(BACKUPS_REL_DIR)
                     .join("retired-sidecars")
                     .join(sanitize_version_token(running_version));
-                fs::create_dir_all(&retire_dir)
-                    .map_err(|e| format!("create retire dir failed: {e}"))?;
-                let dst = retire_dir.join(&bin_name);
-                if dst.try_exists().map_err(|e| e.to_string())? {
-                    return Err(format!("retired sidecar already exists: {}", dst.display()));
-                }
-                fs::rename(&user_binary, &dst).map_err(|e| format!("retire {bin_name}: {e}"))?;
-                let _ = fs::rename(
-                    &stamp_path,
-                    retire_dir.join(format!("{}.version", entry.name)),
-                );
+                files::retire_sidecar(&user_binary, &stamp_path, &retire_dir)
+                    .map_err(|e| format!("retire {bin_name}: {e}"))?;
                 retired.push(format!(
                     "{} ({}.{}.{} < {})",
                     entry.name, u_ver.major, u_ver.minor, u_ver.patch, entry.release_tag
@@ -661,10 +683,46 @@ fn step_3_prune_orphaned_web_ui(
     ))
 }
 
+/// Keep both claims alive until the desktop and its writers have exited. The
+/// instance election can be bypassed by isolated mode or fail independently.
+pub struct ProfileLease {
+    _desktop: fs::File,
+    _cuemesh: Option<fs::File>,
+}
+
+fn claim_directory(home: &Path) -> Result<fs::File, String> {
+    ensure_directory(home).map_err(|e| format!("create profile directory: {e}"))?;
+    let lock = fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(home.join(".dcc-buddy-profile.lock"))
+        .map_err(|e| format!("open profile lock: {e}"))?;
+    lock.try_lock().map_err(|e| {
+        format!("Cannot lock the profile. Close other DCC Buddy instances and retry. {e}")
+    })?;
+    Ok(lock)
+}
+
+pub fn open_profile(
+    paths: &MigrationRuntimePaths,
+    running_version: &str,
+) -> Result<(ProfileLease, MigrationRunReport), String> {
+    let lease = ProfileLease {
+        _desktop: claim_directory(&paths.dcc_buddy_home)?,
+        _cuemesh: (paths.cuemesh_home != paths.dcc_buddy_home)
+            .then(|| claim_directory(&paths.cuemesh_home))
+            .transpose()?,
+    };
+    let report = run_startup_migrations(paths, running_version);
+    report.ensure_ready()?;
+    Ok((lease, report))
+}
+
 /// Run all pending disk migrations sequentially (`previous_schema_version + 1 ..= CURRENT_DISK_SCHEMA_VERSION`)
 /// in a single startup pass. Safe for direct multi-version jumps (e.g. `0.1.0 -> 0.2.0`),
 /// idempotent on repeat startups, and protective against accidental downgrades.
-pub fn run_startup_migrations(
+fn run_startup_migrations(
     paths: &MigrationRuntimePaths,
     running_version: &str,
 ) -> MigrationRunReport {
@@ -1072,6 +1130,75 @@ mod tests {
         for file in ["data/customer.json.tmp", "web-ui/user.html"] {
             assert_eq!(fs::read(paths.cuemesh_home.join(file)).unwrap(), b"user");
         }
+    }
+
+    #[test]
+    fn profile_ownership_covers_shared_desktop_or_cuemesh_paths_until_release() {
+        let root = tempfile::tempdir().unwrap();
+        let first = fixture(root.path());
+        let (lease, _) = open_profile(&first, "0.2.0").unwrap();
+        let before = fs::read(ledger_path(root.path())).unwrap();
+        assert!(open_profile(&first, "0.3.0").is_err());
+        let mut second = fixture(&root.path().join("other"));
+        second.cuemesh_home.clone_from(&first.cuemesh_home);
+        assert!(open_profile(&second, "0.3.0").is_err());
+        assert_eq!(fs::read(ledger_path(root.path())).unwrap(), before);
+        assert!(!ledger_path(&second.dcc_buddy_home).exists());
+        drop(lease);
+        assert!(open_profile(&first, "0.2.0").is_ok());
+    }
+
+    #[test]
+    fn portable_wal_snapshot_is_distinct_from_the_embedded_database() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        fs::create_dir_all(&paths.cuemesh_home).unwrap();
+        let portable = rusqlite::Connection::open(paths.cuemesh_home.join("cue.db")).unwrap();
+        portable.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE sessions(id); INSERT INTO sessions VALUES(77);").unwrap();
+        let (_, report) = open_profile(&paths, "0.1.14").unwrap();
+        assert!(!report.is_first_install);
+        let backup = PathBuf::from(report.backup_dir.unwrap()).join("cuemesh-data");
+        let db = rusqlite::Connection::open_with_flags(
+            backup.join("cue.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            db.query_row("SELECT id FROM sessions", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            77
+        );
+        assert!(!paths.cuemesh_home.join("data/cuemesh.db").exists());
+        fs::copy(
+            backup.join("cue.db"),
+            paths.cuemesh_home.join("data/cuemesh.db"),
+        )
+        .unwrap();
+        let (_, next) = open_profile(&paths, "0.2.0").unwrap();
+        let backup = PathBuf::from(next.backup_dir.unwrap()).join("cuemesh-data");
+        assert!(backup.join("cue.db").is_file());
+        assert!(backup.join("cuemesh.db").is_file());
+    }
+
+    #[test]
+    fn rotation_recognizes_encoded_builds_and_preserves_unrelated_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let name = sanitize_version_token("0.2.0+build.13");
+        let old = root
+            .path()
+            .join(format!("{PRE_UPGRADE_PREFIX}0.1.0-to-{name}-1"));
+        let recent = root
+            .path()
+            .join(format!("{PRE_UPGRADE_PREFIX}{name}-to-0.3.0-2"));
+        let custom = root
+            .path()
+            .join(format!("{PRE_UPGRADE_PREFIX}my-notes-to-0.3.0-1"));
+        for dir in [&old, &recent, &custom] {
+            fs::create_dir(dir).unwrap();
+        }
+        prune_old_pre_upgrade_backups(root.path(), 1, None);
+        assert!(!old.exists());
+        assert!(recent.exists() && custom.exists());
     }
 
     #[test]

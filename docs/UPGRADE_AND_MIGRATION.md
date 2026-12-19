@@ -23,7 +23,9 @@ Every upgrade traverses four coordinated layers:
 
 ## Interrupted desktop upgrades
 
-The SQLite backup includes committed WAL data, including when importing a legacy database. The desktop records the pending app version and snapshot before changing managed files. A retry reuses that snapshot and resumes at the first uncommitted step. A completed launch on the same version leaves the ledger untouched.
+The SQLite backup includes committed WAL data, including when importing a legacy database. The desktop takes exclusive file locks on the desktop and CueMesh homes, even in isolated mode. It flushes snapshot files before publishing a backup and checkpoints the pending app version before changing managed files. POSIX builds also synchronize the containing directories after publication. A retry reuses that snapshot and resumes at the first uncommitted step. A completed launch on the same version leaves the ledger untouched.
+
+The Windows preview launcher uses its data directory as the desktop home and runs the desktop migration gate before preparing manifests or starting the private service. The portable store is `CueMesh/cue.db`. The embedded store is `cuemesh/data/cuemesh.db`. If both are present, the snapshot preserves them separately. The launcher mutex spans preparation and the child session. The child checks readiness again when it takes ownership.
 
 An unreadable ledger, failed backup or failed step stops desktop startup before services can write to the data. Correct the underlying issue, such as insufficient disk space, and reopen the same or a newer build. Keep the ledger and snapshot together. An older binary is also blocked when a newer build has started migrating the same schema. These checks apply to builds that include this guard.
 
@@ -40,19 +42,25 @@ An unreadable ledger, failed backup or failed step stops desktop startup before 
 
 1. Quit DCC Buddy and its services. Save a separate, complete copy of the **current** DCC Buddy home, any external CueMesh home (including the database and WAL), and the WebView profile. Record the current version and latest session IDs. Pre-upgrade snapshots omit subsequent changes and are not full profile backups.
 2. In a disposable VM or separate OS account with no shared profile or running services, copy in the selected pre-upgrade snapshot. Keep the original offline. Compare its `state-ledger.json` fields `lastAppVersion` and `schemaVersion` with the intended build. If the ledger is missing, confirm the source version independently. Never edit a ledger to bypass the guard.
-3. For a snapshot containing a database, use this PowerShell example in the isolated account. It creates a new directory and only copies data into it.
+3. Select the installation type that produced the snapshot. The following PowerShell example in the isolated account creates a new directory and copies only the selected database and its supporting files. If a portable snapshot lacks `cue.db`, stop and locate the corresponding offline copy. The embedded database cannot substitute for it.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
 $snapshot = (Resolve-Path -LiteralPath (Read-Host 'Snapshot directory')).Path
+$kind = Read-Host 'Enter installed or portable'
+if ($kind -notin 'installed', 'portable') { throw 'Unknown installation type' }
+$dbName = if ($kind -eq 'portable') { 'cue.db' } else { 'cuemesh.db' }
+$source = Join-Path $snapshot "cuemesh-data/$dbName"
+if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing $dbName" }
 $copy = Join-Path $HOME ("dcc-buddy-recovery-" + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $copy | Out-Null
 $env:DCC_BUDDY_HOME = $copy
-$env:CUEMESH_HOME = Join-Path $copy 'cuemesh'
-$data = Join-Path $env:CUEMESH_HOME 'data'
+$env:CUEMESH_HOME = Join-Path $copy 'CueMesh'
+$data = if ($kind -eq 'portable') { $env:CUEMESH_HOME } else { Join-Path $env:CUEMESH_HOME 'data' }
 New-Item -ItemType Directory -Path $data | Out-Null
-Copy-Item -LiteralPath (Join-Path $snapshot 'cuemesh-data/cuemesh.db') -Destination $data
-$wal = Join-Path $snapshot 'cuemesh-data/cuemesh.db-wal'
+$database = Join-Path $data $dbName
+Copy-Item -LiteralPath $source -Destination $database
+$wal = "$source-wal"
 if (Test-Path -LiteralPath $wal) { Copy-Item -LiteralPath $wal -Destination $data }
 $manifests = Join-Path $snapshot 'manifests'
 if (Test-Path -LiteralPath $manifests) {
@@ -64,10 +72,10 @@ if (Test-Path -LiteralPath $ledger) {
     Copy-Item -LiteralPath $ledger -Destination $migrations.FullName
     Get-Content -Raw -LiteralPath $ledger | ConvertFrom-Json | Select-Object lastAppVersion, schemaVersion
 }
-Write-Output $copy
+Write-Output $database
 ```
 
-4. Check the copied database with SQLite `PRAGMA quick_check` and confirm the expected sessions. Review individual configuration files before copying them into the isolated home. Check for paths pointing back to live files. Launch the matching build from that shell only in the isolated account. Environment overrides alone cannot isolate a historical WebView or a build that ignores them.
+4. Check the printed database path with SQLite `PRAGMA quick_check` and confirm the expected sessions. Review individual configuration files before copying them into the isolated home. Check for paths pointing back to live files. For the installed edition, start the matching executable from that shell. For the portable edition, use `.\start-preview.ps1 -DataDirectory $copy` from the matching extracted bundle in that shell. The default launcher would select another directory. Verify the expected session IDs in the running copy, then quit and confirm any test change is in the printed database. Environment overrides alone cannot isolate a historical WebView or a build that ignores them.
 5. Return to the original account with the current or newer build and the **original current data**. Verify the recorded session IDs and recent settings. Export any needed older items separately and reconcile conflicts explicitly. Never replace the current database, manifests, ledger or WebView profile with the old snapshot.
 
 ## Adding a Future Migration
