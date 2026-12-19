@@ -126,6 +126,17 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        void handleSave();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
       <div className="flex min-h-[42px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 py-1.5 text-[12px] select-none">

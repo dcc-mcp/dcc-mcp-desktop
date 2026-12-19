@@ -112,7 +112,7 @@ pub fn desktop_election_policy() -> ElectionPolicy {
     }
 }
 
-fn is_isolated_mode() -> bool {
+pub(crate) fn is_isolated_mode() -> bool {
     std::env::var(DESKTOP_ISOLATED_ENV)
         .ok()
         .is_some_and(|raw| matches!(raw.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
@@ -208,6 +208,10 @@ pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownR
             return;
         }
     }
+
+    // Remove our discovery entry before shutting down transport dependencies.
+    #[cfg(windows)]
+    dcc_mcp_desktop::embedded_assistant::shutdown(app);
 
     // Step 1: Close embedded native child WebView2 before parent window / profile teardown.
     crate::browser_webview::destroy_embedded_browser(app);

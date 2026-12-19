@@ -29,9 +29,10 @@ export function DesktopUpdateCard() {
   const state = useDesktopUpdaterStore();
   const [historyError, setHistoryError] = useState(false);
   const { phase, channel, autoCheckEnabled, autoUpdateEnabled, currentVersion, availableVersion,
-    notes, notesI18n, lastCheckedAt, checkIntervalMinutes } = state;
+    notes, notesI18n, lastCheckedAt, checkIntervalMinutes, skippedVersion } = state;
   const busy = ['checking', 'downloading', 'installing', 'ready'].includes(phase);
   const showRelease = availableVersion && ['available', 'downloading', 'installing', 'ready'].includes(phase);
+  const isSkipped = Boolean(availableVersion && skippedVersion === availableVersion);
   const lastCheck = lastCheckedAt ? new Date(lastCheckedAt) : null;
   // Preserve a previously configured interval even if it isn't one of the presets.
   const intervals = [...new Set([...CHECK_INTERVALS, checkIntervalMinutes])].sort((a, b) => a - b);
@@ -56,7 +57,24 @@ export function DesktopUpdateCard() {
         <UpdateStatus state={state} />
         {showRelease && <ReleaseNotes key={`${channel}:${availableVersion}`} version={availableVersion}
           notes={notes} notesI18n={notesI18n} defaultExpanded />}
-        {phase === 'available' && availableVersion && <InstallButton onInstall={() => void state.installUpdate({ restartAfterInstall: true })} />}
+        {isSkipped && availableVersion && (
+          <p className="text-[11.5px] text-[var(--dcc-muted)]">
+            {t('desktopUpdate.skippedNotice', { version: availableVersion })}
+          </p>
+        )}
+        {phase === 'available' && availableVersion && (
+          <div className="flex flex-wrap items-center gap-2">
+            <InstallButton onInstall={() => void state.installUpdate({ restartAfterInstall: true })} />
+            <button
+              type="button"
+              data-testid="open-update-modal"
+              onClick={state.openUpdateModal}
+              className="inline-flex min-h-8 shrink-0 items-center justify-center whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+            >
+              {t('desktopUpdate.viewChangelog')}
+            </button>
+          </div>
+        )}
         {lastCheck && Number.isFinite(lastCheck.getTime()) && (
           <p className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
             {t('desktopUpdate.lastChecked', { time: lastCheck.toLocaleString(i18n.resolvedLanguage || undefined) })}

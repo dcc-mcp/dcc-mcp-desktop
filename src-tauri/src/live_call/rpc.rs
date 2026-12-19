@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -59,35 +59,7 @@ impl std::error::Error for RpcError {}
 /// to API-key auth. They are stripped before the voice process starts.
 pub const STRIPPED_ENV: [&str; 3] = ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_CHATGPT_TOKEN"];
 
-/// Resolve a program name the way a shell would. On Windows `codex` is usually a
-/// `.cmd` shim from npm, which `Command::new` will not find on its own, and the
-/// extensionless file next to it is a POSIX shim Windows cannot execute.
-pub fn resolve_program(program: &Path) -> Option<PathBuf> {
-    let bare = program.extension().is_none()
-        && program
-            .parent()
-            .map(|parent| parent.as_os_str().is_empty())
-            .unwrap_or(true);
-    if !bare {
-        return program.exists().then(|| program.to_path_buf());
-    }
-
-    let path_var = std::env::var_os("PATH").unwrap_or_default();
-    let extensions: &[&str] = if cfg!(windows) {
-        &[".exe", ".cmd", ".bat"]
-    } else {
-        &["", ".exe", ".cmd", ".bat"]
-    };
-    for directory in std::env::split_paths(&path_var) {
-        for extension in extensions {
-            let candidate = directory.join(format!("{}{extension}", program.display()));
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
+pub use dcc_mcp_desktop::resolve_program;
 
 pub struct RpcClient {
     stdin: Mutex<Option<ChildStdin>>,

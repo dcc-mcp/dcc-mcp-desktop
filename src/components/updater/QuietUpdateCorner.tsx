@@ -1,0 +1,144 @@
+import { useId, useMemo, useRef, useState } from 'react';
+import { AlertCircle, ArrowUpCircle, Loader2, X } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { evaluateUpdateNotice } from '../../lib/proactiveNudges';
+import { isDesktopUpdateIndicatorVisible, useDesktopUpdaterStore } from '../../services/desktopUpdater';
+import { useGuidanceStore } from '../../stores/useGuidanceStore';
+import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
+import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { AnchoredPopover } from '../ui/AnchoredPopover';
+
+const actionClass = 'inline-flex min-h-8 shrink-0 items-center whitespace-nowrap rounded-lg px-2 text-xs hover:bg-[var(--dcc-hover)] focus-visible:outline-2 focus-visible:outline-[var(--dcc-focus)] [@media(pointer:coarse)]:min-h-11';
+
+export function QuietUpdateCorner() {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const desktop = useDesktopUpdaterStore();
+  const { phase, currentVersion, skippedVersion, bannerDismissedVersion, availableVersion } = desktop;
+  const preferences = useProactiveAgentStore((s) => s.preferences);
+  const ecosystemComponents = useProactiveAgentStore((s) => s.ecosystemComponents);
+  const agentPushedUpdate = useProactiveAgentStore((s) => s.agentPushedUpdate);
+  const highlighted = useProactiveAgentStore((s) => s.updateCornerHighlighted);
+  const hotRunning = useProactiveAgentStore((s) => s.hotUpdateRunning);
+  const hotLabel = useProactiveAgentStore((s) => s.hotUpdateProgressLabel);
+  const dismissed = useProactiveAgentStore((s) => s.updateCornerDismissedSignature);
+  const desktopVisible = isDesktopUpdateIndicatorVisible(desktop);
+  const notice = useMemo(() => evaluateUpdateNotice({
+    preferences, ecosystemComponents, agentPushedUpdate,
+    desktopUpdater: {
+      phase, currentVersion, availableVersion: desktopVisible ? availableVersion : null,
+      skippedVersion: bannerDismissedVersion === availableVersion ? bannerDismissedVersion : skippedVersion,
+    },
+  }), [preferences, ecosystemComponents, agentPushedUpdate, phase, currentVersion,
+    desktopVisible, availableVersion, skippedVersion, bannerDismissedVersion]);
+
+  const desktopBusy = phase === 'downloading' || phase === 'installing' || phase === 'ready';
+  const busy = hotRunning || desktopBusy;
+  const failed = phase === 'error' || ecosystemComponents.some((component) => component.check_error);
+  const count = notice?.items.length ?? 0;
+  const showDesktop = desktopVisible && (!preferences.enableEcosystemUpdatePrompt || desktopBusy);
+  if (!open && !busy && !failed && !showDesktop && (!notice || dismissed === notice.signature)) return null;
+
+  const percent = Number.isFinite(desktop.percent) ? Math.max(0, Math.min(100, Math.round(desktop.percent))) : 0;
+  const status = phase === 'downloading' ? t('desktopUpdate.pillDownloading', { percent })
+    : phase === 'installing' ? t('desktopUpdate.pillInstalling')
+    : phase === 'ready' ? t('desktopUpdate.pillReady')
+    : hotRunning ? hotLabel || t('proactive.updateCorner.updating')
+    : phase === 'error' ? t('desktopUpdate.status.error')
+    : failed ? t('desktopUpdate.ecosystemError')
+    : t('proactive.updateCorner.available', { count: count || 1 });
+  const close = () => {
+    setOpen(false);
+    anchor.current?.focus({ preventScroll: true });
+  };
+  const settings = () => {
+    close();
+    useGuidanceStore.getState().requestSettingsTab('updates');
+    useWorkbenchStore.getState().setRailView('settings');
+  };
+  const reviewDesktop = () => {
+    if (!desktopVisible) return settings();
+    close();
+    desktop.openUpdateModal();
+  };
+  const hotItems = notice?.items.filter((item) => item.tier !== 'desktop_client') ?? [];
+
+  return (
+    <div data-testid="quiet-update-corner" className="shrink-0"
+      data-update-state={hotRunning ? 'hot-updating' : desktopBusy ? phase : failed ? 'check-failed' : 'awaiting-confirmation'}>
+      <button
+        ref={anchor}
+        type="button"
+        data-testid="quiet-update-corner-action"
+        aria-label={status}
+        title={status}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => setOpen(!open)}
+        className={`relative grid size-8 shrink-0 place-items-center whitespace-nowrap rounded-lg hover:bg-[var(--dcc-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-focus)] [@media(pointer:coarse)]:size-11 ${
+          failed ? 'text-[var(--dcc-failed)]' : highlighted || open ? 'text-[var(--dcc-link)]' : 'text-[var(--dcc-secondary)]'
+        }`}
+      >
+        {busy ? <Loader2 size={16} aria-hidden className="motion-safe:animate-spin" />
+          : failed ? <AlertCircle size={16} aria-hidden /> : <ArrowUpCircle size={16} aria-hidden />}
+        <span className="sr-only" role="status">{status}</span>
+        <span aria-hidden className="absolute -right-0.5 top-0 min-w-3 rounded-full bg-[var(--dcc-active)] px-0.5 text-center font-mono-tabular text-[10px] leading-3 text-[var(--dcc-text)]">
+          {phase === 'downloading' ? `${percent}%` : busy || failed ? null : count > 9 ? '9+' : count || 1}
+        </span>
+      </button>
+      <AnchoredPopover open={open} anchorRef={anchor} side="top" align="start" margin={16}
+        onClose={close} estimatedWidth={336} className="dcc-scroll-thin w-[336px] overflow-y-auto rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-text)]">
+        <section id={id} role="dialog" aria-label={t('proactive.updateCorner.title')}
+          className="space-y-3 p-3 text-xs leading-5 [overflow-wrap:anywhere]">
+          <div className="flex items-center justify-between gap-2">
+            <strong className="min-w-0 truncate text-sm">{t('proactive.updateCorner.title')}</strong>
+            <button type="button" autoFocus aria-label={t('proactive.common.dismiss')} onClick={close} className={actionClass}>
+              <X size={14} />
+            </button>
+          </div>
+          {(busy || failed) && <p role="status">{status}</p>}
+          {notice?.agentSummary && <p>{notice.agentSummary}</p>}
+          {notice && <ul className="space-y-2">
+            {notice.items.map((item) => (
+              <li key={item.id}>
+                <div className="flex flex-wrap justify-between gap-x-2">
+                  <span className="font-medium">{item.name}</span>
+                  <span className="font-mono-tabular">{item.currentVersion && `v${item.currentVersion} → `}v{item.latestVersion}</span>
+                </div>
+                <span className="text-[var(--dcc-secondary)]">
+                  {item.tier === 'desktop_client' ? t('proactive.updateCorner.desktopRestartHint')
+                    : item.tier === 'zero_restart_skill' ? t('proactive.updates.tierZeroRestart') : t('proactive.updates.tierAtomicSidecar')}
+                </span>
+              </li>
+            ))}
+          </ul>}
+          <div className="flex flex-wrap items-center gap-1">
+            {hotItems.length > 0 && (
+              <button type="button" data-testid="proactive-update-authorize-btn" disabled={busy}
+                className={`${actionClass} bg-[var(--dcc-ink-btn)] text-[var(--dcc-ink-btn-fg)] hover:!bg-[var(--dcc-ink-btn)] disabled:opacity-50`}
+                onClick={async () => {
+                  const result = await useProactiveAgentStore.getState().authorizeEcosystemHotUpdate(hotItems);
+                  useWorkbenchStore.getState().showToast(result.summary);
+                }}>
+                {t('proactive.updates.authorizeHotUpdate')}
+              </button>
+            )}
+            {(notice?.hasDesktopClientUpdate || showDesktop) && (
+              <button type="button" onClick={reviewDesktop} className={actionClass}>{t('desktopUpdate.manageDesktop')}</button>
+            )}
+            <button type="button" onClick={settings} className={actionClass}>{t('proactive.updateCorner.settings')}</button>
+            {notice && !busy && (
+              <button type="button" className={actionClass} onClick={() => {
+                close();
+                useProactiveAgentStore.getState().skipUpdateSignature(notice.signature);
+              }}>{t('proactive.updateCorner.skip')}</button>
+            )}
+          </div>
+        </section>
+      </AnchoredPopover>
+    </div>
+  );
+}
