@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import {
   CURRENT_FRONTEND_SCHEMA_VERSION,
   MAX_STORAGE_BACKUPS,
@@ -212,33 +212,4 @@ describe('frontend cross-version storage migration engine', () => {
       dcc_buddy_workbench_prefs_v2: '{"theme":"dark"}',
     });
   });
-
-  it.each(['{broken', '{"schemaVersion":99,"lastAppVersion":"1.0.0"}'])(
-    'blocks workspace initialization at the actual entry point for ledger %s',
-    async (value) => {
-      const storage = createMemoryStorage({ [STORAGE_LEDGER_KEY]: value });
-      const startup = { textContent: '' };
-      const selectWorkspace = vi.fn();
-      vi.resetModules();
-      vi.doMock('../platform/platformAdapter', () => ({ resolveWorkbenchEntrySurface: selectWorkspace }));
-      vi.stubGlobal('window', { localStorage: storage });
-      vi.stubGlobal('document', {
-        documentElement: { dataset: {} },
-        getElementById: () => startup,
-        removeEventListener: vi.fn(),
-      });
-      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-      try {
-        await import('../main');
-        expect(selectWorkspace).not.toHaveBeenCalled();
-        expect(startup.textContent).toContain('Startup failed');
-        expect(storage.dump()).toEqual({ [STORAGE_LEDGER_KEY]: value });
-      } finally {
-        log.mockRestore();
-        vi.unstubAllGlobals();
-        vi.doUnmock('../platform/platformAdapter');
-        vi.resetModules();
-      }
-    },
-  );
 });

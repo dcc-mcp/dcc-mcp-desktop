@@ -85,7 +85,11 @@ function prepareStorage(): boolean {
     }
     return true;
   } catch (error) {
-    reportStartupFailure(error);
+    if (new URLSearchParams(window.location.search).get('window') === 'pet') {
+      console.error('Pet storage initialization failed', error);
+    } else {
+      reportStartupFailure(error);
+    }
     return false;
   }
 }
