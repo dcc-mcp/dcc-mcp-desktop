@@ -2,6 +2,13 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.13](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.12...v0.1.13) (2026-12-19)
+
+
+### Features
+
+* support background settings navigation and faster startup ([3f11d58](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/3f11d58c370ab2eccffe290689d22e89f91d5b77))
+
 ## [0.1.12](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.11...v0.1.12) (2026-12-18)
 
 
