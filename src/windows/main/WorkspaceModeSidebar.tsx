@@ -1,5 +1,5 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useVirtualWindow } from '../../hooks/useVirtualWindow';
 import {
   AlertCircle,
@@ -11,6 +11,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleDot,
+  Clock3,
   Compass,
   Download,
   ExternalLink,
@@ -18,7 +19,6 @@ import {
   EyeOff,
   FileDiff,
   Folder,
-  FolderKanban,
   FolderPlus,
   GitBranch,
   GitPullRequest,
@@ -46,7 +46,9 @@ import {
   SquarePen,
   Sun,
   Trash2,
+  Users,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import { BotActivityDots, BotGeometricAvatar } from '../../components/BotGeometricAvatar';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
@@ -58,6 +60,7 @@ import {
 import { AssistantAvatar } from '../../components/AssistantAvatar';
 import { resolveMuseMicroStatus } from '../../components/VoxyMascot';
 import i18n from '../../i18n';
+import { useNavigationLabels } from './navigationLabels';
 import { useShallow } from 'zustand/react/shallow';
 import { isBusyActivity } from '../../lib/assistantExecution';
 import { WorkbenchAvatar, selectPersonalAppearance, selectThreadActivity } from '../../components/WorkbenchAvatar';
@@ -83,6 +86,7 @@ import { resolveThreadStatusGlyph } from '../../lib/workbenchNavigation';
 import { useTimelineSynchronizedAnimations } from '../../lib/animationTimelineSync';
 import {
   groupSpacesDccEntries,
+  type SpacesDccAppGroup,
 } from '../../lib/dccTopology';
 import {
   resolveExternalRefDraftKey,
@@ -119,7 +123,7 @@ import {
   SidebarOnboardingChecklistCard,
   useDerivedChecklistMilestones,
 } from '../../components/guidance/OnboardingChecklistCard';
-import type { CueMeshAgentProfile } from '../../types/workbench';
+import type { CueMeshAgentProfile, RailViewId, WorkbenchThread } from '../../types/workbench';
 
 const ICON_FILTER_ORDER: LiveExternalSource[] = [
   'codex',
@@ -132,105 +136,255 @@ const ICON_FILTER_ORDER: LiveExternalSource[] = [
   'dsh',
 ];
 
-/**
- * Codex-style inline Sidebar Customizer popover.
- * Lets the user show/hide Cross-App Conversations, Code Review, Spaces, Side Chats,
- * and Footer Status directly from the sidebar header (persisted via layoutOverrides).
- */
-function SidebarCustomizeButton() {
-  const { workspaceMode, layoutOverrides, updateLayoutOverride, setRailView } = useWorkbenchStore();
-  const [open, setOpen] = useState(false);
-  const triggerRef = useRef<HTMLButtonElement | null>(null);
-  const effective = resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides);
+const museFocus = 'focus-visible:ring-2 focus-visible:ring-[var(--dcc-link)] focus-visible:ring-inset';
+const museIconButton = `grid size-7 shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] [@media(pointer:coarse)]:size-11 ${museFocus}`;
 
-  const items: Array<{
-    key: 'showExternalSessions' | 'showCodeReview' | 'showSpacesShelf' | 'showSideChats' | 'showDccGatewayStrip';
-    label: string;
-    checked: boolean;
-  }> = [
-    { key: 'showExternalSessions', label: '跨端对话', checked: effective.showExternalSessions },
-    { key: 'showCodeReview', label: '代码审查 (PR)', checked: effective.showCodeReview },
-    { key: 'showSpacesShelf', label: 'Spaces 空间', checked: effective.showSpacesShelf },
-    { key: 'showSideChats', label: '支线对话', checked: effective.showSideChats },
-    { key: 'showDccGatewayStrip', label: '底部状态条', checked: effective.showDccGatewayStrip },
-  ];
+function museRow(active = false) {
+  return `flex h-[30px] w-full min-w-0 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left text-[14px] leading-5 transition-colors [@media(pointer:coarse)]:h-11 ${museFocus} ${
+    active
+      ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+      : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+  }`;
+}
+
+function MuseCount({ children }: { children: ReactNode }) {
+  return <span className="shrink-0 font-mono-tabular text-[12px] text-[var(--dcc-muted)]">{children}</span>;
+}
+
+function SidebarCustomizeItems({ onClose }: { onClose: () => void }) {
+  const nav = useNavigationLabels();
+  const { workspaceMode, layoutOverrides, updateLayoutOverride, setRailView } = useWorkbenchStore();
+  const layout = resolveEffectiveLayoutConfig(workspaceMode, layoutOverrides);
+  const items = [
+    ['showExternalSessions', nav.external],
+    ['showCodeReview', nav.assay],
+    ['showSpacesShelf', nav.spaces],
+    ['showSideChats', nav.chats],
+    ['showDccGatewayStrip', nav.statusBar],
+  ] as const;
 
   return (
-    <div className="relative shrink-0">
+    <>
+      <div className="px-2 py-1 text-[12px] font-medium text-[var(--dcc-muted)]">{nav.customize}</div>
+      {items.map(([key, label]) => (
+        <button
+          key={key}
+          type="button"
+          role="menuitemcheckbox"
+          tabIndex={-1}
+          aria-checked={layout[key]}
+          data-testid={`sidebar-toggle-${key}`}
+          onClick={() => updateLayoutOverride({ [key]: !layout[key] })}
+          className={museRow()}
+        >
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          <span aria-hidden="true" className={`inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 ${
+            layout[key] ? 'bg-[var(--dcc-pr-ready)]' : 'bg-[var(--dcc-divider)]'
+          }`}>
+            <span className={`size-3 rounded-full bg-[var(--dcc-canvas)] ${layout[key] ? 'translate-x-3' : ''}`} />
+          </span>
+        </button>
+      ))}
+      <div className="my-1 border-t border-[var(--dcc-divider)]" role="separator" />
       <button
-        ref={triggerRef}
         type="button"
-        data-testid="sidebar-customize-trigger"
-        onClick={() => setOpen((v) => !v)}
-        title="自定义侧边栏显示项"
-        aria-label="自定义侧边栏"
-        aria-expanded={open}
-        className={`grid h-7 w-7 place-items-center rounded-[8px] transition-colors ${
-          open
-            ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-            : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-        }`}
+        role="menuitem"
+        tabIndex={-1}
+        data-testid="sidebar-open-ext-settings"
+        onClick={() => {
+          onClose();
+          requestOpenSettingsTab('external-sessions');
+          setRailView('settings');
+        }}
+        className={museRow()}
       >
-        <SlidersHorizontal size={13.5} />
+        <Settings size={15} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{nav.externalSettings}</span>
       </button>
+    </>
+  );
+}
 
-      <AnchoredPopover
-        open={open}
-        onClose={() => setOpen(false)}
-        anchorRef={triggerRef}
-        side="bottom"
-        align="end"
-        estimatedWidth={206}
-        estimatedHeight={240}
-        dataTestId="sidebar-customize-popover"
-        className="w-[206px] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
+function SidebarMoreItems({
+  showCodeReview, onClose, onCustomize, studio,
+}: {
+  studio: boolean;
+  showCodeReview: boolean;
+  onClose: () => void;
+  onCustomize: () => void;
+}) {
+  const nav = useNavigationLabels();
+  const {
+    railView, personalMemory, personalMemoryGauge, goalsPanelOpen, setGoalsPanelOpen,
+    setRailView, automations, plugins, gitDiff, openCodeReviewDiffTab,
+  } = useWorkbenchStore();
+  const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
+  const goals = (personalMemory?.autonomy_tasks ?? []).filter((task) => task.status !== 'completed');
+  const items: {
+    view: RailViewId | 'goals';
+    label: string;
+    icon: LucideIcon;
+    count?: string | number;
+  }[] = [
+    ...(studio ? [] : [{ view: 'files' as const, label: nav.files, icon: Layers }]),
+    { view: 'goals', label: nav.goals, icon: CircleDot, count: goals.length },
+    {
+      view: 'memory', label: nav.memory, icon: BookOpen,
+      count: personalMemoryGauge && `${personalMemoryGauge.lines}/${personalMemoryGauge.max_lines}`,
+    },
+    { view: 'automations', label: nav.automations, icon: CalendarClock, count: automations.length },
+    { view: 'plugins', label: nav.plugins, icon: LayoutGrid, count: plugins.length },
+  ];
+  if (showCodeReview) items.push({ view: 'assay', label: nav.assay, icon: GitPullRequest });
+
+  return (
+    <>
+      {studio && (
+        <button
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          data-testid="sidebar-code-review-btn"
+          onClick={() => { onClose(); openCodeReviewDiffTab(); }}
+          className={museRow()}
+        >
+          <FileDiff size={15} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{nav.changes}</span>
+          {!!gitDiff?.files?.length && (
+            <MuseCount>+{gitDiff.totalAdded} −{gitDiff.totalRemoved}</MuseCount>
+          )}
+        </button>
+      )}
+      {items.map(({ view, label, icon: Icon, count }) => (
+        <button
+          key={view}
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          data-testid={`sidebar-nav-${view}`}
+          aria-current={railView === view ? 'page' : undefined}
+          className={museRow(view === 'goals' ? goalsPanelOpen : railView === view)}
+          onClick={() => {
+            onClose();
+            if (view === 'goals') {
+              setGoalsPanelOpen(studio || !goalsPanelOpen);
+            } else {
+              closeExternalSession();
+              setRailView(view);
+            }
+          }}
+        >
+          <Icon size={15} strokeWidth={1.7} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          {!!count && <MuseCount>{count}</MuseCount>}
+        </button>
+      ))}
+      <div className="my-1 border-t border-[var(--dcc-divider)]" role="separator" />
+      <button
+        type="button"
+        role="menuitem"
+        tabIndex={-1}
+        data-testid={studio ? 'studio-more-settings' : 'sidebar-more-customize'}
+        onClick={studio ? () => { onClose(); closeExternalSession(); setRailView('settings'); } : onCustomize}
+        onKeyDown={(event) => {
+          if (!studio && event.key === 'ArrowRight') {
+            event.preventDefault();
+            onCustomize();
+          }
+        }}
+        className={museRow()}
       >
-        <div className="px-2 pb-1.5 pt-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-          自定义侧边栏
-        </div>
-        <div className="space-y-0.5">
-          {items.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              data-testid={`sidebar-toggle-${item.key}`}
-              onClick={() => updateLayoutOverride({ [item.key]: !item.checked })}
-              className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            >
-              <span className="truncate">{item.label}</span>
-              <span
-                className={`inline-flex h-4 w-7 shrink-0 items-center rounded-full p-0.5 transition-colors ${
-                  item.checked ? 'bg-[var(--dcc-pr-ready)]' : 'bg-[var(--dcc-divider)]'
-                }`}
-              >
-                <span
-                  className={`h-3 w-3 rounded-full bg-[var(--dcc-canvas)] transition-transform ${
-                    item.checked ? 'translate-x-3' : 'translate-x-0'
-                  }`}
-                />
-              </span>
-            </button>
-          ))}
-        </div>
-        <div className="mt-1.5 space-y-1.5 border-t border-[var(--dcc-divider)] px-2 pt-1.5 text-[11px] leading-[1.45] text-[var(--dcc-muted)]">
-          <div>
-            跨端会话默认收纳在设置中，主对话打 <span className="font-mono-tabular text-[var(--dcc-secondary)]">@</span> 即可引用
-          </div>
-          <button
-            type="button"
-            data-testid="sidebar-open-ext-settings"
-            onClick={() => {
-              setOpen(false);
-              requestOpenSettingsTab('external-sessions');
-              setRailView('settings');
+        {studio ? <Settings size={15} /> : <SlidersHorizontal size={15} className="shrink-0" />}
+        <span className="min-w-0 flex-1 truncate">{studio ? nav.settings : nav.customize}</span>
+        {!studio && <ChevronRight size={13} className="shrink-0" />}
+      </button>
+    </>
+  );
+}
+
+function SidebarMenuTrigger({ customize = false, showCodeReview = false, studio = false }: {
+  studio?: boolean;
+  customize?: boolean;
+  showCodeReview?: boolean;
+}) {
+  const nav = useNavigationLabels();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const id = useId();
+  const [page, setPage] = useState<'more' | 'customize' | null>(null);
+  const [initialFocus, setInitialFocus] = useState<'first' | 'last'>('first');
+  const active = useWorkbenchStore((s) =>
+    s.goalsPanelOpen || ['memory', 'automations', 'plugins'].includes(s.railView) || (!studio && s.railView === 'assay'),
+  );
+  const open = page !== null;
+  const label = customize ? nav.customize : nav.more;
+  const show = (last = false) => {
+    setInitialFocus(last ? 'last' : 'first');
+    setPage(customize ? 'customize' : 'more');
+  };
+  const dismiss = () => setPage(null);
+  const finish = () => {
+    dismiss();
+    trigger.current?.focus({ preventScroll: true });
+  };
+
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        data-testid={customize ? 'sidebar-customize-trigger' : 'sidebar-more-trigger'}
+        title={label}
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => open ? dismiss() : show()}
+        onKeyDown={(event) => {
+          if (['ArrowDown', 'ArrowUp', 'ArrowRight'].includes(event.key)) {
+            event.preventDefault();
+            show(event.key === 'ArrowUp');
+          }
+        }}
+        className={customize ? museIconButton : museRow(active || open)}
+      >
+        {customize ? <SlidersHorizontal size={14} /> : (
+          <>
+            <MoreHorizontal size={16} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{nav.more}</span>
+            <ChevronRight size={13} className="shrink-0 text-[var(--dcc-muted)]" />
+          </>
+        )}
+      </button>
+      <AnchoredPopover
+        key={page}
+        id={id}
+        role="menu"
+        ariaLabel={page === 'customize' ? nav.customize : nav.more}
+        initialMenuFocus={initialFocus}
+        open={open}
+        onClose={dismiss}
+        anchorRef={trigger}
+        side="right"
+        offset={16}
+        margin={16}
+        estimatedWidth={224}
+        estimatedHeight={268}
+        dataTestId={studio ? 'engineering-more-nav-menu' : page === 'customize' ? 'sidebar-customize-popover' : 'sidebar-more-popover'}
+        className="dcc-scroll-thin w-56 overflow-y-auto rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5"
+      >
+        {page === 'customize' ? <SidebarCustomizeItems onClose={finish} /> : (
+          <SidebarMoreItems
+            studio={studio}
+            showCodeReview={showCodeReview}
+            onClose={finish}
+            onCustomize={() => {
+              setInitialFocus('first');
+              setPage('customize');
             }}
-            className="text-[11px] font-medium text-[var(--dcc-link)] hover:underline"
-          >
-            打开「设置 → 跨端会话」→
-          </button>
-        </div>
+          />
+        )}
       </AnchoredPopover>
-    </div>
+    </>
   );
 }
 
@@ -239,6 +393,7 @@ function SidebarCustomizeButton() {
  * Gives persistent replay access to Onboarding, Micro-Tour, Checklist, What's New, and Official Downloads.
  */
 function SidebarGuidanceHelpButton() {
+  const nav = useNavigationLabels();
   const [open, setOpen] = useState(false);
   const { lastSeenShowcaseVersion, openWizard, openWhatsNew } = useGuidanceStore();
   const checklist = useDerivedChecklistMilestones();
@@ -253,7 +408,7 @@ function SidebarGuidanceHelpButton() {
         type="button"
         data-testid="sidebar-guidance-help-btn"
         aria-expanded={open}
-        aria-label="帮助、入门引导与本版新功能"
+        aria-label={nav.help}
         title={`帮助与 v${bundledVersion} 新功能`}
         onClick={() => setOpen((v) => !v)}
         className={`relative grid h-7 w-7 shrink-0 place-items-center rounded-[7px] transition-colors ${
@@ -713,7 +868,7 @@ export function WorkspaceModeSidebar() {
       return <GrokBotsMiniRail onExpand={toggleSidebar} />;
     }
     if (workspaceMode === 'muse' && !effectiveLayout.showIconRail) {
-      return <MuseCompactRail onExpand={toggleSidebar} />;
+      return <MuseCompactRail onExpand={toggleSidebar} showCodeReview={effectiveLayout.showCodeReview} />;
     }
     return null;
   }
@@ -766,6 +921,411 @@ export function WorkspaceModeSidebar() {
 /* 1. MUSE SIDEBAR (`muse.ai` calm personal agent + Spaces + Side Chats)      */
 /* ────────────────────────────────────────────────────────────────────────── */
 
+function museSceneLabels(group: SpacesDccAppGroup, untitled: string) {
+  const duplicates = new Map<string, number>();
+  return group.items.map(({ label, pid }, index) => {
+    const cleaned = label
+      .replace(/\bpid\s*[:=#]?\s*\d+\b/gi, '')
+      .replace(/\(\s*\)|\[\s*\]/g, '')
+      .replace(/[\s·|:–—-]+$/, '')
+      .trim();
+    const name = !cleaned || /^Instance #\d+/.test(cleaned) || cleaned === String(pid)
+      ? `${untitled} ${index + 1}`
+      : cleaned;
+    const count = (duplicates.get(name) ?? 0) + 1;
+    duplicates.set(name, count);
+    return count === 1 ? name : `${name} (${count})`;
+  });
+}
+
+function MuseDccGroup({ group }: { group: SpacesDccAppGroup }) {
+  const nav = useNavigationLabels();
+  const [expanded, setExpanded] = useState(false);
+  const openViewport = useWorkbenchStore((s) => s.openDccLiveViewportTab);
+  const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
+  const names = museSceneLabels(group, nav.untitledScene);
+  return (
+    <div data-testid={`spaces-dcc-group-${group.dccApp}`}>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((value) => !value)}
+        title={`${group.displayName} · ${group.items.length}`}
+        className={museRow()}
+      >
+        {expanded ? <ChevronDown size={12} className="shrink-0" /> : <ChevronRight size={12} className="shrink-0" />}
+        <DccBrandLogo dccApp={group.dccApp} size={16} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{group.displayName}</span>
+        <MuseCount>{group.items.length}</MuseCount>
+        <span
+          title={group.hasConnected ? nav.connected : nav.local}
+          className={`size-1.5 shrink-0 rounded-full ${group.hasConnected ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-deferred)]'}`}
+        />
+      </button>
+      {expanded && (
+        <div className="ml-7 border-l border-[var(--dcc-divider)]">
+          {group.items.map((child, index) => {
+            const title = `${group.displayName} · ${names[index]}`;
+            const status = child.connected ? nav.connected : nav.offline;
+            return (
+              <button
+                key={child.id}
+                type="button"
+                onClick={() => {
+                  closeExternalSession();
+                  openViewport(child.dccApp, title, child.pid);
+                }}
+                title={`${title} · ${status}`}
+                className={museRow()}
+              >
+                <span className="min-w-0 flex-1 truncate">{names[index]}</span>
+                {child.badge && <MuseCount>{child.badge}</MuseCount>}
+                <span
+                  role="img"
+                  aria-label={status}
+                  className={`size-1.5 shrink-0 rounded-full ${child.connected ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-deferred)]'}`}
+                />
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MuseSpaces() {
+  const nav = useNavigationLabels();
+  const [expanded, setExpanded] = useState(false);
+  const { instances, runningDccWindows, spacesArtifacts, spacesLoading, refreshSpacesArtifacts, openArtifactTab, setRailView } = useWorkbenchStore();
+  const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
+  const groups = useMemo(
+    () => expanded ? groupSpacesDccEntries(instances, runningDccWindows) : [],
+    [expanded, instances, runningDccWindows],
+  );
+
+  return (
+    <section aria-label={nav.spaces}>
+      <div className="flex items-center">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          data-testid="sidebar-spaces-trigger"
+          onClick={() => setExpanded((value) => !value)}
+          className={`flex h-[30px] min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-[12px] font-medium text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] [@media(pointer:coarse)]:h-11 ${museFocus}`}
+        >
+          <span className="min-w-0 flex-1 truncate text-left">{nav.spaces}</span>
+          {expanded ? <ChevronDown size={13} className="shrink-0" /> : <ChevronRight size={13} className="shrink-0" />}
+        </button>
+        {expanded && (
+          <button
+            type="button"
+            onClick={() => {
+              closeExternalSession();
+              void refreshSpacesArtifacts();
+              openArtifactTab();
+              setRailView('home');
+            }}
+            title={nav.artifacts}
+            aria-label={nav.artifacts}
+            className={museIconButton}
+          >
+            <Layers size={14} />
+          </button>
+        )}
+      </div>
+      {expanded && (
+        <>
+          {groups.map((group) => <MuseDccGroup key={group.dccApp} group={group} />)}
+          {spacesArtifacts.map((art) => (
+            <button
+              key={art.id}
+              type="button"
+              onClick={() => {
+                closeExternalSession();
+                setRailView('home');
+                openArtifactTab({ artifactId: art.id, title: art.title || 'Space' });
+              }}
+              title={art.description || art.title}
+              className={museRow()}
+            >
+              <Sparkles size={14} className="shrink-0 text-[var(--dcc-muted)]" />
+              <span className="min-w-0 flex-1 truncate">{art.title || art.id.slice(0, 12)}</span>
+              <MuseCount>v{art.version ?? 1}</MuseCount>
+            </button>
+          ))}
+          {!groups.length && !spacesArtifacts.length && (
+            <button
+              type="button"
+              onClick={() => {
+                closeExternalSession();
+                setRailView('home');
+                openArtifactTab();
+              }}
+              className={museRow()}
+            >
+              <Sparkles size={14} className="shrink-0" />
+              <span className="min-w-0 truncate">{spacesLoading ? nav.loading : nav.artifacts}</span>
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+// Calendar days in the user's timezone, including weeks with a daylight-saving transition.
+function localDay(date: Date) {
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86400000;
+}
+
+function groupMuseHistory(threads: WorkbenchThread[], today: number, pinned: string) {
+  const groups = new Map<string, WorkbenchThread[]>();
+  const sorted = threads
+    .map((thread) => ({ thread, date: new Date(thread.updatedAt) }))
+    .sort((a, b) => Number(!!b.thread.pinned) - Number(!!a.thread.pinned) ||
+      (b.date.getTime() || 0) - (a.date.getTime() || 0));
+  for (const { thread, date } of sorted) {
+    const days = today - localDay(date);
+    const label = thread.pinned ? pinned : days <= 0 ? i18n.t('conversationNav.today')
+      : days === 1 ? i18n.t('conversationNav.yesterday')
+      : days < 7 ? date.toLocaleDateString(i18n.language, { weekday: 'long' }) : i18n.t('conversationNav.earlier');
+    const group = groups.get(label);
+    if (group) group.push(thread);
+    else groups.set(label, [thread]);
+  }
+  return groups;
+}
+
+function openCollaboration() {
+  useExternalSessionsStore.getState().closeExternalSession();
+  useWorkbenchStore.getState().setRailView('work');
+}
+
+function openMuseThread(threadId: string) {
+  useExternalSessionsStore.getState().closeExternalSession();
+  const { setRailView, selectThread } = useWorkbenchStore.getState();
+  setRailView('home');
+  void selectThread(threadId);
+}
+
+function openMuseApproval(threadId: string, approvalId: string) {
+  openMuseThread(threadId);
+  if (typeof window === 'undefined') return;
+  window.requestAnimationFrame(() => {
+    const { railView, activeThreadId } = useWorkbenchStore.getState();
+    if (railView !== 'home' || activeThreadId !== threadId) return;
+    const cards = document.querySelectorAll<HTMLElement>('#pending-approvals-anchor [data-approval-id]');
+    const target = Array.from(cards).find((card) => card.dataset.approvalId === approvalId);
+    target?.scrollIntoView({ block: 'nearest' });
+  });
+}
+
+function startMuseChat() {
+  useExternalSessionsStore.getState().closeExternalSession();
+  const { setRailView, createNewThread, leadAgentId } = useWorkbenchStore.getState();
+  setRailView('home');
+  void createNewThread(leadAgentId);
+}
+
+function museThreadStatus(thread: WorkbenchThread, busy: boolean, live: boolean, nav: ReturnType<typeof useNavigationLabels>) {
+  if (busy) return <BotActivityDots />;
+  const status = resolveThreadStatusGlyph(thread, { isBusy: busy, isLiveCall: live });
+  if (status === 'error' || status === 'branch-error') {
+    return <AlertCircle role="img" size={14} aria-label={i18n.t('personaStatus.failed')} className="text-[var(--dcc-failed)]" />;
+  }
+  if (live || thread.hasVoice || thread.threadKind === 'voice') {
+    return (
+      <AudioLines
+        role="img"
+        aria-label={live ? nav.live : nav.voice}
+        size={14}
+        className={live ? 'text-[var(--dcc-connected)]' : 'text-[var(--dcc-link)]'}
+      />
+    );
+  }
+  if (thread.worktreePath || thread.forkedFrom) return <GitBranch role="img" aria-label={nav.branch} size={13} />;
+  if (thread.pinned) return <Pin role="img" aria-label={nav.pinned} size={13} />;
+  return null;
+}
+
+type MuseThreadMenuTarget = ThreadContextMenuTarget & { keyboardTrigger?: HTMLButtonElement };
+
+const MuseHistoryRow = memo(function MuseHistoryRow({
+  thread, active, busy, live, onMenu, nav,
+}: {
+  nav: ReturnType<typeof useNavigationLabels>;
+  thread: WorkbenchThread;
+  active: boolean;
+  busy: boolean;
+  live: boolean;
+  onMenu: (target: MuseThreadMenuTarget) => void;
+}) {
+  const title = thread.title || nav.untitled;
+  const time = formatShortThreadTime(thread.updatedAt);
+  const prefetch = () => useWorkbenchStore.getState().prefetchThread(thread.id);
+  const cancel = () => useWorkbenchStore.getState().cancelPrefetchThread(thread.id);
+
+  return (
+    <div
+      className="group relative h-[30px] [content-visibility:auto] [@media(pointer:coarse)]:h-11"
+      onContextMenu={(event) => {
+        event.preventDefault();
+        onMenu({ thread, x: event.clientX, y: event.clientY });
+      }}
+    >
+      <button
+        type="button"
+        aria-current={active ? 'page' : undefined}
+        data-testid="muse-history-thread"
+        title={time ? `${title} · ${time}` : title}
+        className={museRow(active)}
+        onClick={() => openMuseThread(thread.id)}
+        onMouseEnter={prefetch}
+        onMouseLeave={cancel}
+        onFocus={prefetch}
+        onBlur={cancel}
+        onKeyDown={(event) => {
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault();
+            const { left, bottom } = event.currentTarget.getBoundingClientRect();
+            onMenu({ thread, x: left, y: bottom, keyboardTrigger: event.currentTarget });
+          }
+        }}
+      >
+        <span className="min-w-0 flex-1 truncate">{title}</span>
+        <span className="grid w-4 shrink-0 place-items-center text-[var(--dcc-muted)] group-hover:opacity-0 group-has-[:focus-visible]:opacity-0">
+          {museThreadStatus(thread, busy, live, nav)}
+        </span>
+      </button>
+      <button
+        type="button"
+        data-testid="muse-history-pin"
+        title={thread.pinned ? nav.unpin : nav.pin}
+        aria-label={`${thread.pinned ? nav.unpin : nav.pin} · ${title}`}
+        className={`pointer-events-none absolute inset-y-0 right-0 grid w-8 shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] opacity-0 hover:text-[var(--dcc-text)] group-hover:pointer-events-auto group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 ${museFocus}`}
+        onClick={() => useWorkbenchStore.getState().togglePinThread(thread.id)}
+      >
+        {thread.pinned ? <PinOff size={13} /> : <Pin size={13} />}
+      </button>
+    </div>
+  );
+});
+
+const MuseHistory = memo(function MuseHistory({
+  personalSessionId, showSideChats, query, onMenu,
+}: {
+  personalSessionId: string;
+  showSideChats: boolean;
+  query: string;
+  onMenu: (target: MuseThreadMenuTarget) => void;
+}) {
+  const nav = useNavigationLabels();
+  const {
+    threads, activeThreadId, leadAgentId, railView, pendingApprovalsBySession, resolvingApprovalIds,
+  } = useWorkbenchStore(useShallow((s) => ({
+    threads: s.threads,
+    activeThreadId: s.activeThreadId,
+    leadAgentId: s.leadAgentId,
+    railView: s.railView,
+    pendingApprovalsBySession: s.pendingApprovalsBySession,
+    resolvingApprovalIds: s.resolvingApprovalIds,
+  })));
+  const external = useExternalSessionsStore((s) => s.activeSession);
+  const livePhase = useLiveCallStore((s) => s.phase);
+  const liveSessionId = useLiveCallStore((s) => s.activeSessionId);
+  const busy = useBusyThreads();
+  const [now, setNow] = useState(Date.now);
+  const today = localDay(new Date(now));
+  const groups = useMemo(() => {
+    if (!showSideChats) return new Map<string, WorkbenchThread[]>();
+    const search = query.trim().toLocaleLowerCase();
+    const chats = threads.filter((thread) =>
+      thread.id !== personalSessionId &&
+      !isOrphanEmptySideThread(thread, activeThreadId) &&
+      (!search || thread.title?.toLocaleLowerCase().includes(search)),
+    );
+    return groupMuseHistory(chats, today, nav.pinned);
+  }, [threads, activeThreadId, personalSessionId, query, today, showSideChats, nav]);
+
+  // Only actionable requests from the personal agent belong above history.
+  const approvals = useMemo(() => {
+    const time = Date.now();
+    return threads.flatMap((thread) => {
+      if (thread.isDraft || thread.agentId !== leadAgentId) return [];
+      const session = thread.cuemeshSessionId;
+      const pending = pendingApprovalsBySession[session];
+      if (!Array.isArray(pending)) return [];
+      return pending
+        .filter((approval) => approval.session_id === session && approval.approval_id &&
+          !resolvingApprovalIds[approval.approval_id] &&
+          !(approval.expires_at && Date.parse(approval.expires_at) <= time))
+        .map((approval) => ({ thread, approval }));
+    });
+  }, [threads, leadAgentId, pendingApprovalsBySession, resolvingApprovalIds, now]);
+
+  // Wake only at a calendar boundary or when the next outstanding request expires.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const midnight = new Date(now);
+    let next = midnight.setHours(24, 0, 0, 0);
+    for (const { approval } of approvals) {
+      const expires = Date.parse(approval.expires_at ?? '');
+      if (Number.isFinite(expires)) next = Math.min(next, expires);
+    }
+    const timer = window.setTimeout(() => setNow(Date.now()), Math.max(1, next - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [now, approvals]);
+
+  const heading = 'flex h-[30px] items-center px-2 text-[13px] font-medium text-[var(--dcc-muted)]';
+  return (
+    <>
+      {approvals.length > 0 && (
+        <section aria-label={i18n.t('conversationNav.priority')} data-testid="muse-priorities">
+          <h3 className={heading}>{i18n.t('conversationNav.priority')}</h3>
+          {approvals.map(({ thread, approval }) => (
+            <button
+              key={`${approval.session_id}:${approval.approval_id}`}
+              type="button"
+              className={museRow()}
+              onClick={() => openMuseApproval(thread.id, approval.approval_id)}
+              title={`${thread.title} · ${approval.title}`}
+            >
+              <span className="min-w-0 flex-1 truncate">{approval.title || thread.title}</span>
+              <Clock3 role="img" aria-label={nav.waiting} size={13} className="shrink-0 text-[var(--dcc-deferred)]" />
+            </button>
+          ))}
+        </section>
+      )}
+      {showSideChats && (
+        <section aria-label={nav.chats} data-testid="muse-history">
+          {Array.from(groups, ([label, items]) => (
+            <section key={label} aria-label={label}>
+              <h3 className={heading}>{label}</h3>
+              {items.map((thread) => (
+                <MuseHistoryRow
+                  key={thread.id}
+                  nav={nav}
+                  thread={thread}
+                  active={railView === 'home' && !external && activeThreadId === thread.id}
+                  busy={busy.has(thread.id)}
+                  live={isLiveCallActive(livePhase) && liveSessionId === thread.cuemeshSessionId}
+                  onMenu={onMenu}
+                />
+              ))}
+            </section>
+          ))}
+          {groups.size === 0 && (
+            <div className="px-2 py-2 text-[12px] text-[var(--dcc-muted)]">
+              {query ? i18n.t('conversationNav.noMatch') : nav.noChats}
+            </div>
+          )}
+        </section>
+      )}
+    </>
+  );
+});
+
 function MuseSidebar({
   widthStyle,
   showSpacesShelf,
@@ -783,632 +1343,173 @@ function MuseSidebar({
   showGatewayStrip: boolean;
   onCollapse: () => void;
 }) {
+  const nav = useNavigationLabels();
   const {
-    railView,
-    theme,
-    runtimeConfig,
-    personalMemory,
-    personalMemoryGauge,
-    cuemeshAgents,
-    leadAgentId,
-    threads,
-    activeThreadId,
-    instances,
-    runningDccWindows,
-    spacesArtifacts,
-    spacesLoading,
-    feedItems,
-    goalsPanelOpen,
-    needsYouCount,
-    setTheme,
-    setRailView,
-    selectThread,
-    prefetchThread,
-    cancelPrefetchThread,
-    createNewThread,
-    togglePinThread,
-    renameThread,
-    deleteThread,
-    archiveThread,
-    forkThread,
-    startFreshSession,
-    attachThreadRef,
-    setGoalsPanelOpen,
-    openArtifactTab,
-    openDccLiveViewportTab,
-    refreshSpacesArtifacts,
-    setAgentProfileOpen,
+    railView, theme, runtimeConfig, personalMemory, cuemeshAgents, leadAgentId, threads,
+    activeThreadId, instances, feedItems, needsYouCount, setTheme, setRailView, togglePinThread,
+    renameThread, deleteThread, archiveThread, forkThread, startFreshSession, attachThreadRef, setAgentProfileOpen,
   } = useWorkbenchStore();
-
-  const [ctxMenu, setCtxMenu] = useState<ThreadContextMenuTarget | null>(null);
-  const [museMoreOpen, setMuseMoreOpen] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState<MuseThreadMenuTarget | null>(null);
+  const sidebarRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!ctxMenu?.keyboardTrigger) return;
+    sidebarRef.current?.querySelector<HTMLElement>('[role="menu"] [role="menuitem"]')?.focus();
+  }, [ctxMenu]);
+  const [query, setQuery] = useState<string | null>(null);
+  const searchTrigger = useRef<HTMLButtonElement>(null);
   const activeExternalSession = useExternalSessionsStore((s) => s.activeSession);
   const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
-  const [expandedDccGroups, setExpandedDccGroups] = useState<Record<string, boolean>>({});
-  const livePhase = useLiveCallStore((s) => s.phase);
-  const liveSessionId = useLiveCallStore((s) => s.activeSessionId);
-
-  const groupedSpacesDccs = useMemo(
-    () => groupSpacesDccEntries(instances, runningDccWindows),
-    [instances, runningDccWindows],
-  );
-
-  const toggleDccGroup = (dccApp: string) => {
-    setExpandedDccGroups((prev) => ({ ...prev, [dccApp]: !(prev[dccApp] ?? true) }));
-  };
-
-  const agentName = resolveAgentDisplayName({
-    runtimeConfig,
-    personalMemory,
-    cuemeshAgents,
-    leadAgentId,
-  });
-
+  const agentName = resolveAgentDisplayName({ runtimeConfig, personalMemory, cuemeshAgents, leadAgentId });
   const personalSessionId = useMemo(
     () => resolvePersonalSessionId(threads, leadAgentId),
     [threads, leadAgentId],
   );
-  const busyThreads = useBusyThreads();
-  const isPersonalSelected =
-    railView === 'home' &&
-    !activeExternalSession &&
+  const personalBusy = useWorkbenchStore((s) => {
+    const personal = s.threads.find((thread) => thread.id === personalSessionId);
+    return personal?.running && isBusyActivity(selectThreadActivity(s, personal));
+  });
+  const isPersonalSelected = railView === 'home' && !activeExternalSession &&
     (!activeThreadId || activeThreadId === personalSessionId);
-
-  const sideChats = useMemo(
-    () =>
-      threads
-        .filter(
-          (t) =>
-            t.id !== personalSessionId &&
-            !t.isDraft &&
-            !isOrphanEmptySideThread(t, activeThreadId),
-        )
-        .sort(
-          (a, b) =>
-            Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
-            new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime(),
-        ),
-    [threads, personalSessionId, activeThreadId],
-  );
-
-  const activeGoalsCount = (personalMemory?.autonomy_tasks ?? []).filter(
-    (t) => t.status !== 'completed',
-  ).length;
-
-  const navBtn = (active: boolean) =>
-    `flex w-full items-center justify-between gap-2 rounded-[9px] px-2.5 py-[7px] text-left text-[13px] transition-colors ${
-      active
-        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-    }`;
+  const connected = instances.filter((instance) => instance.online !== false).length;
+  const navigate = (view: RailViewId) => {
+    closeExternalSession();
+    setRailView(view);
+  };
+  const closeSearch = () => {
+    setQuery(null);
+    searchTrigger.current?.focus();
+  };
 
   return (
     <aside
+      ref={sidebarRef}
       style={widthStyle}
-      aria-label="Muse Personal Agent Sidebar"
-      className="flex h-full shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none"
+      data-testid="muse-sidebar"
+      aria-label={nav.assistant}
+      className="flex h-full shrink-0 select-none flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)]"
     >
-      {/* Calm Personal Brand Header */}
-      <div className="flex h-[48px] shrink-0 items-center justify-between px-3">
+      <div className="flex h-11 shrink-0 items-center gap-0.5 px-2">
         <button
           type="button"
           onClick={() => setAgentProfileOpen(true)}
-          title={`打开 ${agentName} 个人档案与主动巡检配置`}
-          className="flex min-w-0 items-center gap-2 rounded-[8px] px-1.5 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
+          data-testid="sidebar-profile"
+          title={`${nav.profile} · ${agentName}`}
+          aria-label={`${nav.profile} · ${agentName}`}
+          className={`flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-[var(--dcc-hover)] [@media(pointer:coarse)]:h-11 ${museFocus}`}
         >
-          <span className="relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-full bg-[var(--dcc-card)]">
+          <span className="grid size-[26px] shrink-0 place-items-center rounded-full bg-[var(--dcc-card)]">
             <WorkbenchAvatar size={24} animate />
           </span>
-          <span className="truncate text-[13px] font-medium tracking-[-0.01em] text-[var(--dcc-text)]">
-            {agentName}
-          </span>
+          <span className="min-w-0 truncate text-[14px] font-medium text-[var(--dcc-text)]">{agentName || BUDDY_NAME}</span>
+          <ChevronDown size={13} className="shrink-0 text-[var(--dcc-muted)]" />
         </button>
-
-        <div className="flex items-center gap-0.5">
-          <SidebarCustomizeButton />
+        <button
+          type="button"
+          data-testid="sidebar-main-chat"
+          onClick={() => openMuseThread(personalSessionId)}
+          title={nav.mainChat}
+          aria-label={nav.mainChat}
+          aria-current={isPersonalSelected ? 'page' : undefined}
+          className={`relative ${museIconButton} ${isPersonalSelected ? 'bg-[var(--dcc-active)]' : ''}`}
+        >
+          <MessageCircle size={15} />
+          {personalBusy && <span role="img" aria-label={i18n.t('sidebar.running')} className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--dcc-running)]" />}
+        </button>
+        {showSideChats && (
           <button
             type="button"
-            onClick={onCollapse}
-            title="收起侧边栏 (Ctrl+B)"
-            aria-label="收起侧边栏"
-            className="grid h-7 w-7 shrink-0 place-items-center rounded-[8px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+            ref={searchTrigger}
+            title={nav.search}
+            data-testid="sidebar-chat-search"
+            aria-label={nav.search}
+            aria-expanded={query !== null}
+            onClick={() => setQuery(query === null ? '' : null)}
+            className={museIconButton}
           >
-            <PanelLeftClose size={14.5} />
+            <Search size={15} />
           </button>
-        </div>
+        )}
+        <button
+          type="button"
+          onClick={onCollapse}
+          title={`${nav.collapse} (Ctrl+B)`}
+          aria-label={nav.collapse}
+          className={museIconButton}
+        >
+          <PanelLeftClose size={15} />
+        </button>
       </div>
 
-      {/* Scrollable Navigation + Spaces + Side Chats */}
-      <div className="dcc-scroll-thin flex-1 space-y-4 overflow-y-auto px-2.5 pb-3 pt-1">
+      <nav aria-label={nav.assistant} className="shrink-0 px-2">
+        <button type="button" data-testid="sidebar-new-chat" onClick={startMuseChat} className={museRow()}>
+          <SquarePen size={16} strokeWidth={1.7} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{nav.newChat}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="sidebar-work-nav-btn"
+          onClick={openCollaboration}
+          className={museRow()}
+        >
+          <Users size={16} strokeWidth={1.7} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{nav.work}</span>
+          {needsYouCount > 0 && <MuseCount>{needsYouCount}</MuseCount>}
+        </button>
+        <button
+          type="button"
+          data-testid="sidebar-nav-feed"
+          onClick={() => navigate('feed')}
+          className={museRow(railView === 'feed')}
+          aria-current={railView === 'feed' ? 'page' : undefined}
+        >
+          <Compass size={16} strokeWidth={1.7} className="shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{nav.feed}</span>
+          {feedItems.length > 0 && <MuseCount>{feedItems.length}</MuseCount>}
+        </button>
+        <SidebarMenuTrigger showCodeReview={showCodeReview} />
+      </nav>
+
+      {showSideChats && query !== null && (
+        <div className="mx-2 my-1 flex items-center rounded-lg bg-[var(--dcc-card)] px-1.5 focus-within:ring-2 focus-within:ring-[var(--dcc-link)]">
+          <input
+            autoFocus
+            data-testid="sidebar-chat-query"
+            aria-label={nav.search}
+            placeholder={nav.search}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                event.stopPropagation();
+                closeSearch();
+              }
+            }}
+            className="h-[30px] min-w-0 flex-1 bg-transparent text-[14px] text-[var(--dcc-text)]"
+          />
+          <button type="button" title={nav.closeSearch} aria-label={nav.closeSearch} onClick={closeSearch} className={museIconButton}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      <div data-testid="muse-sidebar-scroll" className="dcc-scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         <SidebarOnboardingChecklistCard />
-
-        {/* Streamlined Primary Destinations (Unified Calm Shell) */}
-        <nav className="space-y-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              closeExternalSession();
-              setRailView('home');
-              void selectThread(personalSessionId);
-            }}
-            className={navBtn(isPersonalSelected)}
-          >
-            <span className="flex items-center gap-2.5">
-              <MessageCircle size={14.5} strokeWidth={1.7} />
-              <span>主对话</span>
-            </span>
-            {busyThreads.has(personalSessionId) && (
-              <span className="dcc-pulse h-1.5 w-1.5 rounded-full bg-[var(--dcc-running)]" />
-            )}
-          </button>
-
-          {showCodeReview && (
-            <button
-              type="button"
-              data-testid="sidebar-nav-assay"
-              onClick={() => {
-                closeExternalSession();
-                setRailView('assay');
-              }}
-              className={navBtn(railView === 'assay')}
-            >
-              <span className="flex items-center gap-2.5">
-                <GitPullRequest size={14.5} strokeWidth={1.7} />
-                <span>代码审查</span>
-              </span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            data-testid="sidebar-work-nav-btn"
-            onClick={() => {
-              closeExternalSession();
-              setRailView('work');
-            }}
-            className={navBtn(railView === 'work')}
-          >
-            <span className="flex items-center gap-2.5">
-              <FolderKanban size={14.5} strokeWidth={1.7} />
-              <span>任务</span>
-            </span>
-            {needsYouCount > 0 && (
-              <span className="rounded-full bg-[color-mix(in_srgb,var(--dcc-warning)_18%,transparent)] px-1.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[var(--dcc-warning)]">
-                {needsYouCount}
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              closeExternalSession();
-              setRailView('files');
-            }}
-            className={navBtn(railView === 'files')}
-          >
-            <span className="flex items-center gap-2.5">
-              <Layers size={14.5} strokeWidth={1.7} />
-              <span>资源库</span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setMuseMoreOpen((v) => !v)}
-            aria-expanded={museMoreOpen}
-            className={navBtn(
-              museMoreOpen ||
-                goalsPanelOpen ||
-                railView === 'feed' ||
-                railView === 'memory' ||
-                railView === 'automations' ||
-                railView === 'plugins',
-            )}
-          >
-            <span className="flex items-center gap-2.5">
-              <MoreHorizontal size={15} strokeWidth={1.75} />
-              <span>更多</span>
-            </span>
-            <ChevronRight
-              size={11.5}
-              className={`shrink-0 text-[var(--dcc-muted)] transition-transform ${
-                museMoreOpen ? 'rotate-90' : ''
-              }`}
-            />
-          </button>
-
-          {museMoreOpen && (
-            <div className="mt-0.5 space-y-0.5 rounded-[10px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] p-1 text-[12px]">
-              <button
-                type="button"
-                onClick={() => {
-                  setMuseMoreOpen(false);
-                  setGoalsPanelOpen(!goalsPanelOpen);
-                }}
-                className={navBtn(goalsPanelOpen)}
-              >
-                <span className="flex items-center gap-2">
-                  <CircleDot size={13.5} strokeWidth={1.75} />
-                  <span>目标</span>
-                </span>
-                {activeGoalsCount > 0 && (
-                  <span className="rounded-full bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">
-                    {activeGoalsCount}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMuseMoreOpen(false);
-                  closeExternalSession();
-                  setRailView('feed');
-                }}
-                className={navBtn(railView === 'feed')}
-              >
-                <span className="flex items-center gap-2">
-                  <Compass size={13.5} strokeWidth={1.75} />
-                  <span>灵感动态</span>
-                </span>
-                {feedItems.length > 0 && (
-                  <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                    {feedItems.length}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMuseMoreOpen(false);
-                  closeExternalSession();
-                  setRailView('memory');
-                }}
-                className={navBtn(railView === 'memory')}
-              >
-                <span className="flex items-center gap-2">
-                  <BookOpen size={13.5} strokeWidth={1.75} />
-                  <span>互通记忆</span>
-                </span>
-                {personalMemoryGauge && (
-                  <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                    {personalMemoryGauge.lines}/200
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMuseMoreOpen(false);
-                  closeExternalSession();
-                  setRailView('automations');
-                }}
-                className={navBtn(railView === 'automations')}
-              >
-                <span className="flex items-center gap-2">
-                  <CalendarClock size={13.5} strokeWidth={1.75} />
-                  <span>日程与触发</span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setMuseMoreOpen(false);
-                  closeExternalSession();
-                  setRailView('plugins');
-                }}
-                className={navBtn(railView === 'plugins')}
-              >
-                <span className="flex items-center gap-2">
-                  <LayoutGrid size={13.5} strokeWidth={1.75} />
-                  <span>工具与插件</span>
-                </span>
-              </button>
-            </div>
-          )}
-        </nav>
-
-        {/* Live Unified External Conversation Stream (customizable via sidebar settings) */}
-        {showExternalSessions && (
-          <UnifiedExternalTimeline onOpened={() => setRailView('home')} />
-        )}
-
-        {/* Muse Spaces Shelf (CueMesh Magpie Artifacts + Live DCC Workspaces) */}
-        {showSpacesShelf && (
-          <section className="space-y-1.5">
-            <div className="flex items-center justify-between px-2">
-              <span className="text-[11px] font-medium tracking-[0.02em] text-[var(--dcc-muted)]">
-                Spaces 空间
-              </span>
-              <div className="flex items-center gap-0.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void refreshSpacesArtifacts();
-                    openArtifactTab();
-                    setRailView('home');
-                  }}
-                  title="打开或新建交互 Space 空间"
-                  className="grid h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                >
-                  <Plus size={12.5} />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-0.5">
-              {groupedSpacesDccs.slice(0, 10).map((group) => {
-                if (group.items.length === 1) {
-                  const item = group.items[0]!;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-testid={`spaces-dcc-group-${group.dccApp}`}
-                      onClick={() => {
-                        setRailView('home');
-                        openDccLiveViewportTab(item.dccApp, item.rawName, item.pid);
-                      }}
-                      title={`${group.displayName} · ${item.label}${item.subtitle ? ` (${item.subtitle})` : ''}`}
-                      className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] ${
-                        item.connected ? 'text-[var(--dcc-secondary)]' : 'text-[var(--dcc-muted)]'
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <DccBrandLogo dccApp={group.dccApp} size={13.5} />
-                        <span className="truncate">{group.displayName}</span>
-                        {item.badge && (
-                          <span className="shrink-0 rounded border border-[var(--dcc-divider)] px-1 font-mono-tabular text-[9px] text-[var(--dcc-muted)]">
-                            {item.badge}
-                          </span>
-                        )}
-                      </span>
-                      <span
-                        title={item.connected ? '已接入网关' : '本地运行中（未接入当前网关）'}
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          item.connected ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-deferred)]'
-                        }`}
-                      />
-                    </button>
-                  );
-                }
-
-                const isExpanded = expandedDccGroups[group.dccApp] ?? true;
-                return (
-                  <div
-                    key={group.dccApp}
-                    data-testid={`spaces-dcc-group-${group.dccApp}`}
-                    className="space-y-0.5"
-                  >
-                    <button
-                      type="button"
-                      aria-expanded={isExpanded}
-                      onClick={() => toggleDccGroup(group.dccApp)}
-                      title={`${group.displayName} (${group.items.length} 个运行实例)`}
-                      className={`flex w-full items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] ${
-                        group.hasConnected
-                          ? 'text-[var(--dcc-secondary)]'
-                          : 'text-[var(--dcc-muted)]'
-                      }`}
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        {isExpanded ? (
-                          <ChevronDown size={11.5} className="shrink-0 opacity-75" />
-                        ) : (
-                          <ChevronRight size={11.5} className="shrink-0 opacity-75" />
-                        )}
-                        <DccBrandLogo dccApp={group.dccApp} size={13.5} />
-                        <span className="truncate font-medium">{group.displayName}</span>
-                        <span className="shrink-0 rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-1.5 font-mono-tabular text-[9.5px] text-[var(--dcc-muted)]">
-                          {group.items.length}
-                        </span>
-                      </span>
-                      <span
-                        title={group.hasConnected ? '包含已接入网关的实例' : '本地运行中实例组'}
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          group.hasConnected
-                            ? 'bg-[var(--dcc-connected)]'
-                            : 'bg-[var(--dcc-deferred)]'
-                        }`}
-                      />
-                    </button>
-
-                    {isExpanded &&
-                      group.items.slice(0, 8).map((child) => (
-                        <button
-                          key={child.id}
-                          type="button"
-                          onClick={() => {
-                            setRailView('home');
-                            openDccLiveViewportTab(child.dccApp, child.rawName, child.pid);
-                          }}
-                          title={`${group.displayName} · ${child.label}${child.subtitle ? ` (${child.subtitle})` : ''}`}
-                          className="ml-4 flex w-[calc(100%-16px)] items-center justify-between gap-1.5 rounded-[7px] border-l border-[var(--dcc-divider)] px-2 py-1 text-left text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                        >
-                          <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                            {child.badge && (
-                              <span className="shrink-0 font-mono-tabular text-[9px] uppercase opacity-80">
-                                {child.badge}
-                              </span>
-                            )}
-                            <span className="truncate">{child.label}</span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-1.5">
-                            {child.subtitle && (
-                              <span className="font-mono-tabular text-[9.5px] opacity-75">
-                                {child.subtitle}
-                              </span>
-                            )}
-                            <span
-                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                child.connected
-                                  ? 'bg-[var(--dcc-connected)]'
-                                  : 'bg-[var(--dcc-deferred)]'
-                              }`}
-                            />
-                          </span>
-                        </button>
-                      ))}
-                  </div>
-                );
-              })}
-
-              {spacesArtifacts.slice(0, 5).map((art) => (
-                <button
-                  key={art.id}
-                  type="button"
-                  onClick={() => {
-                    setRailView('home');
-                    openArtifactTab({ artifactId: art.id, title: art.title || 'Space' });
-                  }}
-                  title={art.description || art.title}
-                  className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <Sparkles size={13} className="shrink-0 text-[var(--dcc-muted)]" />
-                    <span className="truncate">{art.title || art.id.slice(0, 12)}</span>
-                  </span>
-                  <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                    v{art.version ?? 1}
-                  </span>
-                </button>
-              ))}
-
-              {instances.length === 0 &&
-                runningDccWindows.length === 0 &&
-                spacesArtifacts.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRailView('home');
-                    openArtifactTab();
-                  }}
-                  className="flex w-full items-center gap-2 rounded-[8px] border border-dashed border-[var(--dcc-divider)] px-2.5 py-2 text-left text-[11.5px] text-[var(--dcc-muted)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-                >
-                  <Sparkles size={12.5} className="shrink-0" />
-                  <span className="truncate">
-                    {spacesLoading ? '正在载入 Spaces…' : '浏览或创建交互 Space'}
-                  </span>
-                </button>
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* Muse Side Chats (Independent Breakout Threads) */}
-        {showSideChats && (
-          <section className="space-y-1.5">
-            <div className="flex items-center justify-between px-2">
-              <span className="text-[11px] font-medium tracking-[0.02em] text-[var(--dcc-muted)]">
-                支线对话
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setRailView('home');
-                  void createNewThread(leadAgentId);
-                }}
-                title="新建独立支线对话 (Side Chat)"
-                className="grid h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-              >
-                <Plus size={12.5} />
-              </button>
-            </div>
-
-            {sideChats.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setRailView('home');
-                  void createNewThread(leadAgentId);
-                }}
-                className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[12px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-              >
-                <SquarePen size={12.5} className="shrink-0" />
-                <span className="truncate">开启新支线讨论…</span>
-              </button>
-            ) : (
-              <div className="space-y-0.5">
-                {sideChats.slice(0, 12).map((th) => {
-                  const active = railView === 'home' && !activeExternalSession && activeThreadId === th.id;
-                  const isLiveNow =
-                    isLiveCallActive(livePhase) && liveSessionId === th.cuemeshSessionId;
-                  const isVoice =
-                    isLiveNow || th.threadKind === 'voice' || Boolean(th.hasVoice);
-                  const isBranch = Boolean(th.worktreePath || th.forkedFrom);
-                  return (
-                    <div
-                      key={th.id}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setCtxMenu({ thread: th, x: e.clientX, y: e.clientY });
-                      }}
-                      className={`group flex items-center gap-1 rounded-[8px] px-2.5 py-1.5 text-[12.5px] transition-colors ${
-                        active
-                          ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                          : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          closeExternalSession();
-                          setRailView('home');
-                          void selectThread(th.id);
-                        }}
-                        onMouseEnter={() => prefetchThread(th.id)}
-                        onFocus={() => prefetchThread(th.id)}
-                        onMouseLeave={() => cancelPrefetchThread(th.id)}
-                        onBlur={() => cancelPrefetchThread(th.id)}
-                        title={th.updatedAt ? `${th.title} · ${formatShortThreadTime(th.updatedAt)}` : th.title}
-                        className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                      >
-                        {busyThreads.has(th.id) ? (
-                          <SyncedSpinner size={12} className="shrink-0 animate-spin text-[#3b82f6]" />
-                        ) : isLiveNow ? (
-                          <AudioLines size={12.5} className="shrink-0 animate-pulse text-[#22c55e]" />
-                        ) : isVoice ? (
-                          <AudioLines size={12.5} className="shrink-0 text-[#38bdf8]" />
-                        ) : isBranch ? (
-                          <GitBranch size={11.5} className="shrink-0 text-[#a78bfa]" />
-                        ) : th.pinned ? (
-                          <Pin size={11} className="shrink-0 text-[var(--dcc-muted)]" />
-                        ) : null}
-                        <span className="truncate">{th.title}</span>
-                      </button>
-                      {th.updatedAt && (
-                        <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--dcc-muted)] transition-opacity group-hover:hidden">
-                          {formatShortThreadTime(th.updatedAt)}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          togglePinThread(th.id);
-                        }}
-                        title={th.pinned ? '取消置顶' : '置顶支线'}
-                        aria-label={th.pinned ? '取消置顶' : '置顶支线'}
-                        className="hidden h-5 w-5 shrink-0 place-items-center rounded text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid"
-                      >
-                        {th.pinned ? <PinOff size={11} /> : <Pin size={11} />}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        )}
+        {showExternalSessions && <UnifiedExternalTimeline onOpened={() => setRailView('home')} />}
+        {showSpacesShelf && <MuseSpaces />}
+        <MuseHistory
+          personalSessionId={personalSessionId}
+          showSideChats={showSideChats}
+          query={query ?? ''}
+          onMenu={setCtxMenu}
+        />
       </div>
 
       <ThreadContextMenu
         target={ctxMenu}
-        onClose={() => setCtxMenu(null)}
+        onClose={() => {
+          ctxMenu?.keyboardTrigger?.focus({ preventScroll: true });
+          setCtxMenu(null);
+        }}
         onRename={(id, title) => void renameThread(id, title)}
         onTogglePin={togglePinThread}
         onReference={(th) => void attachThreadRef(th.cuemeshSessionId, th.title)}
@@ -1418,63 +1519,43 @@ function MuseSidebar({
         onDelete={(id) => void deleteThread(id)}
       />
 
-      {/* Orca-style Quiet Update Corner */}
-      <QuietUpdateCorner />
-
-      {/* Bottom Quiet Status & Utilities */}
-      <div className="shrink-0 border-t border-[var(--dcc-divider)] p-2.5">
-        {showGatewayStrip && (
+      <div className="flex min-h-12 shrink-0 items-center gap-0.5 border-t border-[var(--dcc-divider)] px-2">
+        {showGatewayStrip ? (
           <button
             type="button"
-            onClick={() => {
-              closeExternalSession();
-              setRailView('files');
-            }}
-            className="mb-2 flex w-full items-center justify-between rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 py-1.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+            onClick={() => navigate('files')}
+            title={`${nav.devices} · v${getBundledAppVersion()}`}
+            aria-label={`${nav.devices} · ${nav.connected} ${connected}`}
+            className={`flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg px-1.5 text-[12px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] [@media(pointer:coarse)]:h-11 ${museFocus}`}
           >
-            <span className="flex items-center gap-1.5">
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${
-                  instances.length > 0 ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-pr-ready)]'
-                }`}
-              />
-              <span>空间与设备</span>
-            </span>
-            <span className="font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-              {instances.length > 0 ? `${instances.length} 已连接` : '就绪'}
-            </span>
+            <span className={`size-1.5 shrink-0 rounded-full ${connected ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-muted)]'}`} />
+            <span className="min-w-0 truncate">{connected ? `${nav.connected} ${connected}` : nav.devices}</span>
           </button>
+        ) : (
+          <span className="min-w-0 flex-1 truncate px-1.5 text-[12px] text-[var(--dcc-muted)]">v{getBundledAppVersion()}</span>
         )}
-
-        <div className="flex items-center justify-between gap-1">
-          <button
-            type="button"
-            data-testid="sidebar-footer-settings-btn"
-            onClick={() => {
-              closeExternalSession();
-              setRailView('settings');
-            }}
-            className={`flex flex-1 items-center gap-2 rounded-[8px] px-2 py-1.5 text-[12px] transition-colors ${
-              railView === 'settings'
-                ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-            }`}
-          >
-            <Settings size={13.5} />
-            <span>设置</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            title={theme === 'dark' ? '切换浅色外观' : '切换深色外观'}
-            className="grid h-7 w-7 shrink-0 place-items-center rounded-[8px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          >
-            {theme === 'dark' ? <Sun size={13.5} /> : <Moon size={13.5} />}
-          </button>
-
-          <SidebarGuidanceHelpButton />
-        </div>
+        <QuietUpdateCorner />
+        <div className="[@media(pointer:coarse)]:hidden"><SidebarMenuTrigger customize /></div>
+        <button
+          type="button"
+          data-testid="sidebar-footer-settings-btn"
+          onClick={() => navigate('settings')}
+          title={nav.settings}
+          aria-label={nav.settings}
+          className={museIconButton}
+        >
+          <Settings size={15} />
+        </button>
+        <button
+          type="button"
+          onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+          title={theme === 'dark' ? nav.light : nav.dark}
+          aria-label={theme === 'dark' ? nav.light : nav.dark}
+          className={museIconButton}
+        >
+          {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+        </button>
+        <SidebarGuidanceHelpButton />
       </div>
     </aside>
   );
@@ -1485,20 +1566,26 @@ function MuseSidebar({
  * maximizing right-pane DCC preview and conversation canvas space while keeping
  * one-click access to personal chat, live DCC viewport, feed, memory, and expand.
  */
-function MuseCompactRail({ onExpand }: { onExpand: () => void }) {
+function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; showCodeReview: boolean }) {
+  const nav = useNavigationLabels();
   const {
     railView,
     theme,
     leadAgentId,
     threads,
     instances,
+    runningDccWindows,
+    needsYouCount,
     setTheme,
     setRailView,
-    selectThread,
-    createNewThread,
     openDccLiveViewportTab,
   } = useWorkbenchStore();
 
+  const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
+  const navigate = (view: RailViewId) => {
+    closeExternalSession();
+    setRailView(view);
+  };
   const personalSessionId = useMemo(
     () => resolvePersonalSessionId(threads, leadAgentId),
     [threads, leadAgentId],
@@ -1506,7 +1593,7 @@ function MuseCompactRail({ onExpand }: { onExpand: () => void }) {
   const hasOnlineDcc = instances.some((i) => i.online);
 
   const railBtn = (active: boolean) =>
-    `relative grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] transition-colors ${
+    `relative grid size-[34px] shrink-0 place-items-center rounded-[9px] transition-colors [@media(pointer:coarse)]:size-11 ${museFocus} ${
       active
         ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
         : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
@@ -1514,20 +1601,18 @@ function MuseCompactRail({ onExpand }: { onExpand: () => void }) {
 
   return (
     <aside
-      aria-label="Compact Personal Agent Rail"
+      aria-label={nav.assistant}
       data-testid="muse-compact-rail"
-      className="flex h-full w-[52px] shrink-0 flex-col items-center justify-between border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] py-2.5 select-none"
+      className="dcc-scroll-none flex h-full w-[52px] shrink-0 flex-col items-center justify-between overflow-x-hidden overflow-y-auto border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] py-2.5 select-none"
     >
       <div className="flex flex-col items-center gap-1.5">
         <button
           type="button"
-          onClick={() => {
-            setRailView('home');
-            void selectThread(personalSessionId);
-          }}
-          title="主对话 (Personal Agent)"
-          aria-label="主对话"
-          className={`relative grid h-[38px] w-[38px] shrink-0 place-items-center rounded-[10px] transition-colors ${
+          onClick={() => openMuseThread(personalSessionId)}
+          title={nav.mainChat}
+          data-testid="compact-rail-main-chat"
+          aria-label={nav.mainChat}
+          className={`relative grid size-[38px] shrink-0 place-items-center rounded-[10px] transition-colors [@media(pointer:coarse)]:size-11 ${museFocus} ${
             railView === 'home'
               ? 'bg-[var(--dcc-active)] ring-1 ring-[var(--dcc-border-strong)]'
               : 'hover:bg-[var(--dcc-hover)]'
@@ -1539,8 +1624,8 @@ function MuseCompactRail({ onExpand }: { onExpand: () => void }) {
         <button
           type="button"
           onClick={onExpand}
-          title="展开侧边栏 (Ctrl+B)"
-          aria-label="展开侧边栏"
+          title={`${nav.expand} (Ctrl+B)`}
+          aria-label={nav.expand}
           className={railBtn(false)}
         >
           <PanelLeftOpen size={15} />
@@ -1548,15 +1633,27 @@ function MuseCompactRail({ onExpand }: { onExpand: () => void }) {
 
         <button
           type="button"
-          onClick={() => {
-            setRailView('home');
-            void createNewThread(leadAgentId);
-          }}
-          title="新建支线对话"
-          aria-label="新建支线对话"
+          onClick={startMuseChat}
+          title={nav.newChat}
+          data-testid="compact-rail-new-chat"
+          aria-label={nav.newChat}
           className={railBtn(false)}
         >
           <SquarePen size={15} />
+        </button>
+
+        <button
+          type="button"
+          data-testid="compact-rail-work"
+          onClick={openCollaboration}
+          title={needsYouCount > 0 ? `${nav.work} · ${needsYouCount}` : nav.work}
+          aria-label={nav.work}
+          className={railBtn(false)}
+        >
+          <Users size={16} />
+          {needsYouCount > 0 && (
+            <span className="absolute right-1 top-1 size-1.5 rounded-full bg-[var(--dcc-deferred)]" />
+          )}
         </button>
 
         <div className="my-0.5 h-[1px] w-5 bg-[var(--dcc-divider)]" />
@@ -1565,18 +1662,19 @@ function MuseCompactRail({ onExpand }: { onExpand: () => void }) {
           type="button"
           data-testid="compact-rail-dcc-viewport"
           onClick={() => {
-            setRailView('home');
-            const firstOnline = instances.find((i) => i.online) ?? instances[0];
-            const app = firstOnline?.dccApp || 'maya';
-            const pidMatch = firstOnline?.name?.match(/\bpid\s+(\d+)\b/i);
-            openDccLiveViewportTab(
-              app,
-              firstOnline ? `${firstOnline.name} 实时视口` : 'MAYA 实时视口',
-              pidMatch ? Number(pidMatch[1]) : undefined,
-            );
+            const groups = groupSpacesDccEntries(instances, runningDccWindows);
+            const [group] = groups;
+            if (groups.length !== 1 || group.items.length !== 1) {
+              navigate('files');
+              return;
+            }
+            const item = group.items.find((child) => child.connected) ?? group.items[0];
+            const name = museSceneLabels(group, nav.untitledScene)[group.items.indexOf(item)];
+            closeExternalSession();
+            openDccLiveViewportTab(item.dccApp, `${group.displayName} · ${name}`, item.pid);
           }}
-          title="打开实时 DCC 视口预览"
-          aria-label="实时 DCC 视口"
+          title={instances.length || runningDccWindows.length ? nav.viewport : nav.devices}
+          aria-label={instances.length || runningDccWindows.length ? nav.viewport : nav.devices}
           className={railBtn(false)}
         >
           <MonitorPlay size={15.5} />
@@ -1585,25 +1683,25 @@ function MuseCompactRail({ onExpand }: { onExpand: () => void }) {
           )}
         </button>
 
-        <button
-          type="button"
-          data-testid="compact-rail-assay"
-          onClick={() => setRailView('assay')}
-          title="代码审查 (Pull Requests)"
-          aria-label="代码审查"
-          className={railBtn(railView === 'assay')}
-        >
-          <GitPullRequest size={15.5} />
-          {railView !== 'assay' && (
-            <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-pr-ready)]" />
-          )}
-        </button>
+        {showCodeReview && (
+          <button
+            type="button"
+            data-testid="compact-rail-assay"
+            onClick={() => navigate('assay')}
+            title={nav.assay}
+            aria-label={nav.assay}
+            className={railBtn(railView === 'assay')}
+          >
+            <GitPullRequest size={15.5} />
+          </button>
+        )}
 
         <button
           type="button"
-          onClick={() => setRailView('feed')}
-          title="灵感动态"
-          aria-label="灵感动态"
+          onClick={() => navigate('feed')}
+          title={nav.feed}
+          data-testid="compact-rail-feed"
+          aria-label={nav.feed}
           className={railBtn(railView === 'feed')}
         >
           <Compass size={15.5} />
@@ -1611,9 +1709,9 @@ function MuseCompactRail({ onExpand }: { onExpand: () => void }) {
 
         <button
           type="button"
-          onClick={() => setRailView('memory')}
-          title="互通记忆"
-          aria-label="互通记忆"
+          onClick={() => navigate('memory')}
+          title={nav.memory}
+          aria-label={nav.memory}
           className={railBtn(railView === 'memory')}
         >
           <BookOpen size={15} />
@@ -1621,9 +1719,9 @@ function MuseCompactRail({ onExpand }: { onExpand: () => void }) {
 
         <button
           type="button"
-          onClick={() => setRailView('plugins')}
-          title="工具与插件"
-          aria-label="工具与插件"
+          onClick={() => navigate('plugins')}
+          title={nav.plugins}
+          aria-label={nav.plugins}
           className={railBtn(railView === 'plugins')}
         >
           <LayoutGrid size={15} />
@@ -1634,17 +1732,19 @@ function MuseCompactRail({ onExpand }: { onExpand: () => void }) {
         <button
           type="button"
           onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-          title={theme === 'dark' ? '切换浅色外观' : '切换深色外观'}
-          aria-label="切换主题"
+          title={theme === 'dark' ? nav.light : nav.dark}
+          aria-label={theme === 'dark' ? nav.light : nav.dark}
           className={railBtn(false)}
         >
           {theme === 'dark' ? <Sun size={14.5} /> : <Moon size={14.5} />}
         </button>
+        <QuietUpdateCorner />
         <button
           type="button"
-          onClick={() => setRailView('settings')}
-          title="模式与设置 (Ctrl+,)"
-          aria-label="模式与设置"
+          onClick={() => navigate('settings')}
+          title={`${nav.settings} (Ctrl+,)`}
+          data-testid="compact-rail-settings"
+          aria-label={nav.settings}
           className={railBtn(railView === 'settings')}
         >
           <Settings size={14.5} />
@@ -1943,7 +2043,7 @@ function GrokBotsSidebar({
                   >
                     <span className="truncate">{sec.name}</span>
                     {sec.botIds.includes(bot.id) && (
-                      <span className="text-[10px] text-[#22c55e]">●</span>
+                      <span className="text-[10px] text-[var(--dcc-connected)]">●</span>
                     )}
                   </button>
                 ))}
@@ -2092,7 +2192,7 @@ function GrokBotsSidebar({
                 >
                   {sec.collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
                   <span className="truncate">{sec.name}</span>
-                  <span className="font-mono-tabular text-[9.5px] opacity-75">
+                  <span className="max-w-16 truncate font-mono-tabular text-[9.5px] opacity-75">
                     {secBots.length}
                   </span>
                 </button>
@@ -2347,6 +2447,7 @@ function GrokBotsSidebar({
           {theme === 'dark' ? <Sun size={13.5} /> : <Moon size={13.5} />}
         </button>
 
+        <QuietUpdateCorner />
         <button
           type="button"
           onClick={() => setRailView('settings')}
@@ -2413,7 +2514,7 @@ function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
       data-testid="grok-bots-mini-rail"
       className="flex h-full w-[56px] shrink-0 flex-col items-center border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] py-2.5 select-none"
     >
-      <div className="dcc-scroll-none flex flex-1 flex-col items-center gap-2 overflow-y-auto px-1">
+      <div className="dcc-scroll-none flex min-h-0 flex-1 flex-col items-center gap-2 overflow-x-hidden overflow-y-auto px-1">
         {visibleBots.map((bot, idx) => {
           const active = railView === 'home' && activeAgentId === bot.id;
           const running = runningByAgent.has(bot.id);
@@ -2462,6 +2563,7 @@ function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
         >
           <Plus size={15} />
         </button>
+        <QuietUpdateCorner />
         <button
           type="button"
           onClick={onExpand}
@@ -2507,6 +2609,7 @@ function EngineeringSidebar({
   onSelectMode: (mode: WorkspaceModeId) => void;
   onOpenSettings: () => void;
 }) {
+  const nav = useNavigationLabels();
   const workbench = useWorkbenchStore();
   const busyThreads = useBusyThreads();
   const {
@@ -2540,9 +2643,7 @@ function EngineeringSidebar({
     setSpecialistModalOpen,
     selectAgent,
     activeAgentId,
-    openCodeReviewDiffTab,
     openDccLiveViewportTab,
-    gitDiff,
     theme,
     setTheme,
   } = workbench;
@@ -2554,7 +2655,6 @@ function EngineeringSidebar({
 
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const modeMenuBtnRef = useRef<HTMLButtonElement | null>(null);
-  const [moreNavOpen, setMoreNavOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [priorityOnly, setPriorityOnly] = useState(false);
   const [showPrioritySection, setShowPrioritySection] = useState(true);
@@ -2583,7 +2683,7 @@ function EngineeringSidebar({
   >([]);
   const [searchingServer, setSearchingServer] = useState(false);
 
-  useOverlayOcclusion(modeMenuOpen || filterMenuOpen || moreNavOpen);
+  useOverlayOcclusion(modeMenuOpen || filterMenuOpen);
 
   const toggleGroupCollapsed = (groupKey: string) => {
     setCollapsedGroups((prev) => {
@@ -2773,7 +2873,7 @@ function EngineeringSidebar({
       className="flex h-full shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none"
     >
       {/* Workspace menu and filters */}
-      <div className="relative flex h-[48px] shrink-0 items-center justify-between px-3">
+      <div className="relative flex h-11 shrink-0 items-center justify-between px-2">
         <button
           ref={modeMenuBtnRef}
           type="button"
@@ -3070,7 +3170,7 @@ function EngineeringSidebar({
                     >
                       <div className="flex items-center gap-1 truncate font-medium text-[var(--dcc-text)]">
                         {(hit.thread_kind === 'voice' || hit.has_voice) && (
-                          <AudioLines size={11} className="shrink-0 text-[#38bdf8]" />
+                          <AudioLines size={11} className="shrink-0 text-[var(--dcc-brand-cyan)]" />
                         )}
                         <span className="truncate">{hit.title}</span>
                       </div>
@@ -3166,78 +3266,45 @@ function EngineeringSidebar({
           </button>
         </div>
 
-        {/* Streamlined Calm Primary Destinations */}
-        <div className="relative space-y-0.5 pt-1">
+        <nav className="space-y-0.5 pt-1" aria-label={nav.studio}>
+          <button type="button" data-testid="studio-sidebar-work-btn" onClick={openCollaboration} className={museRow()}>
+            <Users size={16} strokeWidth={1.7} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{nav.work}</span>
+            {needsYouCount > 0 && <MuseCount>{needsYouCount}</MuseCount>}
+          </button>
+          <button
+            type="button"
+            data-testid="studio-nav-feed"
+            aria-current={railView === 'feed' ? 'page' : undefined}
+            onClick={() => { closeExternalSession(); setRailView('feed'); }}
+            className={museRow(railView === 'feed')}
+          >
+            <Compass size={16} strokeWidth={1.7} className="shrink-0" />
+            <span className="min-w-0 flex-1 truncate">{nav.feed}</span>
+          </button>
           {showCodeReview && (
             <button
               type="button"
               data-testid="studio-nav-assay"
-              onClick={() => {
-                closeExternalSession();
-                setRailView('assay');
-              }}
-              className={`flex h-[34px] w-full items-center justify-between gap-2 rounded-[9px] px-2.5 text-[13px] transition-colors ${
-                railView === 'assay'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-              }`}
+              aria-current={railView === 'assay' ? 'page' : undefined}
+              onClick={() => { closeExternalSession(); setRailView('assay'); }}
+              className={museRow(railView === 'assay')}
             >
-              <span className="flex min-w-0 items-center gap-2.5">
-                <GitPullRequest size={15} strokeWidth={1.65} className="shrink-0 text-[var(--dcc-pr-ready)]" />
-                <span className="truncate">代码审查</span>
-              </span>
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--dcc-pr-ready-bg)] px-1.5 py-[0.5px] font-mono-tabular text-[9.5px] font-medium text-[var(--dcc-pr-ready-fg)]">
-                PR
-              </span>
+              <GitPullRequest size={16} strokeWidth={1.7} className="shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{nav.assay}</span>
             </button>
           )}
-
-          <button
-            type="button"
-            data-testid="studio-sidebar-work-btn"
-            onClick={() => {
-              closeExternalSession();
-              setRailView('work');
-            }}
-            className={`flex h-[34px] w-full items-center justify-between gap-2 rounded-[9px] px-2.5 text-[13px] transition-colors ${
-              railView === 'work'
-                ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-            }`}
-          >
-            <span className="flex min-w-0 items-center gap-2.5">
-              <FolderKanban size={15} strokeWidth={1.65} className="shrink-0 opacity-85" />
-              <span className="truncate">任务工单与审批</span>
-            </span>
-            {needsYouCount > 0 && (
-              <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--dcc-warning)_18%,transparent)] px-1.5 py-[1px] font-mono-tabular text-[10px] font-semibold text-[var(--dcc-warning)]">
-                {needsYouCount}
-              </span>
-            )}
-          </button>
-          <div className="flex items-center gap-0.5">
+          <div className="flex min-w-0 items-center gap-1">
+            <div className="min-w-0 flex-1"><SidebarMenuTrigger studio /></div>
             <button
               type="button"
-              onClick={() => {
-                closeExternalSession();
-                setRailView('files');
-              }}
-              className={`flex h-[34px] min-w-0 flex-1 items-center justify-between gap-2 rounded-[9px] px-2.5 text-[13px] transition-colors ${
-                railView === 'files'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-              }`}
+              title={nav.files}
+              aria-label={nav.files}
+              data-testid="studio-nav-files"
+              onClick={() => { closeExternalSession(); setRailView('files'); }}
+              className={museIconButton}
             >
-              <span className="flex min-w-0 items-center gap-2.5">
-                <Layers size={15} strokeWidth={1.65} className="shrink-0 opacity-85" />
-                <span className="truncate">资源库 (Library)</span>
-              </span>
-              {instances.length > 0 && (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--dcc-card)] px-1.5 py-[1px] font-mono-tabular text-[10px] text-[var(--dcc-connected)]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
-                  {instances.length}
-                </span>
-              )}
+              <Layers size={15} />
             </button>
             <button
               type="button"
@@ -3250,169 +3317,24 @@ function EngineeringSidebar({
                 const pidMatch = firstOnline?.name?.match(/\bpid\s+(\d+)\b/i);
                 openDccLiveViewportTab(
                   app,
-                  firstOnline ? `${firstOnline.name} 实时视口` : 'MAYA 实时视口',
+                  `${app.toUpperCase()} · ${nav.viewport}`,
                   pidMatch ? Number(pidMatch[1]) : undefined,
                 );
               }}
-              title="一键打开右侧实时视口"
-              aria-label="打开实时视口"
-              className="grid h-[34px] w-[30px] shrink-0 place-items-center rounded-[9px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.95]"
+              title={nav.viewport}
+              aria-label={nav.viewport}
+              className={museIconButton}
             >
-              <MonitorPlay size={14.5} strokeWidth={1.65} />
+              <MonitorPlay size={15} />
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setMoreNavOpen((v) => !v)}
-            aria-expanded={moreNavOpen}
-            className={`flex h-[34px] w-full items-center justify-between gap-2 rounded-[9px] px-2.5 text-[13px] transition-colors ${
-              moreNavOpen ||
-              railView === 'feed' ||
-              railView === 'plugins' ||
-              railView === 'memory' ||
-              railView === 'automations'
-                ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-            }`}
-          >
-            <span className="flex min-w-0 items-center gap-2.5">
-              <MoreHorizontal size={15} strokeWidth={1.65} className="shrink-0 opacity-85" />
-              <span className="truncate">更多</span>
-            </span>
-            <ChevronRight
-              size={11.5}
-              className={`shrink-0 text-[var(--dcc-muted)] transition-transform ${
-                moreNavOpen ? 'rotate-90' : ''
-              }`}
-            />
-          </button>
-
-          {moreNavOpen && (
-            <div
-              data-testid="engineering-more-nav-menu"
-              className="mt-0.5 space-y-0.5 rounded-[10px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] p-1 text-[12px]"
-            >
-              <button
-                type="button"
-                data-testid="sidebar-code-review-btn"
-                onClick={() => {
-                  setMoreNavOpen(false);
-                  openCodeReviewDiffTab();
-                }}
-                className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <FileDiff size={12.5} className="shrink-0" />
-                  <span className="truncate">变更 Diff</span>
-                </span>
-                {gitDiff && Array.isArray(gitDiff.files) && gitDiff.files.length > 0 && (
-                  <span className="inline-flex shrink-0 items-center gap-1 font-mono-tabular text-[10px]">
-                    <span className="text-[var(--dcc-connected)]">+{gitDiff.totalAdded}</span>
-                    <span className="text-[var(--dcc-failed)]">-{gitDiff.totalRemoved}</span>
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreNavOpen(false);
-                  closeExternalSession();
-                  setRailView('feed');
-                }}
-                className={`flex w-full items-center gap-2 rounded-[7px] px-2 py-1.5 text-left transition-colors ${
-                  railView === 'feed'
-                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                    : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                }`}
-              >
-                <Compass size={12.5} className="shrink-0" />
-                <span className="truncate">灵感动态</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreNavOpen(false);
-                  closeExternalSession();
-                  setRailView('plugins');
-                }}
-                className={`flex w-full items-center gap-2 rounded-[7px] px-2 py-1.5 text-left transition-colors ${
-                  railView === 'plugins'
-                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                    : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                }`}
-              >
-                <LayoutGrid size={12.5} className="shrink-0" />
-                <span className="truncate">扩展与插件</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreNavOpen(false);
-                  closeExternalSession();
-                  setRailView('memory');
-                }}
-                className={`flex w-full items-center gap-2 rounded-[7px] px-2 py-1.5 text-left transition-colors ${
-                  railView === 'memory'
-                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                    : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                }`}
-              >
-                <BookOpen size={12.5} className="shrink-0" />
-                <span className="truncate">互通记忆</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreNavOpen(false);
-                  closeExternalSession();
-                  setRailView('automations');
-                }}
-                className={`flex w-full items-center gap-2 rounded-[7px] px-2 py-1.5 text-left transition-colors ${
-                  railView === 'automations'
-                    ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                    : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                }`}
-              >
-                <CalendarClock size={12.5} className="shrink-0" />
-                <span className="truncate">日程与触发</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreNavOpen(false);
-                  setGoalsPanelOpen(true);
-                }}
-                className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <CircleDot size={12.5} className="shrink-0" />
-                  <span className="truncate">目标</span>
-                </span>
-                <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                  {ongoingGoalsCount}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMoreNavOpen(false);
-                  closeExternalSession();
-                  onOpenSettings();
-                }}
-                className="flex w-full items-center gap-2 rounded-[7px] px-2 py-1.5 text-left text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-              >
-                <Settings size={12.5} className="shrink-0" />
-                <span className="truncate">外观与偏好设置</span>
-              </button>
-            </div>
-          )}
-        </div>
+        </nav>
       </div>
 
       {/* Unified Orca Layout: Onboarding Checklist -> Bots (Top) -> Projects & Cross-App Threads (Bottom) */}
       <div
-        className="dcc-scroll-thin flex-1 space-y-3 overflow-y-auto px-2 pb-3 pt-1"
+        data-testid="studio-projects"
+        className="dcc-scroll-thin min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-2 pb-3 pt-1"
         onContextMenu={(e) => e.preventDefault()}
       >
         <SidebarOnboardingChecklistCard />
@@ -3422,6 +3344,7 @@ function EngineeringSidebar({
           <div className="flex items-center justify-between gap-1 px-2">
             <button
               type="button"
+              aria-expanded={!botsCollapsed}
               onClick={() => setBotsCollapsed((v) => !v)}
               className="flex min-w-0 items-center gap-1 text-[11px] font-medium tracking-[0.02em] text-[var(--dcc-muted)] hover:text-[var(--dcc-secondary)]"
             >
@@ -3617,7 +3540,7 @@ function EngineeringSidebar({
                           setRenamingProjectKey(group.key);
                           setProjectRenameDraft(group.label);
                         }}
-                        className="grid h-4 w-4 shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-0 transition-opacity hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover/proj:opacity-100"
+                        className="grid h-4 w-4 shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-0 transition-opacity hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover/proj:opacity-100 group-focus-within/proj:opacity-100"
                       >
                         <Pencil size={10} />
                       </button>
@@ -3669,6 +3592,8 @@ function EngineeringSidebar({
                           onFocus={() => prefetchThread(th.id)}
                           onMouseLeave={() => cancelPrefetchThread(th.id)}
                           onBlur={() => cancelPrefetchThread(th.id)}
+                          title={th.title}
+                          aria-current={active ? 'page' : undefined}
                           className="flex min-w-0 flex-1 items-center gap-2 text-left"
                         >
                           {statusGlyph === 'running' ? (
@@ -3714,7 +3639,7 @@ function EngineeringSidebar({
                                   ? `Worktree · ${th.worktreePath}`
                                   : '分支线程'
                               }
-                              className="inline-flex shrink-0 items-center text-[var(--dcc-link)] group-hover:hidden"
+                              className="inline-flex shrink-0 items-center text-[var(--dcc-link)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden"
                             >
                               <GitBranch size={11.5} />
                             </span>
@@ -3723,13 +3648,13 @@ function EngineeringSidebar({
                             <AlertCircle
                               size={13}
                               aria-label="需要关注或上次执行失败"
-                              className="shrink-0 text-[var(--dcc-failed)] group-hover:hidden"
+                              className="shrink-0 text-[var(--dcc-failed)]"
                             />
                           )}
                           {statusGlyph === 'branch-error' && (
                             <span
                               aria-label="分支线程失败"
-                              className="inline-flex shrink-0 items-center text-[var(--dcc-failed)] group-hover:hidden"
+                              className="inline-flex shrink-0 items-center text-[var(--dcc-failed)]"
                             >
                               <GitBranch size={12} />
                             </span>
@@ -3737,7 +3662,7 @@ function EngineeringSidebar({
                           {statusGlyph === 'branch-done' && (
                             <span
                               aria-label="分支线程已完成"
-                              className="inline-flex shrink-0 items-center gap-0.5 text-[var(--dcc-connected)] group-hover:hidden"
+                              className="inline-flex shrink-0 items-center gap-0.5 text-[var(--dcc-connected)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden"
                             >
                               <Check size={11.5} />
                             </span>
@@ -3746,17 +3671,17 @@ function EngineeringSidebar({
                             <Check
                               size={11.5}
                               aria-label="已完成"
-                              className="shrink-0 text-[var(--dcc-connected)] opacity-75 group-hover:hidden"
+                              className="shrink-0 text-[var(--dcc-connected)] opacity-75 group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden"
                             />
                           )}
                           {isLiveNow && (
-                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)] group-hover:hidden" />
+                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-connected)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden" />
                           )}
                           {!isLiveNow && isVoice && (
-                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-brand-cyan)] group-hover:hidden" />
+                            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-brand-cyan)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden" />
                           )}
                           {timeLabel && statusGlyph !== 'error' && (
-                            <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)] group-hover:hidden">
+                            <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)] group-hover:hidden group-focus-within:hidden [@media(pointer:coarse)]:hidden">
                               {timeLabel}
                             </span>
                           )}
@@ -3767,7 +3692,7 @@ function EngineeringSidebar({
                               void attachThreadRef(th.cuemeshSessionId, th.title);
                             }}
                             title="引用到当前对话"
-                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid"
+                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
                           >
                             <History size={11} />
                           </button>
@@ -3778,7 +3703,7 @@ function EngineeringSidebar({
                               togglePinThread(th.id);
                             }}
                             title={th.pinned ? '移出优先事项' : '置顶为优先事项'}
-                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid"
+                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
                           >
                             {th.pinned ? <PinOff size={11} /> : <Pin size={11} />}
                           </button>
@@ -3790,7 +3715,7 @@ function EngineeringSidebar({
                               setCtxMenu({ thread: th, x: rect.right - 180, y: rect.bottom + 4 });
                             }}
                             title="更多操作（重命名 / 归档 / 删除）"
-                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid"
+                            className="hidden h-5 w-5 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-card)] hover:text-[var(--dcc-text)] group-hover:grid group-focus-within:grid [@media(pointer:coarse)]:grid"
                           >
                             <MoreHorizontal size={11.5} />
                           </button>
@@ -3816,11 +3741,8 @@ function EngineeringSidebar({
         onDelete={(id) => void deleteThread(id)}
       />
 
-      {/* Orca-style Quiet Update Corner */}
-      <QuietUpdateCorner />
-
-      {/* Bottom Quiet Workspace Footer */}
-      {showGatewayStrip && (
+      {/* Keep updates accessible even when the device strip is disabled. */}
+      {!showGatewayStrip ? <div className="flex shrink-0 justify-end px-2"><QuietUpdateCorner /></div> : (
         <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-[var(--dcc-divider)] px-2.5 py-2">
           <button
             type="button"
@@ -3848,6 +3770,7 @@ function EngineeringSidebar({
           </button>
 
           <div className="flex shrink-0 items-center gap-0.5">
+            <QuietUpdateCorner />
             <button
               type="button"
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}

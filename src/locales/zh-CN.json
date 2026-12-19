@@ -1100,6 +1100,9 @@
       "tierDesktopClientDesc": "DCC Buddy（含 @auroraview/agent-ui）通过签名更新器在后台静默暂存，绝不打断会话。"
     },
     "updateCorner": {
+      "available": "有 {{count}} 项可用更新",
+      "settings": "更新设置",
+      "skip": "跳过本批提醒",
       "title": "DCC Buddy 生态更新",
       "nonDisruptiveHint": "更新期间你的终端与对话会话不会中断",
       "desktopRestartHint": "客户端本体更新需确认并重启，点击后将在安装前安全关闭会话",

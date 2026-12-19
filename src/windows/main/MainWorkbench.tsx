@@ -1005,15 +1005,14 @@ export default function MainWorkbench() {
     (railView === 'home' || railView === 'feed' || host.isEmbeddedDcc);
 
   // Adaptive Multi-Resolution Breakpoints:
-  // - Full-width studio workspaces (`work` Tasks/PRs/Issues & `files` Deliverable Library)
-  //   always use the slim 48px monochrome ActivityRail and hide the 260px Chat sidebar so
-  //   Linear/Orca lists, boards, and Muse galleries get ~96% horizontal breathing room.
+  // Collaboration owns its navigation. The library uses the activity rail.
   // - < 960px (`isCompactViewport`): Sidebars & Right Container slide over as crisp overlay drawers.
   // - 960px..1379px: 2-column split docks cleanly; if Agent Profile is also opened simultaneously, it overlays the right edge.
   // - >= 1380px: Full 3-column studio workspace with pixel-clamped bounds.
   const isFullWidthCanvasView = railView === 'work' || railView === 'files';
   const showIconRail =
-    !host.isEmbeddedDcc && (effectiveLayout.showIconRail || isFullWidthCanvasView);
+    !host.isEmbeddedDcc && railView !== 'work' &&
+    (effectiveLayout.showIconRail || isFullWidthCanvasView || (workspaceMode === 'studio' && sidebarCollapsed));
   const railWidthPx = showIconRail ? 48 : 0;
   const primarySidebarEligible =
     !host.isEmbeddedDcc &&
@@ -1101,7 +1100,7 @@ export default function MainWorkbench() {
   }, []);
 
   const compactRailFallbackPx =
-    !host.isEmbeddedDcc && sidebarCollapsed && !showIconRail && railView !== 'settings' && railView !== 'plugins'
+    !host.isEmbeddedDcc && sidebarCollapsed && !showIconRail && !isFullWidthCanvasView && railView !== 'settings' && railView !== 'plugins'
       ? workspaceMode === 'grok-bots'
         ? 56
         : 52
@@ -1330,7 +1329,7 @@ export default function MainWorkbench() {
           </nav>
         </header>
       ) : (
-        <CustomTitlebar />
+        <CustomTitlebar showUpdates={!showIconRail && (railView === 'plugins' || railView === 'settings' || Boolean(dccSetupTargetId))} />
       )}
 
       {dock && railView === 'home' && (
@@ -1352,7 +1351,7 @@ export default function MainWorkbench() {
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!host.isEmbeddedDcc && (
           <>
-            {showIconRail && <ActivityRail />}
+            {showIconRail && <ActivityRail showUpdates={isFullWidthCanvasView || railView === 'plugins' || railView === 'settings' || Boolean(dccSetupTargetId) || (sidebarCollapsed && workspaceMode !== 'grok-bots')} />}
             {isSidebarOverlay ? (
               <>
                 <div
@@ -1382,7 +1381,7 @@ export default function MainWorkbench() {
             {!showIconRail &&
               compactRailFallbackPx === 0 &&
               sidebarCollapsed &&
-              railView !== 'home' &&
+              railView !== 'home' && !isFullWidthCanvasView &&
               railView !== 'plugins' && (
               <button
                 type="button"
@@ -1411,7 +1410,7 @@ export default function MainWorkbench() {
             <CenterChatPane embedded={host.isEmbeddedDcc} submitMode={dock?.submitMode} bottomDock={dock?.policy.dock === 'bottom'} />
           )
         ) : railView === 'work' ? (
-          <WorkTrackersAndInboxView />
+          <WorkTrackersAndInboxView collaboration={!host.isEmbeddedDcc} />
         ) : railView === 'feed' ? (
           <FeedView />
         ) : railView === 'memory' ? (

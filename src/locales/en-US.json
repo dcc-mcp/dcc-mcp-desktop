@@ -1100,6 +1100,9 @@
       "tierDesktopClientDesc": "DCC Buddy (with bundled @auroraview/agent-ui) stages signed updates silently without interrupting sessions."
     },
     "updateCorner": {
+      "available": "{{count}} updates available",
+      "settings": "Update settings",
+      "skip": "Skip these reminders",
       "title": "DCC Buddy Updates",
       "nonDisruptiveHint": "Your terminals and chats stay uninterrupted during updates",
       "desktopRestartHint": "Desktop client update requires restart confirmation before closing active sessions",

@@ -1100,6 +1100,9 @@
       "tierDesktopClientDesc": "DCC Buddy（@auroraview/agent-ui 同梱）をセッション中断なしで署名検証・更新します。"
     },
     "updateCorner": {
+      "available": "{{count}} 件の更新があります",
+      "settings": "更新設定",
+      "skip": "今回の通知をスキップ",
       "title": "DCC Buddy 更新",
       "nonDisruptiveHint": "更新中も端末やチャットセッションは中断されません",
       "desktopRestartHint": "デスクトップ本体の更新には再起動の確認が必要です（実行中のセッションを終了します）",

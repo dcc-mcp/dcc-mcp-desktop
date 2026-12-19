@@ -45,7 +45,7 @@
   "windows/main/SpecialistAgentModals.tsx": 1,
   "windows/main/TitlebarAndRail.tsx": 1,
   "windows/main/TopologyView.tsx": 2,
-  "windows/main/WorkspaceModeSidebar.tsx": 14,
+  "windows/main/WorkspaceModeSidebar.tsx": 8,
   "windows/main/cuemesh/AgentOverview.css": 58,
   "windows/main/cuemesh/EnterpriseConnection.tsx": 1,
   "windows/main/cuemesh/Settings.tsx": 7,
