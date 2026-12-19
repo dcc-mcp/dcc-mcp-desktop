@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CURRENT_FRONTEND_SCHEMA_VERSION,
   MAX_STORAGE_BACKUPS,
+  compareSimpleSemver,
   runFrontendStorageMigrations,
   STORAGE_BACKUP_PREFIX,
   STORAGE_LEDGER_KEY,
@@ -200,14 +201,62 @@ describe('frontend cross-version storage migration engine', () => {
     expect(JSON.parse(storage.getItem(STORAGE_LEDGER_KEY)!).lastAppVersion).toBe('0.2.0');
   });
 
-  it('clears active workbench caches across patch upgrades without snapshotting them', () => {
+  it('orders prerelease identifiers before comparing saved and pending versions', () => {
+    const ordered = ['alpha', 'alpha.1', 'alpha.10', 'alpha.100000000000000000000',
+      'alpha.beta', 'beta', 'rc.9', 'rc.10'].map((pre) => `0.2.0-${pre}`);
+    ordered.push('0.2.0');
+    for (let i = 1; i < ordered.length; i++) {
+      expect(compareSimpleSemver(ordered[i - 1]!, ordered[i]!)).toBeLessThan(0);
+    }
+    const storage = createMemoryStorage({ dcc_desktop_update_channel: 'stable' });
+    runFrontendStorageMigrations(storage, '0.2.0-rc.9', 1);
+    expect(runFrontendStorageMigrations(storage, '0.2.0-rc.10', 2).upgradedAcrossVersions).toBe(true);
+    const before = storage.dump();
+    expect(runFrontendStorageMigrations(storage, '0.2.0-rc.9', 3).downgradeDetected).toBe(true);
+    expect(runFrontendStorageMigrations(storage, '0.2.0-rc.10+build', 4).downgradeDetected).toBe(false);
+    expect(storage.dump()).toEqual(before);
+    const pending = createMemoryStorage({
+      [STORAGE_LEDGER_KEY]: JSON.stringify({
+        schemaVersion: 2, lastAppVersion: '0.2.0-rc.8', pendingAppVersion: '0.2.0-rc.10',
+      }),
+    });
+    expect(runFrontendStorageMigrations(pending, '0.2.0-rc.9').downgradeDetected).toBe(true);
+    expect(runFrontendStorageMigrations(pending, '0.2.0-rc.11').downgradeDetected).toBe(false);
+  });
+
+  it('protects an interrupted checkpoint from schema-only readers and resumes pruning on retry', () => {
+    const storage = createMemoryStorage({ dcc_desktop_workbench_mode: 'gateway' });
+    for (let i = 1; i <= MAX_STORAGE_BACKUPS; i++) {
+      runFrontendStorageMigrations(storage, `0.1.${i}`, i);
+    }
+    const remove = storage.removeItem;
+    storage.removeItem = (key) => {
+      if (key.startsWith(STORAGE_BACKUP_PREFIX)) throw new Error('interrupted rotation');
+      remove(key);
+    };
+    expect(() => runFrontendStorageMigrations(storage, '0.2.0', 4)).toThrow('interrupted rotation');
+    const checkpoint = JSON.parse(storage.getItem(STORAGE_LEDGER_KEY)!);
+    // The pre-checkpoint reader skips writes only for a newer schema with a version string.
+    expect(checkpoint.schemaVersion).toBeGreaterThan(3);
+    expect(typeof checkpoint.lastAppVersion).toBe('string');
+    expect(checkpoint.pendingAppVersion).toBe('0.2.0');
+    storage.removeItem = remove;
+    const retry = runFrontendStorageMigrations(storage, '0.2.0', 5);
+    expect(retry.backupKey).toBe(checkpoint.lastBackupKey);
+    expect(Object.keys(storage.dump()).filter(k => k.startsWith(STORAGE_BACKUP_PREFIX)))
+      .toHaveLength(MAX_STORAGE_BACKUPS);
+    expect(JSON.parse(storage.getItem(STORAGE_LEDGER_KEY)!).schemaVersion).toBe(CURRENT_FRONTEND_SCHEMA_VERSION);
+  });
+
+  it('clears rebuildable caches while keeping local run history across patch upgrades', () => {
     const storage = createMemoryStorage({ dcc_buddy_workbench_prefs_v2: '{"theme":"dark"}' });
     runFrontendStorageMigrations(storage, '0.1.10');
     storage.setItem('dcc_buddy_bootstrap_cache_v1', 'stale');
-    storage.setItem('dcc_buddy_run_traces_v1', 'stale');
+    const trace = JSON.stringify({ run: { steps: ['render'], modelUsed: 'local', thoughtDurationSec: '12' } });
+    storage.setItem('dcc_buddy_run_traces_v1', trace);
     const report = runFrontendStorageMigrations(storage, '0.1.14');
     expect(storage.getItem('dcc_buddy_bootstrap_cache_v1')).toBeNull();
-    expect(storage.getItem('dcc_buddy_run_traces_v1')).toBeNull();
+    expect(storage.getItem('dcc_buddy_run_traces_v1')).toBe(trace);
     expect(JSON.parse(storage.getItem(report.backupKey!)!).snapshot).toEqual({
       dcc_buddy_workbench_prefs_v2: '{"theme":"dark"}',
     });

@@ -69,18 +69,20 @@ const revealMainWindow = (failed = false) => {
     });
 };
 
-const reportStartupFailure = (error: unknown) => {
+const reportStartupFailure = (error: unknown, text = 'Startup failed. Please reopen DCC Buddy.') => {
   console.error('Desktop startup failed', error);
   const message = document.getElementById('desktop-startup');
-  if (message) message.textContent = 'Startup failed. Please reopen DCC Buddy.';
+  if (message) message.textContent = text;
   revealMainWindow(true);
 };
 
 function prepareStorage(): boolean {
+  let reason: 'storageFailure' | 'newerProfile' = 'storageFailure';
   try {
     const storage = window.localStorage;
     const report = runFrontendStorageMigrations(storage, appVersion);
     if (!storage || report.downgradeDetected) {
+      if (report.downgradeDetected) reason = 'newerProfile';
       throw new Error(report.warnings.join(' '));
     }
     return true;
@@ -88,7 +90,12 @@ function prepareStorage(): boolean {
     if (new URLSearchParams(window.location.search).get('window') === 'pet') {
       console.error('Pet storage initialization failed', error);
     } else {
-      reportStartupFailure(error);
+      // Localization reads the saved language but does not hydrate workspace stores.
+      void import('./i18n')
+        .then(({ default: i18n }) => reportStartupFailure(error, i18n.t(`lifecycle.${reason}`)))
+        .catch(() => reportStartupFailure(error, reason === 'newerProfile'
+          ? 'Open this profile with a newer version of DCC Buddy.'
+          : 'Keep this profile. Check storage access and free space, then retry.'));
     }
     return false;
   }
