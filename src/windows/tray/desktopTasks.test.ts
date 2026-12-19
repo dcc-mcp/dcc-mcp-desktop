@@ -36,7 +36,7 @@ describe('desktop task dispatch', () => {
     const result = await submitTask(owner, target, '检查法线', () => true);
     expect(result).toMatchObject(job);
     expect(vi.mocked(invoke).mock.calls.map(([name]) => name)).toEqual([
-      'cuemesh_discover', 'desktop_task_validate', 'desktop_task_validate',
+      'desktop_task_validate', 'desktop_task_validate',
     ]);
     expect(vi.mocked(read).mock.calls.map(([, op]) => op.kind)).toEqual(['agent_skills', 'create_session', 'create_run']);
     const body = vi.mocked(read).mock.calls[2][1];
@@ -48,7 +48,7 @@ describe('desktop task dispatch', () => {
 
   it('does not submit after an HWND replacement or agent switch', async () => {
     vi.mocked(read).mockResolvedValueOnce(skillCatalog).mockResolvedValueOnce(newSession);
-    vi.mocked(invoke).mockResolvedValueOnce({ base_url: owner.origin }).mockResolvedValueOnce(target)
+    vi.mocked(invoke).mockResolvedValueOnce(target)
       .mockResolvedValueOnce({ ...target, hwnd: 1000 });
     await expect(submitTask(owner, target, 'test', () => true)).rejects.toThrow();
     expect(read).toHaveBeenCalledTimes(2);
@@ -84,8 +84,7 @@ describe('desktop task dispatch', () => {
   });
 
   it('fails closed on a switched local gateway', async () => {
-    vi.mocked(invoke).mockResolvedValueOnce({ base_url: 'http://localhost:8274' });
-    await expect(checkTask(job, true)).rejects.toThrow();
+    await expect(checkTask({ ...job, owner: { ...owner, origin: 'http://example.com:7474' } }, true)).rejects.toThrow();
     expect(read).not.toHaveBeenCalled();
   });
 });

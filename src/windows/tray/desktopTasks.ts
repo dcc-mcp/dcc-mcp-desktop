@@ -42,10 +42,10 @@ export function listTargets() {
 // Use the same Tauri bridge as the workbench. Only the native host resolves
 // credentials for a managed loopback service. Never copy a token into the tray.
 async function connection(owner: TaskOwner): Promise<Connection> {
-  const service = await invoke<{ base_url: string } | null>('cuemesh_discover');
-  if (!service || !localOrigin(owner.origin) || localOrigin(service.base_url) !== owner.origin) {
-    throw new Error('本机工作区已变化，请刷新后重试。');
-  }
+  // The main workbench uses this same native bridge. The Tauri command resolves
+  // managed loopback credentials, so rediscovering the endpoint on every poll
+  // creates a needless race with startup and gateway restarts.
+  if (!localOrigin(owner.origin)) throw new Error('本机工作区已变化，请刷新后重试。');
   return { baseUrl: owner.origin, token: '' };
 }
 

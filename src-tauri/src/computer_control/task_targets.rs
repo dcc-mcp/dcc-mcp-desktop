@@ -275,24 +275,26 @@ pub(super) fn supplemental_pids(
     windows: &[Value],
     own_pid: u32,
 ) -> std::collections::HashSet<u32> {
-    let running_pathless: HashMap<u32, &str> = apps
-        .iter()
-        .filter_map(|app| {
-            if app["running"] != true || app["launch_path"].is_string() {
-                return None;
-            }
-            let pid = u32::try_from(app["pid"].as_u64()?).ok()?;
-            if pid == 0 || pid == own_pid {
-                return None;
-            }
-            let name = app["name"].as_str()?.trim();
-            let grant = settings.allowed_apps.iter().find(|grant| {
-                grant.path.is_none() && grant.name.trim().eq_ignore_ascii_case(name)
-            })?;
-            browser_allowed(settings, name, app["is_browser"] == true)
-                .then_some((pid, grant.name.trim()))
-        })
-        .collect();
+    let running_pathless: HashMap<u32, &str> =
+        apps.iter()
+            .filter_map(|app| {
+                if app["running"] != true || app["launch_path"].is_string() {
+                    return None;
+                }
+                let pid = u32::try_from(app["pid"].as_u64()?).ok()?;
+                if pid == 0 || pid == own_pid {
+                    return None;
+                }
+                let name = app["name"].as_str()?.trim();
+                if settings.allowed_apps.iter().any(|grant| {
+                    grant.path.is_some() && grant.name.trim().eq_ignore_ascii_case(name)
+                }) || !browser_allowed(settings, name, app["is_browser"] == true)
+                {
+                    return None;
+                }
+                Some((pid, name))
+            })
+            .collect();
     windows
         .iter()
         .filter_map(|window| {
