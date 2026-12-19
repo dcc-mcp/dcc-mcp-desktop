@@ -5,12 +5,18 @@
 
 import { create } from 'zustand';
 import {
+  CueMeshLiveError,
   deleteCueMeshLiveSession,
   getCueMeshLiveConfig,
+  interruptCueMeshLiveSession,
   postCueMeshLiveUtterance,
   startCueMeshLiveSession,
   subscribeCueMeshLiveEvents,
   updateCueMeshLiveSession,
+  type CueMeshLiveEvent,
+  type CueMeshLiveInterruptResponse,
+  type CueMeshLiveUtteranceResponse,
+  type LiveCallConnection,
 } from '../api/liveCallClient';
 import {
   dialVoiceCall,
@@ -35,6 +41,7 @@ import {
 } from '@dcc-mcp/live-call/ringback';
 import { describeLiveCallError } from '@dcc-mcp/live-call';
 import type { LiveCallPhase } from '@dcc-mcp/live-call/types';
+import i18n from '../i18n';
 import { playUiSound } from '../lib/uiSounds';
 import { classifyTurnFailure, isDraftThreadId } from '../lib/threadLifecycle';
 import { logTelemetry } from '../lib/telemetryLogger';
@@ -54,6 +61,7 @@ export interface LiveCallTransportHooks {
   getLiveConfig?: typeof getCueMeshLiveConfig;
   startLiveSession?: typeof startCueMeshLiveSession;
   updateLiveSession?: typeof updateCueMeshLiveSession;
+  interruptLiveSession?: typeof interruptCueMeshLiveSession;
   deleteLiveSession?: typeof deleteCueMeshLiveSession;
   postLiveUtterance?: typeof postCueMeshLiveUtterance;
   subscribeLiveEvents?: typeof subscribeCueMeshLiveEvents;
@@ -74,6 +82,7 @@ function resolveLiveClient() {
     getConfig: transportHooks?.getLiveConfig ?? getCueMeshLiveConfig,
     startSession: transportHooks?.startLiveSession ?? startCueMeshLiveSession,
     updateSession: transportHooks?.updateLiveSession ?? updateCueMeshLiveSession,
+    interruptSession: transportHooks?.interruptLiveSession ?? interruptCueMeshLiveSession,
     deleteSession: transportHooks?.deleteLiveSession ?? deleteCueMeshLiveSession,
     postUtterance: transportHooks?.postLiveUtterance ?? postCueMeshLiveUtterance,
     subscribeEvents: transportHooks?.subscribeLiveEvents ?? subscribeCueMeshLiveEvents,
@@ -132,6 +141,8 @@ let sessionSyncToken = 0;
 // ack can never overwrite a newer confirmation.
 let confirmedSessionSyncToken = 0;
 let activeCallId: string | null = null;
+let activeConnection: LiveCallConnection | string | undefined;
+let activeTurns: ReturnType<typeof createLiveTurns> | null = null;
 let activeEventsStop: (() => void) | null = null;
 let utteranceTimer: number | null = null;
 let elapsedTimer: number | null = null;
@@ -159,6 +170,29 @@ function stopElapsedTimer() {
   if (elapsedTimer !== null && typeof window !== 'undefined') {
     window.clearInterval(elapsedTimer);
     elapsedTimer = null;
+  }
+}
+
+function stopLiveEvents() {
+  activeTurns = null;
+  activeEventsStop?.();
+  activeEventsStop = null;
+}
+
+function releaseCallMedia() {
+  activeConnection = undefined;
+  stopLiveEvents();
+  if (utteranceTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(utteranceTimer);
+    utteranceTimer = null;
+  }
+  stopElapsedTimer();
+  activeDial?.close();
+  activeDial = null;
+  ringback?.stop();
+  if (persistentAudio) {
+    persistentAudio.srcObject = null;
+    persistentAudio.muted = false;
   }
 }
 
@@ -208,8 +242,23 @@ export interface LiveCallTranscriptTurn {
   timestamp: number;
 }
 
+export type LiveInterruptStatus =
+  | 'ready' | 'pending' | 'stopped' | 'empty'
+  | 'unsupported' | 'expired' | 'denied' | 'changed' | 'unconfirmed';
+
+function interruptFailure(cause: unknown): LiveInterruptStatus {
+  if (cause instanceof CueMeshLiveError) {
+    if (cause.status === 401 || cause.status === 403) return 'denied';
+    if (cause.code === 'interrupt_unsupported') return 'unsupported';
+    if (cause.code === 'runtime_changed') return 'changed';
+    if ((cause.status === 404 && cause.code === 'not_found') || cause.status === 410) return 'expired';
+  }
+  return 'unconfirmed';
+}
+
 interface LiveCallStoreState {
   phase: LiveCallPhase;
+  interruptStatus: LiveInterruptStatus;
   activeSessionId: string | null;
   activeEnvironmentLabel: string | null;
   activeProjectDir: string | null;
@@ -235,6 +284,8 @@ interface LiveCallStoreState {
   toggleCall: (options?: StartCallOptions) => Promise<void>;
   syncRunOptions: (options: LiveCallRunOptionsSync) => Promise<void>;
   syncEnvironmentContext: (env: LiveCallEnvironmentSync) => Promise<void>;
+  /** Interrupt this call only. Explicit workbench run IDs still use cancelLaneRun. */
+  interruptTurn: () => Promise<CueMeshLiveInterruptResponse | null>;
   hangUp: () => Promise<void>;
   toggleMute: () => void;
   toggleSpeakerMute: () => void;
@@ -318,10 +369,183 @@ function finalizeAssistantTranscriptTurn(fullText: string) {
   });
 }
 
+// If completion won the race with cancellation, preserve the result in the
+// transcript without taking over the new turn's caption, speech or status.
+function keepPreviousReply(partialId: string | undefined, text: string) {
+  if (!text.trim()) return;
+  useLiveCallStore.setState(({ transcriptTurns }) => {
+    const turns = [...transcriptTurns];
+    const index = turns.findIndex((turn) => turn.id === partialId);
+    if (index >= 0) {
+      turns[index] = { ...turns[index], text, streaming: false };
+    } else {
+      const position = turns.at(-1)?.streaming ? turns.length - 1 : turns.length;
+      turns.splice(position, 0, {
+        id: makeTurnId('a'), role: 'assistant', text, streaming: false, timestamp: Date.now(),
+      });
+    }
+    return { transcriptTurns: turns.slice(-MAX_TRANSCRIPT_TURNS) };
+  });
+}
+
+// One controller per negotiated call. Acknowledgements and SSE can arrive in either order.
+function createLiveTurns(callId: string, connection?: LiveCallConnection | string) {
+  let foreground: string | null = null;
+  let utteranceRevision = 0;
+  let pending: { runId: string | null; result: Promise<CueMeshLiveInterruptResponse | null> } | null = null;
+  type PastTurn = 'interrupted' | 'done' | { partialId?: string };
+  const past = new Map<string, PastTurn>();
+
+  function remember(runId: string, state: PastTurn) {
+    past.set(runId, state);
+    if (past.size > MAX_TRANSCRIPT_TURNS) past.delete(past.keys().next().value!);
+  }
+
+  function rearm() {
+    if (foreground && past.get(foreground) === 'interrupted') {
+      // A new utterance may arrive even before its run ID or the old terminal reply.
+      remember(foreground, 'done');
+      foreground = null;
+    }
+    const { interruptStatus } = useLiveCallStore.getState();
+    if (interruptStatus === 'stopped' || interruptStatus === 'empty' || interruptStatus === 'unconfirmed') {
+      useLiveCallStore.setState({ interruptStatus: 'ready' });
+    }
+  }
+
+  function beginUtterance() {
+    rearm();
+    const revision = ++utteranceRevision;
+    return () => activeTurns === turns && revision === utteranceRevision;
+  }
+
+  function spokenStop({ accepted, interrupted: confirmed, cancelledRunId }: CueMeshLiveUtteranceResponse) {
+    if (confirmed === undefined && cancelledRunId == null) return;
+    // Older services return the cancelled ID without a separate interrupted flag.
+    if (accepted === true && (confirmed === true || confirmed === undefined) &&
+        typeof cancelledRunId === 'string' && cancelledRunId.trim()) {
+      interrupted(cancelledRunId);
+    } else if (!pending) {
+      const empty = accepted === true && confirmed === false && cancelledRunId === null;
+      useLiveCallStore.setState({
+        interruptStatus: empty ? 'empty' : 'unconfirmed',
+        ...(!foreground && { phase: 'live' as const, progressLabel: '' }),
+      });
+    }
+  }
+
+  function interrupted(runId: string, done = false) {
+    if (!runId.trim()) return false;
+    if (pending?.runId === runId && foreground !== runId) {
+      pending = null;
+      useLiveCallStore.setState({ interruptStatus: 'ready' });
+    }
+    const previous = past.get(runId);
+    if (typeof previous === 'object') {
+      remember(runId, 'done');
+      return false;
+    }
+    if (previous === 'done' || (previous && !done)) return false;
+    const background = foreground && foreground !== runId;
+    remember(runId, done || background ? 'done' : 'interrupted');
+    if (background) return false;
+    // The event stream can confirm the stop before HTTP completes. Free the next
+    // turn immediately and ignore any subsequent failure of the old request.
+    pending = null;
+    // A confirmed stop supersedes a lost or delayed transcript POST response.
+    if (!previous) {
+      utteranceRevision++;
+      finalizeAssistantTranscriptTurn('');
+    }
+    foreground = done ? null : runId;
+    captionBuffer = '';
+    useLiveCallStore.setState({ phase: 'live', progressLabel: '', interruptStatus: 'stopped' });
+    return true;
+  }
+
+  function accept({ event, data }: CueMeshLiveEvent) {
+    const runId = typeof data.runId === 'string' ? data.runId : '';
+    if (event === 'live.interrupted') {
+      if (runId) interrupted(runId);
+      return false;
+    }
+    if (event === 'live.reply.done' && data.cancelled === true) {
+      return !!runId && interrupted(runId, true);
+    }
+    if (!runId) return true;
+    const previous = past.get(runId);
+    if (previous) {
+      if (typeof previous === 'object' && event === 'live.reply.done' && !data.statusSnapshot) {
+        remember(runId, 'done');
+        if (data.failed !== true && typeof data.text === 'string') keepPreviousReply(previous.partialId, data.text);
+      }
+      return false;
+    }
+    if (event === 'live.run.progress' || event === 'live.run.milestone' ||
+        event === 'live.reply.delta' || event === 'live.approval.requested') {
+      if (foreground !== runId) rearm();
+      if (foreground && pending?.runId === foreground && foreground !== runId) {
+        // A later turn has taken over before the old interrupt was confirmed.
+        const last = useLiveCallStore.getState().transcriptTurns.at(-1);
+        remember(foreground, { partialId: last?.streaming ? last.id : undefined });
+        captionBuffer = '';
+        finalizeAssistantTranscriptTurn('');
+      }
+      foreground = runId;
+    } else if (event === 'live.reply.done' && !data.statusSnapshot) {
+      remember(runId, 'done');
+      if (foreground && foreground !== runId) return false;
+      foreground = null;
+      if (!pending) rearm();
+    }
+    return true;
+  }
+
+  function interrupt(): Promise<CueMeshLiveInterruptResponse | null> {
+    // A second gesture for a different turn must never inherit the first turn's result.
+    if (pending) return pending.runId === foreground ? pending.result : Promise.resolve(null);
+    if (useLiveCallStore.getState().interruptStatus === 'stopped') return Promise.resolve(null);
+
+    function takeRequest(confirmedRunId?: string | null) {
+      if (activeTurns !== turns || pending?.result !== result) return false;
+      const current = pending.runId === foreground ||
+        (pending.runId === null && confirmedRunId === foreground);
+      pending = null;
+      if (!current) useLiveCallStore.setState({ interruptStatus: 'ready' });
+      return current;
+    }
+
+    const result = resolveLiveClient().interruptSession(callId, connection).then(
+      (ack) => {
+        if (!takeRequest(ack.runId)) return null;
+        if (!ack.interrupted) {
+          useLiveCallStore.setState({ interruptStatus: 'empty' });
+        } else if (!interrupted(ack.runId)) {
+          useLiveCallStore.setState({ interruptStatus: 'ready' });
+        }
+        return ack;
+      },
+      (cause) => {
+        if (!takeRequest()) return null;
+        useLiveCallStore.setState({ interruptStatus: interruptFailure(cause) });
+        throw cause;
+      },
+    );
+    pending = { runId: foreground, result };
+    useLiveCallStore.setState({ interruptStatus: 'pending' });
+    return result;
+  }
+
+  const turns = { connection, accept, beginUtterance, interrupt, spokenStop };
+  return turns;
+}
+
 function submitUtterance(rawText: string) {
   const text = rawText.trim();
   const callId = activeCallId;
-  if (!text || !callId) return;
+  const turns = activeTurns;
+  if (!text || !callId || !turns) return;
+  const isCurrent = turns.beginUtterance();
   heardBuffer = '';
   appendUserTranscriptTurn(text);
   useLiveCallStore.setState((s) => ({
@@ -339,16 +563,22 @@ function submitUtterance(rawText: string) {
     model: targetOpts.model,
     effort: targetOpts.effort,
     permissionMode: targetOpts.permissionMode,
-  }).catch((cause) => {
-    useLiveCallStore.setState({
-      phase: 'error',
-      caption: describeLiveCallError(cause),
-    });
+  }, turns.connection).then((ack) => {
+    // Spoken stop is already handled by CueMesh. A second interrupt could hit the next turn.
+    if (isCurrent()) turns.spokenStop(ack);
+  }).catch(() => {
+    if (!isCurrent()) return;
+    // A lost POST response does not end the call. A replayed event can still confirm it.
+    useLiveCallStore.setState((state) => ({
+      phase: state.progressLabel ? state.phase : 'live',
+      caption: i18n.t('liveCall.utteranceFailed'),
+    }));
   });
 }
 
 export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   phase: 'idle',
+  interruptStatus: 'ready',
   activeSessionId: null,
   activeEnvironmentLabel: null,
   activeProjectDir: null,
@@ -419,7 +649,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
             model: targetOpts.model ?? 'default',
             effort: targetOpts.effort,
             permissionMode: targetOpts.permissionMode,
-          });
+          }, activeConnection);
           if (activeCallId !== callId) break;
           confirmedOptionsRevision = Math.max(confirmedOptionsRevision, targetRev);
           const resolvedModel =
@@ -537,7 +767,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       const ack = await resolveLiveClient().updateSession(callId, {
         sessionId: nextSessionId,
         context: contextParts.join(' · ') || undefined,
-      });
+      }, activeConnection);
       // Ignore acks for ended calls and stale acks that cannot improve on the
       // last committed confirmation. A newer PATCH failing must not erase an
       // earlier successful confirmation for the same call.
@@ -559,6 +789,11 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     }
   },
 
+  interruptTurn: () => {
+    if (!activeTurns || !['live', 'thinking'].includes(get().phase)) return Promise.resolve(null);
+    return activeTurns.interrupt();
+  },
+
   hangUp: async () => {
     // Invalidate any in-flight start. Resources that arrive after cancellation
     // are closed by toggleCall's cancellation checks instead of opening a call
@@ -569,18 +804,9 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       action: 'live.hangup',
       meta: { callId: activeCallId, elapsedSec: get().elapsedSec },
     });
-    if (utteranceTimer !== null && typeof window !== 'undefined') {
-      window.clearTimeout(utteranceTimer);
-      utteranceTimer = null;
-    }
-    stopElapsedTimer();
-    activeEventsStop?.();
-    activeEventsStop = null;
-    if (activeDial) {
-      activeDial.sendEvent(closeCallEvent());
-      activeDial.close();
-      activeDial = null;
-    }
+    activeDial?.sendEvent(closeCallEvent());
+    const connection = activeConnection;
+    releaseCallMedia();
     const callId = activeCallId;
     activeCallId = null;
     desiredRunOptions = { ...EMPTY_RUN_OPTIONS };
@@ -590,16 +816,12 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     optionsSyncInFlight = false;
     sessionSyncToken = 0;
     confirmedSessionSyncToken = 0;
-    ringback?.stop();
     playUiSound('call-end');
-    if (persistentAudio) {
-      persistentAudio.srcObject = null;
-      persistentAudio.muted = false;
-    }
     heardBuffer = '';
     captionBuffer = '';
     set({
       phase: 'idle',
+      interruptStatus: 'ready',
       activeSessionId: null,
       activeEnvironmentLabel: null,
       activeProjectDir: null,
@@ -619,7 +841,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       elapsedSec: 0,
     });
     if (callId) {
-      await resolveLiveClient().deleteSession(callId);
+      await resolveLiveClient().deleteSession(callId, connection);
     }
   },
 
@@ -650,6 +872,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     stopElapsedTimer();
     set({
       phase: 'connecting',
+      interruptStatus: 'ready',
       heard: '',
       caption: '',
       transcriptTurns: [],
@@ -676,6 +899,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           void el.play().catch(() => undefined);
         },
         onRealtimeEvent: (event) => {
+          if (cancelled() || (activeCallId && !activeTurns)) return;
           console.debug('[live-call] frame', event);
           const mapped = mapRealtimeEvent(event);
           if (!mapped) return;
@@ -711,30 +935,35 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
             return;
           }
           if (mapped.kind === 'closed') {
+            stopLiveEvents();
             ringback?.stop();
             stopElapsedTimer();
-            set({ phase: 'ended' });
+            set({ phase: 'ended', interruptStatus: 'ready' });
             return;
           }
           if (mapped.kind === 'error') {
+            stopLiveEvents();
             ringback?.stop();
             stopElapsedTimer();
-            set({ phase: 'error', caption: mapped.message });
+            set({ phase: 'error', interruptStatus: 'ready', caption: mapped.message });
           }
         },
         onConnectionState: (state) => {
+          if (cancelled() || (activeCallId && !activeTurns)) return;
           if (state === 'connected') {
             ringback?.stop();
             startElapsedTimer();
             set({ phase: 'live' });
           } else if (state === 'failed') {
+            stopLiveEvents();
             ringback?.stop();
             stopElapsedTimer();
-            set({ phase: 'error' });
+            set({ phase: 'error', interruptStatus: 'ready' });
           } else if (state === 'closed') {
+            stopLiveEvents();
             ringback?.stop();
             stopElapsedTimer();
-            set({ phase: 'ended' });
+            set({ phase: 'ended', interruptStatus: 'ready' });
           }
         },
       });
@@ -786,12 +1015,15 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       if (cancelled()) {
         // A backend session was created after cancellation; release it so it
         // does not linger. Hang-up already cleared local state.
-        if (started?.callId) void resolveLiveClient().deleteSession(started.callId);
+        if (started?.callId) void resolveLiveClient().deleteSession(started.callId, started.connection ?? started.origin);
         dialed.close();
         return;
       }
 
       activeCallId = started.callId;
+      activeConnection = started.connection ?? started.origin;
+      const turns = createLiveTurns(started.callId, activeConnection);
+      activeTurns = turns;
       const resolvedModel = started.model ?? effectiveModel;
       const resolvedLabel =
         requestedLabel && resolvedModel === effectiveModel ? requestedLabel : resolvedModel;
@@ -851,13 +1083,25 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         }
       };
 
+      const endFromService = () => {
+        // The service already closed the call. Release local resources without a second DELETE.
+        callStartToken++;
+        releaseCallMedia();
+        activeCallId = null;
+        set({
+          phase: 'ended', interruptStatus: 'ready', audioStream: null, muted: false, speakerMuted: false,
+          activeSessionId: null, activeModel: null, activeModelLabel: null, progressLabel: '',
+        });
+      };
+
       activeEventsStop = resolveLiveClient().subscribeEvents(started.callId, (ev) => {
+        if (activeTurns !== turns || !turns.accept(ev)) return;
         if (ev.event === 'live.run.progress') {
           const tool = typeof ev.data.tool === 'string' ? ev.data.tool : '';
           const status = typeof ev.data.status === 'string' ? ev.data.status : '';
           const detail = typeof ev.data.detail === 'string' ? ev.data.detail : '';
           const label = detail || (tool ? `${status === 'completed' ? 'Done' : 'Running'} ${tool}` : '');
-          if (label) {
+          if (label || ev.data.stage === 'started') {
             set({ phase: 'thinking', progressLabel: label });
           }
         } else if (ev.event === 'live.run.milestone') {
@@ -924,7 +1168,10 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           const failed = ev.data.failed === true;
           set({ phase: 'live', progressLabel: '' });
           if (text) {
-            if (failed) {
+            if (ev.data.cancelled === true) {
+              set({ caption: text.slice(-240) });
+              finalizeAssistantTranscriptTurn(text);
+            } else if (failed) {
               const classified = classifyTurnFailure(text);
               const friendly = `${classified.defaultTitle}: ${classified.rawDetail.slice(0, 140)}`;
               captionBuffer = friendly.slice(-240);
@@ -977,16 +1224,20 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
             activeEffort: updatedAck.effort,
           });
         } else if (ev.event === 'live.closed') {
-          ringback?.stop();
-          stopElapsedTimer();
-          set({
-            phase: 'ended',
-            activeSessionId: null,
-            activeModel: null,
-            activeModelLabel: null,
-            progressLabel: '',
-          });
+          endFromService();
         }
+      }, {
+        origin: started.origin,
+        connection: started.connection,
+        onError: (cause) => {
+          if (activeTurns !== turns) return;
+          if (cause instanceof CueMeshLiveError &&
+              (cause.status === 404 || cause.status === 410 || cause.code === 'runtime_changed')) {
+            endFromService();
+          } else {
+            set({ caption: i18n.t('liveCall.channelNotOpen') });
+          }
+        },
       });
 
       if (typeof window !== 'undefined' && options.channelNotOpenMessage) {
@@ -997,13 +1248,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
         }, 6000);
       }
     } catch (error) {
-      activeEventsStop?.();
-      activeEventsStop = null;
-      activeDial?.close();
-      activeDial = null;
+      releaseCallMedia();
       activeCallId = null;
-      ringback?.stop();
-      stopElapsedTimer();
       set({
         audioStream: null,
         provider: null,

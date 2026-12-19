@@ -334,6 +334,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const dictationRef = useRef<DictationSession | null>(null);
   const {
     phase: livePhase,
+    interruptStatus: liveInterruptStatus,
+    interruptTurn: interruptLiveTurn,
     muted: liveMuted,
     speakerMuted: liveSpeakerMuted,
     expanded: liveExpanded,
@@ -1445,6 +1447,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
         <LiveCallBar
           phase={livePhase}
+          interruptStatus={liveInterruptStatus}
+          onInterrupt={interruptLiveTurn}
           muted={liveMuted}
           speakerMuted={liveSpeakerMuted}
           expanded={liveExpanded}
