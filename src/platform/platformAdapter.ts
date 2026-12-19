@@ -24,6 +24,41 @@ export interface PlatformCapabilities {
 }
 
 const DEV_PREVIEW_PORTS = new Set(['1420', '4173', '5173']);
+const DEFAULT_CUEMESH_ORIGIN = 'http://127.0.0.1:7474';
+// Both IPv4 and IPv6 loopback are valid local origins. A shared CueMesh
+// service may publish a wildcard/IPv6 bind that is only reachable via [::1].
+const LOOPBACK_ORIGIN_RE = /^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9]\d{0,4})$/;
+let desktopCueMeshOrigin = DEFAULT_CUEMESH_ORIGIN;
+
+export function parseLoopbackOriginPort(origin: string): number | null {
+  const match = LOOPBACK_ORIGIN_RE.exec(origin);
+  if (!match) return null;
+  const port = Number(match[1]);
+  return port >= 1 && port <= 65535 ? port : null;
+}
+
+export function setDesktopCueMeshOrigin(origin: string): boolean {
+  if (parseLoopbackOriginPort(origin) === null) return false;
+  desktopCueMeshOrigin = origin;
+  return true;
+}
+
+/** Whether `origin` is a loopback CueMesh origin on exactly `port`. */
+export function isLoopbackOriginForPort(origin: string, port: number): boolean {
+  return parseLoopbackOriginPort(origin) === port;
+}
+
+export function usesManagedCueMeshOrigin(origin: string): boolean {
+  if (!isTauriShell() || origin !== desktopCueMeshOrigin) return false;
+  try {
+    // A user-selected connection remains pinned even when the two ports happen to match.
+    if (new URLSearchParams(window.location.search).get('cuemesh')) return false;
+    const saved = window.localStorage.getItem('cuemesh_base_url')?.trim().replace(/\/+$/, '');
+    return !saved || saved === DEFAULT_CUEMESH_ORIGIN;
+  } catch {
+    return true;
+  }
+}
 
 export function isTauriShell(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -52,11 +87,11 @@ export function extractCloudRelayNodePrefix(pathname: string): string | null {
  *    `window.location.origin` so single-port routing & `HttpOnly` session cookies work.
  * 3. When previewing via Vite dev/preview (`:1420` / `:4173`) over a LAN IP
  *    (e.g. `http://192.168.1.20:4173`), target `http://192.168.1.20:7474`.
- * 4. Desktop Tauri & local dev fallback: `http://127.0.0.1:7474`.
+ * 4. Desktop uses its configured native listener. Local development defaults to port 7474.
  */
 export function resolveCueMeshOrigin(): string {
   if (typeof window === 'undefined') {
-    return 'http://127.0.0.1:7474';
+    return DEFAULT_CUEMESH_ORIGIN;
   }
 
   try {
@@ -72,7 +107,8 @@ export function resolveCueMeshOrigin(): string {
   try {
     const saved = window.localStorage.getItem('cuemesh_base_url');
     if (saved && /^https?:\/\//i.test(saved)) {
-      return saved.trim().replace(/\/+$/, '');
+      const origin = saved.trim().replace(/\/+$/, '');
+      return isTauriShell() && origin === DEFAULT_CUEMESH_ORIGIN ? desktopCueMeshOrigin : origin;
     }
   } catch {
     // Storage unavailable in private sandbox
@@ -92,7 +128,7 @@ export function resolveCueMeshOrigin(): string {
     }
   }
 
-  return 'http://127.0.0.1:7474';
+  return isTauriShell() ? desktopCueMeshOrigin : DEFAULT_CUEMESH_ORIGIN;
 }
 
 /**
@@ -111,6 +147,14 @@ export function resolveLocalStudioBridgeOrigin(): string | null {
     const qs = new URLSearchParams(window.location.search);
     if (qs.get('mobile') === '1') {
       return null;
+    }
+    const explicitBridge = qs.get('bridge');
+    if (explicitBridge && /^https?:\/\//i.test(explicitBridge)) {
+      return explicitBridge.trim().replace(/\/+$/, '');
+    }
+    const explicitCuemesh = qs.get('cuemesh');
+    if (explicitCuemesh && /^https?:\/\//i.test(explicitCuemesh)) {
+      return explicitCuemesh.trim().replace(/\/+$/, '');
     }
   }
   return 'http://127.0.0.1:17475';
@@ -141,7 +185,7 @@ export function detectPlatformCapabilities(viewportWidth?: number): PlatformCapa
 
   if (typeof window !== 'undefined') {
     const qs = new URLSearchParams(window.location.search);
-    const surface = (qs.get('surface') || '').toLowerCase();
+    const surface = (qs.get('surface') || '').trim().toLowerCase();
     isAuroraDock =
       Boolean((qs.get('dccHost') || '').trim()) ||
       surface === 'auroraview' ||

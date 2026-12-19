@@ -7,6 +7,8 @@
 //! and Magpie Interactive Review Artifacts (`/api/v1/artifacts`, `/a/{id}`)
 //! work out of the box with zero external daemon setup.
 
+mod ownership;
+
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
@@ -19,7 +21,7 @@ use cuemesh_manifest::{ManifestSet, TeamManifest, TeamMetadata};
 use cuemesh_persist::{SqliteStore, Store};
 use cuemesh_server::{serve_until, AppState};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use tauri::{AppHandle, Runtime, Wry};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -30,7 +32,15 @@ use crate::sidecar;
 pub const CUEMESH_DEFAULT_PORT: u16 = 7474;
 pub const CUEMESH_PORT_ENV: &str = "DCC_BUDDY_CUEMESH_PORT";
 pub const CUEMESH_LAN_ENV: &str = "DCC_BUDDY_CUEMESH_LAN";
-pub const CUEMESH_EMBEDDED_VERSION: &str = "0.5.0";
+pub const CUEMESH_EMBEDDED_VERSION: &str = env!("CUEMESH_EMBEDDED_VERSION");
+
+#[tauri::command]
+pub async fn get_local_cuemesh_origin(
+    host: tauri::State<'_, Arc<CueMeshHostManager<Wry>>>,
+) -> Result<String, String> {
+    host.local_origin().await
+}
+
 /// Matches `cuemesh_server::SHUTDOWN_DRAIN` (3s) when an SSE event stream stays open.
 const CUEMESH_REQUEST_DRAIN_BUDGET: Duration = Duration::from_secs(3);
 /// Dedicated post-drain budget reserved for scheduler lanes, live voice call teardown,
@@ -145,7 +155,6 @@ struct OwnedCueMeshServer {
     lan_enabled: bool,
     token: Option<String>,
     web_bundle_hosted: bool,
-    endpoint_file: PathBuf,
     stop_tx: watch::Sender<bool>,
     join_handle: tokio::task::JoinHandle<()>,
 }
@@ -153,7 +162,6 @@ struct OwnedCueMeshServer {
 impl OwnedCueMeshServer {
     async fn stop(self) {
         let _ = self.stop_tx.send(true);
-        withdraw_endpoint_file(&self.endpoint_file);
         let mut handle = self.join_handle;
         let total_budget = CUEMESH_REQUEST_DRAIN_BUDGET + CUEMESH_POST_DRAIN_CLEANUP_BUDGET;
         if tokio::time::timeout(total_budget, &mut handle)
@@ -166,7 +174,6 @@ impl OwnedCueMeshServer {
 
     fn drain_or_abort(self, drain_budget: Duration, cleanup_budget: Duration) {
         let _ = self.stop_tx.send(true);
-        withdraw_endpoint_file(&self.endpoint_file);
         let deadline = std::time::Instant::now() + drain_budget + cleanup_budget;
         while !self.join_handle.is_finished() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(15));
@@ -219,6 +226,20 @@ impl<R: Runtime> CueMeshHostManager<R> {
             .clone()
     }
 
+    // The frontend asks once at startup. Resolve a dynamic port before returning the origin.
+    async fn local_origin(&self) -> Result<String, String> {
+        let status = self.snapshot();
+        if status.mode == "starting" {
+            return Ok(self.start_or_adopt().await?.loopback_url);
+        }
+        if status.online || status.mode == "external" {
+            return Ok(status.loopback_url);
+        }
+        Err(status
+            .last_error
+            .unwrap_or_else(|| "CueMesh is offline".into()))
+    }
+
     pub async fn start_or_adopt(&self) -> Result<CueMeshHostStatus, String> {
         let _guard = self.start_lock.lock().await;
         if self.shutting_down.load(Ordering::Acquire) {
@@ -235,7 +256,12 @@ impl<R: Runtime> CueMeshHostManager<R> {
             return Err("Desktop is shutting down".to_string());
         }
         let home = resolve_cuemesh_home();
-        save_desired_lan_mode(&home, lan_enabled)?;
+
+        // Persist the desired mode BEFORE touching any listener: a disk failure
+        // must not leave an active LAN listener paired with a failed UI status.
+        let previous_mode = load_desired_lan_mode(&home);
+        save_desired_lan_mode(&home, lan_enabled)
+            .map_err(|err| format!("Failed to persist CueMesh network settings: {err}"))?;
 
         let current_needs_rebind = {
             let owned_guard = self.owned.lock().unwrap_or_else(|err| err.into_inner());
@@ -254,18 +280,24 @@ impl<R: Runtime> CueMeshHostManager<R> {
                 srv.stop().await;
             }
         }
-        self.ensure_running_locked(&home, lan_enabled, true).await
+        let result = self.ensure_running_locked(&home, lan_enabled, true).await;
+        if result.is_err() {
+            // Never leave disk state claiming a listener configuration that
+            // could not actually be applied (e.g. an externally managed port).
+            let _ = save_desired_lan_mode(&home, previous_mode);
+        }
+        result
     }
 
     pub fn shutdown(&self) {
         self.shutting_down.store(true, Ordering::Release);
-        publish_hosted_credentials(None);
         let previous = self
             .owned
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .take();
         if let Some(srv) = previous {
+            publish_hosted_credentials(None);
             // Reserve dedicated post-drain cleanup time beyond `SHUTDOWN_DRAIN` (3s) so an open
             // SSE stream cannot consume the budget needed to stop scheduler lanes, live calls,
             // and warm `codex app-server` process trees.
@@ -343,28 +375,27 @@ impl<R: Runtime> CueMeshHostManager<R> {
             }
         }
 
-        // 2. Check if an external CueMesh process is already running on `configured_port` or `cuemesh.endpoint.json`.
-        if configured_port != 0 {
-            if let Some(external) = detect_external_cuemesh(configured_port).await {
+        let slot = ownership::acquire(configured_port).await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err("Desktop is shutting down".to_string());
+        }
+        let result = match slot {
+            Ok(ownership::Service::Adopt(external)) => {
                 if require_managed_for_lan_change && external.lan_enabled != lan_enabled {
                     return Err(format!(
-                        "External CueMesh service on {} is managed outside DCC Buddy; stop the external process to toggle LAN binding from Desktop.",
+                        "External CueMesh service on {} is managed outside DCC Buddy. Change its network settings at the owner.",
                         external.bind
                     ));
                 }
-                *self
-                    .status_cache
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner()) = external.clone();
-                return Ok(external);
+                Ok(external)
             }
-        }
-
-        // 3. Boot embedded `cuemesh-server` in-process!
-        match self
-            .boot_embedded_server(home, configured_port, lan_enabled)
-            .await
-        {
+            Ok(ownership::Service::Start(lease)) => {
+                self.boot_embedded_server(home, configured_port, lan_enabled, lease)
+                    .await
+            }
+            Err(error) => Err(error),
+        };
+        match result {
             Ok(status) => {
                 *self
                     .status_cache
@@ -401,6 +432,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
         home: &Path,
         configured_port: u16,
         lan_enabled: bool,
+        mut lease: ownership::Lease,
     ) -> Result<CueMeshHostStatus, String> {
         let manifests_dir = home.join("manifests");
         let data_dir = home.join("data");
@@ -496,9 +528,15 @@ impl<R: Runtime> CueMeshHostManager<R> {
             app_state = app_state.with_web_directory(dir);
         }
 
-        let endpoint_file = run_dir.join("cuemesh.endpoint.json");
         let loopback_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), actual_port);
-        let _ = write_endpoint_file(&endpoint_file, loopback_bind, mode_name, token.is_some());
+        lease
+            .publish(
+                loopback_bind,
+                mode_name,
+                token.is_some(),
+                &app_state.instance_id,
+            )
+            .map_err(|error| format!("Cannot publish the CueMesh endpoint: {error}"))?;
 
         publish_hosted_credentials(Some(HostedLoopbackCredentials {
             port: actual_port,
@@ -508,6 +546,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
 
         let (stop_tx, mut stop_rx) = watch::channel(false);
         let join_handle = tokio::spawn(async move {
+            let _lease = lease;
             let _ = serve_until(listener, app_state, async move {
                 let _ = stop_rx.wait_for(|stopping| *stopping).await;
             })
@@ -518,7 +557,6 @@ impl<R: Runtime> CueMeshHostManager<R> {
         if !ready {
             publish_hosted_credentials(None);
             let _ = stop_tx.send(true);
-            withdraw_endpoint_file(&endpoint_file);
             join_handle.abort();
             return Err(format!(
                 "Embedded CueMesh server on {actual_addr} did not pass readiness check in time"
@@ -531,11 +569,18 @@ impl<R: Runtime> CueMeshHostManager<R> {
             lan_enabled,
             token: token.clone(),
             web_bundle_hosted,
-            endpoint_file,
             stop_tx,
             join_handle,
         };
-        *self.owned.lock().unwrap_or_else(|err| err.into_inner()) = Some(owned);
+        {
+            let mut guard = self.owned.lock().unwrap_or_else(|err| err.into_inner());
+            if self.shutting_down.load(Ordering::Acquire) {
+                publish_hosted_credentials(None);
+                let _ = owned.stop_tx.send(true);
+                return Err("Desktop is shutting down".to_string());
+            }
+            *guard = Some(owned);
+        }
 
         Ok(CueMeshHostStatus {
             online: true,
@@ -554,20 +599,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
     }
 }
 
-pub fn resolve_cuemesh_home() -> PathBuf {
-    if let Some(explicit) = std::env::var_os("CUEMESH_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(explicit);
-    }
-    let home = if cfg!(windows) {
-        std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
-    } else {
-        std::env::var_os("HOME")
-    };
-    home.map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join(".dcc-buddy")
-        .join("cuemesh")
-}
+pub use dcc_mcp_desktop::resolve_cuemesh_home;
 
 fn configured_cuemesh_port() -> u16 {
     for key in [CUEMESH_PORT_ENV, "CUEMESH_PORT"] {
@@ -650,7 +682,7 @@ fn build_voxy_lead_manifest(gateway_url: &str) -> String {
         "agents:".to_string(),
         "  - id: voxy-lead".to_string(),
         format!("    type: {agent_type}"),
-        "    name: Voxy".to_string(),
+        "    name: DCC Buddy".to_string(),
         format!("    provider: {provider}"),
         "    description: DCC Buddy 个人工作室主智能体（支持无限时间线、长期记忆与 DCC/CUA 协同）".to_string(),
         "    instructions: |".to_string(),
@@ -851,6 +883,14 @@ fn load_or_fallback_manifests(
     }
 }
 
+// Vite fingerprints its chunks even for two builds of the same Desktop version.
+// Use the sorted file inventory so a new embedded client replaces the old mobile UI.
+fn web_asset_stamp(keys: &[String]) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(keys.join("\0").as_bytes());
+    format!("dcc-buddy-{}-{digest:x}", env!("CARGO_PKG_VERSION"))
+}
+
 fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("CUEMESH_WEB_DIR") {
         let p = PathBuf::from(explicit.trim());
@@ -863,7 +903,10 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
     // and 4G/5G Cloud Relay serve the exact packaged DCC Buddy responsive Web UI.
     let target_dir = home.join("web-ui");
     let stamp_file = target_dir.join(".desktop-web-stamp");
-    let expected_stamp = format!("dcc-buddy-{}-decompressed", env!("CARGO_PKG_VERSION"));
+    let resolver = app.asset_resolver();
+    let mut asset_keys: Vec<String> = resolver.iter().map(|(name, _)| name.into_owned()).collect();
+    asset_keys.sort_unstable();
+    let expected_stamp = web_asset_stamp(&asset_keys);
     if target_dir.join("index.html").is_file()
         && fs::read_to_string(&stamp_file)
             .ok()
@@ -872,8 +915,11 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
         return Some(target_dir);
     }
 
-    let resolver = app.asset_resolver();
-    let asset_keys: Vec<String> = resolver.iter().map(|(name, _)| name.into_owned()).collect();
+    // Extract into an isolated staging directory first so multi-version jumps never leave
+    // stale hashed JS/CSS chunks behind or corrupt the live web-ui tree on interrupted boot.
+    let staging_dir = home.join(format!("web-ui.staging-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&staging_dir);
+    let expected_count = asset_keys.len();
     let mut extracted_count = 0usize;
     for raw_name in asset_keys {
         let rel = raw_name.trim_start_matches('/');
@@ -894,7 +940,7 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
         else {
             continue;
         };
-        let dest = target_dir.join(rel_path);
+        let dest = staging_dir.join(rel_path);
         if let Some(parent) = dest.parent() {
             if fs::create_dir_all(parent).is_err() {
                 continue;
@@ -905,9 +951,27 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
         }
     }
 
-    if extracted_count > 0 && target_dir.join("index.html").is_file() {
-        let _ = fs::write(&stamp_file, expected_stamp);
-        return Some(target_dir);
+    if extracted_count > 0
+        && extracted_count == expected_count
+        && staging_dir.join("index.html").is_file()
+    {
+        let _ = fs::write(staging_dir.join(".desktop-web-stamp"), &expected_stamp);
+        let backup_old = home.join(format!("web-ui.old-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&backup_old);
+        if target_dir.exists() {
+            let _ = fs::rename(&target_dir, &backup_old);
+        }
+        if fs::rename(&staging_dir, &target_dir).is_ok() {
+            let _ = fs::remove_dir_all(&backup_old);
+            return Some(target_dir);
+        }
+        // Roll back if swap failed on a locked file.
+        if backup_old.exists() && !target_dir.exists() {
+            let _ = fs::rename(&backup_old, &target_dir);
+        }
+        let _ = fs::remove_dir_all(&staging_dir);
+    } else {
+        let _ = fs::remove_dir_all(&staging_dir);
     }
 
     // Dev / workspace checkout fallback when running tests without embedded Tauri assets.
@@ -919,41 +983,6 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
         }
     }
     None
-}
-
-fn write_endpoint_file(
-    path: &Path,
-    bind: SocketAddr,
-    mode: &str,
-    token_required: bool,
-) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let payload = json!({
-        "product": "CueMesh",
-        "pid": std::process::id(),
-        "mode": mode,
-        "bind": bind.to_string(),
-        "token_required": token_required,
-        "owner_pid": std::process::id(),
-        "api_version": "v1",
-        "version": CUEMESH_EMBEDDED_VERSION,
-    });
-    fs::write(
-        path,
-        serde_json::to_string_pretty(&payload).unwrap_or_default(),
-    )
-}
-
-fn withdraw_endpoint_file(path: &Path) {
-    if let Ok(bytes) = fs::read(path) {
-        if let Ok(val) = serde_json::from_slice::<Value>(&bytes) {
-            if val.get("pid").and_then(Value::as_u64) == Some(u64::from(std::process::id())) {
-                let _ = fs::remove_file(path);
-            }
-        }
-    }
 }
 
 fn probe_http_client() -> Result<reqwest::Client, String> {
@@ -996,67 +1025,6 @@ async fn wait_until_cuemesh_ready(port: u16, token: Option<&str>) -> bool {
     false
 }
 
-async fn detect_external_cuemesh(port: u16) -> Option<CueMeshHostStatus> {
-    let client = probe_http_client().ok()?;
-    let url = format!("http://127.0.0.1:{port}/api/v1/runtime");
-    let mut req = client.get(&url);
-    let preview_tok =
-        crate::cuemesh::preview_bearer_for_base_url(&format!("http://127.0.0.1:{port}"));
-    if let Some(ref tok) = preview_tok {
-        req = req.bearer_auth(tok);
-    }
-    let resp = req.send().await.ok()?;
-    if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Some(CueMeshHostStatus {
-            online: false,
-            mode: "external".to_string(),
-            bind: format!("127.0.0.1:{port}"),
-            loopback_url: format!("http://127.0.0.1:{port}"),
-            port,
-            lan_enabled: false,
-            token_required: true,
-            web_bundle_hosted: false,
-            version: "locked".to_string(),
-            home_dir: resolve_cuemesh_home().to_string_lossy().into_owned(),
-            sse_token: None,
-            last_error: Some("External CueMesh listener requires an API token".to_string()),
-        });
-    }
-    if !resp.status().is_success() {
-        return None;
-    }
-    let body = resp.json::<Value>().await.ok()?;
-    if body.get("product").and_then(Value::as_str) != Some("CueMesh") {
-        return None;
-    }
-    let bind = body
-        .get("bind")
-        .and_then(Value::as_str)
-        .unwrap_or("127.0.0.1:7474")
-        .to_string();
-    let version = body
-        .get("version")
-        .and_then(Value::as_str)
-        .unwrap_or(CUEMESH_EMBEDDED_VERSION)
-        .to_string();
-    let lan_enabled = bind.starts_with("0.0.0.0:") || bind.starts_with("[::]:");
-
-    Some(CueMeshHostStatus {
-        online: true,
-        mode: "external".to_string(),
-        bind,
-        loopback_url: format!("http://127.0.0.1:{port}"),
-        port,
-        lan_enabled,
-        token_required: preview_tok.is_some(),
-        web_bundle_hosted: true,
-        version,
-        home_dir: resolve_cuemesh_home().to_string_lossy().into_owned(),
-        sse_token: preview_tok,
-        last_error: None,
-    })
-}
-
 #[tauri::command]
 pub async fn get_cuemesh_host_status(
     host: tauri::State<'_, Arc<CueMeshHostManager<Wry>>>,
@@ -1075,6 +1043,7 @@ pub async fn set_cuemesh_lan_access(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::net::TcpStream;
 
     static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -1103,6 +1072,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn changed_web_chunks_invalidate_the_same_version_mobile_cache() {
+        let first = vec!["assets/old.js".to_string(), "index.html".to_string()];
+        let second = vec!["assets/new.js".to_string(), "index.html".to_string()];
+        assert_ne!(web_asset_stamp(&first), web_asset_stamp(&second));
     }
 
     #[test]
@@ -1144,6 +1120,47 @@ mod tests {
             assert!(!started.token_required);
             assert!(started.web_bundle_hosted);
 
+            let run = temp_root.join("run");
+            let record = run.join("cuemesh.endpoint.json");
+            let lock = run.join("cuemesh.service.lock");
+            let raw = fs::read(&record).unwrap();
+            let mut stale: Value = serde_json::from_slice(&raw).unwrap();
+            assert!(stale["instance_id"].is_string());
+            let live = probe_http_client()
+                .unwrap()
+                .get(format!("{}/api/v1/runtime", started.loopback_url))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap();
+            assert_eq!(stale["version"], live["version"]);
+            assert!(cuemesh_lifecycle::is_held(&lock).unwrap());
+            // No matching configured port, only a shared endpoint record.
+            {
+                let _dynamic = ScopedEnv::set(CUEMESH_PORT_ENV, "0");
+                let adopter = CueMeshHostManager::new(app.handle().clone());
+                assert_eq!(adopter.local_origin().await.unwrap(), started.loopback_url);
+                let adopted = adopter.snapshot();
+                assert!(adopted.online);
+                assert_eq!(adopted.mode, "external");
+                assert_eq!(adopted.port, port);
+                assert!(adopter.set_lan_access(true).await.is_err());
+                assert!(!load_desired_lan_mode(&temp_root));
+                adopter.shutdown();
+            }
+            assert_eq!(fs::read(&record).unwrap(), raw);
+            assert!(cuemesh_lifecycle::is_held(&lock).unwrap());
+            // Stale endpoint on the same PID and port must not be adopted.
+            stale["instance_id"] = json!("instance_previous");
+            fs::write(&record, serde_json::to_vec(&stale).unwrap()).unwrap();
+            let entry = crate::cuemesh::read_endpoint().unwrap();
+            assert!(crate::cuemesh::probe_service(entry.bind, Some(&entry))
+                .await
+                .is_none());
+            fs::write(&record, raw).unwrap();
+
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -1163,7 +1180,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|a| a["id"] == "voxy-lead"));
+                .any(|a| a["id"] == "voxy-lead" && a["can_chat"] == true));
 
             // Mobile Network & QR Pairing
             let net: Value = client
@@ -1177,7 +1194,7 @@ mod tests {
             assert_eq!(net["loopback_only"], true);
             assert_eq!(net["web_bundle_hosted"], true);
 
-            // WeCom QR Scan Session
+            // WeCom QR Scan Session & live probe route (CueMesh v0.12.0+)
             let wecom_begin = client
                 .post(format!(
                     "{base}/api/v1/personal/voxy-lead/wecom/install/begin"
@@ -1187,6 +1204,31 @@ mod tests {
                 .await
                 .unwrap();
             assert!(wecom_begin.status().is_success());
+
+            let wecom_probe = client
+                .post(format!("{base}/api/v1/personal/voxy-lead/wecom/probe"))
+                .json(&json!({"bot_id": "", "secret": ""}))
+                .send()
+                .await
+                .unwrap();
+            assert_ne!(wecom_probe.status(), reqwest::StatusCode::NOT_FOUND);
+
+            // Personal WeChat (iLink) & Unified GitHub routes (CueMesh v0.12.0+)
+            let wechat_list = client
+                .get(format!(
+                    "{base}/api/v1/personal/voxy-lead/wechat/installations"
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert!(wechat_list.status().is_success());
+
+            let github_status = client
+                .get(format!("{base}/api/v1/personal/voxy-lead/github/status"))
+                .send()
+                .await
+                .unwrap();
+            assert!(github_status.status().is_success());
 
             // 4G/5G Cloud Relay Status
             let relay_resp = client
@@ -1276,6 +1318,8 @@ mod tests {
 
         // 3. Shutdown releases listener cleanly
         manager.shutdown();
+        assert!(!temp_root.join("run/cuemesh.endpoint.json").exists());
+        assert!(!cuemesh_lifecycle::is_held(&temp_root.join("run/cuemesh.service.lock")).unwrap());
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while TcpStream::connect_timeout(&addr, Duration::from_millis(80)).is_ok() {

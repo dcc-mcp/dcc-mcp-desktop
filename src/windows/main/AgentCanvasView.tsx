@@ -1,5 +1,6 @@
+import { ConversationReply } from '../../vendor/conversation/Reply';
 import { FormEvent, KeyboardEvent, ReactNode, memo, useEffect, useMemo, useRef, useState } from 'react';
-import { Bot, Check, CircleDot, Copy, LayoutDashboard, MessageSquare, Plug, Plus, RefreshCw, RotateCcw, Save, Search, Send, Settings2, Sparkles, Trash2, Users, Waypoints, X } from 'lucide-react';
+import { Bot, Check, CircleDot, LayoutDashboard, MessageSquare, Plug, Plus, RefreshCw, RotateCcw, Save, Search, Send, Settings2, Sparkles, Trash2, Users, Waypoints, X } from 'lucide-react';
 import { Button as LobeButton, Segmented as LobeSegmented } from '@lobehub/ui';
 import { deleteAgentProfile, listAgentProfiles, listAgentSkills, provisionAgent, resetAgentSession, runAgentPrompt, saveAgentProfile, scanLocalAgents } from '../../api/tauriCommands';
 import IntegrationIcon from '../../components/IntegrationIcon';
@@ -19,7 +20,7 @@ interface AgentCanvasViewProps {
   onDesktopNavigate?: (route: 'dcc' | 'plugins' | 'artifacts' | 'daemon') => void;
 }
 type ChatRole = 'user' | 'assistant' | 'system';
-type MessageStatus = 'pending' | 'streaming' | 'complete' | 'error';
+type MessageStatus = 'pending' | 'streaming' | 'complete' | 'interrupted' | 'error';
 type WorkspaceTab = 'overview' | 'agents' | 'connectors' | 'skills' | 'cuemesh';
 type OnboardingStepId = 'runtime' | 'agent' | 'context';
 interface ChatMessage { id: string; role: ChatRole; text: string; created_at: string; status?: MessageStatus }
@@ -30,6 +31,24 @@ const now = () => new Date().toISOString();
 const storageGet = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 const storageSet = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* best effort */ } };
 const storageRemove = (key: string) => { try { localStorage.removeItem(key); } catch { /* best effort */ } };
+
+function restoreMessages(saved: string | null): ChatMessage[] {
+  if (!saved) return [];
+  try {
+    const rows = JSON.parse(saved);
+    if (!Array.isArray(rows)) return [];
+    return rows.flatMap((row: ChatMessage): ChatMessage[] => {
+      if (!row || typeof row.text !== 'string' || typeof row.id !== 'string') return [];
+      // Local requests cannot resume. Keep partial output available for copying.
+      if (row.role === 'assistant' && (row.status === 'pending' || row.status === 'streaming')) {
+        return row.text.trim() ? [{ ...row, status: 'interrupted' }] : [];
+      }
+      return [row];
+    });
+  } catch {
+    return [];
+  }
+}
 
 const makeProfile = (seed?: Partial<AgentProfile>): AgentProfile => ({
   id: seed?.id ?? `agent-${Date.now()}`, name: seed?.name ?? 'New DCC Agent',
@@ -77,7 +96,7 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
   quickPanelLocation, onQuickPanelLocationHandled, onDesktopNavigate }: AgentCanvasViewProps) {
   const [profiles, setProfiles] = useState<AgentProfile[]>([]); const [skills, setSkills] = useState<AgentSkill[]>([]); const [detectedAgents, setDetectedAgents] = useState<DetectedAgent[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null); const [messages, setMessages] = useState<ChatMessage[]>([]); const [draft, setDraft] = useState(''); const [search, setSearch] = useState('');
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('cuemesh'); const [showEditor, setShowEditor] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null); const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('cuemesh'); const [showEditor, setShowEditor] = useState(false); const [busy, setBusy] = useState(false); const [error, setError] = useState<string | null>(null); const [notice, setNotice] = useState<string | null>(null);
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => storageGet(ONBOARDING_STORAGE_KEY) === 'true');
   const managementLoaded = useRef(false);
   const buddySidecar = useBuddyStore((state) => state.sidecar);
@@ -99,7 +118,9 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
   }, [visible, workspaceTab]);
   useEffect(() => { if (cueMeshRequest) setWorkspaceTab('cuemesh'); }, [cueMeshRequest]);
   useEffect(() => { if (quickPanelLocation) setWorkspaceTab('cuemesh'); }, [quickPanelLocation]);
-  useEffect(() => { if (!selectedId) { setMessages([]); return; } const saved = storageGet(`${SESSION_STORAGE_PREFIX}.${selectedId}`); try { setMessages(saved ? JSON.parse(saved) as ChatMessage[] : []); } catch { setMessages([]); } }, [selectedId]);
+  useEffect(() => {
+    setMessages(selectedId ? restoreMessages(storageGet(`${SESSION_STORAGE_PREFIX}.${selectedId}`)) : []);
+  }, [selectedId]);
   useEffect(() => { if (selectedId) storageSet(`${SESSION_STORAGE_PREFIX}.${selectedId}`, JSON.stringify(messages)); }, [messages, selectedId]);
 
   const selected = useMemo(() => profiles.find((profile) => profile.id === selectedId) ?? null, [profiles, selectedId]);
@@ -193,20 +214,27 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
 
   const submitPrompt = async (event: FormEvent) => {
     event.preventDefault(); if (!selected || !draft.trim() || busy) return; if (selected.transport === 'mcp') { setNotice('MCP route 不提供 Desktop 内置聊天。请使用已接入的 MCP client 调用本地 gateway。'); return; } const profile = selected; const prompt = draft.trim(); const userMessage: ChatMessage = { id: `user-${Date.now()}`, role: 'user', text: prompt, created_at: now(), status: 'complete' }; const history = messages.filter((item): item is ChatMessage & { role: 'user' | 'assistant' } => item.role !== 'system').map(({ role, text }) => ({ role, text })); const next = [...messages, userMessage]; const assistantId = `assistant-${Date.now()}`; setMessages([...next, { id: assistantId, role: 'assistant', text: '', created_at: now(), status: profile.transport === 'stream' ? 'streaming' : 'pending' }]); setDraft(''); setBusy(true); setError(null); setNotice(null);
-    try { if (profile.transport === 'stream') { const text = await streamChat(profile, next, gatewayUrl, (delta) => setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, text: item.text + delta, status: 'streaming' } : item))); setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, text, status: 'complete' } : item)); } else { const response = profile.transport === 'acp' ? await runAgentPrompt({ profile, prompt, gatewayUrl, history }) : { text: '当前 Agent 使用 MCP tool route。请切换到 ACP 或 Stream 才能开始对话。' }; setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, text: response.text, status: 'complete' } : item)); } } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); setMessages((current) => [...current, { id: `error-${Date.now()}`, role: 'system', text: 'Agent 连接失败，请检查 transport、命令和本地进程。', created_at: now(), status: 'error' }]); } finally { setBusy(false); }
+    try { if (profile.transport === 'stream') { const text = await streamChat(profile, next, gatewayUrl, (delta) => setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, text: item.text + delta, status: 'streaming' } : item))); setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, text, status: 'complete' } : item)); } else { const response = profile.transport === 'acp' ? await runAgentPrompt({ profile, prompt, gatewayUrl, history }) : { text: '当前 Agent 使用 MCP tool route。请切换到 ACP 或 Stream 才能开始对话。' }; setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, text: response.text, status: 'complete' } : item)); } } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); setMessages((current) => [...current.flatMap(item => item.id !== assistantId ? [item] : item.text ? [{ ...item, status: 'complete' as const }] : []), { id: `error-${Date.now()}`, role: 'system', text: 'Agent 连接失败，请检查 transport、命令和本地进程。', created_at: now(), status: 'error' }]); } finally { setBusy(false); }
   };
-  const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } };
-  const copyMessage = async (message: ChatMessage) => { try { await navigator.clipboard.writeText(message.text); setCopiedId(message.id); window.setTimeout(() => setCopiedId((current) => current === message.id ? null : current), 1200); } catch { setError('无法复制消息内容。'); } };
+  const onComposerKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => { if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } };
   const toggleSkill = (skillId: string) => { if (selected) updateSelected({ skills: selected.skills.includes(skillId) ? selected.skills.filter((id) => id !== skillId) : [...selected.skills, skillId] }); };
 
   const renderConversation = () => {
     if (!selected) return <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center text-[#71717a]"><Bot size={30} /><div className="text-[14px] text-[#d4d4d8]">创建你的第一个 Agent</div><p className="max-w-[360px] text-[11px] leading-relaxed">从本机 runtime 开始，或者手动配置一个 ACP、Stream 或 MCP Agent。</p><button type="button" onClick={() => createProfile()} className="rounded-[7px] bg-[#e4e4e7] px-3 py-2 text-[11px] font-medium text-[#141416]">开始配置</button></div>;
     return <>
       <div className="flex flex-wrap items-center gap-1.5 border-b border-[#242429] px-4 py-2"><span className="mr-1 font-mono text-[9px] uppercase tracking-[0.12em] text-[#66666f]">context</span>{selected.skills.map((skillId) => <span key={skillId} className="rounded bg-[#20252b] px-2 py-1 font-mono text-[10px] text-[#b7e5ef]">{skillId.split(':').pop()}</span>)}{selected.dcc_mcp_enabled && <span className="rounded bg-[#1e2c25] px-2 py-1 font-mono text-[10px] text-[#86efac]">dcc-mcp gateway</span>}{!selected.skills.length && !selected.dcc_mcp_enabled && <span className="text-[10px] text-[#66666f]">未附加 context</span>}</div>
-      <div className="flex-1 space-y-4 overflow-y-auto p-4">
+      <div className="dc-transcript flex-1 space-y-4 overflow-y-auto p-4">
         {selected.transport === 'mcp' && <div className="mx-auto mt-12 max-w-[560px] rounded-[10px] border border-[#2b4d55] bg-[#162a31] p-4 text-center"><Waypoints size={24} className="mx-auto mb-3 text-[#8bd5df]" /><div className="text-[14px] text-[#d4d4d8]">MCP tool route 已就绪</div><p className="mt-2 text-[11px] leading-relaxed text-[#9fc1c5]">这个 Agent 由外部 MCP client 发起调用。Desktop 负责保存 route 和 DCC-MCP context，不会伪装成聊天进程。</p></div>}
         {!messages.length && selected.transport !== 'mcp' && <div className="mx-auto mt-12 max-w-[520px] text-center"><MessageSquare size={24} className="mx-auto mb-3 text-[#3f3f46]" /><div className="text-[14px] text-[#d4d4d8]">和 {selected.name} 开始工作</div><p className="mt-1 text-[11px] leading-relaxed text-[#71717a]">Agent 可以检查场景、调用 DCC-MCP 工具，或者执行本地工作流。</p><div className="mt-5 grid gap-2 sm:grid-cols-3">{['检查当前 DCC 连接', '总结当前场景状态', '列出可用制作 skills'].map((suggestion) => <button key={suggestion} type="button" onClick={() => setDraft(suggestion)} className="rounded-[8px] border border-[#2a2a30] bg-[#18181b] px-2.5 py-2 text-left text-[10px] text-[#a1a1aa] hover:border-[#4d7c82] hover:text-[#e4e4e7]">{suggestion}</button>)}</div></div>}
-        {messages.map((message) => message.role === 'system' ? <div key={message.id} className={`mx-auto max-w-[720px] rounded-[8px] border px-3 py-2 text-[11px] ${message.status === 'error' ? 'border-[#5b2d31] bg-[#2a191b] text-[#fca5a5]' : 'border-[#5b3d23] bg-[#2a2118] text-[#fdba74]'}`}><div className="mb-1 font-mono text-[9px] uppercase tracking-[0.12em] opacity-60">status</div><MessageText text={message.text} /></div> : <div key={message.id} className={`group flex gap-3 ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}><div className={`max-w-[780px] rounded-[10px] border px-3.5 py-3 ${message.role === 'user' ? 'border-[#285a65] bg-[#162a31] text-[#e1f6f8]' : 'border-[#2a2a30] bg-[#1a1a1d] text-[#d4d4d8]'}`}><div className="mb-2 flex items-center justify-between gap-6"><span className="font-mono text-[9px] uppercase tracking-[0.12em] opacity-55">{message.role === 'user' ? 'you' : selected.name}</span>{message.role === 'assistant' && <button type="button" onClick={() => void copyMessage(message)} className="text-[#71717a] opacity-0 transition-opacity hover:text-[#d4d4d8] group-hover:opacity-100" title="复制消息"><Copy size={12} />{copiedId === message.id && <span className="ml-1 text-[9px]">已复制</span>}</button>}</div>{message.status === 'pending' || (message.status === 'streaming' && !message.text) ? <div className="flex items-center gap-2 text-[11px] text-[#8e8e93]"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#9be65d]" />{message.status === 'pending' ? 'Agent 正在思考…' : 'Agent 正在回复…'}</div> : <MessageText text={message.text} />}</div></div>)}
+        {messages.map(message => <div key={message.id} className="mx-auto max-w-[720px]">
+          {message.role === 'system'
+            ? <div className="dc-system" role={message.status === 'error' ? 'alert' : 'status'}><MessageText text={message.text} /></div>
+            : message.role === 'user'
+              ? <div className="dc-request">{message.text}</div>
+              : <ConversationReply text={message.text} running={message.status === 'pending' || message.status === 'streaming'}
+                waiting={message.text ? '正在回复' : '等待首段回复'} copy="复制回复" />}
+          {message.status === 'interrupted' && <div className="dc-system">回复已中断</div>}
+        </div>)}
       </div>
       {(notice || error) && <div className={`mx-4 mb-2 flex items-center justify-between gap-3 rounded-[7px] border px-3 py-2 text-[11px] ${error ? 'border-[#5b2d31] bg-[#2a191b] text-[#fca5a5]' : 'border-[#2b4d55] bg-[#162a31] text-[#b7e5ef]'}`}><span>{error ?? notice}</span><button type="button" onClick={() => { setError(null); setNotice(null); }}><X size={13} /></button></div>}
       <form onSubmit={submitPrompt} className="border-t border-[#242429] p-3"><div className="rounded-[10px] border border-[#303036] bg-[#171719] p-2 transition-colors focus-within:border-[#4e7a84]"><textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={onComposerKeyDown} rows={3} disabled={selected.transport === 'mcp'} placeholder={selected.transport === 'mcp' ? 'MCP route 由外部 client 调用' : `给 ${selected.name} 一个任务…`} className="w-full resize-none bg-transparent px-1 text-[12px] leading-relaxed text-[#f4f4f5] outline-none placeholder:text-[#66666f] disabled:cursor-not-allowed disabled:opacity-50" /><div className="flex items-center justify-between gap-3 pt-1"><span className="min-w-0 truncate font-mono text-[9px] text-[#66666f]">{selected.dcc_mcp_enabled ? 'DCC-MCP context attached' : 'No DCC context'} · {selected.transport === 'mcp' ? 'external MCP client' : 'Enter 发送 · Shift+Enter 换行'}</span><button type="submit" disabled={busy || !draft.trim() || selected.transport === 'mcp'} className="flex shrink-0 items-center gap-1.5 rounded-[7px] bg-[#e4e4e7] px-3 py-1.5 text-[11px] font-medium text-[#141416] disabled:cursor-not-allowed disabled:opacity-40">{busy ? '处理中…' : '发送'}<Send size={12} /></button></div></div></form>

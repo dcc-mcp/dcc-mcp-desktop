@@ -41,9 +41,9 @@ export default function Sidebar({ items, activeId, gatewayAddress, onSelect, onS
             type="button"
             onClick={() => switchWorkbenchMode('personal')}
             className="mb-1 flex w-full items-center gap-2 px-2 py-2 text-left text-[12px] text-[#8e8e93] hover:bg-[#1a1a1d] hover:text-[#ececef]"
-            title="切换到光仔 Personal Studio 工作台"
+            title="切换到 DCC Buddy 工作台"
           >
-            <MessageCircle size={13} /> 光仔工作台
+            <MessageCircle size={13} /> DCC Buddy 工作台
           </button>
         )}
         <button type="button" onClick={onSettings} className="mb-3 flex w-full items-center gap-2 px-2 py-2 text-left text-[12px] text-[#8e8e93] hover:text-[#ececef]"><Settings size={13} /> 设置</button>

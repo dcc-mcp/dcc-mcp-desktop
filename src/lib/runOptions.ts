@@ -1,4 +1,6 @@
 import type { SessionModelCatalog } from '../types/workbench';
+import type { EmulatorPrefs } from './emulatorPrefs';
+import type { OrchestrationPolicy } from './orchestrationPolicy';
 
 export type PermissionMode = 'auto' | 'approval';
 
@@ -14,6 +16,17 @@ export interface RunOptions {
   effort?: string;
   tier?: string;
   permission_mode?: PermissionMode;
+  persistent?: boolean;
+  orchestration?: {
+    max_nesting_depth: number;
+    auto_close_completed_workers: boolean;
+    allow_coordinator_approval: boolean;
+  };
+  mobile_emulator?: {
+    enabled: boolean;
+    sdk_path?: string;
+    default_device: EmulatorPrefs['defaultDevice'];
+  };
   [key: string]: unknown;
 }
 
@@ -23,9 +36,18 @@ export interface RunOptionsInput {
     'currentModel' | 'currentEffort' | 'currentTier'
   >;
   permissionMode?: PermissionMode;
+  persistentMode?: boolean;
+  orchestrationPolicy?: OrchestrationPolicy;
+  emulatorPrefs?: EmulatorPrefs;
 }
 
-export function buildRunOptions({ modelCatalog, permissionMode }: RunOptionsInput): RunOptions {
+export function buildRunOptions({
+  modelCatalog,
+  permissionMode,
+  persistentMode,
+  orchestrationPolicy,
+  emulatorPrefs,
+}: RunOptionsInput): RunOptions {
   const options: RunOptions = {};
 
   const model = modelCatalog.currentModel?.trim();
@@ -38,6 +60,23 @@ export function buildRunOptions({ modelCatalog, permissionMode }: RunOptionsInpu
   if (tier) options.tier = tier;
 
   if (permissionMode) options.permission_mode = permissionMode;
+  if (persistentMode) options.persistent = true;
+
+  if (orchestrationPolicy) {
+    options.orchestration = {
+      max_nesting_depth: orchestrationPolicy.maxNestingDepth,
+      auto_close_completed_workers: orchestrationPolicy.autoCloseCompletedWorkers,
+      allow_coordinator_approval: orchestrationPolicy.allowCoordinatorApproval,
+    };
+  }
+
+  if (emulatorPrefs) {
+    options.mobile_emulator = {
+      enabled: emulatorPrefs.enabled,
+      ...(emulatorPrefs.sdkPath.trim() ? { sdk_path: emulatorPrefs.sdkPath.trim() } : {}),
+      default_device: emulatorPrefs.defaultDevice,
+    };
+  }
 
   return options;
 }

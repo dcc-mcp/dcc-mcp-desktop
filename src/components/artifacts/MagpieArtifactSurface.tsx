@@ -109,7 +109,7 @@ const DEMO_DCC_PANEL_HTML = `<!doctype html>
 export function MagpieArtifactSurface({
   initialArtifactId,
   initialGatewayReviewId,
-  agentDisplayName = '光仔',
+  agentDisplayName = 'DCC Buddy',
   onSendFeedbackToAgent,
   onOpenTopLevelUrl,
 }: MagpieArtifactSurfaceProps) {
