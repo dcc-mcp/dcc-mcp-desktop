@@ -1,6 +1,7 @@
 """Launch the isolated guide by default. Only --live opens the normal DCC Buddy client."""
 
 import argparse
+from contextlib import contextmanager
 from http.client import HTTPException
 import json
 import mmap
@@ -14,6 +15,7 @@ import tempfile
 import time
 
 from fixture import blender_fixture
+from preview_lifetime import claim_preview
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -81,6 +83,25 @@ def wait_for_webview_cleanup(root, timeout=20):
         if time.monotonic() >= deadline:
             raise TimeoutError("Private WebView2 profile is still in use")
         time.sleep(0.1)
+
+
+@contextmanager
+def preview_root():
+    directory = tempfile.TemporaryDirectory(prefix="dcc-buddy-onboarding-")
+    try:
+        yield Path(directory.name)
+    finally:
+        # After removing its profile the cleanup worker can still hold its
+        # working directory open until Windows finishes tearing it down.
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except PermissionError as error:
+                if getattr(error, "winerror", None) not in (5, 32, 33) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
 
 
 def seed_previous_version(root, version):
@@ -280,8 +301,9 @@ def main(argv=None):
     if args.check:
         print(f"Verified preview markers: {binary}")
         return
-    with tempfile.TemporaryDirectory(prefix="dcc-buddy-onboarding-") as directory:
-        root = Path(directory)
+    if not (args.fixture_check or args.verify):
+        claim_preview()
+    with preview_root() as root:
         env = isolated_env(root)
         if args.coach_fixture:
             env["DCC_BUDDY_GUIDE_FIXTURE"]="1"
