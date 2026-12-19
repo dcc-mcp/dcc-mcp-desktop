@@ -308,6 +308,10 @@ function isTauriSetupRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+function isFetchUnavailableError(error: unknown): boolean {
+  return error instanceof TypeError;
+}
+
 export class CueMeshClient {
   private baseUrl: string;
   private studioBridgeUrl: string;
@@ -3288,16 +3292,19 @@ export class CueMeshClient {
   }
 
   async getDccSetupStatus(dcc: string): Promise<DccSetupStatus> {
+    const url = `${this.studioBridgeUrl}/api/dcc/setup-status?dcc=${encodeURIComponent(dcc)}`;
+    let resp: Response;
     try {
-      const resp = await fetch(
-        `${this.studioBridgeUrl}/api/dcc/setup-status?dcc=${encodeURIComponent(dcc)}`,
-      );
-      if (resp.ok) return (await resp.json()) as DccSetupStatus;
-      if (!isTauriSetupRuntime() || resp.status !== 404) {
-        throw new Error(`Setup status failed (${resp.status})`);
-      }
+      resp = await fetch(url);
     } catch (error) {
-      if (!isTauriSetupRuntime()) throw error;
+      if (!isTauriSetupRuntime() || !isFetchUnavailableError(error)) {
+        throw error;
+      }
+      return invoke<DccSetupStatus>('inspect_dcc_setup', { dcc });
+    }
+    if (resp.ok) return (await resp.json()) as DccSetupStatus;
+    if (resp.status !== 404 || !isTauriSetupRuntime()) {
+      throw new Error(`Setup status failed (${resp.status})`);
     }
     return invoke<DccSetupStatus>('inspect_dcc_setup', { dcc });
   }
@@ -3308,19 +3315,26 @@ export class CueMeshClient {
     customEndpointUrl?: string;
     transport?: 'mcp' | 'ue_http';
   }): Promise<DccSetupStatus> {
+    let resp: Response;
     try {
-      const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/configure-app`, {
+      resp = await fetch(`${this.studioBridgeUrl}/api/dcc/configure-app`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      const body = (await resp.json()) as DccSetupStatus & { error?: string };
-      if (resp.ok && body.ok) return body;
-      if (!isTauriSetupRuntime() || resp.status !== 404) {
-        throw new Error(body.error || `Configure DCC failed (${resp.status})`);
-      }
     } catch (error) {
-      if (!isTauriSetupRuntime()) throw error;
+      if (!isTauriSetupRuntime() || !isFetchUnavailableError(error)) {
+        throw error;
+      }
+      return invoke<DccSetupStatus>('configure_dcc_setup', { request: params });
+    }
+    if (resp.ok) {
+      const body = (await resp.json()) as DccSetupStatus & { error?: string };
+      if (body.ok) return body;
+      throw new Error(body.error || `Configure DCC failed (${resp.status})`);
+    }
+    if (resp.status !== 404 || !isTauriSetupRuntime()) {
+      throw new Error(`Configure DCC failed (${resp.status})`);
     }
     return invoke<DccSetupStatus>('configure_dcc_setup', { request: params });
   }
@@ -3330,17 +3344,29 @@ export class CueMeshClient {
     dccPath?: string;
     execute?: boolean;
   }): Promise<DccAdapterInstallResult> {
+    let resp: Response;
     try {
-      const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/install-adapter`, {
+      resp = await fetch(`${this.studioBridgeUrl}/api/dcc/install-adapter`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
       });
-      const body = (await resp.json()) as DccAdapterInstallResult;
-      if (resp.ok) return body;
-      if (!isTauriSetupRuntime() || resp.status !== 404) return body;
     } catch (error) {
-      if (!isTauriSetupRuntime()) throw error;
+      if (!isTauriSetupRuntime() || !isFetchUnavailableError(error)) {
+        throw error;
+      }
+      return invoke<DccAdapterInstallResult>('install_dcc_adapter', { request: params });
+    }
+    if (resp.ok) return (await resp.json()) as DccAdapterInstallResult;
+    if (resp.status !== 404 || !isTauriSetupRuntime()) {
+      let detail = `Install DCC adapter failed (${resp.status})`;
+      try {
+        const body = (await resp.json()) as { error?: string };
+        if (body.error) detail = body.error;
+      } catch {
+        // Preserve the HTTP status when the bridge returned a non-JSON error page.
+      }
+      throw new Error(detail);
     }
     return invoke<DccAdapterInstallResult>('install_dcc_adapter', { request: params });
   }

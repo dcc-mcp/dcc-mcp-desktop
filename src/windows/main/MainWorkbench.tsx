@@ -1198,7 +1198,7 @@ export default function MainWorkbench() {
         )}
 
         <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <DesktopTeachingCoachHost placement="inline" />
+          <DesktopTeachingCoachHost />
           {mobileTab === 'artifacts' ? (
             <RightMultiTabPane fillOverlay onMobileClose={returnToChat} />
           ) : mobileTab === 'workstation' ? (
@@ -1350,7 +1350,7 @@ export default function MainWorkbench() {
       <UpdateReleaseModal />
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-        <DesktopTeachingCoachHost placement="inline" />
+        <DesktopTeachingCoachHost />
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!host.isEmbeddedDcc && (
           <>
