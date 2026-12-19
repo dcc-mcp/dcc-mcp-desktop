@@ -1,5 +1,6 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import './conversationHistory.css';
 import { useVirtualWindow } from '../../hooks/useVirtualWindow';
 import {
   AlertCircle,
@@ -1168,7 +1169,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
 
   return (
     <div
-      className="group relative h-[30px] [content-visibility:auto] [@media(pointer:coarse)]:h-11"
+      className="dcc-history-row group relative h-8 [content-visibility:auto] [@media(pointer:coarse)]:h-11"
       onContextMenu={(event) => {
         event.preventDefault();
         onMenu({ thread, x: event.clientX, y: event.clientY });
@@ -1179,7 +1180,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
         aria-current={active ? 'page' : undefined}
         data-testid="muse-history-thread"
         title={time ? `${title} · ${time}` : title}
-        className={museRow(active)}
+        className={`dcc-history-item flex h-full w-full min-w-0 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left text-[13px] leading-5 ${museFocus}`}
         onClick={() => openMuseThread(thread.id)}
         onMouseEnter={prefetch}
         onMouseLeave={cancel}
@@ -1203,7 +1204,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
         data-testid="muse-history-pin"
         title={thread.pinned ? nav.unpin : nav.pin}
         aria-label={`${thread.pinned ? nav.unpin : nav.pin} · ${title}`}
-        className={`pointer-events-none absolute inset-y-0 right-0 grid w-8 shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] opacity-0 hover:text-[var(--dcc-text)] group-hover:pointer-events-auto group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 ${museFocus}`}
+        className={`pointer-events-none absolute inset-y-0 right-0 grid w-8 shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] opacity-0 hover:text-[var(--dcc-text)] focus-visible:pointer-events-auto group-hover:pointer-events-auto group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 ${museFocus}`}
         onClick={() => useWorkbenchStore.getState().togglePinThread(thread.id)}
       >
         {thread.pinned ? <PinOff size={13} /> : <Pin size={13} />}
@@ -1277,7 +1278,7 @@ const MuseHistory = memo(function MuseHistory({
     return () => window.clearTimeout(timer);
   }, [now, approvals]);
 
-  const heading = 'flex h-[30px] items-center px-2 text-[13px] font-medium text-[var(--dcc-muted)]';
+  const heading = 'flex h-7 items-center px-2 text-xs font-medium leading-4 text-[var(--dcc-muted)]';
   return (
     <>
       {approvals.length > 0 && (
@@ -1298,7 +1299,7 @@ const MuseHistory = memo(function MuseHistory({
         </section>
       )}
       {showSideChats && (
-        <section aria-label={nav.chats} data-testid="muse-history">
+        <section aria-label={nav.chats} data-testid="muse-history" className="space-y-2 pt-1">
           {Array.from(groups, ([label, items]) => (
             <section key={label} aria-label={label}>
               <h3 className={heading}>{label}</h3>
@@ -1326,6 +1327,18 @@ const MuseHistory = memo(function MuseHistory({
   );
 });
 
+// Keep scrolling out of React's render loop, including during thumb drags.
+function useHistoryScroll() {
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  return (event: React.UIEvent<HTMLDivElement>) => {
+    const list = event.currentTarget;
+    if (!list.hasAttribute('data-scrolling')) list.setAttribute('data-scrolling', '');
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => list.removeAttribute('data-scrolling'), 700);
+  };
+}
+
 function MuseSidebar({
   widthStyle,
   showSpacesShelf,
@@ -1349,6 +1362,7 @@ function MuseSidebar({
     activeThreadId, instances, feedItems, needsYouCount, setTheme, setRailView, togglePinThread,
     renameThread, deleteThread, archiveThread, forkThread, startFreshSession, attachThreadRef, setAgentProfileOpen,
   } = useWorkbenchStore();
+  const onHistoryScroll = useHistoryScroll();
   const [ctxMenu, setCtxMenu] = useState<MuseThreadMenuTarget | null>(null);
   const sidebarRef = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -1492,7 +1506,8 @@ function MuseSidebar({
         </div>
       )}
 
-      <div data-testid="muse-sidebar-scroll" className="dcc-scroll-thin min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <div data-testid="muse-sidebar-scroll" onScroll={onHistoryScroll}
+        className="dcc-history-scroll min-h-0 flex-1 overflow-y-auto pb-2 pl-2">
         <SidebarOnboardingChecklistCard />
         {showExternalSessions && <UnifiedExternalTimeline onOpened={() => setRailView('home')} />}
         {showSpacesShelf && <MuseSpaces />}
@@ -2610,6 +2625,7 @@ function EngineeringSidebar({
   onOpenSettings: () => void;
 }) {
   const nav = useNavigationLabels();
+  const onHistoryScroll = useHistoryScroll();
   const workbench = useWorkbenchStore();
   const busyThreads = useBusyThreads();
   const {
@@ -3334,7 +3350,8 @@ function EngineeringSidebar({
       {/* Unified Orca Layout: Onboarding Checklist -> Bots (Top) -> Projects & Cross-App Threads (Bottom) */}
       <div
         data-testid="studio-projects"
-        className="dcc-scroll-thin min-h-0 flex-1 space-y-2 overflow-x-hidden overflow-y-auto px-2 pb-3 pt-1"
+        onScroll={onHistoryScroll}
+        className="dcc-history-scroll min-h-0 flex-1 space-y-2 overflow-y-auto pb-3 pl-2 pt-1"
         onContextMenu={(e) => e.preventDefault()}
       >
         <SidebarOnboardingChecklistCard />
@@ -3570,12 +3587,13 @@ function EngineeringSidebar({
                         key={th.id}
                         data-testid={`thread-row-${th.id}`}
                         data-thread-status={statusGlyph}
+                        data-active={active || undefined}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
                           setCtxMenu({ thread: th, x: e.clientX, y: e.clientY });
                         }}
-                        className={`group flex items-center gap-1.5 rounded-[8px] px-2.5 py-[6.5px] text-[12.5px] transition-colors ${
+                        className={`dcc-history-item group flex min-h-8 items-center gap-1.5 rounded-lg px-2 py-1 text-[13px] leading-5 transition-colors [@media(pointer:coarse)]:min-h-11 ${
                           active
                             ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
                             : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'

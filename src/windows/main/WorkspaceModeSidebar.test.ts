@@ -201,6 +201,36 @@ describe('Muse personal navigation', () => {
     expect(useWorkbenchStore.getState().selectThread).toHaveBeenCalledWith('chat-26');
   });
 
+  it('marks long history scroll activity without remounting rows or changing the selection', () => {
+    vi.useFakeTimers();
+    const chats = Array.from({ length: 140 }, (_, index) => thread('thread-' + index, index % 7));
+    useWorkbenchStore.setState({ threads: [thread(personalId), ...chats], activeThreadId: 'thread-90' });
+    mount();
+    const scroller = byId('muse-sidebar-scroll');
+    expect(scroller.props.className).toContain('dcc-history-scroll');
+    const active = history().find((row) => row.props['aria-current'] === 'page');
+    expect(active?.props.title).toContain('thread-90');
+    const attributes = new Map<string, string>();
+    const list = {
+      hasAttribute: (name: string) => attributes.has(name),
+      setAttribute: (name: string, value: string) => attributes.set(name, value),
+      removeAttribute: (name: string) => attributes.delete(name),
+    };
+    const scroll = () => scroller.props.onScroll({ currentTarget: list });
+    scroll();
+    vi.advanceTimersByTime(600);
+    scroll();
+    vi.advanceTimersByTime(200);
+    expect(attributes.has('data-scrolling')).toBe(true);
+    vi.advanceTimersByTime(500);
+    expect(attributes.has('data-scrolling')).toBe(false);
+    expect(history()).toHaveLength(140);
+    expect(history().find((row) => row.props['aria-current'] === 'page')).toBe(active);
+    scroll();
+    act(() => useWorkbenchStore.setState({ sidebarCollapsed: true }));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('preserves keyboard access to More, pinning, prefetch and thread actions', () => {
     useWorkbenchStore.setState({ threads: [thread(personalId), thread('side')] });
     mount();
