@@ -576,6 +576,21 @@ fn exe_name_for_platform(stem: &str) -> String {
     }
 }
 
+/// Runtime Update and migration can run under different desktop profiles but
+/// replace files in the same per-user binary directory.
+pub fn claim_sidecar_directory(dir: &Path) -> Result<fs::File, String> {
+    fs::create_dir_all(dir).map_err(|e| format!("prepare sidecar directory: {e}"))?;
+    let file = fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(dir.join(".dcc-buddy-sidecars.lock"))
+        .map_err(|e| format!("open sidecar lock: {e}"))?;
+    file.try_lock()
+        .map_err(|e| format!("Sidecar update in progress. Retry after it finishes. {e}"))?;
+    Ok(file)
+}
+
 /// Step 2: Retire stale user-bin sidecar overrides that are strictly older than the bundled
 /// sidecars shipped in this upgraded release so jumping versions never leaves stale daemons
 /// shadowing newer bundled binaries.
@@ -604,6 +619,11 @@ fn step_2_reconcile_user_bin_sidecars(
         };
         let bin_name = exe_name_for_platform(&entry.name);
         let user_binary = user_bin.join(&bin_name);
+        let stamp_path = user_bin.join(format!("{}.version", entry.name));
+        if !stamp_path.is_file() || !user_binary.is_file() {
+            continue;
+        }
+        let _sidecar_lease = claim_sidecar_directory(user_bin)?;
         if !user_binary
             .symlink_metadata()
             .is_ok_and(|m| m.file_type().is_file())
@@ -621,10 +641,18 @@ fn step_2_reconcile_user_bin_sidecars(
         }
 
         // Read companion `.version` stamp if available (fast, zero subprocess spawn during boot).
-        let stamp_path = user_bin.join(format!("{}.version", entry.name));
         if !stamp_path
             .symlink_metadata()
             .is_ok_and(|m| m.file_type().is_file())
+        {
+            continue;
+        }
+        // A replacement can leave an obsolete stamp behind. It no longer
+        // attests to the version of a more recently written executable.
+        let modified = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+        if !modified(&user_binary)
+            .zip(modified(&stamp_path))
+            .is_some_and(|(binary, stamp)| binary <= stamp)
         {
             continue;
         }
@@ -683,8 +711,11 @@ fn step_3_prune_orphaned_web_ui(
         return Ok("web-ui stamp matches running version".to_string());
     }
 
-    fs::remove_dir_all(&web_ui_dir)
-        .map_err(|e| format!("remove stale web-ui {} failed: {e}", web_ui_dir.display()))?;
+    if let Err(error) = fs::remove_dir_all(&web_ui_dir) {
+        // Generated assets have their own staged refresh in CueMesh. A busy
+        // cache must not prevent a profile or an explicit web directory opening.
+        return Ok(format!("deferred web cache refresh to CueMesh: {error}"));
+    }
     Ok(format!(
         "pruned stale web-ui for clean v{running_version} extraction"
     ))
@@ -729,9 +760,19 @@ pub fn open_profile(
         && std::env::var_os("DCC_BUDDY_PORTABLE_RESERVATION").as_deref()
             == Some(paths.dcc_buddy_home.as_os_str())
         && paths.cuemesh_home == paths.dcc_buddy_home.join("CueMesh");
+    let desktop = claim_directory(&paths.dcc_buddy_home, reserved)?;
+    ensure_directory(&paths.cuemesh_home).map_err(|e| format!("prepare CueMesh home: {e}"))?;
+    let desktop_home = paths
+        .dcc_buddy_home
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let cuemesh_home = paths
+        .cuemesh_home
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
     let lease = ProfileLease {
-        _desktop: claim_directory(&paths.dcc_buddy_home, reserved)?,
-        _cuemesh: (paths.cuemesh_home != paths.dcc_buddy_home)
+        _desktop: desktop,
+        _cuemesh: (cuemesh_home != desktop_home)
             .then(|| claim_directory(&paths.cuemesh_home, reserved))
             .transpose()?,
     };
@@ -776,6 +817,29 @@ impl MigrationRunReport {
             );
         }
         Ok(())
+    }
+}
+
+/// A CueMesh home may be shared across independent desktop ledgers. Keep
+/// only the compatibility floor and in-flight owner beside the data.
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct CueMeshGuard {
+    app_version: String,
+    schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_owner: Option<PathBuf>,
+}
+
+impl CueMeshGuard {
+    fn read(path: &Path) -> Result<Option<Self>, String> {
+        match fs::read(path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|e| format!("Invalid CueMesh version guard: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("Cannot read CueMesh version guard: {e}")),
+        }
     }
 }
 
@@ -824,7 +888,17 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
         .as_deref()
         .map(|v| SimpleSemver::parse(v).ok_or("Invalid pending version"))
         .transpose()?;
+    let guard_path = paths.cuemesh_home.join(".dcc-buddy-data-version");
+    let shared = CueMeshGuard::read(&guard_path)?;
+    let shared_version = shared
+        .as_ref()
+        .map(|g| SimpleSemver::parse(&g.app_version).ok_or("Invalid shared CueMesh version"))
+        .transpose()?;
     if ledger.schema_version > CURRENT_DISK_SCHEMA_VERSION
+        || shared
+            .as_ref()
+            .is_some_and(|g| g.schema_version > CURRENT_DISK_SCHEMA_VERSION)
+        || shared_version.as_ref().is_some_and(|v| v > &version)
         || previous > version
         || pending.as_ref().is_some_and(|target| target > &version)
     {
@@ -835,6 +909,24 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
         return Ok(());
     }
     report.upgraded_across_versions = version > previous;
+    let owner = paths
+        .dcc_buddy_home
+        .canonicalize()
+        .map_err(|e| format!("identify desktop home: {e}"))?;
+    if shared
+        .as_ref()
+        .and_then(|g| g.pending_owner.as_ref())
+        .is_some_and(|other| *other != owner)
+    {
+        return Err(
+            "Resume the interrupted CueMesh upgrade with its original desktop profile.".into(),
+        );
+    }
+    let mut guard = CueMeshGuard {
+        app_version: running.clone(),
+        schema_version: CURRENT_DISK_SCHEMA_VERSION,
+        pending_owner: None,
+    };
     if recover_temp {
         write_json_atomic(&lpath, &ledger)?;
         let _ = fs::remove_file(legacy_temp);
@@ -842,7 +934,14 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
     if ledger.schema_version == CURRENT_DISK_SCHEMA_VERSION
         && !report.upgraded_across_versions
         && pending.is_none()
+        && shared_version.as_ref().is_none_or(|v| v >= &version)
+        && shared
+            .as_ref()
+            .is_none_or(|g| g.schema_version >= CURRENT_DISK_SCHEMA_VERSION)
     {
+        if shared.as_ref() != Some(&guard) {
+            write_json_atomic(&guard_path, &guard)?;
+        }
         return Ok(());
     }
 
@@ -876,6 +975,10 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
         write_json_atomic(&lpath, &ledger)?;
     }
 
+    guard.pending_owner = Some(owner);
+    if shared.as_ref() != Some(&guard) {
+        write_json_atomic(&guard_path, &guard)?;
+    }
     for step in MIGRATION_STEPS {
         if step.id <= ledger.schema_version {
             continue;
@@ -923,7 +1026,9 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
     ledger.pending_cuemesh_home = None;
     ledger.pending_backup_digest = None;
     ledger.last_migrated_at_ms = now_epoch_ms();
-    write_json_atomic(&lpath, &ledger)
+    write_json_atomic(&lpath, &ledger)?;
+    guard.pending_owner = None;
+    write_json_atomic(&guard_path, &guard)
 }
 
 #[cfg(test)]
@@ -1202,6 +1307,97 @@ mod tests {
         assert_eq!(fs::read(&ledger).unwrap(), before);
         fs::write(&snapshot, saved).unwrap();
         assert!(open_profile(&paths, "0.2.0").is_ok());
+    }
+
+    #[test]
+    fn equivalent_homes_share_one_lock_and_distinct_ledgers_respect_the_cuemesh_floor() {
+        let root = tempfile::tempdir().unwrap();
+        let mut paths = fixture(root.path());
+        fs::create_dir(root.path().join("alias")).unwrap();
+        paths.cuemesh_home = root.path().join("alias").join("..");
+        #[cfg(unix)]
+        {
+            let link = root.path().join("link");
+            std::os::unix::fs::symlink(root.path(), &link).unwrap();
+            paths.cuemesh_home = link;
+        }
+        let (lease, _) = open_profile(&paths, "0.2.0").unwrap();
+        let other_root = tempfile::tempdir().unwrap();
+        let mut other = fixture(other_root.path());
+        other.cuemesh_home = root.path().into();
+        assert!(open_profile(&other, "0.3.0").is_err());
+        drop(lease);
+        assert!(open_profile(&other, "0.1.10").is_err());
+        assert!(!ledger_path(other_root.path()).exists());
+        drop(open_profile(&other, "0.3.0").unwrap());
+        assert!(open_profile(&paths, "0.2.0").is_err());
+        assert!(open_profile(&paths, "0.3.0").is_ok());
+    }
+
+    #[test]
+    fn an_interrupted_shared_upgrade_requires_the_original_owner() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        fs::create_dir_all(&paths.cuemesh_home).unwrap();
+        let blocker = paths.cuemesh_home.join("workspace");
+        fs::write(&blocker, "blocked").unwrap();
+        assert!(open_profile(&paths, "0.2.0").is_err());
+        fs::remove_file(&blocker).unwrap();
+        let other_root = tempfile::tempdir().unwrap();
+        let mut other = fixture(other_root.path());
+        other.cuemesh_home.clone_from(&paths.cuemesh_home);
+        assert!(open_profile(&other, "0.2.0").is_err());
+        drop(open_profile(&paths, "0.2.0").unwrap());
+        assert!(open_profile(&other, "0.2.0").is_ok());
+    }
+
+    #[test]
+    fn retirement_cannot_remove_an_override_while_runtime_update_owns_the_bin_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let mut paths = fixture(root.path());
+        let user = root.path().join("user");
+        let bundled = root.path().join("bundled");
+        fs::create_dir(&bundled).unwrap();
+        let lock = claim_sidecar_directory(&user).unwrap();
+        let name = exe_name_for_platform("tool");
+        fs::write(bundled.join(&name), b"bundled").unwrap();
+        fs::write(user.join(&name), b"current").unwrap();
+        let stamp = user.join("tool.version");
+        fs::write(&stamp, "0.1.0").unwrap();
+        paths.user_bin_dir = Some(user.clone());
+        paths.bundled_bin_dir = Some(bundled);
+        paths.sidecar_pins_json =
+            Some(r#"{"binaries":[{"name":"tool","releaseTag":"0.2.0"}]}"#.into());
+        assert!(step_2_reconcile_user_bin_sidecars(&paths, "0.2.0", None).is_err());
+        fs::write(user.join(&name), b"successor").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&stamp)
+            .unwrap()
+            .set_modified(UNIX_EPOCH)
+            .unwrap();
+        drop(lock);
+        step_2_reconcile_user_bin_sidecars(&paths, "0.2.0", None).unwrap();
+        assert_eq!(fs::read(user.join(name)).unwrap(), b"successor");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_locked_web_cache_does_not_block_the_desktop() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        drop(open_profile(&paths, "0.1.10").unwrap());
+        let cache = paths.cuemesh_home.join("web-ui");
+        fs::create_dir(&cache).unwrap();
+        fs::write(cache.join(".desktop-web-stamp"), "dcc-buddy-0.1.10-stale").unwrap();
+        fs::write(cache.join("index.html"), b"stale").unwrap();
+        let _locked = fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(cache.join("index.html"))
+            .unwrap();
+        assert!(open_profile(&paths, "0.1.14").is_ok());
     }
 
     #[test]

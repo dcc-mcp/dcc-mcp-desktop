@@ -1489,21 +1489,29 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
     };
 
     let previous_version = before.version.clone();
-    let Some(bin_dir) = canonical_user_bin_dir() else {
-        return ComponentUpgradeReport {
-            ok: false,
-            component_id: cid,
-            executed: false,
-            upgraded: false,
-            previous_version,
-            installed_version: before.version,
-            latest_version: Some(release.version),
-            installed_path: before.path.map(|p| p.to_string_lossy().into_owned()),
-            restart_required: false,
-            restarted: false,
-            message: "Unable to resolve canonical user binary directory.".to_string(),
-            error: Some("LOCALAPPDATA / HOME environment variable is not set.".to_string()),
-        };
+    let target = canonical_user_bin_dir()
+        .ok_or_else(|| "LOCALAPPDATA / HOME environment variable is not set.".to_string())
+        .and_then(|dir| {
+            dcc_mcp_desktop::app_migration::claim_sidecar_directory(&dir).map(|lock| (dir, lock))
+        });
+    let (bin_dir, _sidecar_lease) = match target {
+        Ok(owned) => owned,
+        Err(error) => {
+            return ComponentUpgradeReport {
+                ok: false,
+                component_id: cid,
+                executed: false,
+                upgraded: false,
+                previous_version,
+                installed_version: before.version,
+                latest_version: Some(release.version),
+                installed_path: before.path.map(|p| p.to_string_lossy().into_owned()),
+                restart_required: false,
+                restarted: false,
+                message: "Unable to prepare the user binary directory.".to_string(),
+                error: Some(error),
+            }
+        }
     };
 
     let mut restarted = false;

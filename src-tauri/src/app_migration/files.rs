@@ -36,14 +36,20 @@ fn move_write_through(source: &Path, destination: &Path, replace: bool) -> io::R
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
     };
-    let wide = |path: &Path| {
-        path.as_os_str()
-            .encode_wide()
-            .chain([0])
-            .collect::<Vec<u16>>()
+    let wide = |path: &Path| -> io::Result<Vec<u16>> {
+        // On Windows canonicalize resolves the existing parent to the verbatim
+        // local or UNC form, even when the final file does not exist yet.
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("missing publication directory"))?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| io::Error::other("missing publication name"))?;
+        let absolute = parent.canonicalize()?.join(name);
+        Ok(absolute.as_os_str().encode_wide().chain([0]).collect())
     };
-    let from = wide(source);
-    let to = wide(destination);
+    let from = wide(source)?;
+    let to = wide(destination)?;
     let mut flags = MOVEFILE_WRITE_THROUGH;
     if replace {
         flags |= MOVEFILE_REPLACE_EXISTING;
@@ -101,7 +107,7 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io::Error::other("missing ledger directory"))?;
     ensure_directory(parent)?;
-    let mut tmp = NamedTempFile::new_in(parent)?;
+    let mut tmp = NamedTempFile::new_in(parent.canonicalize()?)?;
     tmp.write_all(bytes)?;
     publish_file(tmp, path, true)
 }
@@ -112,7 +118,7 @@ pub(super) fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
     let parent = target
         .parent()
         .ok_or_else(|| io::Error::other("missing destination directory"))?;
-    let staged = NamedTempFile::new_in(parent)?;
+    let staged = NamedTempFile::new_in(parent.canonicalize()?)?;
     fs::copy(source, staged.path())?;
     publish_file(staged, target, false)
 }
@@ -225,6 +231,23 @@ mod tests {
         retire_sidecar(&src, &stamp, &retired).unwrap();
         assert!(!src.exists() && !stamp.exists());
         assert_eq!(fs::read(retired.join("tool.version")).unwrap(), b"1.0.0");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn publishes_long_windows_paths_without_requiring_process_opt_in() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("a".repeat(120)).join("b".repeat(120));
+        let path = dir.join("state-ledger.json");
+        assert!(path.as_os_str().len() > 260);
+        write_atomic(&path, b"checkpoint").unwrap();
+        write_atomic(&path, b"ready").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"ready");
+        let staging = tempfile::tempdir_in(dir.canonicalize().unwrap()).unwrap();
+        let snapshot = dir.join("backup");
+        publish_snapshot(staging.path(), &snapshot).unwrap();
+        copy_new(&path, &snapshot.join("copy")).unwrap();
+        assert_eq!(fs::read(snapshot.join("copy")).unwrap(), b"ready");
     }
 
     #[test]

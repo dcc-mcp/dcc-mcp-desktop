@@ -29,6 +29,8 @@ The Windows preview launcher uses its data directory as the desktop home and run
 
 Windows publishes files and snapshot directories using write-through moves. On retry, the desktop checks the original CueMesh directory and verifies the pending backup's file inventory and contents against the checkpoint. Reconnect the original directory if it has moved. A damaged snapshot requires a separate, complete recovery copy. Do not edit the checkpoint or copy another profile's database into an empty home.
 
+If several desktop profiles use the same CueMesh home, the shared directory records the compatible app and schema versions in `.dcc-buddy-data-version`. Keep that file with the data. An interrupted migration must finish in the profile that started it. Paths that resolve to the same directory share one lock. Runtime Update and sidecar retirement also coordinate access to the user binary directory across profiles.
+
 An unreadable ledger, failed backup or failed step stops desktop startup before services can write to the data. Correct the underlying issue, such as insufficient disk space, and reopen the same or a newer build. Keep the ledger and snapshot together. An older binary is also blocked when a newer build has started migrating the same schema. These checks apply to builds that include this guard.
 
 If a retired sidecar already exists with different contents, quit the desktop. Move the conflicting archived binary and its matching version stamp from `backups/retired-sidecars/<version>/` to a separate safe directory. Leave the active copies in place and retry. Identical archived copies are reused.
