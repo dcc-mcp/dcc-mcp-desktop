@@ -620,7 +620,9 @@ impl Assistant {
 fn suppress_input_capability(snapshot: &mut Value) {
     if let Some(runs) = snapshot["runs"].as_array_mut() {
         for run in runs {
-            run["canSubmitInput"] = json!(false);
+            if let Some(object) = run.as_object_mut() {
+                object.remove("canSubmitInput");
+            }
         }
     }
 }

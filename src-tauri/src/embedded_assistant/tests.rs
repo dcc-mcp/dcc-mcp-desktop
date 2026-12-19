@@ -124,6 +124,19 @@ fn rejects_payload_fields_that_could_change_a_run_binding() {
     assert!(serde_json::from_value::<Operation>(json!("invoke")).is_err());
 }
 
+#[test]
+fn busy_dictation_removes_the_run_input_capability() {
+    let mut snapshot = json!({
+        "runs": [
+            {"runKey": "r1", "canSubmitInput": true},
+            {"runKey": "r2"}
+        ]
+    });
+    super::suppress_input_capability(&mut snapshot);
+    assert!(snapshot["runs"][0].get("canSubmitInput").is_none());
+    assert!(snapshot["runs"][1].get("canSubmitInput").is_none());
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn drain_deadline_cannot_expire_before_discovery_retires() {
     let (retired, draining) = tokio::sync::oneshot::channel();

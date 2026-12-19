@@ -1,5 +1,9 @@
 //! Private, bearer-protected CueMesh Studio session admission.
 
+#[cfg(test)]
+#[path = "runtime_input_tests.rs"]
+mod input_tests;
+
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;

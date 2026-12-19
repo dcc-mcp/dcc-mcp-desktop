@@ -282,6 +282,17 @@ impl Recording {
 pub(super) struct Dictation(Mutex<Option<Arc<Recording>>>);
 
 impl Dictation {
+    #[cfg(test)]
+    pub(super) fn simulate_recording(&self) {
+        self.select(&Request {
+            action: Action::Start,
+            session_id: "draft-session".into(),
+            recording_id: Uuid::new_v4().to_string(),
+            language: Some("en-US".into()),
+        })
+        .unwrap();
+    }
+
     pub(super) fn busy(&self) -> bool {
         self.0
             .lock()
