@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CURRENT_FRONTEND_SCHEMA_VERSION,
   MAX_STORAGE_BACKUPS,
@@ -130,4 +130,109 @@ describe('frontend cross-version storage migration engine', () => {
     );
     expect(backups.length).toBeLessThanOrEqual(MAX_STORAGE_BACKUPS);
   });
+
+  it('does not rewrite current data on restart or an older app with the same schema', () => {
+    const storage = createMemoryStorage();
+    runFrontendStorageMigrations(storage, '0.1.14', 1000);
+    const before = storage.dump();
+    runFrontendStorageMigrations(storage, '0.1.14', 2000);
+    expect(storage.dump()).toEqual(before);
+    expect(runFrontendStorageMigrations(storage, '0.1.10', 3000).downgradeDetected).toBe(true);
+    expect(storage.dump()).toEqual(before);
+  });
+
+  it('never treats an unreadable ledger or a failed backup as permission to migrate', () => {
+    const initial = { dcc_desktop_workbench_mode: 'gateway' };
+    for (const value of ['{broken', '{}', '{"schemaVersion":-1,"lastAppVersion":"0.1.0"}']) {
+      const storage = createMemoryStorage({ ...initial, [STORAGE_LEDGER_KEY]: value });
+      const before = storage.dump();
+      expect(() => runFrontendStorageMigrations(storage, '0.2.0')).toThrow();
+      expect(storage.dump()).toEqual(before);
+    }
+    const full = createMemoryStorage(initial);
+    full.setItem = () => { throw new Error('quota'); };
+    expect(() => runFrontendStorageMigrations(full, '0.2.0')).toThrow('quota');
+    expect(full.dump()).toEqual(initial);
+  });
+
+  it('keeps the original backup across repeated interruptions and resumes from a checkpoint', () => {
+    const storage = createMemoryStorage({
+      dcc_desktop_workbench_mode: 'gateway',
+      dcc_desktop_update_channel: 'old',
+    });
+    const write = storage.setItem;
+    storage.setItem = (key, value) => {
+      if (key === 'dcc_desktop_update_channel') throw new Error('interrupted');
+      write(key, value);
+    };
+    for (let i = 1; i <= MAX_STORAGE_BACKUPS + 1; i++) {
+      expect(() => runFrontendStorageMigrations(storage, '0.2.0', i)).toThrow('interrupted');
+    }
+    const backups = Object.keys(storage.dump()).filter((key) => key.startsWith(STORAGE_BACKUP_PREFIX));
+    expect(backups).toHaveLength(1);
+    expect(JSON.parse(storage.getItem(backups[0]!)!).snapshot.dcc_desktop_workbench_mode).toBe('gateway');
+    expect(runFrontendStorageMigrations(storage, '0.1.9').downgradeDetected).toBe(true);
+    storage.setItem = write;
+    const report = runFrontendStorageMigrations(storage, '0.2.0');
+    expect(report.stepsApplied.map((step) => step.id)).toEqual([3]);
+    expect(report.backupKey).toBe(backups[0]);
+    expect(storage.getItem('dcc_desktop_update_channel')).toBe('stable');
+  });
+
+  it('propagates a failed final ledger write and safely retries it', () => {
+    const storage = createMemoryStorage({ dcc_desktop_workbench_mode: 'gateway' });
+    const write = storage.setItem;
+    storage.setItem = (key, value) => {
+      if (key === STORAGE_LEDGER_KEY && JSON.parse(value).lastAppVersion === '0.2.0') {
+        throw new Error('ledger full');
+      }
+      write(key, value);
+    };
+    expect(() => runFrontendStorageMigrations(storage, '0.2.0')).toThrow('ledger full');
+    storage.setItem = write;
+    expect(runFrontendStorageMigrations(storage, '0.2.0').stepsApplied).toHaveLength(0);
+    expect(JSON.parse(storage.getItem(STORAGE_LEDGER_KEY)!).lastAppVersion).toBe('0.2.0');
+  });
+
+  it('clears active workbench caches across patch upgrades without snapshotting them', () => {
+    const storage = createMemoryStorage({ dcc_buddy_workbench_prefs_v2: '{"theme":"dark"}' });
+    runFrontendStorageMigrations(storage, '0.1.10');
+    storage.setItem('dcc_buddy_bootstrap_cache_v1', 'stale');
+    storage.setItem('dcc_buddy_run_traces_v1', 'stale');
+    const report = runFrontendStorageMigrations(storage, '0.1.14');
+    expect(storage.getItem('dcc_buddy_bootstrap_cache_v1')).toBeNull();
+    expect(storage.getItem('dcc_buddy_run_traces_v1')).toBeNull();
+    expect(JSON.parse(storage.getItem(report.backupKey!)!).snapshot).toEqual({
+      dcc_buddy_workbench_prefs_v2: '{"theme":"dark"}',
+    });
+  });
+
+  it.each(['{broken', '{"schemaVersion":99,"lastAppVersion":"1.0.0"}'])(
+    'blocks workspace initialization at the actual entry point for ledger %s',
+    async (value) => {
+      const storage = createMemoryStorage({ [STORAGE_LEDGER_KEY]: value });
+      const startup = { textContent: '' };
+      const selectWorkspace = vi.fn();
+      vi.resetModules();
+      vi.doMock('../platform/platformAdapter', () => ({ resolveWorkbenchEntrySurface: selectWorkspace }));
+      vi.stubGlobal('window', { localStorage: storage });
+      vi.stubGlobal('document', {
+        documentElement: { dataset: {} },
+        getElementById: () => startup,
+        removeEventListener: vi.fn(),
+      });
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await import('../main');
+        expect(selectWorkspace).not.toHaveBeenCalled();
+        expect(startup.textContent).toContain('Startup failed');
+        expect(storage.dump()).toEqual({ [STORAGE_LEDGER_KEY]: value });
+      } finally {
+        log.mockRestore();
+        vi.unstubAllGlobals();
+        vi.doUnmock('../platform/platformAdapter');
+        vi.resetModules();
+      }
+    },
+  );
 });

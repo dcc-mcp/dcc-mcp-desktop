@@ -7,19 +7,6 @@ import { installTelemetryBridge } from './lib/telemetryLogger';
 import { installUiAuditBridge } from './lib/uiAuditRuntime';
 import { installAppContractBridge } from './lib/appContract';
 
-// Run ordered frontend storage migrations synchronously before any store hydrates.
-try {
-  if (typeof window !== 'undefined' && window.localStorage) {
-    runFrontendStorageMigrations(window.localStorage, appVersion);
-  }
-} catch {
-  // Best-effort guard when storage is restricted in sandboxed WebViews.
-}
-
-installTelemetryBridge();
-installUiAuditBridge();
-installAppContractBridge();
-
 const navigationMs = () => Math.round(performance.now());
 const entryMs = navigationMs();
 let originMs: number;
@@ -89,8 +76,26 @@ const reportStartupFailure = (error: unknown) => {
   revealMainWindow(true);
 };
 
+function prepareStorage(): boolean {
+  try {
+    const storage = window.localStorage;
+    const report = runFrontendStorageMigrations(storage, appVersion);
+    if (!storage || report.downgradeDetected) {
+      throw new Error(report.warnings.join(' '));
+    }
+    return true;
+  } catch (error) {
+    reportStartupFailure(error);
+    return false;
+  }
+}
+
 const container = document.getElementById('root');
-if (container) {
+if (container && prepareStorage()) {
+  installTelemetryBridge();
+  installUiAuditBridge();
+  installAppContractBridge();
+
   const entrySurface = resolveWorkbenchEntrySurface();
 
   if (entrySurface === 'pet') {

@@ -36,6 +36,7 @@ export interface FrontendStorageLedger {
   firstInstalledVersion: string;
   lastMigratedAtIso: string;
   lastBackupKey?: string;
+  pendingAppVersion?: string;
   appliedMigrations: AppliedFrontendMigration[];
 }
 
@@ -96,6 +97,8 @@ interface FrontendMigrationStep {
 const EPHEMERAL_CACHE_KEYS = [
   'dcc_desktop_bootstrap_cache',
   'dcc_desktop_run_trace_cache',
+  'dcc_buddy_bootstrap_cache_v1',
+  'dcc_buddy_run_traces_v1',
 ];
 
 function isManagedUserKey(key: string): boolean {
@@ -118,6 +121,11 @@ function listStorageKeys(storage: StorageLike): string[] {
   return keys;
 }
 
+const MIGRATED_KEYS = new Set([
+  'dcc_desktop_workbench_mode', 'cuemesh_base_url', 'dcc_desktop_workbench_prefs',
+  'dcc_desktop_update_channel', 'dcc_desktop_update_interval_min', 'dcc_desktop_skipped_version',
+]);
+
 function createStorageBackup(
   storage: StorageLike,
   fromVersion: string,
@@ -132,7 +140,8 @@ function createStorageBackup(
   const snapshot: Record<string, string> = {};
   for (const key of managedKeys) {
     const val = storage.getItem(key);
-    if (val !== null && val.length <= 64 * 1024) {
+    // Never drop the only copy of a preference a migration may replace or remove.
+    if (val !== null && (val.length <= 64 * 1024 || MIGRATED_KEYS.has(key))) {
       snapshot[key] = val;
     }
   }
@@ -143,19 +152,21 @@ function createStorageBackup(
   const backupKey = `${STORAGE_BACKUP_PREFIX}${safeFrom}_to_${safeTo}_${nowMs}`;
   storage.setItem(backupKey, JSON.stringify({ capturedAtMs: nowMs, snapshot }));
 
-  // Retain only the newest MAX_STORAGE_BACKUPS snapshots.
+  return backupKey;
+}
+
+function pruneStorageBackups(storage: StorageLike, current: string): void {
   const allBackups = listStorageKeys(storage)
-    .filter((k) => k.startsWith(STORAGE_BACKUP_PREFIX))
+    .filter((k) => k !== current && k.startsWith(STORAGE_BACKUP_PREFIX) && /_to_.+_\d+$/.test(k))
     .sort((a, b) => {
       const ta = Number(a.split('_').pop() || '0');
       const tb = Number(b.split('_').pop() || '0');
       return ta - tb || a.localeCompare(b);
     });
-  const excess = allBackups.length - MAX_STORAGE_BACKUPS;
+  const excess = allBackups.length + 1 - MAX_STORAGE_BACKUPS;
   for (let i = 0; i < excess; i += 1) {
     storage.removeItem(allBackups[i]!);
   }
-  return backupKey;
 }
 
 const FRONTEND_MIGRATIONS: readonly FrontendMigrationStep[] = [
@@ -275,38 +286,29 @@ export function runFrontendStorageMigrations(
   }
 
   let existingLedger: FrontendStorageLedger | null = null;
-  try {
-    const raw = storage.getItem(STORAGE_LEDGER_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<FrontendStorageLedger>;
-      if (
-        parsed &&
-        typeof parsed.schemaVersion === 'number' &&
-        typeof parsed.lastAppVersion === 'string'
-      ) {
-        existingLedger = {
-          schemaVersion: parsed.schemaVersion,
-          lastAppVersion: parsed.lastAppVersion,
-          firstInstalledVersion: parsed.firstInstalledVersion || parsed.lastAppVersion,
-          lastMigratedAtIso: parsed.lastMigratedAtIso || iso,
-          lastBackupKey: parsed.lastBackupKey,
-          appliedMigrations: Array.isArray(parsed.appliedMigrations)
-            ? parsed.appliedMigrations
-            : [],
-        };
-      }
+  const raw = storage.getItem(STORAGE_LEDGER_KEY);
+  if (raw !== null) {
+    const parsed = JSON.parse(raw) as FrontendStorageLedger;
+    if (!parsed || !Number.isSafeInteger(parsed.schemaVersion) || parsed.schemaVersion < 0 ||
+        typeof parsed.lastAppVersion !== 'string' || !parseSimpleSemver(parsed.lastAppVersion) ||
+        (parsed.pendingAppVersion !== undefined && (typeof parsed.pendingAppVersion !== 'string' ||
+          !parseSimpleSemver(parsed.pendingAppVersion)))) {
+      throw new Error('Invalid DCC Buddy storage ledger');
     }
-  } catch {
-    existingLedger = null;
+    existingLedger = {
+      ...parsed,
+      firstInstalledVersion: parsed.firstInstalledVersion || parsed.lastAppVersion,
+      appliedMigrations: Array.isArray(parsed.appliedMigrations) ? parsed.appliedMigrations : [],
+    };
   }
 
   const warnings: string[] = [];
-
-  // Downgrade guard: never overwrite state produced by a newer schema version.
-  if (existingLedger && existingLedger.schemaVersion > CURRENT_FRONTEND_SCHEMA_VERSION) {
-    warnings.push(
-      `Frontend storage schema v${existingLedger.schemaVersion} is newer than supported v${CURRENT_FRONTEND_SCHEMA_VERSION}; preserving existing state.`,
-    );
+  if (existingLedger && (
+    existingLedger.schemaVersion > CURRENT_FRONTEND_SCHEMA_VERSION ||
+    compareSimpleSemver(runningVersion, existingLedger.lastAppVersion) < 0 ||
+    (existingLedger.pendingAppVersion && compareSimpleSemver(runningVersion, existingLedger.pendingAppVersion) < 0)
+  )) {
+    warnings.push('Newer DCC Buddy storage detected. Startup stopped.');
     const downgradeReport: FrontendMigrationReport = {
       currentAppVersion: runningVersion,
       previousAppVersion: existingLedger.lastAppVersion,
@@ -323,7 +325,7 @@ export function runFrontendStorageMigrations(
     return downgradeReport;
   }
 
-  const hasLegacyKeys = listStorageKeys(storage).some(isManagedUserKey);
+  const hasLegacyKeys = !existingLedger && listStorageKeys(storage).some(isManagedUserKey);
   const isFirstInstall = !existingLedger && !hasLegacyKeys;
   const previousSchemaVersion = existingLedger?.schemaVersion ?? 0;
   const previousAppVersion =
@@ -335,20 +337,6 @@ export function runFrontendStorageMigrations(
       compareSimpleSemver(runningVersion, previousAppVersion) > 0);
   const needsSchemaUpgrade = previousSchemaVersion < CURRENT_FRONTEND_SCHEMA_VERSION;
 
-  let backupKey: string | null = null;
-  if (!isFirstInstall && (needsSchemaUpgrade || upgradedAcrossVersions)) {
-    try {
-      backupKey = createStorageBackup(
-        storage,
-        previousAppVersion ?? 'legacy',
-        runningVersion,
-        nowMs,
-      );
-    } catch (err) {
-      warnings.push(`Pre-upgrade storage backup skipped: ${String(err)}`);
-    }
-  }
-
   const ledger: FrontendStorageLedger = existingLedger ?? {
     schemaVersion: 0,
     lastAppVersion: previousAppVersion ?? runningVersion,
@@ -356,7 +344,24 @@ export function runFrontendStorageMigrations(
     lastMigratedAtIso: iso,
     appliedMigrations: [],
   };
-  if (backupKey) ledger.lastBackupKey = backupKey;
+  const pending = ledger.pendingAppVersion;
+  const needsMigration = needsSchemaUpgrade || upgradedAcrossVersions || Boolean(pending);
+  if (pending && ledger.lastBackupKey && storage.getItem(ledger.lastBackupKey) === null) {
+    throw new Error('Missing pending storage backup');
+  }
+  if (needsMigration && pending !== runningVersion) {
+    const backup = !pending && !isFirstInstall
+      ? createStorageBackup(storage, previousAppVersion ?? 'legacy', runningVersion, nowMs)
+      : null;
+    if (!pending) ledger.lastBackupKey = backup ?? undefined;
+    ledger.pendingAppVersion = runningVersion;
+    try {
+      storage.setItem(STORAGE_LEDGER_KEY, JSON.stringify(ledger));
+    } catch (error) {
+      if (backup) storage.removeItem(backup);
+      throw error;
+    }
+  }
 
   const stepsApplied: AppliedFrontendMigration[] = [];
   for (const step of FRONTEND_MIGRATIONS) {
@@ -374,6 +379,7 @@ export function runFrontendStorageMigrations(
     ledger.schemaVersion = step.id;
     ledger.lastMigratedAtIso = iso;
     ledger.appliedMigrations.push(record);
+    storage.setItem(STORAGE_LEDGER_KEY, JSON.stringify(ledger));
     stepsApplied.push(record);
   }
 
@@ -386,12 +392,12 @@ export function runFrontendStorageMigrations(
     FRONTEND_MIGRATIONS[2]?.apply(storage, runningVersion);
   }
 
-  ledger.lastAppVersion = runningVersion;
-  ledger.lastMigratedAtIso = iso;
-  try {
+  if (needsMigration) {
+    ledger.lastAppVersion = runningVersion;
+    ledger.lastMigratedAtIso = iso;
+    delete ledger.pendingAppVersion;
     storage.setItem(STORAGE_LEDGER_KEY, JSON.stringify(ledger));
-  } catch (err) {
-    warnings.push(`Failed to persist storage ledger: ${String(err)}`);
+    if (ledger.lastBackupKey) pruneStorageBackups(storage, ledger.lastBackupKey);
   }
 
   const report: FrontendMigrationReport = {
@@ -402,7 +408,7 @@ export function runFrontendStorageMigrations(
     isFirstInstall,
     upgradedAcrossVersions,
     downgradeDetected: false,
-    backupKey: backupKey ?? ledger.lastBackupKey ?? null,
+    backupKey: ledger.lastBackupKey ?? null,
     stepsApplied,
     warnings,
   };
