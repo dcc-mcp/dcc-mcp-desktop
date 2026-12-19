@@ -63,6 +63,21 @@
     "more": "More ideas",
     "less": "Show fewer ideas"
   },
+  "memoryPage": {
+    "title": "Shared memory",
+    "description": "The desktop and connected DCC panels share the index, topics and archives for {{agent}}.",
+    "backSettings": "Back to settings",
+    "backChat": "Back to chat",
+    "backList": "Back to list",
+    "search": "Search memory",
+    "select": "Select a topic to view or edit it.",
+    "loading": "Loading memory…",
+    "retry": "Retry",
+    "save": "Save changes",
+    "saving": "Saving…",
+    "saved": "Saved {{path}}",
+    "saveFailed": "Could not save memory."
+  },
   "conversationNav": {
     "open": "Open conversations",
     "close": "Close conversations",

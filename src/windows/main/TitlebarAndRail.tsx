@@ -2,7 +2,6 @@ import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  BookOpen,
   CalendarCheck2,
   ChevronLeft,
   ChevronRight,
@@ -278,17 +277,6 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
           {feedItems.length > 0 && railView !== 'feed' && (
             <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-text)] opacity-55" />
           )}
-        </button>
-
-        {/* #3 Memory */}
-        <button
-          type="button"
-          onClick={() => selectView('memory')}
-          title="互通记忆 (Memory)"
-          aria-label="互通记忆"
-          className={navBtnClass(railView === 'memory')}
-        >
-          <BookOpen size={16} strokeWidth={1.65} />
         </button>
 
         {/* #4 Automations */}
