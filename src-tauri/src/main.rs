@@ -6,6 +6,8 @@ mod assay_bridge;
 mod browser_webview;
 mod commands;
 mod computer_control;
+#[cfg(windows)]
+mod cua_navigation;
 mod cuemesh;
 mod cuemesh_host;
 mod dcc_viewport;
@@ -86,6 +88,7 @@ struct StartupRevealState {
 struct StartupFallback {
     document_loaded: bool,
     expired: bool,
+    progress_shown: bool,
 }
 
 impl StartupRevealState {
@@ -157,13 +160,44 @@ fn complete_startup(
     let _ = state.signal.try_send(signal);
 }
 
+// The loading surface lives in the main document. Show it on slow starts
+// without creating a second webview or admitting auxiliary windows early.
+fn show_startup_progress<R: tauri::Runtime>(app: &AppHandle<R>) {
+    let state = app.state::<StartupRevealState>();
+    let ready = {
+        let fallback = state
+            .fallback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        fallback.document_loaded && !fallback.expired && !fallback.progress_shown
+    };
+    if !ready || desktop_lifecycle::is_exiting(app) {
+        return;
+    }
+    let Some(window) = app.get_window("main") else {
+        return;
+    };
+    if matches!(window.is_visible(), Ok(false)) && window.show().is_ok() {
+        state.update_fallback(|fallback| fallback.progress_shown = true);
+        startup_milestone("main startup progress visible");
+    }
+}
+
 fn reveal_main_window<R: tauri::Runtime>(app: &AppHandle<R>, signal: StartupSignal) {
     if desktop_lifecycle::is_exiting(app) {
         return;
     }
+    // If the user hid the progress window, a late service response must
+    // not reopen it or take focus away from the current application.
+    let shown = app
+        .state::<StartupRevealState>()
+        .fallback
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .progress_shown;
     if let Some(window) = app
         .get_window("main")
-        .filter(|w| !w.is_visible().unwrap_or(false))
+        .filter(|w| !shown && matches!(w.is_visible(), Ok(false)))
     {
         if window.show().is_ok() {
             startup_milestone(match signal {
@@ -193,7 +227,15 @@ fn await_startup_reveal<R: tauri::Runtime>(
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let signal = match receiver.recv_timeout(Duration::from_secs(6)) {
+        const PROGRESS_DELAY: Duration = Duration::from_millis(800);
+        const WATCHDOG: Duration = Duration::from_secs(6);
+        let mut result = receiver.recv_timeout(PROGRESS_DELAY);
+        if matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || show_startup_progress(&handle));
+            result = receiver.recv_timeout(WATCHDOG - PROGRESS_DELAY);
+        }
+        let signal = match result {
             Ok(signal) => signal,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 startup_milestone("main window watchdog expired");
@@ -238,7 +280,7 @@ fn start_buddy_in_background<R: tauri::Runtime>(
 fn start_cuemesh_in_background<R: tauri::Runtime>(
     manager: Arc<cuemesh_host::CueMeshHostManager<R>>,
 ) -> tauri::async_runtime::JoinHandle<Result<cuemesh_host::CueMeshHostStatus, String>> {
-    tauri::async_runtime::spawn(async move { manager.start_or_adopt().await })
+    tauri::async_runtime::spawn(async move { manager.initial_status().await })
 }
 
 #[cfg(windows)]
@@ -277,6 +319,8 @@ fn run() {
     if start_portable_launcher().unwrap_or(false) {
         return;
     }
+    #[cfg(windows)]
+    let cua_token = cua_navigation::take_token();
     let context = tauri::generate_context!();
     #[cfg(windows)]
     let mut context = context;
@@ -453,9 +497,15 @@ fn run() {
             embedded_assistant::start(app.handle(), window_frame::fit_window_to_monitor);
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
             app.manage(live_call::LiveCallState::default());
-            debug_bridge::ensure_development_default();
+            if !desktop_lifecycle::is_isolated_mode() {
+                debug_bridge::ensure_development_default();
+            }
             tray::install(app.handle())?;
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                if let Some(token) = cua_token {
+                    cua_navigation::start(&window, token);
+                }
                 webview_permissions::install(&window);
                 window_frame::install_windows_maximize_fix(&window);
                 window_frame::install_webview2_recovery(&window);
@@ -465,6 +515,10 @@ fn run() {
             Ok(())
         })
         .invoke_handler(restrict_invoke(tauri::generate_handler![
+            #[cfg(windows)]
+            cua_navigation::cua_navigation_claim,
+            #[cfg(windows)]
+            cua_navigation::cua_navigation_reply,
             commands::sync_assistant_preferences,
             commands::get_gateway_status,
             commands::get_gateway_logs,
@@ -754,6 +808,22 @@ mod startup_lifecycle_tests {
             });
             assert_eq!(receiver.try_recv(), Ok(StartupSignal::Watchdog));
         }
+    }
+
+    #[test]
+    fn startup_progress_preserves_commit_signal_and_auxiliary_gate() {
+        let (builder, receiver) = register_startup_reveal(tauri::test::mock_builder());
+        let app = builder
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let state = app.state::<StartupRevealState>();
+        state.update_fallback(|fallback| fallback.document_loaded = true);
+        state.update_fallback(|fallback| fallback.progress_shown = true);
+        assert!(app.state::<DeferredWebviews>().0.try_acquire().is_err());
+        assert_eq!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty));
+        complete_startup(app.state(), None, None);
+        await_startup_reveal(app.handle(), receiver);
+        assert_eq!(app.state::<DeferredWebviews>().0.available_permits(), 1);
     }
 
     #[test]
