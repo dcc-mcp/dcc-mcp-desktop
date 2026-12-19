@@ -928,6 +928,9 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
     // Extract compiled Tauri frontend assets (`frontendDist = "../dist"`) so Mobile QR pairing
     // and 4G/5G Cloud Relay serve the exact packaged DCC Buddy responsive Web UI.
     let target_dir = home.join("web-ui");
+    if target_dir.exists() && !dcc_mcp_desktop::app_migration::is_managed_web_ui(&target_dir) {
+        return None;
+    }
     let stamp_file = target_dir.join(".desktop-web-stamp");
     let resolver = app.asset_resolver();
     let mut asset_keys: Vec<String> = resolver.iter().map(|(name, _)| name.into_owned()).collect();
@@ -954,7 +957,10 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
     });
 
     if complete && staging_dir.join("index.html").is_file() {
-        let _ = fs::write(staging_dir.join(".desktop-web-stamp"), &expected_stamp);
+        if fs::write(staging_dir.join(".desktop-web-stamp"), &expected_stamp).is_err() {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return None;
+        }
         let backup_old = home.join(format!("web-ui.old-{}", std::process::id()));
         let _ = fs::remove_dir_all(&backup_old);
         if target_dir.exists() {

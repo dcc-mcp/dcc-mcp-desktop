@@ -356,7 +356,28 @@ fn run() {
         desktop_lifecycle::SingleInstanceBootstrap::DelegatedToRunningPeer => return,
     };
 
+    // Tauri can create configured WebViews before setup. Gate both windows and
+    // background writers after single-instance election and before building the app.
+    let migration_paths = dcc_mcp_desktop::app_migration::MigrationRuntimePaths::for_current_host(
+        Some(include_str!("../../config/sidecars.json").to_string()),
+    );
+    let migration_report = dcc_mcp_desktop::app_migration::run_startup_migrations(
+        &migration_paths,
+        &context.package_info().version.to_string(),
+    );
+    if let Err(error) = migration_report.ensure_ready() {
+        let message = format!("DCC Buddy startup blocked: {error}");
+        startup_diagnostic(&message);
+        eprintln!("{message}");
+        return;
+    }
+    startup_milestone(&format!(
+        "disk migration complete schema={} steps={}",
+        migration_report.current_schema_version,
+        migration_report.steps_applied.len(),
+    ));
     let (builder, startup_receiver) = register_startup_reveal(tauri::Builder::default());
+    let builder = builder.manage(Arc::new(migration_report));
     let builder = if std::env::var_os("DCC_MCP_DESKTOP_STARTUP_LOG").is_some() {
         builder.plugin(
             tauri::plugin::Builder::<Wry>::new("startup-milestones")
@@ -457,26 +478,6 @@ fn run() {
         .setup(move |app| {
             startup_milestone("tauri setup entered");
             desktop_lifecycle::attach_app_handle(app.handle(), &lifecycle_state);
-
-            // Execute ordered, idempotent disk migrations and pre-upgrade backup snapshots
-            // before any subsystem opens SQLite databases, manifests, or sidecar binaries.
-            let migration_paths =
-                dcc_mcp_desktop::app_migration::MigrationRuntimePaths::for_current_host(Some(
-                    include_str!("../../config/sidecars.json").to_string(),
-                ));
-            let running_ver = app.package_info().version.to_string();
-            let migration_report =
-                Arc::new(dcc_mcp_desktop::app_migration::run_startup_migrations(
-                    &migration_paths,
-                    &running_ver,
-                ));
-            startup_milestone(&format!(
-                "disk migration complete schema={} steps={} downgrade={}",
-                migration_report.current_schema_version,
-                migration_report.steps_applied.len(),
-                migration_report.downgrade_detected
-            ));
-            app.manage(Arc::clone(&migration_report));
 
             let script_runtime =
                 script_automation::ScriptAutomationRuntime::new(app.handle().clone());

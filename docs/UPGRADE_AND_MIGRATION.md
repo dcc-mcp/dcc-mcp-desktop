@@ -9,7 +9,7 @@ Every upgrade traverses four coordinated layers:
 | Layer | Owner | Mechanism |
 | --- | --- | --- |
 | **1. Binary Installer & Manifest** | `src-tauri/src/app_updater.rs`, `scripts/ci/create-updater-manifest.mjs` | Full signed platform installers (`NSIS`, `MSI`, `.app.tar.gz`, `.AppImage`) via `latest.json` (never fragile delta chains), plus optional `min_direct_from` / `bridge_release` gating if a future breaking installer change ever requires a bridge version. |
-| **2. Disk Data & Sidecar Migration** | `src-tauri/src/app_migration.rs` | Runs synchronously at Tauri `.setup()` before any subsystem opens SQLite or launches sidecars. Persists `<dcc_buddy_home>/migrations/state-ledger.json`, snapshots user data into `<dcc_buddy_home>/backups/pre-upgrade-<from>-to-<to>-<ts>/` (newest 5 retained), and executes ordered idempotent steps `1..=N` in one pass. |
+| **2. Disk Data & Sidecar Migration** | `src-tauri/src/app_migration.rs` | Runs after single-instance election and before Tauri creates WebViews or starts services. Persists `<dcc_buddy_home>/migrations/state-ledger.json`, snapshots data into `<dcc_buddy_home>/backups/pre-upgrade-<from>-to-<to>-<ts>/` (newest 5 retained), and executes pending steps in order. |
 | **3. Embedded CueMesh SQLite & Web UI** | `src-tauri/src/cuemesh_host.rs` | Runs ordered SQLite migrations (`SqliteStore::migrate()`) on the backed-up DB and extracts embedded Web UI assets via atomic staging swap (`web-ui.staging-<pid>` -> `web-ui`) so orphaned assets never accumulate across jumps. |
 | **4. Frontend Browser / WebView2 Storage** | `src/lib/storageMigration.ts`, `src/main.tsx` | Runs synchronously before React/Zustand hydrates. Persists `dcc_desktop_storage_ledger`, takes a compact pre-upgrade backup (newest 3 retained), executes ordered idempotent steps `1..=N`, clears ephemeral caches on version jumps, and preserves user settings. |
 
@@ -19,7 +19,56 @@ Every upgrade traverses four coordinated layers:
 2. **Works for Both In-App & Manual Installers**: Migration detection compares the persistent ledger's `schemaVersion` & `lastAppVersion` against the running binary version, so manual installer downloads from GitHub Releases run the exact same migration pipeline as in-app auto-updates.
 3. **Automatic Pre-Upgrade Backup & Bounded Retention**: Before mutating disk or storage state across a version/schema jump, critical user files (`cuemesh.db`, `manifests/`, config JSONs, ledger) are snapshotted automatically, keeping the newest 5 disk backups and 3 storage backups.
 4. **Sidecar Override Reconciliation**: Stale user-bin sidecar overrides (e.g. an old `0.1.0` sidecar in `~/.dcc-mcp/bin`) that are older than the freshly upgraded release's bundled sidecars are safely retired to `backups/retired-sidecars/` so newer bundled sidecars are never shadowed.
-5. **Downgrade Safety Guard**: Running an older binary against a newer `schema_version` never mutates or overwrites the ledger; it sets `downgradeDetected: true` and preserves on-disk state.
+5. **Downgrade safety**. Builds with this guard reject a newer data schema or a newer recorded app version before starting desktop writers. A historical executable may ignore both signals.
+
+## Interrupted desktop upgrades
+
+The SQLite backup includes committed WAL data, including when importing a legacy database. The desktop records the pending app version and snapshot before changing managed files. A retry reuses that snapshot and resumes at the first uncommitted step. A completed launch on the same version leaves the ledger untouched.
+
+An unreadable ledger, failed backup or failed step stops desktop startup before services can write to the data. Correct the underlying issue, such as insufficient disk space, and reopen the same or a newer build. Keep the ledger and snapshot together. An older binary is also blocked when a newer build has started migrating the same schema. These checks apply to builds that include this guard.
+
+## Trying an older version safely
+
+| Path | Protection and limits |
+| --- | --- |
+| In-app updater | Offers newer versions only. It checks the previewed version again before installing. |
+| New Windows packages built with `bundle.windows.allowDowngrades=false` | MSI blocks installing a lower version over a newer installation. NSIS blocks an in-place downgrade in silent, passive or update mode. Interactive NSIS can offer to uninstall the newer version first. |
+| Desktop startup with this guard | A future schema blocks startup even at the same app version. An older app also stops on a matching schema because the SQLite schema and configuration can evolve independently. Neither case restores an old snapshot. |
+| Previously shipped installers and binaries, portable copies, other OS installers and uninstall/reinstall | No retroactive installer protection. An executable without this guard can write to newer data. Never point such a build at the live profile. |
+
+### Recover a separate copy
+
+1. Quit DCC Buddy and its services. Save a separate, complete copy of the **current** DCC Buddy home, any external CueMesh home (including the database and WAL), and the WebView profile. Record the current version and latest session IDs. Pre-upgrade snapshots omit subsequent changes and are not full profile backups.
+2. In a disposable VM or separate OS account with no shared profile or running services, copy in the selected pre-upgrade snapshot. Keep the original offline. Compare its `state-ledger.json` fields `lastAppVersion` and `schemaVersion` with the intended build. If the ledger is missing, confirm the source version independently. Never edit a ledger to bypass the guard.
+3. For a snapshot containing a database, use this PowerShell example in the isolated account. It creates a new directory and only copies data into it.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$snapshot = (Resolve-Path -LiteralPath (Read-Host 'Snapshot directory')).Path
+$copy = Join-Path $HOME ("dcc-buddy-recovery-" + [guid]::NewGuid())
+New-Item -ItemType Directory -Path $copy | Out-Null
+$env:DCC_BUDDY_HOME = $copy
+$env:CUEMESH_HOME = Join-Path $copy 'cuemesh'
+$data = Join-Path $env:CUEMESH_HOME 'data'
+New-Item -ItemType Directory -Path $data | Out-Null
+Copy-Item -LiteralPath (Join-Path $snapshot 'cuemesh-data/cuemesh.db') -Destination $data
+$wal = Join-Path $snapshot 'cuemesh-data/cuemesh.db-wal'
+if (Test-Path -LiteralPath $wal) { Copy-Item -LiteralPath $wal -Destination $data }
+$manifests = Join-Path $snapshot 'manifests'
+if (Test-Path -LiteralPath $manifests) {
+    Copy-Item -LiteralPath $manifests -Destination $env:CUEMESH_HOME -Recurse
+}
+$ledger = Join-Path $snapshot 'state-ledger.json'
+if (Test-Path -LiteralPath $ledger) {
+    $migrations = New-Item -ItemType Directory -Path (Join-Path $copy 'migrations')
+    Copy-Item -LiteralPath $ledger -Destination $migrations.FullName
+    Get-Content -Raw -LiteralPath $ledger | ConvertFrom-Json | Select-Object lastAppVersion, schemaVersion
+}
+Write-Output $copy
+```
+
+4. Check the copied database with SQLite `PRAGMA quick_check` and confirm the expected sessions. Review individual configuration files before copying them into the isolated home. Check for paths pointing back to live files. Launch the matching build from that shell only in the isolated account. Environment overrides alone cannot isolate a historical WebView or a build that ignores them.
+5. Return to the original account with the current or newer build and the **original current data**. Verify the recorded session IDs and recent settings. Export any needed older items separately and reconcile conflicts explicitly. Never replace the current database, manifests, ledger or WebView profile with the old snapshot.
 
 ## Adding a Future Migration
 

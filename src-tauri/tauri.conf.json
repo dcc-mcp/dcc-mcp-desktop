@@ -107,6 +107,7 @@
       "binaries/dcc-voice-bridge"
     ],
     "windows": {
+      "allowDowngrades": false,
       "webviewInstallMode": {
         "type": "downloadBootstrapper",
         "silent": true
