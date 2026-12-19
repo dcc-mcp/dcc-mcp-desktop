@@ -153,6 +153,7 @@ enum Failure {
     UnsupportedHost,
     Unauthorized,
     Expired,
+    RunInputUnconfirmed,
     Capacity,
     Unavailable,
     GatewayUnavailable,
@@ -161,6 +162,19 @@ enum Failure {
     RuntimeMissing,
     ConversationUnavailable,
     Conflict,
+}
+
+impl Operation {
+    fn authorize_reply(&self, scope: &Scope) -> Result<(), Failure> {
+        // An in-flight input can be admitted before revocation. Withhold the
+        // receipt, but distinguish this from a rejection before the POST.
+        match scope.authorize() {
+            Err(Failure::Unauthorized | Failure::Expired) if *self == Self::PostRunInput => {
+                Err(Failure::RunInputUnconfirmed)
+            }
+            result => result,
+        }
+    }
 }
 
 impl IntoResponse for Failure {
@@ -188,6 +202,11 @@ impl IntoResponse for Failure {
                 "Use the registered local DCC process to connect.",
             ),
             Expired => (401, "grant_expired", "Reconnect this instance to Desktop."),
+            RunInputUnconfirmed => (
+                401,
+                "run_input_unconfirmed",
+                "The grant ended after submission. Check the run history. Do not resend.",
+            ),
             Capacity => (
                 429,
                 "capacity",
@@ -548,7 +567,7 @@ impl Assistant {
                 Err(Failure::InvalidRequest)
             }
         }?;
-        grant.scope.authorize()?;
+        request.operation.authorize_reply(&grant.scope)?;
         Ok(result)
     }
 
