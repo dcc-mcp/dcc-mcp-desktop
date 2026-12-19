@@ -29,6 +29,7 @@
     "@tauri-apps/api": "^2.9.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
+    "fzstd": "0.1.1",
     "i18next": "^25.0.0",
     "lucide-react": "^1.80.0",
     "motion": "^14.14.0",
