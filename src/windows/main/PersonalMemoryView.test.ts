@@ -104,3 +104,77 @@ it('does not run recall while composing text', async () => {
   await act(async () => search().props.onKeyDown({key:'Enter',nativeEvent:{isComposing:false}}));
   expect(recall).toHaveBeenCalledWith('project');
 });
+
+it('keeps the selected topic readable when another document finishes saving', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof cuemeshClient.writePersonalMemoryFile>>) => void;
+  vi.mocked(cuemeshClient.writePersonalMemoryFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  mount();
+  await click('专题节点');
+  await click('A');
+  edit('saved A');
+  await click(i18n.t('memoryPage.save'));
+  await click('B');
+  expect(editor().props.value).toBe('memory/B.md content');
+  await act(async () => finish({ ok: true, path: 'memory/A.md', hash: 'saved-A', gauge }));
+  expect(editor().props.value).toBe('memory/B.md content');
+  await click('A');
+  expect(editor().props.value).toBe('saved A');
+  edit('A again');
+  await click(i18n.t('memoryPage.save'));
+  expect(cuemeshClient.writePersonalMemoryFile).toHaveBeenLastCalledWith({
+    path: 'memory/A.md', content: 'A again', expectedHash: 'saved-A',
+  });
+});
+
+it.each(['topic', 'log'])('retains a saved %s without rereading it', async (kind) => {
+  mount();
+  await click(kind === 'topic' ? '专题节点' : '两阶段分集');
+  await click(kind === 'topic' ? 'A' : 'sample.md');
+  const originalEditor = editor();
+  edit('confirmed content');
+  vi.mocked(cuemeshClient.readPersonalMemoryFile).mockRejectedValue(new Error('offline'));
+  await click(i18n.t('memoryPage.save'));
+  expect(editor()).toBe(originalEditor);
+  expect(editor().props.value).toBe('confirmed content');
+  expect(cuemeshClient.readPersonalMemoryFile).toHaveBeenCalledTimes(1);
+  edit('second revision');
+  await click(i18n.t('memoryPage.save'));
+  expect(cuemeshClient.writePersonalMemoryFile).toHaveBeenLastCalledWith({
+    path: kind === 'topic' ? 'memory/A.md' : 'memory/log/sample.md',
+    content: 'second revision', expectedHash: 'saved',
+  });
+});
+
+it('retains the confirmed core text and hash when the store refresh fails', async () => {
+  const getMemory = vi.spyOn(cuemeshClient, 'getPersonalMemory').mockRejectedValue(new Error('offline'));
+  vi.spyOn(cuemeshClient, 'listExternalAgentMemories').mockResolvedValue([]);
+  useWorkbenchStore.setState({ refreshPersonalMemory: initial.refreshPersonalMemory });
+  await act(async () => { view = create(createElement(PersonalMemoryView)); });
+  edit('confirmed index');
+  await click(i18n.t('memoryPage.save'));
+  expect(getMemory).toHaveBeenCalled();
+  expect(editor().props.value).toBe('confirmed index');
+  expect(useWorkbenchStore.getState().personalMemory?.hash).toBe('saved');
+  edit('next index');
+  await click(i18n.t('memoryPage.save'));
+  expect(cuemeshClient.writePersonalMemoryFile).toHaveBeenLastCalledWith({
+    path: 'MEMORY.md', content: 'next index', expectedHash: 'saved',
+  });
+});
+
+it('preserves edits made during a save and advances their concurrency hash', async () => {
+  let finish!: (value: Awaited<ReturnType<typeof cuemeshClient.writePersonalMemoryFile>>) => void;
+  vi.mocked(cuemeshClient.writePersonalMemoryFile).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  mount();
+  await click('专题节点');
+  await click('A');
+  edit('first revision');
+  await click(i18n.t('memoryPage.save'));
+  edit('second revision');
+  await act(async () => finish({ ok: true, path: 'memory/A.md', hash: 'saved-first', gauge }));
+  expect(editor().props.value).toBe('second revision');
+  await click(i18n.t('memoryPage.save'));
+  expect(cuemeshClient.writePersonalMemoryFile).toHaveBeenLastCalledWith({
+    path: 'memory/A.md', content: 'second revision', expectedHash: 'saved-first',
+  });
+});

@@ -65,7 +65,7 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
   const [topic, setTopic] = useState<string | null>(null);
   const [log, setLog] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Map<string, DocumentDraft>>(() => new Map());
-  const [loaded, setLoaded] = useState<{ path: string; text: string; hash: string } | null>(null);
+  const [loaded, setLoaded] = useState<Map<string, DocumentDraft>>(() => new Map());
   const [saving, setSaving] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -77,9 +77,10 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
   const selectedFilePath = tab === 'core' ? 'MEMORY.md' : tab === 'topics' ? topic : tab === 'rollouts' ? log : null;
   const draft = selectedFilePath ? drafts.get(selectedFilePath) : undefined;
   const hasDraft = draft !== undefined;
+  const loadedDocument = selectedFilePath ? loaded.get(selectedFilePath) : undefined;
   const current = draft ?? (selectedFilePath === 'MEMORY.md' && personalMemory
     ? { text: personalMemory.memory_md ?? '', hash: personalMemory.hash ?? '' }
-    : loaded?.path === selectedFilePath ? loaded : null);
+    : loadedDocument ?? null);
 
   // Quick Remember Bar (Claude + OpenMausBot style)
   const [quickFact, setQuickFact] = useState('');
@@ -102,8 +103,7 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
 
   useEffect(() => {
     setLoadFailed(false);
-    if (!selectedFilePath || selectedFilePath === 'MEMORY.md' || hasDraft) return;
-    setLoaded(null);
+    if (!selectedFilePath || selectedFilePath === 'MEMORY.md' || hasDraft || loadedDocument) return;
     let active = true;
     void cuemeshClient.readPersonalMemoryFile(selectedFilePath).then((result) => {
       if (!active) return;
@@ -111,12 +111,12 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
         setLoadFailed(true);
         return;
       }
-      setLoaded({ path: selectedFilePath, text: result.content, hash: result.hash });
+      setLoaded((previous) => new Map(previous).set(selectedFilePath, { text: result.content, hash: result.hash }));
     }).catch(() => {
       if (active) setLoadFailed(true);
     });
     return () => { active = false; };
-  }, [selectedFilePath, hasDraft, attempt]);
+  }, [selectedFilePath, hasDraft, attempt, loadedDocument]);
 
   const loadedPath = current ? selectedFilePath : null;
   useLayoutEffect(() => {
@@ -154,8 +154,14 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
         path: selectedFilePath, content: draft.text, expectedHash: draft.hash || undefined,
       });
       if (!res.ok || res.path !== selectedFilePath) throw new Error(t('memoryPage.saveFailed'));
-      setLoaded({ path: selectedFilePath, text: draft.text, hash: res.hash });
+      setLoaded((previous) => new Map(previous).set(selectedFilePath, { text: draft.text, hash: res.hash }));
       await refreshPersonalMemory();
+      if (selectedFilePath === 'MEMORY.md') {
+        useWorkbenchStore.setState((state) => state.personalMemory?.workspace_path === personalMemory?.workspace_path
+          && state.leadAgentId === leadAgentId && state.personalMemory
+          ? { personalMemory: { ...state.personalMemory, memory_md: draft.text, hash: res.hash } }
+          : {});
+      }
       setDrafts((previous) => {
         const next = new Map(previous);
         const pending = next.get(selectedFilePath);
