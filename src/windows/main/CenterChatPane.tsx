@@ -1188,6 +1188,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     () => (activeSessionId ? (pendingApprovalsBySession[activeSessionId] ?? []) : []),
     [activeSessionId, pendingApprovalsBySession],
   );
+  const showWelcome = !turns.length && !pendingApprovals.length && !activeThread?.running;
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
   const appearance = useWorkbenchAppearance(chatAgentId);
   const isAgentActive = isBusyActivity(appearance.state);
@@ -1361,7 +1362,8 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   }, []);
 
   return (
-    <main className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
+    <main data-conversation-start={showWelcome && !embedded && !bottomDock ? true : undefined}
+      className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
       {embedded || mobile ? null : effectiveLayout.minimalPersonalHeader ? (
         <header className="dcc-chat-header grid h-[48px] shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
@@ -1968,12 +1970,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             </div>
           )}
 
-          {turns.length === 0 && (
-            <div className="dcc-chat-welcome flex flex-col items-center justify-center pt-12 pb-6 text-center">
-              <div className="mb-3 grid h-[52px] w-[52px] place-items-center rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)]">
-                <AssistantAvatar {...appearance} state="idle" size={44} animate />
-              </div>
-              <HomeQuestions />
+          {showWelcome && (
+            <div className="dcc-chat-welcome">
+              <HomeQuestions portrait={<AssistantAvatar {...appearance} state="idle" size={32} animate />} />
             </div>
           )}
 

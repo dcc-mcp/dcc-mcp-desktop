@@ -60,3 +60,26 @@
   .dcc-chat-header-tools > button,
   .dcc-chat-header-tools > div > button { padding-inline: 5px; }
 }
+
+/* Keep the real composer mounted. The transcript yields its spare space to
+   the welcome group, and can still scroll when the keyboard reduces height. */
+.dcc-chat-pane[data-conversation-start] .dcc-chat-scroll {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 8px;
+}
+.dcc-chat-pane[data-conversation-start] .dcc-chat-turns {
+  flex-shrink: 0;
+  margin-top: auto;
+}
+.dcc-chat-pane[data-conversation-start]::after {
+  content: '';
+  flex: 0 0 clamp(0px, calc(40dvh - 112px), 340px);
+}
+@media (max-height: 480px) {
+  .dcc-chat-pane[data-conversation-start]::after { display: none; }
+}
+@container dcc-chat (max-width: 440px) {
+  .dcc-chat-welcome h1 { font-size: 16px; line-height: 24px; }
+  .dcc-chat-welcome .dcc-chat-suggestions button { padding-inline: 8px; gap: 8px; }
+}

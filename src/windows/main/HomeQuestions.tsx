@@ -34,7 +34,7 @@ function keyOf(action: HomeAction) {
   return action.kind;
 }
 
-export function HomeQuestions() {
+export function HomeQuestions({portrait}: {portrait: React.ReactNode}) {
   const { t } = useTranslation();
   const [more, setMore] = useState(false);
   const [, refresh] = useState(0);
@@ -67,28 +67,33 @@ export function HomeQuestions() {
   };
 
   return (
-    <section data-testid="home-questions" className="w-full max-w-md">
-      <h1 className="text-xl font-semibold leading-7 tracking-tight text-[var(--dcc-text)]">
-        {t(first ? 'homeIdeas.first' : 'homeIdeas.welcome')}
-      </h1>
-      <div className="mt-4 space-y-1">
+    <section data-testid="home-questions" className="w-full min-w-0">
+      <div className="mb-2 flex min-w-0 items-center gap-2 px-1">
+        <span className="grid size-8 shrink-0 place-items-center">{portrait}</span>
+        <h1 className="min-w-0 flex-1 text-xl font-semibold leading-7 tracking-tight text-[var(--dcc-text)]">
+          {t(first ? 'homeIdeas.first' : 'homeIdeas.welcome')}
+        </h1>
+        {actions.length > 2 && (
+          <button type="button" aria-expanded={more} onClick={() => setMore(!more)}
+            className="h-8 shrink-0 whitespace-nowrap rounded-lg px-2 text-xs text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] focus-visible:outline-2 focus-visible:outline-[var(--dcc-focus)]">
+            {t(more ? 'homeIdeas.less' : 'homeIdeas.more')}
+          </button>
+        )}
+      </div>
+      <div className="dcc-chat-suggestions grid gap-0.5">
         {actions.slice(0, more ? 3 : 2).map((action) => {
           const label = t(`homeIdeas.${action.kind}`, {
             title: 'title' in action ? action.title : '', name: 'name' in action ? action.name : '',
           });
           const Icon = action.kind === 'approval' ? Clock3 : action.kind === 'continue' ? History : PenLine;
           return <button type="button" key={keyOf(action)} title={label} onClick={() => activate(action)}
-            className="group flex min-h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-left text-sm text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] focus-visible:outline-2 focus-visible:outline-[var(--dcc-focus)] [@media(pointer:coarse)]:min-h-11">
+            className="group flex min-h-9 w-full min-w-0 items-center gap-3 rounded-lg px-4 text-left text-sm text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] focus-visible:outline-2 focus-visible:outline-[var(--dcc-focus)] [@media(pointer:coarse)]:min-h-11">
             <Icon aria-hidden size={15} className="shrink-0 text-[var(--dcc-muted)]" />
             <span className="min-w-0 flex-1 truncate">{label}</span>
-            <ArrowUpRight aria-hidden size={14} className="shrink-0 text-[var(--dcc-muted)]" />
+            <ArrowUpRight aria-hidden size={14} className="shrink-0 text-[var(--dcc-muted)] opacity-50 group-hover:opacity-100 group-focus-visible:opacity-100" />
           </button>;
         })}
       </div>
-      {actions.length > 2 && <button type="button" aria-expanded={more} onClick={() => setMore(!more)}
-        className="mt-1 h-8 shrink-0 whitespace-nowrap rounded-lg px-3 text-xs text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]">
-        {t(more ? 'homeIdeas.less' : 'homeIdeas.more')}
-      </button>}
     </section>
   );
 }
