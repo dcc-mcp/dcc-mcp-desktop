@@ -62,7 +62,7 @@ ORDER BY handoff_id;
 ### Recover a separate copy
 
 1. Quit DCC Buddy and its services. Save a separate, complete copy of the **current** DCC Buddy home, any external CueMesh home (including the database and WAL), and the WebView profile. Record the current version and latest session IDs. Pre-upgrade snapshots omit subsequent changes and are not full profile backups.
-2. In a disposable VM or separate OS account with no shared profile or running services, copy in the selected pre-upgrade snapshot. Keep the original offline. Compare its `state-ledger.json` fields `lastAppVersion` and `schemaVersion` with the intended build. If the ledger is missing, confirm the source version independently. Never edit a ledger to bypass the guard.
+2. In a disposable VM or separate OS account with no shared profile or running services, copy in the selected pre-upgrade snapshot. Keep the original offline. Check both the desktop ledger and the shared `cuemesh-data/.dcc-buddy-data-version` file. Use a build that supports the newer of the two app and schema versions. Older snapshots may lack the shared guard. Verify the last writer independently before opening those copies. One desktop ledger alone cannot establish compatibility. Never edit either record to bypass the guard.
 3. Select the installation type that produced the snapshot. The following PowerShell example in the isolated account creates a new directory and copies only the selected database and its supporting files. If a portable snapshot lacks `cue.db`, stop and locate the corresponding offline copy. The embedded database cannot substitute for it.
 
 ```powershell
@@ -83,6 +83,13 @@ $database = Join-Path $data $dbName
 Copy-Item -LiteralPath $source -Destination $database
 $wal = "$source-wal"
 if (Test-Path -LiteralPath $wal) { Copy-Item -LiteralPath $wal -Destination $data }
+$guard = Join-Path $snapshot 'cuemesh-data/.dcc-buddy-data-version'
+if (Test-Path -LiteralPath $guard -PathType Leaf) {
+    Copy-Item -LiteralPath $guard -Destination $env:CUEMESH_HOME
+    Get-Content -Raw -LiteralPath $guard | ConvertFrom-Json | Format-List appVersion, schemaVersion
+} else {
+    Write-Warning 'Verify the last CueMesh writer before opening this copy. The shared version guard is missing.'
+}
 $manifests = Join-Path $snapshot 'manifests'
 if (Test-Path -LiteralPath $manifests) {
     Copy-Item -LiteralPath $manifests -Destination $env:CUEMESH_HOME -Recurse
@@ -91,7 +98,7 @@ $ledger = Join-Path $snapshot 'state-ledger.json'
 if (Test-Path -LiteralPath $ledger) {
     $migrations = New-Item -ItemType Directory -Path (Join-Path $copy 'migrations')
     Copy-Item -LiteralPath $ledger -Destination $migrations.FullName
-    Get-Content -Raw -LiteralPath $ledger | ConvertFrom-Json | Select-Object lastAppVersion, schemaVersion
+    Get-Content -Raw -LiteralPath $ledger | ConvertFrom-Json | Format-List lastAppVersion, schemaVersion
 }
 Write-Output $database
 ```

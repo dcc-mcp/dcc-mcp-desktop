@@ -37,6 +37,7 @@ pub const MAX_PRE_UPGRADE_BACKUPS: usize = 5;
 
 const LEDGER_REL_DIR: &str = "migrations";
 const LEDGER_FILE_NAME: &str = "state-ledger.json";
+const CUEMESH_GUARD_FILE: &str = ".dcc-buddy-data-version";
 const BACKUPS_REL_DIR: &str = "backups";
 const PRE_UPGRADE_PREFIX: &str = "pre-upgrade-";
 
@@ -402,6 +403,7 @@ fn database_source(paths: &MigrationRuntimePaths) -> std::io::Result<Option<Path
 fn has_existing_user_state(paths: &MigrationRuntimePaths) -> std::io::Result<bool> {
     Ok(database_source(paths)?.is_some()
         || paths.cuemesh_home.join("cue.db").try_exists()?
+        || paths.cuemesh_home.join(CUEMESH_GUARD_FILE).try_exists()?
         || paths.cuemesh_home.join("manifests").try_exists()?
         || paths.dcc_buddy_home.join("feed").try_exists()?
         || !config_files(&paths.dcc_buddy_home)?.is_empty())
@@ -425,6 +427,14 @@ fn snapshot_files(paths: &MigrationRuntimePaths, snapshot: &Path) -> std::io::Re
             .backup(rusqlite::MAIN_DB, &copy, None)
             .map_err(std::io::Error::other)?;
         fs::File::options().write(true).open(copy)?.sync_all()?;
+    }
+    // The desktop ledger can be older than a store shared with another profile.
+    let floor = paths.cuemesh_home.join(CUEMESH_GUARD_FILE);
+    if floor.try_exists()? {
+        fs::create_dir_all(&data)?;
+        copy_snapshot_file(&floor, &data.join(CUEMESH_GUARD_FILE))?;
+    }
+    if data.try_exists()? {
         sync_directory(&data)?;
     }
     let manifests = paths.cuemesh_home.join("manifests");
@@ -578,7 +588,7 @@ fn exe_name_for_platform(stem: &str) -> String {
 
 /// Runtime Update and migration can run under different desktop profiles but
 /// replace files in the same per-user binary directory.
-pub fn claim_sidecar_directory(dir: &Path) -> Result<fs::File, String> {
+fn try_claim_sidecar_directory(dir: &Path) -> Result<Option<fs::File>, String> {
     fs::create_dir_all(dir).map_err(|e| format!("prepare sidecar directory: {e}"))?;
     let file = fs::File::options()
         .create(true)
@@ -586,9 +596,16 @@ pub fn claim_sidecar_directory(dir: &Path) -> Result<fs::File, String> {
         .truncate(false)
         .open(dir.join(".dcc-buddy-sidecars.lock"))
         .map_err(|e| format!("open sidecar lock: {e}"))?;
-    file.try_lock()
-        .map_err(|e| format!("Sidecar update in progress. Retry after it finishes. {e}"))?;
-    Ok(file)
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(format!("lock sidecar directory: {error}")),
+    }
+}
+
+pub fn claim_sidecar_directory(dir: &Path) -> Result<fs::File, String> {
+    try_claim_sidecar_directory(dir)?
+        .ok_or_else(|| "Sidecar update in progress. Retry after it finishes.".into())
 }
 
 /// Step 2: Retire stale user-bin sidecar overrides that are strictly older than the bundled
@@ -623,7 +640,9 @@ fn step_2_reconcile_user_bin_sidecars(
         if !stamp_path.is_file() || !user_binary.is_file() {
             continue;
         }
-        let _sidecar_lease = claim_sidecar_directory(user_bin)?;
+        let Some(_sidecar_lease) = try_claim_sidecar_directory(user_bin)? else {
+            return Ok("left user overrides intact during a runtime update".into());
+        };
         if !user_binary
             .symlink_metadata()
             .is_ok_and(|m| m.file_type().is_file())
@@ -888,7 +907,7 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
         .as_deref()
         .map(|v| SimpleSemver::parse(v).ok_or("Invalid pending version"))
         .transpose()?;
-    let guard_path = paths.cuemesh_home.join(".dcc-buddy-data-version");
+    let guard_path = paths.cuemesh_home.join(CUEMESH_GUARD_FILE);
     let shared = CueMeshGuard::read(&guard_path)?;
     let shared_version = shared
         .as_ref()
@@ -1335,6 +1354,45 @@ mod tests {
     }
 
     #[test]
+    fn isolated_restore_keeps_the_shared_version_floor_even_with_an_older_desktop_ledger() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let restored = tempfile::tempdir().unwrap();
+        let paths = fixture(first.path());
+        let mut other = fixture(second.path());
+        other.cuemesh_home.clone_from(&paths.cuemesh_home);
+        drop(open_profile(&paths, "0.1.14").unwrap());
+        let db = paths.cuemesh_home.join("data/cuemesh.db");
+        rusqlite::Connection::open(db)
+            .unwrap()
+            .execute_batch("CREATE TABLE sessions(id);")
+            .unwrap();
+        drop(open_profile(&other, "0.2.0").unwrap());
+        let (_, report) = open_profile(&paths, "0.3.0").unwrap();
+        let snapshot = PathBuf::from(report.backup_dir.unwrap());
+        let copy = fixture(restored.path());
+        fs::create_dir_all(copy.cuemesh_home.join("data")).unwrap();
+        fs::create_dir_all(restored.path().join(LEDGER_REL_DIR)).unwrap();
+        fs::copy(
+            snapshot.join(LEDGER_FILE_NAME),
+            ledger_path(restored.path()),
+        )
+        .unwrap();
+        fs::copy(
+            snapshot.join("cuemesh-data/cuemesh.db"),
+            copy.cuemesh_home.join("data/cuemesh.db"),
+        )
+        .unwrap();
+        fs::copy(
+            snapshot.join("cuemesh-data").join(CUEMESH_GUARD_FILE),
+            copy.cuemesh_home.join(CUEMESH_GUARD_FILE),
+        )
+        .unwrap();
+        assert!(open_profile(&copy, "0.1.14").is_err());
+        assert!(open_profile(&copy, "0.2.0").is_ok());
+    }
+
+    #[test]
     fn an_interrupted_shared_upgrade_requires_the_original_owner() {
         let root = tempfile::tempdir().unwrap();
         let paths = fixture(root.path());
@@ -1368,7 +1426,9 @@ mod tests {
         paths.bundled_bin_dir = Some(bundled);
         paths.sidecar_pins_json =
             Some(r#"{"binaries":[{"name":"tool","releaseTag":"0.2.0"}]}"#.into());
-        assert!(step_2_reconcile_user_bin_sidecars(&paths, "0.2.0", None).is_err());
+        let (_, report) = open_profile(&paths, "0.2.0").unwrap();
+        assert!(report.steps_applied[1].summary.contains("runtime update"));
+        assert_eq!(fs::read(user.join(&name)).unwrap(), b"current");
         fs::write(user.join(&name), b"successor").unwrap();
         fs::File::options()
             .write(true)
