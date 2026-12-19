@@ -37,6 +37,7 @@ import {
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import type { WorkspaceFileItem } from '../../types/workbench';
 
 const LazyUniversalAssetViewport = lazy(() =>
   import('../../components/UniversalAssetViewport').then((m) => ({
@@ -178,12 +179,16 @@ export function RightMultiTabPane({
   const launcherMatches = useMemo(() => {
     const q = launcherQuery.trim().toLowerCase();
     if (!q) return { files: [], objects: [] };
+    const exact: WorkspaceFileItem[] = [];
+    const partial: WorkspaceFileItem[] = [];
+    for (const file of workspaceFiles) {
+      const name = file.name.toLowerCase();
+      const path = file.relativePath.toLowerCase();
+      if (name === q || path === q) exact.push(file);
+      else if (name.includes(q) || path.includes(q)) partial.push(file);
+    }
     return {
-      files: workspaceFiles
-        .filter(
-          (f) => f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q),
-        )
-        .slice(0, 6),
+      files: [...exact, ...partial].slice(0, 6),
       objects: sceneOutlinerObjects
         .filter((o) => o.name.toLowerCase().includes(q) || o.path.toLowerCase().includes(q))
         .slice(0, 5),
@@ -209,6 +214,11 @@ export function RightMultiTabPane({
     window.setTimeout(() => setCopiedCode(false), 1400);
   };
 
+  const openLauncherFile = (file: WorkspaceFileItem) => {
+    void openFileInRightPane(file.path, file.name);
+    setLauncherQuery('');
+  };
+
   const handleLauncherSubmit = (ev: React.FormEvent) => {
     ev.preventDefault();
     const raw = launcherQuery.trim();
@@ -218,24 +228,20 @@ export function RightMultiTabPane({
       setLauncherQuery('');
       return;
     }
-    if (
-      /^https?:\/\//i.test(raw) ||
-      /^127\.0\.0\.1|^localhost/i.test(raw) ||
-      /^[a-z0-9-]+\.[a-z]{2,}/i.test(raw)
-    ) {
-      const normalized = /^https?:\/\//i.test(raw)
-        ? raw
-        : raw.startsWith('127.0.0.1') || raw.startsWith('localhost')
-          ? `http://${raw}`
-          : `https://${raw}`;
-      openBrowserTab(normalized, raw.replace(/^https?:\/\//i, '').slice(0, 24));
-      setLauncherQuery('');
+
+    // A file extension looks like a domain suffix. Only an explicit URL outranks a file.
+    const explicitUrl = /^https?:\/\//i.test(raw);
+    const file = launcherMatches.files[0];
+    if (file && !explicitUrl) {
+      openLauncherFile(file);
       return;
     }
-    if (launcherMatches.files[0]) {
-      void openFileInRightPane(launcherMatches.files[0].path, launcherMatches.files[0].name);
-      setLauncherQuery('');
-    }
+
+    const local = /^(?:127\.0\.0\.1|localhost)(?=[:/?#]|$)/i.test(raw);
+    if (!explicitUrl && !local && !/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?=[:/?#]|$)/i.test(raw)) return;
+    const url = explicitUrl ? raw : (local ? 'http://' : 'https://') + raw;
+    openBrowserTab(url, raw.replace(/^https?:\/\//i, '').slice(0, 24));
+    setLauncherQuery('');
   };
 
   const baseWidthStyle: React.CSSProperties = fillOverlay
@@ -706,15 +712,7 @@ export function RightMultiTabPane({
                     <button
                       key={file.path}
                       type="button"
-                      onClick={() => {
-                        const imgUrl = resolvePreviewableImageUrl(file.path);
-                        if (imgUrl) {
-                          openBrowserTab(imgUrl, file.name);
-                        } else {
-                          void openFileInRightPane(file.path, file.name);
-                        }
-                        setLauncherQuery('');
-                      }}
+                      onClick={() => openLauncherFile(file)}
                       className="flex w-full items-center justify-between gap-2 rounded-[9px] px-3 py-1.5 text-left hover:bg-[var(--dcc-hover)]"
                     >
                       <span className="truncate font-mono-tabular text-[var(--dcc-text)]">
