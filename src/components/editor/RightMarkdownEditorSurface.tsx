@@ -1,8 +1,9 @@
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useEffect, useRef, useState } from 'react';
-import { Bold, Eye, FileText, Italic, List, ListOrdered, Pencil, Save } from 'lucide-react';
+import { AgentFilePreview } from '@auroraview/agent-ui/file-preview';
+import '@auroraview/agent-ui/file-preview.css';
+import { Bold, Code2, Eye, FileText, Italic, List, ListOrdered, Pencil, Save } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
-import { resolvePreviewableMediaUrl, RichMarkdown } from '../RichMarkdown';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RightTab } from '../../types/workbench';
 
@@ -29,18 +30,13 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
     refreshPersonalMemory,
     refreshTraceLogs,
     traceLogCategory,
-    openFileInRightPane,
-    openBrowserTab,
-    openMediaInRightPane,
-    triggerDccDeepLink,
-    setLightboxImageUrl,
     showToast,
   } = useWorkbenchStore();
 
   const [draft, setDraft] = useState(tab.markdown || '');
   const [savedBaseline, setSavedBaseline] = useState(tab.markdown || '');
   const [expectedHash, setExpectedHash] = useState(tab.editorHash || '');
-  const [mode, setMode] = useState<'split' | 'edit' | 'preview'>(
+  const [mode, setMode] = useState<'split' | 'edit' | 'preview' | 'raw'>(
     tab.editorScope === 'workspace' ? 'preview' : 'split',
   );
   const [saving, setSaving] = useState(false);
@@ -198,6 +194,7 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
                 { id: 'edit' as const, label: '编辑', icon: Pencil },
                 { id: 'split' as const, label: '对照', icon: FileText },
                 { id: 'preview' as const, label: '阅读', icon: Eye },
+                { id: 'raw' as const, label: '原文', icon: Code2 },
               ] as const
             ).map((m) => {
               const active = mode === m.id;
@@ -235,78 +232,39 @@ export function RightMarkdownEditorSurface({ tab }: { tab: RightTab }) {
       </div>
 
       <div className="flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-[720px] space-y-5">
-          {headerNote && (
-            <div className="border-l-2 border-[var(--dcc-border-strong)] pl-4 text-[12.8px] italic leading-[1.62] text-[var(--dcc-secondary)]">
-              <strong className="font-semibold text-[var(--dcc-text)]">About this file.</strong>{' '}
-              {headerNote.replace(/^About this file\.\s*/i, '')}
-            </div>
-          )}
-
-          {mode === 'edit' && (
-            <textarea
-              ref={editorRef}
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                  e.preventDefault();
-                  void handleSave();
-                }
+          <div className="mx-auto max-w-[720px]">
+            <AgentFilePreview
+              fileName={tab.editorPath || tab.title}
+              content={draft}
+              format="markdown"
+              mode={mode}
+              onModeChange={(next) => setMode(next)}
+              onChange={setDraft}
+              editorRef={editorRef}
+              onCopy={async (source) => {
+                await navigator.clipboard.writeText(source).catch(() => undefined);
+                showToast('已复制原文');
               }}
-              spellCheck={false}
-              className="min-h-[480px] w-full resize-y rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4 font-mono-tabular text-[13px] leading-[1.68] text-[var(--dcc-text)] outline-none focus:border-[var(--dcc-focus-border)]"
+              showToolbar={false}
+              note={headerNote ? (
+                <span>
+                  <strong className="font-semibold text-[var(--dcc-text)]">About this file.</strong>{' '}
+                  {headerNote.replace(/^About this file\.\s*/i, '')}
+                </span>
+              ) : undefined}
+              labels={{
+                preview: '阅读',
+                edit: '编辑',
+                split: '对照',
+                raw: '原文',
+                copy: '复制原文',
+                copied: '已复制',
+                empty: '文件为空',
+                invalidJson: 'JSON 格式无效',
+              }}
+              className="min-h-0"
             />
-          )}
-
-          {mode === 'preview' && (
-            <div className="rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-5 py-4">
-              <RichMarkdown
-                content={draft}
-                onOpenFile={(fp) => void openFileInRightPane(fp)}
-                onOpenWebLink={(url, label) => openBrowserTab(url, label)}
-                onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
-                onZoomImage={(url) => setLightboxImageUrl(url)}
-                onPinImageToBrowser={(url, title) => {
-                  const media = resolvePreviewableMediaUrl(url);
-                  openMediaInRightPane(url, title, media?.kind || 'image');
-                }}
-              />
-            </div>
-          )}
-
-          {mode === 'split' && (
-            <div className="space-y-4">
-              <textarea
-                ref={editorRef}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                    e.preventDefault();
-                    void handleSave();
-                  }
-                }}
-                spellCheck={false}
-                rows={11}
-                className="w-full resize-y rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3.5 font-mono-tabular text-[12.8px] leading-[1.64] text-[var(--dcc-text)] outline-none focus:border-[var(--dcc-focus-border)]"
-              />
-              <div className="rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-5 py-4">
-                <RichMarkdown
-                  content={draft}
-                  onOpenFile={(fp) => void openFileInRightPane(fp)}
-                  onOpenWebLink={(url, label) => openBrowserTab(url, label)}
-                  onDccDeepLink={(uri) => void triggerDccDeepLink(uri)}
-                  onZoomImage={(url) => setLightboxImageUrl(url)}
-                  onPinImageToBrowser={(url, title) => {
-                    const media = resolvePreviewableMediaUrl(url);
-                    openMediaInRightPane(url, title, media?.kind || 'image');
-                  }}
-                />
-              </div>
-            </div>
-          )}
-        </div>
+          </div>
       </div>
     </div>
   );

@@ -1198,11 +1198,12 @@ export default function MainWorkbench() {
         )}
 
         <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <DesktopTeachingCoachHost placement="inline" />
           {mobileTab === 'artifacts' ? (
             <RightMultiTabPane fillOverlay onMobileClose={returnToChat} />
           ) : mobileTab === 'workstation' ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [&>aside]:!w-full [&>aside]:!max-w-none">
-              <InstanceSidebar forceGatewayDrawer />
+              <InstanceSidebar forceGatewayDrawer onReturnToConversation={returnToChat} />
             </div>
           ) : mobileTab === 'feed' ? (
             <FeedView />
@@ -1348,7 +1349,9 @@ export default function MainWorkbench() {
       )}
       <UpdateReleaseModal />
 
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <DesktopTeachingCoachHost placement="inline" />
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!host.isEmbeddedDcc && (
           <>
             {showIconRail && <ActivityRail showUpdates={isFullWidthCanvasView || railView === 'plugins' || railView === 'settings' || Boolean(dccSetupTargetId) || (sidebarCollapsed && workspaceMode !== 'grok-bots')} />}
@@ -1495,6 +1498,7 @@ export default function MainWorkbench() {
               />
             </>
           ))}
+        </div>
       </div>
 
       {/* Global Modals & Drawers */}
@@ -1518,7 +1522,6 @@ export default function MainWorkbench() {
       <WorkspaceFilePickerModal />
       <DesktopExitPromptModal />
       <AppLifecycleOverlay />
-      <DesktopTeachingCoachHost />
       <GlobalLiveCallHost embedded={host.isEmbeddedDcc} />
 
       {/* Full-Resolution Inline Render Lightbox */}

@@ -668,7 +668,7 @@
     "muse-calm": {
       "label": "Muse Calm",
       "shortLabel": "Muse",
-      "desc": "Default Personal Agent look: frameless body, soft rounded bubbles and a calm input bar"
+      "desc": "Default Super Agent look: frameless body, soft rounded bubbles and a calm input bar"
     },
     "antigravity-studio": {
       "label": "Antigravity Studio",
@@ -1162,7 +1162,7 @@
       "updating": "Updating…"
     },
     "reflection": {
-      "badge": "Personal Agent · Daily Check-in",
+      "badge": "Super Agent · Daily Check-in",
       "fallbackTopic": "today's creative & coding sessions",
       "prompt": "We covered {{threads}} threads today ({{topics}}). Want me to distill a daily summary into memory, or create a daily {{time}} scheduled briefing automation?",
       "summarizeNow": "Summarize Today's Chats",
@@ -1172,8 +1172,8 @@
       "automationCreatedToast": "Created daily {{time}} summary & briefing automation"
     },
     "settings": {
-      "heading": "Proactive Personal Agent & Hot-Update Policy",
-      "subtitle": "Let your personal agent proactively offer setup, authorized hot-updates, and daily reflection automations.",
+      "heading": "Proactive Super Agent & Hot-Update Policy",
+      "subtitle": "Let your Super Agent proactively offer setup, authorized hot-updates, and daily reflection automations.",
       "newDccTitle": "Detect newly installed DCCs & offer adapter setup",
       "newDccDesc": "Proactively ask before installing official dccmcp adapters whenever a new unconfigured local DCC app is detected.",
       "ecosystemUpdateTitle": "Detect upstream updates & request hot-update authorization",

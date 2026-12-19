@@ -1,5 +1,9 @@
 import { lazy, Suspense, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { AgentBrowserTabStrip } from '@auroraview/agent-ui/browser';
+import '@auroraview/agent-ui/browser.css';
+import { AgentFilePreview, detectAgentFileFormat } from '@auroraview/agent-ui/file-preview';
+import '@auroraview/agent-ui/file-preview.css';
 import {
   Camera,
   Check,
@@ -155,6 +159,18 @@ export function RightMultiTabPane({
   const mediaVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const activeTab = rightTabs.find((tab) => tab.id === activeRightTabId) ?? rightTabs[0];
+  const tabStripItems = useMemo(
+    () =>
+      rightTabs.map((tab) => ({
+        id: tab.id,
+        title: tab.title,
+        url: tab.url,
+        status: tab.kind === 'browser' ? ('ready' as const) : ('idle' as const),
+        closable: rightTabs.length > 1,
+      })),
+    [rightTabs],
+  );
+  const canMeasureSharedTabStrip = typeof document !== 'undefined';
   const activeLoadedFile =
     (activeTab?.kind === 'code' || activeTab?.kind === 'asset') && activeTab.filePath
       ? loadedFiles[activeTab.filePath]
@@ -308,102 +324,67 @@ export function RightMultiTabPane({
       style={widthStyle}
       className="flex h-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--dcc-pane)] text-[var(--dcc-text)]"
     >
-      {/* Compact Single-Row Multi-Tab Header Bar */}
-      <div className="flex h-[36px] shrink-0 items-center justify-between gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2 select-none">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
-          {rightTabs.map((tab) => {
-            const active = tab.id === activeTab?.id;
-            return (
-              <div
-                key={tab.id}
-                onClick={() => selectRightTab(tab.id)}
-                onContextMenu={(e) => {
-                  if (tab.url) {
-                    e.preventDefault();
-                    setCtxMenu({
-                      x: e.clientX,
-                      y: e.clientY,
-                      url: tab.url,
-                      label: tab.title,
-                    });
-                  }
-                }}
-                title={tab.url ? `${tab.title}（右键可在外部浏览器打开）` : tab.title}
-                className={`group flex h-[25px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[7px] border px-2 text-[11px] transition-colors ${
-                  active
-                    ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-tab-active)] font-medium text-[var(--dcc-text)] shadow-sm'
-                    : 'border-[var(--dcc-divider)] bg-[var(--dcc-hover)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-card-border)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]'
-                }`}
-              >
-                {tab.kind === 'diff' ? (
-                  <span className="font-mono-tabular text-[11px]">
-                    <span className="text-[var(--dcc-connected)]">+{gitDiff.totalAdded}</span>{' '}
-                    <span className="text-[var(--dcc-failed)]">
-                      -{gitDiff.totalRemoved}
-                    </span>
-                  </span>
-                ) : tab.kind === 'session' ? (
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-running)]" />
-                    <span className="max-w-[132px] truncate">{tab.title}</span>
-                  </span>
-                ) : (
-                  <span className="max-w-[148px] truncate">{tab.title}</span>
-                )}
-                {rightTabs.length > 1 && (
-                  <button
-                    type="button"
-                    aria-label={`关闭 ${tab.title}`}
-                    title="关闭标签页"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeRightTab(tab.id);
-                    }}
-                    className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-60 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] group-hover:opacity-100"
-                  >
-                    <X size={10.5} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
-
-          <button
-            type="button"
-            data-testid="right-pane-open-live-viewport"
-            onClick={() => {
-              const firstOnline = instances.find((i) => i.online) ?? instances[0];
-              const app = firstOnline?.dccApp || 'maya';
-              const pidMatch = firstOnline?.name?.match(/\bpid\s+(\d+)\b/i);
-              openDccLiveViewportTab(
-                app,
-                firstOnline ? `${firstOnline.name} 实时视口` : 'MAYA 实时视口',
-                pidMatch ? Number(pidMatch[1]) : undefined,
-              );
+      {/* Shared mixed tab strip keeps browser, file and DCC surfaces in one row. */}
+      <div className="flex h-[36px] shrink-0 items-center gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2 select-none">
+        {canMeasureSharedTabStrip ? (
+          <AgentBrowserTabStrip
+            tabs={tabStripItems}
+            activeTabId={activeTab?.id}
+            onSelect={selectRightTab}
+            onNew={openNewLauncherTab}
+            onClose={rightTabs.length > 1 ? closeRightTab : undefined}
+            onTabContextMenu={(tabId, e) => {
+              const tab = rightTabs.find((item) => item.id === tabId);
+              if (!tab?.url) return;
+              e.preventDefault();
+              setCtxMenu({ x: e.clientX, y: e.clientY, url: tab.url, label: tab.title });
             }}
-            className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border px-2 text-[11px] font-medium transition-colors ${
-              activeTab?.kind === 'dcc-viewport'
-                ? 'border-[color-mix(in_srgb,var(--dcc-connected)_50%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_14%,transparent)] text-[var(--dcc-connected)]'
-                : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
-            }`}
-            title="在侧边栏实时查看并操控在线 DCC 软件视口"
-          >
-            <MonitorPlay size={12} />
-            <span>Live 视口</span>
-            {instances.some((i) => i.online) && (
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
+            labels={{ tabs: '预览标签', newTab: '新建标签页', closeTab: '关闭标签页' }}
+            className="min-w-0 flex-1"
+            actions={(
+            <button
+              type="button"
+              data-testid="right-pane-open-live-viewport"
+              onClick={() => {
+                const firstOnline = instances.find((i) => i.online) ?? instances[0];
+                const app = firstOnline?.dccApp || 'maya';
+                const pidMatch = firstOnline?.name?.match(/\bpid\s+(\d+)\b/i);
+                openDccLiveViewportTab(
+                  app,
+                  firstOnline ? `${firstOnline.name} 实时视口` : 'MAYA 实时视口',
+                  pidMatch ? Number(pidMatch[1]) : undefined,
+                );
+              }}
+              className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border px-2 text-[11px] font-medium transition-colors ${
+                activeTab?.kind === 'dcc-viewport'
+                  ? 'border-[color-mix(in_srgb,var(--dcc-connected)_50%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_14%,transparent)] text-[var(--dcc-connected)]'
+                  : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
+              }`}
+              title="在侧边栏实时查看并操控在线 DCC 软件视口"
+            >
+              <MonitorPlay size={12} />
+              <span>Live 视口</span>
+              {instances.some((i) => i.online) && (
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
+              )}
+            </button>
             )}
-          </button>
-
-          <button
-            type="button"
-            onClick={openNewLauncherTab}
-            className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            title="新建标签页"
-          >
-            <Plus size={13.5} />
-          </button>
-        </div>
+          />
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            {rightTabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => selectRightTab(tab.id)}
+                className={`h-11 shrink-0 max-w-[180px] truncate rounded-md px-2 text-[11px] ${tab.id === activeTab?.id ? 'bg-[var(--dcc-tab-active)] font-medium text-[var(--dcc-text)]' : 'text-[var(--dcc-secondary)]'}`}
+              >
+                {tab.title}
+              </button>
+            ))}
+            <button type="button" onClick={openNewLauncherTab} title="新建标签页" className="grid h-11 w-11 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)]">+</button>
+          </div>
+        )}
 
         <div className="flex shrink-0 items-center gap-0.5 text-[var(--dcc-muted)]">
           <button
@@ -992,16 +973,15 @@ export function RightMultiTabPane({
 
             {activeLoadedFile && (
               <div className="flex shrink-0 items-center gap-1.5">
-                {/\.(csv|tsv)$/i.test(activeLoadedFile.name) && (
-                  <button
-                    type="button"
-                    onClick={() => setCsvRawMode((v) => !v)}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
-                  >
-                    <Table size={11.5} />
-                    <span>{csvRawMode ? '表格视图' : '源码'}</span>
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setCsvRawMode((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                  title={csvRawMode ? '切换格式化预览' : '查看原文'}
+                >
+                  <Table size={11.5} />
+                  <span>{csvRawMode ? '格式化' : '原文'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1026,61 +1006,30 @@ export function RightMultiTabPane({
             )}
           </div>
 
-          {activeLoadedFile && /\.(csv|tsv)$/i.test(activeLoadedFile.name) && !csvRawMode ? (
-            <div className="flex-1 overflow-auto bg-[var(--dcc-canvas)] p-4">
-              {(() => {
-                const delim = activeLoadedFile.name.toLowerCase().endsWith('.tsv') ? '\t' : ',';
-                const rows = activeLoadedFile.content
-                  .split(/\r?\n/)
-                  .filter((l) => l.trim().length > 0)
-                  .slice(0, 200)
-                  .map((line) => line.split(delim));
-                const headers = rows[0] ?? [];
-                const bodyRows = rows.slice(1);
-                return (
-                  <div className="overflow-x-auto rounded-[11px] border border-[var(--dcc-card-border)]">
-                    <table className="w-full border-collapse text-left font-mono-tabular text-[12px]">
-                      <thead className="border-b border-[var(--dcc-divider)] bg-[var(--dcc-card)] text-[11px] text-[var(--dcc-secondary)]">
-                        <tr>
-                          {headers.map((h, i) => (
-                            <th key={i} className="px-3 py-2 font-semibold">
-                              {h.replace(/^"|"$/g, '')}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--dcc-divider)]">
-                        {bodyRows.map((r, ri) => (
-                          <tr key={ri} className="hover:bg-[var(--dcc-hover)]">
-                            {r.map((cell, ci) => (
-                              <td key={ci} className="px-3 py-1.5 text-[var(--dcc-text)]">
-                                {cell.replace(/^"|"$/g, '')}
-                              </td>
-                            ))}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                );
-              })()}
-            </div>
-          ) : (
-            <div className="flex-1 overflow-auto bg-[var(--dcc-code-block)] p-3 font-mono-tabular text-[12px] leading-[1.62]">
-              {activeLoadedFile ? (
-                activeLoadedFile.content.split('\n').map((line, idx) => (
-                  <div key={idx} className="flex hover:bg-[var(--dcc-hover)]">
-                    <span className="w-10 shrink-0 pr-3 text-right text-[var(--dcc-subtle)] select-none">
-                      {idx + 1}
-                    </span>
-                    <span className="whitespace-pre text-[var(--dcc-text)]">{line || ' '}</span>
-                  </div>
-                ))
-              ) : (
-                <div className="p-4 text-[var(--dcc-muted)]">Loading file…</div>
-              )}
-            </div>
-          )}
+          <div className="min-h-0 flex-1 overflow-auto">
+            {activeLoadedFile ? (
+              <AgentFilePreview
+                fileName={activeLoadedFile.name}
+                content={activeLoadedFile.content}
+                format={detectAgentFileFormat(activeLoadedFile.name)}
+                mode={csvRawMode ? 'raw' : 'preview'}
+                onModeChange={(next) => setCsvRawMode(next === 'raw')}
+                onCopy={(source) => void copyFileContent(source)}
+                showToolbar={false}
+                labels={{
+                  preview: '格式化',
+                  raw: '原文',
+                  copy: '复制原文',
+                  copied: '已复制',
+                  empty: '文件为空',
+                  invalidJson: 'JSON 格式无效',
+                }}
+                className="h-full"
+              />
+            ) : (
+              <div className="p-4 text-[var(--dcc-muted)]">Loading file…</div>
+            )}
+          </div>
         </div>
       )}
 

@@ -114,7 +114,7 @@ export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean 
           </div>
         )}
         <span className="truncate" data-tauri-drag-region>
-          {runtimeConfig?.agentName || BUDDY_NAME} · Personal Agent
+          {runtimeConfig?.agentName || BUDDY_NAME} · Super Agent
         </span>
         <button
           type="button"

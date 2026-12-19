@@ -550,7 +550,7 @@ export function PersonalAgentProfileModal() {
 
   return (
     <aside
-      aria-label="Personal Agent Right Sidebar"
+      aria-label="Super Agent Right Sidebar"
       className="relative flex h-full w-[min(344px,calc(100vw-54px))] shrink-0 flex-col overflow-hidden border-l border-[var(--dcc-divider)] bg-[var(--dcc-pane)] text-[var(--dcc-text)] select-none"
     >
       {/* Top Close Button */}
@@ -668,7 +668,7 @@ export function PersonalAgentProfileModal() {
               setNameDraft(agentName);
               setRenaming(true);
             }}
-            title="点击自定义 Personal Agent 名称"
+            title="点击自定义 Super Agent 名称"
             className="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[15px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
           >
             <span>{agentName}</span>
@@ -1162,7 +1162,7 @@ export function PersonalAgentProfileModal() {
           <div className="space-y-4">
             <div className="space-y-1.5">
               <div className="text-[11.5px] font-semibold text-[var(--dcc-secondary)]">
-                Personal Agent 推理后端 (CueMesh Runtime)
+                Super Agent 推理后端 (CueMesh Runtime)
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {(

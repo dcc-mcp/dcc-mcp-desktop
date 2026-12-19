@@ -78,7 +78,11 @@ function buildDesktopTeachingFlows(companionName: string): Record<string, AgentT
   };
 }
 
-export function DesktopTeachingCoachHost() {
+export function DesktopTeachingCoachHost({
+  placement,
+}: {
+  placement?: 'inline' | 'top-center' | 'bottom-left';
+} = {}) {
   const { runtimeConfig, setRailView, showToast } = useWorkbenchStore();
   const companionName = runtimeConfig?.agentName || BUDDY_NAME;
   const [surface, setSurface] = useState<AgentTeachingSurface>('island');
@@ -165,7 +169,7 @@ export function DesktopTeachingCoachHost() {
       active={coach.active}
       flow={coach.flow}
       surface={surface}
-      placement={surface === 'island' ? 'top-center' : 'bottom-left'}
+      placement={placement || (surface === 'island' ? 'top-center' : 'bottom-left')}
       dimBackdrop={false}
       avatar={<WorkbenchAvatar size={20} live={false} />}
       labels={{
