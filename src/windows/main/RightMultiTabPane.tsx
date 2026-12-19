@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { LIVE_BRIDGE_HTTP } from '../../api/workbenchCommands';
+import { cuemeshClient } from '../../api/cuemeshClient';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import {
   FloatingLinkContextMenu,
@@ -459,6 +460,7 @@ export function RightMultiTabPane({
         >
           <LazyUniversalAssetViewport
             file={activeLoadedFile}
+            studioOrigin={cuemeshClient.getStudioBridgeUrl()}
             agentName={runtimeConfig?.agentName || 'DCC Buddy'}
             onOpenFile={(fp, tName) => void openFileInRightPane(fp, tName)}
             onAskAgentToGenerate={(promptText) => {

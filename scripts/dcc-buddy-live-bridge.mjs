@@ -2857,6 +2857,7 @@ function serveMediaFileWithRange(req, res, fullPath) {
     }
     res.writeHead(206, {
       'Content-Range': `bytes ${start}-${end}/${st.size}`,
+      'Access-Control-Expose-Headers': 'Content-Range',
       'Accept-Ranges': 'bytes',
       'Content-Length': end - start + 1,
       'Content-Type': mime,
