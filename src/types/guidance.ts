@@ -37,6 +37,7 @@ export interface AgentPlatformCatalogEntry {
 }
 
 export type GuidanceSettingsTab =
+  | 'runtimes'
   | 'general'
   | 'appearance'
   | 'language'

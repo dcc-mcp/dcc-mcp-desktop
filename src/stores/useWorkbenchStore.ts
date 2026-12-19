@@ -976,6 +976,7 @@ export interface WorkbenchState {
 
   // Real CueMesh Multi-Agent Hierarchy & Runtimes
   cuemeshOnline: boolean;
+  liveRosterRevision?: number;
   cuemeshError: string | null;
   cuemeshAgents: CueMeshAgentProfile[];
   cuemeshRuntimes: CueMeshRuntimeEntry[];
@@ -2435,7 +2436,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   bootstrapEcosystem: async () => {
-    set({ bootstrapPhase: get().threads.length > 0 ? 'syncing' : 'starting' });
+    set({ liveRosterRevision: undefined, bootstrapPhase: get().threads.length > 0 ? 'syncing' : 'starting' });
     let eco = await getEcosystemStatus().catch(() => null);
     if (eco) set({ ecosystem: eco });
 
@@ -2455,6 +2456,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     // 1. Connect to REAL CueMesh server (http://127.0.0.1:7474)
     try {
+      const rosterRevision = cuemeshClient.getConnectionRevision();
       await cuemeshClient.getRuntime();
       const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
       const [agents, runtimeData, rawSessions, botBindings, bots] = await Promise.all([
@@ -2531,7 +2533,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
 
       const hydratedThreads = [personalThread, ...extraThreads];
+      if (cuemeshClient.getConnectionRevision() !== rosterRevision) return;
       set({
+        liveRosterRevision: rosterRevision,
         cuemeshOnline: true,
         cuemeshError: null,
         cuemeshAgents: agents,

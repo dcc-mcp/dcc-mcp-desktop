@@ -6,7 +6,7 @@
  * DCC Buddy's live DCC scene outliner and workspace files into `systemSlot`.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair, FileCode2, Layers } from 'lucide-react';
 import {
   AgentDeliverableLibrary,
@@ -21,6 +21,11 @@ import {
 } from '../../api/cuemeshNextClient';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import { resolvePreviewableMediaUrl } from '../../components/RichMarkdown';
+import { useTranslation } from 'react-i18next';
+import { cuemeshClient } from '../../api/cuemeshClient';
+import { isTauriShell, resolveCueMeshOrigin } from '../../platform/platformAdapter';
+import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
+import { canSearchLocal, materialProject, materialThreads, scopedOutputs, sentMaterials, type SentMaterial } from './materialSearch';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
 const ZH_DELIVERABLE_LABELS: Partial<AgentDeliverableLabels> = {
@@ -67,7 +72,7 @@ function toAgentDeliverableItem(record: OutputAssetRecord): AgentDeliverableItem
     kind: record.kind,
     title: record.title,
     path: record.path,
-    previewUrl,
+    previewUrl: record.id.startsWith('local_') && !record.path.startsWith('/artifacts/') ? null : previewUrl,
     snippet: record.snippet ?? null,
     createdAt: record.created_at ?? null,
     sizeBytes: record.size_bytes ?? null,
@@ -88,7 +93,7 @@ export function LibraryView() {
     instances,
     workspaceFiles,
     spacesArtifacts,
-    threads,
+    threads, leadAgentId, cuemeshOnline, bootstrapPhase, liveRosterRevision,
     sceneOutlinerDcc,
     sceneOutlinerObjects,
     selectThread,
@@ -102,11 +107,77 @@ export function LibraryView() {
     showToast,
   } = useWorkbenchStore();
 
+  const {t} = useTranslation();
+  const [query, setQuery] = useState('');
+  const [kind, setKind] = useState('all');
+  const [project, setProject] = useState('');
+  const [matches, setMatches] = useState<Awaited<ReturnType<typeof cuemeshClient.searchSessions>>>([]);
+  const [extraOutputs, setExtraOutputs] = useState<OutputAssetRecord[]>([]);
+  const request = useRef(0);
+  const [searchState, setSearchState] = useState<'idle' | 'searching' | 'done' | 'error'>('idle');
+  const ready = cuemeshOnline && bootstrapPhase === 'ready' && liveRosterRevision === cuemeshClient.getConnectionRevision();
+  const roster = useMemo(() => materialThreads(threads, leadAgentId, ready), [threads, leadAgentId, ready]);
+  const projects = useMemo(() => Array.from(new Set(roster.map(materialProject).filter(Boolean))), [roster]);
+  const scope = useMemo(() => project ? roster.filter((th) => materialProject(th) === project) : roster, [roster, project]);
+  const text = query.trim().toLocaleLowerCase();
+  const local = ready && canSearchLocal(cuemeshClient.getBaseUrl(), resolveCueMeshOrigin(), isTauriShell(),
+    typeof window !== 'undefined' ? window.location?.origin : undefined);
+  const clearSearch = useCallback(() => {
+    request.current++;
+    setMatches([]);
+    setExtraOutputs([]);
+    setSearchState('idle');
+  }, []);
+  useEffect(() => {
+    clearSearch();
+    return () => { request.current++; };
+  }, [clearSearch, leadAgentId, ready, liveRosterRevision]);
+  const searchLocal = async () => {
+    if (!text || !local || !scope.length || liveRosterRevision !== cuemeshClient.getConnectionRevision()) return;
+    const serial = ++request.current;
+    const base = cuemeshClient.getBaseUrl();
+    setSearchState('searching');
+    const [sessions, assets] = await Promise.allSettled([
+      cuemeshClient.searchSessions({ query: query.trim(), agentId: leadAgentId, includeArchived: false, limit: 50 }),
+      listLibraryOutputs({ q: query.trim(), limit: 200 }),
+    ]);
+    if (serial !== request.current || base !== cuemeshClient.getBaseUrl() ||
+        liveRosterRevision !== cuemeshClient.getConnectionRevision()) return;
+    const ids = new Set(scope.map((thread) => thread.cuemeshSessionId));
+    setMatches(sessions.status === 'fulfilled' ? sessions.value.filter((hit) => ids.has(hit.session_id)) : []);
+    setExtraOutputs(assets.status === 'fulfilled' ? scopedOutputs(assets.value.items ?? [], scope) : []);
+    setSearchState(sessions.status === 'fulfilled' && assets.status === 'fulfilled' ? 'done' : 'error');
+  };
+  const sent = useMemo(() => sentMaterials(scope, matches), [scope, matches]);
+  const rows = useMemo(() => sent.filter((item) => (kind === 'all' || kind === 'sent' || item.kind === kind) &&
+    (!text || item.label.toLocaleLowerCase().includes(text))), [sent, kind, text]);
+  const jumpToMessage = async (item: SentMaterial) => {
+    if (liveRosterRevision !== cuemeshClient.getConnectionRevision()) return;
+    if (!scope.some((th) => th.id === item.threadId && th.cuemeshSessionId === item.sessionId)) return;
+    useExternalSessionsStore.getState().closeExternalSession();
+    setRailView('home');
+    await selectThread(item.threadId).catch(() => undefined);
+    const state = useWorkbenchStore.getState();
+    const source = state.threads.find((th) => th.id === item.threadId && th.cuemeshSessionId === item.sessionId);
+    if (liveRosterRevision !== cuemeshClient.getConnectionRevision() || !source || state.activeThreadId !== source.id || state.railView !== 'home') return;
+    const turn = source.turns.find((entry) => entry.id === item.messageId);
+    if (!turn) {
+      showToast(t('materials.notLoaded'));
+      return;
+    }
+    window.requestAnimationFrame(() => {
+      const latest = useWorkbenchStore.getState();
+      if (latest.activeThreadId !== item.threadId || latest.railView !== 'home') return;
+      window.dispatchEvent(new CustomEvent('dcc:jump-to-turn', {detail: { turnAnchor: turn.id }}));
+    });
+  };
   const [facet, setFacet] = useState<AgentDeliverableFacet>('all');
   const [loading, setLoading] = useState(false);
   const [serverOutputs, setServerOutputs] = useState<OutputAssetRecord[]>([]);
 
+  const loadSerial = useRef(0);
   const loadLibrary = useCallback(async () => {
+    const serial = ++loadSerial.current;
     setLoading(true);
     try {
       const [libRes] = await Promise.all([
@@ -117,24 +188,29 @@ export function LibraryView() {
         })),
         refreshSpacesArtifacts().catch(() => undefined),
       ]);
-      setServerOutputs(libRes.items || []);
+      if (serial === loadSerial.current && liveRosterRevision === cuemeshClient.getConnectionRevision()) {
+        setServerOutputs(libRes.items || []);
+      }
     } finally {
-      setLoading(false);
+      if (serial === loadSerial.current) setLoading(false);
     }
-  }, [refreshSpacesArtifacts]);
+  }, [refreshSpacesArtifacts, liveRosterRevision]);
 
   useEffect(() => {
+    setServerOutputs([]);
     void loadLibrary();
+    return () => { loadSerial.current++; };
   }, [loadLibrary]);
 
   const items = useMemo<AgentDeliverableItem[]>(() => {
     const map = new Map<string, OutputAssetRecord>();
 
-    for (const item of serverOutputs) {
+    const outputs = scopedOutputs([...serverOutputs, ...extraOutputs], scope);
+    for (const item of outputs) {
       map.set(`${item.session_id || ''}::${item.path}`, item);
     }
 
-    for (const sp of spacesArtifacts) {
+    for (const sp of project || !ready ? [] : spacesArtifacts) {
       const key = `space::${sp.id}`;
       if (!map.has(key)) {
         map.set(key, {
@@ -150,9 +226,9 @@ export function LibraryView() {
       }
     }
 
-    for (const th of threads) {
+    for (const th of scope) {
       th.turns.forEach((turn, idx) => {
-        const text = `${turn.replyMarkdown || ''} ${turn.userText || ''}`;
+        const text = turn.replyMarkdown || '';
         const matches = text.match(
           /(?:\/artifacts\/|https?:\/\/|file:\/\/\/)[^\s)"'`<>]+\.(?:mp4|webm|mov|png|jpe?g|webp|gif|glb|usd|fbx|blend|html|pdf)/gi,
         );
@@ -172,11 +248,11 @@ export function LibraryView() {
                 : ext === 'html'
                   ? 'space'
                   : 'document';
-          const resolvedMedia = resolvePreviewableMediaUrl(raw);
+          const resolvedMedia = raw.startsWith('/artifacts/') ? resolvePreviewableMediaUrl(raw) : null;
           const previewUrl =
             typeof resolvedMedia === 'string'
               ? resolvedMedia
-              : resolvedMedia?.url || raw;
+              : resolvedMedia?.url || null;
           map.set(dedupKey, {
             id: `local_${th.id}_${turn.id}_${title}`,
             kind,
@@ -195,8 +271,11 @@ export function LibraryView() {
       });
     }
 
-    return Array.from(map.values()).map(toAgentDeliverableItem);
-  }, [serverOutputs, spacesArtifacts, threads]);
+    return Array.from(map.values())
+      .filter((entry) => !text || [entry.title, entry.snippet, entry.path, entry.issue_key]
+        .some((value) => value?.toLocaleLowerCase().includes(text)))
+      .map(toAgentDeliverableItem);
+  }, [serverOutputs, extraOutputs, spacesArtifacts, scope, project, text, ready]);
 
   const handleOpenPreview = (item: AgentDeliverableItem) => {
     const artifactId =
@@ -354,9 +433,51 @@ export function LibraryView() {
   return (
     <div
       data-testid="library-view"
-      className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]"
     >
-      <AgentDeliverableLibrary
+      <div className="shrink-0 space-y-2 px-4 pt-3">
+        <h1 className="text-base font-semibold text-[var(--dcc-text)]">{t('materials.title')}</h1>
+        <form className="flex min-w-0 flex-wrap items-center gap-2 text-[13px]" onSubmit={(event) => {
+          event.preventDefault();
+          void searchLocal();
+        }}>
+          <input type="search" aria-label={t('materials.search')} placeholder={t('materials.search')} value={query}
+            className="h-9 min-w-0 flex-[1_1_14rem] rounded-lg bg-[var(--dcc-card)] px-3"
+            onChange={(event) => { clearSearch(); setQuery(event.currentTarget.value); }} />
+          <select value={kind} aria-label={t('materials.type')} className="h-9 max-w-full rounded-lg bg-[var(--dcc-card)] px-2"
+            onChange={(event) => setKind(event.currentTarget.value)}>
+            {['all','sent','text','link','file','image','output'].map((key) =>
+              <option key={key} value={key}>{t('materials.' + key)}</option>)}
+          </select>
+          <select value={project} aria-label={t('materials.project')} className="h-9 min-w-0 max-w-48 truncate rounded-lg bg-[var(--dcc-card)] px-2"
+            onChange={(event) => { clearSearch(); setProject(event.currentTarget.value); }}>
+            <option value="">{t('materials.allProjects')}</option>
+            {projects.map((key) => <option value={key} key={key}>{key}</option>)}
+          </select>
+          {local && <button type="submit" disabled={!text || searchState === 'searching' || !scope.length}
+            className="h-9 shrink-0 whitespace-nowrap rounded-lg bg-[var(--dcc-active)] px-3 disabled:opacity-50">
+            {t('materials.local')}
+          </button>}
+        </form>
+        <p className="pb-2 text-xs text-[var(--dcc-muted)]" role="status">{t('materials.' + searchState)}</p>
+      </div>
+      {kind !== 'output' && (kind !== 'all' || text) && (
+        <div className={'dcc-scroll-thin min-h-0 overflow-y-auto px-4 pb-2 ' + (kind === 'all' ? 'max-h-[34vh]' : 'flex-1')}>
+          {rows.length === 0 && <p className="py-3 text-sm text-[var(--dcc-muted)]">{t('materials.empty')}</p>}
+          {rows.map((item) => (
+            <button type="button" key={JSON.stringify([item.threadId,item.messageId,item.kind,item.label])}
+              title={item.label.slice(0,400)} onClick={() => void jumpToMessage(item)}
+              className="flex h-10 w-full min-w-0 items-center gap-3 rounded-lg px-2 text-left text-sm hover:bg-[var(--dcc-hover)] focus-visible:outline-2 focus-visible:outline-[var(--dcc-focus)] [content-visibility:auto]">
+              <span className="w-12 shrink-0 truncate text-xs text-[var(--dcc-muted)]">{t('materials.' + item.kind)}</span>
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              <span className="min-w-0 max-w-[30%] truncate text-xs text-[var(--dcc-secondary)]">
+                {scope.find((th) => th.id === item.threadId)?.title}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      {(kind === 'all' || kind === 'output') && <AgentDeliverableLibrary
         items={items}
         loading={loading}
         activeFacet={facet}
@@ -369,9 +490,9 @@ export function LibraryView() {
           openArtifactTab();
         }}
         systemSlot={systemSlot}
-        labels={ZH_DELIVERABLE_LABELS}
+        labels={{ ...ZH_DELIVERABLE_LABELS, libraryTitle: t('materials.output') }}
         className="flex-1"
-      />
+      />}
     </div>
   );
 }
