@@ -132,13 +132,19 @@ describe('frontend cross-version storage migration engine', () => {
   });
 
   it('does not rewrite current data on restart or an older app with the same schema', () => {
-    const storage = createMemoryStorage();
+    const storage = createMemoryStorage({ dcc_buddy_workbench_prefs_v2: '{"value":"old"}' });
     runFrontendStorageMigrations(storage, '0.1.14', 1000);
+    storage.setItem('dcc_buddy_workbench_prefs_v2', '{"value":"new"}');
     const before = storage.dump();
     runFrontendStorageMigrations(storage, '0.1.14', 2000);
     expect(storage.dump()).toEqual(before);
     expect(runFrontendStorageMigrations(storage, '0.1.10', 3000).downgradeDetected).toBe(true);
     expect(storage.dump()).toEqual(before);
+    const reopened = runFrontendStorageMigrations(storage, '0.1.14', 4000);
+    expect(storage.dump()).toEqual(before);
+    expect(storage.getItem('dcc_buddy_workbench_prefs_v2')).toBe('{"value":"new"}');
+    expect(JSON.parse(storage.getItem(reopened.backupKey!)!).snapshot.dcc_buddy_workbench_prefs_v2)
+      .toBe('{"value":"old"}');
   });
 
   it('never treats an unreadable ledger or a failed backup as permission to migrate', () => {
