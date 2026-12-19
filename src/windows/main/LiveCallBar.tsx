@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ChevronDown,
@@ -9,6 +9,7 @@ import {
   Music,
   PhoneOff,
   ShieldAlert,
+  Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -19,11 +20,14 @@ import {
   type LiveCallPhase,
 } from '@dcc-mcp/live-call/types';
 import type { RingbackStyle } from '@dcc-mcp/live-call/ringback';
-import type { LiveCallTranscriptTurn } from '../../stores/useLiveCallStore';
+import type { LiveCallTranscriptTurn, LiveInterruptStatus } from '../../stores/useLiveCallStore';
 import { RichMarkdown } from '../../components/RichMarkdown';
+import './LiveCallBar.css';
 
-interface LiveCallBarProps {
+export interface LiveCallBarProps {
   phase: LiveCallPhase;
+  interruptStatus: LiveInterruptStatus;
+  onInterrupt: () => Promise<unknown>;
   muted: boolean;
   speakerMuted: boolean;
   expanded: boolean;
@@ -59,6 +63,20 @@ const PHASE_I18N_KEY: Record<LiveCallPhase, string> = {
   ended: 'liveCall.phaseEnded',
   error: 'liveCall.phaseError',
 };
+
+export function interruptButtonProps({ interruptStatus, onInterrupt }: Pick<LiveCallBarProps, 'interruptStatus' | 'onInterrupt'>) {
+  const disabled = interruptStatus === 'pending' || interruptStatus === 'stopped' ||
+    interruptStatus === 'unsupported' || interruptStatus === 'expired';
+  return {
+    'aria-disabled': disabled,
+    'aria-busy': interruptStatus === 'pending',
+    onClick: async () => {
+      if (disabled) return;
+      // The store reports errors through the same status region in both hosts.
+      await onInterrupt().catch(() => undefined);
+    },
+  };
+}
 
 function formatDuration(seconds: number): string {
   const mins = Math.floor(seconds / 60);
@@ -166,6 +184,8 @@ const LiveVoiceWave = memo(function LiveVoiceWave({
 
 export const LiveCallBar = memo(function LiveCallBar({
   phase,
+  interruptStatus,
+  onInterrupt,
   muted,
   speakerMuted,
   expanded,
@@ -194,8 +214,11 @@ export const LiveCallBar = memo(function LiveCallBar({
 }: LiveCallBarProps) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const interruptHintId = useId();
+  const interruptStatusId = useId();
 
   const active = isLiveCallActive(phase);
+  const connected = phase === 'live' || phase === 'thinking';
   const isError = phase === 'error';
   // Automatically reveal live streaming text output whenever speaker is muted (silent mode)
   // or when the user explicitly expands the voice transcript panel.
@@ -210,18 +233,18 @@ export const LiveCallBar = memo(function LiveCallBar({
 
   return (
     <div
-      role="status"
-      aria-live="polite"
+      role="group"
+      aria-label={t('liveCall.phaseIdle')}
       data-testid="live-call-bar"
       data-live-call-phase={phase}
-      className={`${floating ? 'shadow-[var(--dcc-shadow-pop)]' : 'mb-2'} overflow-hidden rounded-[14px] border transition-colors ${
+      className={`dcc-live-call ${floating ? 'shadow-[var(--dcc-shadow-pop)]' : 'mb-2'} overflow-hidden rounded-[14px] border transition-colors ${
         isError
           ? 'border-[#ef4444]/35 bg-[#ef4444]/[0.06] text-[#ef4444]'
           : 'border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] text-[var(--dcc-secondary)]'
       }`}
     >
       {/* Two-tier responsive matte voice bar: Row 1 keeps primary status + actions strictly non-overlapping even in narrow split panes; Row 2 wraps metadata chips cleanly */}
-      <div className="flex items-center gap-2 px-3 py-1.5 text-[11.5px]">
+      <div className="dcc-live-heading flex items-center gap-2 px-3 py-1.5 text-[11.5px]">
         <span
           className={`h-2 w-2 shrink-0 rounded-full ${
             phase === 'live'
@@ -247,14 +270,14 @@ export const LiveCallBar = memo(function LiveCallBar({
             {agentName}
           </span>
           <span className="shrink-0 text-[var(--dcc-muted)]">·</span>
-          <span className="min-w-0 truncate text-[11px] text-[var(--dcc-muted)]">
+          <span role="status" className="min-w-0 truncate text-[11px] text-[var(--dcc-muted)]">
             {muted && phase === 'live'
               ? t('liveCall.muted')
               : phase === 'thinking' && progressLabel
                 ? progressLabel
                 : t(PHASE_I18N_KEY[phase])}
           </span>
-          {(phase === 'live' || phase === 'thinking') && (
+          {connected && (
             <span className="shrink-0 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
               {formatDuration(elapsedSec)}
             </span>
@@ -262,7 +285,22 @@ export const LiveCallBar = memo(function LiveCallBar({
         </div>
 
         {active && (
-          <div className="ml-auto flex shrink-0 items-center gap-1">
+          <div className="dcc-live-actions ml-auto flex shrink-0 items-center gap-1">
+            {connected && (
+              <button
+                type="button"
+                data-testid="live-call-interrupt"
+                aria-label={t('liveCall.stopTask')}
+                aria-describedby={`${interruptHintId} ${interruptStatusId}`}
+                {...interruptButtonProps({ interruptStatus, onInterrupt })}
+                title={t('liveCall.stopTaskHint')}
+                className="dcc-live-stop mr-1 inline-flex h-8 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 text-xs font-medium text-[var(--dcc-text)] aria-disabled:cursor-default aria-disabled:text-[var(--dcc-secondary)]"
+              >
+                <Square size={12} fill="currentColor" aria-hidden="true" />
+                <span>{t('liveCall.stopTask')}</span>
+                <span className="dcc-live-stop-short">{t('liveCall.stopShort')}</span>
+              </button>
+            )}
             {phase === 'connecting' && (
               <button
                 type="button"
@@ -279,6 +317,7 @@ export const LiveCallBar = memo(function LiveCallBar({
             <button
               type="button"
               onClick={onToggleSpeakerMute}
+              aria-label={speakerMuted ? t('liveCall.unmuteSpeaker') : t('liveCall.muteSpeaker')}
               aria-pressed={speakerMuted}
               title={
                 speakerMuted
@@ -302,6 +341,7 @@ export const LiveCallBar = memo(function LiveCallBar({
             <button
               type="button"
               onClick={onToggleMute}
+              aria-label={muted ? t('liveCall.unmute') : t('liveCall.mute')}
               aria-pressed={muted}
               aria-keyshortcuts={hintFor('mute').aria}
               title={`${muted ? t('liveCall.unmute') : t('liveCall.mute')} (${hintFor('mute').text})`}
@@ -319,6 +359,8 @@ export const LiveCallBar = memo(function LiveCallBar({
               <button
                 type="button"
                 onClick={onToggleExpanded}
+                aria-label={expanded ? t('liveCall.collapseCard') : t('liveCall.expandCard')}
+                aria-expanded={expanded}
                 title={
                   expanded
                     ? t('liveCall.collapseCard', 'Collapse transcript')
@@ -333,6 +375,7 @@ export const LiveCallBar = memo(function LiveCallBar({
             <button
               type="button"
               onClick={onHangUp}
+              aria-label={t('liveCall.hangUp')}
               aria-keyshortcuts={hintFor('hangUp').aria}
               title={`${t('liveCall.hangUp')} (${hintFor('hangUp').text})`}
               className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-[#ef4444]/12 px-2.5 text-[11px] font-medium text-[#ef4444] transition-colors hover:bg-[#ef4444]/20"
@@ -343,6 +386,22 @@ export const LiveCallBar = memo(function LiveCallBar({
           </div>
         )}
       </div>
+
+      {connected && (
+        <>
+          <span className="sr-only" id={interruptHintId}>{t('liveCall.stopTaskHint')}</span>
+          <div
+            id={interruptStatusId}
+            data-testid="live-call-interrupt-status"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="px-3 pb-2 text-xs leading-4 text-[var(--dcc-text)] empty:pb-0"
+          >
+            {interruptStatus !== 'ready' && t(`liveCall.interrupt.${interruptStatus}`)}
+          </div>
+        </>
+      )}
 
       {/* Wrapped Metadata Strip (Model / Voice Transport / Environment / Approvals — never overlaps Row 1 controls) */}
       {active &&

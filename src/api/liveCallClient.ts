@@ -17,8 +17,17 @@ import { getCueMeshHostStatus, startEcosystemService } from './workbenchCommands
 import { resolveScopedCueMeshSseHeaders } from './surfaceBridgeClient';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 
+/** Client-only identity check. The initial credential never becomes a field in a receipt. */
+export interface LiveCallConnection {
+  readonly origin: string;
+  readonly sameAccount: () => boolean;
+}
+
 export interface CueMeshLiveSessionResponse {
   callId: string;
+  /** Captured locally at negotiation, never selected by the server. */
+  origin?: string;
+  connection?: LiveCallConnection;
   sessionId: string;
   agentId?: string;
   provider: string;
@@ -48,6 +57,8 @@ export interface CueMeshLiveConfig {
 export interface CueMeshLiveUtteranceResponse {
   accepted: boolean;
   runId?: string;
+  interrupted?: boolean;
+  cancelledRunId?: string | null;
   buffered?: boolean;
   approvalResolved?: boolean;
   requiresUi?: boolean;
@@ -55,6 +66,11 @@ export interface CueMeshLiveUtteranceResponse {
   approvalId?: string;
   risk?: string;
 }
+
+export type CueMeshLiveInterruptResponse = {
+  accepted: true;
+  transport: 'client_managed';
+} & ({ interrupted: true; runId: string } | { interrupted: false; runId: null });
 
 export interface CueMeshLiveEvent {
   seq: number;
@@ -155,7 +171,10 @@ export async function startCueMeshLiveSession(params: {
   effort?: string | null;
   permissionMode?: string | null;
 }): Promise<CueMeshLiveSessionResponse> {
+  const initialBearer = readBearerToken();
   const origin = await liveStartOrigin();
+  const connection = { origin, sameAccount: () => initialBearer === readBearerToken() };
+  callOrigin(connection);
   const cleanModel =
     params.model && params.model.trim() && params.model.trim().toLowerCase() !== 'default'
       ? params.model.trim()
@@ -168,6 +187,7 @@ export async function startCueMeshLiveSession(params: {
       : undefined;
   const response = await fetch(`${origin}/api/v1/live/sessions`, {
     method: 'POST',
+    redirect: 'error',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       sdp: params.sdp,
@@ -189,7 +209,9 @@ export async function startCueMeshLiveSession(params: {
   if (!response.ok) {
     throw await parseError(response);
   }
-  return (await response.json()) as CueMeshLiveSessionResponse;
+  const receipt = await response.json();
+  callOrigin(connection);
+  return { ...receipt, origin, connection };
 }
 
 export async function getCueMeshLiveConfig(): Promise<CueMeshLiveConfig> {
@@ -228,6 +250,7 @@ export async function updateCueMeshLiveSession(
     sessionId?: string | null;
     context?: string | null;
   },
+  connection?: LiveCallConnection | string,
 ): Promise<{
   callId: string;
   sessionId?: string | null;
@@ -236,7 +259,7 @@ export async function updateCueMeshLiveSession(
   permissionMode?: string | null;
   context?: string | null;
 } | null> {
-  const origin = resolveCueMeshOrigin();
+  const origin = callOrigin(connection);
   const payload: Record<string, unknown> = {
     model: params.model !== undefined ? (params.model?.trim() || 'default') : undefined,
     effort: params.effort?.trim() || undefined,
@@ -250,13 +273,16 @@ export async function updateCueMeshLiveSession(
   }
   const response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}`, {
     method: 'PATCH',
+    redirect: 'error',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify(payload),
   });
   if (!response.ok) {
     throw await parseError(response);
   }
-  return (await response.json()) as {
+  const result = await response.json();
+  callOrigin(connection);
+  return result as {
     callId: string;
     sessionId?: string | null;
     model?: string | null;
@@ -264,6 +290,16 @@ export async function updateCueMeshLiveSession(
     permissionMode?: string | null;
     context?: string | null;
   };
+}
+
+function callOrigin(expected?: LiveCallConnection | string): string {
+  const origin = resolveCueMeshOrigin();
+  const expectedOrigin = typeof expected === 'string' ? expected : expected?.origin;
+  if ((expectedOrigin !== undefined && expectedOrigin !== origin)
+      || (typeof expected === 'object' && !expected.sameAccount())) {
+    throw new CueMeshLiveError('runtime_changed', 'The voice service has changed.', 0);
+  }
+  return origin;
 }
 
 export async function postCueMeshLiveUtterance(
@@ -276,14 +312,16 @@ export async function postCueMeshLiveUtterance(
     effort?: string | null;
     permissionMode?: string | null;
   },
+  connection?: LiveCallConnection | string,
 ): Promise<CueMeshLiveUtteranceResponse> {
-  const origin = await liveStartOrigin();
+  const origin = callOrigin(connection);
   const cleanModel =
     params.model && params.model.trim() && params.model.trim().toLowerCase() !== 'default'
       ? params.model.trim()
       : undefined;
   const response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}/utterances`, {
     method: 'POST',
+    redirect: 'error',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       text: params.text,
@@ -297,13 +335,49 @@ export async function postCueMeshLiveUtterance(
   if (!response.ok) {
     throw await parseError(response);
   }
-  return (await response.json()) as CueMeshLiveUtteranceResponse;
+  const result = await response.json();
+  callOrigin(connection);
+  return result as CueMeshLiveUtteranceResponse;
 }
 
-export async function deleteCueMeshLiveSession(callId: string): Promise<void> {
-  const origin = resolveCueMeshOrigin();
+/** A second POST could cancel the next queued turn. Never restart, redirect or replay it. */
+export async function interruptCueMeshLiveSession(
+  callId: string,
+  connection?: LiveCallConnection | string,
+): Promise<CueMeshLiveInterruptResponse> {
+  const origin = callOrigin(connection);
+  const unconfirmed = (status: number) =>
+    new CueMeshLiveError('interrupt_unconfirmed', 'The voice interrupt was not confirmed.', status);
+  const response = await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}/interrupt`, {
+    method: 'POST',
+    headers: authHeaders(),
+    redirect: 'error',
+  }).catch(() => { throw unconfirmed(0); });
+  if (!response.ok) {
+    const error = await parseError(response);
+    // CueMesh returns a structured not_found for an expired call. Older routers return a bare 404.
+    if ((response.status === 404 && error.code === 'http_404') || response.status === 405 || response.status === 501) {
+      throw new CueMeshLiveError('interrupt_unsupported', 'Voice interrupt is unavailable.', response.status);
+    }
+    throw error;
+  }
+  const result = await response.json().catch(() => null);
+  callOrigin(connection);
+  if (response.status !== 202 || result?.accepted !== true || result.transport !== 'client_managed') {
+    throw unconfirmed(response.status);
+  }
+  if (result.interrupted === true && typeof result.runId === 'string' && result.runId.trim()) return result;
+  if (result.interrupted === false && result.runId === null) return result;
+  throw unconfirmed(response.status);
+}
+
+export async function deleteCueMeshLiveSession(callId: string, connection?: LiveCallConnection | string): Promise<void> {
+  // Hang-up always releases local audio, even when the old server is no longer accessible.
+  let origin: string;
+  try { origin = callOrigin(connection); } catch { return; }
   await fetch(`${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}`, {
     method: 'DELETE',
+    redirect: 'error',
     headers: authHeaders(),
   }).catch(() => undefined);
 }
@@ -315,21 +389,27 @@ export async function deleteCueMeshLiveSession(callId: string): Promise<void> {
 export function subscribeCueMeshLiveEvents(
   callId: string,
   onEvent: (event: CueMeshLiveEvent) => void,
-  options: { after?: number; onError?: (err: unknown) => void } = {},
+  options: { origin?: string; connection?: LiveCallConnection; after?: number; onError?: (err: unknown) => void } = {},
 ): () => void {
   const controller = new AbortController();
+  const origin = options.connection?.origin ?? options.origin ?? resolveCueMeshOrigin();
+  const initialBearer = readBearerToken();
+  const connection = options.connection ?? { origin, sameAccount: () => initialBearer === readBearerToken() };
   let lastSeq = options.after ?? 0;
+  let retries = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
   const run = async () => {
-    const origin = resolveCueMeshOrigin();
-    const url = `${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}/events?after=${lastSeq}`;
-    const sseHeaders = await resolveScopedCueMeshSseHeaders(origin, {
-      Accept: 'text/event-stream',
-    });
     try {
+      callOrigin(connection);
+      const sseHeaders = await resolveScopedCueMeshSseHeaders(origin, { Accept: 'text/event-stream' });
+      if (controller.signal.aborted) return;
+      callOrigin(connection);
+      const url = `${origin}/api/v1/live/sessions/${encodeURIComponent(callId)}/events?after=${lastSeq}`;
       // Always use native streaming fetch for SSE (loopbackAwareFetch buffers full body).
       const response = await globalThis.fetch(url, {
         method: 'GET',
+        redirect: 'error',
         headers: sseHeaders,
         signal: controller.signal,
       });
@@ -342,47 +422,60 @@ export function subscribeCueMeshLiveEvents(
 
       while (!controller.signal.aborted) {
         const { value, done } = await reader.read();
-        if (done) break;
+        callOrigin(connection);
+        if (done) throw new Error('Live event stream ended before live.closed');
         buffer += decoder.decode(value, { stream: true });
-        let boundary = buffer.indexOf('\n\n');
-        while (boundary !== -1) {
-          const chunk = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
+        let boundary: RegExpExecArray | null;
+        while (!controller.signal.aborted && (boundary = /\r?\n\r?\n/.exec(buffer))) {
+          const chunk = buffer.slice(0, boundary.index);
+          buffer = buffer.slice(boundary.index + boundary[0].length);
           let eventName = 'message';
-          let eventId = lastSeq;
+          let eventId: number | undefined;
           const dataLines: string[] = [];
           for (const rawLine of chunk.split(/\r?\n/)) {
             if (rawLine.startsWith('event:')) {
               eventName = rawLine.slice(6).trim();
             } else if (rawLine.startsWith('id:')) {
-              const parsed = Number.parseInt(rawLine.slice(3).trim(), 10);
-              if (Number.isFinite(parsed)) eventId = parsed;
+              eventId = Number(rawLine.slice(3).trim());
             } else if (rawLine.startsWith('data:')) {
               dataLines.push(rawLine.slice(5).trim());
             }
           }
-          if (dataLines.length > 0) {
-            try {
-              const data = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-              const seq = typeof data.seq === 'number' ? data.seq : eventId;
-              if (seq > lastSeq) {
-                lastSeq = seq;
-                onEvent({ seq, event: eventName, data });
-              }
-            } catch {
-              // Ignore malformed heartbeat/comment frames.
-            }
+          if (!dataLines.length) continue;
+          let data: Record<string, unknown>;
+          try {
+            data = JSON.parse(dataLines.join('\n'));
+          } catch {
+            continue;
           }
-          boundary = buffer.indexOf('\n\n');
+          if (!data || typeof data !== 'object' || Array.isArray(data)) continue;
+          // The SSE id indexes this call's history. A forwarded payload can have its own seq.
+          const seq = eventId ?? data.seq;
+          if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= lastSeq) continue;
+          lastSeq = seq;
+          retries = 0;
+          onEvent({ seq, event: eventName, data });
+          if (eventName === 'live.closed') {
+            controller.abort();
+            return;
+          }
         }
       }
     } catch (err) {
-      if (!controller.signal.aborted) {
+      if (controller.signal.aborted) return;
+      // Resume only the read stream. Never replay a transcript or an interrupt.
+      if (retries < 3 && (!(err instanceof CueMeshLiveError) || err.status >= 500)) {
+        retryTimer = setTimeout(run, 500 * 2 ** retries++);
+      } else {
+        controller.abort();
         options.onError?.(err);
       }
     }
   };
 
   void run();
-  return () => controller.abort();
+  return () => {
+    controller.abort();
+    clearTimeout(retryTimer);
+  };
 }
