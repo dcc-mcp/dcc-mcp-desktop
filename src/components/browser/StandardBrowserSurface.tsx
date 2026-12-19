@@ -684,4 +684,3 @@ export function StandardBrowserSurface({
     </div>
   );
 }
-
