@@ -15,6 +15,7 @@ mod presentation;
 pub mod preview;
 mod preview_activity;
 mod preview_assets;
+mod run_input;
 mod runtime;
 #[cfg(test)]
 mod tests;
@@ -99,6 +100,7 @@ enum Operation {
     Open,
     Create,
     Send,
+    PostRunInput,
     Cancel,
     Revoke,
 }
@@ -151,6 +153,8 @@ enum Failure {
     UnsupportedHost,
     Unauthorized,
     Expired,
+    RunInputUnconfirmed,
+    RunInputReceiptMissing,
     Capacity,
     Unavailable,
     GatewayUnavailable,
@@ -159,6 +163,19 @@ enum Failure {
     RuntimeMissing,
     ConversationUnavailable,
     Conflict,
+}
+
+impl Operation {
+    fn authorize_reply(&self, scope: &Scope) -> Result<(), Failure> {
+        // An in-flight input can be admitted before revocation. Withhold the
+        // receipt, but distinguish this from a rejection before the POST.
+        match scope.authorize() {
+            Err(Failure::Unauthorized | Failure::Expired) if *self == Self::PostRunInput => {
+                Err(Failure::RunInputUnconfirmed)
+            }
+            result => result,
+        }
+    }
 }
 
 impl IntoResponse for Failure {
@@ -186,6 +203,16 @@ impl IntoResponse for Failure {
                 "Use the registered local DCC process to connect.",
             ),
             Expired => (401, "grant_expired", "Reconnect this instance to Desktop."),
+            RunInputUnconfirmed => (
+                401,
+                "run_input_unconfirmed",
+                "The grant ended after submission. Check the run history. Do not resend.",
+            ),
+            RunInputReceiptMissing => (
+                502,
+                "run_input_unconfirmed",
+                "The input may already have been accepted. Check the run history. Do not resend.",
+            ),
             Capacity => (
                 429,
                 "capacity",
@@ -451,6 +478,7 @@ impl Assistant {
                     | Operation::Create
                     | Operation::Open
                     | Operation::Send
+                    | Operation::PostRunInput
             )
         {
             return Err(Failure::Conflict);
@@ -532,6 +560,11 @@ impl Assistant {
                 let message: SendMessage = payload(request.payload)?;
                 self.grants.send(&grant, &mut runtime, message).await
             }
+            Operation::PostRunInput => {
+                runtime
+                    .post_run_input(&grant.scope, payload(request.payload)?)
+                    .await
+            }
             Operation::Cancel => {
                 let cancel: Cancel = payload(request.payload)?;
                 runtime.cancel(&cancel.session_id, &cancel.run_key).await
@@ -540,7 +573,7 @@ impl Assistant {
                 Err(Failure::InvalidRequest)
             }
         }?;
-        grant.scope.authorize()?;
+        request.operation.authorize_reply(&grant.scope)?;
         Ok(result)
     }
 
@@ -554,6 +587,9 @@ impl Assistant {
     ) -> Result<Value, Failure> {
         let session_id = selection.session_id.as_deref();
         let mut snapshot = runtime.snapshot(session_id).await?;
+        if grant.dictation.busy() {
+            suppress_input_capability(&mut snapshot);
+        }
         if let Some(value) = runtime.display_preferences().await {
             snapshot["preferences"] = value;
         }
@@ -584,6 +620,16 @@ impl Assistant {
                 .decorate(grant, session_id, &mut snapshot["composer"])?;
         }
         Ok(snapshot)
+    }
+}
+
+fn suppress_input_capability(snapshot: &mut Value) {
+    if let Some(runs) = snapshot["runs"].as_array_mut() {
+        for run in runs {
+            if let Some(object) = run.as_object_mut() {
+                object.remove("canSubmitInput");
+            }
+        }
     }
 }
 

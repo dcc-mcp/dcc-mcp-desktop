@@ -72,6 +72,43 @@ fn scope(gateway: &Gateway, id: &str, pid: u32, expiry: Instant) -> Scope {
     }
 }
 
+#[tokio::test]
+async fn run_input_lost_grant_withholds_receipt_without_inviting_replay() {
+    let gateway = Gateway {
+        client: Client::new(),
+        base: "http://127.0.0.1:1".into(),
+    };
+    let mut owner = scope(&gateway, A, 101, Instant::now() + Duration::from_secs(30));
+    let input = Operation::PostRunInput;
+    assert_eq!(input.authorize_reply(&owner), Ok(()));
+    for failure in [Failure::Unauthorized, Failure::Expired] {
+        owner
+            .revoked
+            .store(failure == Failure::Unauthorized, Ordering::Release);
+        if failure == Failure::Expired {
+            owner.expiry = Instant::now();
+        }
+        assert_eq!(owner.authorize(), Err(failure));
+        assert_eq!(Operation::Send.authorize_reply(&owner), Err(failure));
+        let error = input.authorize_reply(&owner).unwrap_err();
+        assert_eq!(error, Failure::RunInputUnconfirmed);
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let bytes = axum::body::to_bytes(response.into_body(), 512)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            body,
+            json!({"version":VERSION,"ok":false,"error":{
+                "code":"run_input_unconfirmed",
+                "message":"The grant ended after submission. Check the run history. Do not resend."
+            }})
+        );
+    }
+}
+
 #[test]
 fn rejects_payload_fields_that_could_change_a_run_binding() {
     let valid = json!({"sessionId": "sess_a", "text": "hello", "requestId": A});
@@ -85,6 +122,19 @@ fn rejects_payload_fields_that_could_change_a_run_binding() {
         );
     }
     assert!(serde_json::from_value::<Operation>(json!("invoke")).is_err());
+}
+
+#[test]
+fn busy_dictation_removes_the_run_input_capability() {
+    let mut snapshot = json!({
+        "runs": [
+            {"runKey": "r1", "canSubmitInput": true},
+            {"runKey": "r2"}
+        ]
+    });
+    super::suppress_input_capability(&mut snapshot);
+    assert!(snapshot["runs"][0].get("canSubmitInput").is_none());
+    assert!(snapshot["runs"][1].get("canSubmitInput").is_none());
 }
 
 #[tokio::test(flavor = "current_thread")]
