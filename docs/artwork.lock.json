@@ -10,6 +10,7 @@
     "studio/brand/buddy/lockup-light.svg": "c7109a79396b1a8d65cab7b51c8e19ad40cca4fdc1624cbfb9aa9f5b91f64cd5",
     "studio/brand/buddy/lockup-mono.svg": "4f21bc25e980e4e58958bd958550940657c3314dbd565a2d4ed277e2b09ea56b",
     "studio/brand/buddy/mark-light.svg": "ca627f2aff4939f91c19f7a89bbfb2bc571f2ec1cc14fb3da8dec5d47344c87e",
+    "studio/brand/desktop/app.svg": "2b8acd7ed82b65976618b270cdd393fb2fd10ba9f9e90452e9f418f3e4e12c00",
     "studio/brand/desktop/lockup-dark.svg": "ef3fa13cd926a5d938f577a325fd547bf4a10ce13dd5ab2b848cc39ed592fffb",
     "studio/brand/desktop/lockup-light.svg": "86773e800714f41ae5f57521629da4161ded002b4af0e69bd54c57f905327bf8",
     "studio/brand/desktop/lockup-mono.svg": "0c32339365c4d8e65c4a741f64c3b031f2bac8405832b600ce078692ca7ab2d5",
@@ -118,6 +119,16 @@
     "studio/ui/hosts/profiles.json": "81d6c9b9827cd7f1555f905634cba81936ce7d347f32ccc5e488b86bfea2584a",
     "studio/ui/tokens.css": "e7608365c29d3410247bbb59c4cf671ce18bda3542c6b9a8ecee434884bc0649"
   },
+  "startup": {
+    "version": "0.2.0-rc.1",
+    "revision": "29a830a3b32e3745afbcadd706adbb9e85d6ba18",
+    "sha256": {
+      "studio/system.json": "61b17ee077983f508677704f4c7c2b9d21bb7b165eb5ef31b9f7512eafbc52d6",
+      "studio/ui/README.md": "af7547950ba44119ef2a4a95c30fc68d6cd6df18fae7edb6c9f5711c252827cf",
+      "studio/ui/activity/README.md": "9c99571416f86da6bddf2d3a80b80b26e61e5e5aca1c3858b65ce60356ccd006",
+      "studio/ui/activity/contract.json": "6a3fec662b96c695de5d7141bd764e88103bb292f128dfef1af4b41b6456c808"
+    }
+  },
   "copies": {
     "public/branding/dcc-buddy-app-icon.svg": "studio/brand/buddy/app.svg",
     "public/branding/dcc-buddy-desktop-mono.svg": "studio/brand/desktop/lockup-mono.svg",
@@ -127,6 +138,7 @@
     "public/branding/dcc-buddy-mark.svg": "studio/brand/buddy/mark-light.svg",
     "public/branding/dcc-mcp-desktop-lockup-dark.svg": "studio/brand/desktop/lockup-dark.svg",
     "public/branding/dcc-mcp-desktop-lockup.svg": "studio/brand/desktop/lockup-light.svg",
+    "public/branding/dcc-mcp-desktop-mark.svg": "studio/brand/desktop/app.svg",
     "public/branding/dcc-mcp-desktop-mark-transparent.svg": "studio/brand/desktop/mark-dark.svg",
     "public/branding/portraits/chick-blink.webp": "studio/portraits/chick-blink.webp",
     "public/branding/portraits/chick-executing.webp": "studio/portraits/chick-executing.webp",

@@ -8,10 +8,11 @@
 //! work out of the box with zero external daemon setup.
 
 mod ownership;
+mod web_assets;
 
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -226,22 +227,35 @@ impl<R: Runtime> CueMeshHostManager<R> {
             .clone()
     }
 
-    // The frontend asks once at startup. Resolve a dynamic port before returning the origin.
-    async fn local_origin(&self) -> Result<String, String> {
-        let status = self.snapshot();
+    // Setup and the origin command can race. Only the winner starts the service.
+    // A waiter must reuse even a failed attempt, leaving retries to explicit starts.
+    pub async fn initial_status(&self) -> Result<CueMeshHostStatus, String> {
+        let mut status = self.snapshot();
         if status.mode == "starting" {
-            return Ok(self.start_or_adopt().await?.loopback_url);
+            let _guard = self.start_lock.lock().await;
+            status = self.snapshot();
+            if status.mode == "starting" {
+                return self.start_locked().await;
+            }
         }
         if status.online || status.mode == "external" {
-            return Ok(status.loopback_url);
+            return Ok(status);
         }
         Err(status
             .last_error
             .unwrap_or_else(|| "CueMesh is offline".into()))
     }
 
+    async fn local_origin(&self) -> Result<String, String> {
+        Ok(self.initial_status().await?.loopback_url)
+    }
+
     pub async fn start_or_adopt(&self) -> Result<CueMeshHostStatus, String> {
         let _guard = self.start_lock.lock().await;
+        self.start_locked().await
+    }
+
+    async fn start_locked(&self) -> Result<CueMeshHostStatus, String> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("Desktop is shutting down".to_string());
         }
@@ -375,12 +389,14 @@ impl<R: Runtime> CueMeshHostManager<R> {
             }
         }
 
+        crate::startup_milestone("CueMesh acquiring service ownership");
         let slot = ownership::acquire(configured_port).await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err("Desktop is shutting down".to_string());
         }
         let result = match slot {
             Ok(ownership::Service::Adopt(external)) => {
+                crate::startup_milestone("CueMesh external service verified");
                 if require_managed_for_lan_change && external.lan_enabled != lan_enabled {
                     return Err(format!(
                         "External CueMesh service on {} is managed outside DCC Buddy. Change its network settings at the owner.",
@@ -390,6 +406,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
                 Ok(external)
             }
             Ok(ownership::Service::Start(lease)) => {
+                crate::startup_milestone("CueMesh preparing embedded service");
                 self.boot_embedded_server(home, configured_port, lan_enabled, lease)
                     .await
             }
@@ -493,7 +510,14 @@ impl<R: Runtime> CueMeshHostManager<R> {
             None
         };
 
-        let web_dir = materialize_embedded_web_ui(&self.app, home);
+        crate::startup_milestone("CueMesh preparing web assets");
+        let app = self.app.clone();
+        let web_home = home.to_path_buf();
+        let web_dir =
+            tokio::task::spawn_blocking(move || materialize_embedded_web_ui(&app, &web_home))
+                .await
+                .map_err(|err| format!("Failed to prepare CueMesh web assets: {err}"))?;
+        crate::startup_milestone("CueMesh web assets prepared");
         let web_bundle_hosted = web_dir
             .as_ref()
             .is_some_and(|dir| dir.join("index.html").is_file());
@@ -553,6 +577,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
             .await;
         });
 
+        crate::startup_milestone("CueMesh checking embedded service readiness");
         let ready = wait_until_cuemesh_ready(actual_port, token.as_deref()).await;
         if !ready {
             publish_hosted_credentials(None);
@@ -563,6 +588,7 @@ impl<R: Runtime> CueMeshHostManager<R> {
             ));
         }
 
+        crate::startup_milestone("CueMesh embedded service verified");
         let owned = OwnedCueMeshServer {
             bind: actual_addr,
             port: actual_port,
@@ -919,42 +945,15 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
     // stale hashed JS/CSS chunks behind or corrupt the live web-ui tree on interrupted boot.
     let staging_dir = home.join(format!("web-ui.staging-{}", std::process::id()));
     let _ = fs::remove_dir_all(&staging_dir);
-    let expected_count = asset_keys.len();
-    let mut extracted_count = 0usize;
-    for raw_name in asset_keys {
-        let rel = raw_name.trim_start_matches('/');
-        if rel.is_empty() {
-            continue;
-        }
-        let rel_path = Path::new(rel);
-        if rel_path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-        {
-            continue;
-        }
-        // `resolver.get(...)` decompresses Tauri's release-mode Brotli assets into plain bytes!
-        let Some(asset) = resolver
-            .get(raw_name.clone())
-            .or_else(|| resolver.get(format!("/{rel}")))
-        else {
-            continue;
-        };
-        let dest = staging_dir.join(rel_path);
-        if let Some(parent) = dest.parent() {
-            if fs::create_dir_all(parent).is_err() {
-                continue;
-            }
-        }
-        if fs::write(&dest, asset.bytes()).is_ok() {
-            extracted_count += 1;
-        }
-    }
+    let complete = web_assets::extract_all(&asset_keys, &staging_dir, |raw_name, dest| {
+        // The resolver decompresses Tauri's release-mode Brotli assets.
+        resolver
+            .get(raw_name.to_owned())
+            .or_else(|| resolver.get(format!("/{}", raw_name.trim_start_matches('/'))))
+            .is_some_and(|asset| fs::write(dest, asset.bytes()).is_ok())
+    });
 
-    if extracted_count > 0
-        && extracted_count == expected_count
-        && staging_dir.join("index.html").is_file()
-    {
+    if complete && staging_dir.join("index.html").is_file() {
         let _ = fs::write(staging_dir.join(".desktop-web-stamp"), &expected_stamp);
         let backup_old = home.join(format!("web-ui.old-{}", std::process::id()));
         let _ = fs::remove_dir_all(&backup_old);
@@ -1071,6 +1070,41 @@ mod tests {
                     None => std::env::remove_var(self.key),
                 }
             }
+        }
+    }
+
+    #[test]
+    fn origin_waiter_reuses_the_completed_start_even_on_failure() {
+        use std::future::Future;
+        use std::task::{Context, Waker};
+
+        let app = tauri::test::mock_app();
+        let manager = CueMeshHostManager::new(app.handle().clone());
+        for (mode, online, expected) in [
+            ("inproc", true, Ok("http://127.0.0.1:49152")),
+            ("external", false, Ok("http://127.0.0.1:49152")),
+            ("failed", false, Err("readiness failed")),
+        ] {
+            let guard = manager.start_lock.try_lock().unwrap();
+            manager.status_cache.lock().unwrap().mode = "starting".into();
+            let mut origin = std::pin::pin!(manager.local_origin());
+            let mut context = Context::from_waker(Waker::noop());
+            assert!(origin.as_mut().poll(&mut context).is_pending());
+            {
+                let mut status = manager.status_cache.lock().unwrap();
+                status.mode = mode.into();
+                status.online = online;
+                status.loopback_url = "http://127.0.0.1:49152".into();
+                status.last_error = expected.err().map(String::from);
+            }
+            drop(guard);
+            let resolved = std::task::Poll::Ready(expected.map(String::from).map_err(String::from));
+            assert_eq!(origin.as_mut().poll(&mut context), resolved);
+
+            // A later origin read does not queue behind an unrelated explicit start.
+            let _guard = manager.start_lock.try_lock().unwrap();
+            let mut cached = std::pin::pin!(manager.local_origin());
+            assert_eq!(cached.as_mut().poll(&mut context), resolved);
         }
     }
 

@@ -574,8 +574,9 @@
     "loadingPage": "Loading {{host}}…"
   },
   "lifecycle": {
-    "startingTitle": "Waking up {{agent}}…",
-    "startingSubtitle": "Starting CueMesh control plane, DCC-MCP Gateway, and restoring workspace…",
+    "waitingForService": "Waiting for the local CueMesh service",
+    "openingWorkspace": "Opening workspace",
+    "restoringWorkspace": "Restoring workspace",
     "syncingBanner": "Syncing latest sessions & workspace…",
     "goodbyeTitle": "See you next time",
     "goodbyeSubtitle": "Saving Agent memory and shutting down local services…",

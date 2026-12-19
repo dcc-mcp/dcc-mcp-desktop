@@ -99,6 +99,7 @@ const WhatsNewShowcaseModal = lazy(() =>
   })),
 );
 import { PersonalMemoryView } from './PersonalMemoryView';
+import { useCuaNavigation } from './settings/cuaNavigation';
 import { RailSecondaryView } from './RailSecondaryViews';
 import { RightMultiTabPane } from './RightMultiTabPane';
 import { WorkTrackersAndInboxView } from './WorkTrackersAndInboxView';
@@ -164,6 +165,7 @@ export default function MainWorkbench() {
     rightTabs,
     activeRightTabId,
   } = useWorkbenchStore();
+  useCuaNavigation(railView, setRailView);
   const activeExternalSession = useExternalSessionsStore((s) => s.activeSession);
   const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
 

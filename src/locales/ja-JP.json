@@ -574,8 +574,9 @@
     "loadingPage": "{{host}} を読み込み中…"
   },
   "lifecycle": {
-    "startingTitle": "{{agent}} を起動中…",
-    "startingSubtitle": "CueMesh コントロールプレーンと DCC-MCP ゲートウェイを起動しています…",
+    "waitingForService": "ローカルの CueMesh サービスを待機中",
+    "openingWorkspace": "ワークスペースを開いています",
+    "restoringWorkspace": "ワークスペースを復元中",
     "syncingBanner": "最新の会話とワークスペースを同期中…",
     "goodbyeTitle": "またね",
     "goodbyeSubtitle": "Agent のメモリを保存してローカルサービスを終了しています…",
