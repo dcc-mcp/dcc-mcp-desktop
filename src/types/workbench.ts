@@ -342,6 +342,22 @@ export interface ExecutionStep {
   };
 }
 
+/** Local selection evidence. Display labels and prompt text never identify a host. */
+export interface DccInstanceBinding {
+  id: string;
+  app: string;
+  pid?: number;
+  launchId?: string;
+}
+
+export interface DccRunIntent {
+  refs: string[];
+  target?:
+    | { kind: 'instance'; binding: DccInstanceBinding }
+    | { kind: 'app'; app: string; previous?: DccInstanceBinding }
+    | { kind: 'unavailable' };
+}
+
 export interface ChatTurn {
   id: string;
   /** Optional structural row kind; `'fresh-start'` renders an engine-reset divider. */
@@ -360,6 +376,7 @@ export interface ChatTurn {
   replyPictures?: Picture[];
   feedRefs?: AttachedFeedRef[];
   dccRefs: string[];
+  dccRun?: DccRunIntent;
   skillChips: string[];
   modelUsed?: string;
   effortUsed?: string;
@@ -421,6 +438,7 @@ export interface QueuedPrompt {
   id: string;
   threadId?: string;
   text: string;
+  dccRun?: DccRunIntent;
   createdAt: string;
   thumbnailUrl?: string;
 }

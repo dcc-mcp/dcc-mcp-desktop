@@ -216,6 +216,7 @@
     "forkBranch": "Fork 分岐",
     "delegateBtn": "専門へ委譲",
     "queuedCount": "送信キューに追加 ({{count}})",
+    "dccTargetUnavailable": "DCC インスタンスが変更されたか、一意に確認できません。対象のインスタンスを選び直して再送してください。",
     "startFreshBtn": "新規コンテキスト",
     "startFreshTooltip": "新規コンテキスト — 上の履歴を残したままエンジンセッションをリセット (Ctrl+Shift+K)",
     "startFreshDivider": "新しいコンテキスト · これ以前の履歴は上に残ります",

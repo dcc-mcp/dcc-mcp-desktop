@@ -216,6 +216,7 @@
     "forkBranch": "Fork",
     "delegateBtn": "Delegate",
     "queuedCount": "Added to send queue ({{count}})",
+    "dccTargetUnavailable": "The DCC instance changed or could not be uniquely verified. Select the intended instance and send again.",
     "startFreshBtn": "Start Fresh",
     "startFreshTooltip": "Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)",
     "startFreshDivider": "Fresh context · earlier messages stay visible above",
