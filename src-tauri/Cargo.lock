@@ -352,6 +352,7 @@ dependencies = [
  "matchit",
  "memchr",
  "mime",
+ "multer",
  "percent-encoding",
  "pin-project-lite",
  "serde_core",
@@ -1138,7 +1139,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-adapters"
 version = "0.13.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=24014d340cb73976d5f1eb20b2098fb061230080#24014d340cb73976d5f1eb20b2098fb061230080"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=b542706b1f0add4a2a8e917ca358732f3efebcd6#b542706b1f0add4a2a8e917ca358732f3efebcd6"
 dependencies = [
  "async-trait",
  "cuemesh-core",
@@ -1151,7 +1152,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-core"
 version = "0.13.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=24014d340cb73976d5f1eb20b2098fb061230080#24014d340cb73976d5f1eb20b2098fb061230080"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=b542706b1f0add4a2a8e917ca358732f3efebcd6#b542706b1f0add4a2a8e917ca358732f3efebcd6"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1166,7 +1167,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-evolution"
 version = "0.13.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=24014d340cb73976d5f1eb20b2098fb061230080#24014d340cb73976d5f1eb20b2098fb061230080"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=b542706b1f0add4a2a8e917ca358732f3efebcd6#b542706b1f0add4a2a8e917ca358732f3efebcd6"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -1175,7 +1176,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-lifecycle"
 version = "0.13.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=24014d340cb73976d5f1eb20b2098fb061230080#24014d340cb73976d5f1eb20b2098fb061230080"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=b542706b1f0add4a2a8e917ca358732f3efebcd6#b542706b1f0add4a2a8e917ca358732f3efebcd6"
 dependencies = [
  "libc",
  "tokio",
@@ -1185,7 +1186,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-manifest"
 version = "0.13.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=24014d340cb73976d5f1eb20b2098fb061230080#24014d340cb73976d5f1eb20b2098fb061230080"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=b542706b1f0add4a2a8e917ca358732f3efebcd6#b542706b1f0add4a2a8e917ca358732f3efebcd6"
 dependencies = [
  "serde",
  "serde_json",
@@ -1196,7 +1197,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-persist"
 version = "0.13.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=24014d340cb73976d5f1eb20b2098fb061230080#24014d340cb73976d5f1eb20b2098fb061230080"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=b542706b1f0add4a2a8e917ca358732f3efebcd6#b542706b1f0add4a2a8e917ca358732f3efebcd6"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1218,7 +1219,7 @@ dependencies = [
 [[package]]
 name = "cuemesh-server"
 version = "0.13.0"
-source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=24014d340cb73976d5f1eb20b2098fb061230080#24014d340cb73976d5f1eb20b2098fb061230080"
+source = "git+https://github.com/dcc-mcp/cuemesh.git?rev=b542706b1f0add4a2a8e917ca358732f3efebcd6#b542706b1f0add4a2a8e917ca358732f3efebcd6"
 dependencies = [
  "aes",
  "axum",
@@ -1481,6 +1482,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "tower",
  "uuid",
  "webkit2gtk",
  "webview2-com",
@@ -4180,6 +4182,23 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "windows-sys 0.60.2",
+]
+
+[[package]]
+name = "multer"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e87776546dc87511aa5ee218730c92b666d7264ab6ed41f9d215af9cd5224b"
+dependencies = [
+ "bytes",
+ "encoding_rs",
+ "futures-util",
+ "http",
+ "httparse",
+ "memchr",
+ "mime",
+ "spin",
+ "version_check",
 ]
 
 [[package]]
