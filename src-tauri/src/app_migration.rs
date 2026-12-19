@@ -71,6 +71,16 @@ impl SimpleSemver {
     }
 }
 
+// Numeric identifiers precede text. Compare digit counts before bytes to avoid
+// overflowing an integer when a prerelease contains a long build number.
+fn prerelease_key(identifier: &str) -> (bool, usize, &str) {
+    if identifier.bytes().all(|c| c.is_ascii_digit()) {
+        (false, identifier.len(), identifier)
+    } else {
+        (true, 0, identifier)
+    }
+}
+
 impl Ord for SimpleSemver {
     fn cmp(&self, other: &Self) -> Ordering {
         (self.major, self.minor, self.patch)
@@ -79,7 +89,10 @@ impl Ord for SimpleSemver {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
-                (Some(a), Some(b)) => a.cmp(b),
+                (Some(a), Some(b)) => a
+                    .split('.')
+                    .map(prerelease_key)
+                    .cmp(b.split('.').map(prerelease_key)),
             })
     }
 }
@@ -432,7 +445,7 @@ pub fn create_pre_upgrade_backup(
     Ok(Some(snapshot_dir))
 }
 
-fn prune_old_pre_upgrade_backups(backups_root: &Path, keep: usize) {
+fn prune_old_pre_upgrade_backups(backups_root: &Path, keep: usize, active: Option<&Path>) {
     let Ok(entries) = fs::read_dir(backups_root) else {
         return;
     };
@@ -463,7 +476,12 @@ fn prune_old_pre_upgrade_backups(backups_root: &Path, keep: usize) {
                 .next()
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(0);
-        ts_a.cmp(&ts_b).then_with(|| a.0.cmp(&b.0))
+        // A corrected system clock can make the active recovery point look oldest.
+        (Some(a.1.as_path()) == active, ts_a, &a.0).cmp(&(
+            Some(b.1.as_path()) == active,
+            ts_b,
+            &b.0,
+        ))
     });
     let remove_count = dirs.len().saturating_sub(keep);
     for (_, old_dir) in dirs.into_iter().take(remove_count) {
@@ -799,15 +817,16 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
         }
     }
 
-    ledger.last_app_version.clone_from(running);
-    ledger.pending_app_version = None;
-    ledger.last_migrated_at_ms = now_epoch_ms();
-    write_json_atomic(&lpath, &ledger)?;
+    // Keep the pending checkpoint until rotation has run so interruption retries it.
     prune_old_pre_upgrade_backups(
         &paths.dcc_buddy_home.join(BACKUPS_REL_DIR),
         MAX_PRE_UPGRADE_BACKUPS,
+        backup,
     );
-    Ok(())
+    ledger.last_app_version.clone_from(running);
+    ledger.pending_app_version = None;
+    ledger.last_migrated_at_ms = now_epoch_ms();
+    write_json_atomic(&lpath, &ledger)
 }
 
 #[cfg(test)]
@@ -1056,6 +1075,47 @@ mod tests {
     }
 
     #[test]
+    fn prerelease_upgrades_use_semver_for_completed_and_interrupted_launches() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        run_startup_migrations(&paths, "0.2.0-rc.9")
+            .ensure_ready()
+            .unwrap();
+        run_startup_migrations(&paths, "0.2.0-rc.10")
+            .ensure_ready()
+            .unwrap();
+        let path = ledger_path(root.path());
+        let before = fs::read(&path).unwrap();
+        assert!(run_startup_migrations(&paths, "0.2.0-rc.9").downgrade_detected);
+        run_startup_migrations(&paths, "0.2.0-rc.10+rebuild")
+            .ensure_ready()
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        let mut ledger: StateLedger = serde_json::from_slice(&before).unwrap();
+        ledger.last_app_version = "0.2.0-rc.8".into();
+        ledger.pending_app_version = Some("0.2.0-rc.10".into());
+        write_json_atomic(&path, &ledger).unwrap();
+        assert!(run_startup_migrations(&paths, "0.2.0-rc.9").downgrade_detected);
+        run_startup_migrations(&paths, "0.2.0")
+            .ensure_ready()
+            .unwrap();
+        let ordered = [
+            "alpha",
+            "alpha.1",
+            "alpha.10",
+            "alpha.100000000000000000000",
+            "alpha.beta",
+            "beta",
+            "rc.1",
+        ];
+        for pair in ordered.windows(2) {
+            let parse = |id| SimpleSemver::parse(&format!("1.0.0-{id}")).unwrap();
+            assert!(parse(pair[0]) < parse(pair[1]));
+        }
+    }
+
+    #[test]
     fn upgrade_downgrade_and_reopen_preserve_new_sessions_and_settings() {
         let root = tempfile::tempdir().unwrap();
         let paths = fixture(root.path());
@@ -1211,14 +1271,16 @@ mod tests {
             )
             .unwrap();
         }
-        prune_old_pre_upgrade_backups(&backups, MAX_PRE_UPGRADE_BACKUPS);
+        let active = backups.join(format!("{PRE_UPGRADE_PREFIX}0.1.1-to-0.2.0-1001"));
+        prune_old_pre_upgrade_backups(&backups, MAX_PRE_UPGRADE_BACKUPS, Some(&active));
         let remaining: Vec<String> = fs::read_dir(&backups)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(remaining.len(), MAX_PRE_UPGRADE_BACKUPS);
-        assert!(!remaining.iter().any(|n| n.ends_with("-1001")));
+        assert!(active.is_dir());
+        assert!(!remaining.iter().any(|n| n.ends_with("-1002")));
         assert!(!remaining.iter().any(|n| n.ends_with("-1003")));
         assert!(remaining.iter().any(|n| n.ends_with("-1008")));
 
