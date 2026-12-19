@@ -4,10 +4,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+import uuid
 
 from blender_host import check_config
 import fixture
@@ -16,6 +19,8 @@ import launch
 
 class PreviewTests(unittest.TestCase):
     def setUp(self):
+        # The real job owns its entire process. Exercise it only in subprocesses.
+        self.claim_preview = self.enterContext(patch.object(launch, "claim_preview"))
         directory = tempfile.TemporaryDirectory(prefix="guide preview with spaces ")
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
@@ -67,6 +72,7 @@ class PreviewTests(unittest.TestCase):
               patch.object(launch.subprocess, "Popen") as spawn):
             spawn.return_value.wait.return_value = 0
             launch.main(["--live"])
+            self.claim_preview.assert_not_called()
             check.assert_called_once_with(launch.DEBUG, live=True)
             env = spawn.call_args.kwargs["env"]
             self.assertEqual(env["DCC_BUDDY_GUIDE_LIVE"], "1")
@@ -298,6 +304,81 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(args.args[0][1:4], ["--exact", launch.TEST, "--ignored"])
             self.assertEqual(args.kwargs["env"]["DCC_BUDDY_TEST_INSTANCE"], "fixture")
             self.assertNotIn("DCC_BUDDY_TEST_INSTANCE", env)
+
+
+@unittest.skipUnless(os.name == "nt", "Windows job and session mutex")
+class PreviewLifetimeTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.mutex = "Local\\DccBuddy.Test." + uuid.uuid4().hex
+
+    def start(self, *args):
+        process = subprocess.Popen(
+            [sys.executable, "-B", "-E", "-s", "preview_test_host.py", self.mutex, *args],
+            cwd=launch.HERE, env=dict(os.environ, TMP=str(self.folder), TEMP=str(self.folder)),
+            creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True,
+        )
+        self.addCleanup(process.stdout.close)
+        self.addCleanup(process.wait, timeout=5)
+        self.addCleanup(process.kill)
+        return process
+
+    def running_preview(self, *args):
+        import _winapi
+        owner = self.start(*args)
+        for _ in range(200):
+            if owner.poll() is not None:
+                self.fail(owner.stdout.read())
+            ready = list(self.folder.glob("dcc-buddy-onboarding-*/*.ready"))
+            if ready:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("Preview did not create its private profile")
+        client, worker = map(int, ready[0].stem.split("."))
+        handles = []
+        for pid in (client, worker):
+            handle = _winapi.OpenProcess(_winapi.SYNCHRONIZE, False, pid)
+            self.addCleanup(_winapi.CloseHandle, handle)
+            self.assertEqual(_winapi.WaitForSingleObject(handle, 0), _winapi.WAIT_TIMEOUT)
+            handles.append(handle)
+        return owner, ready[0].parent, handles
+
+    def test_duplicate_modes_refused_and_normal_exit_waits_for_cleanup(self):
+        import _winapi
+        owner, root, (client, worker) = self.running_preview()
+        for args in ([], ["--live-preview", "--start-guide", "1.31.1", "123", "456"],
+                     ["--coach-fixture"], ["--blender"]):
+            duplicate = self.start(*args)
+            output, _ = duplicate.communicate(timeout=5)
+            self.assertNotEqual(duplicate.returncode, 0)
+            self.assertIn("already running", output)
+        self.assertEqual(list(self.folder.iterdir()), [root])
+        self.assertEqual(_winapi.WaitForSingleObject(client, 0), _winapi.WAIT_TIMEOUT)
+        (root / "quit").touch()
+        self.assertEqual(_winapi.WaitForSingleObject(client, 5000), 0)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            owner.wait(timeout=0.3)
+        self.assertEqual(_winapi.WaitForSingleObject(worker, 0), _winapi.WAIT_TIMEOUT)
+        (root / "release").touch()
+        self.assertEqual(owner.wait(timeout=5), 0, owner.stdout.read())
+        self.assertFalse(root.exists())
+
+    def test_forced_launcher_exit_stops_tree_and_releases_slot(self):
+        import _winapi
+        owner, root, handles = self.running_preview("--live-preview")
+        owner.kill()
+        owner.wait(timeout=5)
+        for handle in handles:
+            self.assertEqual(_winapi.WaitForSingleObject(handle, 5000), 0)
+        # Forced termination can leave files. Never reuse or delete a peer's root.
+        next(root.glob("*.ready")).unlink()
+        next_owner, new_root, _ = self.running_preview("--coach-fixture")
+        self.assertNotEqual(root, new_root)
+        (new_root / "release").touch()
+        (new_root / "quit").touch()
+        self.assertEqual(next_owner.wait(timeout=5), 0, next_owner.stdout.read())
 
 
 class FixtureTests(unittest.TestCase):

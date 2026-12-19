@@ -1,6 +1,10 @@
 # DCC Buddy · GuideKit Runtime 隔离预览
 
-在已构建的 Windows 工作树中双击 [start.cmd](start.cmd)。请确认顶部显示 DCC Buddy 的版本号和「本机演练」，再进入「企微模拟演练」。若已打开的旧窗口没有版本号，请从本工作树重新双击 `start.cmd`。模拟企微练习不依赖 Blender、真实账号、模型、语音或网络。请勿在练习中输入真实凭据。选择退出客户端结束本次练习。关闭或强制终止启动终端可能使临时文件来不及清理。
+在已构建的 Windows 工作树中双击 [start.cmd](start.cmd)。请确认顶部显示 DCC Buddy 的版本号和「本机演练」，再进入「企微模拟演练」。若旧窗口没有版本号，请先退出旧预览，再从本工作树双击 `start.cmd`。模拟企微练习不依赖 Blender、真实账号、模型、语音或网络。请勿在练习中输入真实凭据。
+
+同一 Windows 会话中，使用新版启动器的工作树共用一个隔离预览名额。默认预览、`--client`、`--live-preview`（含 `--start-guide`）、`--coach-fixture` 和 `--blender` 互斥。若提示 “already running”，请退出当前预览并等待启动器清理完 WebView2 配置后再试。重复启动不会重放导航请求。`--live` 仍走普通客户端的单实例流程。
+
+启动器在创建子进程前加入专用 Windows 作业对象。如果系统拒绝绑定，启动器会报错并停止。关闭终端导致启动器退出或强制结束启动器时，Windows 会结束该作业中的预览及其子进程，但可能留下临时文件。启动器不会扫描或删除其他运行留下的目录。正常结束请在预览中选择退出客户端。
 
 每次启动都创建新目录，隔离 DCC Buddy 数据、Core 注册表、WebView2 配置、CueMesh 数据、Blender 用户目录和单实例运行目录。预览进程接收 `DCC_BUDDY_GUIDE_PREVIEW=1` 与 `DCC_MCP_DESKTOP_ISOLATED=1`。前者由客户端负责跳过普通工作台和后台服务，后者由桌面生命周期管理器负责绕开旧实例接管。启动器不关闭、唤醒或复用其他客户端。
 
@@ -67,7 +71,10 @@ vx node node_modules/vitest/vitest.mjs run --maxWorkers=1 --minWorkers=1 src/com
 vx python -B scripts/onboarding/test_launch.py
 ```
 
-两条命令运行同一组标准库测试，不构建应用、不启动桌面或 DCC。覆盖旧二进制拒绝、路径空格、环境隔离、错误实例、注册超时、退出清理以及专项测试精确匹配。旧的 `--previous-version 0.1.10` 只在本次临时配置中创建迁移记录，不更改安装版本。是否展示版本说明由客户端决定。
+两条命令运行同一组标准库测试，不构建应用、不启动桌面或 DCC。覆盖旧二进制拒绝、路径空格、环境隔离、错误实例、注册超时、退出清理以及专项测试精确匹配。Windows 自测使用独立互斥锁和无窗口 Python 进程模拟客户端与 WebView2 清理进程，验证重复启动、延后清理、强制终止和重新启动。
+
+旧的 `--previous-version 0.1.10` 只在本次临时配置中创建迁移记录，不更改安装版本。是否展示版本说明由客户端决定。
+
 ## Windows 原生小 C
 
 在本工作树里先运行 [build-live.cmd](build-live.cmd)，再双击 [show-coach.cmd](show-coach.cmd)。
