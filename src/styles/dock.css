@@ -207,3 +207,49 @@
     min-width: 44px;
   }
 }
+
+.dcc-settings-pane {
+  container: buddy-settings / inline-size;
+}
+@container buddy-settings (width < 720px) {
+  .dcc-settings-pane > :only-child {
+    flex-direction: column;
+  }
+  .dcc-settings-pane .dcc-settings-rail {
+    width: 100%;
+    max-height: min(42%, 256px);
+    overflow-y: auto;
+    border-right-width: 0;
+    border-bottom: 1px solid var(--dcc-divider);
+  }
+  .dcc-settings-rail .dcc-settings-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+  }
+  .dcc-settings-pane .dcc-settings-rail .dcc-settings-tools > :last-child {
+    flex: 1 1 136px;
+    min-width: 0;
+    min-height: 44px;
+    margin: 0;
+  }
+  .dcc-settings-rail > nav {
+    min-height: 68px;
+  }
+  .dcc-settings-rail .dcc-settings-group {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
+  }
+  .dcc-settings-group > :first-child {
+    grid-column: 1 / -1;
+  }
+  .dcc-settings-rail button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .dcc-settings-pane > :only-child > main {
+    min-height: 0;
+  }
+}

@@ -25,7 +25,7 @@ const SCHEDULE_PRESETS = [
   { expr: '0 22 * * *', label: '每日 22:00 夜间资产烘焙 (0 22 * * *)' },
 ];
 
-export function RailSecondaryView() {
+export function RailSecondaryView({ onReturnToChat }: { onReturnToChat?: () => void }) {
   const { t } = useTranslation();
   const {
     railView,
@@ -360,6 +360,10 @@ export function RailSecondaryView() {
     return <PluginsMarketplaceView />;
   }
 
-  // 4. Codex-aligned Two-Column Settings Workspace (`settings`)
-  return <CodexSettingsWorkspace />;
+  // Measure the space left by the host, not the desktop window.
+  return (
+    <div className="dcc-settings-pane flex min-h-0 min-w-0 flex-1">
+      <CodexSettingsWorkspace onReturnToChat={onReturnToChat} />
+    </div>
+  );
 }
