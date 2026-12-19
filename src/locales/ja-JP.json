@@ -741,7 +741,14 @@
     "savedToast": "音声・実行モデル設定を保存しました",
     "saveError": "音声設定の保存に失敗しました"
   },
+  "spacesStatus": {
+    "loading": "スペースを読み込み中…",
+    "failed": "スペースを読み込めません。CueMesh 接続を確認してください。",
+    "retry": "再試行"
+  },
   "viewport": {
+    "noFrame": "{{dcc}} のライブ映像を取得できません。",
+    "retry": "再試行",
     "capturedToChat": "{{dcc}} ビューポートフレームをチャット入力欄にキャプチャしました",
     "remoteControlOnToast": "{{dcc}} リモート操作パススルーを有効にしました",
     "remoteControlOffToast": "閲覧・ズームモードに戻しました",

@@ -157,7 +157,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
             const f = Math.max(1, Math.round(e.currentTarget.currentTime * 24) + 1);
             onVideoFrameChange(f);
           }}
-          className="max-h-full w-full max-w-[1120px] rounded-[12px] border border-white/10 bg-black object-contain shadow-2xl"
+          className="max-h-full w-full max-w-[1120px] rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-viewport-panel)] object-contain shadow-2xl"
         />
       ) : (
         <img
@@ -167,7 +167,7 @@ export const MediaPreviewStage = memo(function MediaPreviewStage({
           onError={() => setFailed(true)}
           onClick={() => onZoomLightbox?.(effectiveUrl)}
           style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
-          className="max-h-full max-w-full cursor-zoom-in rounded-[12px] border border-white/10 bg-[var(--dcc-viewport-panel)] object-contain shadow-xl transition-transform duration-100"
+          className="max-h-full max-w-full cursor-zoom-in rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-viewport-panel)] object-contain shadow-xl transition-transform duration-100"
         />
       )}
     </div>

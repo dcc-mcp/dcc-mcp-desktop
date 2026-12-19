@@ -741,7 +741,14 @@
     "savedToast": "Voice & execution model settings saved",
     "saveError": "Failed to save voice settings"
   },
+  "spacesStatus": {
+    "loading": "Loading Spaces…",
+    "failed": "Could not load Spaces. Check your CueMesh connection.",
+    "retry": "Retry"
+  },
   "viewport": {
+    "noFrame": "No live frame is available from {{dcc}}.",
+    "retry": "Retry",
     "capturedToChat": "Captured {{dcc}} viewport frame to chat composer",
     "remoteControlOnToast": "{{dcc}} remote pass-through enabled (clicks, drags, scroll, and shortcuts forward directly)",
     "remoteControlOffToast": "Switched back to view & zoom mode",
