@@ -917,6 +917,16 @@ fn web_asset_stamp(keys: &[String]) -> String {
     format!("dcc-buddy-{}-{digest:x}", env!("CARGO_PKG_VERSION"))
 }
 
+fn managed_web_target(home: &Path) -> Option<PathBuf> {
+    ["web-ui", "dcc-buddy-web-ui"]
+        .into_iter()
+        .map(|name| home.join(name))
+        .find(|path| match path.symlink_metadata() {
+            Ok(_) => dcc_mcp_desktop::app_migration::is_managed_web_ui(path),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        })
+}
+
 fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("CUEMESH_WEB_DIR") {
         let p = PathBuf::from(explicit.trim());
@@ -927,7 +937,7 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
 
     // Extract compiled Tauri frontend assets (`frontendDist = "../dist"`) so Mobile QR pairing
     // and 4G/5G Cloud Relay serve the exact packaged DCC Buddy responsive Web UI.
-    let target_dir = home.join("web-ui");
+    let target_dir = managed_web_target(home)?;
     let stamp_file = target_dir.join(".desktop-web-stamp");
     let resolver = app.asset_resolver();
     let mut asset_keys: Vec<String> = resolver.iter().map(|(name, _)| name.into_owned()).collect();
@@ -943,8 +953,11 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
 
     // Extract into an isolated staging directory first so multi-version jumps never leave
     // stale hashed JS/CSS chunks behind or corrupt the live web-ui tree on interrupted boot.
-    let staging_dir = home.join(format!("web-ui.staging-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&staging_dir);
+    let staging = tempfile::Builder::new()
+        .prefix("web-ui.staging-")
+        .tempdir_in(home)
+        .ok()?;
+    let staging_dir = staging.path().join("next");
     let complete = web_assets::extract_all(&asset_keys, &staging_dir, |raw_name, dest| {
         // The resolver decompresses Tauri's release-mode Brotli assets.
         resolver
@@ -954,23 +967,26 @@ fn materialize_embedded_web_ui<R: Runtime>(app: &AppHandle<R>, home: &Path) -> O
     });
 
     if complete && staging_dir.join("index.html").is_file() {
-        let _ = fs::write(staging_dir.join(".desktop-web-stamp"), &expected_stamp);
-        let backup_old = home.join(format!("web-ui.old-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&backup_old);
+        if fs::write(staging_dir.join(".desktop-web-stamp"), &expected_stamp).is_err() {
+            return None;
+        }
+        let backup_old = staging.path().join("previous");
         if target_dir.exists() {
-            let _ = fs::rename(&target_dir, &backup_old);
+            if !dcc_mcp_desktop::app_migration::is_managed_web_ui(&target_dir) {
+                return None;
+            }
+            fs::rename(&target_dir, &backup_old).ok()?;
         }
         if fs::rename(&staging_dir, &target_dir).is_ok() {
-            let _ = fs::remove_dir_all(&backup_old);
             return Some(target_dir);
         }
         // Roll back if swap failed on a locked file.
-        if backup_old.exists() && !target_dir.exists() {
-            let _ = fs::rename(&backup_old, &target_dir);
+        if backup_old.exists()
+            && (target_dir.exists() || fs::rename(&backup_old, &target_dir).is_err())
+        {
+            // Leave the last working bundle intact if the rollback itself failed.
+            let _ = staging.keep();
         }
-        let _ = fs::remove_dir_all(&staging_dir);
-    } else {
-        let _ = fs::remove_dir_all(&staging_dir);
     }
 
     // Dev / workspace checkout fallback when running tests without embedded Tauri assets.
@@ -1106,6 +1122,21 @@ mod tests {
             let mut cached = std::pin::pin!(manager.local_origin());
             assert_eq!(cached.as_mut().poll(&mut context), resolved);
         }
+    }
+
+    #[test]
+    fn packaged_web_bundle_uses_a_separate_target_beside_unmanaged_files() {
+        let root = tempfile::tempdir().unwrap();
+        let custom = root.path().join("web-ui");
+        fs::create_dir(&custom).unwrap();
+        fs::write(custom.join("index.html"), b"custom").unwrap();
+        let target = managed_web_target(root.path()).unwrap();
+        assert_eq!(target, root.path().join("dcc-buddy-web-ui"));
+        fs::create_dir(&target).unwrap();
+        assert!(managed_web_target(root.path()).is_none());
+        fs::write(target.join(".desktop-web-stamp"), "dcc-buddy-0.1.0-old").unwrap();
+        assert_eq!(managed_web_target(root.path()).unwrap(), target);
+        assert_eq!(fs::read(custom.join("index.html")).unwrap(), b"custom");
     }
 
     #[test]

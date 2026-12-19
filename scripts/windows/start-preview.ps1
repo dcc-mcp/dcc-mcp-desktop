@@ -201,10 +201,18 @@ try {
     }
 
     $previewRoot = [IO.Path]::GetFullPath($DataDirectory)
+    $env:DCC_BUDDY_HOME = $previewRoot
     $env:CUEMESH_HOME = Join-Path $previewRoot 'CueMesh'
     $env:CUEMESH_DIR = Join-Path $env:CUEMESH_HOME 'manifests'
     $env:CUEMESH_WORKSPACE = Join-Path $env:CUEMESH_HOME 'workspace'
     $env:CUEMESH_DATABASE_URL = Join-Path $env:CUEMESH_HOME 'cue.db'
+    # The launcher mutex covers preparation through shutdown. The gate runs
+    # before any manifest script, service or WebView can modify this profile.
+    $gate = Start-Process -FilePath $desktop -ArgumentList '--prepare-portable-profile' `
+        -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -Wait -PassThru
+    if ($gate.ExitCode -ne 0) {
+        throw 'DCC Buddy could not prepare this profile. Keep your data, use the latest build, and check free space and access permissions.'
+    }
     $env:CUEMESH_AUTO_UPGRADE = 'off'
     if (!$env:CUEMESH_WEB_DIR) {
         foreach ($candidateWeb in @(

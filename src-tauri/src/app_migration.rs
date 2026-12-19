@@ -19,6 +19,9 @@
 //!    `schema_version` never corrupts or overwrites the ledger; instead it
 //!    flags `downgrade_detected = true` and preserves on-disk state.
 
+mod files;
+
+use files::{copy_snapshot_file, ensure_directory, sync_directory};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::fs;
@@ -71,6 +74,16 @@ impl SimpleSemver {
     }
 }
 
+// Numeric identifiers precede text. Compare digit counts before bytes to avoid
+// overflowing an integer when a prerelease contains a long build number.
+fn prerelease_key(identifier: &str) -> (bool, usize, &str) {
+    if identifier.bytes().all(|c| c.is_ascii_digit()) {
+        (false, identifier.len(), identifier)
+    } else {
+        (true, 0, identifier)
+    }
+}
+
 impl Ord for SimpleSemver {
     fn cmp(&self, other: &Self) -> Ordering {
         (self.major, self.minor, self.patch)
@@ -79,7 +92,10 @@ impl Ord for SimpleSemver {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Greater,
                 (Some(_), None) => Ordering::Less,
-                (Some(a), Some(b)) => a.cmp(b),
+                (Some(a), Some(b)) => a
+                    .split('.')
+                    .map(prerelease_key)
+                    .cmp(b.split('.').map(prerelease_key)),
             })
     }
 }
@@ -200,6 +216,8 @@ pub struct StateLedger {
     pub last_migrated_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_backup_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_app_version: Option<String>,
     #[serde(default)]
     pub applied_migrations: Vec<AppliedMigrationRecord>,
 }
@@ -237,6 +255,20 @@ impl MigrationRuntimePaths {
     pub fn for_current_host(sidecar_pins_json: Option<String>) -> Self {
         let dcc_buddy_home = crate::resolve_dcc_buddy_home();
         let cuemesh_home = crate::resolve_cuemesh_home();
+        if std::env::var_os("CUEMESH_DATABASE_URL").as_deref()
+            == Some(cuemesh_home.join("cue.db").as_os_str())
+        {
+            // A portable service owns its own store. Never import the installed
+            // account's legacy DB or retire its user-bin overrides here.
+            return Self {
+                dcc_buddy_home,
+                cuemesh_home,
+                legacy_cuemesh_home: None,
+                user_bin_dir: None,
+                bundled_bin_dir: None,
+                sidecar_pins_json: None,
+            };
+        }
         let home_dir = if cfg!(windows) {
             std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))
         } else {
@@ -307,40 +339,23 @@ fn ledger_path(dcc_buddy_home: &Path) -> PathBuf {
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("create dir {} failed: {e}", parent.display()))?;
-    }
     let bytes = serde_json::to_vec_pretty(value).map_err(|e| format!("serialize failed: {e}"))?;
-    let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes).map_err(|e| format!("write temp {} failed: {e}", tmp.display()))?;
-    // On Windows, fs::rename may fail if target exists; remove-then-rename after temp flush.
-    #[cfg(windows)]
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
-    fs::rename(&tmp, path).map_err(|e| format!("rename to {} failed: {e}", path.display()))
+    files::write_atomic(path, &bytes).map_err(|e| format!("persist {}: {e}", path.display()))
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<usize, String> {
-    if !src.is_dir() {
-        return Ok(0);
-    }
-    fs::create_dir_all(dst).map_err(|e| format!("create {} failed: {e}", dst.display()))?;
-    let mut copied = 0usize;
-    let entries = fs::read_dir(src).map_err(|e| format!("read {} failed: {e}", src.display()))?;
-    for entry in entries.flatten() {
-        let from = entry.path();
+fn copy_manifests(src: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
         let to = dst.join(entry.file_name());
-        if from.is_dir() {
-            copied += copy_dir_recursive(&from, &to)?;
-        } else if from.is_file() {
-            fs::copy(&from, &to)
-                .map_err(|e| format!("copy {} -> {} failed: {e}", from.display(), to.display()))?;
-            copied += 1;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_manifests(&entry.path(), &to)?;
+        } else if kind.is_file() {
+            copy_snapshot_file(&entry.path(), &to)?;
         }
     }
-    Ok(copied)
+    sync_directory(dst)
 }
 
 fn sanitize_version_token(ver: &str) -> String {
@@ -355,90 +370,98 @@ fn sanitize_version_token(ver: &str) -> String {
         .collect()
 }
 
-fn has_existing_user_state(paths: &MigrationRuntimePaths) -> bool {
-    paths.cuemesh_home.join("data").join("cuemesh.db").is_file()
-        || paths.cuemesh_home.join("manifests").is_dir()
-        || paths.dcc_buddy_home.join("feed").is_dir()
-        || paths
-            .legacy_cuemesh_home
-            .as_ref()
-            .is_some_and(|p| p.join("data").join("cuemesh.db").is_file())
+fn config_files(home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    if home.try_exists()? {
+        for entry in fs::read_dir(home)? {
+            let entry = entry?;
+            if entry.path().extension().is_some_and(|ext| ext == "json")
+                && entry.file_type()?.is_file()
+            {
+                files.push(entry.path());
+            }
+        }
+    }
+    Ok(files)
 }
 
-/// Snapshot critical persistent data prior to executing migrations across a version jump.
+fn database_source(paths: &MigrationRuntimePaths) -> std::io::Result<Option<PathBuf>> {
+    for home in std::iter::once(&paths.cuemesh_home).chain(&paths.legacy_cuemesh_home) {
+        let db = home.join("data/cuemesh.db");
+        if db.try_exists()? {
+            return Ok(Some(db));
+        }
+    }
+    Ok(None)
+}
+
+fn has_existing_user_state(paths: &MigrationRuntimePaths) -> std::io::Result<bool> {
+    Ok(database_source(paths)?.is_some()
+        || paths.cuemesh_home.join("cue.db").try_exists()?
+        || paths.cuemesh_home.join("manifests").try_exists()?
+        || paths.dcc_buddy_home.join("feed").try_exists()?
+        || !config_files(&paths.dcc_buddy_home)?.is_empty())
+}
+
+fn snapshot_files(paths: &MigrationRuntimePaths, snapshot: &Path) -> std::io::Result<()> {
+    let data = snapshot.join("cuemesh-data");
+    let portable = paths.cuemesh_home.join("cue.db");
+    for (db, name) in [
+        (database_source(paths)?, "cuemesh.db"),
+        (portable.try_exists()?.then_some(portable), "cue.db"),
+    ] {
+        let Some(db) = db else { continue };
+        fs::create_dir_all(&data)?;
+        // The SQLite backup API includes committed WAL frames in one self-contained file.
+        let source =
+            rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(std::io::Error::other)?;
+        let copy = data.join(name);
+        source
+            .backup(rusqlite::MAIN_DB, &copy, None)
+            .map_err(std::io::Error::other)?;
+        fs::File::options().write(true).open(copy)?.sync_all()?;
+        sync_directory(&data)?;
+    }
+    let manifests = paths.cuemesh_home.join("manifests");
+    if manifests.try_exists()? {
+        copy_manifests(&manifests, &snapshot.join("manifests"))?;
+    }
+    for path in config_files(&paths.dcc_buddy_home)? {
+        copy_snapshot_file(
+            &path,
+            &snapshot.join(path.file_name().expect("directory entry")),
+        )?;
+    }
+    let ledger = ledger_path(&paths.dcc_buddy_home);
+    if ledger.try_exists()? {
+        copy_snapshot_file(&ledger, &snapshot.join(LEDGER_FILE_NAME))?;
+    }
+    sync_directory(snapshot)
+}
+
+/// Publish only complete snapshots. Failed copies never count towards retention.
 pub fn create_pre_upgrade_backup(
     paths: &MigrationRuntimePaths,
     from_version: &str,
     to_version: &str,
 ) -> Result<Option<PathBuf>, String> {
-    if !has_existing_user_state(paths) && !ledger_path(&paths.dcc_buddy_home).is_file() {
-        return Ok(None);
-    }
     let backups_root = paths.dcc_buddy_home.join(BACKUPS_REL_DIR);
-    fs::create_dir_all(&backups_root)
-        .map_err(|e| format!("create backups dir {} failed: {e}", backups_root.display()))?;
-
-    let stamp = now_epoch_ms();
-    let folder_name = format!(
-        "{PRE_UPGRADE_PREFIX}{}-to-{}-{stamp}",
+    ensure_directory(&backups_root).map_err(|e| format!("create backups directory: {e}"))?;
+    let staging = tempfile::tempdir_in(&backups_root).map_err(|e| e.to_string())?;
+    snapshot_files(paths, staging.path()).map_err(|e| format!("pre-upgrade snapshot: {e}"))?;
+    let snapshot_dir = backups_root.join(format!(
+        "{PRE_UPGRADE_PREFIX}{}-to-{}-{}",
         sanitize_version_token(from_version),
         sanitize_version_token(to_version),
-    );
-    let snapshot_dir = backups_root.join(folder_name);
-    fs::create_dir_all(&snapshot_dir)
-        .map_err(|e| format!("create snapshot {} failed: {e}", snapshot_dir.display()))?;
-
-    let mut copied_files = 0usize;
-
-    // 1. Copy SQLite DB (+ WAL/SHM side files if present).
-    let data_dir = paths.cuemesh_home.join("data");
-    for db_name in ["cuemesh.db", "cuemesh.db-wal", "cuemesh.db-shm"] {
-        let src = data_dir.join(db_name);
-        if src.is_file() {
-            let dst_dir = snapshot_dir.join("cuemesh-data");
-            let _ = fs::create_dir_all(&dst_dir);
-            if fs::copy(&src, dst_dir.join(db_name)).is_ok() {
-                copied_files += 1;
-            }
-        }
-    }
-
-    // 2. Copy manifests and existing ledger.
-    let manifests_src = paths.cuemesh_home.join("manifests");
-    if manifests_src.is_dir() {
-        copied_files += copy_dir_recursive(&manifests_src, &snapshot_dir.join("manifests"))?;
-    }
-    let existing_ledger = ledger_path(&paths.dcc_buddy_home);
-    if existing_ledger.is_file()
-        && fs::copy(&existing_ledger, snapshot_dir.join(LEDGER_FILE_NAME)).is_ok()
-    {
-        copied_files += 1;
-    }
-
-    // 3. Copy lightweight JSON configuration files at root of dcc_buddy_home if present.
-    if let Ok(entries) = fs::read_dir(&paths.dcc_buddy_home) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
-                if let Some(name) = path.file_name() {
-                    if fs::copy(&path, snapshot_dir.join(name)).is_ok() {
-                        copied_files += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    if copied_files == 0 {
-        let _ = fs::remove_dir_all(&snapshot_dir);
-        return Ok(None);
-    }
-
-    prune_old_pre_upgrade_backups(&backups_root, MAX_PRE_UPGRADE_BACKUPS);
+        now_epoch_ms(),
+    ));
+    fs::rename(staging.path(), &snapshot_dir).map_err(|e| format!("commit backup: {e}"))?;
+    sync_directory(&backups_root).map_err(|e| format!("flush backups directory: {e}"))?;
     Ok(Some(snapshot_dir))
 }
 
-fn prune_old_pre_upgrade_backups(backups_root: &Path, keep: usize) {
+fn prune_old_pre_upgrade_backups(backups_root: &Path, keep: usize, active: Option<&Path>) {
     let Ok(entries) = fs::read_dir(backups_root) else {
         return;
     };
@@ -447,13 +470,27 @@ fn prune_old_pre_upgrade_backups(backups_root: &Path, keep: usize) {
         .filter_map(|entry| {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
-            (path.is_dir() && name.starts_with(PRE_UPGRADE_PREFIX)).then_some((name, path))
+            let (versions, timestamp) = name.strip_prefix(PRE_UPGRADE_PREFIX)?.rsplit_once('-')?;
+            let (from, to) = versions.split_once("-to-")?;
+            timestamp.parse::<u64>().ok()?;
+            // The snapshot producer encodes the build metadata separator '+' as '_'.
+            for token in [from, to] {
+                if let Some((_, build)) = token.split_once('_') {
+                    if build.split('.').any(|part| {
+                        part.is_empty()
+                            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    }) {
+                        return None;
+                    }
+                }
+                SimpleSemver::parse(&token.replacen('_', "+", 1))?;
+            }
+            entry.file_type().ok()?.is_dir().then_some((name, path))
         })
         .collect();
     if dirs.len() <= keep {
         return;
     }
-    // Sort lexicographically by timestamp suffix (ascending), then remove oldest excess entries.
     dirs.sort_by(|a, b| {
         let ts_a =
             a.0.rsplit('-')
@@ -465,7 +502,12 @@ fn prune_old_pre_upgrade_backups(backups_root: &Path, keep: usize) {
                 .next()
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(0);
-        ts_a.cmp(&ts_b).then_with(|| a.0.cmp(&b.0))
+        // A corrected system clock can make the active recovery point look oldest.
+        (Some(a.1.as_path()) == active, ts_a, &a.0).cmp(&(
+            Some(b.1.as_path()) == active,
+            ts_b,
+            &b.0,
+        ))
     });
     let remove_count = dirs.len().saturating_sub(keep);
     for (_, old_dir) in dirs.into_iter().take(remove_count) {
@@ -473,12 +515,11 @@ fn prune_old_pre_upgrade_backups(backups_root: &Path, keep: usize) {
     }
 }
 
-/// Step 1: Ensure canonical directory layout exists, clean interrupted `.json.tmp` debris,
-/// and non-destructively import a legacy `~/.cuemesh/data/cuemesh.db` when the new root is empty.
+/// Create owned directories and publish a complete legacy import without replacing user data.
 fn step_1_normalize_legacy_layout(
     paths: &MigrationRuntimePaths,
     _running_version: &str,
-    _backup_dir: Option<&Path>,
+    backup_dir: Option<&Path>,
 ) -> Result<String, String> {
     for dir in [
         paths.dcc_buddy_home.join(LEDGER_REL_DIR),
@@ -490,52 +531,22 @@ fn step_1_normalize_legacy_layout(
         paths.cuemesh_home.join("workspace"),
         paths.cuemesh_home.join("run"),
     ] {
-        fs::create_dir_all(&dir)
+        ensure_directory(&dir)
             .map_err(|e| format!("ensure directory {} failed: {e}", dir.display()))?;
     }
 
-    let mut cleaned_temps = 0usize;
-    for scan_dir in [
-        paths.cuemesh_home.join("data"),
-        paths.dcc_buddy_home.join(LEDGER_REL_DIR),
-    ] {
-        if let Ok(entries) = fs::read_dir(scan_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                let is_tmp = p
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(".json.tmp"));
-                if is_tmp && p.is_file() && fs::remove_file(&p).is_ok() {
-                    cleaned_temps += 1;
-                }
+    let data = paths.cuemesh_home.join("data");
+    let target = data.join("cuemesh.db");
+    if !target.try_exists().map_err(|e| e.to_string())? {
+        if let Some(source) = backup_dir.map(|dir| dir.join("cuemesh-data/cuemesh.db")) {
+            if source.try_exists().map_err(|e| e.to_string())? {
+                files::copy_new(&source, &target)
+                    .map_err(|e| format!("import legacy database: {e}"))?;
+                return Ok("canonical dirs ready; imported legacy database".to_string());
             }
         }
     }
-
-    let mut imported_legacy_db = false;
-    let target_db = paths.cuemesh_home.join("data").join("cuemesh.db");
-    if !target_db.is_file() {
-        if let Some(legacy_root) = paths.legacy_cuemesh_home.as_ref() {
-            if legacy_root != &paths.cuemesh_home {
-                let legacy_db = legacy_root.join("data").join("cuemesh.db");
-                if legacy_db.is_file() {
-                    fs::copy(&legacy_db, &target_db).map_err(|e| {
-                        format!(
-                            "copy legacy db {} -> {} failed: {e}",
-                            legacy_db.display(),
-                            target_db.display()
-                        )
-                    })?;
-                    imported_legacy_db = true;
-                }
-            }
-        }
-    }
-
-    Ok(format!(
-        "canonical dirs ready; cleaned_tmp={cleaned_temps}; imported_legacy_db={imported_legacy_db}"
-    ))
+    Ok("canonical dirs ready".to_string())
 }
 
 #[derive(Deserialize)]
@@ -586,7 +597,10 @@ fn step_2_reconcile_user_bin_sidecars(
         };
         let bin_name = exe_name_for_platform(&entry.name);
         let user_binary = user_bin.join(&bin_name);
-        if !user_binary.is_file() {
+        if !user_binary
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_file())
+        {
             continue;
         }
         // Only retire a user override if a newer bundled copy actually exists next to the executable
@@ -601,6 +615,12 @@ fn step_2_reconcile_user_bin_sidecars(
 
         // Read companion `.version` stamp if available (fast, zero subprocess spawn during boot).
         let stamp_path = user_bin.join(format!("{}.version", entry.name));
+        if !stamp_path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_file())
+        {
+            continue;
+        }
         let user_ver = fs::read_to_string(&stamp_path)
             .ok()
             .and_then(|s| SimpleSemver::parse(&s));
@@ -612,20 +632,12 @@ fn step_2_reconcile_user_bin_sidecars(
                     .join(BACKUPS_REL_DIR)
                     .join("retired-sidecars")
                     .join(sanitize_version_token(running_version));
-                fs::create_dir_all(&retire_dir)
-                    .map_err(|e| format!("create retire dir failed: {e}"))?;
-                let dst = retire_dir.join(&bin_name);
-                #[cfg(windows)]
-                if dst.exists() {
-                    let _ = fs::remove_file(&dst);
-                }
-                if fs::rename(&user_binary, &dst).is_ok() {
-                    let _ = fs::remove_file(&stamp_path);
-                    retired.push(format!(
-                        "{} ({}.{}.{} < {})",
-                        entry.name, u_ver.major, u_ver.minor, u_ver.patch, entry.release_tag
-                    ));
-                }
+                files::retire_sidecar(&user_binary, &stamp_path, &retire_dir)
+                    .map_err(|e| format!("retire {bin_name}: {e}"))?;
+                retired.push(format!(
+                    "{} ({}.{}.{} < {})",
+                    entry.name, u_ver.major, u_ver.minor, u_ver.patch, entry.release_tag
+                ));
             }
         }
     }
@@ -635,6 +647,13 @@ fn step_2_reconcile_user_bin_sidecars(
     } else {
         Ok(format!("retired stale sidecars: {}", retired.join(", ")))
     }
+}
+
+pub fn is_managed_web_ui(dir: &Path) -> bool {
+    dir.symlink_metadata()
+        .is_ok_and(|meta| meta.file_type().is_dir())
+        && fs::read_to_string(dir.join(".desktop-web-stamp"))
+            .is_ok_and(|s| s.trim().starts_with("dcc-buddy-"))
 }
 
 /// Step 3: Remove stale extracted `web-ui` directory when its `.desktop-web-stamp` belongs to
@@ -650,11 +669,10 @@ fn step_3_prune_orphaned_web_ui(
     }
     let stamp_file = web_ui_dir.join(".desktop-web-stamp");
     let expected_prefix = format!("dcc-buddy-{running_version}-");
-    let matches_current = fs::read_to_string(&stamp_file)
-        .ok()
-        .is_some_and(|s| s.trim().starts_with(&expected_prefix));
-
-    if matches_current {
+    if !is_managed_web_ui(&web_ui_dir) {
+        return Ok("preserved unrecognized web-ui directory".to_string());
+    }
+    if fs::read_to_string(&stamp_file).is_ok_and(|s| s.trim().starts_with(&expected_prefix)) {
         return Ok("web-ui stamp matches running version".to_string());
     }
 
@@ -665,178 +683,208 @@ fn step_3_prune_orphaned_web_ui(
     ))
 }
 
+/// Keep both claims alive until the desktop and its writers have exited. The
+/// instance election can be bypassed by isolated mode or fail independently.
+pub struct ProfileLease {
+    _desktop: fs::File,
+    _cuemesh: Option<fs::File>,
+}
+
+fn claim_directory(home: &Path) -> Result<fs::File, String> {
+    ensure_directory(home).map_err(|e| format!("create profile directory: {e}"))?;
+    let lock = fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(home.join(".dcc-buddy-profile.lock"))
+        .map_err(|e| format!("open profile lock: {e}"))?;
+    lock.try_lock().map_err(|e| {
+        format!("Cannot lock the profile. Close other DCC Buddy instances and retry. {e}")
+    })?;
+    Ok(lock)
+}
+
+pub fn open_profile(
+    paths: &MigrationRuntimePaths,
+    running_version: &str,
+) -> Result<(ProfileLease, MigrationRunReport), String> {
+    let lease = ProfileLease {
+        _desktop: claim_directory(&paths.dcc_buddy_home)?,
+        _cuemesh: (paths.cuemesh_home != paths.dcc_buddy_home)
+            .then(|| claim_directory(&paths.cuemesh_home))
+            .transpose()?,
+    };
+    let report = run_startup_migrations(paths, running_version);
+    report.ensure_ready()?;
+    Ok((lease, report))
+}
+
 /// Run all pending disk migrations sequentially (`previous_schema_version + 1 ..= CURRENT_DISK_SCHEMA_VERSION`)
 /// in a single startup pass. Safe for direct multi-version jumps (e.g. `0.1.0 -> 0.2.0`),
 /// idempotent on repeat startups, and protective against accidental downgrades.
-pub fn run_startup_migrations(
+fn run_startup_migrations(
     paths: &MigrationRuntimePaths,
     running_version: &str,
 ) -> MigrationRunReport {
-    let lpath = ledger_path(&paths.dcc_buddy_home);
-    let existing_ledger: Option<StateLedger> = fs::read(&lpath)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-
-    let mut warnings = Vec::new();
-
-    // Downgrade safety guard: never overwrite or mutate disk state created by a newer schema.
-    if let Some(ref ledger) = existing_ledger {
-        if ledger.schema_version > CURRENT_DISK_SCHEMA_VERSION {
-            warnings.push(format!(
-                "Disk schema v{} is newer than this binary (supports up to v{}); skipped migrations to prevent data loss.",
-                ledger.schema_version, CURRENT_DISK_SCHEMA_VERSION
-            ));
-            return MigrationRunReport {
-                current_app_version: running_version.to_string(),
-                previous_app_version: Some(ledger.last_app_version.clone()),
-                previous_schema_version: ledger.schema_version,
-                current_schema_version: CURRENT_DISK_SCHEMA_VERSION,
-                is_first_install: false,
-                upgraded_across_versions: false,
-                downgrade_detected: true,
-                backup_dir: ledger.last_backup_dir.clone(),
-                steps_applied: Vec::new(),
-                warnings,
-                error: None,
-            };
-        }
-    }
-
-    let is_first_install = existing_ledger.is_none() && !has_existing_user_state(paths);
-    let previous_schema_version = existing_ledger
-        .as_ref()
-        .map(|l| l.schema_version)
-        .unwrap_or(0);
-    let previous_app_version = existing_ledger
-        .as_ref()
-        .map(|l| l.last_app_version.clone())
-        .or_else(|| (!is_first_install).then(|| "0.1.0-legacy".to_string()));
-
-    let app_version_changed = previous_app_version
-        .as_deref()
-        .is_some_and(|prev| prev != running_version);
-    let upgraded_across_versions = match (
-        previous_app_version
-            .as_deref()
-            .and_then(SimpleSemver::parse),
-        SimpleSemver::parse(running_version),
-    ) {
-        (Some(prev), Some(curr)) => curr > prev,
-        (None, Some(_)) => !is_first_install,
-        _ => app_version_changed,
+    let mut report = MigrationRunReport {
+        current_app_version: running_version.to_string(),
+        previous_app_version: None,
+        previous_schema_version: 0,
+        current_schema_version: 0,
+        is_first_install: false,
+        upgraded_across_versions: false,
+        downgrade_detected: false,
+        backup_dir: None,
+        steps_applied: Vec::new(),
+        warnings: Vec::new(),
+        error: None,
     };
+    report.error = migrate(paths, &mut report).err();
+    report
+}
 
-    let needs_schema_upgrade = previous_schema_version < CURRENT_DISK_SCHEMA_VERSION;
+impl MigrationRunReport {
+    pub fn ensure_ready(&self) -> Result<(), String> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if self.downgrade_detected || self.current_schema_version != CURRENT_DISK_SCHEMA_VERSION {
+            return Err(
+                "This version cannot open the existing DCC Buddy data. Install the latest version."
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+}
 
-    // Create a pre-upgrade backup snapshot whenever either app version or schema advances
-    // on an existing installation.
-    let backup_path = if !is_first_install && (needs_schema_upgrade || upgraded_across_versions) {
-        match create_pre_upgrade_backup(
-            paths,
-            previous_app_version.as_deref().unwrap_or("legacy"),
-            running_version,
-        ) {
-            Ok(dir) => dir,
-            Err(err) => {
-                warnings.push(format!("Pre-upgrade backup skipped: {err}"));
-                None
+fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Result<(), String> {
+    let running = &report.current_app_version;
+    let version = SimpleSemver::parse(running).ok_or("Invalid application version")?;
+    let lpath = ledger_path(&paths.dcc_buddy_home);
+    // Older Windows builds unlinked the ledger before renaming this exact temp file.
+    let legacy_temp = lpath.with_extension("json.tmp");
+    let recover_temp = !lpath.try_exists().map_err(|e| e.to_string())?
+        && legacy_temp.try_exists().map_err(|e| e.to_string())?;
+    let mut ledger: StateLedger = match fs::read(if recover_temp { &legacy_temp } else { &lpath }) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| format!("Cannot parse migration ledger: {e}"))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            report.is_first_install = !has_existing_user_state(paths).map_err(|e| e.to_string())?;
+            let initial = if report.is_first_install {
+                running.as_str()
+            } else {
+                "0.1.0-legacy"
+            };
+            StateLedger {
+                schema_version: 0,
+                last_app_version: initial.to_owned(),
+                first_installed_version: initial.to_owned(),
+                last_migrated_at_ms: now_epoch_ms(),
+                last_backup_dir: None,
+                pending_app_version: None,
+                applied_migrations: Vec::new(),
             }
         }
-    } else {
-        None
+        Err(e) => return Err(format!("Cannot read migration ledger: {e}")),
     };
 
-    let mut ledger = existing_ledger.unwrap_or_else(|| StateLedger {
-        schema_version: 0,
-        last_app_version: previous_app_version
-            .clone()
-            .unwrap_or_else(|| running_version.to_string()),
-        first_installed_version: previous_app_version
-            .clone()
-            .unwrap_or_else(|| running_version.to_string()),
-        last_migrated_at_ms: now_epoch_ms(),
-        last_backup_dir: None,
-        applied_migrations: Vec::new(),
-    });
-
-    if let Some(ref bdir) = backup_path {
-        ledger.last_backup_dir = Some(bdir.to_string_lossy().to_string());
+    if !report.is_first_install {
+        report.previous_app_version = Some(ledger.last_app_version.clone());
+    }
+    report.previous_schema_version = ledger.schema_version;
+    report.current_schema_version = ledger.schema_version;
+    report.backup_dir.clone_from(&ledger.last_backup_dir);
+    let previous = SimpleSemver::parse(&ledger.last_app_version).ok_or("Invalid ledger version")?;
+    let pending = ledger
+        .pending_app_version
+        .as_deref()
+        .map(|v| SimpleSemver::parse(v).ok_or("Invalid pending version"))
+        .transpose()?;
+    if ledger.schema_version > CURRENT_DISK_SCHEMA_VERSION
+        || previous > version
+        || pending.as_ref().is_some_and(|target| target > &version)
+    {
+        report.downgrade_detected = true;
+        report
+            .warnings
+            .push("Newer DCC Buddy data detected. Startup stopped.".into());
+        return Ok(());
+    }
+    report.upgraded_across_versions = version > previous;
+    if recover_temp {
+        write_json_atomic(&lpath, &ledger)?;
+        let _ = fs::remove_file(legacy_temp);
+    }
+    if ledger.schema_version == CURRENT_DISK_SCHEMA_VERSION
+        && !report.upgraded_across_versions
+        && pending.is_none()
+    {
+        return Ok(());
     }
 
-    let mut steps_applied = Vec::new();
-    let mut failure: Option<String> = None;
+    // Persist the original snapshot reference before the first mutation. Even a failed
+    // first step can be retried without rotating away the only pre-upgrade copy.
+    if pending.is_none() && !report.is_first_install {
+        let snapshot = create_pre_upgrade_backup(paths, &ledger.last_app_version, running)?;
+        ledger.last_backup_dir = snapshot.map(|p| p.to_string_lossy().into_owned());
+        report.backup_dir.clone_from(&ledger.last_backup_dir);
+    }
+    let backup = report.backup_dir.as_deref().map(Path::new);
+    if backup.is_some_and(|dir| !dir.is_dir()) {
+        return Err("Missing pending migration backup".into());
+    }
+    if ledger.pending_app_version.as_ref() != Some(running) {
+        ledger.pending_app_version = Some(running.clone());
+        write_json_atomic(&lpath, &ledger)?;
+    }
 
     for step in MIGRATION_STEPS {
         if step.id <= ledger.schema_version {
             continue;
         }
-        match (step.apply)(paths, running_version, backup_path.as_deref()) {
-            Ok(summary) => {
-                let record = AppliedMigrationRecord {
-                    id: step.id,
-                    name: step.name.to_string(),
-                    introduced_in: step.introduced_in.to_string(),
-                    from_app_version: previous_app_version
-                        .clone()
-                        .unwrap_or_else(|| running_version.to_string()),
-                    to_app_version: running_version.to_string(),
-                    applied_at_ms: now_epoch_ms(),
-                    summary,
-                };
-                ledger.schema_version = step.id;
-                ledger.last_migrated_at_ms = record.applied_at_ms;
-                ledger.applied_migrations.push(record.clone());
-                steps_applied.push(record);
-                // Checkpoint ledger after every single migration step so partial runs resume safely.
-                if let Err(err) = write_json_atomic(&lpath, &ledger) {
-                    warnings.push(format!(
-                        "Failed to checkpoint ledger after step {}: {err}",
-                        step.id
-                    ));
-                }
-            }
-            Err(err) => {
-                failure = Some(format!(
-                    "Migration #{} ({}) failed: {err}",
-                    step.id, step.name
-                ));
-                break;
-            }
+        if step.id != ledger.schema_version + 1 {
+            return Err(format!("Missing migration before step {}", step.id));
+        }
+        let summary = (step.apply)(paths, running, backup)
+            .map_err(|e| format!("Migration #{} ({}) failed: {e}", step.id, step.name))?;
+        let record = AppliedMigrationRecord {
+            id: step.id,
+            name: step.name.to_string(),
+            introduced_in: step.introduced_in.to_string(),
+            from_app_version: ledger.last_app_version.clone(),
+            to_app_version: running.clone(),
+            applied_at_ms: now_epoch_ms(),
+            summary,
+        };
+        ledger.schema_version = step.id;
+        ledger.last_migrated_at_ms = record.applied_at_ms;
+        ledger.applied_migrations.push(record.clone());
+        write_json_atomic(&lpath, &ledger)?;
+        report.current_schema_version = step.id;
+        report.steps_applied.push(record);
+    }
+
+    // Bundled versions can change independently of the data schema.
+    if report.upgraded_across_versions {
+        if report.previous_schema_version >= 2 {
+            step_2_reconcile_user_bin_sidecars(paths, running, backup)?;
+        }
+        if report.previous_schema_version >= 3 {
+            step_3_prune_orphaned_web_ui(paths, running, backup)?;
         }
     }
 
-    // Even when schema_version was already current, prune stale web-ui across patch jumps.
-    if failure.is_none() && upgraded_across_versions && !steps_applied.iter().any(|s| s.id == 3) {
-        if let Err(err) =
-            step_3_prune_orphaned_web_ui(paths, running_version, backup_path.as_deref())
-        {
-            warnings.push(format!("Post-upgrade web-ui refresh warning: {err}"));
-        }
-    }
-
-    if failure.is_none() {
-        ledger.last_app_version = running_version.to_string();
-        ledger.last_migrated_at_ms = now_epoch_ms();
-        if let Err(err) = write_json_atomic(&lpath, &ledger) {
-            warnings.push(format!("Failed to persist final migration ledger: {err}"));
-        }
-    }
-
-    MigrationRunReport {
-        current_app_version: running_version.to_string(),
-        previous_app_version,
-        previous_schema_version,
-        current_schema_version: ledger.schema_version,
-        is_first_install,
-        upgraded_across_versions,
-        downgrade_detected: false,
-        backup_dir: backup_path
-            .map(|p| p.to_string_lossy().to_string())
-            .or(ledger.last_backup_dir),
-        steps_applied,
-        warnings,
-        error: failure,
-    }
+    // Keep the pending checkpoint until rotation has run so interruption retries it.
+    prune_old_pre_upgrade_backups(
+        &paths.dcc_buddy_home.join(BACKUPS_REL_DIR),
+        MAX_PRE_UPGRADE_BACKUPS,
+        backup,
+    );
+    ledger.last_app_version.clone_from(running);
+    ledger.pending_app_version = None;
+    ledger.last_migrated_at_ms = now_epoch_ms();
+    write_json_atomic(&lpath, &ledger)
 }
 
 #[cfg(test)]
@@ -870,8 +918,12 @@ mod tests {
         fs::create_dir_all(&user_bin).unwrap();
         fs::create_dir_all(&bundled_bin).unwrap();
 
-        fs::write(cuemesh_home.join("data/cuemesh.db"), b"SQLITE-0.1.0-DATA").unwrap();
-        fs::write(cuemesh_home.join("data/interrupted.json.tmp"), b"{}").unwrap();
+        let db = rusqlite::Connection::open(cuemesh_home.join("data/cuemesh.db")).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE prefs(v); INSERT INTO prefs VALUES(17);",
+        )
+        .unwrap();
+        assert!(cuemesh_home.join("data/cuemesh.db-wal").is_file());
         fs::write(cuemesh_home.join("manifests/default.json"), b"{\"v\":1}").unwrap();
         fs::write(
             cuemesh_home.join("web-ui/.desktop-web-stamp"),
@@ -915,12 +967,15 @@ mod tests {
 
         // Pre-upgrade backup must preserve original 0.1.0 SQLite DB.
         let bdir = PathBuf::from(report.backup_dir.expect("backup dir should exist"));
+        let snapshot = rusqlite::Connection::open(bdir.join("cuemesh-data/cuemesh.db")).unwrap();
         assert_eq!(
-            fs::read(bdir.join("cuemesh-data/cuemesh.db")).unwrap(),
-            b"SQLITE-0.1.0-DATA"
+            snapshot
+                .query_row("SELECT v FROM prefs", [], |row| row.get::<_, i32>(0))
+                .unwrap(),
+            17
         );
-        // Stale temp cleaned, stale user-bin sidecar retired, stale web-ui pruned.
-        assert!(!cuemesh_home.join("data/interrupted.json.tmp").exists());
+        drop(snapshot);
+        drop(db);
         assert!(!user_bin.join(&srv_name).exists());
         assert!(dcc_home
             .join("backups/retired-sidecars/0.2.0")
@@ -938,6 +993,317 @@ mod tests {
     }
 
     #[test]
+    fn failed_backup_or_invalid_ledger_blocks_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        fs::create_dir_all(paths.cuemesh_home.join("data")).unwrap();
+        fs::write(paths.cuemesh_home.join("data/cuemesh.db"), b"original").unwrap();
+        fs::write(root.path().join("backups"), b"blocked").unwrap();
+        let ledger = ledger_path(root.path());
+        assert!(run_startup_migrations(&paths, "0.2.0").error.is_some());
+        assert!(!ledger.exists());
+        assert!(!paths.cuemesh_home.join("workspace").exists());
+
+        fs::remove_file(root.path().join("backups")).unwrap();
+        fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        fs::write(&ledger, "{truncated").unwrap();
+        assert!(run_startup_migrations(&paths, "0.2.0").error.is_some());
+        assert_eq!(fs::read_to_string(ledger).unwrap(), "{truncated");
+        assert!(!root.path().join("backups").exists());
+    }
+
+    fn fixture(root: &Path) -> MigrationRuntimePaths {
+        MigrationRuntimePaths {
+            dcc_buddy_home: root.into(),
+            cuemesh_home: root.join("cuemesh"),
+            legacy_cuemesh_home: None,
+            user_bin_dir: None,
+            bundled_bin_dir: None,
+            sidecar_pins_json: None,
+        }
+    }
+
+    #[test]
+    fn interrupted_upgrade_reuses_original_backup_and_resumes_at_failed_step() {
+        let root = tempfile::tempdir().unwrap();
+        let mut paths = fixture(root.path());
+        paths.user_bin_dir = Some(root.path().to_owned());
+        paths.sidecar_pins_json = Some("invalid pins".into());
+        fs::write(root.path().join("settings.json"), b"original").unwrap();
+        let first = run_startup_migrations(&paths, "0.2.0");
+        assert!(first.error.is_some());
+        assert_eq!(first.current_schema_version, 1);
+        let snapshot = PathBuf::from(first.backup_dir.unwrap());
+        assert_eq!(
+            fs::read(snapshot.join("settings.json")).unwrap(),
+            b"original"
+        );
+        assert!(run_startup_migrations(&paths, "0.1.9").downgrade_detected);
+        paths.sidecar_pins_json = None;
+        let resumed = run_startup_migrations(&paths, "0.2.0");
+        assert_eq!(resumed.steps_applied[0].id, 2);
+        assert_eq!(resumed.backup_dir.as_deref(), snapshot.to_str());
+        let ledger = ledger_path(root.path());
+        let before = fs::read(&ledger).unwrap();
+        assert!(run_startup_migrations(&paths, "0.1.9").downgrade_detected);
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+        assert!(run_startup_migrations(&paths, "0.2.0")
+            .steps_applied
+            .is_empty());
+        assert_eq!(fs::read(ledger).unwrap(), before);
+    }
+
+    #[test]
+    fn imports_legacy_wal_without_modifying_the_source_and_recovers_windows_checkpoint() {
+        let root = tempfile::tempdir().unwrap();
+        let mut paths = fixture(root.path());
+        let legacy = root.path().join("legacy");
+        fs::create_dir_all(legacy.join("data")).unwrap();
+        let source = rusqlite::Connection::open(legacy.join("data/cuemesh.db")).unwrap();
+        source
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE prefs(v); INSERT INTO prefs VALUES(42);",
+            )
+            .unwrap();
+        paths.legacy_cuemesh_home = Some(legacy);
+        let report = run_startup_migrations(&paths, "0.2.0");
+        report.ensure_ready().unwrap();
+        let imported =
+            rusqlite::Connection::open(paths.cuemesh_home.join("data/cuemesh.db")).unwrap();
+        for db in [&source, &imported] {
+            assert_eq!(
+                db.query_row("SELECT v FROM prefs", [], |row| row.get::<_, i32>(0))
+                    .unwrap(),
+                42
+            );
+        }
+        let ledger = ledger_path(root.path());
+        let temp = ledger.with_extension("json.tmp");
+        fs::rename(&ledger, &temp).unwrap();
+        assert!(run_startup_migrations(&paths, "0.1.8")
+            .ensure_ready()
+            .is_err());
+        assert!(temp.is_file());
+        let recovered = run_startup_migrations(&paths, "0.2.0");
+        recovered.ensure_ready().unwrap();
+        assert!(recovered.steps_applied.is_empty());
+        assert_eq!(recovered.backup_dir, report.backup_dir);
+        assert!(ledger.is_file());
+    }
+
+    #[test]
+    fn failed_copy_or_checkpoint_never_marks_data_ready() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        fs::create_dir_all(paths.cuemesh_home.join("data")).unwrap();
+        fs::write(
+            paths.cuemesh_home.join("data/cuemesh.db"),
+            b"not a database",
+        )
+        .unwrap();
+        assert!(run_startup_migrations(&paths, "0.2.0")
+            .ensure_ready()
+            .is_err());
+        assert!(!ledger_path(root.path()).exists());
+        assert_eq!(
+            fs::read_dir(root.path().join("backups")).unwrap().count(),
+            0
+        );
+        fs::remove_file(paths.cuemesh_home.join("data/cuemesh.db")).unwrap();
+        fs::write(root.path().join(LEDGER_REL_DIR), b"blocked").unwrap();
+        assert!(run_startup_migrations(&paths, "0.2.0")
+            .ensure_ready()
+            .is_err());
+        assert!(!paths.cuemesh_home.join("workspace").exists());
+    }
+
+    #[test]
+    fn migration_preserves_unowned_files() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        for file in ["data/customer.json.tmp", "web-ui/user.html"] {
+            let path = paths.cuemesh_home.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"user").unwrap();
+        }
+        assert!(run_startup_migrations(&paths, "0.2.0").error.is_none());
+        for file in ["data/customer.json.tmp", "web-ui/user.html"] {
+            assert_eq!(fs::read(paths.cuemesh_home.join(file)).unwrap(), b"user");
+        }
+    }
+
+    #[test]
+    fn profile_ownership_covers_shared_desktop_or_cuemesh_paths_until_release() {
+        let root = tempfile::tempdir().unwrap();
+        let first = fixture(root.path());
+        let (lease, _) = open_profile(&first, "0.2.0").unwrap();
+        let before = fs::read(ledger_path(root.path())).unwrap();
+        assert!(open_profile(&first, "0.3.0").is_err());
+        let mut second = fixture(&root.path().join("other"));
+        second.cuemesh_home.clone_from(&first.cuemesh_home);
+        assert!(open_profile(&second, "0.3.0").is_err());
+        assert_eq!(fs::read(ledger_path(root.path())).unwrap(), before);
+        assert!(!ledger_path(&second.dcc_buddy_home).exists());
+        drop(lease);
+        assert!(open_profile(&first, "0.2.0").is_ok());
+    }
+
+    #[test]
+    fn portable_wal_snapshot_is_distinct_from_the_embedded_database() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        fs::create_dir_all(&paths.cuemesh_home).unwrap();
+        let portable = rusqlite::Connection::open(paths.cuemesh_home.join("cue.db")).unwrap();
+        portable.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE sessions(id); INSERT INTO sessions VALUES(77);").unwrap();
+        let (_, report) = open_profile(&paths, "0.1.14").unwrap();
+        assert!(!report.is_first_install);
+        let backup = PathBuf::from(report.backup_dir.unwrap()).join("cuemesh-data");
+        let db = rusqlite::Connection::open_with_flags(
+            backup.join("cue.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            db.query_row("SELECT id FROM sessions", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            77
+        );
+        assert!(!paths.cuemesh_home.join("data/cuemesh.db").exists());
+        fs::copy(
+            backup.join("cue.db"),
+            paths.cuemesh_home.join("data/cuemesh.db"),
+        )
+        .unwrap();
+        let (_, next) = open_profile(&paths, "0.2.0").unwrap();
+        let backup = PathBuf::from(next.backup_dir.unwrap()).join("cuemesh-data");
+        assert!(backup.join("cue.db").is_file());
+        assert!(backup.join("cuemesh.db").is_file());
+    }
+
+    #[test]
+    fn rotation_recognizes_encoded_builds_and_preserves_unrelated_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let name = sanitize_version_token("0.2.0+build.13");
+        let old = root
+            .path()
+            .join(format!("{PRE_UPGRADE_PREFIX}0.1.0-to-{name}-1"));
+        let recent = root
+            .path()
+            .join(format!("{PRE_UPGRADE_PREFIX}{name}-to-0.3.0-2"));
+        let custom = root
+            .path()
+            .join(format!("{PRE_UPGRADE_PREFIX}my-notes-to-0.3.0-1"));
+        for dir in [&old, &recent, &custom] {
+            fs::create_dir(dir).unwrap();
+        }
+        prune_old_pre_upgrade_backups(root.path(), 1, None);
+        assert!(!old.exists());
+        assert!(recent.exists() && custom.exists());
+    }
+
+    #[test]
+    fn prerelease_upgrades_use_semver_for_completed_and_interrupted_launches() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        run_startup_migrations(&paths, "0.2.0-rc.9")
+            .ensure_ready()
+            .unwrap();
+        run_startup_migrations(&paths, "0.2.0-rc.10")
+            .ensure_ready()
+            .unwrap();
+        let path = ledger_path(root.path());
+        let before = fs::read(&path).unwrap();
+        assert!(run_startup_migrations(&paths, "0.2.0-rc.9").downgrade_detected);
+        run_startup_migrations(&paths, "0.2.0-rc.10+rebuild")
+            .ensure_ready()
+            .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        let mut ledger: StateLedger = serde_json::from_slice(&before).unwrap();
+        ledger.last_app_version = "0.2.0-rc.8".into();
+        ledger.pending_app_version = Some("0.2.0-rc.10".into());
+        write_json_atomic(&path, &ledger).unwrap();
+        assert!(run_startup_migrations(&paths, "0.2.0-rc.9").downgrade_detected);
+        run_startup_migrations(&paths, "0.2.0")
+            .ensure_ready()
+            .unwrap();
+        let ordered = [
+            "alpha",
+            "alpha.1",
+            "alpha.10",
+            "alpha.100000000000000000000",
+            "alpha.beta",
+            "beta",
+            "rc.1",
+        ];
+        for pair in ordered.windows(2) {
+            let parse = |id| SimpleSemver::parse(&format!("1.0.0-{id}")).unwrap();
+            assert!(parse(pair[0]) < parse(pair[1]));
+        }
+    }
+
+    #[test]
+    fn upgrade_downgrade_and_reopen_preserve_new_sessions_and_settings() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        let data = paths.cuemesh_home.join("data");
+        fs::create_dir_all(&data).unwrap();
+        let db_path = data.join("cuemesh.db");
+        let settings = root.path().join("settings.json");
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch("CREATE TABLE sessions(id TEXT); INSERT INTO sessions VALUES('old');")
+            .unwrap();
+        drop(db);
+        fs::write(&settings, r#"{"value":"old"}"#).unwrap();
+        let upgraded = run_startup_migrations(&paths, "0.2.0");
+        upgraded.ensure_ready().unwrap();
+        let backup = PathBuf::from(upgraded.backup_dir.unwrap());
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute("INSERT INTO sessions VALUES('new')", [])
+            .unwrap();
+        drop(db);
+        fs::write(&settings, r#"{"value":"new"}"#).unwrap();
+        let ledger = ledger_path(root.path());
+        let before = fs::read(&ledger).unwrap();
+        let db_before = fs::read(&db_path).unwrap();
+        let older = run_startup_migrations(&paths, "0.1.10");
+        assert_eq!(older.previous_schema_version, CURRENT_DISK_SCHEMA_VERSION);
+        assert!(older.downgrade_detected && older.ensure_ready().is_err());
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+        assert_eq!(fs::read(&db_path).unwrap(), db_before);
+        let reopened = run_startup_migrations(&paths, "0.2.0");
+        reopened.ensure_ready().unwrap();
+        assert!(reopened.steps_applied.is_empty());
+        assert_eq!(fs::read(ledger).unwrap(), before);
+        assert_eq!(fs::read_to_string(&settings).unwrap(), r#"{"value":"new"}"#);
+        assert_eq!(
+            fs::read_to_string(backup.join("settings.json")).unwrap(),
+            r#"{"value":"old"}"#
+        );
+        for (path, expected) in [(db_path, 2), (backup.join("cuemesh-data/cuemesh.db"), 1)] {
+            let db = rusqlite::Connection::open_with_flags(
+                path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            assert_eq!(
+                db.query_row("SELECT COUNT(*) FROM sessions", [], |row| row
+                    .get::<_, i32>(0))
+                    .unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn windows_installers_and_the_updater_disallow_in_place_downgrades() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["bundle"]["windows"]["allowDowngrades"], false);
+        assert_ne!(config["plugins"]["updater"]["allowDowngrades"], true);
+    }
+
+    #[test]
     fn downgrade_guard_preserves_newer_ledger_without_mutating_state() {
         let root = temp_root("downgrade-guard");
         let dcc_home = root.join("dcc-buddy");
@@ -946,10 +1312,11 @@ mod tests {
 
         let future_ledger = StateLedger {
             schema_version: CURRENT_DISK_SCHEMA_VERSION + 10,
-            last_app_version: "0.9.0".to_string(),
+            last_app_version: "0.2.0".to_string(),
             first_installed_version: "0.1.0".to_string(),
             last_migrated_at_ms: 12345,
             last_backup_dir: None,
+            pending_app_version: None,
             applied_migrations: Vec::new(),
         };
         write_json_atomic(&ledger_path(&dcc_home), &future_ledger).unwrap();
@@ -965,6 +1332,7 @@ mod tests {
 
         let report = run_startup_migrations(&paths, "0.2.0");
         assert!(report.downgrade_detected);
+        assert!(report.ensure_ready().is_err());
         assert!(report.steps_applied.is_empty());
         assert!(!report.warnings.is_empty());
 
@@ -972,7 +1340,7 @@ mod tests {
         let persisted: StateLedger =
             serde_json::from_slice(&fs::read(ledger_path(&dcc_home)).unwrap()).unwrap();
         assert_eq!(persisted.schema_version, CURRENT_DISK_SCHEMA_VERSION + 10);
-        assert_eq!(persisted.last_app_version, "0.9.0");
+        assert_eq!(persisted.last_app_version, "0.2.0");
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1030,14 +1398,16 @@ mod tests {
             )
             .unwrap();
         }
-        prune_old_pre_upgrade_backups(&backups, MAX_PRE_UPGRADE_BACKUPS);
+        let active = backups.join(format!("{PRE_UPGRADE_PREFIX}0.1.1-to-0.2.0-1001"));
+        prune_old_pre_upgrade_backups(&backups, MAX_PRE_UPGRADE_BACKUPS, Some(&active));
         let remaining: Vec<String> = fs::read_dir(&backups)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
         assert_eq!(remaining.len(), MAX_PRE_UPGRADE_BACKUPS);
-        assert!(!remaining.iter().any(|n| n.ends_with("-1001")));
+        assert!(active.is_dir());
+        assert!(!remaining.iter().any(|n| n.ends_with("-1002")));
         assert!(!remaining.iter().any(|n| n.ends_with("-1003")));
         assert!(remaining.iter().any(|n| n.ends_with("-1008")));
 
