@@ -49,22 +49,17 @@ fn previous_release(releases: &[Release]) -> Option<&Release> {
         .filter_map(|release| Some((release.version()?, release)))
         .collect();
     stable.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-    // Do not bypass an existing but malformed or partially uploaded manifest.
+    // A complete newest release is the safest candidate when the latest endpoint
+    // is temporarily missing. Only an incomplete newest release needs fallback.
     let (_, newest) = stable.first()?;
-    if newest
-        .assets
-        .iter()
-        .any(|asset| asset.name == "latest.json")
-    {
-        return None;
+    if newest.has_asset("latest.json") {
+        return Some(newest);
     }
-    let (_, candidate) = stable.into_iter().skip(1).find(|(_, release)| {
-        release
-            .assets
-            .iter()
-            .any(|asset| asset.name == "latest.json")
-    })?;
-    candidate.has_asset("latest.json").then_some(candidate)
+    stable
+        .into_iter()
+        .skip(1)
+        .find(|(_, release)| release.has_asset("latest.json"))
+        .map(|(_, release)| release)
 }
 
 fn stable_version(value: &serde_json::Value) -> Result<&str, String> {
@@ -215,6 +210,20 @@ mod tests {
             state: "new".into(),
             size: 0,
         });
-        assert!(previous_release(&releases).is_none());
+        assert_eq!(previous_release(&releases).unwrap().tag_name, "v0.1.12");
+
+        releases[5].assets.push(Asset {
+            name: "latest.json".into(),
+            state: "new".into(),
+            size: 1,
+        });
+        assert_eq!(previous_release(&releases).unwrap().tag_name, "v0.1.12");
+
+        releases[4].assets = vec![Asset {
+            name: "latest.json".into(),
+            state: "uploaded".into(),
+            size: 1,
+        }];
+        assert_eq!(previous_release(&releases).unwrap().tag_name, "v0.1.14");
     }
 }
