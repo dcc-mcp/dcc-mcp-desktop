@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::Wry;
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 use crate::agent_workspace::{self, AgentChatRequest, AgentProfile, AgentSessionManager};
 use crate::provisioner::{agents, dcc_bridges, marketplace};
@@ -11,6 +11,27 @@ use crate::sidecar::{
     self, BuddySidecarManager, BuddySidecarStatus, SidecarLog, SidecarManager, SidecarStatus,
 };
 use crate::tray;
+
+/// Only the main workbench can publish display defaults. Native Assistant
+/// panels cannot invoke this command or modify their execution permissions.
+#[tauri::command]
+pub async fn sync_assistant_preferences(
+    webview: tauri::Webview,
+    preferences: serde_json::Value,
+) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Assistant defaults belong to the main workbench".into());
+    }
+    #[cfg(windows)]
+    {
+        dcc_mcp_desktop::embedded_assistant::preferences::publish(preferences).await
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = preferences;
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct GatewayRuntimeStatus {
@@ -148,6 +169,17 @@ pub async fn query_buddy_snapshot(
 }
 
 #[tauri::command]
+pub async fn emit_buddy_daemon_event(
+    manager: State<'_, Arc<BuddySidecarManager<Wry>>>,
+    event: agent_buddy_protocol::BuddyEvent,
+) -> Result<bool, String> {
+    let manager = Arc::clone(manager.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.emit_daemon_event(event))
+        .await
+        .map_err(|error| format!("Buddy event emit failed to join: {error}"))?
+}
+
+#[tauri::command]
 pub fn get_gateway_logs(manager: State<'_, Arc<SidecarManager<Wry>>>) -> Vec<SidecarLog> {
     manager.logs()
 }
@@ -207,6 +239,18 @@ pub fn register_gateway_profile(
     let profile_path = dcc_mcp_sdk::control_plane::default_profile_path();
     dcc_mcp_sdk::control_plane::register_profile(&profile_path, name, base_url)
         .map_err(|error| error.to_string())
+}
+
+pub(crate) fn active_gateway_endpoint<R: Runtime>(app: &AppHandle<R>) -> Result<String, String> {
+    let args = sidecar::GatewayArguments::for_app(app)?;
+    let local_url = format!("http://{}:{}", args.host, args.port);
+    let profile_path = dcc_mcp_sdk::control_plane::default_profile_path();
+    let store = dcc_mcp_sdk::control_plane::GatewayProfileStore::load(&profile_path)
+        .map_err(|error| format!("failed to load gateway profiles: {error}"))?;
+    let target = store
+        .resolve(None, None)
+        .map_err(|error| format!("failed to resolve active gateway profile: {error}"))?;
+    Ok(target.endpoint_or_default(&local_url).base_url)
 }
 
 pub(crate) fn control_plane_for<R: Runtime>(
@@ -483,6 +527,193 @@ pub async fn get_component_versions(
     app: AppHandle<Wry>,
 ) -> Vec<crate::runtime_update::ComponentVersionStatus> {
     crate::runtime_update::component_versions(&app).await
+}
+
+/// Return the declarative local voice runtime manifest as JSON for the UI.
+#[tauri::command]
+pub fn get_voice_runtime_manifest() -> Result<serde_json::Value, String> {
+    let manifest = crate::voice_runtime::load_manifest()?;
+    serde_json::to_value(manifest).map_err(|e| format!("failed to serialize manifest: {e}"))
+}
+
+/// Install the local voice runtime for the current platform into the app data
+/// directory. Downloading and disk I/O run on a blocking thread so the main and
+/// WebView event loops are never stalled. Concurrent installs are serialized by
+/// the installer; a failure leaves the previous runtime intact and a model step
+/// failure is reported in the result rather than aborting a successful install.
+#[tauri::command]
+pub async fn install_local_voice_runtime(
+    app: AppHandle<Wry>,
+    variant_id: Option<String>,
+    install_model: Option<String>,
+) -> Result<crate::voice_runtime::InstallVoiceRuntimeReport, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::voice_runtime::install_local(&base, variant_id.as_deref(), install_model.as_deref())
+    })
+    .await
+    .map_err(|e| format!("voice runtime install task failed to join: {e}"))?
+}
+
+/// Return manifest metadata, installation state, enablement, and bridge health for Settings (#99).
+#[tauri::command]
+pub async fn get_local_voice_status(
+    app: AppHandle<Wry>,
+) -> Result<crate::voice_runtime::LocalVoiceStatusSnapshot, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    tauri::async_runtime::spawn_blocking(move || crate::voice_runtime::inspect_local_status(&base))
+        .await
+        .map_err(|e| format!("local voice status task failed to join: {e}"))?
+}
+
+/// Enable or disable managed local voice transcription; starts or stops the bridge supervisor.
+#[tauri::command]
+pub async fn set_local_voice_enabled(
+    app: AppHandle<Wry>,
+    enabled: bool,
+    model_id: Option<String>,
+) -> Result<crate::voice_runtime::LocalVoiceStatusSnapshot, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    tauri::async_runtime::spawn_blocking(move || {
+        let state_path = crate::voice_runtime::state_file_path(&base);
+        let mut persisted =
+            dcc_mcp_desktop::voice_bridge::VoiceBridgePersistedState::load(&state_path);
+        if enabled {
+            let (primary, fallback, model, variant) =
+                crate::voice_runtime::resolve_installed_paths(&base, model_id.as_deref())?;
+            let status_before = crate::voice_runtime::inspect_local_status(&base)?;
+            persisted.enabled = true;
+            persisted.installed_version = Some(status_before.runtime_version);
+            if let Some(m) = model_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or(status_before.selected_model.as_deref())
+            {
+                persisted.selected_model = Some(m.to_owned());
+            }
+            persisted.save(&state_path)?;
+            if let Err(err) = dcc_mcp_desktop::voice_bridge::VoiceBridgeSupervisor::shared()
+                .ensure_started(&primary, fallback.as_deref(), &model, &state_path, &variant)
+            {
+                persisted.enabled = false;
+                let _ = persisted.save(&state_path);
+                return Err(err);
+            }
+        } else {
+            persisted.enabled = false;
+            persisted.save(&state_path)?;
+            dcc_mcp_desktop::voice_bridge::VoiceBridgeSupervisor::shared().stop();
+        }
+        crate::voice_runtime::inspect_local_status(&base)
+    })
+    .await
+    .map_err(|e| format!("set_local_voice_enabled failed to join: {e}"))?
+}
+
+/// Stop the bridge and remove installed local voice runtime & models cleanly.
+#[tauri::command]
+pub async fn remove_local_voice_runtime(
+    app: AppHandle<Wry>,
+) -> Result<crate::voice_runtime::LocalVoiceStatusSnapshot, String> {
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::voice_runtime::remove_local_install(&base)?;
+        crate::voice_runtime::inspect_local_status(&base)
+    })
+    .await
+    .map_err(|e| format!("remove_local_voice_runtime failed to join: {e}"))?
+}
+
+/// Transcribe base64-encoded PCM WAV audio through the authenticated loopback voice bridge.
+#[tauri::command]
+pub async fn transcribe_local_voice(
+    app: AppHandle<Wry>,
+    audio_base64: String,
+    language: Option<String>,
+) -> Result<dcc_mcp_desktop::voice_bridge::BridgeTranscribeResponse, String> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let wav_bytes = STANDARD
+        .decode(audio_base64.trim())
+        .map_err(|e| format!("invalid base64 audio payload: {e}"))?;
+    let base = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("failed to resolve app data dir: {e}"))?
+        .join("voice-runtimes");
+    tauri::async_runtime::spawn_blocking(move || {
+        let state_path = crate::voice_runtime::state_file_path(&base);
+        let persisted = dcc_mcp_desktop::voice_bridge::VoiceBridgePersistedState::load(&state_path);
+        if !persisted.enabled {
+            return Err("local voice dictation is disabled".to_owned());
+        }
+        let (primary, fallback, model, variant) = crate::voice_runtime::resolve_installed_paths(
+            &base,
+            persisted.selected_model.as_deref(),
+        )?;
+        let supervisor = dcc_mcp_desktop::voice_bridge::VoiceBridgeSupervisor::shared();
+        supervisor.ensure_started(&primary, fallback.as_deref(), &model, &state_path, &variant)?;
+        supervisor.transcribe_wav(wav_bytes, language.as_deref())
+    })
+    .await
+    .map_err(|e| format!("transcribe_local_voice failed to join: {e}"))?
+}
+
+#[tauri::command]
+pub async fn check_ecosystem_updates(
+    app: AppHandle<Wry>,
+    channel: Option<String>,
+) -> crate::runtime_update::EcosystemUpdateCheckReport {
+    crate::runtime_update::check_ecosystem_updates(&app, channel).await
+}
+
+#[tauri::command]
+pub async fn upgrade_ecosystem_component(
+    app: AppHandle<Wry>,
+    component_id: String,
+    channel: Option<String>,
+) -> crate::runtime_update::ComponentUpgradeReport {
+    crate::runtime_update::upgrade_ecosystem_component(&app, &component_id, channel).await
+}
+
+/// Return durable delegated and read-only cross-host handoff records (persisted across restarts).
+#[tauri::command]
+pub fn list_durable_handoffs(
+    session_id: Option<String>,
+    include_cross_host: Option<bool>,
+    limit: Option<usize>,
+) -> Result<Vec<dcc_mcp_desktop::handoff_ledger::DurableHandoffRecord>, String> {
+    let ledger = dcc_mcp_desktop::handoff_ledger::shared_ledger()?;
+    ledger.list(
+        session_id.as_deref(),
+        include_cross_host.unwrap_or(true),
+        limit.unwrap_or(40),
+    )
+}
+
+/// Persist or update a delegated subagent handoff record in the durable ledger.
+#[tauri::command]
+pub fn upsert_delegated_handoff(
+    input: dcc_mcp_desktop::handoff_ledger::UpsertDelegatedHandoffInput,
+) -> Result<dcc_mcp_desktop::handoff_ledger::DurableHandoffRecord, String> {
+    let ledger = dcc_mcp_desktop::handoff_ledger::shared_ledger()?;
+    ledger.upsert_delegated(input)
 }
 
 #[cfg(test)]

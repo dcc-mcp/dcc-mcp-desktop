@@ -1,0 +1,144 @@
+import { afterEach, expect, it, vi } from 'vitest';
+
+const { invoke, emit, loadRenderer, loadWorkbench, render } = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  emit: vi.fn(),
+  loadRenderer: vi.fn(),
+  loadWorkbench: vi.fn(),
+  render: vi.fn(),
+}));
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke }));
+vi.mock('@tauri-apps/api/event', () => ({ emit }));
+vi.mock('./styles/tokens.css', () => ({}));
+
+afterEach(() => {
+  vi.doUnmock('react-dom/client');
+  vi.doUnmock('./windows/main/MainWorkbench');
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+  vi.resetModules();
+});
+
+function stubDesktop(search = '', locale = 'en-US') {
+  vi.doMock('./windows/main/MainWorkbench', async () => {
+    const { resolveCueMeshOrigin } = await import('./platform/platformAdapter');
+    loadWorkbench(resolveCueMeshOrigin());
+    return { default: () => null };
+  });
+  vi.doMock('react-dom/client', () => {
+    loadRenderer();
+    return { createRoot: () => ({ render }) };
+  });
+  emit.mockResolvedValue(undefined);
+  const label = { textContent: '' };
+  const dots = { hidden: true };
+  const status = { textContent: '' };
+  const elements = { root: {}, 'desktop-startup': status, 'desktop-startup-label': label, 'desktop-startup-dots': dots };
+  const events = new EventTarget();
+  vi.stubGlobal('localStorage', { getItem: () => locale });
+  vi.stubGlobal('window', {
+    __TAURI_INTERNALS__: {},
+    location: { search, pathname: '/' },
+    localStorage: { getItem: () => null },
+  });
+  vi.stubGlobal('document', {
+    documentElement: { dataset: {} },
+    hidden: true,
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
+    getElementById: (id: string) => elements[id],
+  });
+  function setHidden(hidden: boolean) {
+    Object.assign(document, { hidden });
+    events.dispatchEvent(new Event('visibilitychange'));
+  }
+  return { label, dots, status, setHidden };
+}
+
+it('loads the renderer during origin lookup, then reports only the actual workspace commit', async () => {
+  const { label, dots, setHidden } = stubDesktop('', 'zh-CN');
+  let resolveOrigin!: (origin: string) => void;
+  const origin = new Promise<string>((resolve) => { resolveOrigin = resolve; });
+  invoke.mockReturnValueOnce(origin).mockResolvedValue(undefined);
+
+  await import('./main');
+  await vi.dynamicImportSettled();
+  expect(invoke).toHaveBeenCalledWith('get_local_cuemesh_origin');
+  expect(loadRenderer).toHaveBeenCalledOnce();
+  expect(label.textContent).toBe('正在等待本地 CueMesh 服务');
+  expect(dots.hidden).toBe(true);
+  setHidden(false);
+  expect(dots.hidden).toBe(false);
+  setHidden(true);
+  expect(dots.hidden).toBe(true);
+  expect(loadWorkbench).not.toHaveBeenCalled();
+  expect(render).not.toHaveBeenCalled();
+
+  resolveOrigin('http://127.0.0.1:19787');
+  await vi.dynamicImportSettled();
+  expect(label.textContent).toBe('正在打开工作区');
+  expect(loadWorkbench).toHaveBeenCalledWith('http://127.0.0.1:19787');
+  expect(render).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledTimes(1);
+  const { onCommit } = render.mock.calls[0][0].props;
+  let accept!: () => void;
+  invoke.mockReturnValueOnce(new Promise<void>((resolve) => { accept = resolve; }));
+  onCommit();
+  onCommit();
+  setHidden(false);
+  expect(dots.hidden).toBe(true);
+  expect(invoke).toHaveBeenCalledTimes(2);
+  const [command, { timing }] = invoke.mock.calls[1];
+  expect(command).toBe('complete_startup');
+  expect(timing.entryMs).toBeLessThanOrEqual(timing.originMs);
+  expect(timing.originMs).toBeLessThanOrEqual(timing.renderMs);
+  expect(timing.renderMs).toBeLessThanOrEqual(timing.commitMs);
+  const ready = expect.objectContaining({ stage: 'ready' });
+  expect(emit).not.toHaveBeenCalledWith('startup-progress', ready);
+  accept();
+  await Promise.resolve();
+  expect(emit).toHaveBeenCalledWith('startup-progress', ready);
+});
+
+it('never signals main window readiness from the pet entry', async () => {
+  stubDesktop('?window=pet');
+  vi.doMock('./windows/pet/PetApp', () => ({ default: () => null }));
+  try {
+    await import('./main');
+    await vi.dynamicImportSettled();
+    expect(render).toHaveBeenCalledOnce();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+  } finally {
+    vi.doUnmock('./windows/pet/PetApp');
+  }
+});
+
+it('reveals a startup error without claiming that the workspace committed', async () => {
+  const { status } = stubDesktop('?workbench=gateway');
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.doMock('./windows/main/DesktopApp', () => { throw new Error('module unavailable'); });
+  invoke.mockResolvedValue('http://127.0.0.1:19787');
+  try {
+    await import('./main');
+    await vi.dynamicImportSettled();
+    expect(status.textContent).toContain('Startup failed');
+    expect(invoke).toHaveBeenCalledWith('complete_startup', { failed: true });
+    expect(emit).not.toHaveBeenCalledWith('startup-progress', expect.objectContaining({ stage: 'ready' }));
+  } finally {
+    vi.doUnmock('./windows/main/DesktopApp');
+  }
+});
+
+it('continues with the existing fallback after an origin timeout without reporting success', async () => {
+  const { label } = stubDesktop();
+  invoke.mockRejectedValueOnce(new Error('timeout'));
+  await import('./main');
+  await vi.dynamicImportSettled();
+  expect(label.textContent).toBe('Opening workspace');
+  expect(loadWorkbench).toHaveBeenCalledWith('http://127.0.0.1:7474');
+  expect(render).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledTimes(1);
+});

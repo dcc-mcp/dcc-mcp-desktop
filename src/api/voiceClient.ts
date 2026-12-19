@@ -1,4 +1,6 @@
 import { getLocaleMeta } from '../i18n';
+import { isLocalVoiceReady, transcribeBlobViaLocalVoice } from './localVoiceClient';
+import { applyDccVoiceGlossary, loadCustomGlossaryTerms } from '../lib/voiceGlossary';
 import type { UiLocale, VoiceEngineId } from '../types/workbench';
 
 interface SpeechRecognitionAlternativeLike {
@@ -48,16 +50,99 @@ export interface DictationSession {
   stop: () => Promise<void>;
 }
 
+export interface DictationFinalMeta {
+  provider: string;
+  source: 'local_voice' | 'cloud_stt' | 'web_speech';
+  locale: UiLocale;
+}
+
 export async function startVoiceDictation(options: {
   engine: VoiceEngineId;
   locale: UiLocale;
   openAiApiKey?: string;
   instanceHint: string;
   onPartial: (text: string) => void;
-  onFinal: (text: string) => void;
+  onFinal: (text: string, meta?: DictationFinalMeta) => void;
   onStatus?: (msg: string) => void;
 }): Promise<DictationSession> {
   const { engine, locale, openAiApiKey, onPartial, onFinal, onStatus } = options;
+
+  // Path 0: Managed local offline voice bridge (#98 / #99) when installed, enabled, and healthy.
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.mediaDevices?.getUserMedia &&
+    (await isLocalVoiceReady().catch(() => false))
+  ) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks: BlobPart[] = [];
+      const recorder = new MediaRecorder(stream);
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) chunks.push(ev.data);
+      };
+      recorder.start();
+      onStatus?.('Local Voice (whisper.cpp offline) recording…');
+
+      return {
+        stop: async () => {
+          await new Promise<void>((resolve) => {
+            recorder.onstop = () => resolve();
+            if (recorder.state !== 'inactive') recorder.stop();
+            else resolve();
+          });
+          stream.getTracks().forEach((t) => t.stop());
+
+          const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+          try {
+            const localRes = await transcribeBlobViaLocalVoice(blob, localeToBcp47(locale));
+            if (localRes.text.trim()) {
+              onFinal(localRes.text.trim(), {
+                provider: localRes.provider,
+                source: 'local_voice',
+                locale,
+              });
+              return;
+            }
+            if (localRes.filteredSilence) {
+              onStatus?.('No speech detected.');
+              onFinal('', { provider: localRes.provider, source: 'local_voice', locale });
+              return;
+            }
+          } catch (err) {
+            onStatus?.(
+              `Local voice bridge unavailable (${err instanceof Error ? err.message : String(err)}); falling back.`,
+            );
+          }
+          // Runtime fallback to OpenAI cloud transcription if configured so recorded audio is not lost.
+          if (openAiApiKey && openAiApiKey.trim().length > 12) {
+            const form = new FormData();
+            form.append('file', blob, 'dictation.webm');
+            form.append('model', 'gpt-4o-mini-transcribe');
+            form.append('prompt', DCC_VOCAB_PROMPT);
+            try {
+              const resp = await fetch('https://api.openai.com/v1/audio/transcriptions', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${openAiApiKey.trim()}` },
+                body: form,
+              });
+              if (resp.ok) {
+                const json = (await resp.json()) as { text?: string };
+                if (json.text?.trim()) {
+                  const normalized = applyDccVoiceGlossary(json.text.trim(), loadCustomGlossaryTerms()).text;
+                  onFinal(normalized, { provider: 'codex-openai', source: 'cloud_stt', locale });
+                  return;
+                }
+              }
+            } catch {
+              // Fall through cleanly without dropping partial input.
+            }
+          }
+        },
+      };
+    } catch {
+      // Microphone or MediaRecorder unavailable; fall through cleanly to cloud or Web Speech.
+    }
+  }
 
   // Path 1: Codex / OpenAI Audio Transcription (MediaRecorder -> /v1/audio/transcriptions) when API key is configured
   if (
@@ -106,7 +191,8 @@ export async function startVoiceDictation(options: {
             if (resp.ok) {
               const json = (await resp.json()) as { text?: string };
               if (json.text?.trim()) {
-                onFinal(json.text.trim());
+                const normalized = applyDccVoiceGlossary(json.text.trim(), loadCustomGlossaryTerms()).text;
+                onFinal(normalized, { provider: 'codex-openai', source: 'cloud_stt', locale });
                 return;
               }
             }

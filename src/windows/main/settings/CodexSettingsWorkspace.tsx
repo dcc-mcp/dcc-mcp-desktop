@@ -1,26 +1,51 @@
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { BUDDY_NAME } from '../../../lib/buddyIdentity';
+import { VOXY_SKINS } from '../../../types/workbench';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { cuaNavigation, CuaContentReady } from './cuaNavigation';
 import { useTranslation } from 'react-i18next';
 import {
+  Activity,
   AppWindow,
   ArrowLeft,
   Bug,
+  Copy,
   Download,
+  ExternalLink,
+  FolderLock,
+  FolderOpen,
   Globe,
+  HardDrive,
+  History,
+  KeyRound,
   LayoutTemplate,
   MessageSquareShare,
   MonitorCog,
+  Compass,
   Mic,
   Palette,
   Plug,
+  RotateCcw,
   Search,
   Smartphone,
   Sparkles,
+  TabletSmartphone,
+  Timer,
+  Workflow,
   X,
 } from 'lucide-react';
+import { openExternalUrl, pickProjectFolderNative } from '../../../api/workbenchCommands';
+import { exportTelemetryJson, getTelemetryPerfSnapshot, getTelemetrySummary } from '../../../lib/telemetryLogger';
 import { DesktopCloseBehaviorCard } from '../../../components/shell/DesktopExitPrompt';
-import { VoxyAvatar } from '../../../components/VoxyMascot';
+import { AssistantAvatar } from '../../../components/AssistantAvatar';
+import {
+  ChecklistProgressRing,
+  SettingsChecklistPage,
+  useDerivedChecklistMilestones,
+} from '../../../components/guidance/OnboardingChecklistCard';
+import { DESKTOP_OFFICIAL_DOWNLOAD_URL } from '../../../config/platformDownloads';
 import { getAvailableLocales } from '../../../i18n';
 import { detectPlatformCapabilities } from '../../../platform/platformAdapter';
+import { useGuidanceStore } from '../../../stores/useGuidanceStore';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import {
   CHAT_FONT_PRESETS,
@@ -31,6 +56,8 @@ import {
   skinLabel,
 } from '../HybridComposer';
 import { DesktopUpdateCard } from '../DesktopUpdateCard';
+import { ProactiveAgentSettingsCard } from '../../../components/guidance/ProactiveAgentSettingsCard';
+import { PortraitMotionControl } from './PortraitMotionControl';
 import { ConversationDisplayCard } from './ConversationDisplayCard';
 import { DccMcpBindingCard } from './DccMcpBindingCard';
 import { DevBridgeCard } from './DevBridgeCard';
@@ -40,24 +67,61 @@ import { MagpieMcpCard } from './MagpieMcpCard';
 import { MobileHttpAccessCard } from './MobileHttpAccessCard';
 import { RingtoneCard } from './RingtoneCard';
 import { VoiceModelsConfigCard } from './VoiceModelsConfigCard';
+import { LocalVoiceSetupCard } from './LocalVoiceSetupCard';
 import { WorkspaceModeSettingsCard } from './WorkspaceModeSettingsCard';
+import { HeadlessServiceHubCard } from './HeadlessServiceHubCard';
+import { CustomRuntimesPanel } from './CustomRuntimesPanel';
+import { StudioDiscoveryAndDeployCard } from './StudioDiscoveryAndDeployCard';
 
 const ComputerControlPage = lazy(() =>
   import('./ComputerControlSettings').then((m) => ({ default: m.ComputerControlPage })),
 );
+const BrowserSettingsPage = lazy(() =>
+  import('./BrowserSettings').then((m) => ({ default: m.BrowserSettingsPage })),
+);
+const ScriptAutomationSettingsPage = lazy(() =>
+  import('./ScriptAutomationSettings').then((m) => ({ default: m.ScriptAutomationSettings })),
+);
+const AssayUsageSettingsPage = lazy(() =>
+  import('./AssayUsageSettingsPage').then((m) => ({ default: m.AssayUsageSettingsPage })),
+);
+const ExternalSessionsSettingsPage = lazy(() =>
+  import('./ExternalSessionsSettingsPage').then((m) => ({
+    default: m.ExternalSessionsSettingsPage,
+  })),
+);
+const OrchestrationSettingsPage = lazy(() =>
+  import('./OrchestrationSettingsPage').then((m) => ({ default: m.OrchestrationSettingsPage })),
+);
+const AiAccountsSettingsPage = lazy(() =>
+  import('./AiAccountsSettingsPage').then((m) => ({ default: m.AiAccountsSettingsPage })),
+);
+const MobileEmulatorSettingsPage = lazy(() =>
+  import('./MobileEmulatorSettingsPage').then((m) => ({ default: m.MobileEmulatorSettingsPage })),
+);
+import { consumePendingSettingsTab } from '../CodeReviewPrView';
 
 export type CodexSettingsTabId =
   | 'general'
+  | 'usage'
   | 'appearance'
   | 'language'
   | 'voice'
+  | 'external-sessions'
+  | 'accounts'
+  | 'orchestration'
   | 'mobile'
   | 'channels'
+  | 'runtimes'
   | 'mcp'
   | 'computer'
+  | 'browser'
+  | 'automations'
+  | 'emulator'
   | 'updates'
   | 'window'
-  | 'debug';
+  | 'debug'
+  | 'checklist';
 
 interface SettingsNavItem {
   id: CodexSettingsTabId;
@@ -65,6 +129,7 @@ interface SettingsNavItem {
   desc: string;
   keywords: string;
   icon: typeof LayoutTemplate;
+  badge?: string;
 }
 
 interface SettingsNavGroup {
@@ -75,21 +140,28 @@ interface SettingsNavGroup {
 
 const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
   {
-    id: 'app',
-    title: '应用',
+    id: 'preferences',
+    title: '偏好设置',
     items: [
       {
         id: 'general',
         label: '模式与布局',
-        desc: '切换 Codex + Dots / Muse / GrokBot 工作台布局与对话展示密度',
-        keywords: 'mode layout codex muse grokbot sidebar reasoning display',
+        desc: '切换 研发工作台 / Muse / GrokBot 工作台布局与对话展示密度',
+        keywords: 'mode layout codex studio muse grokbot sidebar reasoning display',
         icon: LayoutTemplate,
+      },
+      {
+        id: 'usage',
+        label: '用量统计',
+        desc: '查看 Token 消耗、模型分布、PR 快捷动作与命令保护',
+        keywords: 'token usage cuemesh cost model heatmap stagecut pr hook guard',
+        icon: Activity,
       },
       {
         id: 'appearance',
         label: '外观与皮肤',
         desc: '深浅主题、画布亮度、对话皮肤、字体字重与官方桌面伴侣形象',
-        keywords: 'theme dark light brightness skin font typography voxy pet',
+        keywords: 'theme dark light brightness skin font typography voxy pet portrait motion animation 动效 アニメーション',
         icon: Palette,
       },
       {
@@ -109,9 +181,59 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     ],
   },
   {
-    id: 'integrations',
-    title: '连接与集成',
+    id: 'ai',
+    title: 'AI 能力',
     items: [
+      {
+        id: 'accounts',
+        label: 'AI 提供商账户',
+        desc: '自动识别 Windows 与 WSL 本地 AI 账户状态、配额进度与自动切换策略',
+        keywords: 'ai accounts provider quota wsl windows codex claude antigravity cuemesh grok deepseek',
+        icon: KeyRound,
+        badge: 'NEW',
+      },
+      {
+        id: 'orchestration',
+        label: '多智能体编排',
+        desc: '通过 CueMesh CLI 零 MCP 确认地协调多智能体工作树、交接上下文与后台终端',
+        keywords: 'orchestration cuemesh cli subagent worktree handoff nesting workers skill stub',
+        icon: Workflow,
+        badge: 'NEW',
+      },
+      {
+        id: 'runtimes',
+        label: '自定义运行时',
+        desc: '私有本地运行时注册中心、动态端口探活、双向 MCP 握手与追踪器接入',
+        keywords: 'custom runtime local codex desktop cli tracker fpt kitsu ayon multica handshake yaml',
+        icon: FolderLock,
+      },
+      {
+        id: 'mcp',
+        label: 'DCC-MCP 与插件',
+        desc: 'DCC-MCP 网关绑定策略、Magpie Artifact MCP 与本地插件生态',
+        keywords: 'mcp gateway dcc maya blender houdini unreal speedtree magpie plugin',
+        icon: Plug,
+      },
+      {
+        id: 'computer',
+        label: '电脑操控',
+        desc: '管理 Agent 可操作的桌面应用、浏览器扩展通道与始终允许的应用',
+        keywords: 'computer use control apps allowed browser extension chrome edge cua native messaging',
+        icon: MonitorCog,
+      },
+    ],
+  },
+  {
+    id: 'collab',
+    title: '协作与连接',
+    items: [
+      {
+        id: 'external-sessions',
+        label: '跨端会话',
+        desc: '浏览并原线续聊 Codex、Claude Code、Antigravity、CodeBuddy 与 WorkBuddy 会话',
+        keywords: 'external sessions codex claude antigravity codebuddy workbuddy resume 跨端对话 续聊 引用',
+        icon: History,
+      },
       {
         id: 'mobile',
         label: '手机扫码配对',
@@ -126,31 +248,45 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         keywords: 'wecom wechat feishu dingtalk webhook feed subscription bot',
         icon: MessageSquareShare,
       },
+    ],
+  },
+  {
+    id: 'workflow',
+    title: '工作流程',
+    items: [
       {
-        id: 'mcp',
-        label: 'DCC-MCP 与插件',
-        desc: 'DCC-MCP 网关绑定策略、Magpie Artifact MCP 与本地插件生态',
-        keywords: 'mcp gateway dcc maya blender houdini unreal magpie plugin',
-        icon: Plug,
+        id: 'automations',
+        label: '脚本自动化',
+        desc: '零 Token 脚本轮询任务、状态面板与事件路由（日志 / 通知 / Webhook / 唤醒 Agent）',
+        keywords: 'script automation watcher polling interval cron zero token webhook agent event',
+        icon: Timer,
       },
       {
-        id: 'computer',
-        label: '电脑操控',
-        desc: '管理 Agent 可操作的桌面应用、浏览器扩展通道与始终允许的应用',
-        keywords: 'computer use control apps allowed browser extension chrome edge cua native messaging',
-        icon: MonitorCog,
+        id: 'browser',
+        label: '浏览器',
+        desc: '内置浏览器的地址栏显示、浏览数据与持久化配置文件',
+        keywords: 'browser url address bar cookies cache clear data profile webview',
+        icon: Compass,
+      },
+      {
+        id: 'emulator',
+        label: '手机模拟器',
+        desc: '配置本地 Android SDK 与 CueMesh CLI 移动端模拟器操控技能',
+        keywords: 'mobile emulator android sdk adb cuemesh cli phone simulator',
+        icon: TabletSmartphone,
+        badge: 'NEW',
       },
     ],
   },
   {
     id: 'system',
-    title: '系统与高级',
+    title: '系统与远程',
     items: [
       {
         id: 'updates',
         label: '版本与更新',
-        desc: '桌面客户端签名更新与 DCC-MCP / CueMesh / CUA 生态组件版本管理',
-        keywords: 'update version upgrade stable nightly sidecar ecosystem',
+        desc: '桌面客户端签名更新、本版新功能亮点与官网下载入口',
+        keywords: 'update version upgrade stable nightly sidecar ecosystem whats new changelog download',
         icon: Download,
       },
       {
@@ -172,6 +308,8 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
 ];
 
 const ALL_NAV_ITEMS = SETTINGS_NAV_GROUPS.flatMap((g) => g.items);
+
+const VALID_TAB_IDS = new Set<string>([...ALL_NAV_ITEMS.map((i) => i.id), 'checklist']);
 
 /**
  * Codex-aligned two-column Settings workspace:
@@ -207,8 +345,35 @@ export function CodexSettingsWorkspace() {
     openStandalonePet,
   } = useWorkbenchStore();
 
-  const [activeTab, setActiveTab] = useState<CodexSettingsTabId>('general');
+  const [activeTab, setActiveTab] = useState<CodexSettingsTabId>(() => {
+    const pending = consumePendingSettingsTab();
+    if (cuaNavigation.initialTab) return cuaNavigation.initialTab;
+    if (pending === 'usage' || pending === 'external-sessions') return pending;
+    if (typeof window !== 'undefined') {
+      const qTab = new URLSearchParams(window.location.search).get('tab');
+      if (qTab === 'usage' || qTab === 'external-sessions') return qTab;
+    }
+    return 'general';
+  });
   const [searchQuery, setSearchQuery] = useState('');
+  const requestedSettingsTab = useGuidanceStore((s) => s.requestedSettingsTab);
+  const requestSettingsTab = useGuidanceStore((s) => s.requestSettingsTab);
+  useLayoutEffect(() => {
+    // Do not acknowledge a tab that the pending guided step will replace.
+    if (requestedSettingsTab && VALID_TAB_IDS.has(requestedSettingsTab) && requestedSettingsTab !== activeTab) return;
+    return cuaNavigation.commitTab(activeTab, setActiveTab);
+  }, [activeTab, requestedSettingsTab]);
+  const openWhatsNew = useGuidanceStore((s) => s.openWhatsNew);
+  const openWizard = useGuidanceStore((s) => s.openWizard);
+  const checklist = useDerivedChecklistMilestones();
+
+  useEffect(() => {
+    if (!requestedSettingsTab) return;
+    if (VALID_TAB_IDS.has(requestedSettingsTab)) {
+      setActiveTab(requestedSettingsTab as CodexSettingsTabId);
+    }
+    requestSettingsTab(null);
+  }, [requestedSettingsTab, requestSettingsTab]);
 
   const filteredGroups = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -225,7 +390,13 @@ export function CodexSettingsWorkspace() {
   }, [searchQuery]);
 
   const currentTabMeta =
-    ALL_NAV_ITEMS.find((item) => item.id === activeTab) ?? ALL_NAV_ITEMS[0]!;
+    activeTab === 'checklist'
+      ? {
+          id: 'checklist' as const,
+          label: t('guidance.checklist.title'),
+          desc: t('guidance.checklist.settingsHint'),
+        }
+      : (ALL_NAV_ITEMS.find((item) => item.id === activeTab) ?? ALL_NAV_ITEMS[0]!);
 
   return (
     <div
@@ -249,23 +420,24 @@ export function CodexSettingsWorkspace() {
               <span>返回</span>
             </button>
           </div>
-          <div className="relative">
+          <div className="flex h-[30px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 focus-within:border-[var(--dcc-border-strong)]">
             <Search
               size={12.5}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
+              className="shrink-0 text-[var(--dcc-muted)]"
             />
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="搜索设置…"
               data-testid="settings-search-input"
-              className="h-[30px] w-full rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-7 pr-7 text-[12px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:border-[var(--dcc-border-strong)] focus:outline-none"
+              className="h-full min-w-0 flex-1 bg-transparent text-[12px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)] focus:outline-none"
             />
             {searchQuery && (
               <button
                 type="button"
+                aria-label="清除搜索"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+                className="grid h-5 w-5 shrink-0 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 <X size={12} />
               </button>
@@ -273,7 +445,10 @@ export function CodexSettingsWorkspace() {
           </div>
         </div>
 
-        <nav className="flex-1 space-y-4 overflow-y-auto px-2 pb-4 pt-1" aria-label="Settings sections">
+        <nav
+          className="dcc-scroll-thin flex-1 space-y-4 overflow-y-auto px-2 pb-4 pt-1"
+          aria-label="Settings sections"
+        >
           {filteredGroups.map((group) => (
             <div key={group.id} className="space-y-0.5">
               <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
@@ -300,7 +475,12 @@ export function CodexSettingsWorkspace() {
                       strokeWidth={active ? 2 : 1.75}
                       className={`shrink-0 ${active ? 'text-[var(--dcc-text)]' : 'text-[var(--dcc-muted)]'}`}
                     />
-                    <span className="min-w-0 truncate">{item.label}</span>
+                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                    {item.badge && (
+                      <span className="shrink-0 rounded-[5px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-1.5 py-0.5 font-mono-tabular text-[9.5px] font-medium text-[var(--dcc-muted)]">
+                        {item.badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -313,11 +493,57 @@ export function CodexSettingsWorkspace() {
             </div>
           )}
         </nav>
+
+        {/* Permanent Settings Footer Anchor: Getting Started Checklist (survives sidebar dismissal) */}
+        <div className="border-t border-[var(--dcc-divider)] p-2">
+          <button
+            type="button"
+            data-testid="settings-tab-checklist"
+            aria-current={activeTab === 'checklist' ? 'page' : undefined}
+            onClick={() => setActiveTab('checklist')}
+            className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-[8px] px-2.5 py-[7px] text-left text-[12.5px] transition-colors ${
+              activeTab === 'checklist'
+                ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
+                : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+            }`}
+          >
+            <ChecklistProgressRing
+              completed={checklist.completedCount}
+              total={checklist.totalCount}
+              size={15}
+            />
+            <span className="min-w-0 flex-1 truncate">{t('guidance.checklist.title')}</span>
+            <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
+              {checklist.completedCount}/{checklist.totalCount}
+            </span>
+          </button>
+        </div>
       </aside>
 
       {/* Right Clean Detail Canvas */}
+      {activeTab === 'external-sessions' ? (
+        <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]">
+          <Suspense
+            fallback={
+              <div className="flex flex-1 items-center justify-center text-[13px] text-[var(--dcc-muted)]">
+                加载跨端会话…
+              </div>
+            }
+          >
+            <ExternalSessionsSettingsPage />
+          </Suspense>
+        </main>
+      ) : (
       <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] px-5 py-6 sm:px-9 sm:py-8">
-        <div className="mx-auto max-w-[740px] space-y-5 pb-12">
+        <div
+          className={`mx-auto space-y-5 pb-12 ${
+            activeTab === 'runtimes'
+              ? 'max-w-[1080px]'
+              : activeTab === 'usage'
+                ? 'max-w-[980px]'
+                : 'max-w-[740px]'
+          }`}
+        >
           <header className="border-b border-[var(--dcc-divider)] pb-4">
             <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
               {currentTabMeta.label}
@@ -330,6 +556,8 @@ export function CodexSettingsWorkspace() {
           {activeTab === 'general' && (
             <div className="space-y-5">
               <WorkspaceModeSettingsCard />
+              <PersonalAgentStorageCard />
+              <HeadlessServiceHubCard />
               <ConversationDisplayCard
                 mode={reasoningDisplayMode}
                 onChange={setReasoningDisplayMode}
@@ -374,7 +602,29 @@ export function CodexSettingsWorkspace() {
                       max={1.15}
                       step={0.02}
                       value={brightness}
-                      onChange={(e) => setBrightness(Number.parseFloat(e.target.value))}
+                      onInput={(e) => {
+                        const parsed = Number.parseFloat((e.target as HTMLInputElement).value);
+                        if (!Number.isNaN(parsed)) setBrightness(parsed);
+                      }}
+                      onChange={(e) => {
+                        const parsed = Number.parseFloat(e.target.value);
+                        if (!Number.isNaN(parsed)) setBrightness(parsed);
+                      }}
+                      onPointerDown={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        if (rect.width <= 0) return;
+                        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const stepped = Math.round((0.85 + ratio * 0.3) / 0.02) * 0.02;
+                        setBrightness(Number(stepped.toFixed(2)));
+                      }}
+                      onPointerMove={(e) => {
+                        if ((e.buttons & 1) === 0) return;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        if (rect.width <= 0) return;
+                        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                        const stepped = Math.round((0.85 + ratio * 0.3) / 0.02) * 0.02;
+                        setBrightness(Number(stepped.toFixed(2)));
+                      }}
                       className="mt-2 w-full accent-[var(--dcc-text)]"
                     />
                   </div>
@@ -388,7 +638,7 @@ export function CodexSettingsWorkspace() {
                     对话框自定义皮肤与排版字体
                   </h2>
                   <p className="mt-0.5 text-[11.5px] text-[var(--dcc-muted)]">
-                    融合 Antigravity 工坊卡片、Codex 极简无框流与 DCC 视口质感；也可在对话框左下角调色板一键切换。
+                    融合 Antigravity 工坊卡片、简洁的对话布局与 DCC 视口质感；也可在对话框左下角调色板一键切换。
                   </p>
                 </div>
 
@@ -466,8 +716,8 @@ export function CodexSettingsWorkspace() {
 
               {/* Official Companion Personas */}
               <section className="space-y-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <h2 className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+                  <h2 className="min-w-0 truncate text-[14px] font-semibold text-[var(--dcc-text)]">
                     {t('views.officialPersonasHeader')}
                   </h2>
                   {detectPlatformCapabilities().canManageNativeTrayAndPet && (
@@ -482,19 +732,22 @@ export function CodexSettingsWorkspace() {
                   )}
                 </div>
 
+                <PortraitMotionControl />
+                <p className="text-[12px] text-[var(--dcc-secondary)]">{t('views.settingsDesc')}</p>
                 <div className="grid gap-3 sm:grid-cols-2">
-                  {(['classic', 'fold'] as const).map((sk) => (
+                  {VOXY_SKINS.map((sk) => (
                     <button
                       key={sk}
+                      aria-pressed={skin === sk}
                       type="button"
                       onClick={() => setSkin(sk)}
-                      className={`flex items-center gap-3 rounded-[12px] border p-3 text-left transition-colors ${
+                      className={`flex min-h-[44px] min-w-0 items-center gap-3 rounded-[12px] border p-3 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-link)] ${
                         skin === sk
                           ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)]'
                           : 'border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] hover:bg-[var(--dcc-hover)]'
                       }`}
                     >
-                      <VoxyAvatar skin={sk} size={32} />
+                      <AssistantAvatar skin={sk} size={40} animate={skin === sk} />
                       <div className="min-w-0">
                         <div className="truncate text-[13px] font-semibold text-[var(--dcc-text)]">
                           {t(`personas.${sk}`)}
@@ -547,7 +800,7 @@ export function CodexSettingsWorkspace() {
                   </span>
                 </div>
                 <p className="text-[11.5px] text-[var(--dcc-muted)]">
-                  统一约束 {runtimeConfig?.agentName || 'Voxy'} 在思考推理回执与正式回复中的输出语言。
+                  统一约束 {runtimeConfig?.agentName || BUDDY_NAME} 在思考推理回执与正式回复中的输出语言。
                 </p>
                 <div className="flex flex-wrap gap-2 pt-1">
                   {(
@@ -622,6 +875,8 @@ export function CodexSettingsWorkspace() {
 
               <VoiceModelsConfigCard />
 
+              <LocalVoiceSetupCard />
+
               <RingtoneCard />
             </div>
           )}
@@ -652,6 +907,8 @@ export function CodexSettingsWorkspace() {
             </div>
           )}
 
+          {activeTab === 'runtimes' && <CustomRuntimesPanel />}
+
           {activeTab === 'mcp' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
@@ -675,12 +932,72 @@ export function CodexSettingsWorkspace() {
                 </button>
               </div>
               <DccMcpBindingCard />
+              <StudioDiscoveryAndDeployCard />
               <MagpieMcpCard />
             </div>
           )}
 
+          {activeTab === 'accounts' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <AiAccountsSettingsPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'orchestration' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <OrchestrationSettingsPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'emulator' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <MobileEmulatorSettingsPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'checklist' && <SettingsChecklistPage />}
+
           {activeTab === 'updates' && (
             <div className="space-y-5">
+              <section className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="text-[13.5px] font-semibold text-[var(--dcc-text)]">
+                    {t('guidance.updates.quickShowcaseTitle')}
+                  </div>
+                  <p className="text-[12px] text-[var(--dcc-muted)]">
+                    {t('guidance.updates.quickShowcaseDesc')}
+                  </p>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="settings-open-whats-new-btn"
+                    onClick={() => openWhatsNew()}
+                    className="inline-flex h-[32px] items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 text-[12px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90"
+                  >
+                    <Sparkles size={12.5} />
+                    <span>{t('guidance.checklist.openWhatsNew')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="settings-replay-wizard-btn"
+                    onClick={() => openWizard(1)}
+                    className="inline-flex h-[32px] items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12px] font-medium text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                  >
+                    <RotateCcw size={12} />
+                    <span>{t('guidance.checklist.replayWizard')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl(DESKTOP_OFFICIAL_DOWNLOAD_URL)}
+                    className="inline-flex h-[32px] items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12px] font-medium text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+                  >
+                    <span>{t('guidance.common.officialDownload')}</span>
+                    <ExternalLink size={11.5} />
+                  </button>
+                </div>
+              </section>
+              <ProactiveAgentSettingsCard />
               <DesktopUpdateCard />
               <EcosystemVersionsCard />
             </div>
@@ -691,12 +1008,156 @@ export function CodexSettingsWorkspace() {
           {activeTab === 'computer' && (
             <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
               <ComputerControlPage />
+              <CuaContentReady page="computer" />
+            </Suspense>
+          )}
+
+          {activeTab === 'browser' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <BrowserSettingsPage />
+            </Suspense>
+          )}
+
+          {activeTab === 'automations' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <ScriptAutomationSettingsPage />
+              <CuaContentReady page="automations" />
+            </Suspense>
+          )}
+
+          {activeTab === 'usage' && (
+            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
+              <AssayUsageSettingsPage />
             </Suspense>
           )}
 
           {activeTab === 'debug' && <DevBridgeCard />}
         </div>
       </main>
+      )}
     </div>
+  );
+}
+
+function PersonalAgentStorageCard() {
+  const { runtimeConfig, saveRuntimeConfig, showToast } = useWorkbenchStore();
+  const [homeDraft, setHomeDraft] = useState(
+    () => runtimeConfig?.personalAgentHomeDir || '~/.dcc-buddy',
+  );
+  const [saving, setSaving] = useState(false);
+
+  const summary = getTelemetrySummary();
+  const perf = getTelemetryPerfSnapshot();
+
+  const handleSave = async (nextDir: string) => {
+    const clean = nextDir.trim() || '~/.dcc-buddy';
+    setHomeDraft(clean);
+    setSaving(true);
+    try {
+      await saveRuntimeConfig({ personalAgentHomeDir: clean });
+      showToast(`已更新 Personal Agent 数据主目录 (DCC_BUDDY_HOME): ${clean}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleBrowse = async () => {
+    const picked = await pickProjectFolderNative();
+    if (picked) {
+      await handleSave(picked);
+    }
+  };
+
+  const handleCopyTraceBundle = async () => {
+    const json = exportTelemetryJson();
+    await navigator.clipboard.writeText(json).catch(() => undefined);
+    showToast(`已复制客户端链路追踪包 (${summary.buffered} 条日志 · P95 ${perf.p95SpanMs}ms)`);
+  };
+
+  return (
+    <section
+      data-testid="personal-agent-storage-card"
+      className="space-y-4 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2 text-[13.5px] font-semibold text-[var(--dcc-text)]">
+            <HardDrive size={15} className="shrink-0 text-[var(--dcc-link)]" />
+            <span>Personal Agent 数据主目录 (DCC_BUDDY_HOME)</span>
+          </div>
+          <p className="mt-1 text-[12px] leading-[1.55] text-[var(--dcc-muted)]">
+            参照独立主目录规范，将数据按职责分层存储并支持自定义路径或环境变量 <code className="font-mono-tabular text-[var(--dcc-secondary)]">DCC_BUDDY_HOME</code> 覆盖。
+          </p>
+        </div>
+
+        <button
+          type="button"
+          data-testid="copy-trace-bundle-btn"
+          onClick={() => void handleCopyTraceBundle()}
+          className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+        >
+          <Copy size={12} className="shrink-0" />
+          <span>复制 Trace 诊断包</span>
+        </button>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <input
+          value={homeDraft}
+          onChange={(e) => setHomeDraft(e.target.value)}
+          placeholder="~/.dcc-buddy 或自定义磁盘目录"
+          className="h-[34px] min-w-[220px] flex-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
+        />
+        <button
+          type="button"
+          onClick={() => void handleBrowse()}
+          className="inline-flex h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+        >
+          <FolderOpen size={13} className="shrink-0" />
+          <span>选择目录</span>
+        </button>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void handleSave(homeDraft)}
+          className="inline-flex h-[34px] shrink-0 items-center whitespace-nowrap rounded-[9px] bg-[var(--dcc-ink-btn)] px-3.5 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90 disabled:opacity-45"
+        >
+          保存路径
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleSave('~/.dcc-buddy')}
+          title="恢复默认路径 ~/.dcc-buddy"
+          aria-label="恢复默认路径"
+          className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]"
+        >
+          <RotateCcw size={13} />
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+        {[
+          { dir: 'cuemesh/', role: '会话、记忆与目标' },
+          { dir: 'feed/', role: '动态热点与标签缓存' },
+          { dir: 'profiles/', role: '内置浏览器隔离配置' },
+          { dir: 'logs/', role: '脱敏接口与 Trace 日志' },
+          { dir: 'artifacts/', role: '工作台生成产物与渲染' },
+          {
+            dir: `Trace · ${summary.buffered}`,
+            role: `DOM ${perf.domNodes} · P95 ${perf.p95SpanMs}ms`,
+          },
+        ].map((slot) => (
+          <div
+            key={slot.dir}
+            className="rounded-[9px] border border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-2.5 py-2"
+          >
+            <div className="truncate font-mono-tabular text-[11px] font-medium text-[var(--dcc-text)]">
+              {slot.dir}
+            </div>
+            <div className="truncate text-[10.5px] text-[var(--dcc-muted)]">{slot.role}</div>
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

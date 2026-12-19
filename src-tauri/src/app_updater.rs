@@ -8,11 +8,14 @@
 //!   ACP agent sessions, native voice) before Windows NSIS/MSI or macOS/Linux bundle replacement
 //!   so open child binary handles never block installer file replacement.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Url, Wry};
 use tauri_plugin_updater::UpdaterExt;
+
+mod stable_manifest;
 
 pub const STABLE_UPDATER_ENDPOINT: &str =
     "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/latest.json";
@@ -60,6 +63,39 @@ fn localized_notes(manifest: &serde_json::Value) -> Option<BTreeMap<String, Stri
     (!notes.is_empty()).then_some(notes)
 }
 
+const REPO_SLUG: &str = "dcc-mcp/dcc-mcp-desktop";
+
+fn parse_manifest_bridge_hint(
+    manifest: &serde_json::Value,
+) -> (
+    Option<String>,
+    Option<dcc_mcp_desktop::app_migration::BridgeReleaseHint>,
+) {
+    let min_direct = manifest
+        .get("min_direct_from")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .map(ToString::to_string);
+    let bridge = manifest.get("bridge_release").and_then(|obj| {
+        let version = obj.get("version")?.as_str()?.trim();
+        let url = obj.get("url")?.as_str()?.trim();
+        if version.is_empty() || !url.starts_with("https://") {
+            return None;
+        }
+        Some(dcc_mcp_desktop::app_migration::BridgeReleaseHint {
+            version: version.to_string(),
+            url: url.to_string(),
+            notes: obj
+                .get("notes")
+                .and_then(|n| n.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty() && s.len() <= 1024),
+        })
+    });
+    (min_direct, bridge)
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopUpdateCheckResult {
@@ -75,6 +111,11 @@ pub struct DesktopUpdateCheckResult {
     pub target: Option<String>,
     pub no_release_published: bool,
     pub error: Option<String>,
+    pub is_multi_version_jump: bool,
+    pub direct_upgrade_supported: bool,
+    pub bridge_required_version: Option<String>,
+    pub bridge_download_url: Option<String>,
+    pub compare_changelog_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -85,6 +126,131 @@ pub struct DesktopUpdateProgressPayload {
     pub downloaded_bytes: u64,
     pub total_bytes: Option<u64>,
     pub percent: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PostUpdateHandoff {
+    pub from_version: String,
+    pub to_version: String,
+    pub updated_at_ms: u64,
+}
+
+fn update_handoff_path() -> PathBuf {
+    dcc_mcp_desktop::resolve_cuemesh_home()
+        .join("data")
+        .join("update-handoff.json")
+}
+
+fn write_update_handoff_marker(from_version: &str, to_version: &str) {
+    let path = update_handoff_path();
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let updated_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let payload = PostUpdateHandoff {
+        from_version: from_version.to_string(),
+        to_version: to_version.to_string(),
+        updated_at_ms,
+    };
+    let Ok(bytes) = serde_json::to_vec(&payload) else {
+        return;
+    };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
+
+fn remove_update_handoff_marker() {
+    let _ = std::fs::remove_file(update_handoff_path());
+}
+
+/// Consume and delete the one-shot post-update handoff marker so the newly launched
+/// client triggers an immediate Gateway + DCC instance + CueMesh reconnect sweep.
+/// Validates `to_version` against the currently running app version so stale markers
+/// from failed or rolled-back installations are rejected.
+#[tauri::command]
+pub fn consume_post_update_handoff(app: AppHandle<Wry>) -> Option<PostUpdateHandoff> {
+    let path = update_handoff_path();
+    let raw = std::fs::read(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let handoff = serde_json::from_slice::<PostUpdateHandoff>(&raw).ok()?;
+    let running_version = app.package_info().version.to_string();
+    (handoff.to_version == running_version).then_some(handoff)
+}
+
+/// On Windows, neither WiX MSI (`/passive`) nor all NSIS passive upgrade paths
+/// guarantee relaunching the desktop client after replacing the executable.
+/// Spawn a detached, hidden helper that waits for the current PID to exit and
+/// for the installer to settle, then starts the updated binary if no newer
+/// instance is already running. `sidecarkit` single-instance election ensures
+/// zero duplicate windows even if NSIS also relaunches the app.
+#[cfg(windows)]
+fn spawn_windows_post_update_relaunch_helper(old_pid: u32, exe_path: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+
+    let escaped_exe = exe_path.to_string_lossy().replace('\'', "''");
+    let exe_stem = exe_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("dcc-mcp-desktop")
+        .replace('\'', "''");
+
+    let script = format!(
+        concat!(
+            "$oldPid = {old_pid}; ",
+            "$exe = '{escaped_exe}'; ",
+            "$stem = '{exe_stem}'; ",
+            "$deadline = (Get-Date).AddSeconds(120); ",
+            "while ((Get-Date) -lt $deadline) {{ ",
+            "  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }} ",
+            "  Start-Sleep -Milliseconds 300 ",
+            "}}; ",
+            "Start-Sleep -Milliseconds 1500; ",
+            "$readyDeadline = (Get-Date).AddSeconds(90); ",
+            "while ((Get-Date) -lt $readyDeadline) {{ ",
+            "  $peers = Get-Process -Name $stem -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne $oldPid }}; ",
+            "  if ($peers) {{ exit 0 }}; ",
+            "  if (Test-Path -LiteralPath $exe) {{ ",
+            "    try {{ ",
+            "      $fs = [System.IO.File]::Open($exe, 'Open', 'Read', 'Read'); ",
+            "      $fs.Close(); ",
+            "      Start-Process -FilePath $exe; ",
+            "      exit 0 ",
+            "    }} catch {{ }} ",
+            "  }}; ",
+            "  Start-Sleep -Milliseconds 500 ",
+            "}}"
+        ),
+        old_pid = old_pid,
+        escaped_exe = escaped_exe,
+        exe_stem = exe_stem,
+    );
+
+    let _ = std::process::Command::new("powershell.exe")
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        .spawn();
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -135,6 +301,18 @@ fn build_channel_updater(
     builder.build().map_err(|e| e.to_string())
 }
 
+async fn check_channel(
+    updater: &tauri_plugin_updater::Updater,
+    channel: ReleaseChannel,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    match updater.check().await {
+        Err(tauri_plugin_updater::Error::ReleaseNotFound) if channel == ReleaseChannel::Stable => {
+            stable_manifest::check_previous(updater).await
+        }
+        result => result.map_err(|e| e.to_string()),
+    }
+}
+
 #[tauri::command]
 pub async fn check_desktop_app_update(
     app: AppHandle<Wry>,
@@ -160,25 +338,45 @@ pub async fn check_desktop_app_update(
                 target: None,
                 no_release_published: false,
                 error: Some(err),
+                is_multi_version_jump: false,
+                direct_upgrade_supported: true,
+                bridge_required_version: None,
+                bridge_download_url: None,
+                compare_changelog_url: None,
             };
         }
     };
 
-    match updater.check().await {
-        Ok(Some(update)) => DesktopUpdateCheckResult {
-            channel: parsed_channel,
-            endpoint,
-            current_version,
-            available: true,
-            available_version: Some(update.version),
-            notes_i18n: localized_notes(&update.raw_json),
-            notes: update.body,
-            pub_date: update.date.map(|d| d.to_string()),
-            download_url: Some(update.download_url.to_string()),
-            target: Some(update.target),
-            no_release_published: false,
-            error: None,
-        },
+    match check_channel(&updater, parsed_channel).await {
+        Ok(Some(update)) => {
+            let (min_direct, bridge_hint) = parse_manifest_bridge_hint(&update.raw_json);
+            let eval = dcc_mcp_desktop::app_migration::evaluate_upgrade_path(
+                &current_version,
+                &update.version,
+                min_direct.as_deref(),
+                bridge_hint.as_ref(),
+                REPO_SLUG,
+            );
+            DesktopUpdateCheckResult {
+                channel: parsed_channel,
+                endpoint,
+                current_version,
+                available: true,
+                available_version: Some(update.version),
+                notes_i18n: localized_notes(&update.raw_json),
+                notes: update.body,
+                pub_date: update.date.map(|d| d.to_string()),
+                download_url: Some(update.download_url.to_string()),
+                target: Some(update.target),
+                no_release_published: false,
+                error: None,
+                is_multi_version_jump: eval.is_multi_version_jump,
+                direct_upgrade_supported: eval.direct_upgrade_supported,
+                bridge_required_version: eval.bridge_required_version,
+                bridge_download_url: eval.bridge_download_url,
+                compare_changelog_url: eval.compare_changelog_url,
+            }
+        }
         Ok(None) => DesktopUpdateCheckResult {
             channel: parsed_channel,
             endpoint,
@@ -192,10 +390,15 @@ pub async fn check_desktop_app_update(
             target: None,
             no_release_published: false,
             error: None,
+            is_multi_version_jump: false,
+            direct_upgrade_supported: true,
+            bridge_required_version: None,
+            bridge_download_url: None,
+            compare_changelog_url: None,
         },
-        Err(err) => {
-            let msg = err.to_string();
-            let unreleased = is_unreleased_endpoint_error(&msg);
+        Err(msg) => {
+            let unreleased =
+                parsed_channel == ReleaseChannel::Nightly && is_unreleased_endpoint_error(&msg);
             DesktopUpdateCheckResult {
                 channel: parsed_channel,
                 endpoint,
@@ -209,6 +412,11 @@ pub async fn check_desktop_app_update(
                 target: None,
                 no_release_published: unreleased,
                 error: if unreleased { None } else { Some(msg) },
+                is_multi_version_jump: false,
+                direct_upgrade_supported: true,
+                bridge_required_version: None,
+                bridge_download_url: None,
+                compare_changelog_url: None,
             }
         }
     }
@@ -233,11 +441,30 @@ pub async fn install_desktop_app_update(
     let should_restart = restart_after_install.unwrap_or(true);
     let updater = build_channel_updater(&app, parsed_channel, should_restart)?;
 
-    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+    let Some(update) = check_channel(&updater, parsed_channel).await? else {
         return Err("No update is currently available on the selected channel.".to_string());
     };
 
     require_previewed_version(&expected_version, &update.version)?;
+    let running_ver = app.package_info().version.to_string();
+    let (min_direct, bridge_hint) = parse_manifest_bridge_hint(&update.raw_json);
+    let upgrade_eval = dcc_mcp_desktop::app_migration::evaluate_upgrade_path(
+        &running_ver,
+        &update.version,
+        min_direct.as_deref(),
+        bridge_hint.as_ref(),
+        REPO_SLUG,
+    );
+    if !upgrade_eval.direct_upgrade_supported {
+        let bridge = upgrade_eval
+            .bridge_required_version
+            .as_deref()
+            .unwrap_or("an intermediate version");
+        return Err(format!(
+            "Direct upgrade from v{running_ver} to v{} requires installing bridge release v{bridge} first.",
+            update.version
+        ));
+    }
     let target_version = update.version.clone();
     let mut downloaded: u64 = 0;
     let emit_app = app.clone();
@@ -291,12 +518,27 @@ pub async fn install_desktop_app_update(
         .await
         .map_err(|e| e.to_string())?;
 
+    // Persist a post-update handoff marker so the relaunched client immediately
+    // re-syncs Gateway, CueMesh, and already-running DCC instances.
+    let current_version = app.package_info().version.to_string();
+    write_update_handoff_marker(&current_version, &target_version);
+
+    // On Windows, arm a detached relaunch watchdog before tearing down and invoking
+    // the OS installer so both NSIS passive and WiX MSI upgrades reliably reopen the app.
+    #[cfg(windows)]
+    if should_restart {
+        if let Ok(exe_path) = std::env::current_exe() {
+            spawn_windows_post_update_relaunch_helper(std::process::id(), &exe_path);
+        }
+    }
+
     // Release managed sidecars before launching OS installer replacement.
     shutdown_managed_subsystems(&app);
 
-    update
-        .install(verified_bytes)
-        .map_err(|e| format!("Failed to apply verified update: {e}"))?;
+    if let Err(err) = update.install(verified_bytes) {
+        remove_update_handoff_marker();
+        return Err(format!("Failed to apply verified update: {err}"));
+    }
 
     let _ = app.emit(
         UPDATER_PROGRESS_EVENT,
@@ -312,6 +554,15 @@ pub async fn install_desktop_app_update(
     #[cfg(not(windows))]
     if should_restart {
         app.restart();
+    }
+
+    #[cfg(windows)]
+    if should_restart {
+        let exit_app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(250));
+            exit_app.exit(0);
+        });
     }
 
     Ok(DesktopUpdateInstallResult {
@@ -479,5 +730,66 @@ mod tests {
         assert!(!is_unreleased_endpoint_error(
             "signature verification failed"
         ));
+    }
+
+    #[test]
+    fn fallback_is_bound_to_an_uploaded_package_on_the_exact_stable_tag() {
+        let app = metadata_app("0.1.0");
+        let updater = app
+            .updater_builder()
+            .target("windows-x86_64")
+            .configure_client(|_| panic!("offline fixture"))
+            .build()
+            .unwrap();
+        let base = format!("https://github.com/{REPO_SLUG}/releases/download/v0.1.13");
+        let assets = ["latest.json", "buddy.exe", "buddy.exe.sig"]
+            .map(|name| serde_json::json!({"name":name, "state":"uploaded", "size":1024}));
+        let release = serde_json::from_value(serde_json::json!({
+            "tag_name": "v0.1.13", "draft": false, "prerelease": false,
+            "assets": assets
+        }))
+        .unwrap();
+        let manifest = serde_json::json!({
+            "version":"0.1.13", "min_direct_from":"0.1.2",
+            "platforms":{"windows-x86_64":{"signature":"invalid", "url":format!("{base}/buddy.exe")}}
+        });
+        let restored = stable_manifest::restore(&updater, &release, manifest.clone())
+            .unwrap()
+            .unwrap();
+        assert!(restored.verify(b"unsigned synthetic package").is_err());
+        assert_eq!(
+            parse_manifest_bridge_hint(&restored.raw_json).0.as_deref(),
+            Some("0.1.2")
+        );
+        let current = metadata_app("0.1.13");
+        let current = current
+            .updater_builder()
+            .target("windows-x86_64")
+            .build()
+            .unwrap();
+        assert!(
+            stable_manifest::restore(&current, &release, manifest.clone())
+                .unwrap()
+                .is_none()
+        );
+        for url in [
+            "https://example.invalid/buddy.exe".to_owned(),
+            format!("{base}/missing.exe"),
+            format!("{base}/../v0.1.12/buddy.exe"),
+        ] {
+            let mut bad = manifest.clone();
+            bad["platforms"]["windows-x86_64"]["url"] = url.into();
+            assert!(stable_manifest::restore(&updater, &release, bad).is_err());
+        }
+        let mut invalid_floor = manifest.clone();
+        invalid_floor["min_direct_from"] = "broken".into();
+        assert!(stable_manifest::restore(&updater, &release, invalid_floor).is_err());
+        let mut bad = manifest.clone();
+        bad["bridge_release"] =
+            serde_json::json!({"version":"0.1.2","url":"https://example.invalid/"});
+        assert!(stable_manifest::restore(&updater, &release, bad).is_err());
+        let mut bad = manifest;
+        bad["version"] = "0.2.0".into();
+        assert!(stable_manifest::restore(&updater, &release, bad).is_err());
     }
 }

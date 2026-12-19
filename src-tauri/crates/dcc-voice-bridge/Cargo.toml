@@ -1,0 +1,16 @@
+[package]
+name = "dcc-voice-bridge"
+version = "0.1.14"
+description = "Standalone thin local voice bridge sidecar for DCC Buddy"
+authors = ["DCC-MCP Team"]
+edition = "2021"
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sidecarkit = "0.3.0"
+tempfile = "3"
+tokio = { version = "1", features = ["net", "rt", "rt-multi-thread", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
