@@ -15,6 +15,7 @@ mod presentation;
 pub mod preview;
 mod preview_activity;
 mod preview_assets;
+mod run_input;
 mod runtime;
 #[cfg(test)]
 mod tests;
@@ -99,6 +100,7 @@ enum Operation {
     Open,
     Create,
     Send,
+    PostRunInput,
     Cancel,
     Revoke,
 }
@@ -451,6 +453,7 @@ impl Assistant {
                     | Operation::Create
                     | Operation::Open
                     | Operation::Send
+                    | Operation::PostRunInput
             )
         {
             return Err(Failure::Conflict);
@@ -532,6 +535,11 @@ impl Assistant {
                 let message: SendMessage = payload(request.payload)?;
                 self.grants.send(&grant, &mut runtime, message).await
             }
+            Operation::PostRunInput => {
+                runtime
+                    .post_run_input(&grant.scope, payload(request.payload)?)
+                    .await
+            }
             Operation::Cancel => {
                 let cancel: Cancel = payload(request.payload)?;
                 runtime.cancel(&cancel.session_id, &cancel.run_key).await
@@ -554,6 +562,9 @@ impl Assistant {
     ) -> Result<Value, Failure> {
         let session_id = selection.session_id.as_deref();
         let mut snapshot = runtime.snapshot(session_id).await?;
+        if grant.dictation.busy() {
+            suppress_input_capability(&mut snapshot);
+        }
         if let Some(value) = runtime.display_preferences().await {
             snapshot["preferences"] = value;
         }
@@ -584,6 +595,14 @@ impl Assistant {
                 .decorate(grant, session_id, &mut snapshot["composer"])?;
         }
         Ok(snapshot)
+    }
+}
+
+fn suppress_input_capability(snapshot: &mut Value) {
+    if let Some(runs) = snapshot["runs"].as_array_mut() {
+        for run in runs {
+            run["canSubmitInput"] = json!(false);
+        }
     }
 }
 

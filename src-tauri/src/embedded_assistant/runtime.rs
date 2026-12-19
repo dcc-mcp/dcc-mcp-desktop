@@ -16,7 +16,7 @@ use super::{
     composer::{Encoding, TurnContext},
     gateway::{Scope, ScopedListener},
     presentation::{attempt, EventProjection},
-    secret, Failure, AGENT_ID,
+    run_input, secret, Failure, AGENT_ID,
 };
 
 pub(super) struct Runtime {
@@ -418,7 +418,11 @@ impl Runtime {
                 let run = self
                     .request(Method::GET, &format!("/runs/{run_key}"), None, None)
                     .await?;
-                snapshot["runs"] = json!([run_receipt(&run)]);
+                let mut row = run_receipt(&run);
+                if session.pending.is_empty() && run_input::permitted(&run, id, run_key) {
+                    row["canSubmitInput"] = json!(true);
+                }
+                snapshot["runs"] = json!([row]);
             }
             let value = self
                 .request(Method::GET, &format!("/sessions/{id}/messages"), None, None)
@@ -738,6 +742,34 @@ impl Runtime {
         attrs["composer_references"] = json!(turn.reference_session_ids);
         attrs["composer_skills"] = json!(turn.skill_ids);
         Ok((content, attrs))
+    }
+
+    pub(super) async fn post_run_input(
+        &self,
+        scope: &Scope,
+        input: run_input::Request,
+    ) -> Result<Value, Failure> {
+        scope.authorize()?;
+        let session = self.session(&input.session_id)?;
+        let key = session.latest_run.as_deref().ok_or(Failure::Conflict)?;
+        if key != input.run_key || !session.pending.is_empty() {
+            return Err(Failure::Conflict);
+        }
+        // The grant owns this identifier, validated when the prompt was admitted.
+        let run = self
+            .request(Method::GET, &format!("/runs/{key}"), None, None)
+            .await?;
+        let body = input.checked_body(&run)?;
+        scope.authorize()?;
+        let receipt = self
+            .request(
+                Method::POST,
+                &format!("/runs/{key}/inputs"),
+                Some(body),
+                None,
+            )
+            .await?;
+        run_input::receipt(&receipt, key)
     }
 
     pub async fn cancel(&self, id: &str, run_key: &str) -> Result<Value, Failure> {
