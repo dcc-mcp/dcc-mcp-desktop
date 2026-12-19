@@ -5350,8 +5350,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         loaded.mediaKind === 'pdf' ||
         loaded.mediaKind === 'audio'
       ) {
-        const safeKey = loaded.path.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-48);
-        const tabId = `tab-asset-${safeKey}`;
+        const tabId = `tab-asset-${encodeURIComponent(loaded.path)}`;
         const fav =
           loaded.mediaKind === 'model3d'
             ? '3D'
@@ -5386,7 +5385,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
 
       if (loaded.ext.toLowerCase() === '.md' || loaded.ext.toLowerCase() === '.mdx') {
-        const tabId = `tab-editor-ws-${loaded.name}`;
+        const tabId = `tab-editor-workspace-${encodeURIComponent(loaded.path)}`;
         set((s) => {
           const exists = s.rightTabs.some((t) => t.id === tabId);
           const tab: RightTab = {
@@ -5412,7 +5411,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
-      const tabId = `tab-file-${loaded.name}`;
+      const tabId = `tab-file-${encodeURIComponent(loaded.path)}`;
       set((s) => {
         const exists = s.rightTabs.some((t) => t.id === tabId);
         const tab: RightTab = {
@@ -5451,7 +5450,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         content = wsRes.content;
       }
       const displayTitle = title || normalizedPath.split(/[/\\]/).pop() || normalizedPath;
-      const tabId = `tab-editor-${scope}-${normalizedPath.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const tabId = `tab-editor-${scope}-${encodeURIComponent(normalizedPath)}`;
       const tab: RightTab = {
         id: tabId,
         fav: '✎',
