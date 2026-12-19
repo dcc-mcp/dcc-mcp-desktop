@@ -154,6 +154,7 @@ enum Failure {
     Unauthorized,
     Expired,
     RunInputUnconfirmed,
+    RunInputReceiptMissing,
     Capacity,
     Unavailable,
     GatewayUnavailable,
@@ -206,6 +207,11 @@ impl IntoResponse for Failure {
                 401,
                 "run_input_unconfirmed",
                 "The grant ended after submission. Check the run history. Do not resend.",
+            ),
+            RunInputReceiptMissing => (
+                502,
+                "run_input_unconfirmed",
+                "The input may already have been accepted. Check the run history. Do not resend.",
             ),
             Capacity => (
                 429,

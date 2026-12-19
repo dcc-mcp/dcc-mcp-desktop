@@ -18,6 +18,7 @@ struct Mock {
     posts: Mutex<Vec<Value>>,
     gets: Mutex<usize>,
     revoke_on_get: AtomicBool,
+    post_status: Mutex<Option<StatusCode>>,
     revoked: Arc<AtomicBool>,
     instance: Instance,
 }
@@ -50,6 +51,7 @@ async fn fixture() -> (Runtime, Scope, Arc<Mock>) {
         posts: Default::default(),
         gets: Default::default(),
         revoke_on_get: AtomicBool::new(false),
+        post_status: Default::default(),
         revoked: revoked.clone(),
         instance: instance.clone(),
     });
@@ -73,7 +75,17 @@ async fn fixture() -> (Runtime, Scope, Arc<Mock>) {
         .route("/runs/r/inputs", post(|State(m): State<Arc<Mock>>, headers: HeaderMap, Json(body): Json<Value>| async move {
             assert_eq!(headers["authorization"], "Bearer test-bearer");
             m.posts.lock().unwrap().push(body);
-            Json(json!({"run_id":"r", "outcome":"queued", "reason":"pending_approval", "private":"hidden"}))
+            use axum::response::IntoResponse;
+            if let Some(status) = *m.post_status.lock().unwrap() {
+                if status == StatusCode::ACCEPTED {
+                    m.revoked.store(true, Ordering::Release);
+                }
+                if status == StatusCode::OK {
+                    return Json(json!({"run_id":"another-run"})).into_response();
+                }
+                return (status, "not JSON").into_response();
+            }
+            Json(json!({"run_id":"r", "outcome":"queued", "reason":"pending_approval", "private":"hidden"})).into_response()
         })).with_state(mock.clone());
     let (stop, stopped) = oneshot::channel();
     let server = tokio::spawn(async move {
@@ -282,4 +294,37 @@ async fn dispatch_routes_input_and_blocks_busy_dictation() {
     );
     assert_eq!(mock.posts.lock().unwrap().len(), 1);
     assert_eq!(*mock.gets.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn lost_post_receipts_never_invite_replay_or_override_a_definite_rejection() {
+    use axum::response::IntoResponse;
+    for (status, expected) in [
+        (StatusCode::BAD_REQUEST, Failure::InvalidRequest),
+        (StatusCode::NOT_FOUND, Failure::ConversationUnavailable),
+        (StatusCode::CONFLICT, Failure::Conflict),
+        (StatusCode::BAD_GATEWAY, Failure::RunInputReceiptMissing),
+        (StatusCode::CREATED, Failure::RunInputReceiptMissing),
+        (StatusCode::OK, Failure::RunInputReceiptMissing),
+        (StatusCode::ACCEPTED, Failure::RunInputUnconfirmed),
+    ] {
+        let (runtime, scope, mock) = fixture().await;
+        *mock.post_status.lock().unwrap() = Some(status);
+        let result = runtime
+            .post_run_input(&scope, serde_json::from_value(input()).unwrap())
+            .await;
+        assert_eq!(result, Err(expected));
+        assert_eq!(mock.posts.lock().unwrap().len(), 1);
+    }
+    let response = Failure::RunInputReceiptMissing.into_response();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let bytes = axum::body::to_bytes(response.into_body(), 512)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["error"]["code"], "run_input_unconfirmed");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Do not resend"));
 }

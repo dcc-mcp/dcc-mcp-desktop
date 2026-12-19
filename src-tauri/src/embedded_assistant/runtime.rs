@@ -765,15 +765,24 @@ impl Runtime {
             .await?;
         let body = input.checked_body(&run)?;
         scope.authorize()?;
-        let receipt = self
+        // Only the POST can create an input. An unreadable or mismatched
+        // success receipt must not invite a second submission.
+        let submitted = self
             .request(
                 Method::POST,
                 &format!("/runs/{key}/inputs"),
                 Some(body),
                 None,
             )
-            .await?;
-        run_input::receipt(&receipt, key)
+            .await
+            .and_then(|reply| run_input::receipt(&reply, key));
+        match submitted {
+            Err(error) if Self::ambiguous_post_failure(error) => {
+                super::Operation::PostRunInput.authorize_reply(scope)?;
+                Err(Failure::RunInputReceiptMissing)
+            }
+            result => result,
+        }
     }
 
     pub async fn cancel(&self, id: &str, run_key: &str) -> Result<Value, Failure> {
