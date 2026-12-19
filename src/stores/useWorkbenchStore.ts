@@ -2530,6 +2530,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
 
       const hydratedThreads = [personalThread, ...extraThreads];
+      const selectedSession = hydratedThreads.find(thread => thread.agentId === preferredActive);
+      if (selectedSession && selectedSession !== personalThread) {
+        const history = await cuemeshClient
+          .getSessionMessages(selectedSession.cuemeshSessionId)
+          .catch(() => null);
+        if (history) {
+          selectedSession.turns = parsePersistedMessagesToTurns(history.messages, preferredActive);
+          selectedSession.eventCursor = history.event_cursor;
+          selectedSession.historyLoaded = true;
+        }
+      }
       set({
         cuemeshOnline: true,
         cuemeshError: null,
@@ -2540,7 +2551,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         leadAgentId: preferredLead,
         activeAgentId: preferredActive,
         threads: hydratedThreads,
-        activeThreadId: hydratedThreads.find(thread => thread.agentId === preferredActive)?.id ?? null,
+        activeThreadId: selectedSession?.id ?? null,
         personalHasMore: Boolean(personalTl?.has_more),
         personalEarliestSeq: personalTl?.earliest_seq ?? null,
         personalTotalMessages: personalTl?.total_messages ?? personalTurns.length,
@@ -2558,13 +2569,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       const bootstrapCatalogRequestId = get().modelCatalogRequestId + 1;
       set({modelCatalogRequestId: bootstrapCatalogRequestId});
-      const selectedSession = hydratedThreads.find(thread => thread.agentId === preferredActive);
-      const catalog = selectedSession
-        ? await cuemeshClient.discoverModelCatalog(preferredActive, selectedSession.cuemeshSessionId)
-        : null;
-      if (get().modelCatalogRequestId === bootstrapCatalogRequestId) set({ modelCatalog: catalog });
+      const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, selectedSession?.cuemeshSessionId);
+      if (catalog && get().modelCatalogRequestId === bootstrapCatalogRequestId) set({ modelCatalog: catalog });
       set({ bootstrapPhase: 'ready' });
-      void get().refreshSessionApprovals(personalSessionId);
+      if (selectedSession) void get().refreshSessionApprovals(selectedSession.cuemeshSessionId);
     } catch (err) {
       set({
         cuemeshOnline: false,

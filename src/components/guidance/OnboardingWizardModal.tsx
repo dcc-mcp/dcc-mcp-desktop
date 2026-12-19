@@ -519,7 +519,7 @@ export function OnboardingWizardModal() {
                 <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--dcc-secondary)]">
                   <span>{t('guidance.wizard.dccStackLabel')}</span>
                   <span className="font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                    {instances.length} {t('guidance.wizard.dccOnlineCount')}
+                    {instances.filter(instance => instance.online === true).length} {t('guidance.wizard.dccOnlineCount')}
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-2">

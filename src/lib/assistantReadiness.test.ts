@@ -19,6 +19,32 @@ const environment = {
     ['codex', 'workbuddy'].map(id => ({ id, availability: 'available' })) } }),
 };
 describe('assistant discovery', () => {
+  it('maps the DeepSeek probe command to its platform', () => {
+    const view = assistantReadiness({ ...environment,
+      agents: [agent('deepseek')], runtimes: [local('deepseek')],
+      inventory: readInventory({ local_discovery: { runtimes: [{ id: 'dsh', availability: 'available' }] } }),
+    });
+    expect(view.status('deepseek')).toBe('available');
+    expect(view.choices.map(choice => choice.platform)).toEqual(['deepseek']);
+  });
+  it.each(['voxy-lead', 'dcc-main'])('verifies %s using its actual runtime protocol', id => {
+    for (const [protocol, platform] of [['codex-app-server', 'codex'], ['claude-cli', 'claude-code']]) {
+      const runtime = local(id);
+      runtime.entrypoints!.acp.protocol = protocol;
+      const env = { ...environment, agents: [agent(id)], runtimes: [runtime],
+        inventory: readInventory({ local_discovery: { runtimes: [{ id: platform, availability: 'available' }] } }),
+      };
+      expect(assistantReadiness(env).choices.map(choice => choice.platform)).toEqual([platform]);
+      for (const availability of ['needs_login', 'checking', 'missing']) {
+        expect(assistantReadiness({ ...env,
+          inventory: readInventory({ local_discovery: { runtimes: [{ id: platform, availability }] } }),
+        }).choices).toEqual([]);
+      }
+      expect(assistantReadiness({ ...env, inventory: undefined }).choices).toEqual([]);
+      runtime.entrypoints!.acp.protocol = 'unrecognized';
+      expect(assistantReadiness(env).choices).toEqual([]);
+    }
+  });
   it('keeps an empty environment and an offline service separate', () => {
     const empty = { online: true, agents: [], runtimes: [], detected: [] };
     expect(assistantReadiness(empty).status('workbuddy')).toBe('missing');

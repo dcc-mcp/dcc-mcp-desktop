@@ -40,7 +40,7 @@ const aliases: Record<string, string> = {
   'codebuddy': 'workbuddy', 'workbuddy-code': 'workbuddy', 'codebuddy-code': 'workbuddy',
   'claude': 'claude-code', 'claude-lead': 'claude-code',
   'grok-bot': 'grok', 'grokbot': 'grok', 'github-copilot': 'copilot',
-  'gh-copilot': 'copilot', 'agy': 'antigravity', 'voxy-lead': 'cuemesh',
+  'gh-copilot': 'copilot', 'agy': 'antigravity', 'dsh': 'deepseek',
 };
 
 function canonical(id: string) {
@@ -78,7 +78,12 @@ export function assistantReadiness(env: Environment) {
     const entry = [runtime?.entrypoints?.acp, runtime?.entrypoints?.model]
       .find(row => row?.available === true && row.configured === true);
     if (!entry) return [];
-    const platform = canonical(agent.id);
+    // Desktop wrappers have no probe ID of their own. Match their declared
+    // runtime protocol, which follows the actual manifest even after edits.
+    const wrapper = ['voxy-lead', 'dcc-main'].includes(agent.id);
+    const platform = wrapper && entry.transport === 'command'
+      ? ({ 'codex-app-server': 'codex', 'claude-cli': 'claude-code' }[entry.protocol ?? ''] ?? canonical(agent.id))
+      : canonical(agent.id);
     if (entry.transport === 'command') {
       // For commands the legacy service can return available from PATH alone.
       if (localState(platform) !== 'available') return [];

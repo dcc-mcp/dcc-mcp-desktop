@@ -453,7 +453,8 @@ fn discover_command(command: &str) -> (Option<PathBuf>, bool) {
     let explicit = (command == "codebuddy")
         .then(|| env::var_os("WORKBUDDY_CODE_BIN"))
         .flatten()
-        .filter(|s| !s.to_string_lossy().trim().is_empty());
+        .map(|s| s.to_string_lossy().trim().to_owned())
+        .filter(|s| !s.is_empty());
     let paths = env::var_os("PATH").unwrap_or_default();
     resolve_command(
         command,
@@ -471,7 +472,14 @@ fn resolve_command(
     let roots: Vec<_> = paths.filter(|p| p.is_absolute()).collect();
     let names = match explicit {
         Some(path) if path.is_absolute() => vec![path.to_path_buf()],
-        Some(path) if path.components().count() == 1 => vec![path.to_path_buf()],
+        Some(path)
+            if matches!(
+                path.components().next(),
+                Some(std::path::Component::Normal(_))
+            ) && path.components().count() == 1 =>
+        {
+            vec![path.to_path_buf()]
+        }
         Some(_) => return (None, true),
         None if command == "codebuddy" => ["codebuddy", "workbuddy-code", "codebuddy-code"]
             .into_iter()
@@ -540,6 +548,9 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let resolve = |explicit| resolve_command("codebuddy", explicit, [root.clone()].into_iter());
         assert_eq!(resolve(None), (None, false));
+        for invalid in [".", "..", "relative/command"] {
+            assert_eq!(resolve(Some(Path::new(invalid))), (None, true));
+        }
         for name in ["workbuddy-code", "codebuddy-code", "codebuddy"] {
             let path = if cfg!(windows) {
                 root.join(name).with_extension("cmd")

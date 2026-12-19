@@ -6,7 +6,7 @@ import { useAssistantReadiness } from '../../lib/useAssistantReadiness';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 
-const action = 'min-h-11 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-sm hover:bg-[var(--dcc-hover)] focus-visible:outline-2 disabled:opacity-60';
+const action = 'min-h-11 whitespace-nowrap shrink-0 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-sm hover:bg-[var(--dcc-hover)] focus-visible:outline-2 disabled:opacity-60';
 
 export function AssistantSetup() {
   const { t } = useTranslation();
@@ -57,7 +57,7 @@ export function AssistantSetup() {
               aria-pressed={preferred === choice.agent.id}
               onClick={() => void choose(choice.agent.id)}
               className={`${action} flex min-w-0 items-center justify-between gap-2 aria-pressed:border-[var(--dcc-connected)]`}>
-              <span className="truncate">{choice.agent.name || choice.agent.id}</span>
+              <span className="min-w-0 truncate">{choice.agent.name || choice.agent.id}</span>
               <span className="shrink-0 text-[var(--dcc-secondary)]">
                 {t(`guidance.assistant.${preferred === choice.agent.id ? 'selected' :
                   choice === recommendation ? 'recommended' : choice.local ? 'local' : 'service'}`)}

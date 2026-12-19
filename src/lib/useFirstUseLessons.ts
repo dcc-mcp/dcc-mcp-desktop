@@ -20,7 +20,8 @@ export function useFirstUseLessons() {
     return useWorkbenchStore.subscribe((next, before) => {
       const guide = useGuidanceStore.getState();
       if (next.threads !== before.threads || next.instances !== before.instances ||
-          next.cuemeshAgents !== before.cuemeshAgents || next.preferredAssistantId !== before.preferredAssistantId) {
+          next.cuemeshAgents !== before.cuemeshAgents || next.preferredAssistantId !== before.preferredAssistantId ||
+          next.cuemeshOnline !== before.cuemeshOnline) {
         syncSuccess(next);
       }
       if (next.toastMessage || next.railView === 'settings') return;
