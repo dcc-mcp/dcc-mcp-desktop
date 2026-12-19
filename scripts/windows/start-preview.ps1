@@ -5,6 +5,7 @@ $desktop = Join-Path $PSScriptRoot 'dcc-mcp-desktop.exe'
 $cueMesh = Join-Path $PSScriptRoot 'cuemesh.exe'
 $launcherLock = [Threading.Mutex]::new($false, 'Local\DccMcpDesktopPreviewLauncher')
 $ownsLock = $false
+$profileReservations = [Collections.Generic.List[IO.FileStream]]::new()
 $service = $null
 $application = $null
 $failed = $false
@@ -206,10 +207,21 @@ try {
     $env:CUEMESH_DIR = Join-Path $env:CUEMESH_HOME 'manifests'
     $env:CUEMESH_WORKSPACE = Join-Path $env:CUEMESH_HOME 'workspace'
     $env:CUEMESH_DATABASE_URL = Join-Path $env:CUEMESH_HOME 'cue.db'
-    # The launcher mutex covers preparation through shutdown. The gate runs
-    # before any manifest script, service or WebView can modify this profile.
-    $gate = Start-Process -FilePath $desktop -ArgumentList '--prepare-portable-profile' `
-        -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -Wait -PassThru
+    # Deny write opens on both lock files across the gate, preparation and
+    # child handoff. Only the gate and child open read handles for their locks.
+    foreach ($homePath in @($previewRoot, $env:CUEMESH_HOME)) {
+        [IO.Directory]::CreateDirectory($homePath) | Out-Null
+        $lockPath = Join-Path $homePath '.dcc-buddy-profile.lock'
+        $profileReservations.Add([IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate,
+            [IO.FileAccess]::Read, [IO.FileShare]::Read))
+    }
+    $env:DCC_BUDDY_PORTABLE_RESERVATION = $previewRoot
+    try {
+        $gate = Start-Process -FilePath $desktop -ArgumentList '--prepare-portable-profile' `
+            -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -Wait -PassThru
+    } finally {
+        Remove-Item Env:DCC_BUDDY_PORTABLE_RESERVATION -ErrorAction SilentlyContinue
+    }
     if ($gate.ExitCode -ne 0) {
         throw 'DCC Buddy could not prepare this profile. Keep your data, use the latest build, and check free space and access permissions.'
     }
@@ -291,10 +303,12 @@ try {
     if (!$ready) { throw "CueMesh did not become ready. See cuemesh.stderr.log in $previewRoot." }
 
     $env:DCC_MCP_DESKTOP_CUEMESH_TOKEN = $token
+    $env:DCC_BUDDY_PORTABLE_RESERVATION = $previewRoot
     try {
         $application = Start-Process -FilePath $desktop -WorkingDirectory $PSScriptRoot -PassThru
     } finally {
         Remove-Item Env:DCC_MCP_DESKTOP_CUEMESH_TOKEN
+        Remove-Item Env:DCC_BUDDY_PORTABLE_RESERVATION -ErrorAction SilentlyContinue
     }
     if ($cueMeshJob -ne [IntPtr]::Zero) {
         [DccMcpPreview.OwnedJob]::Assign($cueMeshJob, $application.Id) | Out-Null
@@ -316,6 +330,7 @@ try {
         }
         Remove-CloudEnvironmentVariables
         $privateCloudEnvironment.Clear()
+        foreach ($reservation in $profileReservations) { $reservation.Dispose() }
         if ($ownsLock) { $launcherLock.ReleaseMutex() }
         $launcherLock.Dispose()
     }

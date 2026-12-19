@@ -81,6 +81,9 @@ The launcher checks the profile before preparing manifests or starting CueMesh.
 The portable database is CueMesh\cue.db beneath the preview data directory.
 To inspect a separate recovery copy, run start-preview.ps1 -DataDirectory
 with the copied root in an isolated account. Keep the original profile intact.
+Earlier previews kept handoffs under the desktop home in context\handoffs-v1.sqlite3.
+Keep both copies and compare handoff IDs before recovering older work. Never
+replace a newer handoff database with the older copy.
 
 This is a portable local preview. The build manifest records each executable's
 SHA-256 and the bundled CueMesh version.

@@ -218,6 +218,10 @@ pub struct StateLedger {
     pub last_backup_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_cuemesh_home: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_backup_digest: Option<String>,
     #[serde(default)]
     pub applied_migrations: Vec<AppliedMigrationRecord>,
 }
@@ -456,8 +460,8 @@ pub fn create_pre_upgrade_backup(
         sanitize_version_token(to_version),
         now_epoch_ms(),
     ));
-    fs::rename(staging.path(), &snapshot_dir).map_err(|e| format!("commit backup: {e}"))?;
-    sync_directory(&backups_root).map_err(|e| format!("flush backups directory: {e}"))?;
+    files::publish_snapshot(staging.path(), &snapshot_dir)
+        .map_err(|e| format!("publish migration backup: {e}"))?;
     Ok(Some(snapshot_dir))
 }
 
@@ -546,6 +550,9 @@ fn step_1_normalize_legacy_layout(
             }
         }
     }
+    // A prior attempt may have published the DB and failed to flush the
+    // directory. Retrying must still establish durability before step 1 commits.
+    sync_directory(&data).map_err(|e| format!("flush database directory: {e}"))?;
     Ok("canonical dirs ready".to_string())
 }
 
@@ -690,12 +697,22 @@ pub struct ProfileLease {
     _cuemesh: Option<fs::File>,
 }
 
-fn claim_directory(home: &Path) -> Result<fs::File, String> {
+fn claim_directory(home: &Path, reserved: bool) -> Result<fs::File, String> {
     ensure_directory(home).map_err(|e| format!("create profile directory: {e}"))?;
-    let lock = fs::File::options()
-        .create(true)
-        .write(true)
-        .truncate(false)
+    let mut options = fs::File::options();
+    if reserved {
+        // The Windows launcher holds read-share-only handles for both paths
+        // while no Rust process owns the exclusive lock between launches.
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+        }
+    } else {
+        options.create(true).write(true).truncate(false);
+    }
+    let lock = options
         .open(home.join(".dcc-buddy-profile.lock"))
         .map_err(|e| format!("open profile lock: {e}"))?;
     lock.try_lock().map_err(|e| {
@@ -708,10 +725,14 @@ pub fn open_profile(
     paths: &MigrationRuntimePaths,
     running_version: &str,
 ) -> Result<(ProfileLease, MigrationRunReport), String> {
+    let reserved = cfg!(windows)
+        && std::env::var_os("DCC_BUDDY_PORTABLE_RESERVATION").as_deref()
+            == Some(paths.dcc_buddy_home.as_os_str())
+        && paths.cuemesh_home == paths.dcc_buddy_home.join("CueMesh");
     let lease = ProfileLease {
-        _desktop: claim_directory(&paths.dcc_buddy_home)?,
+        _desktop: claim_directory(&paths.dcc_buddy_home, reserved)?,
         _cuemesh: (paths.cuemesh_home != paths.dcc_buddy_home)
-            .then(|| claim_directory(&paths.cuemesh_home))
+            .then(|| claim_directory(&paths.cuemesh_home, reserved))
             .transpose()?,
     };
     let report = run_startup_migrations(paths, running_version);
@@ -783,6 +804,8 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
                 last_migrated_at_ms: now_epoch_ms(),
                 last_backup_dir: None,
                 pending_app_version: None,
+                pending_cuemesh_home: None,
+                pending_backup_digest: None,
                 applied_migrations: Vec::new(),
             }
         }
@@ -825,17 +848,31 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
 
     // Persist the original snapshot reference before the first mutation. Even a failed
     // first step can be retried without rotating away the only pre-upgrade copy.
+    ensure_directory(&paths.cuemesh_home).map_err(|e| format!("prepare CueMesh home: {e}"))?;
+    let home = paths
+        .cuemesh_home
+        .canonicalize()
+        .map_err(|e| format!("identify CueMesh home: {e}"))?;
+    if pending.is_some() && ledger.pending_cuemesh_home.as_ref() != Some(&home) {
+        return Err("The pending upgrade belongs to a different CueMesh home. Reopen the original profile to resume.".into());
+    }
     if pending.is_none() && !report.is_first_install {
         let snapshot = create_pre_upgrade_backup(paths, &ledger.last_app_version, running)?;
         ledger.last_backup_dir = snapshot.map(|p| p.to_string_lossy().into_owned());
         report.backup_dir.clone_from(&ledger.last_backup_dir);
     }
     let backup = report.backup_dir.as_deref().map(Path::new);
-    if backup.is_some_and(|dir| !dir.is_dir()) {
-        return Err("Missing pending migration backup".into());
+    let digest = backup
+        .map(files::snapshot_digest)
+        .transpose()
+        .map_err(|e| format!("Cannot verify migration backup: {e}"))?;
+    if pending.is_some() && digest != ledger.pending_backup_digest {
+        return Err("The pending migration backup has changed. Keep the profile intact and recover a complete copy.".into());
     }
     if ledger.pending_app_version.as_ref() != Some(running) {
         ledger.pending_app_version = Some(running.clone());
+        ledger.pending_cuemesh_home = Some(home);
+        ledger.pending_backup_digest = digest;
         write_json_atomic(&lpath, &ledger)?;
     }
 
@@ -883,6 +920,8 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
     );
     ledger.last_app_version.clone_from(running);
     ledger.pending_app_version = None;
+    ledger.pending_cuemesh_home = None;
+    ledger.pending_backup_digest = None;
     ledger.last_migrated_at_ms = now_epoch_ms();
     write_json_atomic(&lpath, &ledger)
 }
@@ -1133,6 +1172,39 @@ mod tests {
     }
 
     #[test]
+    fn retry_refuses_a_different_cuemesh_home_or_a_damaged_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        fs::create_dir_all(paths.cuemesh_home.join("data")).unwrap();
+        let live = paths.cuemesh_home.join("data/cuemesh.db");
+        rusqlite::Connection::open(&live)
+            .unwrap()
+            .execute_batch("CREATE TABLE sessions(id); INSERT INTO sessions VALUES(7);")
+            .unwrap();
+        let blocker = paths.cuemesh_home.join("workspace");
+        fs::write(&blocker, b"blocked").unwrap();
+        let failed = run_startup_migrations(&paths, "0.2.0");
+        assert!(failed.error.is_some());
+        assert_eq!(failed.current_schema_version, 0);
+        let snapshot = PathBuf::from(failed.backup_dir.unwrap()).join("cuemesh-data/cuemesh.db");
+        let ledger = ledger_path(root.path());
+        let before = fs::read(&ledger).unwrap();
+        fs::remove_file(blocker).unwrap();
+        let mut other = paths.clone();
+        other.cuemesh_home = root.path().join("new-home");
+        assert!(open_profile(&other, "0.2.0").is_err());
+        assert!(!other.cuemesh_home.join("data/cuemesh.db").exists());
+        let saved = fs::read(&snapshot).unwrap();
+        fs::write(&snapshot, vec![0; saved.len()]).unwrap();
+        assert!(open_profile(&paths, "0.2.0").is_err());
+        fs::remove_file(&snapshot).unwrap();
+        assert!(open_profile(&paths, "0.2.0").is_err());
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+        fs::write(&snapshot, saved).unwrap();
+        assert!(open_profile(&paths, "0.2.0").is_ok());
+    }
+
+    #[test]
     fn profile_ownership_covers_shared_desktop_or_cuemesh_paths_until_release() {
         let root = tempfile::tempdir().unwrap();
         let first = fixture(root.path());
@@ -1222,6 +1294,14 @@ mod tests {
         let mut ledger: StateLedger = serde_json::from_slice(&before).unwrap();
         ledger.last_app_version = "0.2.0-rc.8".into();
         ledger.pending_app_version = Some("0.2.0-rc.10".into());
+        ledger.pending_cuemesh_home = Some(paths.cuemesh_home.canonicalize().unwrap());
+        ledger.pending_backup_digest = ledger
+            .last_backup_dir
+            .as_deref()
+            .map(Path::new)
+            .map(files::snapshot_digest)
+            .transpose()
+            .unwrap();
         write_json_atomic(&path, &ledger).unwrap();
         assert!(run_startup_migrations(&paths, "0.2.0-rc.9").downgrade_detected);
         run_startup_migrations(&paths, "0.2.0")
@@ -1317,6 +1397,8 @@ mod tests {
             last_migrated_at_ms: 12345,
             last_backup_dir: None,
             pending_app_version: None,
+            pending_cuemesh_home: None,
+            pending_backup_digest: None,
             applied_migrations: Vec::new(),
         };
         write_json_atomic(&ledger_path(&dcc_home), &future_ledger).unwrap();

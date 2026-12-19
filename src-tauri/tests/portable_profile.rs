@@ -20,6 +20,7 @@ fn launcher_checks_the_effective_profile_before_starting_writers() {
 #[test]
 fn headless_gate_rejects_newer_and_broken_ledgers_before_preparation() {
     use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
@@ -32,7 +33,16 @@ fn headless_gate_rejects_newer_and_broken_ledgers_before_preparation() {
     db.execute_batch("CREATE TABLE sessions(id); INSERT INTO sessions VALUES(1);")
         .unwrap();
     drop(db);
-    let run = || {
+    let reservations = [&profile, &cue].map(|home| {
+        let path = home.join(".dcc-buddy-profile.lock");
+        fs::File::create_new(&path).unwrap();
+        fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(path)
+            .unwrap()
+    });
+    let run = |reserved: bool| {
         Command::new(env!("CARGO_BIN_EXE_dcc-mcp-desktop"))
             .arg("--prepare-portable-profile")
             .current_dir(root.path())
@@ -41,6 +51,10 @@ fn headless_gate_rejects_newer_and_broken_ledgers_before_preparation() {
             .env("LOCALAPPDATA", root.path())
             .env("DCC_MCP_DESKTOP_ISOLATED", "1")
             .env("DCC_BUDDY_HOME", &profile)
+            .env(
+                "DCC_BUDDY_PORTABLE_RESERVATION",
+                if reserved { &profile } else { &cue },
+            )
             .env("CUEMESH_HOME", &cue)
             .env("CUEMESH_DATABASE_URL", cue.join("cue.db"))
             .env_remove("DCC_MCP_DESKTOP_STARTUP_LOG")
@@ -53,18 +67,22 @@ fn headless_gate_rejects_newer_and_broken_ledgers_before_preparation() {
     let future = r#"{"schemaVersion":3,"lastAppVersion":"999.0.0","firstInstalledVersion":"0.1.0","lastMigratedAtMs":1}"#;
     for blocked in [future, "{broken"] {
         fs::write(&ledger, blocked).unwrap();
-        assert_eq!(run(), Some(1));
+        assert_eq!(run(true), Some(1));
         assert_eq!(fs::read_to_string(&ledger).unwrap(), blocked);
         assert!(!cue.join("manifests").exists());
         assert!(!profile.join("backups").exists());
     }
     fs::remove_file(&ledger).unwrap();
-    assert_eq!(run(), Some(0));
+    assert_eq!(run(true), Some(0));
     let before = fs::read(&ledger).unwrap();
     let record: serde_json::Value = serde_json::from_slice(&before).unwrap();
     let backup = std::path::Path::new(record["lastBackupDir"].as_str().unwrap());
     assert!(backup.starts_with(&profile));
     assert!(backup.join("cuemesh-data/cue.db").is_file());
-    assert_eq!(run(), Some(0));
+    // The gate has exited, but the launcher still owns both directories.
+    assert_eq!(run(false), Some(1));
+    assert_eq!(run(true), Some(0));
+    drop(reservations);
+    assert_eq!(run(false), Some(0));
     assert_eq!(fs::read(ledger).unwrap(), before);
 }

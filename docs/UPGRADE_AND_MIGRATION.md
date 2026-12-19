@@ -25,9 +25,28 @@ Every upgrade traverses four coordinated layers:
 
 The SQLite backup includes committed WAL data, including when importing a legacy database. The desktop takes exclusive file locks on the desktop and CueMesh homes, even in isolated mode. It flushes snapshot files before publishing a backup and checkpoints the pending app version before changing managed files. POSIX builds also synchronize the containing directories after publication. A retry reuses that snapshot and resumes at the first uncommitted step. A completed launch on the same version leaves the ledger untouched.
 
-The Windows preview launcher uses its data directory as the desktop home and runs the desktop migration gate before preparing manifests or starting the private service. The portable store is `CueMesh/cue.db`. The embedded store is `cuemesh/data/cuemesh.db`. If both are present, the snapshot preserves them separately. The launcher mutex spans preparation and the child session. The child checks readiness again when it takes ownership.
+The Windows preview launcher uses its data directory as the desktop home and runs the desktop migration gate before preparing manifests or starting the private service. The portable store is `CueMesh/cue.db`. The embedded store is `cuemesh/data/cuemesh.db`. If both are present, the snapshot preserves them separately. The launcher reserves both profile lock files from the gate through service shutdown. The child checks readiness again when it takes ownership.
+
+Windows publishes files and snapshot directories using write-through moves. On retry, the desktop checks the original CueMesh directory and verifies the pending backup's file inventory and contents against the checkpoint. Reconnect the original directory if it has moved. A damaged snapshot requires a separate, complete recovery copy. Do not edit the checkpoint or copy another profile's database into an empty home.
 
 An unreadable ledger, failed backup or failed step stops desktop startup before services can write to the data. Correct the underlying issue, such as insufficient disk space, and reopen the same or a newer build. Keep the ledger and snapshot together. An older binary is also blocked when a newer build has started migrating the same schema. These checks apply to builds that include this guard.
+
+If a retired sidecar already exists with different contents, quit the desktop. Move the conflicting archived binary and its matching version stamp from `backups/retired-sidecars/<version>/` to a separate safe directory. Leave the active copies in place and retry. Identical archived copies are reused.
+
+### Reconcile earlier Windows preview handoffs
+
+Earlier preview launchers kept the handoff database in the desktop home selected by `DCC_BUDDY_HOME`, then `DCC_BUDDY_DATA_DIR`, or the default `~/.dcc-buddy`. The portable home now follows `-DataDirectory`. The old home can contain unrelated installed-edition records, so the launcher leaves it intact.
+
+1. With both editions closed, take independent SQLite backups of each existing `context/handoffs-v1.sqlite3` database, including committed WAL data. Work on copies in an isolated account. Keep each database with its own audit history.
+2. Run the following read-only query on each copy and compare records by `handoff_id` and `source_session_id`. Check the matching conversation before deciding which records belong to this preview.
+
+```sql
+SELECT handoff_id, source_session_id, status, updated_at
+FROM handoff_records
+ORDER BY handoff_id;
+```
+
+3. If the earlier database belongs exclusively to this preview and the copied preview has no handoff database, place the verified earlier backup at `<copied preview>/context/handoffs-v1.sqlite3` before first launch. Verify the IDs again after opening the matching build. If both databases contain records, keep both, inspect the earlier copy with the matching version, and reconcile missing work by ID. Never overwrite the newer ledger, replay a delivered action or transfer grants between profiles.
 
 ## Trying an older version safely
 

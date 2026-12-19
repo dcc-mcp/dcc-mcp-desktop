@@ -8,27 +8,92 @@ use tempfile::NamedTempFile;
 pub(super) fn sync_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     File::open(path)?.sync_all()?;
-    // Windows does not expose POSIX directory fsync. Flush the files themselves
-    // before publishing them on every platform.
+    // Windows uses write-through moves at the publication points below.
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
 }
 
 pub(super) fn ensure_directory(path: &Path) -> io::Result<()> {
-    if path.as_os_str().is_empty() || path.is_dir() {
+    let Some(parent) = path.parent() else {
         return Ok(());
+    };
+    if !path.is_dir() {
+        ensure_directory(parent)?;
+        fs::create_dir_all(path)?;
     }
-    let parent = path
-        .parent()
-        .ok_or_else(|| io::Error::other("missing directory root"))?;
-    ensure_directory(parent)?;
-    fs::create_dir_all(path)?;
+    // A previous attempt may have created this entry but failed to sync it.
     sync_directory(if parent.as_os_str().is_empty() {
         Path::new(".")
     } else {
         parent
     })
+}
+
+#[cfg(windows)]
+fn move_write_through(source: &Path, destination: &Path, replace: bool) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain([0])
+            .collect::<Vec<u16>>()
+    };
+    let from = wide(source);
+    let to = wide(destination);
+    let mut flags = MOVEFILE_WRITE_THROUGH;
+    if replace {
+        flags |= MOVEFILE_REPLACE_EXISTING;
+    }
+    // SAFETY: Both paths are NUL-terminated and live through the synchronous move.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn publish_file(staged: NamedTempFile, path: &Path, replace: bool) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        // keep clears FILE_ATTRIBUTE_TEMPORARY before the final flush.
+        let (file, temporary) = staged.keep()?;
+        let result = file
+            .sync_all()
+            .and_then(|_| move_write_through(&temporary, path, replace));
+        if result.is_err() {
+            drop(file);
+            let _ = fs::remove_file(temporary);
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        staged.as_file().sync_all()?;
+        if replace {
+            staged.persist(path)?;
+        } else {
+            staged.persist_noclobber(path)?;
+        }
+        sync_directory(
+            path.parent()
+                .ok_or_else(|| io::Error::other("missing destination directory"))?,
+        )
+    }
+}
+
+pub(super) fn publish_snapshot(staging: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    move_write_through(staging, destination, false)?;
+    #[cfg(not(windows))]
+    fs::rename(staging, destination)?;
+    sync_directory(
+        destination
+            .parent()
+            .ok_or_else(|| io::Error::other("missing backup directory"))?,
+    )
 }
 
 pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -38,9 +103,7 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     ensure_directory(parent)?;
     let mut tmp = NamedTempFile::new_in(parent)?;
     tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
-    sync_directory(parent)
+    publish_file(tmp, path, true)
 }
 
 /// Copy to a fresh file on the destination volume. Never expose a partial file
@@ -51,9 +114,7 @@ pub(super) fn copy_new(source: &Path, target: &Path) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("missing destination directory"))?;
     let staged = NamedTempFile::new_in(parent)?;
     fs::copy(source, staged.path())?;
-    staged.as_file().sync_all()?;
-    staged.persist_noclobber(target)?;
-    sync_directory(parent)
+    publish_file(staged, target, false)
 }
 
 /// A retry after a partial retirement may only reuse a byte-identical backup.
@@ -92,7 +153,7 @@ pub(super) fn retire_sidecar(binary: &Path, stamp: &Path, directory: &Path) -> i
         }
         if !same_contents(src, &dst)? {
             return Err(io::Error::other(format!(
-                "retired sidecar differs: {}",
+                "A different retired sidecar exists at {}. Move that backup to a separate safe location and retry. Both copies have been preserved.",
                 dst.display()
             )));
         }
@@ -107,6 +168,39 @@ pub(super) fn copy_snapshot_file(src: &Path, dst: &Path) -> io::Result<()> {
     let mut file = File::create_new(dst)?;
     io::copy(&mut File::open(src)?, &mut file)?;
     file.sync_all()
+}
+
+/// Bind the pending checkpoint to a complete snapshot. Recheck only on a
+/// resumed migration, before any step may read from the recovery directory.
+pub(super) fn snapshot_digest(root: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    fn visit(dir: &Path, hash: &mut Sha256) -> io::Result<()> {
+        let mut entries = fs::read_dir(dir)?.collect::<io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|entry| entry.file_name());
+        hash.update((entries.len() as u64).to_le_bytes());
+        for entry in entries {
+            let name = entry.file_name();
+            let bytes = name.as_encoded_bytes();
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                hash.update(b"d");
+                visit(&entry.path(), hash)?;
+            } else if kind.is_file() {
+                hash.update(b"f");
+                let mut file = File::open(entry.path())?;
+                hash.update(file.metadata()?.len().to_le_bytes());
+                io::copy(&mut file, hash)?;
+            } else {
+                return Err(io::Error::other("unexpected entry in migration backup"));
+            }
+        }
+        Ok(())
+    }
+    let mut hash = Sha256::new();
+    visit(root, &mut hash)?;
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 #[cfg(test)]
