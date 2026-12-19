@@ -5,6 +5,15 @@
     "shortLabel": "EN",
     "bcp47": "en-US"
   },
+  "cueMeshArtifacts": {
+    "title": "CueMesh artifacts (MCP)",
+    "description": "Copy the current CueMesh configuration for Magpie-compatible artifacts. This does not check the Magpie service or sign-in status.",
+    "copy": "Copy MCP configuration",
+    "copied": "JSON copied",
+    "copyFailed": "Clipboard unavailable. Select and copy the JSON above.",
+    "invalid": "Check the CueMesh address. Only a service origin or relay address without credentials or query parameters can be copied.",
+    "help": "Manage local assistant connections in the desktop MCP and plugins panel."
+  },
   "portraitMotion": {
     "label": "Assistant portrait motion",
     "help": "Follow system keeps the portrait still when reduced motion is enabled. On overrides this only for live assistant portraits. System settings and past messages stay unchanged.",
