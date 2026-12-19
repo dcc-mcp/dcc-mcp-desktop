@@ -12,7 +12,19 @@ export type QuickPanelContextState = 'connected' | 'reconnecting' | 'offline';
 export type QuickPanelAgentState = 'idle' | 'running' | 'waiting' | 'error';
 export type QuickPanelSessionState = QuickPanelAgentState | 'completed';
 
+export function localOrigin(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+      && url.port && url.pathname === '/' && !url.search && !url.hash && !url.username && !url.password) {
+      return url.origin;
+    }
+  } catch { /* The launcher cannot resolve an unbound gateway. */ }
+}
+
 export interface QuickPanelContext {
+  desktop_origin?: string;
   context_id: string;
   display_name: string;
   state: QuickPanelContextState;
@@ -163,6 +175,7 @@ export function parseQuickPanelSnapshot(value: unknown): QuickPanelSnapshotV1 | 
     revision: value.revision as number,
     published_at: value.published_at,
     context: {
+      ...(localOrigin(value.context.desktop_origin) ? { desktop_origin: localOrigin(value.context.desktop_origin) } : {}),
       context_id: value.context.context_id,
       display_name: value.context.display_name,
       state: value.context.state as QuickPanelContextState,

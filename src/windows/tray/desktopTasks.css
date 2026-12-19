@@ -1,0 +1,31 @@
+.dt-launch, .desktop-task button {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  flex-shrink:0; white-space:nowrap; color:var(--dcc-text); cursor:pointer;
+  background:var(--dcc-elevated); border:1px solid var(--dcc-divider);
+  border-radius:8px; padding:0 10px; min-height:36px; font:inherit;
+}
+.dt-launch { font-size:12px; min-height:30px; }
+.dt-launch:hover, .desktop-task button:hover { border-color:var(--dcc-brand-cyan); }
+.desktop-task button:disabled { cursor:default; opacity:.5; }
+.desktop-task { min-height:0; overflow:auto; flex:1; padding:12px 18px 16px; font-size:13px; line-height:1.55; color:var(--dcc-text); }
+.desktop-task h2 { font-size:20px; font-weight:600; margin:12px 0 0; }
+.desktop-task label { display:block; margin:14px 0 6px; font-weight:500; }
+.desktop-task textarea, .desktop-task select {
+  width:100%; min-width:0; color:var(--dcc-text); background:var(--dcc-inset);
+  border-radius:9px; border:1px solid var(--dcc-divider); padding:9px;
+}
+.desktop-task textarea { resize:vertical; min-height:82px; max-height:180px; display:block; }
+.desktop-task textarea::placeholder { color:var(--dcc-muted); }
+.desktop-task select { text-overflow:ellipsis; }
+.desktop-task :focus-visible, .dt-launch:focus-visible { outline:2px solid var(--dcc-brand-cyan); outline-offset:2px; }
+.desktop-task .dt-link { color:var(--dcc-secondary); padding:0; min-height:30px; border:0; background:transparent; }
+.desktop-task .dt-link:hover { color:var(--dcc-text); }
+.dt-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.dt-actions { flex-wrap:wrap; margin-top:12px; }
+.dt-actions .dt-primary { color:white; background:var(--dcc-brand-blue); border-color:transparent; font-weight:600; }
+.dt-actions .cm-voice-status { color:var(--dcc-secondary); font-size:12px; max-width:100%; overflow-wrap:anywhere; }
+.dt-meta, .dt-owner { font-size:12px; color:var(--dcc-secondary); margin:5px 0; }
+.dt-error { color:var(--dcc-deferred); margin:8px 0; }
+.dt-progress { margin:20px 0; border-top:1px solid var(--dcc-divider); padding-top:14px; overflow-wrap:anywhere; white-space:pre-wrap; }
+.dt-progress p { margin:6px 0; color:var(--dcc-secondary); }
+.dt-state { display:flex; align-items:center; gap:7px; font-size:15px; font-weight:600; margin-bottom:18px; }

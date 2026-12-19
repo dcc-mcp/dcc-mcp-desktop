@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Activity, ExternalLink, Flame, PhoneCall, Settings, X } from 'lucide-react';
+import { Activity, Monitor, ExternalLink, Flame, PhoneCall, Settings, X } from 'lucide-react';
 import { listen } from '@tauri-apps/api/event';
 import { openMainWindow, quitApp } from '../../api/tauriCommands';
 import {
@@ -26,6 +26,13 @@ import {
   type QuickPanelSnapshotV1,
 } from './quickPanelContract';
 import './quickPanel.css';
+import './desktopTasks.css';
+
+const DesktopTaskPanel = lazy(() => import('./DesktopTaskPanel'));
+type TrayHost = Window & { __DCC_BUDDY_DESKTOP_TASK_OPEN__?: boolean };
+function peekDesktopIntent() {
+  return (window as TrayHost).__DCC_BUDDY_DESKTOP_TASK_OPEN__ === true;
+}
 
 type TrayTab = 'feed' | 'live' | 'routing' | 'instances' | 'calls';
 
@@ -112,6 +119,21 @@ function RuntimeView({
 
 export default function TrayApp() {
   const [tab, setTab] = useState<TrayTab>('feed');
+  const [desktopTask, setDesktopTask] = useState(peekDesktopIntent);
+  const [taskMounted, setTaskMounted] = useState(peekDesktopIntent);
+  const [focused, setFocused] = useState(true);
+  const showTask = useCallback(() => {
+    delete (window as TrayHost).__DCC_BUDDY_DESKTOP_TASK_OPEN__;
+    setTaskMounted(true);
+    setDesktopTask(true);
+  }, []);
+  useEffect(() => {
+    if (!isTauriShell()) return;
+    let disposed = false;
+    const off = listen('desktop-task-open', () => { if (!disposed) showTask(); });
+    void off.then(() => { if (!disposed && peekDesktopIntent()) showTask(); }).catch(() => undefined);
+    return () => { disposed = true; void off.then(fn => fn()).catch(() => undefined); };
+  }, [showTask]);
   const [snapshot, setSnapshot] = useState<QuickPanelSnapshotV1 | null>(null);
   const [snapshotLoading, setSnapshotLoading] = useState(true);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
@@ -375,9 +397,11 @@ export default function TrayApp() {
         }
       });
       unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
-        if (!focused && !disposed) {
+        if (!disposed) setFocused(focused);
+        if (!focused && !disposed && !desktopTask) {
           void getCurrentWindow().hide();
         } else if (focused && !disposed) {
+          if (peekDesktopIntent()) showTask();
           refreshSnapshot();
         }
       });
@@ -393,7 +417,7 @@ export default function TrayApp() {
       void unlistenFeed?.then((unlisten) => unlisten());
       void unlistenFocus?.then((unlisten) => unlisten());
     };
-  }, [acceptSnapshot, connectBuddy, connectGateway, gatewayUrl, refreshGateway, refreshSnapshot, setRuntime]);
+  }, [acceptSnapshot, connectBuddy, connectGateway, desktopTask, gatewayUrl, refreshGateway, refreshSnapshot, setRuntime, showTask]);
 
   const effectiveInstances = instances.length > 0 ? instances : bridgeInstances;
 
@@ -408,9 +432,20 @@ export default function TrayApp() {
             <div className="font-mono text-[8.5px] tracking-[0.08em] text-[#5c5c62]">QUICK PANEL</div>
           </div>
         </div>
+        {isTauriShell() && !desktopTask && (
+          <button type="button" className="dt-launch" onClick={showTask} title="桌面任务 · Ctrl + Alt + Space">
+            <Monitor size={14}/>桌面任务
+          </button>
+        )}
         <span className="font-mono text-[9px] text-[#68686f]">{snapshot?.context.state === 'connected' ? 'LIVE' : snapshot?.context.state === 'reconnecting' ? 'SYNC' : 'OFFLINE'}</span>
       </header>
 
+      {taskMounted && <Suspense fallback={desktopTask ? <p role="status">正在加载桌面任务…</p> : null}>
+        <div hidden={!desktopTask} className="min-h-0 flex-1 overflow-auto">
+          <DesktopTaskPanel snapshot={snapshot} visible={desktopTask && focused} onBack={() => setDesktopTask(false)} />
+        </div>
+      </Suspense>}
+      {!desktopTask && <>
       <div className="grid grid-cols-2 gap-1.5 border-b border-[#26262c] bg-[#141418] px-3 py-2">
         <button
           type="button"
@@ -484,6 +519,7 @@ export default function TrayApp() {
           <span className="flex items-center gap-2"><X size={13} />退出 DCC Buddy</span><span />
         </button>
       </footer>
+      </>}
     </div>
   );
 }

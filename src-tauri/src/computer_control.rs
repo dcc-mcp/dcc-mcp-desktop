@@ -12,6 +12,10 @@ use serde_json::Value;
 use tauri::{AppHandle, Manager, Runtime, Wry};
 use tauri_plugin_shell::ShellExt;
 
+mod task_targets;
+// Include the command macros used by tauri::generate_handler!.
+pub use task_targets::*;
+
 /// Published Chrome Web Store id of "DCC-CUA Browser Provider".
 /// Edge installs the same listing from the Chrome Web Store, so the id is shared.
 pub const PUBLISHED_EXTENSION_ID: &str = "nnldjiodjadodfjfeheoiojhpfmhgnbi";
@@ -94,20 +98,30 @@ pub fn app_key(name: &str, path: Option<&str>) -> String {
     }
 }
 
-/// Parses `dcc-cua apps` output. Nameless entries and helper processes without a
-/// launch path or window are dropped so the list stays human-sized.
+#[cfg(test)]
 pub fn parse_apps(raw: &str) -> Vec<DetectedApp> {
     let Some(value) = last_json_value(raw) else {
         return Vec::new();
     };
+    picker_apps(&value, &Value::Null, &ComputerControlSettings::default(), 0)
+}
+
+fn picker_apps(
+    value: &Value,
+    windows: &Value,
+    settings: &ComputerControlSettings,
+    own_pid: u32,
+) -> Vec<DetectedApp> {
+    let Some(rows) = value["apps"].as_array() else {
+        return Vec::new();
+    };
+    let verified = windows
+        .as_array()
+        .map(|list| task_targets::supplemental_pids(settings, rows, list, own_pid))
+        .unwrap_or_default();
     let mut seen = std::collections::BTreeSet::new();
     let mut apps = Vec::new();
-    for item in value
-        .get("apps")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for item in rows {
         let name = item
             .get("name")
             .and_then(Value::as_str)
@@ -125,7 +139,12 @@ pub fn parse_apps(raw: &str) -> Vec<DetectedApp> {
             .get("windows")
             .and_then(Value::as_array)
             .is_some_and(|windows| !windows.is_empty());
-        if path.is_none() && !has_windows {
+        let pid = item["pid"].as_u64().and_then(|id| u32::try_from(id).ok());
+        let running = item["running"] == true;
+        if path.is_none()
+            && !has_windows
+            && !(running && pid.is_some_and(|id| verified.contains(&id)))
+        {
             continue;
         }
         let id = app_key(&name, path.as_deref());
@@ -136,14 +155,8 @@ pub fn parse_apps(raw: &str) -> Vec<DetectedApp> {
             id,
             name,
             path,
-            pid: item
-                .get("pid")
-                .and_then(Value::as_u64)
-                .and_then(|pid| u32::try_from(pid).ok()),
-            running: item
-                .get("running")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            pid,
+            running,
         });
     }
     apps.sort_by(|a, b| {
@@ -257,9 +270,16 @@ pub fn computer_control_save_settings(
 }
 
 #[tauri::command]
-pub async fn computer_control_list_apps(app: AppHandle<Wry>) -> Result<Vec<DetectedApp>, String> {
-    let stdout = run_dcc_cua(&app, &["apps".to_string()]).await?;
-    Ok(parse_apps(&stdout))
+pub async fn computer_control_list_apps(
+    webview: tauri::Webview<Wry>,
+) -> Result<Vec<DetectedApp>, String> {
+    let (apps, windows) = task_targets::local_inventory(&webview).await?;
+    Ok(picker_apps(
+        &apps,
+        &windows,
+        &load_settings(webview.app_handle()),
+        std::process::id(),
+    ))
 }
 
 #[tauri::command]

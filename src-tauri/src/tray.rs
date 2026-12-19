@@ -2,17 +2,24 @@ use std::sync::Mutex;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{
-    AppHandle, Manager, PhysicalPosition, Position, Rect, Runtime, Size, WebviewWindow,
+    AppHandle, Emitter, Manager, PhysicalPosition, Position, Rect, Runtime, WebviewWindow,
     WebviewWindowBuilder,
 };
 
 type PanelAnchor = (PhysicalPosition<f64>, Rect);
+
+#[cfg(windows)]
+mod desktop_shortcut;
+
+const DESKTOP_TASK_OPEN: &str = "desktop-task-open";
+const DESKTOP_TASK_INIT: &str = "window.__DCC_BUDDY_DESKTOP_TASK_OPEN__ = true;";
 
 #[derive(Default)]
 struct PendingPanel {
     building: bool,
     show_at: Option<PanelAnchor>,
     ignore_release: bool,
+    desktop_task: bool,
 }
 
 impl PendingPanel {
@@ -22,6 +29,7 @@ impl PendingPanel {
         if std::mem::take(&mut self.ignore_release) {
             return false;
         }
+        self.desktop_task = false;
         if self.building {
             self.show_at = self.show_at.is_none().then_some(anchor);
             return false;
@@ -31,9 +39,16 @@ impl PendingPanel {
         true
     }
 
-    fn finish(&mut self) -> Option<PanelAnchor> {
+    fn reveal_task(&mut self, anchor: PanelAnchor) -> bool {
+        self.desktop_task = true;
+        self.show_at = Some(anchor);
+        !std::mem::replace(&mut self.building, true)
+    }
+
+    fn finish(&mut self) -> Option<(PanelAnchor, bool)> {
         self.building = false;
-        self.show_at.take()
+        let task = std::mem::take(&mut self.desktop_task);
+        self.show_at.take().map(|anchor| (anchor, task))
     }
 }
 
@@ -69,9 +84,11 @@ async fn build_window<R: Runtime>(
         if crate::desktop_lifecycle::is_exiting(&app) {
             return Ok(None);
         }
-        WebviewWindowBuilder::from_config(&app, &config)?
-            .build()
-            .map(Some)
+        let mut builder = WebviewWindowBuilder::from_config(&app, &config)?;
+        if label == "tray" && app.state::<AuxiliaryWindows>().panel().desktop_task {
+            builder = builder.initialization_script(DESKTOP_TASK_INIT);
+        }
+        builder.build().map(Some)
     })
     .await;
     match result {
@@ -143,20 +160,37 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         })
         .build(app)?;
 
+    #[cfg(windows)]
+    if !crate::desktop_lifecycle::is_isolated_mode() {
+        desktop_shortcut::install(app, _tray);
+    }
+
     Ok(())
 }
 
 fn toggle_quick_panel<R: Runtime>(app: &AppHandle<R>, anchor: PanelAnchor) {
+    request_quick_panel(app, anchor, false);
+}
+
+fn request_quick_panel<R: Runtime>(app: &AppHandle<R>, anchor: PanelAnchor, task: bool) {
+    if crate::desktop_lifecycle::is_exiting(app) {
+        return;
+    }
     let state = app.state::<AuxiliaryWindows>();
-    if crate::desktop_lifecycle::is_exiting(app) || !state.panel().request(anchor) {
+    let start = if task {
+        state.panel().reveal_task(anchor)
+    } else {
+        state.panel().request(anchor)
+    };
+    if !start {
         return;
     }
     if let Some(window) = app.get_webview_window("tray") {
         state.panel().finish();
-        if window.is_visible().unwrap_or(false) {
+        if !task && window.is_visible().unwrap_or(false) {
             let _ = window.hide();
         } else {
-            show_quick_panel(&window, anchor);
+            show_quick_panel(&window, anchor, task);
         }
         return;
     }
@@ -188,9 +222,9 @@ async fn create_quick_panel<R: Runtime>(app: &AppHandle<R>) {
         if !crate::desktop_lifecycle::is_exiting(&handle) {
             crate::webview_permissions::install(&window);
         }
-        let anchor = state.panel().finish();
-        if let Some(anchor) = anchor {
-            show_quick_panel(&window, anchor);
+        let request = state.panel().finish();
+        if let Some((anchor, task)) = request {
+            show_quick_panel(&window, anchor, task);
         }
     }) {
         state.panel().finish();
@@ -201,40 +235,49 @@ async fn create_quick_panel<R: Runtime>(app: &AppHandle<R>) {
 fn show_quick_panel<R: Runtime>(
     window: &WebviewWindow<R>,
     (tray_position, tray_rect): PanelAnchor,
+    task: bool,
 ) {
     if crate::desktop_lifecycle::is_exiting(window.app_handle()) {
         return;
     }
 
-    const PANEL_WIDTH: i32 = 380;
-    const PANEL_HEIGHT: i32 = 540;
-    const PANEL_GAP: i32 = 8;
+    let monitor = window
+        .monitor_from_point(tray_position.x, tray_position.y)
+        .ok()
+        .flatten()
+        .or_else(|| window.current_monitor().ok().flatten());
+    let scale = monitor.as_ref().map_or(1., |m| m.scale_factor());
+    let width = (380. * scale).round() as i32;
+    let height = (540. * scale).round() as i32;
+    let gap = (8. * scale).round() as i32;
 
-    let tray_width = match tray_rect.size {
-        Size::Physical(size) => size.width as i32,
-        Size::Logical(size) => size.width as i32,
-    };
-    let tray_height = match tray_rect.size {
-        Size::Physical(size) => size.height as i32,
-        Size::Logical(size) => size.height as i32,
-    };
-    let mut x = tray_position.x as i32 + (tray_width / 2) - PANEL_WIDTH / 2;
-    let mut y = tray_position.y as i32 - PANEL_HEIGHT - PANEL_GAP;
+    let size = tray_rect.size.to_physical::<u32>(scale);
+    let mut x = tray_position.x as i32 + (size.width as i32 / 2) - width / 2;
+    let mut y = tray_position.y as i32 - height - gap;
 
-    if let Ok(Some(monitor)) = window.current_monitor() {
+    if let Some(monitor) = monitor {
         let monitor_position = monitor.position();
         let monitor_size = monitor.size();
         let monitor_mid_y = monitor_position.y + (monitor_size.height as i32 / 2);
         let tray_is_near_top = tray_position.y as i32 <= monitor_mid_y;
         if tray_is_near_top {
-            y = tray_position.y as i32 + tray_height + PANEL_GAP;
+            y = tray_position.y as i32 + size.height as i32 + gap;
         }
-        let min_x = monitor_position.x + PANEL_GAP;
-        let max_x = monitor_position.x + monitor_size.width as i32 - PANEL_WIDTH - PANEL_GAP;
+        let min_x = monitor_position.x + gap;
+        let max_x = monitor_position.x + monitor_size.width as i32 - width - gap;
         x = x.clamp(min_x, max_x.max(min_x));
+        let min_y = monitor_position.y + gap;
+        let max_y = monitor_position.y + monitor_size.height as i32 - height - gap;
+        y = y.clamp(min_y, max_y.max(min_y));
     }
 
     let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    if task {
+        let _ = window.unminimize();
+        // Cover a shortcut arriving while a click-created webview is mounting.
+        let _ = window.eval(DESKTOP_TASK_INIT);
+        let _ = window.emit_to("tray", DESKTOP_TASK_OPEN, ());
+    }
     let _ = window.show();
     let _ = window.set_focus();
 }
@@ -406,7 +449,31 @@ mod startup_tests {
         assert!(panel.request(anchor(3.0)));
         assert!(!panel.request(anchor(4.0)));
         assert!(!panel.request(anchor(5.0)));
-        assert_eq!(panel.finish().unwrap().0.x, 5.0);
+        let ((position, _), task) = panel.finish().unwrap();
+        assert_eq!(position.x, 5.0);
+        assert!(!task);
+    }
+
+    #[test]
+    fn shortcut_reveals_once_and_preserves_double_click_suppression() {
+        let mut panel = PendingPanel::default();
+        let anchor = |x| (PhysicalPosition::new(x, 48.0), Rect::default());
+        panel.ignore_release = true;
+        assert!(panel.reveal_task(anchor(1.)));
+        assert!(!panel.request(anchor(2.)));
+        assert!(!panel.reveal_task(anchor(3.)));
+        let ((position, _), task) = panel.finish().unwrap();
+        assert_eq!(position.x, 3.);
+        assert!(task);
+        assert!(!panel.desktop_task);
+        assert!(panel.request(anchor(4.)));
+        assert!(!panel.reveal_task(anchor(5.)));
+        assert!(panel.finish().unwrap().1);
+        assert!(panel.reveal_task(anchor(6.)));
+        assert!(!panel.request(anchor(7.)));
+        assert!(panel.finish().is_none());
+        assert!(panel.request(anchor(8.)));
+        assert!(!panel.finish().unwrap().1);
     }
 
     #[test]

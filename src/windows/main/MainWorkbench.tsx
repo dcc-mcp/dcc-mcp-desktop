@@ -1,3 +1,4 @@
+import { listen } from '@tauri-apps/api/event';
 import { isVoxySkin } from '../../types/workbench';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { registerAppContractReader } from '../../lib/appContract';
@@ -11,6 +12,9 @@ import { cuemeshClient } from '../../api/cuemeshClient';
 import { useTrayPublisher } from './useTrayPublisher';
 import {
   QUICK_PANEL_SNAPSHOT_VERSION,
+  CUEMESH_OPEN_LOCATION_EVENT,
+  parseCueMeshOpenLocation,
+  localOrigin,
   type QuickPanelSnapshotV1,
 } from '../tray/quickPanelContract';
 import {
@@ -211,6 +215,7 @@ export default function MainWorkbench() {
       published_at: new Date().toISOString(),
       context: {
         context_id: 'cuemesh-local',
+        desktop_origin: localOrigin(cuemeshClient.getBaseUrl()),
         display_name: 'CueMesh Local',
         state: cuemeshOnline ? 'connected' : 'reconnecting',
       },
@@ -899,7 +904,35 @@ export default function MainWorkbench() {
       }
     });
 
+    let locationEpoch = 0;
+    const locationListener = isTauriRuntime() ? listen<unknown>(CUEMESH_OPEN_LOCATION_EVENT, async ({ payload }) => {
+      const location = parseCueMeshOpenLocation(payload);
+      if (location?.kind !== 'conversation' || location.context_id !== 'cuemesh-local') return;
+      const owned = () => {
+        const s = useWorkbenchStore.getState();
+        return (s.activeAgentId || s.leadAgentId || s.cuemeshAgents[0]?.id) === location.main_agent_id;
+      };
+      if (!owned()) return;
+      const epoch = ++locationEpoch;
+      const origin = cuemeshClient.getBaseUrl();
+      const find = () => useWorkbenchStore.getState().threads.find(t =>
+        t.id === location.session_id && t.agentId === location.main_agent_id);
+      if (!find()) await useWorkbenchStore.getState().refreshSessionsList();
+      if (epoch !== locationEpoch || origin !== cuemeshClient.getBaseUrl() || !owned()) return;
+      if (!find()) {
+        useWorkbenchStore.getState().showToast('任务会话暂不可用，请刷新会话列表。');
+        return;
+      }
+      setRailView('home');
+      await useWorkbenchStore.getState().selectThread(location.session_id);
+    }) : null;
+
     const unlistenRoutePromise = subscribeMainRouteEvents((route) => {
+      if (route === 'desktop-control') {
+        useGuidanceStore.getState().requestSettingsTab('computer');
+        setRailView('settings');
+        return;
+      }
       const mapping: Record<string, RailViewId> = {
         settings: 'settings',
         feed: 'feed',
@@ -942,6 +975,8 @@ export default function MainWorkbench() {
       window.removeEventListener('keydown', onGlobalKeyDown);
       unlistenArtifacts();
       void unlistenBuddyPromise.then((fn) => fn());
+      ++locationEpoch;
+      void locationListener?.then((unlisten) => unlisten()).catch(() => undefined);
       void unlistenRoutePromise.then((fn) => fn());
       void unlistenCloseRequestedPromise.then((fn) => fn());
     };

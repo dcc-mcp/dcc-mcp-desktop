@@ -567,6 +567,8 @@ fn run() {
             cuemesh::workbuddy_http_auth_action_status,
             cuemesh::open_workbuddy_http_auth_action,
             skill_exports::export_agent_skill,
+            computer_control::desktop_task_targets,
+            computer_control::desktop_task_validate,
             computer_control::computer_control_get_settings,
             computer_control::computer_control_save_settings,
             computer_control::computer_control_list_apps,
