@@ -63,6 +63,21 @@
     "more": "更多建议",
     "less": "收起建议"
   },
+  "memoryPage": {
+    "title": "互通记忆",
+    "description": "桌面端和已连接的 DCC 面板共享「{{agent}}」的核心索引、专题与归档。",
+    "backSettings": "返回设置",
+    "backChat": "返回对话",
+    "backList": "返回列表",
+    "search": "搜索记忆",
+    "select": "选择专题以查看和编辑内容。",
+    "loading": "正在读取记忆…",
+    "retry": "重新读取",
+    "save": "保存更改",
+    "saving": "保存中…",
+    "saved": "已保存 {{path}}",
+    "saveFailed": "未能保存记忆。"
+  },
   "conversationNav": {
     "open": "打开会话列表",
     "close": "关闭会话列表",

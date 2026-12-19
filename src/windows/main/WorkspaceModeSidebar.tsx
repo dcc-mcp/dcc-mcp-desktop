@@ -1598,7 +1598,7 @@ function MuseSidebar({
 /**
  * Slim 52px narrow-edge rail for collapsed Muse / Personal Agent workspaces,
  * maximizing right-pane DCC preview and conversation canvas space while keeping
- * one-click access to personal chat, live DCC viewport, feed, memory, and expand.
+ * one-click access to personal chat, live DCC viewport, feed, and expand.
  */
 function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; showCodeReview: boolean }) {
   const nav = useNavigationLabels();
@@ -1744,16 +1744,6 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
           className={railBtn(railView === 'feed')}
         >
           <Compass size={15.5} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => navigate('memory')}
-          title={nav.memory}
-          aria-label={nav.memory}
-          className={railBtn(railView === 'memory')}
-        >
-          <BookOpen size={15} />
         </button>
 
         <button
@@ -2411,7 +2401,7 @@ function GrokBotsSidebar({
             <span>Connect Apps & 插件</span>
           </button>
 
-          <div className="grid grid-cols-3 gap-1 pt-1">
+          <div className="grid grid-cols-2 gap-1 pt-1">
             <button
               type="button"
               onClick={() => setRailView('feed')}
@@ -2423,18 +2413,6 @@ function GrokBotsSidebar({
             >
               <Compass size={13} />
               <span>动态</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRailView('memory')}
-              className={`flex flex-col items-center gap-1 rounded-[8px] py-1.5 text-[10.5px] transition-colors ${
-                railView === 'memory'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              <BookOpen size={13} />
-              <span>记忆</span>
             </button>
             <button
               type="button"

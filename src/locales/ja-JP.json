@@ -63,6 +63,21 @@
     "more": "ほかの提案",
     "less": "閉じる"
   },
+  "memoryPage": {
+    "title": "共有メモリ",
+    "description": "デスクトップと接続中の DCC パネルは「{{agent}}」の索引、トピック、履歴を共有します。",
+    "backSettings": "設定に戻る",
+    "backChat": "チャットに戻る",
+    "backList": "一覧に戻る",
+    "search": "メモリを検索",
+    "select": "編集するトピックを選択してください。",
+    "loading": "読み込み中…",
+    "retry": "再読み込み",
+    "save": "変更を保存",
+    "saving": "保存中…",
+    "saved": "{{path}} を保存しました",
+    "saveFailed": "保存できませんでした。"
+  },
   "conversationNav": {
     "open": "会話一覧を開く",
     "close": "会話一覧を閉じる",
