@@ -3,16 +3,14 @@ import { useTranslation } from 'react-i18next';
 import {
   Check,
   ChevronLeft,
-  ExternalLink,
   Globe,
   Monitor,
   Moon,
   Sun,
 } from 'lucide-react';
-import { openExternalUrl } from '../../api/workbenchCommands';
 import { DCC_ECOSYSTEM_CATALOG, DccBrandLogo } from '../DccBrandLogo';
 import DccMcpBrand from '../DccMcpBrand';
-import { AGENT_PLATFORM_CATALOG } from '../../config/platformDownloads';
+import { AssistantSetup } from './AssistantSetup';
 import { WORKSPACE_MODE_LIST, type WorkspaceModeId } from '../../config/workspaceModes';
 import { getAvailableLocales } from '../../i18n';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
@@ -131,6 +129,8 @@ export function OnboardingWizardModal() {
   const { t, i18n } = useTranslation();
   const {
     wizardOpen,
+    tutorialsEnabled,
+    microTourCompleted,
     wizardStep,
     preferredOpenMode,
     preferredDccStack,
@@ -155,9 +155,6 @@ export function OnboardingWizardModal() {
     setPermissionMode,
     locale,
     setLocale,
-    cuemeshOnline,
-    cuemeshRuntimes,
-    detectedAgents,
     instances,
     setRailView,
     openDccSetupDrawer,
@@ -178,7 +175,7 @@ export function OnboardingWizardModal() {
         } else {
           closeWizard('completed');
           setRailView('home');
-          startMicroTour(1);
+          if (tutorialsEnabled !== false && !microTourCompleted) startMicroTour(1);
         }
       } else if (event.key === 'Escape') {
         event.preventDefault();
@@ -187,27 +184,10 @@ export function OnboardingWizardModal() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [wizardOpen, wizardStep, setWizardStep, closeWizard, setRailView, startMicroTour]);
-
-  const platformStatuses = useMemo(() => {
-    const runtimeText = [
-      ...cuemeshRuntimes.map((r) => `${r.agent_id} ${r.name || ''} ${r.provider || ''} ${r.type || ''}`),
-      ...detectedAgents.filter((a) => a.installed).map((a) => `${a.id} ${a.display_name}`),
-    ]
-      .join(' ')
-      .toLowerCase();
-
-    return AGENT_PLATFORM_CATALOG.slice(0, 7).map((entry) => {
-      const installed =
-        entry.id === 'cuemesh'
-          ? cuemeshOnline || true
-          : entry.runtimeKeywords.some((kw) => runtimeText.includes(kw));
-      return { entry, installed };
-    });
-  }, [cuemeshOnline, cuemeshRuntimes, detectedAgents]);
+  }, [wizardOpen, wizardStep, setWizardStep, closeWizard, setRailView, startMicroTour, tutorialsEnabled, microTourCompleted]);
 
   const dccChoices = useMemo(() => {
-    const onlineApps = new Set(instances.map((i) => i.dccApp.toLowerCase()));
+    const onlineApps = new Set(instances.filter(item => item.online === true).map((i) => i.dccApp.toLowerCase()));
     return FEATURED_DCC_IDS.map((id) => {
       const cat = DCC_ECOSYSTEM_CATALOG.find((c) => c.id === id);
       return {
@@ -250,7 +230,7 @@ export function OnboardingWizardModal() {
     } else {
       closeWizard('completed');
       setRailView('home');
-      startMicroTour(1);
+      if (tutorialsEnabled !== false && !microTourCompleted) startMicroTour(1);
     }
   };
 
@@ -533,53 +513,7 @@ export function OnboardingWizardModal() {
                 </p>
               </div>
 
-              <div className="grid gap-2 sm:grid-cols-2">
-                {platformStatuses.map(({ entry, installed }) => (
-                  <div
-                    key={entry.id}
-                    className={`flex items-center justify-between gap-2.5 rounded-[10px] border px-3 py-2 text-[12px] ${
-                      installed
-                        ? 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)]'
-                        : 'border-[var(--dcc-divider)] bg-[var(--dcc-canvas)]/70'
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className="grid h-6 w-6 shrink-0 place-items-center rounded-[6px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] font-mono-tabular text-[11px] font-bold"
-                        style={{ color: installed ? entry.accentColor : 'var(--dcc-muted)' }}
-                      >
-                        {entry.short}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="truncate font-medium text-[var(--dcc-text)]">
-                          {entry.name}
-                        </div>
-                        <div className="truncate font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                          {installed
-                            ? t('guidance.wizard.platformReady')
-                            : t('guidance.wizard.platformMissing')}
-                        </div>
-                      </div>
-                    </div>
-
-                    {installed ? (
-                      <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap font-mono-tabular text-[11px] text-[var(--dcc-connected)]">
-                        <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
-                        <span>{t('guidance.wizard.platformAggregated')}</span>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => void openExternalUrl(entry.downloadUrl)}
-                        className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
-                      >
-                        <span>{t('guidance.common.officialDownload')}</span>
-                        <ExternalLink size={11} className="shrink-0" />
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
+              <AssistantSetup />
 
               <div className="space-y-2 pt-1">
                 <div className="flex items-center justify-between gap-2 text-[12px] font-medium text-[var(--dcc-secondary)]">
@@ -628,7 +562,7 @@ export function OnboardingWizardModal() {
                           ) ||
                           preferredDccStack[0] ||
                           'maya';
-                        closeWizard('completed');
+                        closeWizard();
                         setRailView('home');
                         void openDccSetupDrawer(targetDcc);
                       }}
@@ -640,7 +574,7 @@ export function OnboardingWizardModal() {
                       type="button"
                       data-testid="onboarding-studio-discovery-btn"
                       onClick={() => {
-                        closeWizard('completed');
+                        closeWizard();
                         requestSettingsTab('mcp');
                         setRailView('settings');
                       }}

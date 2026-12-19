@@ -1,3 +1,4 @@
+import { useMountedLesson } from '../../lib/useFirstUseLessons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
@@ -116,6 +117,7 @@ export function MagpieArtifactSurface({
   const [sourceTab, setSourceTab] = useState<'magpie' | 'gateway'>(
     initialGatewayReviewId ? 'gateway' : 'magpie',
   );
+  useMountedLesson('magpie', sourceTab === 'magpie');
   const [artifacts, setArtifacts] = useState<MagpieArtifactSummary[]>([]);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string>(initialArtifactId || '');
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
