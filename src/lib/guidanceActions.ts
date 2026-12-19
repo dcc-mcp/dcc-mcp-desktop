@@ -42,6 +42,8 @@ export function executeGuidanceAction(action: GuidanceAction): void {
       }
       if (action.tab === 'artifacts') {
         wb.openArtifactTab();
+      } else if (action.tab === 'browser') {
+        wb.openBrowserTab();
       } else if (action.tab === 'diff') {
         wb.openCodeReviewDiffTab();
       }
@@ -56,7 +58,7 @@ export function executeGuidanceAction(action: GuidanceAction): void {
     }
 
     case 'open_wizard':
-      gd.openWizard(1);
+      gd.openWizard(action.step);
       return;
 
     case 'start_micro_tour':

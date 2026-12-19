@@ -1,3 +1,4 @@
+import { useMountedLesson } from '../../lib/useFirstUseLessons';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
@@ -90,6 +91,7 @@ export function StandardBrowserSurface({
   anyModalOpen: boolean;
   onOpenLightbox: (url: string) => void;
 }) {
+  useMountedLesson('browser', !anyModalOpen);
   const { t } = useTranslation();
   const {
     theme,

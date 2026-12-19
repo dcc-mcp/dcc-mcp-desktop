@@ -1,3 +1,5 @@
+import { assistantReadiness } from '../../lib/assistantReadiness';
+import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Check, ExternalLink, RefreshCw, Search } from 'lucide-react';
@@ -54,25 +56,13 @@ export function AgentEnginePicker({
   const { t, i18n } = useTranslation();
   const [query, setQuery] = useState('');
 
-  const installedPlatformIds = useMemo(() => {
-    const haystack = [
-      ...runtimes.map((r) => `${r.agent_id} ${r.name || ''} ${r.provider || ''} ${r.type || ''}`),
-      ...detectedAgents.filter((a) => a.installed).map((a) => `${a.id} ${a.display_name}`),
-    ]
-      .join(' ')
-      .toLowerCase();
-
-    const set = new Set<AgentPlatformId>(['cuemesh']);
-    for (const entry of AGENT_PLATFORM_CATALOG) {
-      if (entry.runtimeKeywords.some((kw) => haystack.includes(kw))) {
-        set.add(entry.id);
-      }
-    }
-    return set;
-  }, [runtimes, detectedAgents]);
+  const online = useWorkbenchStore(s => s.cuemeshOnline);
+  const agents = useWorkbenchStore(s => s.cuemeshAgents);
+  const inventory = useWorkbenchStore(s => s.assistantInventory);
+  const { status } = assistantReadiness({ online, agents, inventory, runtimes, detected: detectedAgents });
 
   const activePlatform = findPlatformCatalogEntry(value.platformId);
-  const activeInstalled = installedPlatformIds.has(activePlatform.id);
+  const activeInstalled = status(activePlatform.id) === 'available';
 
   const filteredModels = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -129,7 +119,7 @@ export function AgentEnginePicker({
         >
           {AGENT_PLATFORM_CATALOG.map((entry) => {
             const active = entry.id === activePlatform.id;
-            const installed = installedPlatformIds.has(entry.id);
+            const installed = status(entry.id) === 'available';
             return (
               <button
                 key={entry.id}
@@ -142,7 +132,7 @@ export function AgentEnginePicker({
                     model: entry.defaultModels[0] ?? '',
                   })
                 }
-                title={`${entry.name}${installed ? '' : ` (${t('guidance.enginePicker.notInstalled')})`}`}
+                title={`${entry.name}${installed ? '' : ` (${t(`guidance.assistant.${status(entry.id)}`)})`}`}
                 aria-label={entry.name}
                 className={`grid h-[32px] w-[32px] shrink-0 place-items-center rounded-[8px] font-mono-tabular text-[11.5px] font-bold transition-colors ${
                   active
@@ -192,20 +182,24 @@ export function AgentEnginePicker({
           ) : (
             <div className="flex flex-col items-start gap-2.5 px-3 py-4">
               <div className="text-[13px] font-semibold text-[var(--dcc-text)]">
-                {activePlatform.name} · {t('guidance.enginePicker.notInstalled')}
+                {activePlatform.name} · {t(`guidance.assistant.${status(activePlatform.id)}`)}
               </div>
-              <p className="text-[11.5px] leading-[1.55] text-[var(--dcc-muted)]">
-                {t('guidance.enginePicker.missingHint')}
-              </p>
-              <button
-                type="button"
-                data-testid={`engine-download-${activePlatform.id}`}
-                onClick={() => void openExternalUrl(activePlatform.downloadUrl)}
-                className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3 text-[12px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
-              >
-                <span>{t('guidance.common.officialDownload')}</span>
-                <ExternalLink size={11.5} className="shrink-0" />
-              </button>
+              {status(activePlatform.id) === 'missing' && (
+                <>
+                  <p className="text-[11.5px] leading-[1.55] text-[var(--dcc-muted)]">
+                    {t('guidance.enginePicker.missingHint')}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid={`engine-download-${activePlatform.id}`}
+                    onClick={() => void openExternalUrl(activePlatform.downloadUrl)}
+                    className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3 text-[12px] font-medium text-[var(--dcc-text)] transition-colors hover:bg-[var(--dcc-active)]"
+                  >
+                    <span>{t('guidance.common.officialDownload')}</span>
+                    <ExternalLink size={11.5} className="shrink-0" />
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

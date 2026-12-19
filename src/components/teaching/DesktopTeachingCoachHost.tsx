@@ -1,3 +1,4 @@
+import { useFirstUseLessons } from '../../lib/useFirstUseLessons';
 import { useEffect, useState } from 'react';
 import {
   AgentTeachingCoachOverlay,
@@ -79,6 +80,7 @@ function buildDesktopTeachingFlows(companionName: string): Record<string, AgentT
 }
 
 export function DesktopTeachingCoachHost() {
+  useFirstUseLessons();
   const { runtimeConfig, setRailView, showToast } = useWorkbenchStore();
   const companionName = runtimeConfig?.agentName || BUDDY_NAME;
   const [surface, setSurface] = useState<AgentTeachingSurface>('island');
