@@ -7,7 +7,8 @@ const pages = ['general', 'appearance', 'language', 'window', 'automations', 'co
 type Page = typeof pages[number];
 type Snapshot = { active: Page | 'outside'; revision: string };
 type Action = { tab: Page | null; revision: string | null };
-type Reply = (state: Snapshot) => void;
+export type NavigationReply = { accepted: boolean; snapshot: Snapshot };
+type Reply = (reply: NavigationReply) => void;
 
 function isPage(value: string): value is Page {
   return pages.some((page) => page === value);
@@ -59,14 +60,14 @@ export class SettingsNavigation {
     if ((this.tab === 'computer' || this.tab === 'automations') && this.loaded !== this.tab) return;
     clearTimeout(request.timer);
     this.pending = undefined;
-    request.reply(this.snapshot());
+    request.reply({ accepted: true, snapshot: this.snapshot() });
   }
 
   handle(action: Action, open: () => void, reply: Reply) {
     const current = this.snapshot();
     const target = action.tab;
     if (!target || !isPage(target) || action.revision !== current.revision || this.pending) {
-      reply(current);
+      reply({ accepted: false, snapshot: current });
       return;
     }
     this.pending = { target, reply, timer: setTimeout(() => { this.pending = undefined; }, 2800) };
@@ -91,13 +92,19 @@ export function useCuaNavigation(rail: string, setRail: (rail: 'settings') => vo
     const view = getCurrentWebview();
     if (view.label !== 'main') return;
     let disposed = false;
-    const listener = view.listen<{ nonce: string }>('dcc-buddy-cua-request', ({ payload }) => {
+    const listener = view.listen<{ nonce: string; issuedAt: number }>('dcc-buddy-cua-request', ({ payload }) => {
       const nonce = payload?.nonce;
-      if (disposed || typeof nonce !== 'string' || nonce.length !== 36) return;
+      if (
+        disposed ||
+        typeof nonce !== 'string' ||
+        nonce.length !== 36 ||
+        typeof payload?.issuedAt !== 'number' ||
+        Date.now() - payload.issuedAt > 3000
+      ) return;
       void invoke<Action>('cua_navigation_claim', { nonce }).then((action) => {
         if (disposed) return;
-        cuaNavigation.handle(action, () => setRail('settings'), (snapshot) => {
-          void invoke('cua_navigation_reply', { nonce, snapshot }).catch(() => undefined);
+        cuaNavigation.handle(action, () => setRail('settings'), (reply) => {
+          void invoke('cua_navigation_reply', { nonce, ...reply }).catch(() => undefined);
         });
       }).catch(() => undefined);
     }).catch(() => undefined);

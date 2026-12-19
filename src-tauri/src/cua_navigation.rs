@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, EventTarget, Manager, Webview, WebviewWindow};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
@@ -55,6 +55,7 @@ enum Page {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
+    accepted: bool,
     active: Page,
     revision: String,
 }
@@ -107,6 +108,7 @@ impl Request {
 #[derive(Clone, Serialize)]
 struct Ticket {
     nonce: String,
+    issued_at: u64,
 }
 
 struct Pending {
@@ -164,6 +166,10 @@ pub(super) fn cua_navigation_reply(
 impl Bridge {
     async fn dispatch(&self, window: &WebviewWindow, action: Action) -> Result<Snapshot, Code> {
         let nonce = Uuid::new_v4().to_string();
+        let issued_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
         let (tx, rx) = oneshot::channel();
         *self.0.lock().map_err(|_| "unavailable")? = Some(Pending {
             nonce: nonce.clone(),
@@ -174,7 +180,7 @@ impl Bridge {
             .emit_to(
                 EventTarget::webview("main"),
                 "dcc-buddy-cua-request",
-                Ticket { nonce },
+                Ticket { nonce, issued_at },
             )
             .is_ok()
         {
@@ -198,14 +204,14 @@ where
     let Some(tab) = action.tab else {
         return Ok(before);
     };
-    if action.revision.as_ref() != Some(&before.revision) {
+    if !before.accepted || action.revision.as_ref() != Some(&before.revision) {
         return Err("stale_revision");
     }
     // Selection can precede the Suspense content commit. Even a same-tab
     // request needs a renderer acknowledgement, with its revision preserved.
     let after = dispatch(action).await?;
     let same_tab = tab == before.active;
-    if after.active != tab || (after.revision == before.revision) != same_tab {
+    if !after.accepted || after.active != tab || (after.revision == before.revision) != same_tab {
         return Err("stale_revision");
     }
     Ok(after)
@@ -215,6 +221,7 @@ fn response(hwnd: u64, id: &str, result: Result<Snapshot, Code>) -> Value {
     let mut value = json!({"v":1,"id":id,"pid":std::process::id(),"hwnd":hwnd,"ok":result.is_ok()});
     match result {
         Ok(snapshot) => {
+            value["accepted"] = json!(snapshot.accepted);
             value["active"] = json!(snapshot.active);
             value["revision"] = json!(snapshot.revision);
         }
@@ -358,6 +365,7 @@ mod tests {
                 revision: Some(revision.clone()),
             };
             let snapshot = || Snapshot {
+                accepted: true,
                 active: tab,
                 revision: revision.clone(),
             };
@@ -378,6 +386,11 @@ mod tests {
                 ..snapshot()
             };
             assert_eq!(run(Ok(changed)).err(), Some("stale_revision"));
+            let rejected = Snapshot {
+                accepted: false,
+                ..snapshot()
+            };
+            assert_eq!(run(Ok(rejected)).err(), Some("stale_revision"));
         }
     }
 

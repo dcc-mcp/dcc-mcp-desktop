@@ -88,6 +88,7 @@ struct StartupRevealState {
 struct StartupFallback {
     document_loaded: bool,
     expired: bool,
+    progress_due: bool,
     progress_shown: bool,
 }
 
@@ -169,7 +170,10 @@ fn show_startup_progress<R: tauri::Runtime>(app: &AppHandle<R>) {
             .fallback
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        fallback.document_loaded && !fallback.expired && !fallback.progress_shown
+        fallback.document_loaded
+            && fallback.progress_due
+            && !fallback.expired
+            && !fallback.progress_shown
     };
     if !ready || desktop_lifecycle::is_exiting(app) {
         return;
@@ -231,6 +235,8 @@ fn await_startup_reveal<R: tauri::Runtime>(
         const WATCHDOG: Duration = Duration::from_secs(6);
         let mut result = receiver.recv_timeout(PROGRESS_DELAY);
         if matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) {
+            app.state::<StartupRevealState>()
+                .update_fallback(|fallback| fallback.progress_due = true);
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || show_startup_progress(&handle));
             result = receiver.recv_timeout(WATCHDOG - PROGRESS_DELAY);
@@ -386,6 +392,11 @@ fn run() {
                         fallback.document_loaded =
                             matches!(payload.event(), tauri::webview::PageLoadEvent::Finished);
                     });
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                    let app = webview.app_handle();
+                    let handle = app.clone();
+                    let _ = app.run_on_main_thread(move || show_startup_progress(&handle));
+                }
                 startup_milestone(match payload.event() {
                     tauri::webview::PageLoadEvent::Started => "main navigation started",
                     tauri::webview::PageLoadEvent::Finished => "main navigation finished",

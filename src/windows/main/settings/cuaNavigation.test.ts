@@ -4,7 +4,7 @@ import { SettingsNavigation } from './cuaNavigation';
 function state(nav: SettingsNavigation) {
   const reply = vi.fn();
   nav.handle({ tab: null, revision: null }, vi.fn(), reply);
-  return reply.mock.calls[0][0];
+  return reply.mock.calls[0][0].snapshot;
 }
 
 describe('DCC Buddy semantic navigation', () => {
@@ -26,7 +26,7 @@ describe('DCC Buddy semantic navigation', () => {
         expect(reply).not.toHaveBeenCalled();
         nav.commitContent(tab);
       }
-      expect(reply).toHaveBeenCalledExactlyOnceWith(state(nav));
+      expect(reply).toHaveBeenCalledExactlyOnceWith({ accepted: true, snapshot: state(nav) });
       expect(state(nav).active).toBe(tab);
       expect(state(nav).revision).not.toBe(before.revision);
       expect(nav.initialTab).toBeUndefined();
@@ -50,11 +50,11 @@ describe('DCC Buddy semantic navigation', () => {
         nav.handle(action, open, reply);
         expect(reply).not.toHaveBeenCalled();
         const unload = nav.commitContent(tab);
-        expect(reply).toHaveBeenCalledExactlyOnceWith(before);
+        expect(reply).toHaveBeenCalledExactlyOnceWith({ accepted: true, snapshot: before });
 
         const ready = vi.fn();
         nav.handle(action, open, ready);
-        expect(ready).toHaveBeenCalledExactlyOnceWith(before);
+        expect(ready).toHaveBeenCalledExactlyOnceWith({ accepted: true, snapshot: before });
         unload();
       }
       expect(open).not.toHaveBeenCalled();
@@ -74,7 +74,7 @@ describe('DCC Buddy semantic navigation', () => {
     expect(select).toHaveBeenCalledWith('window');
     expect(reply).not.toHaveBeenCalled();
     nav.commitTab('window', select);
-    expect(reply).toHaveBeenCalledOnce();
+    expect(reply).toHaveBeenCalledExactlyOnceWith({ accepted: true, snapshot: state(nav) });
     nav.commitTab('general', select);
     nav.handle({ tab: 'language', revision }, open, reply);
     expect(select).toHaveBeenCalledOnce();
@@ -92,5 +92,15 @@ describe('DCC Buddy semantic navigation', () => {
     nav.handle({ tab: 'debug' as never, revision: before.revision }, vi.fn(), vi.fn());
     expect(select).not.toHaveBeenCalled();
     expect(state(nav)).toEqual(before);
+  });
+
+  it('returns an explicit rejection for stale actions even when the current tab matches', () => {
+    const nav = new SettingsNavigation();
+    nav.commitRail('settings');
+    nav.commitTab('computer', vi.fn());
+    const before = state(nav);
+    const rejected = vi.fn();
+    nav.handle({ tab: 'computer', revision: 'stale-revision' }, vi.fn(), rejected);
+    expect(rejected).toHaveBeenCalledExactlyOnceWith({ accepted: false, snapshot: before });
   });
 });
