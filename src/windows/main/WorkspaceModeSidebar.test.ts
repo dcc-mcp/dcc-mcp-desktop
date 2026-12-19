@@ -174,6 +174,25 @@ describe('Muse personal navigation', () => {
     expect(useWorkbenchStore.getState().overlayOcclusionCount).toBe(0);
   });
 
+  it.each(['muse', 'studio'] as const)('exposes plugins and library once in %s navigation', (workspaceMode) => {
+    useWorkbenchStore.setState({ workspaceMode });
+    mount();
+    click('sidebar-more-trigger');
+    for (const destination of ['files', 'plugins']) {
+      expect(view.root.findAllByProps({ 'data-testid': 'sidebar-nav-' + destination })).toHaveLength(1);
+    }
+    click('sidebar-more-trigger');
+    click('sidebar-nav-files');
+    expect(useWorkbenchStore.getState().railView).toBe('files');
+  });
+
+  it.each(['files', 'plugins'])('retains the %s route in the collapsed rail', (destination) => {
+    useWorkbenchStore.setState({sidebarCollapsed:true});
+    mount();
+    click('compact-rail-' + destination);
+    expect(useWorkbenchStore.getState().railView).toBe(destination);
+  });
+
   it('groups all chats by local day, keeps pins and background runs out of priorities and filters titles', () => {
     const chats = Array.from({ length: 28 }, (_, i) => thread(`chat-${i}`, i % 3));
     useWorkbenchStore.setState({

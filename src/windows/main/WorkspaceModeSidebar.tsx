@@ -206,6 +206,26 @@ function SidebarCustomizeItems({ onClose }: { onClose: () => void }) {
   );
 }
 
+function MaterialDestinations() {
+  const nav = useNavigationLabels();
+  const open = (view: 'plugins' | 'files') => {
+    useExternalSessionsStore.getState().closeExternalSession();
+    useWorkbenchStore.getState().setRailView(view);
+  };
+  return (
+    <>
+      <button type="button" data-testid="sidebar-nav-plugins" className={museRow()} onClick={() => open('plugins')}>
+        <LayoutGrid size={16} strokeWidth={1.7} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{nav.plugins}</span>
+      </button>
+      <button type="button" data-testid="sidebar-nav-files" className={museRow()} onClick={() => open('files')}>
+        <Layers size={16} strokeWidth={1.7} className="shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{nav.files}</span>
+      </button>
+    </>
+  );
+}
+
 function SidebarMoreItems({
   showCodeReview, onClose, onCustomize, studio,
 }: {
@@ -217,7 +237,7 @@ function SidebarMoreItems({
   const nav = useNavigationLabels();
   const {
     railView, personalMemory, personalMemoryGauge, goalsPanelOpen, setGoalsPanelOpen,
-    setRailView, automations, plugins, gitDiff, openCodeReviewDiffTab,
+    setRailView, automations, gitDiff, openCodeReviewDiffTab,
   } = useWorkbenchStore();
   const closeExternalSession = useExternalSessionsStore((s) => s.closeExternalSession);
   const goals = (personalMemory?.autonomy_tasks ?? []).filter((task) => task.status !== 'completed');
@@ -227,14 +247,12 @@ function SidebarMoreItems({
     icon: LucideIcon;
     count?: string | number;
   }[] = [
-    ...(studio ? [] : [{ view: 'files' as const, label: nav.files, icon: Layers }]),
     { view: 'goals', label: nav.goals, icon: CircleDot, count: goals.length },
     {
       view: 'memory', label: nav.memory, icon: BookOpen,
       count: personalMemoryGauge && `${personalMemoryGauge.lines}/${personalMemoryGauge.max_lines}`,
     },
     { view: 'automations', label: nav.automations, icon: CalendarClock, count: automations.length },
-    { view: 'plugins', label: nav.plugins, icon: LayoutGrid, count: plugins.length },
   ];
   if (showCodeReview) items.push({ view: 'assay', label: nav.assay, icon: GitPullRequest });
 
@@ -314,7 +332,7 @@ function SidebarMenuTrigger({ customize = false, showCodeReview = false, studio 
   const [page, setPage] = useState<'more' | 'customize' | null>(null);
   const [initialFocus, setInitialFocus] = useState<'first' | 'last'>('first');
   const active = useWorkbenchStore((s) =>
-    s.goalsPanelOpen || ['memory', 'automations', 'plugins'].includes(s.railView) || (!studio && s.railView === 'assay'),
+    s.goalsPanelOpen || ['memory', 'automations'].includes(s.railView) || (!studio && s.railView === 'assay'),
   );
   const open = page !== null;
   const label = customize ? nav.customize : nav.more;
@@ -1480,6 +1498,7 @@ function MuseSidebar({
           <span className="min-w-0 flex-1 truncate">{nav.feed}</span>
           {feedItems.length > 0 && <MuseCount>{feedItems.length}</MuseCount>}
         </button>
+        <MaterialDestinations />
         <SidebarMenuTrigger showCodeReview={showCodeReview} />
       </nav>
 
@@ -1671,9 +1690,14 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
           )}
         </button>
 
+        <button type="button" data-testid="compact-rail-files" title={nav.files}
+          aria-label={nav.files} className={railBtn(false)} onClick={() => navigate('files')}>
+          <Layers size={16} />
+        </button>
+
         <div className="my-0.5 h-[1px] w-5 bg-[var(--dcc-divider)]" />
 
-        <button
+        {(instances.length > 0 || runningDccWindows.length > 0) && <button
           type="button"
           data-testid="compact-rail-dcc-viewport"
           onClick={() => {
@@ -1696,7 +1720,7 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
           {hasOnlineDcc && (
             <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
           )}
-        </button>
+        </button>}
 
         {showCodeReview && (
           <button
@@ -1734,6 +1758,7 @@ function MuseCompactRail({ onExpand, showCodeReview }: { onExpand: () => void; s
 
         <button
           type="button"
+          data-testid="compact-rail-plugins"
           onClick={() => navigate('plugins')}
           title={nav.plugins}
           aria-label={nav.plugins}
@@ -3310,18 +3335,9 @@ function EngineeringSidebar({
               <span className="min-w-0 flex-1 truncate">{nav.assay}</span>
             </button>
           )}
+          <MaterialDestinations />
           <div className="flex min-w-0 items-center gap-1">
             <div className="min-w-0 flex-1"><SidebarMenuTrigger studio /></div>
-            <button
-              type="button"
-              title={nav.files}
-              aria-label={nav.files}
-              data-testid="studio-nav-files"
-              onClick={() => { closeExternalSession(); setRailView('files'); }}
-              className={museIconButton}
-            >
-              <Layers size={15} />
-            </button>
             <button
               type="button"
               data-testid="sidebar-open-dcc-viewport"

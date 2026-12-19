@@ -321,8 +321,8 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
         <button
           type="button"
           onClick={() => selectView('plugins')}
-          title="插件：DCC-MCP 网关中心、插件目录与技能 (Plugins & Gateway)"
-          aria-label="插件"
+          title={nav.plugins}
+          aria-label={nav.plugins}
           className={navBtnClass(railView === 'plugins')}
         >
           <LayoutGrid size={16} strokeWidth={1.65} />
@@ -333,8 +333,8 @@ export function ActivityRail({ showUpdates = false }: { showUpdates?: boolean })
           type="button"
           data-testid="rail-files-btn"
           onClick={() => selectView('files')}
-          title="全局产物库 Library 与 DCC 实时场景"
-          aria-label="全局产物库"
+          title={nav.files}
+          aria-label={nav.files}
           className={navBtnClass(railView === 'files')}
         >
           <Layers size={16} strokeWidth={1.65} />

@@ -12,6 +12,27 @@
     "on": "On",
     "off": "Off"
   },
+  "materials": {
+    "title": "Library",
+    "search": "Search sent messages and outputs",
+    "type": "Type",
+    "all": "All types",
+    "sent": "Sent by me",
+    "text": "Text",
+    "link": "Link",
+    "file": "File",
+    "image": "Image",
+    "output": "Assistant outputs",
+    "project": "Project",
+    "allProjects": "All projects",
+    "local": "Search local service",
+    "idle": "Loaded conversations and up to 200 service outputs only.",
+    "searching": "Searching local CueMesh…",
+    "done": "Local search covers up to 50 sessions and 200 outputs within the current roster.",
+    "error": "Some sources are unavailable. Showing local results.",
+    "empty": "No matching sent items",
+    "notLoaded": "Source conversation opened. The message is not loaded yet."
+  },
   "chatMenu": {
     "options": "Chat options",
     "profile": "Assistant profile",
