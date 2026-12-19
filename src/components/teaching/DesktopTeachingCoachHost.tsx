@@ -81,7 +81,7 @@ function buildDesktopTeachingFlows(companionName: string): Record<string, AgentT
 export function DesktopTeachingCoachHost({
   placement,
 }: {
-  placement?: 'top-center' | 'bottom-left';
+  placement?: 'inline' | 'top-center' | 'bottom-left';
 } = {}) {
   const { runtimeConfig, setRailView, showToast } = useWorkbenchStore();
   const companionName = runtimeConfig?.agentName || BUDDY_NAME;

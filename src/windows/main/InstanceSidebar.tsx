@@ -103,7 +103,7 @@ export function InstanceSidebar({
     const existingCustom = (runtimeConfig?.customDccEndpoints || []).find(
       (ep) => normalizeDccKey(ep.dcc_app) === activeSetupStatus.dccId,
     );
-    setCustomEndpointDraft(existingCustom?.endpoint_url || activeSetupStatus.customEndpointUrl || '');
+    setCustomEndpointDraft(existingCustom?.endpoint_url || '');
   }, [activeSetupStatus?.dccId, activeSetupStatus?.configuredExecutablePath, runtimeConfig]);
 
   const installedPlugins = useMemo(

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, Runtime, Wry};
@@ -40,7 +41,6 @@ pub struct DccSetupStatus {
     live_instances: Vec<LiveSetupInstance>,
     host_installed: bool,
     configured_executable_path: Option<String>,
-    custom_endpoint_url: Option<String>,
     detected_host_paths: Vec<String>,
     official_download_url: Option<String>,
     dccmcp_cli_found: bool,
@@ -156,14 +156,13 @@ fn write_config<R: Runtime>(app: &AppHandle<R>, config: &DccSetupConfig) -> Resu
         .map_err(|error| format!("failed to commit DCC setup config: {error}"))
 }
 
-async fn dccmcp_version<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
-    let output = crate::sidecar::run_cli(app, &["--version".to_string()])
-        .await
-        .ok()?;
-    if !output.success {
+fn dccmcp_version() -> Option<String> {
+    let output = Command::new("dccmcp").arg("--version").output().ok()?;
+    if !output.status.success() {
         return None;
     }
-    let value = output.stdout.trim();
+    let text = String::from_utf8_lossy(&output.stdout);
+    let value = text.trim();
     if value.is_empty() {
         None
     } else {
@@ -171,11 +170,7 @@ async fn dccmcp_version<R: Runtime>(app: &AppHandle<R>) -> Option<String> {
     }
 }
 
-fn build_status<R: Runtime>(
-    app: &AppHandle<R>,
-    raw_dcc: &str,
-    dccmcp: Option<String>,
-) -> Result<DccSetupStatus, String> {
+fn build_status<R: Runtime>(app: &AppHandle<R>, raw_dcc: &str) -> Result<DccSetupStatus, String> {
     let catalog = dcc_catalog::load_effective_catalog();
     let entry = catalog
         .resolve(raw_dcc)
@@ -185,11 +180,6 @@ fn build_status<R: Runtime>(
         .find(|item| item.id == entry.id);
     let config = read_config(app)?;
     let configured = config.dcc_app_paths.get(&entry.id).cloned();
-    let custom_endpoint_url = config
-        .custom_dcc_endpoints
-        .iter()
-        .find(|item| item.dcc_app == entry.id && item.enabled)
-        .map(|item| item.endpoint_url.clone());
     let detected_paths = detected
         .as_ref()
         .and_then(|item| item.executable_path.clone())
@@ -198,19 +188,25 @@ fn build_status<R: Runtime>(
     let adapter = entry.adapter.clone().or_else(|| entry.bridge_skill.clone());
     let available = adapter.is_some();
     let adapter_name = adapter.as_ref().map(|value| format!("dcc-mcp-{value}"));
-    let path_argument = configured
-        .as_deref()
-        .or_else(|| detected_paths.first().map(String::as_str))
-        .map(|path| format!(" --dcc-path {}", shell_quote(path)))
-        .unwrap_or_default();
+    let dccmcp = dccmcp_version();
     let plan = adapter.as_ref().map(|value| {
         format!(
-            "dccmcp install --dcc-type {value}{path_argument} --json",
+            "dccmcp install --dcc-type {value}{} --json",
+            configured
+                .as_deref()
+                .or_else(|| detected_paths.first().map(String::as_str))
+                .map(|path| format!(" --dcc-path {path}"))
+                .unwrap_or_default()
         )
     });
     let execute = adapter.as_ref().map(|value| {
         format!(
-            "dccmcp install --dcc-type {value}{path_argument} --execute --json",
+            "dccmcp install --dcc-type {value}{} --execute --json",
+            configured
+                .as_deref()
+                .or_else(|| detected_paths.first().map(String::as_str))
+                .map(|path| format!(" --dcc-path {path}"))
+                .unwrap_or_default()
         )
     });
     let host_installed = detected.as_ref().is_some_and(|item| item.installed);
@@ -230,7 +226,6 @@ fn build_status<R: Runtime>(
         live_instances: Vec::new(),
         host_installed,
         configured_executable_path: configured,
-        custom_endpoint_url,
         detected_host_paths: detected_paths,
         official_download_url: None,
         dccmcp_cli_found: dccmcp.is_some(),
@@ -289,65 +284,47 @@ fn build_status<R: Runtime>(
     })
 }
 
-fn shell_quote(value: &str) -> String {
-    if cfg!(windows) {
-        format!("\"{}\"", value.replace('"', "\\\""))
-    } else if value.chars().all(|ch| !ch.is_whitespace() && ch != '\'' && ch != '"') {
-        value.to_string()
-    } else {
-        format!("'{}'", value.replace('\'', "'\\''"))
-    }
+#[tauri::command]
+pub fn inspect_dcc_setup(app: AppHandle<Wry>, dcc: String) -> Result<DccSetupStatus, String> {
+    build_status(&app, &dcc)
 }
 
 #[tauri::command]
-pub async fn inspect_dcc_setup(app: AppHandle<Wry>, dcc: String) -> Result<DccSetupStatus, String> {
-    let dccmcp = dccmcp_version(&app).await;
-    tauri::async_runtime::spawn_blocking(move || build_status(&app, &dcc, dccmcp))
-        .await
-        .map_err(|error| format!("DCC setup inspection task failed to join: {error}"))?
-}
-
-#[tauri::command]
-pub async fn configure_dcc_setup(
+pub fn configure_dcc_setup(
     app: AppHandle<Wry>,
     request: ConfigureDccSetupRequest,
 ) -> Result<DccSetupStatus, String> {
-    let dccmcp = dccmcp_version(&app).await;
-    tauri::async_runtime::spawn_blocking(move || {
-        let catalog = dcc_catalog::load_effective_catalog();
-        let entry = catalog
-            .resolve(&request.dcc)
-            .ok_or_else(|| format!("unsupported DCC id: {}", request.dcc))?;
-        let mut config = read_config(&app)?;
-        if let Some(path) = request.executable_path.as_deref().map(str::trim) {
-            if path.is_empty() {
-                config.dcc_app_paths.remove(&entry.id);
-            } else {
-                config
-                    .dcc_app_paths
-                    .insert(entry.id.clone(), path.replace('\\', "/"));
-            }
-        }
-        if let Some(endpoint) = request.custom_endpoint_url.as_deref().map(str::trim) {
+    let catalog = dcc_catalog::load_effective_catalog();
+    let entry = catalog
+        .resolve(&request.dcc)
+        .ok_or_else(|| format!("unsupported DCC id: {}", request.dcc))?;
+    let mut config = read_config(&app)?;
+    if let Some(path) = request.executable_path.as_deref().map(str::trim) {
+        if path.is_empty() {
+            config.dcc_app_paths.remove(&entry.id);
+        } else {
             config
-                .custom_dcc_endpoints
-                .retain(|item| item.dcc_app != entry.id);
-            if !endpoint.is_empty() {
-                config.custom_dcc_endpoints.push(CustomDccEndpoint {
-                    id: format!("custom_{}", entry.id),
-                    name: entry.display_name().to_string(),
-                    dcc_app: entry.id.clone(),
-                    endpoint_url: endpoint.to_string(),
-                    transport: request.transport.unwrap_or_else(|| "mcp".to_string()),
-                    enabled: true,
-                });
-            }
+                .dcc_app_paths
+                .insert(entry.id.clone(), path.replace('\\', "/"));
         }
-        write_config(&app, &config)?;
-        build_status(&app, &entry.id, dccmcp)
-    })
-    .await
-    .map_err(|error| format!("DCC setup configuration task failed to join: {error}"))?
+    }
+    config
+        .custom_dcc_endpoints
+        .retain(|item| item.dcc_app != entry.id);
+    if let Some(endpoint) = request.custom_endpoint_url.as_deref().map(str::trim) {
+        if !endpoint.is_empty() {
+            config.custom_dcc_endpoints.push(CustomDccEndpoint {
+                id: format!("custom_{}", entry.id),
+                name: entry.display_name().to_string(),
+                dcc_app: entry.id.clone(),
+                endpoint_url: endpoint.to_string(),
+                transport: request.transport.unwrap_or_else(|| "mcp".to_string()),
+                enabled: true,
+            });
+        }
+    }
+    write_config(&app, &config)?;
+    build_status(&app, &entry.id)
 }
 
 #[tauri::command]
@@ -355,31 +332,13 @@ pub async fn install_dcc_adapter(
     app: AppHandle<Wry>,
     request: InstallDccAdapterRequest,
 ) -> Result<DccAdapterInstallResult, String> {
-    let dccmcp = dccmcp_version(&app).await;
-    let status = tauri::async_runtime::spawn_blocking({
-        let app = app.clone();
-        let dcc = request.dcc.clone();
-        move || build_status(&app, &dcc, dccmcp)
-    })
-    .await
-    .map_err(|error| format!("DCC setup inspection task failed to join: {error}"))??;
+    let status = build_status(&app, &request.dcc)?;
     let command = if request.execute {
         status.execute_command.clone()
     } else {
         status.plan_command.clone()
     }
     .ok_or_else(|| format!("no official adapter is configured for {}", status.dcc_id))?;
-
-    let command = if let Some(path) = request.dcc_path.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-        format!(
-            "dccmcp install --dcc-type {} --dcc-path {}{} --json",
-            status.canonical_dcc_type,
-            shell_quote(path),
-            if request.execute { " --execute" } else { "" },
-        )
-    } else {
-        command
-    };
 
     if !request.execute {
         return Ok(DccAdapterInstallResult {
