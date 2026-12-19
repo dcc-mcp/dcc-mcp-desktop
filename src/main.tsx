@@ -34,6 +34,31 @@ const prepareLocalOrigin = async () => {
   originMs = navigationMs();
 };
 
+// Start the lookup before fetching styles and translations. Only the workspace
+// modules capture the configured service address at import time.
+function loadWorkspace<T>(load: () => Promise<T>) {
+  const origin = prepareLocalOrigin();
+  document.addEventListener('visibilitychange', syncStartupMotion);
+  syncStartupMotion();
+  const labels = import('./i18n').then(async ({ default: i18n }) => {
+    const label = document.getElementById('desktop-startup-label');
+    if (!label) return;
+    if (originMs === undefined) {
+      label.textContent = i18n.t('lifecycle.waitingForService');
+      await origin;
+    }
+    label.textContent = i18n.t('lifecycle.openingWorkspace');
+  });
+
+  return Promise.all([origin.then(load), import('./styles/tokens.css'), labels])
+    .then(([workspace]) => workspace);
+}
+
+const syncStartupMotion = () => {
+  const dots = document.getElementById('desktop-startup-dots');
+  if (dots) dots.hidden = document.hidden;
+};
+
 const emitStartupProgress = (stage: string, label: string, progress: number) => {
   if (!isTauri()) return;
   void emit('startup-progress', { stage, label, progress }).catch(() => {});
@@ -41,6 +66,7 @@ const emitStartupProgress = (stage: string, label: string, progress: number) => 
 
 let revealRequested = false;
 const revealMainWindow = (failed = false) => {
+  document.removeEventListener('visibilitychange', syncStartupMotion);
   if (!isTauri() || revealRequested) return;
   revealRequested = true;
   const payload = failed
@@ -81,17 +107,14 @@ if (container) {
     });
   } else if (entrySurface === 'personal') {
     emitStartupProgress('modules', 'Loading core modules and workspace state...', 38);
-    // Only the workbench and its client singletons need the native origin at import time.
     void Promise.all([
-      import('./styles/tokens.css'),
-      import('./i18n'),
+      loadWorkspace(() => import('./windows/main/MainWorkbench')),
       import('react'),
       import('react-dom/client'),
       import('./components/RootErrorBoundary'),
       import('./windows/main/StartupCommit'),
-      prepareLocalOrigin().then(() => import('./windows/main/MainWorkbench')),
     ])
-      .then(([, , React, ReactDOM, { RootErrorBoundary }, { StartupCommit }, { default: MainWorkbench }]) => {
+      .then(([{ default: MainWorkbench }, React, ReactDOM, { RootErrorBoundary }, { StartupCommit }]) => {
         emitStartupProgress('workspace', 'Opening workspace...', 85);
         // MainWorkbench loads runtime data after mounting the cached shell.
         renderMs = navigationMs();
@@ -105,7 +128,7 @@ if (container) {
       })
       .catch(reportStartupFailure);
   } else {
-    void prepareLocalOrigin().then(() => import('./windows/main/DesktopApp'))
+    void loadWorkspace(() => import('./windows/main/DesktopApp'))
       .then(({ mountDesktop }) => {
         renderMs = navigationMs();
         mountDesktop(container, revealMainWindow);

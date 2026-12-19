@@ -1445,7 +1445,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-mcp-desktop"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "agent-buddy-client",
  "agent-buddy-protocol",
@@ -1959,7 +1959,7 @@ dependencies = [
 
 [[package]]
 name = "dcc-voice-bridge"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "axum",
  "reqwest 0.13.5",

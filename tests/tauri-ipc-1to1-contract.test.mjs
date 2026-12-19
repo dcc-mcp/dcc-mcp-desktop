@@ -22,13 +22,15 @@ async function collectSourceFiles(dir) {
 
 test('1-to-1 Tauri IPC contract: every frontend invoke() command is registered in src-tauri/src/main.rs', async () => {
   const rustMain = await readFile(path.join(root, 'src-tauri/src/main.rs'), 'utf8');
-  const handlerMatch = rustMain.match(/tauri::generate_handler!\[([\s\S]*?)\]/);
+  // A cfg attribute has its own closing bracket. Only terminate at
+  // the handler list's closing line, and never count an attribute as a command.
+  const handlerMatch = rustMain.match(/tauri::generate_handler!\[([\s\S]*?)^\s*\]/m);
   assert.ok(handlerMatch, 'tauri::generate_handler![...] block must exist in src-tauri/src/main.rs');
 
   const registeredCommands = new Set();
   for (const rawLine of handlerMatch[1].split('\n')) {
     const cleaned = rawLine.replace(/\/\/.*$/, '').trim().replace(/,$/, '');
-    if (!cleaned) continue;
+    if (!cleaned || cleaned.startsWith('#[')) continue;
     const fnName = cleaned.split('::').at(-1)?.trim();
     if (fnName) {
       registeredCommands.add(fnName);

@@ -1,6 +1,7 @@
 import { BUDDY_NAME } from '../../../lib/buddyIdentity';
 import { VOXY_SKINS } from '../../../types/workbench';
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { cuaNavigation, CuaContentReady } from './cuaNavigation';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
@@ -346,6 +347,7 @@ export function CodexSettingsWorkspace() {
 
   const [activeTab, setActiveTab] = useState<CodexSettingsTabId>(() => {
     const pending = consumePendingSettingsTab();
+    if (cuaNavigation.initialTab) return cuaNavigation.initialTab;
     if (pending === 'usage' || pending === 'external-sessions') return pending;
     if (typeof window !== 'undefined') {
       const qTab = new URLSearchParams(window.location.search).get('tab');
@@ -356,6 +358,11 @@ export function CodexSettingsWorkspace() {
   const [searchQuery, setSearchQuery] = useState('');
   const requestedSettingsTab = useGuidanceStore((s) => s.requestedSettingsTab);
   const requestSettingsTab = useGuidanceStore((s) => s.requestSettingsTab);
+  useLayoutEffect(() => {
+    // Do not acknowledge a tab that the pending guided step will replace.
+    if (requestedSettingsTab && VALID_TAB_IDS.has(requestedSettingsTab) && requestedSettingsTab !== activeTab) return;
+    return cuaNavigation.commitTab(activeTab, setActiveTab);
+  }, [activeTab, requestedSettingsTab]);
   const openWhatsNew = useGuidanceStore((s) => s.openWhatsNew);
   const openWizard = useGuidanceStore((s) => s.openWizard);
   const checklist = useDerivedChecklistMilestones();
@@ -1001,6 +1008,7 @@ export function CodexSettingsWorkspace() {
           {activeTab === 'computer' && (
             <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
               <ComputerControlPage />
+              <CuaContentReady page="computer" />
             </Suspense>
           )}
 
@@ -1013,6 +1021,7 @@ export function CodexSettingsWorkspace() {
           {activeTab === 'automations' && (
             <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
               <ScriptAutomationSettingsPage />
+              <CuaContentReady page="automations" />
             </Suspense>
           )}
 

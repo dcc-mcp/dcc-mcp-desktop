@@ -574,8 +574,9 @@
     "loadingPage": "正在加载 {{host}}…"
   },
   "lifecycle": {
-    "startingTitle": "正在唤醒 {{agent}}…",
-    "startingSubtitle": "正在启动 CueMesh 控制面、DCC-MCP 网关并恢复工作区…",
+    "waitingForService": "正在等待本地 CueMesh 服务",
+    "openingWorkspace": "正在打开工作区",
+    "restoringWorkspace": "正在恢复工作区",
     "syncingBanner": "正在同步最新会话与工作区…",
     "goodbyeTitle": "下次见",
     "goodbyeSubtitle": "正在安全保存 Agent 记忆并优雅关闭后台服务…",
