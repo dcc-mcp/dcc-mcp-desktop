@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { STORAGE_LEDGER_KEY } from './lib/storageMigration';
 
 const { invoke, emit, loadRenderer, loadWorkbench, render } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -37,11 +38,18 @@ function stubDesktop(search = '', locale = 'en-US') {
   const status = { textContent: '' };
   const elements = { root: {}, 'desktop-startup': status, 'desktop-startup-label': label, 'desktop-startup-dots': dots };
   const events = new EventTarget();
+  const saved = new Map<string, string>();
   vi.stubGlobal('localStorage', { getItem: () => locale });
   vi.stubGlobal('window', {
     __TAURI_INTERNALS__: {},
     location: { search, pathname: '/' },
-    localStorage: { getItem: () => null },
+    localStorage: {
+      get length() { return saved.size; },
+      key: (index: number) => Array.from(saved.keys())[index] ?? null,
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
+    },
   });
   vi.stubGlobal('document', {
     documentElement: { dataset: {} },
@@ -54,8 +62,51 @@ function stubDesktop(search = '', locale = 'en-US') {
     Object.assign(document, { hidden });
     events.dispatchEvent(new Event('visibilitychange'));
   }
-  return { label, dots, status, setHidden };
+  return { label, dots, status, setHidden, saved };
 }
+
+it.each([
+  ['{broken', 'storage access'],
+  ['{"schemaVersion":99,"lastAppVersion":"1.0.0"}', 'newer version'],
+])(
+  'blocks hydration and signals startup failure for ledger %s',
+  async (value, expected) => {
+    const { status, saved } = stubDesktop();
+    saved.set(STORAGE_LEDGER_KEY, value);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    invoke.mockResolvedValue(undefined);
+    await import('./main');
+    await vi.dynamicImportSettled();
+    expect(loadWorkbench).not.toHaveBeenCalled();
+    expect(loadRenderer).not.toHaveBeenCalled();
+    expect(status.textContent).toContain(expected);
+    expect(status.textContent).toContain('profile');
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('complete_startup', { failed: true });
+    expect([...saved.entries()]).toEqual([[STORAGE_LEDGER_KEY, value]]);
+  },
+);
+
+it('shows recovery steps in the saved language when storage is full', async () => {
+  const { status, saved } = stubDesktop('', 'zh-CN');
+  saved.set('dcc_desktop_workbench_mode', 'gateway');
+  vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  invoke.mockResolvedValue(undefined);
+  await import('./main');
+  await vi.dynamicImportSettled();
+  expect(status.textContent).toContain('可用空间');
+  expect(saved.get('dcc_desktop_workbench_mode')).toBe('gateway');
+  expect(loadWorkbench).not.toHaveBeenCalled();
+});
+
+it('does not signal the main window when storage fails in the pet entry', async () => {
+  const { saved } = stubDesktop('?window=pet');
+  saved.set(STORAGE_LEDGER_KEY, '{broken');
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  await import('./main');
+  expect(render).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});
 
 it('loads the renderer during origin lookup, then reports only the actual workspace commit', async () => {
   const { label, dots, setHidden } = stubDesktop('', 'zh-CN');

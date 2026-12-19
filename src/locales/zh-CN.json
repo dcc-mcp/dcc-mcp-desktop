@@ -576,6 +576,8 @@
   "lifecycle": {
     "waitingForService": "正在等待本地 CueMesh 服务",
     "openingWorkspace": "正在打开工作区",
+    "storageFailure": "请保留当前用户数据，检查存储权限和可用空间后重试。",
+    "newerProfile": "请使用较新版本的 DCC Buddy 打开当前用户数据。",
     "restoringWorkspace": "正在恢复工作区",
     "syncingBanner": "正在同步最新会话与工作区…",
     "goodbyeTitle": "下次见",
