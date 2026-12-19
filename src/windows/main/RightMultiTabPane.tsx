@@ -509,7 +509,7 @@ export function RightMultiTabPane({
                 </span>
               ) : (
                 /\.gif(?:$|[?#])/i.test(activeTab.url || activeTab.title) && (
-                  <span className="shrink-0 rounded-full bg-[#22c55e]/15 px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#16a34a] dark:text-[#4ade80]">
+                  <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--dcc-connected)]">
                     GIF · ANIMATED
                   </span>
                 )
@@ -773,7 +773,7 @@ export function RightMultiTabPane({
                   onClick={() => openDccLiveViewportTab(sceneOutlinerDcc || 'maya')}
                   className="col-span-2 flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
                 >
-                  <MonitorPlay size={15} className="text-[#38bdf8]" />
+                  <MonitorPlay size={15} className="shrink-0 text-[var(--dcc-secondary)]" />
                   <span className="text-[12px] font-medium text-[var(--dcc-text)]">
                     DCC 实时视口与本机 0ms 磁吸分屏
                   </span>
@@ -784,7 +784,7 @@ export function RightMultiTabPane({
                   onClick={() => void openFileInRightPane('P:/tmp/dcc_buddy_e2e', '3D 与渲染资产库')}
                   className="col-span-2 flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
                 >
-                  <FolderOpen size={15} className="text-[#f59e0b]" />
+                  <FolderOpen size={15} className="shrink-0 text-[var(--dcc-secondary)]" />
                   <span className="text-[12px] font-medium text-[var(--dcc-text)]">
                     3D 模型 (FBX/OBJ/GLB) 与 EXR 资产画廊
                   </span>
@@ -965,9 +965,9 @@ export function RightMultiTabPane({
                   .map((line, i) => {
                     const cls =
                       line.startsWith('+') && !line.startsWith('+++')
-                        ? 'bg-[#22c55e]/12 text-[#15803d] dark:text-[#86efac]'
+                        ? 'bg-[color-mix(in_srgb,var(--dcc-connected)_10%,transparent)] text-[var(--dcc-connected)]'
                         : line.startsWith('-') && !line.startsWith('---')
-                          ? 'bg-[#ef4444]/12 text-[#b91c1c] dark:text-[#fca5a5]'
+                          ? 'bg-[color-mix(in_srgb,var(--dcc-failed)_10%,transparent)] text-[var(--dcc-failed)]'
                           : line.startsWith('@@')
                             ? 'text-[var(--dcc-link)]'
                             : 'text-[var(--dcc-secondary)]';
