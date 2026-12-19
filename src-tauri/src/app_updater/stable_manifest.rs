@@ -1,5 +1,5 @@
 //! Release Please can publish a stable tag before its signed assets are available.
-//! Only a confirmed missing manifest permits looking up an earlier complete release.
+//! Only a confirmed missing manifest permits looking up a complete tagged release.
 
 use super::{REPO_SLUG, STABLE_UPDATER_ENDPOINT};
 use dcc_mcp_desktop::app_migration::SimpleSemver;
@@ -23,10 +23,20 @@ struct Asset {
 }
 
 impl Release {
-    fn version(&self) -> Option<SimpleSemver> {
-        let version = SimpleSemver::parse(&self.tag_name)?;
-        let tag = format!("v{}.{}.{}", version.major, version.minor, version.patch);
-        (!self.draft && !self.prerelease && self.tag_name == tag).then_some(version)
+    // Manual stable builds accept both 1.2.3 and v1.2.3. Keep the original
+    // spelling for all asset URLs, even when comparing normalized versions.
+    fn version_text(&self) -> &str {
+        self.tag_name.strip_prefix('v').unwrap_or(&self.tag_name)
+    }
+
+    fn version(&self) -> Option<(u64, u64, u64)> {
+        let version = SimpleSemver::parse(self.version_text())?;
+        let canonical = format!("{}.{}.{}", version.major, version.minor, version.patch);
+        (!self.draft && !self.prerelease && self.version_text() == canonical).then_some((
+            version.major,
+            version.minor,
+            version.patch,
+        ))
     }
 
     fn has_asset(&self, name: &str) -> bool {
@@ -43,28 +53,27 @@ impl Release {
     }
 }
 
-fn previous_release(releases: &[Release]) -> Option<&Release> {
+fn fallback_release(releases: &[Release]) -> Option<&Release> {
     let mut stable: Vec<_> = releases
         .iter()
         .filter_map(|release| Some((release.version()?, release)))
         .collect();
-    stable.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-    // Do not bypass an existing but malformed or partially uploaded manifest.
+    stable.sort_by_key(|(version, _)| std::cmp::Reverse(*version));
+    // The latest pointer can refer to a backport, or the upload may have
+    // completed after the 404. Never bypass an existing newest manifest.
     let (_, newest) = stable.first()?;
     if newest
         .assets
         .iter()
         .any(|asset| asset.name == "latest.json")
     {
-        return None;
+        return newest.has_asset("latest.json").then_some(*newest);
     }
-    let (_, candidate) = stable.into_iter().skip(1).find(|(_, release)| {
-        release
-            .assets
-            .iter()
-            .any(|asset| asset.name == "latest.json")
-    })?;
-    candidate.has_asset("latest.json").then_some(candidate)
+    stable
+        .into_iter()
+        .skip(1)
+        .map(|(_, release)| release)
+        .find(|release| release.has_asset("latest.json"))
 }
 
 fn stable_version(value: &serde_json::Value) -> Result<&str, String> {
@@ -80,7 +89,7 @@ pub(super) fn restore(
     release: &Release,
     manifest: serde_json::Value,
 ) -> Result<Option<Update>, String> {
-    if manifest["version"].as_str() != release.tag_name.strip_prefix('v') {
+    if manifest["version"].as_str() != Some(release.version_text()) {
         return Err("Stable manifest version does not match its tag".into());
     }
     if let Some(floor) = manifest.get("min_direct_from") {
@@ -126,7 +135,7 @@ fn require_missing_manifest(status: reqwest::StatusCode) -> Result<(), String> {
     }
 }
 
-pub(super) async fn check_previous(updater: &Updater) -> Result<Option<Update>, String> {
+pub(super) async fn check_fallback(updater: &Updater) -> Result<Option<Update>, String> {
     let client = reqwest::Client::builder()
         .https_only(true)
         .user_agent("dcc-buddy-updater")
@@ -152,7 +161,7 @@ pub(super) async fn check_previous(updater: &Updater) -> Result<Option<Update>, 
         .json()
         .await
         .map_err(|e| e.to_string())?;
-    let release = previous_release(&releases)
+    let release = fallback_release(&releases)
         .ok_or("The stable update manifest is not available yet. Please retry later.")?;
     let manifest = client
         .get(format!("{}latest.json", release.asset_base()))
@@ -166,7 +175,7 @@ pub(super) async fn check_previous(updater: &Updater) -> Result<Option<Update>, 
     // Even a client already running the previous version cannot know it is current.
     match restore(updater, release, manifest)? {
         Some(update) => Ok(Some(update)),
-        None => Err("The newest stable release is incomplete. Please check again later.".into()),
+        None => Err("The stable update feed is unavailable. Please check again later.".into()),
     }
 }
 
@@ -179,6 +188,36 @@ mod tests {
         for code in [200, 204, 302, 403, 404, 429, 500, 503] {
             let status = reqwest::StatusCode::from_u16(code).unwrap();
             assert_eq!(require_missing_manifest(status).is_ok(), code == 404);
+        }
+    }
+
+    #[test]
+    fn missing_latest_pointer_can_recover_a_complete_higher_tag() {
+        let release = |tag: &str, state: &str, size| Release {
+            tag_name: tag.into(),
+            draft: false,
+            prerelease: false,
+            assets: vec![Asset {
+                name: "latest.json".into(),
+                state: state.into(),
+                size,
+            }],
+        };
+        let mut releases = [
+            release("v0.1.9", "uploaded", 1),
+            release("v0.1.10", "uploaded", 1),
+            release("v0.1.11", "uploaded", 0),
+            release("v0.1.12", "new", 1),
+            release("v0.1.13", "uploaded", 1),
+        ];
+        // The latest pointer may refer to an older backport or the list may have caught up.
+        assert_eq!(fallback_release(&releases).unwrap().tag_name, "v0.1.13");
+        releases[4].assets.clear();
+        assert_eq!(fallback_release(&releases).unwrap().tag_name, "v0.1.10");
+        releases[1].tag_name = "0.1.10".into();
+        assert_eq!(fallback_release(&releases).unwrap().tag_name, "0.1.10");
+        for tag in ["vv0.1.15", "0.1.16-beta.1", "0.01.17", "v0.1.18/other"] {
+            assert!(release(tag, "uploaded", 1).version().is_none());
         }
     }
 
@@ -209,12 +248,12 @@ mod tests {
                 },
             });
         }
-        assert_eq!(previous_release(&releases).unwrap().tag_name, "v0.1.12");
+        assert_eq!(fallback_release(&releases).unwrap().tag_name, "v0.1.12");
         releases[4].assets.push(Asset {
             name: "latest.json".into(),
             state: "new".into(),
             size: 0,
         });
-        assert!(previous_release(&releases).is_none());
+        assert!(fallback_release(&releases).is_none());
     }
 }

@@ -307,7 +307,7 @@ async fn check_channel(
 ) -> Result<Option<tauri_plugin_updater::Update>, String> {
     match updater.check().await {
         Err(tauri_plugin_updater::Error::ReleaseNotFound) if channel == ReleaseChannel::Stable => {
-            stable_manifest::check_previous(updater).await
+            stable_manifest::check_fallback(updater).await
         }
         result => result.map_err(|e| e.to_string()),
     }
@@ -757,6 +757,19 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(restored.verify(b"unsigned synthetic package").is_err());
+        let bare = serde_json::from_value(serde_json::json!({
+            "tag_name": "0.1.13", "draft": false, "prerelease": false, "assets": assets
+        }))
+        .unwrap();
+        assert!(stable_manifest::restore(&updater, &bare, manifest.clone()).is_err());
+        let mut bare_manifest = manifest.clone();
+        bare_manifest["platforms"]["windows-x86_64"]["url"] =
+            format!("https://github.com/{REPO_SLUG}/releases/download/0.1.13/buddy.exe").into();
+        let bare_update = stable_manifest::restore(&updater, &bare, bare_manifest)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bare_update.version, "0.1.13");
+        assert!(bare_update.verify(b"unsigned synthetic package").is_err());
         assert_eq!(
             parse_manifest_bridge_hint(&restored.raw_json).0.as_deref(),
             Some("0.1.2")
