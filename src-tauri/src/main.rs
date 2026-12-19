@@ -10,6 +10,7 @@ mod computer_control;
 mod cua_navigation;
 mod cuemesh;
 mod cuemesh_host;
+mod dcc_setup;
 mod dcc_viewport;
 mod debug_bridge;
 mod debug_commands;
@@ -552,6 +553,9 @@ fn run() {
             commands::provision_agent,
             commands::scan_dcc_installations,
             commands::install_dcc_bridge,
+            dcc_setup::inspect_dcc_setup,
+            dcc_setup::configure_dcc_setup,
+            dcc_setup::install_dcc_adapter,
             commands::install_dcc_software,
             commands::uninstall_dcc_software,
             commands::list_marketplace_sources,
