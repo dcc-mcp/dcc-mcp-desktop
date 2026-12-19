@@ -2,6 +2,20 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.14](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.13...v0.1.14) (2026-12-19)
+
+
+### Features
+
+* forward scoped embedded assistant input to an active run ([b449ffa](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b449ffaca40989ecaa6c7c28e67157a370c18a7b))
+* forward scoped embedded assistant input to an active run ([0ad5bee](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/0ad5bee45766587a2e64b2e9d4715512af72070a))
+
+
+### Bug Fixes
+
+* flag ambiguous run input responses without inviting replay ([3631119](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/36311197214f41de88c936fdbefc726698ecc95f))
+* flag unconfirmed run input after grant loss ([335d835](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/335d8354c0041ef7fb135c37536178b0ed4fdd60))
+
 ## [0.1.13](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.12...v0.1.13) (2026-12-19)
 
 
