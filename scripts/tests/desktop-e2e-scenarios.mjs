@@ -386,7 +386,7 @@ async function run() {
         'LONG_STREAM activeThreadRunning=true',
       );
       const stopped = await evalJs(`(() => {
-        const stopBtn = [...document.querySelectorAll('button')].find((b) => {
+        const stopBtn = document.querySelector('button[data-dcc-slot="stop"]:not(:disabled)') || [...document.querySelectorAll('button')].find((b) => {
           const label = [b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('data-testid'), b.textContent]
             .filter(Boolean)
             .join(' ');
