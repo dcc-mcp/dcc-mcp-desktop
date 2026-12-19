@@ -12,6 +12,36 @@
     "on": "On",
     "off": "Off"
   },
+  "chatMenu": {
+    "options": "Chat options",
+    "profile": "Assistant profile",
+    "dcc": "DCC environment",
+    "add": "Add context",
+    "back": "Back to add menu",
+    "search": "Search apps or scenes",
+    "online": "Online instances",
+    "catalog": "App catalog",
+    "empty": "No matching apps",
+    "count": "{{count}} online"
+  },
+  "homeIdeas": {
+    "welcome": "What would you like to do today?",
+    "first": "Where would you like to start?",
+    "setup": "Set up {{name}}?",
+    "connection": "Check your DCC connections?",
+    "plan": "What would you like to make?",
+    "review": "What should we review?",
+    "inspect": "Inspect a connected scene?",
+    "continue": "Continue “{{title}}”?",
+    "approval": "Review “{{title}}”?",
+    "planDraft": "Help me plan the steps for ",
+    "reviewDraft": "Help me review ",
+    "inspectDraft": "Show the available DCC connections and ask which scene to inspect.",
+    "snow": "Snow along the composer",
+    "disableSnow": "Turn off snow",
+    "more": "More ideas",
+    "less": "Show fewer ideas"
+  },
   "conversationNav": {
     "open": "Open conversations",
     "close": "Close conversations",

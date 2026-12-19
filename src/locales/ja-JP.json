@@ -12,6 +12,36 @@
     "on": "オン",
     "off": "オフ"
   },
+  "chatMenu": {
+    "options": "チャットの設定",
+    "profile": "アシスタント情報",
+    "dcc": "DCC 環境",
+    "add": "追加",
+    "back": "追加メニューに戻る",
+    "search": "アプリやシーンを検索",
+    "online": "接続中",
+    "catalog": "アプリ一覧",
+    "empty": "該当するアプリはありません",
+    "count": "接続中 {{count}}"
+  },
+  "homeIdeas": {
+    "welcome": "今日は何をしますか？",
+    "first": "何から始めますか？",
+    "setup": "{{name}} を設定しますか？",
+    "connection": "接続を確認しますか？",
+    "plan": "何を作りたいですか？",
+    "review": "何を確認しますか？",
+    "inspect": "接続中のシーンを確認しますか？",
+    "continue": "「{{title}}」の続きを話しますか？",
+    "approval": "「{{title}}」を確認しますか？",
+    "planDraft": "次の制作手順を整理してください。",
+    "reviewDraft": "次の内容を確認してください。",
+    "inspectDraft": "接続済みの DCC を一覧にして、確認するシーンを選ばせてください。",
+    "snow": "入力欄に雪を表示",
+    "disableSnow": "雪を非表示にする",
+    "more": "ほかの提案",
+    "less": "閉じる"
+  },
   "conversationNav": {
     "open": "会話一覧を開く",
     "close": "会話一覧を閉じる",

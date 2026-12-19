@@ -318,6 +318,11 @@ export class CueMeshClient {
     this.bearerToken = bearerToken;
   }
 
+  /** Opaque local revision. Credentials never leave the client. */
+  getConnectionRevision(): number {
+    return this.endpointGeneration;
+  }
+
   getBaseUrl(): string {
     return this.baseUrl;
   }

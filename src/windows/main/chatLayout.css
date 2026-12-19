@@ -1,0 +1,62 @@
+.dcc-chat-pane { container: dcc-chat / inline-size; }
+.dcc-chat-header {
+  color: var(--dcc-text);
+  gap: 4px;
+  padding-inline: 12px;
+}
+.dcc-chat-header-tools > button,
+.dcc-chat-header-tools > div > button {
+  flex-shrink: 0;
+  height: 32px;
+  white-space: nowrap;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--dcc-secondary);
+}
+.dcc-chat-header-tools button:hover,
+.dcc-chat-header-tools button[aria-expanded=true] {
+  color: var(--dcc-text);
+  background: var(--dcc-hover);
+}
+
+.dcc-picker-panel {
+  color: var(--dcc-text);
+  overscroll-behavior: contain;
+  animation: dcc-buddy-menu-in 120ms ease-out;
+}
+.dcc-picker-panel button {
+  min-height: 32px;
+  white-space: nowrap;
+}
+.dcc-picker-panel button > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dcc-picker-panel button:focus-visible {
+  outline: 2px solid var(--dcc-focus);
+  outline-offset: -2px;
+}
+.dcc-picker-panel button[aria-pressed=true] {
+  background-color: var(--dcc-active);
+  color: var(--dcc-text);
+}
+@keyframes dcc-buddy-menu-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dcc-picker-panel { animation: none; }
+}
+@media (pointer: coarse) {
+  .dcc-picker-panel button { min-height: 44px; }
+}
+@container dcc-chat (max-width: 580px) {
+  .dcc-chat-header { padding-inline: 4px; }
+  .dcc-chat-header-tools { gap: 0; }
+  .dcc-chat-header-tools > button > span,
+  .dcc-chat-header-tools > div > button > span:not([role=status]) { display: none; }
+  .dcc-chat-header-tools > button,
+  .dcc-chat-header-tools > div > button { padding-inline: 5px; }
+}
