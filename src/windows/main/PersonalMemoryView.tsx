@@ -101,6 +101,15 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
   // External Federation Provider Filter (`all` | `claude` | `codex` | `antigravity`)
   const [extFilter, setExtFilter] = useState<'all' | 'claude' | 'codex' | 'antigravity'>('all');
 
+  const refreshDocuments = async (update = refreshPersonalMemory) => {
+    try {
+      await update();
+    } finally {
+      setLoaded(new Map());
+      setAttempt((previous) => previous + 1);
+    }
+  };
+
   useEffect(() => {
     setLoadFailed(false);
     if (!selectedFilePath || selectedFilePath === 'MEMORY.md' || hasDraft || loadedDocument) return;
@@ -155,13 +164,16 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
       });
       if (!res.ok || res.path !== selectedFilePath) throw new Error(t('memoryPage.saveFailed'));
       setLoaded((previous) => new Map(previous).set(selectedFilePath, { text: draft.text, hash: res.hash }));
-      await refreshPersonalMemory();
       if (selectedFilePath === 'MEMORY.md') {
         useWorkbenchStore.setState((state) => state.personalMemory?.workspace_path === personalMemory?.workspace_path
           && state.leadAgentId === leadAgentId && state.personalMemory
-          ? { personalMemory: { ...state.personalMemory, memory_md: draft.text, hash: res.hash } }
+          ? {
+            personalMemory: { ...state.personalMemory, memory_md: draft.text, hash: res.hash, gauge: res.gauge },
+            personalMemoryGauge: res.gauge,
+          }
           : {});
       }
+      await refreshPersonalMemory();
       setDrafts((previous) => {
         const next = new Map(previous);
         const pending = next.get(selectedFilePath);
@@ -218,10 +230,18 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
     ].join('\n');
 
     try {
-      await cuemeshClient.writePersonalMemoryFile({
+      const res = await cuemeshClient.writePersonalMemoryFile({
         path: relPath,
         content: frontmatterMd,
       });
+      if (!res.ok || res.path !== relPath) throw new Error(t('memoryPage.saveFailed'));
+      setLoaded((previous) => new Map(previous).set(relPath, { text: frontmatterMd, hash: res.hash }));
+      setDrafts((previous) => {
+        const next = new Map(previous);
+        next.delete(relPath);
+        return next;
+      });
+      setAttempt((previous) => previous + 1);
       await cuemeshClient.updatePersonalMemory({
         action: 'remember',
         source: quickSource,
@@ -341,7 +361,7 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void compactNowPersonalTimeline()}
+              onClick={() => void refreshDocuments(compactNowPersonalTimeline)}
               className="inline-flex h-[32px] items-center gap-1.5 rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)] px-3 text-[12px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
             >
               <Archive size={13} />
@@ -350,7 +370,7 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
 
             <button
               type="button"
-              onClick={() => void refreshPersonalMemory()}
+              onClick={() => void refreshDocuments()}
               className="grid h-[32px] w-[32px] place-items-center rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
               title="刷新记忆状态"
             >
@@ -641,6 +661,11 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
                               next.delete(tp.path);
                               return next;
                             });
+                            setLoaded((previous) => {
+                              const next = new Map(previous);
+                              next.delete(tp.path);
+                              return next;
+                            });
                             positions.current.delete(tp.path);
                             setTopic((path) => path === tp.path ? null : path);
                             await refreshPersonalMemory();
@@ -819,7 +844,7 @@ function MemoryWorkspace({ onBack }: { onBack?: () => void }) {
                       </span>
                       <button
                         type="button"
-                        onClick={() => void importExternalMemory(item)}
+                        onClick={() => void refreshDocuments(() => importExternalMemory(item))}
                         className="inline-flex items-center gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 py-1 font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
                       >
                         {alreadySynced ? <Check size={12} /> : <Download size={12} />}
