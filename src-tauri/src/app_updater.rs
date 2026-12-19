@@ -15,6 +15,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Url, Wry};
 use tauri_plugin_updater::UpdaterExt;
 
+mod stable_manifest;
+
 pub const STABLE_UPDATER_ENDPOINT: &str =
     "https://github.com/dcc-mcp/dcc-mcp-desktop/releases/latest/download/latest.json";
 pub const NIGHTLY_UPDATER_ENDPOINT: &str =
@@ -299,6 +301,18 @@ fn build_channel_updater(
     builder.build().map_err(|e| e.to_string())
 }
 
+async fn check_channel(
+    updater: &tauri_plugin_updater::Updater,
+    channel: ReleaseChannel,
+) -> Result<Option<tauri_plugin_updater::Update>, String> {
+    match updater.check().await {
+        Err(tauri_plugin_updater::Error::ReleaseNotFound) if channel == ReleaseChannel::Stable => {
+            stable_manifest::check_previous(updater).await
+        }
+        result => result.map_err(|e| e.to_string()),
+    }
+}
+
 #[tauri::command]
 pub async fn check_desktop_app_update(
     app: AppHandle<Wry>,
@@ -333,7 +347,7 @@ pub async fn check_desktop_app_update(
         }
     };
 
-    match updater.check().await {
+    match check_channel(&updater, parsed_channel).await {
         Ok(Some(update)) => {
             let (min_direct, bridge_hint) = parse_manifest_bridge_hint(&update.raw_json);
             let eval = dcc_mcp_desktop::app_migration::evaluate_upgrade_path(
@@ -382,9 +396,9 @@ pub async fn check_desktop_app_update(
             bridge_download_url: None,
             compare_changelog_url: None,
         },
-        Err(err) => {
-            let msg = err.to_string();
-            let unreleased = is_unreleased_endpoint_error(&msg);
+        Err(msg) => {
+            let unreleased =
+                parsed_channel == ReleaseChannel::Nightly && is_unreleased_endpoint_error(&msg);
             DesktopUpdateCheckResult {
                 channel: parsed_channel,
                 endpoint,
@@ -427,7 +441,7 @@ pub async fn install_desktop_app_update(
     let should_restart = restart_after_install.unwrap_or(true);
     let updater = build_channel_updater(&app, parsed_channel, should_restart)?;
 
-    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+    let Some(update) = check_channel(&updater, parsed_channel).await? else {
         return Err("No update is currently available on the selected channel.".to_string());
     };
 
@@ -716,5 +730,66 @@ mod tests {
         assert!(!is_unreleased_endpoint_error(
             "signature verification failed"
         ));
+    }
+
+    #[test]
+    fn fallback_is_bound_to_an_uploaded_package_on_the_exact_stable_tag() {
+        let app = metadata_app("0.1.0");
+        let updater = app
+            .updater_builder()
+            .target("windows-x86_64")
+            .configure_client(|_| panic!("offline fixture"))
+            .build()
+            .unwrap();
+        let base = format!("https://github.com/{REPO_SLUG}/releases/download/v0.1.13");
+        let assets = ["latest.json", "buddy.exe", "buddy.exe.sig"]
+            .map(|name| serde_json::json!({"name":name, "state":"uploaded", "size":1024}));
+        let release = serde_json::from_value(serde_json::json!({
+            "tag_name": "v0.1.13", "draft": false, "prerelease": false,
+            "assets": assets
+        }))
+        .unwrap();
+        let manifest = serde_json::json!({
+            "version":"0.1.13", "min_direct_from":"0.1.2",
+            "platforms":{"windows-x86_64":{"signature":"invalid", "url":format!("{base}/buddy.exe")}}
+        });
+        let restored = stable_manifest::restore(&updater, &release, manifest.clone())
+            .unwrap()
+            .unwrap();
+        assert!(restored.verify(b"unsigned synthetic package").is_err());
+        assert_eq!(
+            parse_manifest_bridge_hint(&restored.raw_json).0.as_deref(),
+            Some("0.1.2")
+        );
+        let current = metadata_app("0.1.13");
+        let current = current
+            .updater_builder()
+            .target("windows-x86_64")
+            .build()
+            .unwrap();
+        assert!(
+            stable_manifest::restore(&current, &release, manifest.clone())
+                .unwrap()
+                .is_none()
+        );
+        for url in [
+            "https://example.invalid/buddy.exe".to_owned(),
+            format!("{base}/missing.exe"),
+            format!("{base}/../v0.1.12/buddy.exe"),
+        ] {
+            let mut bad = manifest.clone();
+            bad["platforms"]["windows-x86_64"]["url"] = url.into();
+            assert!(stable_manifest::restore(&updater, &release, bad).is_err());
+        }
+        let mut invalid_floor = manifest.clone();
+        invalid_floor["min_direct_from"] = "broken".into();
+        assert!(stable_manifest::restore(&updater, &release, invalid_floor).is_err());
+        let mut bad = manifest.clone();
+        bad["bridge_release"] =
+            serde_json::json!({"version":"0.1.2","url":"https://example.invalid/"});
+        assert!(stable_manifest::restore(&updater, &release, bad).is_err());
+        let mut bad = manifest;
+        bad["version"] = "0.2.0".into();
+        assert!(stable_manifest::restore(&updater, &release, bad).is_err());
     }
 }
