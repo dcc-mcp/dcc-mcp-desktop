@@ -1016,6 +1016,7 @@ export interface WorkbenchState {
   composerText: string;
   composerVoiceMeta: ComposerVoiceMeta | null;
   draftsByThreadId: Record<string, string>;
+  voiceDraftsByThreadId: Record<string, ComposerVoiceMeta>;
   // Images resolved asynchronously by a turn action (e.g. generated-image handoff)
   // are staged against their originating thread/revision and only committed to
   // the active composer when that draft is still current. This prevents a slow
@@ -1239,7 +1240,7 @@ export interface WorkbenchState {
   delegateToSpecialist: (specialistAgentId: string, promptText: string) => Promise<void>;
 
   // Composer, File Picker & Streaming Run Actions
-  setComposerText: (text: string) => void;
+  setComposerText: (text: string, voice?: ComposerVoiceMeta) => void;
   setComposerVoiceMeta: (meta: ComposerVoiceMeta | null) => void;
   stageImageHandoff: (entry: { threadId: string; revision: number; image: AttachedImageRef; prompt: string }) => void;
   // Returns how the handoff resolved so callers can report accurately:
@@ -1870,6 +1871,26 @@ const initialNav = createNavHistory({
   threadId: initialCachedThreads[0]?.id ?? null,
 });
 
+/** Save and restore provenance together with the draft. Keep non-voice navigation unchanged. */
+function composerForThread(s: WorkbenchState, next: string | null, mode: 'voice' | 'select' | 'discard' = 'voice') {
+  const previous = s.activeThreadId;
+  if (previous === next) return {};
+  if (mode !== 'select' && !s.composerVoiceMeta && !(next && s.voiceDraftsByThreadId[next])) return {};
+  const draftsByThreadId = { ...s.draftsByThreadId };
+  const voiceDraftsByThreadId = { ...s.voiceDraftsByThreadId };
+  if (previous) {
+    const keep = mode !== 'discard' && s.composerText;
+    if (keep) draftsByThreadId[previous] = s.composerText;
+    else delete draftsByThreadId[previous];
+    if (keep && s.composerVoiceMeta) voiceDraftsByThreadId[previous] = s.composerVoiceMeta;
+    else delete voiceDraftsByThreadId[previous];
+  }
+  const composerText = next ? draftsByThreadId[next] ?? '' : '';
+  const composerVoiceMeta = next && composerText ? voiceDraftsByThreadId[next] ?? null : null;
+  if (next) delete voiceDraftsByThreadId[next];
+  return { composerText, composerVoiceMeta, draftsByThreadId, voiceDraftsByThreadId };
+}
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   navHistory: initialNav.entries,
@@ -1966,6 +1987,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   composerText: '',
   composerVoiceMeta: null,
   draftsByThreadId: {},
+  voiceDraftsByThreadId: {},
   stagedImageHandoffs: [],
   composerRevision: {},
   quotedSelection: null,
@@ -2540,6 +2562,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         leadAgentId: preferredLead,
         activeAgentId: preferredActive,
         threads: hydratedThreads,
+        ...composerForThread(get(), personalThread.id),
         activeThreadId: personalThread.id,
         personalHasMore: Boolean(personalTl?.has_more),
         personalEarliestSeq: personalTl?.earliest_seq ?? null,
@@ -2772,6 +2795,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const existing = get().threads.find((t) => t.agentId === agentId);
     set({
       activeAgentId: agentId,
+      ...composerForThread(get(), existing?.id ?? null),
       activeThreadId: existing?.id ?? null,
       railView: 'home',
     });
@@ -3027,6 +3051,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((s) => ({
       activeAgentId: agentId,
       threads: [draft, ...s.threads.filter((t) => !t.isDraft)],
+      ...composerForThread(s, draftId),
       activeThreadId: draftId,
       railView: 'home',
     }));
@@ -3088,6 +3113,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ...(preserveDraft && previousThreadId
         ? { draftsByThreadId: { ...s.draftsByThreadId, [previousThreadId]: previousComposerText } }
         : {}),
+      ...composerForThread(s, newId, preserveDraft ? 'voice' : 'discard'),
     }));
 
     get().showToast('✓ 已派发至独立研发任务线程，详细代码变更与日志将在此保留');
@@ -3332,15 +3358,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         activeThreadId: threadId,
         recentOrder: recentThreadVisitOrder,
       });
-      const nextDrafts = { ...s.draftsByThreadId };
-      if (s.activeThreadId && s.activeThreadId !== threadId) {
-        if (s.composerText) {
-          nextDrafts[s.activeThreadId] = s.composerText;
-        } else {
-          delete nextDrafts[s.activeThreadId];
-        }
-      }
-      const restoredDraft = s.activeThreadId === threadId ? s.composerText : (nextDrafts[threadId] ?? '');
       const nextNav = pushNavHistory(
         { entries: s.navHistory, index: s.navHistoryIndex },
         { railView: 'home', threadId },
@@ -3351,8 +3368,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         railView: 'home',
         navHistory: nextNav.entries,
         navHistoryIndex: nextNav.index,
-        composerText: restoredDraft,
-        draftsByThreadId: nextDrafts,
+        ...composerForThread(s, threadId, 'select'),
         // Discard abandoned blank New Chat drafts and release cached turns on stale inactive threads.
         threads:
           evictIds.size === 0
@@ -3558,6 +3574,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         s.activeThreadId === threadId ? (remaining[0]?.id ?? null) : s.activeThreadId;
       return {
         threads: remaining,
+        ...composerForThread(s, nextActive, 'discard'),
         activeThreadId: nextActive,
         pendingThreadRefs: s.pendingThreadRefs.filter(
           (r) => r.sessionId !== target.cuemeshSessionId,
@@ -3577,7 +3594,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const remaining = s.threads.filter((t) => t.id !== threadId);
       const nextActive =
         s.activeThreadId === threadId ? (remaining[0]?.id ?? null) : s.activeThreadId;
-      return { threads: remaining, activeThreadId: nextActive };
+      return { threads: remaining, ...composerForThread(s, nextActive, 'discard'), activeThreadId: nextActive };
     });
     get().showToast(i18n.t('threadMenu.archived', 'Thread archived'));
   },
@@ -3613,6 +3630,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       };
       set((s) => ({
         threads: [newThread, ...s.threads],
+        ...composerForThread(s, newThread.id),
         activeThreadId: newThread.id,
         activeAgentId: source.agentId,
         railView: 'home',
@@ -3848,6 +3866,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         };
         set((s) => ({
           threads: [newThread, ...s.threads],
+          ...composerForThread(s, newThread.id),
           activeThreadId: newThread.id,
           activeAgentId: dispatched.agentId,
           railView: 'home',
@@ -3865,6 +3884,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                 }
               : t,
           ),
+          ...composerForThread(s, dispatched.sessionId),
           activeThreadId: dispatched.sessionId,
           activeAgentId: dispatched.agentId,
           railView: 'home',
@@ -3943,9 +3963,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     await get().sendPrompt(promptText);
   },
 
-  setComposerText: (composerText) =>
+  setComposerText: (composerText, voice) =>
     set((s) => {
-      const nextVoiceMeta = composerText.trim() ? s.composerVoiceMeta : null;
+      const nextVoiceMeta = composerText.trim() ? voice ?? s.composerVoiceMeta : null;
       if (!s.activeThreadId) return { composerText, composerVoiceMeta: nextVoiceMeta };
       const nextDrafts = { ...s.draftsByThreadId };
       if (composerText) {
@@ -4174,6 +4194,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return {
           queuedPrompts: [...s.queuedPrompts, queued],
           composerText: overrideText ? s.composerText : '',
+          composerVoiceMeta: overrideText ? s.composerVoiceMeta : null,
           draftsByThreadId: nextDrafts,
         };
       });
@@ -4215,12 +4236,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     const surfaceSource = resolveCurrentSurfaceSource();
     const voiceMeta = useOwnInputs ? null : state.composerVoiceMeta;
+    // Only attribute speech to the actual draft, never to a supplied prompt.
+    const inputModality = overrideText === undefined ? voiceMeta?.inputModality : undefined;
 
     const optimisticTurn: ChatTurn = {
       id: turnId,
       agentId,
       source: surfaceSource,
-      inputModality: voiceMeta?.inputModality,
+      inputModality,
       userText:
         rawText ||
         feedRefs.map((f) => f.title).join(', ') ||
@@ -4244,7 +4267,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     set((s) => ({
       composerText: overrideText || useOwnInputs ? s.composerText : '',
-      composerVoiceMeta: useOwnInputs ? s.composerVoiceMeta : null,
+      composerVoiceMeta: overrideText || useOwnInputs ? s.composerVoiceMeta : null,
       quotedSelection: useOwnInputs ? s.quotedSelection : null,
       pendingFiles: useOwnInputs ? s.pendingFiles : [],
       pendingImages: useOwnInputs ? s.pendingImages : [],
@@ -4532,9 +4555,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             }
           : {}),
         ...(skillIds.length > 0 ? { skill_chips: skillIds, strict_skills: skillIds } : {}),
-        ...(voiceMeta
+        ...(inputModality && voiceMeta
           ? {
-              input_modality: voiceMeta.inputModality,
+              input_modality: inputModality,
               speech: {
                 source: 'client_stt',
                 ...(voiceMeta.provider ? { provider: voiceMeta.provider } : {}),
@@ -4952,6 +4975,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (initiatingThreadId) delete nextDrafts[initiatingThreadId];
         return {
           composerText: s.activeThreadId === initiatingThreadId ? '' : s.composerText,
+          composerVoiceMeta: s.activeThreadId === initiatingThreadId ? null : s.composerVoiceMeta,
           draftsByThreadId: nextDrafts,
         };
       });
@@ -5176,6 +5200,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       return {
         queuedPrompts: [...s.queuedPrompts, queued],
         composerText: '',
+        composerVoiceMeta: null,
         draftsByThreadId: nextDrafts,
       };
     });
@@ -5190,6 +5215,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!item) return;
     set((s) => ({
       queuedPrompts: s.queuedPrompts.filter((q) => q.id !== id),
+      composerVoiceMeta: null,
       composerText: item.text,
     }));
   },
@@ -5228,6 +5254,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       };
       set((s) => ({
         threads: [newThread, ...s.threads],
+        ...composerForThread(s, newThread.id),
         activeThreadId: newThread.id,
         activeAgentId: destAgentId,
       }));
@@ -6913,14 +6940,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ? '帮我拆解这条动态的核心实现，并结合我们本地管线给出最小可落地步骤。'
         : '结合这条动态的核心信息，帮我梳理关键变化与我们可以借鉴的点。';
 
+    const targetDraft = composerForThread(get(), 'personal_voxy-lead');
+    const targetText = targetDraft.composerText ?? get().composerText;
     set((s) => ({
+      ...targetDraft,
       railView: 'home',
       activeThreadId: 'personal_voxy-lead',
       activeAgentId: 'voxy-lead',
       pendingFeedRefs: s.pendingFeedRefs.some((f) => f.id === ref.id)
         ? s.pendingFeedRefs
         : [...s.pendingFeedRefs, ref],
-      composerText: s.composerText.trim() ? s.composerText : defaultEditableDraft,
+      composerText: targetText.trim() ? targetText : defaultEditableDraft,
     }));
 
     void cuemeshClient.postTraceLog({
@@ -7010,6 +7040,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         'voxy-lead',
       );
       set({
+        ...composerForThread(get(), 'personal_voxy-lead'),
         railView: 'home',
         activeThreadId: 'personal_voxy-lead',
         activeAgentId: 'voxy-lead',
