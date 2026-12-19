@@ -576,6 +576,8 @@
   "lifecycle": {
     "waitingForService": "Waiting for the local CueMesh service",
     "openingWorkspace": "Opening workspace",
+    "storageFailure": "Keep this profile. Check storage access and free space, then retry.",
+    "newerProfile": "Open this profile with a newer version of DCC Buddy.",
     "restoringWorkspace": "Restoring workspace",
     "syncingBanner": "Syncing latest sessions & workspace…",
     "goodbyeTitle": "See you next time",

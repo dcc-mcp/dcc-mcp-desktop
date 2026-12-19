@@ -35,3 +35,9 @@ Every upgrade traverses four coordinated layers:
 3. **Optional Bridge Release Floor (Emergency Only)**:
    - Only when an installer/runtime breaking change makes a direct binary jump impossible for very old clients, pass `--min-direct-from <semver> --bridge-version <semver> --bridge-url <https://...>` to `scripts/ci/create-updater-manifest.mjs`.
    - Older manifests without these fields remain 100% compatible and default to direct one-shot upgrades.
+
+## Frontend recovery
+
+The main entry point checks storage before starting the workspace. Each migration checkpoints its schema step and keeps the original backup until the pending version completes. A restart at the same version leaves the ledger unchanged. If the ledger cannot be read, a backup or checkpoint fails, or the stored version is newer, startup stops before store hydration. Keep the original WebView profile and retry with the same or a newer build after resolving any storage quota or access problem.
+
+While migration is pending, `schemaVersion` carries a reserved value above supported schemas and `completedSchemaVersion` records the last completed step. This prevents older schema-aware readers from discarding the pending version and backup reference. It cannot stop historical binaries from opening the workspace. Use a separate OS profile or VM for older builds. The normal schema number returns after backup rotation. Only the rebuildable bootstrap cache is cleared among active workbench keys. Completed run details stay in the original profile.
