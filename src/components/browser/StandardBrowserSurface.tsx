@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
+import { AgentBrowserToolbar, createAgentBrowserSearchResolver } from '@auroraview/agent-ui/browser';
+import '@auroraview/agent-ui/browser.css';
 import {
   ArrowLeft,
   ArrowRight,
@@ -105,8 +107,6 @@ export function StandardBrowserSurface({
 
   const activeUrl = tab.url || 'https://github.com/dcc-mcp/dcc-mcp-desktop';
   const [nativeHistory, setNativeHistory] = useState<NativeHistory>();
-  const [addressInput, setAddressInput] = useState(activeUrl);
-  const [addressFocused, setAddressFocused] = useState(false);
   const showFullUrl = useBrowserSettingsStore((state) => state.showFullUrl);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [historyStack, setHistoryStack] = useState<string[]>([activeUrl]);
@@ -129,7 +129,6 @@ export function StandardBrowserSurface({
   );
 
   useEffect(() => {
-    setAddressInput(activeUrl);
     setNativeHistory(undefined);
     setHistoryStack((prev) => {
       if (prev[historyIdx] === activeUrl) return prev;
@@ -418,9 +417,6 @@ export function StandardBrowserSurface({
   };
 
   const pageUrl = !isImageUrl && !isVideoUrl && nativeHistory ? nativeHistory.location : activeUrl;
-  const displayOmnibox = formatOmniboxUrl(addressFocused ? addressInput : pageUrl, addressFocused, showFullUrl);
-  const isHttps = /^https:\/\//i.test(pageUrl) && (!addressFocused || addressInput === pageUrl);
-
   // In non-Tauri browser preview mode, loopback renders directly; external sites pass through full HTML/CSS/JS web-proxy so X-Frame-Options never blocks standard rendering
   const standardFrameSrc = isLoopbackUrl
     ? activeUrl
@@ -428,339 +424,121 @@ export function StandardBrowserSurface({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
-      {/* Standard Browser Navigation Chrome (Back / Forward / Reload / Omnibox / Session / External) */}
-      <div className="relative flex h-[40px] shrink-0 items-center gap-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2.5 text-[12px] select-none">
-        <button
-          type="button"
-          disabled={shouldMountNativeKernel ? nativeHistory?.canGoBack === false : historyIdx <= 0}
-          onClick={() => moveHistory('back')}
-          title="后退"
-          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-35"
-        >
-          <ArrowLeft size={13.5} />
-        </button>
-
-        <button
-          type="button"
-          disabled={shouldMountNativeKernel ? nativeHistory?.canGoForward === false : historyIdx + 1 >= historyStack.length}
-          onClick={() => moveHistory('forward')}
-          title="前进"
-          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] disabled:opacity-35"
-        >
-          <ArrowRight size={13.5} />
-        </button>
-
-        <button
-          type="button"
-          onClick={handleReload}
-          title="重新加载"
-          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-        >
-          <RotateCw size={12.5} />
-        </button>
-
-        {/* Icon-first Ask Agent / Element Comment Pin Toggle (`Ctrl+Shift+.`) */}
-        <button
-          type="button"
-          onClick={toggleElementPicker}
-          aria-pressed={pickerActive}
-          aria-label={t('browser.askElement', 'Ask Agent')}
-          title={t(
-            'browser.askElementHint',
-            'Point to a webpage element to comment or ask Agent (Ctrl+Shift+.)',
-          )}
-          className={`relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md border transition-colors ${
-            pickerActive
-              ? 'border-[var(--dcc-running)] bg-[color-mix(in_srgb,var(--dcc-running)_18%,transparent)] text-[var(--dcc-running)]'
-              : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-          }`}
-        >
-          <MessageSquarePlus size={13} />
-          {pickerActive && (
-            <span
-              aria-hidden="true"
-              className="absolute right-[3px] top-[3px] h-1.5 w-1.5 rounded-full bg-[var(--dcc-running)]"
-            />
-          )}
-        </button>
-
-        {/* Standard Browser Omnibox (URL or Search Query) */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            navigateTo(addressInput);
+      {/* Shared browser toolbar keeps navigation, address editing, and host controls in one bounded row. */}
+      <div className="relative shrink-0 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)]">
+        <AgentBrowserToolbar
+          tab={{
+            id: tab.id,
+            title: tab.title,
+            url: pageUrl,
+            status: pageLoading ? 'loading' : 'ready',
+            canGoBack: shouldMountNativeKernel ? nativeHistory?.canGoBack : historyIdx > 0,
+            canGoForward: shouldMountNativeKernel ? nativeHistory?.canGoForward : historyIdx + 1 < historyStack.length,
           }}
-          className="flex min-w-0 flex-1 items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 py-1 transition-colors focus-within:border-[var(--dcc-focus-border)]"
-        >
-          {isLoopbackUrl ? (
-            <Terminal size={11.5} className="shrink-0 text-[var(--dcc-running)]" />
-          ) : isHttps ? (
-            <Lock size={11.5} className="shrink-0 text-[var(--dcc-connected)]" />
-          ) : (
-            <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
-          )}
-          <input
-            type="text"
-            value={displayOmnibox}
-            onFocus={(e) => {
-              setAddressInput(pageUrl);
-              setAddressFocused(true);
-              e?.currentTarget?.select?.();
-            }}
-            onBlur={() => setAddressFocused(false)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                setAddressInput(pageUrl);
-                setAddressFocused(false);
-                e.currentTarget?.blur?.();
-              }
-            }}
-            onChange={(e) => setAddressInput(e.target.value)}
-            placeholder="输入网址或搜索内容…"
-            className="w-full min-w-0 bg-transparent font-mono-tabular text-[12px] text-[var(--dcc-text)] outline-none placeholder:text-[var(--dcc-muted)]"
-          />
-        </form>
-
-        {/* Active Agent Browser Control Indicator Pill */}
-        {browserAgentState.running && (
-          <div
-            data-testid="embedded-browser-agent-pill"
-            className="inline-flex h-[24px] max-w-[180px] shrink-0 items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--dcc-running)_48%,transparent)] bg-[color-mix(in_srgb,var(--dcc-running)_14%,transparent)] px-2 text-[10.5px] font-medium text-[var(--dcc-running)]"
-          >
-            <span className="dcc-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-running)]" />
-            <span className="truncate">{browserAgentState.label || 'Agent 操控中'}</span>
-          </div>
-        )}
-
-        {/* Persistent Login Profile & Session Popover */}
-        <div className="relative">
-          <button
-            type="button"
-            onClick={() => setAuthPopoverOpen((v) => !v)}
-            title="标准浏览器内核登录态与持久化 Profile"
-            className={`grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md transition-colors ${
-              authPopoverOpen
-                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-            }`}
-          >
-            <KeyRound size={13} />
-          </button>
-
-          {authPopoverOpen && (
-            <div
-              className="absolute right-0 top-[34px] z-40 w-[300px] space-y-2.5 rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-3 text-[11.5px]"
-              style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-            >
-              <div className="font-semibold text-[var(--dcc-text)]">
-                Chromium / WebView2
-              </div>
-              <div className="rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[11px]">
-                <div className="flex items-center justify-between font-medium text-[var(--dcc-text)]">
-                  <span>Profile</span>
-                  <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[10px] text-[var(--dcc-connected)]">
-                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
-                    {isTauriRuntime() ? 'WebView2' : 'Chromium'}
-                  </span>
-                </div>
-                <div className="mt-0.5 truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                  {BROWSER_PROFILE_DISPLAY_PATH}
-                </div>
-              </div>
-
-              <div className="rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[11px]">
-                <div className="flex items-center justify-between font-medium text-[var(--dcc-text)]">
-                  <span>CDP 登录态</span>
-                  <span className="inline-flex items-center gap-1.5 font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                    <span
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        authStatus?.cdpOnline ? 'bg-[var(--dcc-connected)]' : 'bg-[var(--dcc-muted)]'
-                      }`}
-                    />
-                    {authStatus?.cdpOnline ? 'CDP' : '未连'}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const msg = await launchSharedCdpBrowser('chrome', 9222, pageUrl);
-                    if (!isTauriRuntime()) {
-                      await navigator.clipboard.writeText(msg).catch(() => undefined);
-                      showToast('已复制 Chrome CDP 登录态桥接命令');
-                    } else {
-                      showToast(msg);
-                    }
-                  }}
-                  className="mt-1.5 rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
-                >
-                  {isTauriRuntime() ? '同步 Chrome' : '复制 CDP 命令'}
-                </button>
-              </div>
-
-              {runtimeConfig?.browserAuth?.authorizedDomains && (
-                <div className="flex flex-wrap gap-1">
-                  {runtimeConfig.browserAuth.authorizedDomains.slice(0, 5).map((dom) => (
-                    <span
-                      key={dom}
-                      className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]"
-                    >
-                      {dom}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="relative">
-          <button
-            type="button"
-            data-testid="embedded-browser-download-btn"
-            onClick={() => {
-              if (recentDownloads.length > 0 && !downloadingNow) {
-                setAuthPopoverOpen(false);
-                setDownloadsPopoverOpen((v) => !v);
-                return;
-              }
-              if (isTauriRuntime()) {
-                setDownloadingNow(true);
-                const suggested = pageUrl.split('?')[0]!.split('/').pop() || undefined;
-                void downloadBrowserUrl(pageUrl, suggested)
-                  .catch((err) => {
-                    setDownloadingNow(false);
-                    showToast?.(`下载失败：${err instanceof Error ? err.message : String(err)}`);
-                  });
-                return;
-              }
-              const a = document.createElement('a');
-              a.href = pageUrl;
-              a.download = pageUrl.split('?')[0]!.split('/').pop() || 'download';
-              a.target = '_blank';
-              a.rel = 'noreferrer';
-              a.click();
-            }}
-            title="下载当前资源 / 查看下载记录"
-            className={`relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md transition-colors ${
-              downloadsPopoverOpen
-                ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]'
-                : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-            }`}
-          >
-            {downloadingNow ? (
-              <Loader2 size={13} className="animate-spin text-[var(--dcc-running)]" />
-            ) : (
-              <Download size={13} />
-            )}
-            {recentDownloads.length > 0 && !downloadingNow && (
-              <span
-                aria-hidden="true"
-                className="absolute right-[3px] top-[3px] h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]"
-              />
-            )}
-          </button>
-
-          {downloadsPopoverOpen && (
-            <div
-              data-testid="embedded-browser-downloads-popover"
-              className="absolute right-0 top-[34px] z-40 w-[300px] space-y-2 rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-3 text-[11.5px]"
-              style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-            >
-              <div className="flex items-center justify-between">
-                <span className="font-semibold text-[var(--dcc-text)]">浏览器下载</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDownloadsPopoverOpen(false);
-                    if (isTauriRuntime()) {
-                      setDownloadingNow(true);
-                      const suggested = pageUrl.split('?')[0]!.split('/').pop() || undefined;
-                      void downloadBrowserUrl(pageUrl, suggested).catch((err) => {
-                        setDownloadingNow(false);
-                        showToast?.(`下载失败：${err instanceof Error ? err.message : String(err)}`);
-                      });
-                    }
-                  }}
-                  className="rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[10.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
-                >
-                  下载当前地址
-                </button>
-              </div>
-              <div className="max-h-[220px] space-y-1.5 overflow-y-auto">
-                {recentDownloads.map((item) => (
-                  <div
-                    key={`${item.url}-${item.fileName}`}
-                    className="flex items-center justify-between gap-2 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1.5"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-[var(--dcc-text)]">
-                        {item.fileName}
-                      </div>
-                      <div className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">
-                        {item.phase === 'started'
-                          ? '正在下载…'
-                          : item.phase === 'failed'
-                            ? item.error || '下载失败'
-                            : item.bytes !== null
-                              ? `${Math.max(1, Math.round(item.bytes / 1024))} KB · 已完成`
-                              : '已完成'}
-                      </div>
-                    </div>
-                    {item.path && item.phase === 'completed' && (
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          title="在文件夹中显示"
-                          onClick={() => {
-                            setDownloadsPopoverOpen(false);
-                            void revealPathInExplorer(item.path!);
-                          }}
-                          className="grid h-6 w-6 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                        >
-                          <FolderOpen size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          title="打开文件"
-                          onClick={() => {
-                            setDownloadsPopoverOpen(false);
-                            void openPathInOs(item.path!);
-                          }}
-                          className="rounded border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 py-0.5 text-[10px] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
-                        >
-                          打开
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
+          onNavigate={({ url }) => navigateTo(url)}
+          resolveAddress={createAgentBrowserSearchResolver('https://www.bing.com/search?q={query}')}
+          formatAddress={(url) => formatOmniboxUrl(url, false, showFullUrl)}
+          onBack={() => moveHistory('back')}
+          onForward={() => moveHistory('forward')}
+          onReload={handleReload}
+          onOpenExternal={() => void openExternalUrl(pageUrl)}
+          onQuote={() => {
             setQuotedSelection(`[网页上下文: ${pageUrl}]`);
             showToast('已引用当前浏览器网址到对话框');
           }}
-          title="引用当前网页到对话"
-          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-        >
-          <MousePointerClick size={13} />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => void openExternalUrl(pageUrl)}
-          title="在系统默认浏览器中打开"
-          className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-        >
-          <ExternalLink size={13} />
-        </button>
+          toolbarStart={(
+            <button
+              type="button"
+              onClick={toggleElementPicker}
+              aria-pressed={pickerActive}
+              aria-label={t('browser.askElement', 'Ask Agent')}
+              title={t('browser.askElementHint', 'Point to a webpage element to comment or ask Agent (Ctrl+Shift+.)')}
+              className={`relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md border transition-colors ${
+                pickerActive
+                  ? 'border-[var(--dcc-running)] bg-[color-mix(in_srgb,var(--dcc-running)_18%,transparent)] text-[var(--dcc-running)]'
+                  : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
+              }`}
+            >
+              <MessageSquarePlus size={13} />
+              {pickerActive && <span aria-hidden="true" className="absolute right-[3px] top-[3px] h-1.5 w-1.5 rounded-full bg-[var(--dcc-running)]" />}
+            </button>
+          )}
+          toolbarEnd={(
+            <div className="flex shrink-0 items-center gap-1">
+              {browserAgentState.running && (
+                <div data-testid="embedded-browser-agent-pill" className="inline-flex h-[24px] max-w-[150px] shrink-0 items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--dcc-running)_48%,transparent)] bg-[color-mix(in_srgb,var(--dcc-running)_14%,transparent)] px-2 text-[10.5px] font-medium text-[var(--dcc-running)]">
+                  <span className="dcc-pulse h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-running)]" />
+                  <span className="truncate">{browserAgentState.label || 'Agent 操控中'}</span>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => setAuthPopoverOpen((value) => !value)}
+                aria-label="浏览器登录态"
+                title="标准浏览器内核登录态与持久化 Profile"
+                className={`grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md transition-colors ${authPopoverOpen ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]' : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'}`}
+              >
+                <KeyRound size={13} />
+              </button>
+              <button
+                type="button"
+                data-testid="embedded-browser-download-btn"
+                onClick={() => {
+                  if (recentDownloads.length > 0 && !downloadingNow) {
+                    setAuthPopoverOpen(false);
+                    setDownloadsPopoverOpen((value) => !value);
+                    return;
+                  }
+                  if (isTauriRuntime()) {
+                    setDownloadingNow(true);
+                    const suggested = pageUrl.split('?')[0]!.split('/').pop() || undefined;
+                    void downloadBrowserUrl(pageUrl, suggested).catch((error) => {
+                      setDownloadingNow(false);
+                      showToast?.(`下载失败：${error instanceof Error ? error.message : String(error)}`);
+                    });
+                    return;
+                  }
+                  const anchor = document.createElement('a');
+                  anchor.href = pageUrl;
+                  anchor.download = pageUrl.split('?')[0]!.split('/').pop() || 'download';
+                  anchor.target = '_blank';
+                  anchor.rel = 'noreferrer';
+                  anchor.click();
+                }}
+                aria-label="下载当前资源"
+                title="下载当前资源 / 查看下载记录"
+                className={`relative grid h-[26px] w-[26px] shrink-0 place-items-center rounded-md transition-colors ${downloadsPopoverOpen ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)]' : 'text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'}`}
+              >
+                {downloadingNow ? <Loader2 size={13} className="animate-spin text-[var(--dcc-running)]" /> : <Download size={13} />}
+                {recentDownloads.length > 0 && !downloadingNow && <span aria-hidden="true" className="absolute right-[3px] top-[3px] h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />}
+              </button>
+            </div>
+          )}
+          labels={{
+            browser: '浏览器', tabs: '标签页', newTab: '新建标签页', closeTab: '关闭标签页',
+            back: '后退', forward: '前进', reload: '重新加载', stop: '停止', address: '地址',
+            navigate: '导航', openExternal: '在系统浏览器打开', quote: '引用当前网页', loading: '加载中',
+            invalidAddress: '地址无效', empty: '无内容', placeholder: '输入网址或搜索内容…',
+          }}
+        />
+        {authPopoverOpen && (
+          <div className="absolute right-12 top-[42px] z-40 w-[300px] space-y-2 rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-3 text-[11.5px]" style={{ boxShadow: 'var(--dcc-shadow-pop)' }}>
+            <div className="font-semibold text-[var(--dcc-text)]">Chromium / WebView2</div>
+            <div className="rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-2 text-[11px]">
+              <div className="flex items-center justify-between font-medium text-[var(--dcc-text)]"><span>Profile</span><span className="font-mono-tabular text-[10px] text-[var(--dcc-connected)]">{isTauriRuntime() ? 'WebView2' : 'Chromium'}</span></div>
+              <div className="mt-0.5 truncate font-mono-tabular text-[10px] text-[var(--dcc-muted)]">{BROWSER_PROFILE_DISPLAY_PATH}</div>
+            </div>
+            <button type="button" onClick={async () => { const msg = await launchSharedCdpBrowser('chrome', 9222, pageUrl); showToast(msg); }} className="rounded-md border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2 py-1 text-[10.5px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]">同步 Chrome 登录态</button>
+            {runtimeConfig?.browserAuth?.authorizedDomains && <div className="flex flex-wrap gap-1">{runtimeConfig.browserAuth.authorizedDomains.slice(0, 5).map((domain) => <span key={domain} className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 font-mono-tabular text-[10px] text-[var(--dcc-secondary)]">{domain}</span>)}</div>}
+          </div>
+        )}
+        {downloadsPopoverOpen && (
+          <div data-testid="embedded-browser-downloads-popover" className="absolute right-2 top-[42px] z-40 w-[300px] space-y-2 rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-3 text-[11.5px]" style={{ boxShadow: 'var(--dcc-shadow-pop)' }}>
+            <div className="flex items-center justify-between"><span className="font-semibold text-[var(--dcc-text)]">浏览器下载</span><button type="button" onClick={() => setDownloadsPopoverOpen(false)} className="text-[var(--dcc-muted)]">关闭</button></div>
+            <div className="max-h-[220px] space-y-1.5 overflow-y-auto">{recentDownloads.map((item) => <div key={`${item.url}-${item.fileName}`} className="flex items-center justify-between gap-2 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1.5"><div className="min-w-0 flex-1"><div className="truncate font-medium text-[var(--dcc-text)]">{item.fileName}</div><div className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">{item.phase === 'failed' ? item.error || '下载失败' : item.phase === 'started' ? '正在下载…' : '已完成'}</div></div>{item.path && item.phase === 'completed' && <div className="flex shrink-0 items-center gap-1"><button type="button" title="在文件夹中显示" onClick={() => { setDownloadsPopoverOpen(false); void revealPathInExplorer(item.path!); }} className="grid h-6 w-6 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)]"><FolderOpen size={12} /></button><button type="button" onClick={() => { setDownloadsPopoverOpen(false); void openPathInOs(item.path!); }} className="rounded border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 py-0.5 text-[10px]">打开</button></div>}</div>)}</div>
+          </div>
+        )}
       </div>
-
       {/* Slim Non-Occluding Download Status Strip (rendered above native WebView2 bounds) */}
       {activeDownloadBanner && (
         <div

@@ -79,7 +79,9 @@ it('moves once in native history and uses the confirmed URL without requesting a
 
 it('keeps an unfinished address separate from a committed redirect', async () => {
   await openTwoPages();
-  await act(async () => { address().onFocus(); });
+  const inputTarget = { select: vi.fn(), ownerDocument: { activeElement: null as unknown } };
+  inputTarget.ownerDocument.activeElement = inputTarget;
+  await act(async () => { address().onFocus({ currentTarget: inputTarget }); });
   await act(async () => { address().onChange({target:{value:'search draft'}}); });
   await act(async () => historyChanged('https://example.test/settled',true,false));
   expect(address().value).toBe('search draft');

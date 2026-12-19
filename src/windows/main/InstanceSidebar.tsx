@@ -32,7 +32,13 @@ import {
 } from '../../lib/dccTopology';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
-export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDrawer?: boolean } = {}) {
+export function InstanceSidebar({
+  forceGatewayDrawer = false,
+  onReturnToConversation,
+}: {
+  forceGatewayDrawer?: boolean;
+  onReturnToConversation?: () => void;
+} = {}) {
   const {
     railView,
     workspaceMode,
@@ -79,6 +85,15 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
   const [customEndpointDraft, setCustomEndpointDraft] = useState('');
 
   const activeSetupStatus = dccSetupTargetId ? dccSetupStatuses[dccSetupTargetId] : null;
+
+  const returnToConversation = () => {
+    void openDccSetupDrawer(null);
+    if (onReturnToConversation) {
+      onReturnToConversation();
+    } else {
+      setRailView('home');
+    }
+  };
 
   useEffect(() => {
     if (!activeSetupStatus) return;
@@ -298,16 +313,15 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
       {/* Header */}
       <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] px-3.5">
         <div className="flex min-w-0 items-center gap-2">
-          {!forceGatewayDrawer && !effectiveLayout.showIconRail && (
-            <button
-              type="button"
-              onClick={() => setRailView('home')}
-              title="返回主对话"
-              className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            >
-              <ArrowLeft size={14} />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={returnToConversation}
+            title="返回主对话"
+            aria-label="返回主对话"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dcc-focus-border)]"
+          >
+            <ArrowLeft size={14} />
+          </button>
           <div className="min-w-0">
             <div className="truncate text-[12.5px] font-semibold text-[var(--dcc-text)]">
               DCC-MCP 网关环境

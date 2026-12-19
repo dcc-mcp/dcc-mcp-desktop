@@ -72,11 +72,11 @@ export const WORKSPACE_MODE_PRESETS: Record<WorkspaceModeId, WorkspaceModePreset
     id: 'muse',
     name: '极简个人助理',
     shortName: '专注助理',
-    badge: '默认 · Personal Agent',
+    badge: '默认 · Super Agent',
     referenceLabel: '极简专注范式',
     tagline: '单主线对话、支线讨论、Spaces 空间与目标追踪',
     description:
-      '默认采用极简无干扰的 Personal Agent 交互：单一沉静主对话流居中呈现，左侧收拢主对话、目标、灵感动态、互通记忆、Spaces（交互微应用与在线 DCC 空间）与支线对话，右侧容器按需呼出。',
+      '默认采用极简无干扰的 Super Agent 交互：单一沉静主对话流居中呈现，左侧收拢主对话、目标、灵感动态、互通记忆、Spaces（交互微应用与在线 DCC 空间）与支线对话，右侧容器按需呼出。',
     highlights: [
       '居中沉静头像与微状态，无冗余顶栏胶囊噪音',
       'Spaces 空间货架直连 CueMesh Artifacts 与在线 DCC 实例',
