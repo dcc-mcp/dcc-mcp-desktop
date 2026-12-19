@@ -453,7 +453,7 @@ function ThreeDModelSurface({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#121317]">
+    <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-viewport-bg)]">
       {/* 3D Viewport Studio Header */}
       <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[11.5px] select-none">
         <div className="flex min-w-0 items-center gap-2">
@@ -537,26 +537,26 @@ function ThreeDModelSurface({
         <div ref={mountRef} className="h-full w-full cursor-grab active:cursor-grabbing" />
 
         {loading && (
-          <div className="pointer-events-none absolute inset-0 grid place-items-center bg-[#121317]/80 text-[12.5px] text-white/80">
-            <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/60 px-4 py-2">
-              <RefreshCw size={13} className="animate-spin text-[#38bdf8]" />
+          <div className="pointer-events-none absolute inset-0 grid place-items-center bg-[var(--dcc-viewport-bg)] text-[12.5px] text-[var(--dcc-secondary)]">
+            <div className="flex items-center gap-2 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 py-2">
+              <RefreshCw size={13} className="motion-safe:animate-spin text-[var(--dcc-link)]" />
               <span>正在解码 3D 几何体与骨骼动画 ({file.name})…</span>
             </div>
           </div>
         )}
 
         {errorMsg && (
-          <div className="absolute inset-0 grid place-items-center bg-[#121317]/90 p-6">
-            <div className="max-w-[380px] space-y-2 rounded-[12px] border border-white/10 bg-[#1b1c22] p-4 text-center text-[12.5px] text-white/85">
-              <div className="font-semibold text-[#f87171]">3D 模型解析失败</div>
-              <div className="font-mono-tabular text-[11.5px] text-white/60">{errorMsg}</div>
+          <div className="absolute inset-0 grid place-items-center bg-[var(--dcc-viewport-bg)] p-6">
+            <div className="max-w-[380px] space-y-2 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4 text-center text-[12.5px] text-[var(--dcc-text)]">
+              <div className="font-semibold text-[var(--dcc-failed)]">3D 模型解析失败</div>
+              <div className="font-mono-tabular text-[11.5px] text-[var(--dcc-secondary)]">{errorMsg}</div>
             </div>
           </div>
         )}
 
         {/* Bottom-Left Geometry Telemetry Overlay */}
         {!loading && !errorMsg && (
-          <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-2 rounded-[9px] border border-white/10 bg-black/65 px-3 py-1.5 font-mono-tabular text-[10.5px] text-white/85 backdrop-blur-sm">
+          <div className="pointer-events-none absolute bottom-3 left-3 flex flex-wrap items-center gap-2 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-popover)] px-3 py-1.5 font-mono-tabular text-[10.5px] text-[var(--dcc-text)] backdrop-blur-sm">
             <span>Meshes: {stats.meshes}</span>
             <span>·</span>
             <span>Verts: {stats.vertices.toLocaleString()}</span>
@@ -564,7 +564,7 @@ function ThreeDModelSurface({
             <span>Tris: {stats.triangles.toLocaleString()}</span>
             <span>·</span>
             <span>BBox: {stats.boundsText}</span>
-            <span className="text-white/50">· 左键旋转 / 右键平移 / 滚轮缩放</span>
+            <span className="text-[var(--dcc-muted)]">· 左键旋转 / 右键平移 / 滚轮缩放</span>
           </div>
         )}
       </div>
@@ -724,7 +724,7 @@ function HdrExrPreviewSurface({
   }, [file.path, file.mediaUrl, file.ext]);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#111114]">
+    <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-viewport-bg)]">
       <div className="flex h-[42px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3.5 text-[11.5px]">
         <div className="flex min-w-0 items-center gap-2">
           <Sun size={14} className="shrink-0 text-[#f59e0b]" />
@@ -772,9 +772,9 @@ function HdrExrPreviewSurface({
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-5">
         <div ref={mountRef} className="flex max-h-full max-w-full items-center justify-center" />
         {loading && (
-          <div className="text-[12.5px] text-white/75">正在解码线性 OpenEXR / HDR 通道…</div>
+          <div className="text-[12.5px] text-[var(--dcc-secondary)]">正在解码线性 OpenEXR / HDR 通道…</div>
         )}
-        {errText && <div className="text-[12.5px] text-[#f87171]">{errText}</div>}
+        {errText && <div className="text-[12.5px] text-[var(--dcc-failed)]">{errText}</div>}
       </div>
     </div>
   );
@@ -918,7 +918,7 @@ export function UniversalAssetViewport({
                 className="group flex flex-col overflow-hidden rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
               >
                 {entry.mediaKind === 'image' && entry.mediaUrl && (
-                  <div className="h-[112px] w-full overflow-hidden border-b border-[var(--dcc-divider)] bg-[#111114]">
+                  <div className="h-[112px] w-full overflow-hidden border-b border-[var(--dcc-divider)] bg-[var(--dcc-viewport-bg)]">
                     <img
                       src={entry.mediaUrl}
                       alt={entry.name}

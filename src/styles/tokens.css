@@ -46,7 +46,19 @@ html.dcc-theme-switching *::after {
   --dcc-viewport-panel: #181920;
   --dcc-brand-cyan: #16b9e6;
   --dcc-brand-teal: #149c9c;
+  /* Agent UI consumes these on the document root, including portal children. */
   --av-agent-canvas: var(--dcc-canvas);
+  --av-agent-pane: var(--dcc-pane, var(--dcc-sidebar));
+  --av-agent-sidebar: var(--dcc-sidebar);
+  --av-agent-input-bg: var(--dcc-inset);
+  --av-agent-surface-elevated: var(--dcc-popover, var(--dcc-elevated));
+  --av-agent-overlay-bg: var(--dcc-popover, var(--dcc-elevated));
+  --av-agent-overlay-shadow: var(--dcc-shadow-pop);
+  --av-agent-hover: var(--dcc-hover);
+  --av-agent-active: var(--dcc-active);
+  --av-agent-focus-border: var(--dcc-link);
+  --av-agent-font-mono: var(--dcc-font-mono);
+  --dcc-danger: var(--dcc-failed);
   --av-agent-card-bg: var(--dcc-card);
   --av-agent-composer-bg: var(--dcc-card);
   --av-agent-user-bg: var(--dcc-elevated);
@@ -458,6 +470,10 @@ html[data-theme="light"] {
   --dcc-sidebar: #f6f6f6;
   --dcc-canvas: #ffffff;
   --dcc-pane: #ebebeb;
+  --dcc-inset: var(--dcc-card);
+  --dcc-elevated: var(--dcc-user);
+  --dcc-viewport-bg: var(--dcc-sidebar);
+  --dcc-viewport-panel: var(--dcc-canvas);
   --dcc-card: #f3f3f3;
   --dcc-bubble: #f3f3f3;
   --dcc-user: #e8e8e8;

@@ -546,6 +546,13 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   const [loading, setLoading] = useState(true);
   const [streamHealthy, setStreamHealthy] = useState(false);
   const [streamFailed, setStreamFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [brokenFrame, setBrokenFrame] = useState<string | null>(null);
+  useEffect(() => {
+    setStreamFailed(false);
+    setStreamHealthy(false);
+    setBrokenFrame(null);
+  }, [targetDcc, targetPid, streaming, retry]);
   const [waking, setWaking] = useState(false);
   const [gridPreset, setGridPreset] = useState<ViewportGridPreset>(1);
   const [layoutMenuOpen, setLayoutMenuOpen] = useState(false);
@@ -887,15 +894,14 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     let cancelled = false;
     let timer: number | null = null;
     setLoading(true);
-    setStreamHealthy(false);
-    setStreamFailed(false);
     frameCounterRef.current = { count: 0, windowStart: Date.now() };
     const runLoop = async () => {
       const started = performance.now();
       try {
         await fetchFrame();
       } catch {
-        // Retain last frame on transient error
+        // Keep a previous valid frame. A rejected first request must leave loading.
+        if (!cancelled) setLoading(false);
       }
       if (cancelled || !streaming) return;
       const budgetMs = streamHealthy
@@ -910,7 +916,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [targetDcc, targetPid, streaming, targetFps, streamHealthy, fetchFrame]);
+  }, [targetDcc, targetPid, streaming, targetFps, streamHealthy, fetchFrame, retry]);
 
   // Automatic Before / After keyframe capture aligned to Agent run lifecycle
   useEffect(() => {
@@ -1309,13 +1315,22 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     });
   };
 
-  const activeImgSrc = (!streamFailed && liveMjpegUrl) || frame?.frameUrl || null;
+  const still = frame?.frameUrl !== brokenFrame ? frame?.frameUrl : null;
+  const activeImgSrc = (!streamFailed && liveMjpegUrl) || still;
+  const hasWindow = frame?.iconic || matchedInstance?.online;
+  const retryPreview = () => setRetry((previous) => previous + 1);
+  const retryButton = (
+    <button type="button" data-testid="viewport-retry" onClick={retryPreview}
+      className="shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3 py-1.5 text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]">
+      {t('viewport.retry')}
+    </button>
+  );
   const effectivePid = targetPid ?? frame?.pid ?? null;
 
   return (
     <div
       data-testid="dcc-live-viewport-stage"
-      className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-viewport-bg)]"
+      className="flex min-h-0 min-w-0 flex-1 flex-col bg-[var(--dcc-viewport-bg)] text-[var(--dcc-text)]"
     >
       {/* Unified Minimalist Single-Row Studio Header */}
       <div className="relative z-30 flex h-[34px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2.5 text-[11px] select-none">
@@ -1918,6 +1933,8 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   if (!streamFailed && liveMjpegUrl) {
                     setStreamHealthy(false);
                     setStreamFailed(true);
+                  } else {
+                    setBrokenFrame(activeImgSrc);
                   }
                 }}
                 className={`max-h-[calc(100vh-124px)] max-w-full rounded-[10px] border bg-[var(--dcc-viewport-panel)] object-contain shadow-xl select-none ${
@@ -2035,8 +2052,14 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
               </div>
             )}
           </>
-        ) : frame?.iconic || matchedInstance?.online ? (
-          <div className="max-w-[440px] space-y-3 rounded-[13px] border border-[color-mix(in_srgb,var(--dcc-connected)_35%,transparent)] bg-[var(--dcc-viewport-panel)] p-5 text-center text-[12.5px] text-[var(--dcc-text)]">
+        ) : !hasWindow && targetDcc && (streamFailed || brokenFrame || frame?.liveWindowFound) ? (
+          <div role="status" className="flex max-h-full min-w-0 max-w-full flex-col items-center gap-3 overflow-y-auto p-4 text-center text-sm text-[var(--dcc-secondary)]">
+            <Monitor size={22} aria-hidden />
+            <span className="max-w-full break-words">{t('viewport.noFrame', { dcc: formatCleanDccTitle(targetDcc) })}</span>
+            {retryButton}
+          </div>
+        ) : hasWindow ? (
+          <div className="dcc-scroll-thin max-h-full w-full max-w-[440px] space-y-3 overflow-y-auto rounded-[13px] border border-[color-mix(in_srgb,var(--dcc-connected)_35%,transparent)] bg-[var(--dcc-viewport-panel)] p-4 text-center text-[12.5px] text-[var(--dcc-text)]">
             <div className="inline-flex items-center gap-2 rounded-full border border-[color-mix(in_srgb,var(--dcc-connected)_40%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] px-3 py-1 text-[11px] font-medium text-[var(--dcc-connected)]">
               <span className="h-2 w-2 rounded-full bg-[var(--dcc-connected)]" />
               <span>
@@ -2053,9 +2076,10 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
               {effectivePid ? ` · PID ${effectivePid}` : ''}
             </div>
             <div className="text-[11.5px] leading-relaxed text-[var(--dcc-secondary)]">
-              点击下方「后台静默唤醒视口」，系统会在 DCC Buddy 背后无感恢复该窗口（不抢焦点、不切屏），并立刻开启 10fps 实时伴随视口流。
+              {frame?.iconic ? '可尝试在后台恢复窗口以继续预览。' : t('viewport.noFrame', { dcc: formatCleanDccTitle(targetDcc) })}
             </div>
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {!frame?.iconic && retryButton}
               <button
                 type="button"
                 data-testid="viewport-wake-behind-btn"

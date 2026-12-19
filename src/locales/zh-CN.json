@@ -741,7 +741,14 @@
     "savedToast": "已保存语音与执行模型配置",
     "saveError": "保存语音配置失败"
   },
+  "spacesStatus": {
+    "loading": "正在加载交互微应用…",
+    "failed": "无法读取交互微应用，请检查 CueMesh 连接。",
+    "retry": "重试"
+  },
   "viewport": {
+    "noFrame": "暂时无法获取 {{dcc}} 的实时画面。",
+    "retry": "重试",
     "capturedToChat": "已截取 {{dcc}} 当前视口画面到输入框",
     "remoteControlOnToast": "已开启 {{dcc}} 远程操控透传（点击/拖拽/滚轮/快捷键直达目标软件）",
     "remoteControlOffToast": "已切回浏览缩放模式",

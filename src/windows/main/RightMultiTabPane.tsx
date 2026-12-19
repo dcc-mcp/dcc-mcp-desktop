@@ -452,7 +452,7 @@ export function RightMultiTabPane({
       {activeTab.kind === 'asset' && activeLoadedFile && (
         <Suspense
           fallback={
-            <div className="grid flex-1 place-items-center bg-[#121317] text-[12.5px] text-white/75">
+            <div className="grid flex-1 place-items-center bg-[var(--dcc-viewport-bg)] text-[12.5px] text-[var(--dcc-secondary)]">
               正在加载 Three.js 3D 与全格式资产检视引擎…
             </div>
           }
