@@ -174,15 +174,21 @@
   },
   "filePicker": {
     "title": "ワークスペースファイル・DCC 生成物を選択",
-    "searchPlaceholder": "ファイル名、パス、拡張子 (.obj, .fbx, .py, .tsx) で検索…",
+    "searchPlaceholder": "ファイル名、パス、拡張子で検索",
     "filterAll": "すべて ({{count}})",
     "filterDcc": "DCC 生成物",
-    "filterCode": "ソースコード",
-    "browseDiskBtn": "ローカルディスクを参照…",
+    "filterCode": "ワークスペース",
+    "browseDiskBtn": "参照",
     "emptyFiles": "一致するファイルが見つかりません",
     "attachAction": "添付",
     "previewAction": "プレビュー",
-    "escHint": "↑↓ 移動 · Enter 入力欄に添付 · Esc 閉じる"
+    "escHint": "↑↓ 選択 · Enter 添付 · Esc 閉じる",
+    "searching": "ファイルを検索中…",
+    "searchFailed": "ワークスペースを検索できません。接続を確認してください。",
+    "retry": "再試行",
+    "attaching": "ファイルを添付中…",
+    "attachFile": "{{name}} を添付",
+    "previewFile": "{{name}} をプレビュー"
   },
   "chat": {
     "compareImage": "比較",

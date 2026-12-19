@@ -1250,8 +1250,8 @@ export interface WorkbenchState {
   flushStagedImageHandoffs: (threadId: string) => 'applied' | 'staged' | 'discarded';
   setQuotedSelection: (text: string | null) => void;
   setFilePickerOpen: (open: boolean) => void;
-  searchFiles: (query: string) => Promise<void>;
-  attachWorkspaceFile: (item: WorkspaceFileItem) => Promise<void>;
+  searchFiles: (query: string, signal?: AbortSignal) => Promise<WorkspaceFileItem[]>;
+  attachWorkspaceFile: (item: WorkspaceFileItem, signal?: AbortSignal) => Promise<void>;
   attachNativeFileList: (files: FileList) => Promise<void>;
   removePendingFile: (id: string) => void;
   removePendingImage: (id: string) => void;
@@ -4001,31 +4001,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     return outcome;
   },
   setQuotedSelection: (quotedSelection) => set({ quotedSelection }),
-  setFilePickerOpen: (filePickerOpen) => {
-    set({ filePickerOpen });
-    if (filePickerOpen) {
-      void get().searchFiles('');
-    }
-  },
+  setFilePickerOpen: (filePickerOpen) => set({ filePickerOpen }),
+  // Search results belong to the picker. Other surfaces share the unfiltered inventory.
+  searchFiles: (query, signal) => cuemeshClient.searchWorkspaceFiles(query, signal),
 
-  searchFiles: async (query) => {
-    const items = await cuemeshClient.searchWorkspaceFiles(query);
-    set({ workspaceFiles: items });
-  },
-
-  attachWorkspaceFile: async (item) => {
-    if (get().pendingFiles.some((f) => f.path === item.path)) {
-      set({ filePickerOpen: false });
-      return;
-    }
+  attachWorkspaceFile: async (item, signal) => {
+    const threadId = get().activeThreadId;
+    const isStale = () => signal?.aborted || get().activeThreadId !== threadId ||
+      get().pendingFiles.some((f) => f.path === item.path);
+    if (isStale()) return;
     let previewContent = '';
     try {
-      const loaded = await cuemeshClient.readWorkspaceFile(item.path);
+      const loaded = await cuemeshClient.readWorkspaceFile(item.path, signal);
+      if (isStale()) return;
       previewContent = loaded.content.slice(0, 3000);
       set((s) => ({ loadedFiles: { ...s.loadedFiles, [item.path]: loaded } }));
     } catch {
       previewContent = '';
     }
+    if (isStale()) return;
     const ref: AttachedFileRef = {
       id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: item.name,
@@ -4038,7 +4032,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
     set((s) => ({
       pendingFiles: [...s.pendingFiles, ref],
-      filePickerOpen: false,
     }));
   },
 
@@ -4077,7 +4070,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         set((s) => ({ pendingFiles: [...s.pendingFiles, ref] }));
       }
     }
-    set({ filePickerOpen: false });
   },
 
   removePendingFile: (id) =>
