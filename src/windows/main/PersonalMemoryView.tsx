@@ -17,6 +17,7 @@ import {
 import { cuemeshClient } from '../../api/cuemeshClient';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import { getOriginHostOptions } from '../../config/dccCatalog';
+import { personalMemoryBudget } from '../../lib/personalMemoryBudget';
 import {
   resolveAgentDisplayName,
   useWorkbenchStore,
@@ -217,7 +218,10 @@ export function PersonalMemoryView() {
     cuemeshAgents,
     leadAgentId,
   });
-  const gauge = personalMemory?.gauge;
+  const gauge = useMemo(
+    () => personalMemoryBudget(personalMemory?.gauge, personalMemory?.memory_md),
+    [personalMemory?.gauge, personalMemory?.memory_md],
+  );
   const pct = gauge?.pct ?? 0;
 
   return (
@@ -264,14 +268,14 @@ export function PersonalMemoryView() {
                 核心记忆预算（MEMORY.md 常驻上下文）
               </span>
               <span className="font-mono-tabular text-[11.5px] text-[var(--dcc-secondary)]">
-                {gauge ? `${gauge.lines} / ${gauge.max_lines} lines · ${(gauge.bytes / 1024).toFixed(1)} / 24 KB` : '0 / 200 lines'}
+                {gauge?.label ?? '—'}
               </span>
             </div>
             <div className="mt-2 h-[5px] w-full overflow-hidden rounded-full bg-[var(--dcc-hover)]">
               <div
                 className="h-full rounded-full transition-all"
                 style={{
-                  width: `${Math.max(3, Math.min(100, pct))}%`,
+                  width: `${pct}%`,
                   background:
                     pct >= 90 ? '#ef4444' : pct >= 75 ? '#f59e0b' : 'var(--dcc-text)',
                 }}
