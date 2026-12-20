@@ -288,6 +288,46 @@ describe('Live call environment switching, automated voice loop & thread schedul
       return { voice, interrupt, utterance, remove, unsubscribe, emit, streamError };
     }
 
+    it('keeps the call badge and interrupt on the confirmed conversation until a matching receipt', async () => {
+      const { interrupt, remove } = await connect();
+      type Receipt = { callId: string; sessionId?: string | null } | null;
+      let receipt: Receipt = { callId: 'call_1', sessionId: 'session_1' };
+      configureLiveCallTransportForTest({
+        updateLiveSession: async () => receipt,
+        interruptLiveSession: interrupt,
+        deleteLiveSession: remove,
+      });
+      await state().syncEnvironmentContext({ sessionId: 'session_1', environmentLabel: 'First', projectDir: 'one' });
+      const confirmed = { activeSessionId: 'session_1', activeEnvironmentLabel: 'First', activeProjectDir: 'one' };
+      const next = { sessionId: 'session_2', environmentLabel: 'Second', projectDir: 'two' };
+
+      // CueMesh can acknowledge the options PATCH while retaining its original session.
+      const pending = state().syncEnvironmentContext(next);
+      expect(state()).toMatchObject(confirmed);
+      await pending;
+      expect(state()).toMatchObject(confirmed);
+      await state().syncEnvironmentContext({ sessionId: 'draft:local', environmentLabel: 'Draft' });
+      expect(state()).toMatchObject(confirmed);
+      for (const invalid of [null, { callId: 'call_1' }, { callId: 'other', sessionId: 'session_2' }]) {
+        receipt = invalid;
+        await state().syncEnvironmentContext(next);
+        expect(state()).toMatchObject(confirmed);
+      }
+      await state().interruptTurn();
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      expect(interrupt.mock.calls[0]).toContain('call_1');
+      expect(remove).not.toHaveBeenCalled();
+      expect(getTelemetryLogs({ category: 'live-call' }).filter(
+        entry => entry.action === 'live.environment.switched',
+      )).toHaveLength(1);
+
+      receipt = { callId: 'call_1', sessionId: 'session_2' };
+      await state().syncEnvironmentContext(next);
+      expect(state()).toMatchObject({
+        activeSessionId: 'session_2', activeEnvironmentLabel: 'Second', activeProjectDir: 'two',
+      });
+    });
+
     it('coalesces concurrent interrupts, accepts one terminal reply and keeps media and SSE live', async () => {
       expect(await state().interruptTurn()).toBeNull();
       const { voice, interrupt, utterance, remove, unsubscribe, emit } = await connect();

@@ -163,7 +163,7 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
               ? currentModelObj?.label ?? modelCatalog.currentModel
               : null)
           }
-          environmentLabel={activeEnvironmentLabel || computedEnvLabel}
+          environmentLabel={activeEnvironmentLabel ?? undefined}
           pendingApprovalCount={pendingApprovalCount}
           onFocusApprovals={() => {
             setRailView('home');
