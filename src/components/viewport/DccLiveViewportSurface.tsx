@@ -16,6 +16,10 @@ import { cuemeshClient } from '../../api/cuemeshClient';
 import { DccBrandLogo } from '../DccBrandLogo';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { DccLiveFramePayload, RightTab } from '../../types/workbench';
+import {
+  DCC_VIEWPORT_INPUT_UNAVAILABLE,
+  isDccViewportInputAuthorized,
+} from '../../lib/dccViewportInputAuthorization';
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3.0;
@@ -52,6 +56,11 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     startClientY: number;
     button: 'left' | 'right' | 'middle';
   } | null>(null);
+
+  // The legacy viewport route has no exact DCC-CUA task, HWND, process, and
+  // observation binding. Keep it preview-only until one is supplied by the
+  // native task flow.
+  const viewportInputAuthorized = isDccViewportInputAuthorized(null, frame?.pid);
 
   const dccChoices = useMemo(() => {
     const base = ['maya', 'blender', 'houdini', 'unreal', 'krita'];
@@ -297,7 +306,12 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
           {/* Interactive Remote Pass-Through Control Toggle */}
           <button
             type="button"
+            disabled={!viewportInputAuthorized}
             onClick={() => {
+              if (!viewportInputAuthorized) {
+                showToast(DCC_VIEWPORT_INPUT_UNAVAILABLE);
+                return;
+              }
               setRemoteControl((prev) => {
                 const next = !prev;
                 showToast(

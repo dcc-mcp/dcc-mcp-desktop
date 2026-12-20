@@ -106,6 +106,27 @@ const SUBSTRING_SEARCH_PAIRS: Array<{ id: string; token: string }> = MATCH_RULES
   rule.substringTokens.map((token) => ({ id: rule.id, token })),
 ).sort((a, b) => b.token.length - a.token.length);
 
+
+/** Resolve only explicit catalog identifiers and aliases for safety-sensitive routing. */
+export function exactDccKey(raw: string | null | undefined): string | undefined {
+  const s = String(raw || '')
+    .toLowerCase()
+    .trim()
+    .replace(/^@+/, '')
+    .replace(/^dcc-target:/, '')
+    .trim();
+  if (!s) return undefined;
+  for (const rule of MATCH_RULES) {
+    if (rule.exactTokens.has(s)) return rule.id;
+  }
+  const versionStripped = s.replace(/[-_\s]+\d+(?:\.\d+)*$/, '');
+  if (versionStripped !== s) {
+    for (const rule of MATCH_RULES) {
+      if (rule.exactTokens.has(versionStripped)) return rule.id;
+    }
+  }
+  return undefined;
+}
 export function normalizeDccKey(raw: string | null | undefined): string {
   const s = String(raw || '')
     .toLowerCase()
@@ -178,3 +199,4 @@ export function getOriginHostOptions(
 
   return options;
 }
+
