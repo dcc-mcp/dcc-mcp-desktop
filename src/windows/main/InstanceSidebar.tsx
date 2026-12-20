@@ -260,19 +260,6 @@ export function InstanceSidebar({
               <span>MCP 与网关</span>
             </button>
 
-            <button
-              type="button"
-              data-testid="customize-nav-runtimes"
-              onClick={() => setCustomizeSection('runtimes')}
-              className={`flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors ${
-                customizeSection === 'runtimes'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              <FolderCog size={14.5} />
-              <span>自定义运行时</span>
-            </button>
           </nav>
 
           {/* Installed direct jump list */}

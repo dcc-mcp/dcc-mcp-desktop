@@ -18,13 +18,19 @@ function artifactEndpoint(raw: string): string | null {
   }
 }
 
-export function MagpieMcpCard() {
+export function MagpieMcpCard({ onOpenMagpie }: { onOpenMagpie?: () => void }) {
   const endpoint = artifactEndpoint(resolveCueMeshOrigin());
   // Discard pending clipboard results and confirmations when connections change.
-  return <ArtifactSettings key={endpoint} endpoint={endpoint} />;
+  return <ArtifactSettings key={endpoint} endpoint={endpoint} onOpenMagpie={onOpenMagpie} />;
 }
 
-function ArtifactSettings({ endpoint }: { endpoint: string | null }) {
+function ArtifactSettings({
+  endpoint,
+  onOpenMagpie,
+}: {
+  endpoint: string | null;
+  onOpenMagpie?: () => void;
+}) {
   const { t } = useTranslation();
   const [status, setStatus] = useState<'idle' | 'copied' | 'failed'>('idle');
   const snippet = endpoint && JSON.stringify({
@@ -64,6 +70,18 @@ function ArtifactSettings({ endpoint }: { endpoint: string | null }) {
         </div>
       ) : <p role="status">{t('cueMeshArtifacts.invalid')}</p>}
       <p className="text-[var(--dcc-secondary)]">{t('cueMeshArtifacts.help')}</p>
+      {onOpenMagpie && (
+        <a
+          href="#magpie"
+          onClick={(event) => {
+            event.preventDefault();
+            onOpenMagpie();
+          }}
+          className="inline-flex h-[34px] items-center gap-2 rounded-lg bg-[var(--dcc-ink-btn)] px-3 text-[12px] font-medium text-[var(--dcc-ink-btn-fg)] hover:opacity-90"
+        >
+          在右侧内嵌 Magpie 工作页
+        </a>
+      )}
     </section>
   );
 }
