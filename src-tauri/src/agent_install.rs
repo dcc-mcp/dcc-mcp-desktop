@@ -503,6 +503,21 @@ pub fn install(agent_id: &str) -> AgentInstallResult {
             )
         }
     };
+    if agent_id == "codebuddy" {
+        let (node_ok, node_code) = run_vx(&vx, &["install", "node@22"]);
+        if !node_ok {
+            return result(
+                agent_id,
+                "dependency_install_failed",
+                "vx_managed",
+                r.display_command,
+                false,
+                false,
+                false,
+                node_code,
+            );
+        }
+    }
     let (success, code) = run_vx(&vx, r.install_args);
     let verified = success && managed_tool_available(&vx, r) && managed_tool_path(&vx, r).is_some();
     if verified {

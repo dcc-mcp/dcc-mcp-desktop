@@ -39,7 +39,7 @@ detect source drift before updating the pinned files.
 | OpenClaw | `vx install openclaw` | VX managed |
 | OpenCode | `vx install opencode` | VX managed |
 | Node.js 22 and npm | `vx install node@22` | VX managed |
-| CodeBuddy | `vx pkg install npm:@tencent-ai/codebuddy-code` | VX managed |
+| CodeBuddy | `vx install node@22` then `vx pkg install npm:@tencent-ai/codebuddy-code` | VX managed |
 
 Node and npm stay inside the VX environment. The first-use flow does not run a
 global npm installation and does not edit either the user or system PATH.
