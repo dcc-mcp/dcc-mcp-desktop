@@ -1392,65 +1392,33 @@ pub fn upsert_bot_binding_local(payload: &Value) -> Result<Vec<BotChannelBinding
 }
 
 fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
-    let requested_platform = normalize_platform(
+    let nonempty = |key: &str| {
         payload
-            .get("platform")
+            .get(key)
             .and_then(Value::as_str)
-            .unwrap_or("feishu"),
-    );
-    let requested_agent_id = payload
-        .get("agentId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("voxy-lead")
-        .to_string();
-    let bot_name = payload
-        .get("botName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| {
-            format!(
-                "{requested_agent_id} · {}",
-                requested_platform.to_uppercase()
-            )
-        });
-    let id = payload
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| {
-            format!(
-                "bot_{}_{}",
-                requested_platform,
-                &Uuid::new_v4().simple().to_string()[..8]
-            )
-        });
-
-    let existing = list.iter().find(|b| b.id == id).cloned();
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let requested_id = nonempty("id");
+    let existing = requested_id.and_then(|id| list.iter_mut().find(|row| row.id == id));
     let platform = payload
         .get("platform")
         .and_then(Value::as_str)
         .map(normalize_platform)
         .or_else(|| existing.as_ref().map(|row| row.platform.clone()))
-        .unwrap_or(requested_platform);
-    let agent_id = payload
-        .get("agentId")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "feishu".to_string());
+    let id = requested_id.map(ToString::to_string).unwrap_or_else(|| {
+        format!(
+            "bot_{}_{}",
+            platform,
+            &Uuid::new_v4().simple().to_string()[..8]
+        )
+    });
+    let agent_id = nonempty("agentId")
         .map(ToString::to_string)
         .or_else(|| existing.as_ref().map(|row| row.agent_id.clone()))
-        .unwrap_or(requested_agent_id);
-    let bot_name = payload
-        .get("botName")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .unwrap_or_else(default_agent_id);
+    let bot_name = nonempty("botName")
         .map(ToString::to_string)
         .or_else(|| existing.as_ref().map(|row| row.bot_name.clone()))
         .unwrap_or_else(|| format!("{agent_id} · {}", platform.to_uppercase()));
@@ -1475,7 +1443,7 @@ fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
         id: id.clone(),
         reply_revision: Some(Uuid::new_v4().to_string()),
         agent_id,
-        platform: platform.clone(),
+        platform,
         bot_name,
         cuemesh_channel_id,
         app_id: payload
@@ -1534,7 +1502,7 @@ fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
         last_triggered_at: existing.as_ref().and_then(|e| e.last_triggered_at.clone()),
     };
 
-    if let Some(slot) = list.iter_mut().find(|b| b.id == id) {
+    if let Some(slot) = existing {
         *slot = record;
     } else {
         list.push(record);
@@ -1860,6 +1828,36 @@ fn feed_dispatch_target<'a>(
     }
 }
 
+fn prepare_feed_digest(
+    items: &[FeedCuratedItem],
+    prefs: &FeedPreferences,
+    topic_filter: Option<&str>,
+    limit: Option<usize>,
+) -> Result<(String, String, usize), String> {
+    let topic_set: BTreeSet<String> = if let Some(tf) = topic_filter {
+        if tf.trim().is_empty() || tf == "全部" {
+            BTreeSet::new()
+        } else {
+            BTreeSet::from([tf.trim().to_string()])
+        }
+    } else {
+        prefs.subscriptions.topic_ids.iter().cloned().collect()
+    };
+
+    let selected: Vec<FeedCuratedItem> = items
+        .iter()
+        .filter(|item| topic_set.is_empty() || topic_set.contains(&item.topic_tag))
+        .cloned()
+        .collect();
+    if selected.is_empty() {
+        return Err("当前暂无可推送的动态条目，请先刷新动态流".to_string());
+    }
+
+    let push_limit = limit.unwrap_or(prefs.subscriptions.max_items_per_push);
+    let (title, body) = format_feed_digest_markdown(&selected, push_limit);
+    Ok((title, body, selected.len().min(push_limit)))
+}
+
 // Preserve the latest configuration, including fields unknown to this client.
 // Never write a delivery result into a replacement binding or a newer status.
 fn record_feed_dispatch(
@@ -1877,23 +1875,18 @@ fn record_feed_dispatch(
     let mut changed = false;
     for (expected, delivered, triggered_at) in attempts.iter().rev() {
         let mut matches = rows.iter_mut().filter(|row| row["id"] == expected.id);
-        let Some(row) = matches.next() else {
-            continue;
-        };
-        if matches.next().is_some() {
-            continue;
+        if let (Some(row), None) = (matches.next(), matches.next()) {
+            let current: BotChannelBinding = serde_json::from_value(row.clone())?;
+            if current.enabled && &current == *expected {
+                row["lastTriggeredAt"] = json!(triggered_at);
+                row["lastStatus"] = Value::String(if *delivered {
+                    "feed_dispatched".to_string()
+                } else {
+                    "dispatch_failed".to_string()
+                });
+                changed = true;
+            }
         }
-        let current: BotChannelBinding = serde_json::from_value(row.clone())?;
-        if !current.enabled || &current != *expected {
-            continue;
-        }
-        row["lastTriggeredAt"] = json!(triggered_at);
-        row["lastStatus"] = json!(if *delivered {
-            "feed_dispatched"
-        } else {
-            "dispatch_failed"
-        });
-        changed = true;
     }
     if changed {
         fs::write(bindings_path, serde_json::to_vec_pretty(&rows)?)?;
@@ -1925,27 +1918,8 @@ pub async fn dispatch_items_to_channels(
         );
     }
 
-    let topic_set: BTreeSet<String> = if let Some(ref tf) = topic_filter {
-        if tf.trim().is_empty() || tf == "全部" {
-            BTreeSet::new()
-        } else {
-            BTreeSet::from([tf.trim().to_string()])
-        }
-    } else {
-        prefs.subscriptions.topic_ids.iter().cloned().collect()
-    };
-
-    let selected: Vec<FeedCuratedItem> = items
-        .iter()
-        .filter(|item| topic_set.is_empty() || topic_set.contains(&item.topic_tag))
-        .cloned()
-        .collect();
-    if selected.is_empty() {
-        return Err("当前暂无可推送的动态条目，请先刷新动态流".to_string());
-    }
-
-    let push_limit = limit.unwrap_or(prefs.subscriptions.max_items_per_push);
-    let (title, body) = format_feed_digest_markdown(&selected, push_limit);
+    let (title, body, item_count) =
+        prepare_feed_digest(items, prefs, topic_filter.as_deref(), limit)?;
     let planned = load_bot_bindings_local();
     let mut results = Vec::new();
     let mut attempts = Vec::new();
@@ -2000,7 +1974,7 @@ pub async fn dispatch_items_to_channels(
     Ok(FeedDispatchReport {
         ok,
         dispatched_at,
-        item_count: selected.len().min(push_limit),
+        item_count,
         results,
     })
 }
@@ -2115,30 +2089,21 @@ mod tests {
 
     static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    fn sample_item(id: &str, title: &str, topic: &str, published_at: &str) -> FeedCuratedItem {
-        FeedCuratedItem {
-            id: id.to_string(),
-            source_kind: "github".to_string(),
-            topic_tag: topic.to_string(),
-            title: title.to_string(),
-            summary_before_link: "GitHub ".to_string(),
-            link_text: format!("dcc-mcp/{id}"),
-            link_url: format!("https://github.com/dcc-mcp/{id}"),
-            summary_after_link: " active release".to_string(),
-            published_at: published_at.to_string(),
-            cover_image_url: None,
-            package_card: None,
-            metrics: FeedMetrics {
-                stars: Some(128),
-                language: Some("Rust".to_string()),
-                source: Some("GitHub".to_string()),
-                ..FeedMetrics::default()
-            },
-            action_kind: "discuss".to_string(),
-            action_label: "Discuss".to_string(),
-            chat_prompt: "Analyze".to_string(),
-            liked: false,
-        }
+    #[test]
+    fn partial_binding_edits_keep_the_destination_and_custom_name() {
+        let mut rows = Vec::new();
+        upsert_bot_binding(
+            &mut rows,
+            &json!({"id": "a", "platform": "qywx", "agentId": "artist", "botName": "Studio"}),
+        );
+        let revision = rows[0].reply_revision.clone();
+        upsert_bot_binding(&mut rows, &json!({"id": " a ", "enabled": false}));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].platform, "wecom");
+        assert_eq!(rows[0].agent_id, "artist");
+        assert_eq!(rows[0].bot_name, "Studio");
+        assert!(!rows[0].enabled);
+        assert_ne!(rows[0].reply_revision, revision);
     }
 
     #[test]
@@ -2280,6 +2245,32 @@ mod tests {
         edited["subscriptions"]["lastDispatchedAt"] = json!(at);
         let current: Value = serde_json::from_slice(&fs::read(prefs).unwrap()).unwrap();
         assert_eq!(current, edited);
+    }
+
+    fn sample_item(id: &str, title: &str, topic: &str, published_at: &str) -> FeedCuratedItem {
+        FeedCuratedItem {
+            id: id.to_string(),
+            source_kind: "github".to_string(),
+            topic_tag: topic.to_string(),
+            title: title.to_string(),
+            summary_before_link: "GitHub ".to_string(),
+            link_text: format!("dcc-mcp/{id}"),
+            link_url: format!("https://github.com/dcc-mcp/{id}"),
+            summary_after_link: " active release".to_string(),
+            published_at: published_at.to_string(),
+            cover_image_url: None,
+            package_card: None,
+            metrics: FeedMetrics {
+                stars: Some(128),
+                language: Some("Rust".to_string()),
+                source: Some("GitHub".to_string()),
+                ..FeedMetrics::default()
+            },
+            action_kind: "discuss".to_string(),
+            action_label: "Discuss".to_string(),
+            chat_prompt: "Analyze".to_string(),
+            liked: false,
+        }
     }
 
     #[test]
