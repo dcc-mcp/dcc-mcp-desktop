@@ -80,6 +80,11 @@ export interface CueMeshRuntimeSummary {
   storage?: string;
 }
 
+export function isUnsupportedSessionApiError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /CueMesh HTTP 404[^\n]*\/api\/v1\/sessions(?:[/?)]|$)/i.test(message);
+}
+
 export interface CueMeshRawSession {
   id: string;
   agent_id: string;
@@ -1096,7 +1101,15 @@ export class CueMeshClient {
 
     return {
       source: 'default',
-      models: [{ value: 'default', label: 'Auto (ACP Runtime)' }],
+      models: [{
+        value: 'default',
+        label:
+          backendOverride === 'codex'
+            ? 'Auto (Codex)'
+            : backendOverride === 'claude-code'
+              ? 'Auto (Claude Code)'
+              : 'Auto (Runtime unavailable)',
+      }],
       currentModel: 'default',
       efforts: [
         { value: 'low', label: 'Low' },
