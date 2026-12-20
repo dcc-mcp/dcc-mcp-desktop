@@ -465,57 +465,53 @@ pub(crate) fn enrich_detected_agents(
 
 pub fn install(agent_id: &str) -> AgentInstallResult {
     let Some(r) = recipe(agent_id) else {
-        return result(
-            agent_id,
-            "unsupported",
-            "none",
-            None,
-            false,
-            false,
-            false,
-            None,
-        );
+        return result(agent_id, ResultData {
+            status: "unsupported",
+            scope: "none",
+            command: None,
+            verified: false,
+            current: false,
+            managed: false,
+            exit: None,
+        });
     };
     let Some(_tool) = r.vx_tool else {
-        return result(
-            agent_id,
-            "official_only",
-            "official",
-            None,
-            false,
-            false,
-            false,
-            None,
-        );
+        return result(agent_id, ResultData {
+            status: "official_only",
+            scope: "official",
+            command: None,
+            verified: false,
+            current: false,
+            managed: false,
+            exit: None,
+        });
     };
     let vx = match prepare_managed_vx() {
         Ok(v) => v,
         Err(status) => {
-            return result(
-                agent_id,
+            return result(agent_id, ResultData {
                 status,
-                "none",
-                r.display_command,
-                false,
-                false,
-                false,
-                None,
-            )
+                scope: "none",
+                command: r.display_command,
+                verified: false,
+                current: false,
+                managed: false,
+                exit: None,
+            })
         }
     };
     if agent_id == "codebuddy" {
         let (node_ok, node_code) = run_vx(&vx, &["install", "node@22"]);
         if !node_ok {
-            return result(
-                agent_id,
-                "dependency_install_failed",
-                "vx_managed",
-                r.display_command,
-                false,
-                false,
-                false,
-                node_code,
-            );
+            return result(agent_id, ResultData {
+                status: "dependency_install_failed",
+                scope: "vx_managed",
+                command: r.display_command,
+                verified: false,
+                current: false,
+                managed: false,
+                exit: node_code,
+            });
         }
     }
     let (success, code) = run_vx(&vx, r.install_args);
@@ -523,26 +519,24 @@ pub fn install(agent_id: &str) -> AgentInstallResult {
     if verified {
         activate_managed_path();
     }
-    result(
-        agent_id,
-        if success {
+    result(agent_id, ResultData {
+        status: if success {
             "completed"
         } else if code.is_none() {
             "timed_out_or_failed"
         } else {
             "failed"
         },
-        "vx_managed",
-        r.display_command,
+        scope: "vx_managed",
+        command: r.display_command,
         verified,
-        false,
-        verified,
-        code,
-    )
+        current: false,
+        managed: verified,
+        exit: code,
+    })
 }
 
-fn result(
-    agent_id: &str,
+struct ResultData {
     status: &'static str,
     scope: &'static str,
     command: Option<&'static str>,
@@ -550,16 +544,18 @@ fn result(
     current: bool,
     managed: bool,
     exit: Option<i32>,
-) -> AgentInstallResult {
+}
+
+fn result(agent_id: &str, data: ResultData) -> AgentInstallResult {
     AgentInstallResult {
         agent_id: agent_id.into(),
-        status,
-        scope,
-        command,
-        verified_by_vx: verified,
-        current_process_available: current,
-        managed_entrypoint_available: managed,
-        exit_code: exit,
+        status: data.status,
+        scope: data.scope,
+        command: data.command,
+        verified_by_vx: data.verified,
+        current_process_available: data.current,
+        managed_entrypoint_available: data.managed,
+        exit_code: data.exit,
     }
 }
 
