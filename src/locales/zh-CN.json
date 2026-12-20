@@ -179,6 +179,15 @@
     "createSpecialistBtn": "新建专员",
     "liveDccSection": "在线 DCC 实例",
     "noLiveDcc": "暂无在线 DCC 进程",
+    "outliner": {
+      "title": "场景大纲",
+      "objects": "{{app}} 场景物体 ({{count}})",
+      "chooseHost": "请选择上方的在线实例以查看场景。",
+      "ambiguous": "多个 {{app}} 实例在线，无法确认场景来源。",
+      "loading": "正在同步 {{app}} 场景节点…",
+      "noReadback": "未读到 {{app}} 场景节点，请刷新重试。",
+      "noMatches": "当前场景暂无匹配节点"
+    },
     "running": "正在运行",
     "pinnedSection": "优先事项",
     "recentSection": "最近会话",

@@ -2,6 +2,7 @@ import {
   appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix, updateLiveHistory,
 } from '../lib/personalTimeline';
 import { sessionImageIds } from '../lib/conversationMedia';
+import { sceneHosts, sceneReadback, sceneSource } from '../lib/sceneOutliner';
 import { publishedPictures } from '../vendor/conversation/images';
 import { hostPolicy } from '../vendor/conversation/HostTheme';
 import { agentSkin, BUDDY_NAME, buddyName, buddyWindowTitle } from '../lib/buddyIdentity';
@@ -1056,6 +1057,7 @@ export interface WorkbenchState {
   // Live DCC Scene Outliner & Deep-Links (dcc://<app>/select/<target>)
   sceneOutlinerDcc: string;
   sceneOutlinerObjects: DccSceneObjectItem[];
+  sceneOutlinerRequestId: number;
   sceneOutlinerLoading: boolean;
   activeSelectedSceneUri: string | null;
   selectingSceneUri: string | null;
@@ -2056,6 +2058,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   sceneOutlinerDcc: 'maya',
   sceneOutlinerObjects: [],
+  sceneOutlinerRequestId: 0,
   sceneOutlinerLoading: false,
   activeSelectedSceneUri: null,
   selectingSceneUri: null,
@@ -2790,8 +2793,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       automations: autoItems,
     }));
 
-    const outlinerTarget = realInstances[0]?.dccApp || get().sceneOutlinerDcc || 'maya';
-    void get().refreshSceneOutliner(outlinerTarget);
+    const online = realInstances.filter((instance) => instance.online);
+    const current = get().sceneOutlinerDcc;
+    const target = online.find((item) => item.dccApp === current)
+      ?? online.find((item) => item.id === get().activeBoundDccId);
+    if (target) {
+      void get().refreshSceneOutliner(target.dccApp);
+    } else {
+      set((s) => ({
+        sceneOutlinerRequestId: s.sceneOutlinerRequestId + 1,
+        sceneOutlinerLoading: false,
+        sceneOutlinerObjects: [],
+        activeSelectedSceneUri: null,
+        selectingSceneUri: null,
+      }));
+    }
   },
 
   selectAgent: async (agentId) => {
@@ -5971,74 +5987,110 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   refreshSceneOutliner: async (dcc, forceRefresh = false) => {
     const targetDcc = (dcc || get().sceneOutlinerDcc || 'maya').toLowerCase();
-    set({ sceneOutlinerDcc: targetDcc, sceneOutlinerLoading: true });
+    const requestId = get().sceneOutlinerRequestId + 1;
+    const source = sceneSource(get().instances, targetDcc, cuemeshClient);
+    set({
+      sceneOutlinerRequestId: requestId,
+      sceneOutlinerDcc: targetDcc,
+      selectingSceneUri: null,
+      sceneOutlinerLoading: true,
+      sceneOutlinerObjects: [],
+      activeSelectedSceneUri: null,
+    });
+
+    if (sceneHosts(get().instances, targetDcc).length > 1) {
+      set({ sceneOutlinerLoading: false });
+      return;
+    }
+
+    let items: DccSceneObjectItem[];
     try {
       if (forceRefresh) {
         const refreshed = await cuemeshClient.refreshDccScene(targetDcc);
-        const firstSel = refreshed.objects.find((o) => o.selected);
-        set({
-          sceneOutlinerObjects: refreshed.objects,
-          sceneOutlinerLoading: false,
-          activeSelectedSceneUri: firstSel?.uri ?? get().activeSelectedSceneUri,
-        });
-        return;
+        items = refreshed.ok && refreshed.dcc.toLowerCase() === targetDcc ? refreshed.objects : [];
+      } else {
+        items = await cuemeshClient.listDccSceneObjects(targetDcc);
       }
-      const items = await cuemeshClient.listDccSceneObjects(targetDcc).catch(() => []);
-      const firstSel = items.find((o) => o.selected);
-      set({
-        sceneOutlinerObjects: items,
-        sceneOutlinerLoading: false,
-        activeSelectedSceneUri: firstSel?.uri ?? get().activeSelectedSceneUri,
-      });
     } catch {
-      set({ sceneOutlinerLoading: false });
+      items = [];
     }
+
+    if (get().sceneOutlinerRequestId !== requestId) return;
+    // The Studio Bridge can change independently of the CueMesh connection revision.
+    if (
+      get().sceneOutlinerDcc !== targetDcc ||
+      sceneSource(get().instances, targetDcc, cuemeshClient) !== source
+    ) {
+      set({ sceneOutlinerLoading: false });
+      return;
+    }
+
+    const objects = sceneReadback(items, targetDcc);
+    set({
+      sceneOutlinerObjects: objects,
+      sceneOutlinerLoading: false,
+      activeSelectedSceneUri: objects.find((item) => item.selected)?.uri ?? null,
+    });
   },
 
   triggerDccDeepLink: async (uriOrParams) => {
     const targetUri = typeof uriOrParams === 'string' ? uriOrParams : uriOrParams.uri || null;
-    set({ selectingSceneUri: targetUri });
+    const app = (targetUri?.match(/^dcc:\/\/([^/]+)\//i)?.[1] ??
+      (typeof uriOrParams !== 'string' ? uriOrParams.dcc : null) ?? get().sceneOutlinerDcc).toLowerCase();
+    const hosts = sceneHosts(get().instances, app);
+    if (hosts.length > 1) {
+      get().showToast(i18n.t('sidebar.outliner.ambiguous', { app: app.toUpperCase() }));
+      return null;
+    }
+    const source = sceneSource(get().instances, app, cuemeshClient);
+    const requestId = get().sceneOutlinerRequestId + 1;
+    const current = () => get().sceneOutlinerRequestId === requestId &&
+      sceneSource(get().instances, app, cuemeshClient) === source;
+    set({ sceneOutlinerRequestId: requestId, selectingSceneUri: targetUri, sceneOutlinerLoading: false });
     try {
       const payload =
         typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams;
       const res = await cuemeshClient.executeDccDeepLink(payload);
+      if (!current() || res.dcc?.toLowerCase() !== app) return null;
+      // Inspecting an object must not redirect the next conversation turn.
+      const message = res.ok ? `已定位并选中：${res.selected?.[0] || res.detail}` : res.detail;
+      if (get().sceneOutlinerDcc !== app) {
+        get().showToast(message);
+        return res;
+      }
       if (res.ok) {
-        const matchedInst = get().instances.find((i) => i.dccApp === res.dcc);
         const selSet = new Set(res.selected || []);
         set((s) => ({
-          activeBoundDccId: matchedInst ? matchedInst.id : s.activeBoundDccId,
           activeSelectedSceneUri: targetUri ?? s.activeSelectedSceneUri,
           selectingSceneUri: null,
           sceneOutlinerObjects: s.sceneOutlinerObjects.map((obj) => ({
             ...obj,
-            selected:
-              obj.uri === targetUri ||
-              selSet.has(obj.path) ||
-              selSet.has(obj.name),
+            selected: obj.uri === targetUri || selSet.has(obj.path) || selSet.has(obj.name),
           })),
         }));
-        get().showToast(`已定位并选中：${res.selected?.[0] || res.detail}`);
+        get().showToast(message);
       } else if (res.staleScene) {
         if (Array.isArray(res.freshObjects)) {
+          const objects = sceneReadback(res.freshObjects, app);
           set({
-            sceneOutlinerObjects: res.freshObjects,
-            activeSelectedSceneUri: null,
-            selectingSceneUri: null,
+            sceneOutlinerObjects: objects,
+            activeSelectedSceneUri: objects.find((item) => item.selected)?.uri ?? null,
           });
         } else {
-          set({ selectingSceneUri: null });
-          void get().refreshSceneOutliner(res.dcc || get().sceneOutlinerDcc, true);
+          void get().refreshSceneOutliner(app, true);
         }
         get().showToast(res.detail || '场景已发生变化，已自动刷新最新大纲节点');
       } else {
-        set({ selectingSceneUri: null });
         get().showToast(`未能选中：${res.detail}`);
       }
       return res;
     } catch (err) {
-      set({ selectingSceneUri: null });
-      get().showToast(err instanceof Error ? err.message : String(err));
+      if (current()) get().showToast(err instanceof Error ? err.message : String(err));
       return null;
+    } finally {
+      if (get().sceneOutlinerRequestId === requestId && get().selectingSceneUri !== null) {
+        set({ selectingSceneUri: null });
+      }
     }
   },
 
