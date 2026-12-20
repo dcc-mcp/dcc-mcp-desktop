@@ -35,10 +35,10 @@ export function AssistantSetup() {
       setSelecting(false);
     }
   };
-  const settings = (tab: 'accounts' | 'mcp') => {
+  const settings = () => {
     const guide = useGuidanceStore.getState();
     guide.closeWizard();
-    guide.requestSettingsTab(tab);
+    guide.requestSettingsTab('mcp');
     useWorkbenchStore.getState().setRailView('settings');
   };
   const ordered = choices.slice().sort((a, b) =>
@@ -74,12 +74,9 @@ export function AssistantSetup() {
         </div>
       )}
       <div className="flex flex-wrap gap-2">
-        <button className={action} type="button" onClick={() => settings('accounts')}>
-          {t('guidance.assistant.accounts')}
-        </button>
-        {!hasLocal && <button className={action} type="button" onClick={() => settings('mcp')}>
+        <button className={action} type="button" onClick={settings}>
           {t('guidance.assistant.magpie')}
-        </button>}
+        </button>
       </div>
       <details
         open={setupOpen}

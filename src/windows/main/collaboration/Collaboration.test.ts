@@ -87,7 +87,7 @@ it('routes the desktop sidebar through the shared tracker and returns without re
   expect(controls.setRailView).toHaveBeenCalledWith('home');
   expect(controls.setComposerText).not.toHaveBeenCalled();
   act(() => tracker().onOpenSources());
-  expect(controls.requestSettingsTab).toHaveBeenCalledWith('runtimes');
+  expect(controls.requestSettingsTab).toHaveBeenCalledWith('mcp');
 });
 
 it('clears stale selections and scopes related records when changing sources', async () => {

@@ -244,8 +244,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     pendingSkillIds,
     queuedPrompts,
     setRailView,
-    setCustomizeSection,
-    selectAgent,
     createNewThread,
     setGoalsPanelOpen,
     runAutonomyTask,
@@ -269,8 +267,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     selectModelOption,
     selectEffortOption,
     selectTierOption,
-    switchAgentBackend,
     openBrowserTab,
+    openMagpieTab,
     openDccLiveViewportTab,
     openDccSetupDrawer,
     setPermissionMode,
@@ -2759,117 +2757,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   estimatedHeight={340}
                   className="dcc-composer-popover w-[min(312px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                 >
-                    {/* Inline Personal Agent Backend Switcher (`Claude Code` vs `Codex`) */}
-                    <div className="mb-1.5 flex items-center justify-between gap-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
-                      {(
-                        [
-                          { id: 'claude-code' as const, label: 'Claude Code' },
-                          { id: 'codex' as const, label: 'Codex' },
-                        ] as const
-                      ).map((bk) => {
-                        const active = activeBackend === bk.id;
-                        return (
-                          <button
-                            key={bk.id}
-                            type="button"
-                            onClick={() => {
-                              setModelSearchQuery('');
-                              void switchAgentBackend(bk.id);
-                            }}
-                            className={`flex flex-1 items-center justify-center gap-1.5 rounded-[7px] py-1 text-center text-[11.5px] transition-colors ${
-                              active
-                                ? 'bg-[var(--dcc-card)] font-semibold text-[var(--dcc-text)] shadow-sm'
-                                : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-                            }`}
-                          >
-                            <ModelProviderLogo modelId={bk.id} size={12.5} />
-                            <span>{bk.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Direct Main-Chat Custom Runtimes (Reuse Local CLI Subscriptions & Private Token Pools) */}
-                    {(() => {
-                      const customChatRuntimes = cuemeshAgents.filter(
-                        (a) =>
-                          a.can_chat !== false &&
-                          ((a.tags || []).includes('custom-runtime') ||
-                            a.provider === 'custom-model-api' ||
-                            a.provider === 'codex-app-server' ||
-                            a.provider === 'acp-cli'),
-                      );
-                      const currentChatAgentId = activeThread?.agentId || activeAgentId;
-                      return (
-                        <div
-                          data-testid="composer-custom-runtimes-section"
-                          className="mb-1.5 space-y-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1.5"
-                        >
-                          <div className="flex items-center justify-between px-1 text-[10px] font-medium text-[var(--dcc-muted)]">
-                            <span>自定义 Runtime · 直聊 / 复用订阅</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setModelPopoverOpen(false);
-                                setCustomizeSection('runtimes');
-                                setRailView('settings');
-                              }}
-                              className="text-[var(--dcc-running)] hover:underline"
-                            >
-                              + 配置
-                            </button>
-                          </div>
-                          {customChatRuntimes.length === 0 ? (
-                            <div className="px-1 py-0.5 text-[10.5px] text-[var(--dcc-muted)]">
-                              在设置中注册本地 CLI / 私有网关后可直接在此切换直聊
-                            </div>
-                          ) : (
-                            <div className="max-h-[104px] space-y-0.5 overflow-y-auto">
-                              {customChatRuntimes.map((rt) => {
-                                const isCurrent = currentChatAgentId === rt.id;
-                                const subTag = (rt.tags || []).find((tg) => tg.startsWith('sub:'));
-                                const authTag = (rt.tags || []).find((tg) => tg.startsWith('auth:'));
-                                const badge = subTag
-                                  ? subTag.slice(4)
-                                  : authTag === 'auth:inherit_session'
-                                    ? '订阅复用'
-                                    : authTag === 'auth:oauth_local'
-                                      ? '本地 OAuth'
-                                      : '私有 Runtime';
-                                return (
-                                  <button
-                                    key={rt.id}
-                                    type="button"
-                                    data-testid={`composer-runtime-opt-${rt.id}`}
-                                    onClick={() => {
-                                      setModelPopoverOpen(false);
-                                      void selectAgent(rt.id);
-                                      void createNewThread(rt.id);
-                                      showToast(`已切换主对话运行时：${rt.name || rt.id} (${badge})`);
-                                    }}
-                                    className={`flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1 text-left transition-colors ${
-                                      isCurrent
-                                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                                    }`}
-                                  >
-                                    <span className="flex min-w-0 items-center gap-1.5">
-                                      <Cpu size={12} className="shrink-0 text-[var(--dcc-running)]" />
-                                      <span className="truncate text-[11.5px]">
-                                        {rt.name || rt.id}
-                                      </span>
-                                    </span>
-                                    <span className="shrink-0 rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[9.5px] text-[var(--dcc-connected)]">
-                                      {badge}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModelPopoverOpen(false);
+                        openMagpieTab();
+                      }}
+                      className="mb-1.5 flex w-full items-center justify-between rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                    >
+                      <span>打开 Magpie 工作页</span>
+                      <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">内嵌 WebView2</span>
+                    </button>
 
                     <div className="mb-1.5 px-0.5">
                       <div className="relative">

@@ -1350,6 +1350,7 @@ export interface WorkbenchState {
     mode?: 'snap-side-by-side' | 'focus-dcc',
   ) => Promise<void>;
   openBrowserTab: (url?: string, title?: string) => void;
+  openMagpieTab: () => void;
   openReportTab: (title: string, markdown: string) => void;
   openNewLauncherTab: () => void;
   openSlideshowTab: () => void;
@@ -2057,11 +2058,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       kind: 'diff',
     },
     {
-      id: 'tab-artifacts',
+      id: 'tab-magpie',
       fav: '✦',
       favBg: '#27231e',
-      title: 'Artifacts',
-      kind: 'artifact',
+      title: 'Magpie',
+      kind: 'browser',
+      url: `${resolveCueMeshOrigin()}/a/`,
     },
     {
       id: 'tab-browser-1',
@@ -5780,7 +5782,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }));
   },
 
+  openMagpieTab: () => {
+    get().openBrowserTab(`${resolveCueMeshOrigin()}/a/`, 'Magpie');
+  },
+
   openArtifactTab: (options) => {
+    if (!options?.artifactId && !options?.gatewayReviewId) {
+      get().openMagpieTab();
+      return;
+    }
     const existing = get().rightTabs.find((t) => t.kind === 'artifact');
     if (existing) {
       set((s) => ({
