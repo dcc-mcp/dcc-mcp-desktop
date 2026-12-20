@@ -499,7 +499,6 @@ export interface RightTab {
     | 'pdf'
     | 'html'
     | 'presentation'
-    | 'presentation'
     | 'model3d'
     | 'hdr_image'
     | 'dcc_scene'

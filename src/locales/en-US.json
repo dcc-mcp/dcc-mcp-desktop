@@ -5,12 +5,87 @@
     "shortLabel": "EN",
     "bcp47": "en-US"
   },
+  "cueMeshArtifacts": {
+    "title": "CueMesh artifacts (MCP)",
+    "description": "Copy the current CueMesh configuration for Magpie-compatible artifacts. This does not check the Magpie service or sign-in status.",
+    "copy": "Copy MCP configuration",
+    "copied": "JSON copied",
+    "copyFailed": "Clipboard unavailable. Select and copy the JSON above.",
+    "invalid": "Check the CueMesh address. Only a service origin or relay address without credentials or query parameters can be copied.",
+    "help": "Manage local assistant connections in the desktop MCP and plugins panel."
+  },
   "portraitMotion": {
     "label": "Assistant portrait motion",
     "help": "Follow system keeps the portrait still when reduced motion is enabled. On overrides this only for live assistant portraits. System settings and past messages stay unchanged.",
     "system": "Follow system",
     "on": "On",
     "off": "Off"
+  },
+  "materials": {
+    "title": "Library",
+    "search": "Search sent messages and outputs",
+    "type": "Type",
+    "all": "All types",
+    "sent": "Sent by me",
+    "text": "Text",
+    "link": "Link",
+    "file": "File",
+    "image": "Image",
+    "output": "Assistant outputs",
+    "project": "Project",
+    "allProjects": "All projects",
+    "local": "Search local service",
+    "idle": "Loaded conversations and up to 200 service outputs only.",
+    "searching": "Searching local CueMesh…",
+    "done": "Local search covers up to 50 sessions and 200 outputs within the current roster.",
+    "error": "Some sources are unavailable. Showing local results.",
+    "empty": "No matching sent items",
+    "notLoaded": "Source conversation opened. The message is not loaded yet."
+  },
+  "chatMenu": {
+    "options": "Chat options",
+    "profile": "Assistant profile",
+    "dcc": "DCC environment",
+    "add": "Add context",
+    "back": "Back to add menu",
+    "search": "Search apps or scenes",
+    "online": "Online instances",
+    "catalog": "App catalog",
+    "empty": "No matching apps",
+    "count": "{{count}} online"
+  },
+  "homeIdeas": {
+    "welcome": "What would you like to do today?",
+    "first": "Where would you like to start?",
+    "setup": "Set up {{name}}?",
+    "connection": "Check your DCC connections?",
+    "plan": "What would you like to make?",
+    "review": "What should we review?",
+    "inspect": "Inspect a connected scene?",
+    "continue": "Continue “{{title}}”?",
+    "approval": "Review “{{title}}”?",
+    "planDraft": "Help me plan the steps for ",
+    "reviewDraft": "Help me review ",
+    "inspectDraft": "Show the available DCC connections and ask which scene to inspect.",
+    "snow": "Snow along the composer",
+    "disableSnow": "Turn off snow",
+    "more": "More ideas",
+    "less": "Show fewer ideas"
+  },
+  "memoryPage": {
+    "title": "Shared memory",
+    "description": "The desktop and connected DCC panels share the index, topics and archives for {{agent}}.",
+    "backSettings": "Back to settings",
+    "backChat": "Back to chat",
+    "backList": "Back to list",
+    "search": "Search memory",
+    "select": "Select a topic to view or edit it.",
+    "loading": "Loading memory…",
+    "retry": "Retry",
+    "save": "Save changes",
+    "saving": "Saving…",
+    "saved": "Saved {{path}}",
+    "saveFailed": "Could not save memory."
   },
   "conversationNav": {
     "open": "Open conversations",
@@ -31,6 +106,8 @@
     "earlier": "Earlier",
     "older": "Load earlier messages",
     "loading": "Loading earlier messages",
+    "stopRequested": "Waiting for the run ID to stop this task.",
+    "connectionChanged": "The connection changed before your request was sent.",
     "cancelUnconfirmed": "Stopped tracking locally. The server has not confirmed cancellation."
   },
   "personaStatus": {
@@ -104,6 +181,15 @@
     "createSpecialistBtn": "New Agent",
     "liveDccSection": "Live DCC Hosts",
     "noLiveDcc": "No live DCC hosts detected",
+    "outliner": {
+      "title": "Scene outliner",
+      "objects": "{{app}} objects ({{count}})",
+      "chooseHost": "Select an online host above to view its scene.",
+      "ambiguous": "Multiple {{app}} hosts are online. Unable to identify the source host.",
+      "loading": "Loading {{app}} scene objects…",
+      "noReadback": "No objects received from {{app}}. Try refreshing.",
+      "noMatches": "No matching objects in this scene."
+    },
     "running": "Running",
     "pinnedSection": "Pinned",
     "recentSection": "Recent",
@@ -190,21 +276,6 @@
     "attachFile": "Attach {{name}}",
     "previewFile": "Preview {{name}}"
   },
-  "launcher": {
-    "placeholder": "Find files, scene objects or enter a URL",
-    "results": "Search results",
-    "selectObject": "Select object",
-    "quickAccess": "Quick access",
-    "changes": "Changes",
-    "gateway": "Gateway",
-    "files": "Pick files",
-    "renders": "Renders",
-    "viewport": "Live view",
-    "library": "Library",
-    "offline": "No DCC application is online",
-    "newTab": "New tab",
-    "empty": "No matching files or scene objects"
-  },
   "chat": {
     "compareImage": "Compare",
     "loadingImages": "Loading reference images…",
@@ -237,10 +308,14 @@
     "forkBranch": "Fork",
     "delegateBtn": "Delegate",
     "queuedCount": "Added to send queue ({{count}})",
+    "dccTargetUnavailable": "The DCC instance changed or could not be uniquely verified. Select the intended instance and send again.",
     "startFreshBtn": "Start Fresh",
     "startFreshTooltip": "Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)",
     "startFreshDivider": "Fresh context · earlier messages stay visible above",
     "failure": {
+      "notReady": "This conversation is not ready. Reopen it before sending.",
+      "inputRejectedTitle": "Message not accepted",
+      "inputRejectedHint": "Check the model and attachments before sending again. Technical details may identify the rejected field.",
       "retryBtn": "Retry",
       "detailsToggle": "Technical details",
       "reconciliationTitle": "Previous turn was interrupted before finishing",
@@ -268,7 +343,9 @@
     "memory": "Memory"
   },
   "composer": {
-    "suggestions": "Suggestions",
+    "modelPending": "Wait for the model change to finish.",
+    "modelChangeFailed": "Could not change the model. Check the selection before sending.",
+    "modelUnavailable": "No confirmed model. Choose a model before sending. Your draft is saved.",
     "chatUnsupported": "This assistant does not support chat. Select an assistant that supports conversations.",
     "send": "Send",
     "newline": "New line",
@@ -324,7 +401,6 @@
     "openPluginsCenter": "Open Plugins & Skills Center..."
   },
   "rightPane": {
-    "closeTab": "Close {{title}}",
     "diffTab": "Changes",
     "browserNewTitle": "New built-in browser tab",
     "collapseTitle": "Collapse right pane",
@@ -451,6 +527,19 @@
     "toastUninstalled": "Uninstalled plugin: {{name}}",
     "toastConfigured": "Saved plugin settings: {{name}}"
   },
+  "cards": {
+    "personalAgent": "Personal Agent",
+    "runningVersion": "Running version",
+    "newVersion": "New version",
+    "updates": "Updates available",
+    "current": "Current",
+    "target": "Available",
+    "unknown": "Unconfirmed",
+    "manual": "Direct installation is unavailable. Check for a compatible package in update settings.",
+    "rename": "Rename Personal Agent",
+    "backend": "Personal Agent backend",
+    "shortened": "Content shortened."
+  },
   "desktopUpdate": {
     "title": "DCC Buddy desktop updates",
     "installed": "Installed version: v{{version}}",
@@ -540,6 +629,19 @@
     "unmute": "Unmute",
     "muted": "Muted",
     "hangUp": "Hang up",
+    "stopTask": "Stop current task",
+    "stopShort": "Stop",
+    "stopTaskHint": "Stop only the current task and keep the call connected.",
+    "interrupt": {
+      "pending": "Stopping the current task…",
+      "stopped": "Task stopped. You can keep talking.",
+      "empty": "No task to stop right now.",
+      "unsupported": "This version of CueMesh can’t stop tasks during a call. Update CueMesh and call again.",
+      "expired": "The voice service can’t find this call. Please call again.",
+      "denied": "You don’t have permission to stop this task. Check your connection permissions.",
+      "changed": "The voice service changed. Switch back to the original service to stop this task.",
+      "unconfirmed": "Couldn’t confirm whether the task stopped. Check its progress first."
+    },
     "start": "Start live call",
     "startHint": "Start a live voice call, like a phone call",
     "hangUpHint": "Hang up the live call",
@@ -601,6 +703,8 @@
   "lifecycle": {
     "waitingForService": "Waiting for the local CueMesh service",
     "openingWorkspace": "Opening workspace",
+    "storageFailure": "Keep this profile. Check storage access and free space, then retry.",
+    "newerProfile": "Open this profile with a newer version of DCC Buddy.",
     "restoringWorkspace": "Restoring workspace",
     "syncingBanner": "Syncing latest sessions & workspace…",
     "goodbyeTitle": "See you next time",
@@ -867,6 +971,44 @@
       "recommended": "Recommended",
       "refresh": "Refresh"
     },
+    "assistant": {
+      "available": "Available",
+      "missing": "Command not found",
+      "checking": "Checking local commands and configured services…",
+      "offline": "CueMesh is offline. Check the service and retry.",
+      "needs_login": "Sign in through the original tool, then refresh",
+      "needs_configuration": "Connection setup needed",
+      "needs_verification": "Command found, verification pending",
+      "not_executable": "Command is not executable",
+      "unavailable": "Unavailable. Check the command and refresh.",
+      "choose": "Choose an assistant. Existing sign-ins and other assistants will be preserved.",
+      "choiceFailed": "Unable to complete this action. Refresh and try again.",
+      "remote": "No local assistant is ready. Choose a configured service.",
+      "empty": "No assistant is ready. Check sign-in or configure a service, then refresh here.",
+      "selected": "Selected",
+      "recommended": "Recommended",
+      "local": "Local",
+      "service": "Service",
+      "accounts": "Check AI accounts",
+      "magpie": "Set up Magpie-compatible MCP",
+      "setup": "Local commands and setup options",
+      "vx": "If VX is installed, run this example in a terminal. Use vx which codex to locate the CLI. Sign in there, make it available to CueMesh and refresh."
+    },
+    "tips": {
+      "assistant": "Choose an assistant",
+      "browser": "Open the built-in browser",
+      "magpie": "Open Magpie artifacts",
+      "enabled": "Show first-use tips",
+      "replay": "Replay feature tips",
+      "resume": "Resume setup",
+      "assistantTip": "Check sign-in under AI accounts and choose an assistant in setup.",
+      "composerTip": "Use @ for files or $ for skills.",
+      "browserTip": "Enter a URL. Use the page reference action to add it to chat.",
+      "magpieTip": "Select an artifact to preview it or review earlier versions.",
+      "dccTip": "Select a running DCC and check its adapter and connection.",
+      "chat": "Receive your first reply",
+      "tour": "Complete the workbench tour"
+    },
     "wizard": {
       "step1Title": "How do you want to use DCC Buddy?",
       "step1Sub": "Pick your workspace style and default agent mode. You can change this anytime in Settings.",
@@ -1132,6 +1274,9 @@
       "tierDesktopClientDesc": "DCC Buddy (with bundled @auroraview/agent-ui) stages signed updates silently without interrupting sessions."
     },
     "updateCorner": {
+      "available": "{{count}} updates available",
+      "settings": "Update settings",
+      "skip": "Skip these reminders",
       "title": "DCC Buddy Updates",
       "nonDisruptiveHint": "Your terminals and chats stay uninterrupted during updates",
       "desktopRestartHint": "Desktop client update requires restart confirmation before closing active sessions",
@@ -1161,6 +1306,19 @@
       "dailyTimeTitle": "Default daily briefing time",
       "dailyTimeDesc": "Preferred local time used when creating a suggested daily summary automation."
     }
+  },
+  "subagentControl": {
+    "blocked": "The previous outcome is unknown. The follow-up from {{label}} was not dispatched.",
+    "uncertain": "Check the external result from {{label}} before continuing. Follow-ups may not have run.",
+    "stop": "Stop this task",
+    "cancelQueued": "Cancel this queued task",
+    "waiting": "Waiting for confirmation",
+    "pending": "Requested a stop for this task from {{label}}. Waiting for confirmation.",
+    "stopped": "Stopped this task from {{label}}.",
+    "ended": "This task from {{label}} already ended.",
+    "unavailable": "Could not verify this child session. Refresh and try again.",
+    "changed": "The connection or account changed. Reopen this child session.",
+    "unconfirmed": "The stop was not confirmed. Refresh to check the task."
   },
   "handoffs": {
     "sectionAria": "Delegated and cross-host handoff status",

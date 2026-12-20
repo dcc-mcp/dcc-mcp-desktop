@@ -1,3 +1,4 @@
+import { ComposerSnow, SnowPreference } from './ComposerSnow';
 import { ConversationGallery } from '../../components/ConversationGallery';
 import { AgentVoiceModalityPill } from '@auroraview/agent-ui/composer-controls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -42,7 +43,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { startVoiceDictation, type DictationSession } from '../../api/voiceClient';
+import { useComposerDictation } from './useComposerDictation';
 import {
   DCC_ECOSYSTEM_CATALOG,
   DccBrandLogo,
@@ -88,16 +89,15 @@ import {
 import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
-import { isComposingKey, useResultNavigation } from '../../lib/useResultNavigation';
 import { submitAction, submitShortcut, type SubmitMode } from '../../platform/dockTheme';
-import { playUiSound } from '../../lib/uiSounds';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
 import { AudioLines, Crosshair, GitPullRequest, Globe, History, PhoneCall } from 'lucide-react';
-import { extractComposerHyperlinks } from '../../lib/markdownLinks';
+import { extractStandaloneComposerHyperlink } from '../../lib/markdownLinks';
+import { readNativeClipboardFiles } from '../../api/clipboardClient';
 
 /**
  * Skin and font presets.
@@ -207,7 +207,8 @@ function EffortSignalBars({ level }: { level: number }) {
   );
 }
 
-export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
+export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPickerRequest }: {
+  dccPickerRequest?: { anchor: React.RefObject<HTMLButtonElement | null> };
   embedded?: boolean;
   submitMode?: SubmitMode;
   bottomDock?: boolean;
@@ -216,11 +217,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const {
     workspaceMode,
     layoutOverrides,
-    locale,
     chatSkin,
     chatFont,
-    voiceEngine,
-    openAiApiKey,
     voiceListening,
     runtimeConfig,
     personalMemory,
@@ -246,8 +244,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     pendingSkillIds,
     queuedPrompts,
     setRailView,
-    setCustomizeSection,
-    selectAgent,
     createNewThread,
     setGoalsPanelOpen,
     runAutonomyTask,
@@ -260,6 +256,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     setFilePickerOpen,
     attachWorkspaceFile,
     attachNativeFileList,
+    attachNativeFilePaths,
     removePendingFile,
     removePendingImage,
     removePendingFeedRef,
@@ -270,8 +267,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     selectModelOption,
     selectEffortOption,
     selectTierOption,
-    switchAgentBackend,
     openBrowserTab,
+    openMagpieTab,
     openDccLiveViewportTab,
     openDccSetupDrawer,
     setPermissionMode,
@@ -279,7 +276,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     setPersistentMode,
     composerStatusOpen,
     setComposerStatusOpen,
-    setVoiceListening,
     sendPrompt,
     cancelActiveRun,
     steerActiveTurn,
@@ -322,19 +318,40 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const moreRef = useRef<HTMLButtonElement | null>(null);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
   const [queueCollapsed, setQueueCollapsed] = useState(false);
-  const [dismissedSuggestion, setDismissedSuggestion] = useState<{ threadId: string; text: string } | null>(null);
+  const [acIndex, setAcIndex] = useState(0);
+  const [composerFocused, setComposerFocused] = useState(false);
 
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const plusBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dccTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [headerPicker, setHeaderPicker] = useState(false);
+  useEffect(() => {
+    if (!dccPickerRequest) return;
+    setHeaderPicker(true);
+    setDccFilterQuery('');
+    setPlusMenuOpen(true);
+    setPlusSubView('dcc');
+    setModelPopoverOpen(false);
+    setEffortPopoverOpen(false);
+    setSkinPopoverOpen(false);
+  }, [dccPickerRequest]);
+  const pickerAnchor = headerPicker && dccPickerRequest ? dccPickerRequest.anchor : plusBtnRef;
+  const closePicker = () => {
+    setHeaderPicker(false);
+    setPlusMenuOpen(false);
+    setPlusSubView('root');
+    pickerAnchor.current?.focus({ preventScroll: true });
+  };
   const modelBtnRef = useRef<HTMLButtonElement | null>(null);
   const effortBtnRef = useRef<HTMLButtonElement | null>(null);
   const skinBtnRef = useRef<HTMLButtonElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const diskFileInputRef = useRef<HTMLInputElement | null>(null);
-  const dictationRef = useRef<DictationSession | null>(null);
   const {
     phase: livePhase,
+    interruptStatus: liveInterruptStatus,
+    interruptTurn: interruptLiveTurn,
     muted: liveMuted,
     speakerMuted: liveSpeakerMuted,
     expanded: liveExpanded,
@@ -380,6 +397,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     cuemeshAgents,
     leadAgentId,
   });
+  const dictation = useComposerDictation(agentDisplayName);
+  const inputText = dictation.preview ?? composerText;
   const activeThread =
     threads.find((th) => th.id === activeThreadId) ??
     threads.find((th) => th.id === 'personal_voxy-lead') ??
@@ -392,10 +411,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     [queuedPrompts, activeThread?.id],
   );
   const isRunning = Boolean(activeThread?.running);
-  const detectedComposerLinks = useMemo(
-    () => extractComposerHyperlinks(composerText, 3),
+  const standaloneComposerLink = useMemo(
+    () => extractStandaloneComposerHyperlink(composerText),
     [composerText],
   );
+  const showFriendlyComposerLink = Boolean(standaloneComposerLink && !composerFocused);
 
   // Keep the main chat timeline & sidebar synced whenever a live voice reply finishes.
   useEffect(() => {
@@ -441,19 +461,20 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     const limit = bottomDock ? 96 : 180;
     el.style.overflowY = nextScrollHeight > limit ? 'auto' : 'hidden';
     el.style.height = `${Math.min(nextScrollHeight, limit)}px`;
-  }, [composerText, bottomDock]);
+  }, [inputText, bottomDock]);
 
   // Searchable 43-DCC Catalog + Live Running Instances list inside `+` -> DCC Environment
   const filteredDccPicker = useMemo(() => {
     const q = dccFilterQuery.trim().toLowerCase();
-    const live = instances.filter(
+    const connected = instances.filter((instance) => instance.online);
+    const live = connected.filter(
       (i) =>
         !q ||
         i.name.toLowerCase().includes(q) ||
         i.dccApp.toLowerCase().includes(q) ||
         i.scene.toLowerCase().includes(q),
     );
-    const liveKeys = new Set(instances.map((i) => normalizeDccKey(i.dccApp)));
+    const liveKeys = new Set(connected.map((i) => normalizeDccKey(i.dccApp)));
     const catalogRest = DCC_ECOSYSTEM_CATALOG.filter(
       (c) =>
         !liveKeys.has(c.id) &&
@@ -622,7 +643,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     onSelect: () => void;
   };
 
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
+  useEffect(() => {
+    setSuggestionsDismissed(false);
+  }, [activeThreadId, composerText]);
+
   const inlineMenu = useMemo<InlineMenuItem[] | null>(() => {
+    if (suggestionsDismissed) return null;
     const match = composerText.match(/(?:^|\s)([@$/])([^\s@$/]*)$/);
     if (!match) return null;
     const trigger = match[1] as '@' | '$' | '/';
@@ -822,6 +849,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     const combined = [...extShortcutItems, ...dccItems, ...catalogDccItems, ...fileItems];
     return combined.length > 0 ? combined : null;
   }, [
+    suggestionsDismissed,
     composerText,
     slashCommandDefs,
     executeSlashCommand,
@@ -872,10 +900,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       .slice(0, 12);
   }, [extSessions, extMentionSource, extMentionQuery]);
 
-  const dismissed = dismissedSuggestion?.threadId === activeThreadId && dismissedSuggestion?.text === composerText;
-  const suggestionsOpen = !extMentionOpen && !dismissed && Boolean(inlineMenu?.length);
-  const suggestions = useResultNavigation(suggestionsOpen ? composerText : '', suggestionsOpen ? inlineMenu.length : 0);
-
   useOverlayOcclusion(
     plusMenuOpen ||
       modelPopoverOpen ||
@@ -883,7 +907,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       skinPopoverOpen ||
       moreOpen ||
       extMentionOpen ||
-      suggestionsOpen,
+      Boolean(inlineMenu && inlineMenu.length > 0),
   );
 
   const applyInlineItem = (index: number) => {
@@ -892,7 +916,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     const nextText = composerText.replace(/[@$/][^\s@$/]*$/, '');
     setComposerText(nextText);
     chosen.onSelect();
-    textareaRef.current?.focus();
+    setAcIndex(0);
   };
 
   const chatUnsupported = cuemeshAgents.find(agent => agent.id === (activeThread?.agentId || leadAgentId))?.can_chat === false;
@@ -902,7 +926,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     !chatUnsupported &&
     !externalRefsLoading &&
     !externalRefsFailed &&
-    (composerText.trim().length > 0 ||
+    (inputText.trim().length > 0 ||
       pendingFiles.length > 0 ||
       pendingImages.length > 0 ||
       pendingFeedRefs.length > 0 ||
@@ -944,7 +968,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     if (!prepared.ready) return;
     if (prepared.combinedText !== undefined) {
       setComposerText(prepared.combinedText);
-      await Promise.resolve();
     }
     await sendPrompt();
   }, [chatUnsupported, preparePromptWithExternalRefs, setComposerText, sendPrompt]);
@@ -999,17 +1022,41 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   }, [pendingFeedRefs.length]);
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (ev.defaultPrevented || isComposingKey(ev)) return;
-    if (suggestionsOpen) {
-      if (suggestions.handleKey(ev, applyInlineItem)) return;
-      if (ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+    if (ev.defaultPrevented || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
+    if (ev.key === 'Escape' && dictation.cancel()) {
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === 'Enter' && ev.repeat && composerVoiceMeta?.inputModality === 'voice_dictation') {
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === 'Enter' && (!ev.shiftKey || ev.altKey) && (!embedded || submitAction(ev.nativeEvent, submitMode) === 'send') &&
+        !dictation.readyToSubmit(activeThreadId, composerText)) {
+      ev.preventDefault();
+      if (embedded) ev.stopPropagation();
+      return;
+    }
+    if (inlineMenu && inlineMenu.length > 0) {
+      if (ev.key === 'ArrowDown') {
         ev.preventDefault();
-        applyInlineItem(suggestions.activeIndex);
+        setAcIndex((i) => (i + 1) % inlineMenu.length);
+        return;
+      }
+      if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        setAcIndex((i) => (i - 1 + inlineMenu.length) % inlineMenu.length);
+        return;
+      }
+      if (ev.key === 'Enter' || ev.key === 'Tab') {
+        ev.preventDefault();
+        applyInlineItem(acIndex % inlineMenu.length);
         return;
       }
       if (ev.key === 'Escape') {
         ev.preventDefault();
-        setDismissedSuggestion({ threadId: activeThreadId, text: composerText });
+        setSuggestionsDismissed(true);
+        setAcIndex(0);
         return;
       }
     }
@@ -1054,55 +1101,68 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   };
 
   const handlePaste = (ev: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = ev.clipboardData?.files;
-    if (files && files.length > 0) {
-      const hasImage = Array.from(files).some((f) => f.type.startsWith('image/'));
-      if (hasImage) {
-        ev.preventDefault();
-        void attachNativeFileList(files);
-      }
-    }
-  };
+    const clipboard = ev.clipboardData;
+    if (!clipboard) return;
+    const files = Array.from(clipboard.files ?? []);
+    const itemFiles = Array.from(clipboard.items ?? [])
+      .filter((item) => item.kind === 'file')
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+    const fileList = [...files, ...itemFiles].filter(
+      (file, index, all) =>
+        all.findIndex(
+          (candidate) =>
+            candidate.name === file.name &&
+            candidate.size === file.size &&
+            candidate.type === file.type &&
+            candidate.lastModified === file.lastModified,
+        ) === index,
+    );
+    const clipboardText = clipboard.getData('text/plain');
+    const insertText = (text: string) => {
+      if (!text) return;
+      dictation.cancel();
+      const textarea = textareaRef.current;
+      const current = useWorkbenchStore.getState().composerText;
+      const start = textarea?.selectionStart ?? current.length;
+      const end = textarea?.selectionEnd ?? start;
+      const next = `${current.slice(0, start)}${text}${current.slice(end)}`;
+      setComposerText(next);
+      window.requestAnimationFrame(() => {
+        const nextTextarea = textareaRef.current;
+        if (!nextTextarea) return;
+        const caret = start + text.length;
+        nextTextarea.setSelectionRange(caret, caret);
+        nextTextarea.focus({ preventScroll: true });
+      });
+    };
 
-  const toggleVoice = async () => {
-    if (voiceListening) {
-      playUiSound('mic-off');
-      setVoiceListening(false);
-      await dictationRef.current?.stop();
-      dictationRef.current = null;
+    if (fileList.length > 0) {
+      ev.preventDefault();
+      if (clipboardText) insertText(clipboardText);
+      void attachNativeFileList(fileList);
       return;
     }
-    playUiSound('mic-on');
-    setVoiceListening(true);
-    dictationRef.current = await startVoiceDictation({
-      engine: voiceEngine,
-      locale,
-      openAiApiKey,
-      instanceHint: agentDisplayName,
-      onPartial: (partial) => {
-        setComposerText(partial);
-        if (partial.trim()) {
-          setComposerVoiceMeta({
-            inputModality: 'voice_dictation',
-            provider: voiceEngine,
-            locale,
-            possibleHomophones: true,
-          });
+
+    // WebView2 can receive a real paste event while omitting CF_HDROP from the
+    // DOM DataTransfer object. Query the native clipboard only during this
+    // explicit paste, then manually insert text so ordinary paste semantics
+    // remain intact while the native result is pending.
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      ev.preventDefault();
+      void readNativeClipboardFiles().then((nativeResult) => {
+        if (nativeResult.files.length > 0) {
+          if (clipboardText) insertText(clipboardText);
+          void attachNativeFilePaths(nativeResult.files);
+          if (nativeResult.rejected.length > 0) showToast(nativeResult.rejected.join('；'));
+          return;
         }
-      },
-      onFinal: (finalText, meta) => {
-        if (finalText.trim()) {
-          setComposerText(finalText);
-          setComposerVoiceMeta({
-            inputModality: 'voice_dictation',
-            provider: meta?.provider ?? voiceEngine,
-            locale: meta?.locale ?? locale,
-            possibleHomophones: true,
-          });
+        if (nativeResult.rejected.length > 0 && clipboardText.length === 0) {
+          showToast(nativeResult.rejected.join('；'));
         }
-        setVoiceListening(false);
-      },
-    });
+        insertText(clipboardText);
+      });
+    }
   };
 
   const currentModelObj =
@@ -1209,6 +1269,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   }, [embedded, livePhase, toggleLiveCall, toggleLiveMute]);
 
   const activeBackend = runtimeConfig?.backend || 'claude-code';
+  const resolvedCurrentModelLabel =
+    modelCatalog.source === 'default' && modelCatalog.currentModel === 'default'
+      ? activeBackend === 'codex'
+        ? 'Auto (Codex)'
+        : activeBackend === 'claude-code'
+          ? 'Auto (Claude Code)'
+          : 'Auto (Runtime unavailable)'
+      : (currentModelObj?.label || modelCatalog.currentModel).replace(
+          /\s*\(Default Alias\)/i,
+          '',
+        );
   const groupedModels = useMemo(() => {
     const q = modelSearchQuery.trim().toLowerCase();
     const base = !q
@@ -1258,7 +1329,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
   return (
     <div ref={rootContainerRef} className="dcc-composer shrink-0 px-3 pb-4 pt-1 sm:px-5 lg:px-6">
-      <div className="relative mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px]">
+      <div className="relative mx-auto w-full max-w-[min(840px,100%)]">
         {/* Queued Messages Card (strictly scoped to the active thread) */}
         {visibleQueuedPrompts.length > 0 && (
           <div className="mb-2.5 overflow-hidden rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[12px]">
@@ -1442,6 +1513,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
         {lastHangupSummary && <LiveCallSummaryCard summary={lastHangupSummary} onDismiss={dismissHangupSummary} />}
         <LiveCallBar
           phase={livePhase}
+          interruptStatus={liveInterruptStatus}
+          onInterrupt={interruptLiveTurn}
           muted={liveMuted}
           speakerMuted={liveSpeakerMuted}
           expanded={liveExpanded}
@@ -1633,17 +1706,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             </div>
           )}
 
-          {suggestionsOpen && (
+          {!extMentionOpen && inlineMenu && inlineMenu.length > 0 && (
             <div
-              id={suggestions.listId}
-              role="listbox"
-              aria-label={t('composer.suggestions')}
               data-testid="composer-inline-menu"
               className="dcc-scroll-thin absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[264px] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5"
               style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
             >
               {inlineMenu.map((item, idx) => {
-                const active = idx === suggestions.activeIndex;
+                const active = idx === acIndex % inlineMenu.length;
                 if (item.slashId) {
                   const SlashIcon =
                     item.slashId === 'status'
@@ -1664,11 +1734,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                       key={item.key}
                       type="button"
                       data-testid={`slash-cmd-${item.slashId}`}
-                      role="option"
-                      tabIndex={-1}
-                      {...suggestions.rowProps(idx)}
+                      onMouseEnter={() => setAcIndex(idx)}
                       onClick={() => applyInlineItem(idx)}
-                      className={`dcc-result-row flex w-full items-center justify-between gap-3 rounded-[9px] px-3 py-2 text-left transition-colors ${
+                      className={`flex w-full items-center justify-between gap-3 rounded-[9px] px-3 py-2 text-left transition-colors ${
                         active ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
                       }`}
                     >
@@ -1719,11 +1787,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     key={item.key}
                     type="button"
                     data-testid={item.isExtRoot ? 'mention-ext-root' : undefined}
-                    role="option"
-                    tabIndex={-1}
-                    {...suggestions.rowProps(idx)}
+                    onMouseEnter={() => setAcIndex(idx)}
                     onClick={() => applyInlineItem(idx)}
-                    className={`dcc-result-row flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-1.5 text-left transition-colors ${
+                    className={`flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-1.5 text-left transition-colors ${
                       active ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
                     }`}
                   >
@@ -1770,7 +1836,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     borderBottomRightRadius: 'var(--dcc-composer-radius, 20px)',
                   }
                 : workspaceMode === 'studio' &&
-                    !composerText.includes('\n') &&
+                    !inputText.includes('\n') &&
                     pendingFiles.length === 0 &&
                     pendingImages.length === 0 &&
                     pendingFeedRefs.length === 0 &&
@@ -1784,6 +1850,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             data-dcc-slot="composer"
             className="dcc-composer-box relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
           >
+          {!embedded && <ComposerSnow empty={!composerText} />}
           {quotedSelection && (() => {
             const urlMatch = quotedSelection.match(/\((https?:\/\/[^\s)]+)\)/);
             const urlStr = urlMatch?.[1] || '';
@@ -1833,7 +1900,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           })()}
 
           {(Boolean(composerVoiceMeta) ||
-            detectedComposerLinks.length > 0 ||
+            showFriendlyComposerLink ||
             pendingImages.length > 0 ||
             pendingFeedRefs.length > 0 ||
             pendingThreadRefs.length > 0 ||
@@ -2067,23 +2134,47 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 </div>
               ))}
 
-              {detectedComposerLinks.map((lnk) => (
-                <button
-                  key={lnk.url}
-                  type="button"
+              {showFriendlyComposerLink && standaloneComposerLink && (
+                <div
                   data-testid="composer-detected-link"
-                  onClick={() => openBrowserTab(lnk.url, lnk.label)}
-                  title={`${lnk.url}\n点击在右侧内置容器中打开`}
-                  className="inline-flex h-[26px] max-w-[260px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                  className="inline-flex h-[28px] max-w-[360px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-2 pr-1.5 text-[11.5px] text-[var(--dcc-text)]"
                 >
-                  {lnk.kind === 'github-pr' || lnk.kind === 'github-issue' ? (
-                    <GitPullRequest size={11.5} className="shrink-0 text-[var(--dcc-pr-ready-fg)]" />
-                  ) : (
-                    <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
-                  )}
-                  <span className="min-w-0 truncate">{lnk.label}</span>
-                </button>
-              ))}
+                  <button
+                    type="button"
+                    onClick={() => openBrowserTab(standaloneComposerLink.url, standaloneComposerLink.label)}
+                    title={`${standaloneComposerLink.url}\n点击在右侧内置容器中打开`}
+                    className="flex min-w-0 items-center gap-1.5 text-left text-[var(--dcc-link)] hover:underline"
+                  >
+                    {standaloneComposerLink.kind === 'github-pr' || standaloneComposerLink.kind === 'github-issue' ? (
+                      <GitPullRequest size={11.5} className="shrink-0 text-[var(--dcc-pr-ready-fg)]" />
+                    ) : (
+                      <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                    )}
+                    <span className="min-w-0 truncate font-medium">{standaloneComposerLink.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="编辑链接"
+                    title="编辑链接"
+                    onClick={() => {
+                      setComposerFocused(true);
+                      window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+                    }}
+                    className="shrink-0 rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  >
+                    <Pencil size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="移除链接"
+                    title="移除链接"
+                    onClick={() => setComposerText('')}
+                    className="shrink-0 rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -2094,21 +2185,30 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             readOnly={chatUnsupported}
             ref={textareaRef}
             aria-label={t('composer.messageTo', { agent: agentDisplayName })}
-            aria-autocomplete="list"
-            {...suggestions.inputProps}
             enterKeyHint={submitMode === 'ctrlEnter' ? 'enter' : 'send'}
             rows={submitMode && !bottomDock ? 2 : 1}
-            value={composerText}
+            value={inputText}
             onChange={(ev) => {
-              setDismissedSuggestion(null);
+              dictation.cancel();
               setComposerText(ev.target.value);
+            }}
+            onFocus={() => setComposerFocused(true)}
+            onBlur={() => {
+              window.setTimeout(() => {
+                if (document.activeElement !== textareaRef.current) setComposerFocused(false);
+              }, 0);
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={chatUnsupported ? undefined : `发消息，输入 @ 引用文件或跨端会话…`}
             style={{ fontWeight: 'var(--dcc-chat-weight, 400)' }}
-            className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0"
+            className={`${showFriendlyComposerLink ? 'sr-only' : ''} max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0`}
           />
+          {dictation.error && !voiceListening && (
+            <p role="status" className="mt-1 text-[11px] leading-[1.45] text-[var(--dcc-failed)]">
+              {dictation.error}。可在设置 → 语音中选择 Web Speech 或配置本地语音运行时。
+            </p>
+          )}
 
           <input
             ref={imageInputRef}
@@ -2141,10 +2241,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               <div className="relative shrink-0">
                 <button
                   ref={plusBtnRef}
-                  type="button"
-                  aria-label={t('composer.plusFiles')}
+                  aria-label={t('chatMenu.add')}
+                  aria-haspopup="dialog"
                   aria-expanded={plusMenuOpen}
+                  type="button"
                   onClick={() => {
+                    setHeaderPicker(false);
                     setPlusMenuOpen((v) => !v);
                     setPlusSubView('root');
                     setDccFilterQuery('');
@@ -2164,16 +2266,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
                 <AnchoredPopover
                   open={plusMenuOpen}
-                  onClose={() => {
-                    setPlusMenuOpen(false);
-                    setPlusSubView('root');
-                  }}
-                  anchorRef={plusBtnRef}
-                  side="top"
+                  role="dialog"
+                  ariaLabel={t(plusSubView === 'dcc' ? 'chatMenu.dcc' : 'chatMenu.add')}
+                  margin={16}
+                  onClose={closePicker}
+                  anchorRef={pickerAnchor}
+                  side={headerPicker ? 'bottom' : 'top'}
                   align="start"
                   estimatedWidth={320}
                   estimatedHeight={340}
-                  className="dcc-composer-popover max-h-[min(420px,calc(100vh-24px))] w-[min(320px,calc(100vw-16px))] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
+                  className="dcc-composer-popover dcc-picker-panel dcc-scroll-thin w-[min(320px,calc(100vw-32px))] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
                 >
                     {plusSubView === 'root' ? (
                       <>
@@ -2249,6 +2351,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                           type="button"
                           data-testid="composer-dispatch-coding-task"
                           onClick={() => {
+                            if (!dictation.readyToSubmit(activeThreadId, composerText)) return;
                             setPlusMenuOpen(false);
                             void dispatchCodingTaskFromPersonal({
                               prompt: composerText.trim() || undefined,
@@ -2331,15 +2434,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                         {/* Clean Scalable Entry for 40+ DCC Softwares */}
                         <button
                           type="button"
+                          ref={dccTriggerRef}
                           onClick={() => setPlusSubView('dcc')}
                           className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <span className="flex items-center gap-2.5">
                             <Cpu size={14} className="shrink-0" />
-                            <span>指定 DCC 软件环境 (@)</span>
+                            <span className="min-w-0 truncate">{t('chatMenu.dcc')}</span>
                           </span>
                           <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                            <span>{instances.length} 在线</span>
+                            <span>{t('chatMenu.count', { count: instances.filter((item) => item.online).length })}</span>
                             <ChevronRight size={12.5} />
                           </span>
                         </button>
@@ -2480,19 +2584,36 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                           <Blocks size={14} className="shrink-0" />
                           <span>{t('composer.openPluginsCenter', 'Open Plugins & Skills Center...')}</span>
                         </button>
+                        {!embedded && <SnowPreference />}
                       </>
                     ) : (
                       /* Searchable 43-DCC Selector Sub-Panel */
-                      <div className="space-y-1.5">
-                        <div className="flex items-center gap-1.5 border-b border-[var(--dcc-divider)] pb-1.5">
+                      <div className="space-y-1.5" onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                        const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input,button[aria-pressed]'));
+                        if (!options.length) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const index = options.indexOf(event.target as HTMLElement);
+                        options[(index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length]?.focus();
+                      }}>
+                        <div className="flex items-center gap-2 border-b border-[var(--dcc-divider)] pb-1.5">
                           <button
                             type="button"
-                            onClick={() => setPlusSubView('root')}
+                            aria-label={headerPicker ? t('proactive.common.dismiss') : t('chatMenu.back')}
+                            onClick={() => {
+                              if (headerPicker) {
+                                closePicker();
+                                return;
+                              }
+                              setPlusSubView('root');
+                              requestAnimationFrame(() => dccTriggerRef.current?.focus());
+                            }}
                             className="grid h-6 w-6 place-items-center rounded hover:bg-[var(--dcc-hover)]"
                           >
-                            <ArrowLeft size={13} />
+                            {headerPicker ? <X size={14} /> : <ArrowLeft size={14} />}
                           </button>
-                          <div className="relative flex-1">
+                          <div className="relative min-w-0 flex-1">
                             <Search
                               size={12}
                               className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
@@ -2501,17 +2622,20 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                               autoFocus
                               value={dccFilterQuery}
                               onChange={(e) => setDccFilterQuery(e.target.value)}
-                              placeholder={`搜索 ${DCC_ECOSYSTEM_CATALOG.length}+ 款 DCC 软件…`}
+                              aria-label={t('chatMenu.search')}
+                              placeholder={t('chatMenu.search')}
                               className="h-[26px] w-full rounded-[6px] bg-[var(--dcc-canvas)] pl-6 pr-2 text-[11.5px] text-[var(--dcc-text)]"
                             />
                           </div>
                         </div>
 
-                        <div className="max-h-[230px] space-y-2 overflow-y-auto pr-0.5">
+                        <div className="dcc-scroll-thin max-h-[min(288px,calc(100vh-104px))] space-y-2 overflow-y-auto pr-0.5">
+                          {!filteredDccPicker.live.length && !filteredDccPicker.catalogRest.length &&
+                            <p role="status" className="p-2 text-xs text-[var(--dcc-muted)]">{t('chatMenu.empty')}</p>}
                           {filteredDccPicker.live.length > 0 && (
                             <div className="space-y-0.5">
                               <div className="px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                                当前在线实例 ({filteredDccPicker.live.length})
+                                {t('chatMenu.online')} · {filteredDccPicker.live.length}
                               </div>
                               {filteredDccPicker.live.map((inst) => {
                                 const selected = pendingDccRefs.includes(inst.id);
@@ -2519,10 +2643,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                                   <button
                                     key={inst.id}
                                     type="button"
+                                    aria-pressed={selected}
+                                    title={inst.name}
                                     onClick={() => {
                                       togglePendingDccRef(inst.id);
-                                      setPlusMenuOpen(false);
-                                      setPlusSubView('root');
+                                      closePicker();
                                     }}
                                     className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12px] hover:bg-[var(--dcc-hover)]"
                                   >
@@ -2544,7 +2669,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
                           <div className="space-y-0.5">
                             <div className="px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                              DCC 生态目录 ({filteredDccPicker.catalogRest.length})
+                              {t('chatMenu.catalog')} · {filteredDccPicker.catalogRest.length}
                             </div>
                             {filteredDccPicker.catalogRest.map((prod) => {
                               const selected = pendingDccRefs.includes(prod.id);
@@ -2552,10 +2677,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                                 <button
                                   key={prod.id}
                                   type="button"
+                                  title={prod.name}
+                                  aria-pressed={selected}
                                   onClick={() => {
                                     togglePendingDccRef(prod.id);
-                                    setPlusMenuOpen(false);
-                                    setPlusSubView('root');
+                                    closePicker();
                                   }}
                                   className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                                 >
@@ -2566,8 +2692,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                                   {selected ? (
                                     <Check size={12} />
                                   ) : (
-                                    <span className="shrink-0 text-[10px] text-[var(--dcc-muted)]">
-                                      {prod.categoryLabel.slice(0, 4)}
+                                    <span className="max-w-20 truncate text-[11px] text-[var(--dcc-muted)]">
+                                      {prod.categoryLabel}
                                     </span>
                                   )}
                                 </button>
@@ -2618,11 +2744,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                           a.id === (activeThread?.agentId || activeAgentId) &&
                           (a.tags || []).includes('custom-runtime'),
                       );
-                      if (customActive) return customActive.name || customActive.id;
-                      return (currentModelObj?.label || modelCatalog.currentModel).replace(
-                        /\s*\(Default Alias\)/i,
-                        '',
-                      );
+                      return customActive?.name || customActive?.id || resolvedCurrentModelLabel;
                     })()}
                   </span>
                   <ChevronDown size={11.5} className="shrink-0 opacity-70" />
@@ -2638,117 +2760,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   estimatedHeight={340}
                   className="dcc-composer-popover w-[min(312px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                 >
-                    {/* Inline Personal Agent Backend Switcher (`Claude Code` vs `Codex`) */}
-                    <div className="mb-1.5 flex items-center justify-between gap-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
-                      {(
-                        [
-                          { id: 'claude-code' as const, label: 'Claude Code' },
-                          { id: 'codex' as const, label: 'Codex' },
-                        ] as const
-                      ).map((bk) => {
-                        const active = activeBackend === bk.id;
-                        return (
-                          <button
-                            key={bk.id}
-                            type="button"
-                            onClick={() => {
-                              setModelSearchQuery('');
-                              void switchAgentBackend(bk.id);
-                            }}
-                            className={`flex flex-1 items-center justify-center gap-1.5 rounded-[7px] py-1 text-center text-[11.5px] transition-colors ${
-                              active
-                                ? 'bg-[var(--dcc-card)] font-semibold text-[var(--dcc-text)] shadow-sm'
-                                : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-                            }`}
-                          >
-                            <ModelProviderLogo modelId={bk.id} size={12.5} />
-                            <span>{bk.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Direct Main-Chat Custom Runtimes (Reuse Local CLI Subscriptions & Private Token Pools) */}
-                    {(() => {
-                      const customChatRuntimes = cuemeshAgents.filter(
-                        (a) =>
-                          a.can_chat !== false &&
-                          ((a.tags || []).includes('custom-runtime') ||
-                            a.provider === 'custom-model-api' ||
-                            a.provider === 'codex-app-server' ||
-                            a.provider === 'acp-cli'),
-                      );
-                      const currentChatAgentId = activeThread?.agentId || activeAgentId;
-                      return (
-                        <div
-                          data-testid="composer-custom-runtimes-section"
-                          className="mb-1.5 space-y-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1.5"
-                        >
-                          <div className="flex items-center justify-between px-1 text-[10px] font-medium text-[var(--dcc-muted)]">
-                            <span>自定义 Runtime · 直聊 / 复用订阅</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setModelPopoverOpen(false);
-                                setCustomizeSection('runtimes');
-                                setRailView('settings');
-                              }}
-                              className="text-[var(--dcc-running)] hover:underline"
-                            >
-                              + 配置
-                            </button>
-                          </div>
-                          {customChatRuntimes.length === 0 ? (
-                            <div className="px-1 py-0.5 text-[10.5px] text-[var(--dcc-muted)]">
-                              在设置中注册本地 CLI / 私有网关后可直接在此切换直聊
-                            </div>
-                          ) : (
-                            <div className="max-h-[104px] space-y-0.5 overflow-y-auto">
-                              {customChatRuntimes.map((rt) => {
-                                const isCurrent = currentChatAgentId === rt.id;
-                                const subTag = (rt.tags || []).find((tg) => tg.startsWith('sub:'));
-                                const authTag = (rt.tags || []).find((tg) => tg.startsWith('auth:'));
-                                const badge = subTag
-                                  ? subTag.slice(4)
-                                  : authTag === 'auth:inherit_session'
-                                    ? '订阅复用'
-                                    : authTag === 'auth:oauth_local'
-                                      ? '本地 OAuth'
-                                      : '私有 Runtime';
-                                return (
-                                  <button
-                                    key={rt.id}
-                                    type="button"
-                                    data-testid={`composer-runtime-opt-${rt.id}`}
-                                    onClick={() => {
-                                      setModelPopoverOpen(false);
-                                      void selectAgent(rt.id);
-                                      void createNewThread(rt.id);
-                                      showToast(`已切换主对话运行时：${rt.name || rt.id} (${badge})`);
-                                    }}
-                                    className={`flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1 text-left transition-colors ${
-                                      isCurrent
-                                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                                    }`}
-                                  >
-                                    <span className="flex min-w-0 items-center gap-1.5">
-                                      <Cpu size={12} className="shrink-0 text-[var(--dcc-running)]" />
-                                      <span className="truncate text-[11.5px]">
-                                        {rt.name || rt.id}
-                                      </span>
-                                    </span>
-                                    <span className="shrink-0 rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[9.5px] text-[var(--dcc-connected)]">
-                                      {badge}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModelPopoverOpen(false);
+                        openMagpieTab();
+                      }}
+                      className="mb-1.5 flex w-full items-center justify-between rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                    >
+                      <span>打开 Magpie 工作页</span>
+                      <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">内嵌 WebView2</span>
+                    </button>
 
                     <div className="mb-1.5 px-0.5">
                       <div className="relative">
@@ -3189,7 +3211,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 {canSend && (
                   <button
                     type="button"
-                    onClick={handleQueueWithExternalRefs}
+                    onClick={() => {
+                      if (dictation.readyToSubmit(activeThreadId, composerText)) handleQueueWithExternalRefs();
+                    }}
                     className="grid h-[30px] w-[30px] place-items-center rounded-full text-[var(--dcc-muted)] transition-all hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.95]"
                     title="加入排队消息 (Alt+Enter)"
                   >
@@ -3199,7 +3223,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
                 <button
                   type="button"
-                  onClick={() => void toggleVoice()}
+                  onClick={() => void dictation.toggle()}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && dictation.cancel()) event.preventDefault();
+                  }}
                   className={`grid h-[30px] w-[30px] place-items-center rounded-full transition-all active:scale-[0.95] ${
                     voiceListening
                       ? 'bg-[color-mix(in_srgb,var(--dcc-failed)_15%,transparent)] text-[var(--dcc-failed)]'
@@ -3243,7 +3270,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               {isRunning && canSend && (
                 <button
                   type="button"
-                  onClick={() => void handleSteerWithExternalRefs()}
+                  onClick={() => {
+                    if (dictation.readyToSubmit(activeThreadId, composerText)) void handleSteerWithExternalRefs();
+                  }}
                   aria-label={t('composer.steer')}
                   className="dcc-steer inline-flex h-[30px] shrink-0 items-center whitespace-nowrap gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-all hover:bg-[var(--dcc-active)] active:scale-[0.96]"
                   title={
@@ -3277,6 +3306,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   type="button"
                   disabled={!canSend}
                   onClick={() => {
+                    if (!dictation.readyToSubmit(activeThreadId, composerText)) return;
                     const directSlash = matchExactSlashCommand(composerText);
                     if (directSlash) {
                       setComposerText('');

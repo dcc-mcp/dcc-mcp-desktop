@@ -5,12 +5,87 @@
     "shortLabel": "日本語",
     "bcp47": "ja-JP"
   },
+  "cueMeshArtifacts": {
+    "title": "CueMesh 成果物（MCP）",
+    "description": "Magpie 互換の成果物を公開・表示するために、現在の CueMesh 設定をコピーします。Magpie の管理画面やログイン状態は確認しません。",
+    "copy": "MCP 設定をコピー",
+    "copied": "JSON をコピーしました",
+    "copyFailed": "クリップボードを使用できません。上の JSON を選択してコピーしてください。",
+    "invalid": "CueMesh のアドレスを確認してください。認証情報やクエリのないサービスまたはリレーのアドレスのみコピーできます。",
+    "help": "ローカルアシスタントへの接続はデスクトップの「MCP とプラグイン」で管理できます。"
+  },
   "portraitMotion": {
     "label": "アシスタントのアニメーション",
     "help": "「システムに従う」では、視差効果を減らす設定が有効なときは静止画になります。「オン」は現在のアシスタントのみに適用され、システム設定や過去のメッセージは変わりません。",
     "system": "システムに従う",
     "on": "オン",
     "off": "オフ"
+  },
+  "materials": {
+    "title": "資料スペース",
+    "search": "送信内容と成果物を検索",
+    "type": "種類",
+    "all": "すべて",
+    "sent": "自分の送信内容",
+    "text": "テキスト",
+    "link": "リンク",
+    "file": "ファイル",
+    "image": "画像",
+    "output": "成果物",
+    "project": "プロジェクト",
+    "allProjects": "すべてのプロジェクト",
+    "local": "ローカル検索",
+    "idle": "読み込み済みのチャットと最大 200 件の成果物が対象です。",
+    "searching": "ローカルの CueMesh を検索中…",
+    "done": "現在の範囲で最大 50 件のチャットと 200 件の成果物を検索しました。",
+    "error": "一部の検索先は利用できません。",
+    "empty": "該当する送信履歴はありません",
+    "notLoaded": "元の会話を開きました。メッセージは未読み込みです。"
+  },
+  "chatMenu": {
+    "options": "チャットの設定",
+    "profile": "アシスタント情報",
+    "dcc": "DCC 環境",
+    "add": "追加",
+    "back": "追加メニューに戻る",
+    "search": "アプリやシーンを検索",
+    "online": "接続中",
+    "catalog": "アプリ一覧",
+    "empty": "該当するアプリはありません",
+    "count": "接続中 {{count}}"
+  },
+  "homeIdeas": {
+    "welcome": "今日は何をしますか？",
+    "first": "何から始めますか？",
+    "setup": "{{name}} を設定しますか？",
+    "connection": "接続を確認しますか？",
+    "plan": "何を作りたいですか？",
+    "review": "何を確認しますか？",
+    "inspect": "接続中のシーンを確認しますか？",
+    "continue": "「{{title}}」の続きを話しますか？",
+    "approval": "「{{title}}」を確認しますか？",
+    "planDraft": "次の制作手順を整理してください。",
+    "reviewDraft": "次の内容を確認してください。",
+    "inspectDraft": "接続済みの DCC を一覧にして、確認するシーンを選ばせてください。",
+    "snow": "入力欄に雪を表示",
+    "disableSnow": "雪を非表示にする",
+    "more": "ほかの提案",
+    "less": "閉じる"
+  },
+  "memoryPage": {
+    "title": "共有メモリ",
+    "description": "デスクトップと接続中の DCC パネルは「{{agent}}」の索引、トピック、履歴を共有します。",
+    "backSettings": "設定に戻る",
+    "backChat": "チャットに戻る",
+    "backList": "一覧に戻る",
+    "search": "メモリを検索",
+    "select": "編集するトピックを選択してください。",
+    "loading": "読み込み中…",
+    "retry": "再読み込み",
+    "save": "変更を保存",
+    "saving": "保存中…",
+    "saved": "{{path}} を保存しました",
+    "saveFailed": "保存できませんでした。"
   },
   "conversationNav": {
     "open": "会話一覧を開く",
@@ -31,6 +106,8 @@
     "earlier": "それ以前",
     "older": "以前のメッセージを読み込む",
     "loading": "以前のメッセージを読み込み中",
+    "stopRequested": "実行 ID を受け取り次第、このタスクを停止します。",
+    "connectionChanged": "接続が変わったため、リクエストを送信しませんでした。",
     "cancelUnconfirmed": "ローカルでの追跡を停止しました。サーバー側のキャンセルは未確認です。"
   },
   "personaStatus": {
@@ -104,6 +181,15 @@
     "createSpecialistBtn": "専門追加",
     "liveDccSection": "稼働中 DCC インスタンス",
     "noLiveDcc": "稼働中の DCC はありません",
+    "outliner": {
+      "title": "シーン一覧",
+      "objects": "{{app}} のオブジェクト ({{count}})",
+      "chooseHost": "上の一覧から接続中のインスタンスを選んでください。",
+      "ambiguous": "{{app}} が複数接続されているため、シーンの取得元を特定できません。",
+      "loading": "{{app}} のシーンを読み込み中…",
+      "noReadback": "{{app}} から取得したオブジェクトはありません。再読み込みしてください。",
+      "noMatches": "条件に合うオブジェクトはありません。"
+    },
     "running": "実行中",
     "pinnedSection": "ピン留め",
     "recentSection": "最近のチャット",
@@ -190,21 +276,6 @@
     "attachFile": "{{name}} を添付",
     "previewFile": "{{name}} をプレビュー"
   },
-  "launcher": {
-    "placeholder": "ファイル、シーン内の対象を検索、または URL を入力",
-    "results": "検索結果",
-    "selectObject": "対象を選択",
-    "quickAccess": "クイックアクセス",
-    "changes": "変更内容",
-    "gateway": "ゲートウェイ",
-    "files": "ファイル選択",
-    "renders": "レンダー",
-    "viewport": "ライブ表示",
-    "library": "ライブラリ",
-    "offline": "接続中の DCC はありません",
-    "newTab": "新しいタブ",
-    "empty": "一致するファイルやオブジェクトがありません"
-  },
   "chat": {
     "compareImage": "比較",
     "loadingImages": "参照画像を読み込み中…",
@@ -237,10 +308,14 @@
     "forkBranch": "Fork 分岐",
     "delegateBtn": "専門へ委譲",
     "queuedCount": "送信キューに追加 ({{count}})",
+    "dccTargetUnavailable": "DCC インスタンスが変更されたか、一意に確認できません。対象のインスタンスを選び直して再送してください。",
     "startFreshBtn": "新規コンテキスト",
     "startFreshTooltip": "新規コンテキスト — 上の履歴を残したままエンジンセッションをリセット (Ctrl+Shift+K)",
     "startFreshDivider": "新しいコンテキスト · これ以前の履歴は上に残ります",
     "failure": {
+      "notReady": "会話の準備ができていません。会話を開き直してから送信してください。",
+      "inputRejectedTitle": "メッセージを受け付けられませんでした",
+      "inputRejectedHint": "モデルと添付ファイルを確認してから再度送信してください。拒否された項目は技術詳細で確認できます。",
       "retryBtn": "再試行",
       "detailsToggle": "技術的な詳細",
       "reconciliationTitle": "前のターンが完了前に中断されました",
@@ -268,7 +343,9 @@
     "memory": "メモリ"
   },
   "composer": {
-    "suggestions": "入力候補",
+    "modelPending": "モデルの切り替えが完了するまでお待ちください。",
+    "modelChangeFailed": "モデルを切り替えられませんでした。送信前に選択を確認してください。",
+    "modelUnavailable": "確認済みのモデルがありません。下書きを保持しました。送信前にモデルを選択してください。",
     "chatUnsupported": "このアシスタントはチャットに対応していません。チャット対応のアシスタントを選択してください。",
     "send": "送信",
     "newline": "改行",
@@ -324,7 +401,6 @@
     "openPluginsCenter": "プラグイン＆スキルセンターを開く…"
   },
   "rightPane": {
-    "closeTab": "{{title}} を閉じる",
     "diffTab": "変更",
     "browserNewTitle": "新しい内蔵ブラウザタブ",
     "collapseTitle": "右パネルを閉じる",
@@ -451,6 +527,19 @@
     "toastUninstalled": "プラグインを解除しました：{{name}}",
     "toastConfigured": "プラグイン設定を保存しました：{{name}}"
   },
+  "cards": {
+    "personalAgent": "パーソナルアシスタント",
+    "runningVersion": "実行中のバージョン",
+    "newVersion": "新しいバージョン",
+    "updates": "更新があります",
+    "current": "現在のバージョン",
+    "target": "更新後のバージョン",
+    "unknown": "未確認",
+    "manual": "直接インストールできません。更新設定で対応パッケージをご確認ください。",
+    "rename": "パーソナルアシスタントの名前を変更",
+    "backend": "パーソナルアシスタントのバックエンド",
+    "shortened": "内容の一部を省略しました。"
+  },
   "desktopUpdate": {
     "title": "DCC Buddy デスクトップの更新",
     "installed": "インストール済み：v{{version}}",
@@ -540,6 +629,19 @@
     "unmute": "ミュート解除",
     "muted": "ミュート中",
     "hangUp": "通話終了",
+    "stopTask": "現在のタスクを停止",
+    "stopShort": "停止",
+    "stopTaskHint": "通話を続けたまま、現在のタスクだけを停止します。",
+    "interrupt": {
+      "pending": "現在のタスクを停止しています…",
+      "stopped": "タスクを停止しました。通話は続けられます。",
+      "empty": "現在、停止できるタスクはありません。",
+      "unsupported": "このバージョンの CueMesh は通話中のタスク停止に対応していません。更新してからかけ直してください。",
+      "expired": "音声サービスでこの通話が見つかりません。かけ直してください。",
+      "denied": "タスクを停止する権限がありません。接続先の権限を確認してください。",
+      "changed": "音声サービスが切り替わりました。元のサービスに戻してからタスクを停止してください。",
+      "unconfirmed": "タスクが停止したか確認できません。まず進捗を確認してください。"
+    },
     "start": "ライブ通話を開始",
     "startHint": "ライブ音声通話を開始（電話のように）",
     "hangUpHint": "ライブ通話を終了",
@@ -601,6 +703,8 @@
   "lifecycle": {
     "waitingForService": "ローカルの CueMesh サービスを待機中",
     "openingWorkspace": "ワークスペースを開いています",
+    "storageFailure": "プロファイルはそのまま残し、ストレージのアクセス権と空き容量を確認してから再試行してください。",
+    "newerProfile": "このプロファイルは、より新しいバージョンの DCC Buddy で開いてください。",
     "restoringWorkspace": "ワークスペースを復元中",
     "syncingBanner": "最新の会話とワークスペースを同期中…",
     "goodbyeTitle": "またね",
@@ -867,6 +971,44 @@
       "recommended": "推奨",
       "refresh": "更新"
     },
+    "assistant": {
+      "available": "利用可能",
+      "missing": "コマンドなし",
+      "checking": "端末のコマンドと設定済みサービスを確認中…",
+      "offline": "CueMesh に接続できません。サービスを確認して再試行してください。",
+      "needs_login": "元のツールでサインインして更新してください",
+      "needs_configuration": "接続設定が必要です",
+      "needs_verification": "コマンドを検出、確認待ち",
+      "not_executable": "コマンドを実行できません",
+      "unavailable": "コマンドを確認して更新してください",
+      "choose": "利用するアシスタントを選びます。ログイン情報と他のアシスタントは保持されます。",
+      "choiceFailed": "操作を完了できません。更新して再試行してください。",
+      "remote": "端末のアシスタントが利用できません。設定済みサービスを選べます。",
+      "empty": "利用できるアシスタントがありません。ログインかサービスの設定後に更新してください。",
+      "selected": "選択中",
+      "recommended": "おすすめ",
+      "local": "ローカル",
+      "service": "サービス",
+      "accounts": "AI アカウントを確認",
+      "magpie": "Magpie 互換の MCP を設定",
+      "setup": "端末の検出結果とセットアップ",
+      "vx": "VX がある場合は端末で次の例を実行できます。vx which codex で場所を確認し、ログインして CueMesh から利用できるようにしてから更新します。"
+    },
+    "tips": {
+      "assistant": "アシスタントを選ぶ",
+      "browser": "内蔵ブラウザを開く",
+      "magpie": "Magpie 作品を開く",
+      "enabled": "初回のヒントを表示",
+      "replay": "機能ヒントを再表示",
+      "resume": "設定を再開",
+      "assistantTip": "AI アカウントでログインを確認し、設定でアシスタントを選びます。",
+      "composerTip": "@ でファイル、$ でスキルを選べます。",
+      "browserTip": "アドレスを入力し、参照ボタンでページを会話に追加できます。",
+      "magpieTip": "作品を選ぶとプレビューや以前のバージョンを確認できます。",
+      "dccTip": "実行中の DCC を選び、アダプターと接続を確認します。",
+      "chat": "最初の返信を受け取る",
+      "tour": "ワークベンチのツアーを完了"
+    },
     "wizard": {
       "step1Title": "DCC Buddy の使い方を教えてください",
       "step1Sub": "既定のワークスペース構成とエージェントモードを選択します。設定からいつでも変更できます。",
@@ -1132,6 +1274,9 @@
       "tierDesktopClientDesc": "DCC Buddy（@auroraview/agent-ui 同梱）をセッション中断なしで署名検証・更新します。"
     },
     "updateCorner": {
+      "available": "{{count}} 件の更新があります",
+      "settings": "更新設定",
+      "skip": "今回の通知をスキップ",
       "title": "DCC Buddy 更新",
       "nonDisruptiveHint": "更新中も端末やチャットセッションは中断されません",
       "desktopRestartHint": "デスクトップ本体の更新には再起動の確認が必要です（実行中のセッションを終了します）",
@@ -1161,6 +1306,19 @@
       "dailyTimeTitle": "毎日の自動通知デフォルト時刻",
       "dailyTimeDesc": "提案から日次要約オートメーションを作成する際の既定トリガー時刻。"
     }
+  },
+  "subagentControl": {
+    "blocked": "直前の処理結果が未確認のため、「{{label}}」への追加指示は実行されませんでした。",
+    "uncertain": "「{{label}}」の外部操作の結果を確認してください。追加の指示は実行されていない可能性があります。",
+    "stop": "このタスクを停止",
+    "cancelQueued": "待機中のこのタスクをキャンセル",
+    "waiting": "停止の確認待ち",
+    "pending": "「{{label}}」のこのタスクの停止をリクエストしました。確認を待っています。",
+    "stopped": "「{{label}}」のこのタスクを停止しました。",
+    "ended": "「{{label}}」のこのタスクはすでに終了しました。",
+    "unavailable": "子セッションを確認できませんでした。更新してから再試行してください。",
+    "changed": "接続またはアカウントが変わりました。子セッションを開き直してください。",
+    "unconfirmed": "停止を確認できませんでした。更新してタスクの状態を確認してください。"
   },
   "handoffs": {
     "sectionAria": "委任タスクとクロスホスト引き継ぎ状態",

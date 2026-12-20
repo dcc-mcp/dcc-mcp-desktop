@@ -1,6 +1,6 @@
 {
   "name": "dcc-mcp-desktop",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "private": true,
   "description": "DCC Buddy connects personal assistants to DCC applications through the DCC-MCP gateway.",
   "type": "module",
@@ -30,6 +30,7 @@
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "fflate": "^0.8.3",
+    "fzstd": "0.1.1",
     "i18next": "^25.0.0",
     "lucide-react": "^1.80.0",
     "motion": "^14.14.0",
