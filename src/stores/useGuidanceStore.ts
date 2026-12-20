@@ -40,6 +40,7 @@ function defaultPersistedState(): PersistedGuidanceState {
     autoShowShowcasePolicy: 'major_minor',
     seenNewBadges: [],
     dismissedSkillBars: [],
+    visitedSpaceIds: [],
   };
 }
 
@@ -63,6 +64,7 @@ export function loadPersistedGuidanceState(): PersistedGuidanceState {
       preferredDccStack: Array.isArray(parsed.preferredDccStack) ? parsed.preferredDccStack : [],
       seenNewBadges: Array.isArray(parsed.seenNewBadges) ? parsed.seenNewBadges : [],
       dismissedSkillBars: Array.isArray(parsed.dismissedSkillBars) ? parsed.dismissedSkillBars : [],
+      visitedSpaceIds: Array.isArray(parsed.visitedSpaceIds) ? parsed.visitedSpaceIds : [],
     };
   } catch {
     return defaultPersistedState();
@@ -179,6 +181,7 @@ export interface GuidanceStoreState extends PersistedGuidanceState {
   setAutoShowShowcasePolicy: (policy: ShowcaseAutoPolicy) => void;
   markBadgeSeen: (badgeId: string) => void;
   dismissSkillBar: (barId: string) => void;
+  enterSpace: (spaceId: string) => boolean;
 
   requestSettingsTab: (tab: GuidanceSettingsTab | null) => void;
   resetGuidanceForReplay: () => void;
@@ -204,6 +207,7 @@ function extractPersisted(s: GuidanceStoreState): PersistedGuidanceState {
     autoShowShowcasePolicy: s.autoShowShowcasePolicy,
     seenNewBadges: s.seenNewBadges,
     dismissedSkillBars: s.dismissedSkillBars,
+    visitedSpaceIds: s.visitedSpaceIds,
   };
 }
 
@@ -352,6 +356,28 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
     dismissSkillBar: (barId) => {
       if (get().dismissedSkillBars.includes(barId)) return;
       persistPatch({ dismissedSkillBars: [...get().dismissedSkillBars, barId] });
+    },
+
+    enterSpace: (spaceId) => {
+      const key = spaceId.trim();
+      if (!key) return false;
+      const state = get();
+      if (state.visitedSpaceIds.includes(key)) return false;
+      // Avoid double-modals: defer opening the space micro-tour while another modal is visible.
+      if (state.wizardOpen || state.whatsNewOpen || state.microTourOpen) return false;
+      const nextVisited = [...state.visitedSpaceIds, key].slice(-80);
+      // Respect tutorial opt-out and completed micro-tour flags without re-opening.
+      if (state.tutorialsEnabled === false || state.microTourCompleted) {
+        persistPatch({ visitedSpaceIds: nextVisited });
+        return false;
+      }
+      persistPatch({
+        visitedSpaceIds: nextVisited,
+        microTourOpen: true,
+        microTourStep: 1,
+        checklistFlags: { ...state.checklistFlags, startedMicroTour: true },
+      });
+      return true;
     },
 
     requestSettingsTab: (tab) => set({ requestedSettingsTab: tab }),

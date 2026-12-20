@@ -372,6 +372,8 @@
       "modelRejectedHint": "可尝试重试、开启全新上下文，或在底部切换其他模型。",
       "timeoutTitle": "Agent 本轮响应超时",
       "timeoutHint": "请点击重试，或开启全新上下文重启底层会话进程。",
+      "dccCuaTitle": "DCC 控制通道未能连接到绑定窗口",
+      "dccCuaHint": "请核对目标 DCC 的 PID/HWND，释放残留的 DCC-CUA 任务租约后再重试。客户端会保留失败回执供复查。",
       "genericTitle": "本轮对话未能完成",
       "genericHint": "可点击重试，或若会话状态异常请使用全新上下文重置。"
     }

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { resolveLaunchGuidance } from './useGuidanceStore';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { resolveLaunchGuidance, useGuidanceStore } from './useGuidanceStore';
 import type { PersistedGuidanceState } from '../types/guidance';
 
 function baseState(overrides: Partial<PersistedGuidanceState> = {}): PersistedGuidanceState {
@@ -24,6 +24,7 @@ function baseState(overrides: Partial<PersistedGuidanceState> = {}): PersistedGu
     autoShowShowcasePolicy: 'major_minor',
     seenNewBadges: [],
     dismissedSkillBars: [],
+    visitedSpaceIds: [],
     ...overrides,
   };
 }
@@ -120,5 +121,66 @@ describe('resolveLaunchGuidance', () => {
       isTauriDesktop: true,
     });
     expect(decision).toEqual({ action: 'none' });
+  });
+});
+
+describe('enterSpace guards', () => {
+  const initial = useGuidanceStore.getState();
+
+  beforeEach(() => {
+    vi.stubGlobal('window', {
+      localStorage: { getItem: () => null, setItem: vi.fn() },
+    });
+    useGuidanceStore.setState({
+      ...initial,
+      tutorialsEnabled: true,
+      microTourCompleted: false,
+      wizardOpen: false,
+      whatsNewOpen: false,
+      microTourOpen: false,
+      visitedSpaceIds: [],
+    });
+  });
+
+  afterEach(() => {
+    useGuidanceStore.setState(initial, true);
+    vi.unstubAllGlobals();
+  });
+
+  it('opens micro-tour once for a newly visited space', () => {
+    expect(useGuidanceStore.getState().enterSpace('muse:files')).toBe(true);
+    expect(useGuidanceStore.getState().microTourOpen).toBe(true);
+    expect(useGuidanceStore.getState().visitedSpaceIds).toEqual(['muse:files']);
+    useGuidanceStore.setState({ microTourOpen: false });
+    expect(useGuidanceStore.getState().enterSpace('muse:files')).toBe(false);
+    expect(useGuidanceStore.getState().microTourOpen).toBe(false);
+  });
+
+  it('suppresses micro-tour when tutorials are disabled or tour is already completed', () => {
+    useGuidanceStore.setState({ tutorialsEnabled: false });
+    expect(useGuidanceStore.getState().enterSpace('bots:files')).toBe(false);
+    expect(useGuidanceStore.getState().microTourOpen).toBe(false);
+    expect(useGuidanceStore.getState().visitedSpaceIds).toEqual(['bots:files']);
+
+    useGuidanceStore.setState({ tutorialsEnabled: true, microTourCompleted: true });
+    expect(useGuidanceStore.getState().enterSpace('bots:home')).toBe(false);
+    expect(useGuidanceStore.getState().microTourOpen).toBe(false);
+    expect(useGuidanceStore.getState().visitedSpaceIds).toEqual(['bots:files', 'bots:home']);
+  });
+
+  it('defers space micro-tour while wizard, whats-new, or another micro-tour is open', () => {
+    useGuidanceStore.setState({ wizardOpen: true });
+    expect(useGuidanceStore.getState().enterSpace('muse:settings')).toBe(false);
+    expect(useGuidanceStore.getState().microTourOpen).toBe(false);
+    expect(useGuidanceStore.getState().visitedSpaceIds).toEqual([]);
+
+    useGuidanceStore.setState({ wizardOpen: false, whatsNewOpen: true });
+    expect(useGuidanceStore.getState().enterSpace('muse:settings')).toBe(false);
+    expect(useGuidanceStore.getState().microTourOpen).toBe(false);
+    expect(useGuidanceStore.getState().visitedSpaceIds).toEqual([]);
+
+    useGuidanceStore.setState({ whatsNewOpen: false, microTourOpen: true });
+    expect(useGuidanceStore.getState().enterSpace('muse:files')).toBe(false);
+    expect(useGuidanceStore.getState().visitedSpaceIds).toEqual([]);
   });
 });

@@ -71,6 +71,7 @@ export type TurnFailureKind =
   | 'auth'
   | 'model_rejected'
   | 'timeout'
+  | 'dcc_cua'
   | 'generic';
 
 export interface ClassifiedTurnFailure {
@@ -97,6 +98,28 @@ export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
       defaultHint: 'Check the model and attachments before sending again. See technical details for the rejected field.',
       rawDetail: detail,
       canRetry: false,
+      suggestFreshStart: false,
+    };
+  }
+
+  if (
+    low.includes('window_already_held') ||
+    low.includes('queue_unavailable') ||
+    low.includes('target_minimized') ||
+    low.includes('foreground_activation_refused') ||
+    low.includes('dcc-cua') ||
+    low.includes('dcc_cua') ||
+    low.includes('ui-control')
+  ) {
+    return {
+      kind: 'dcc_cua',
+      titleKey: 'chat.failure.dccCuaTitle',
+      defaultTitle: 'DCC control route could not reach the bound window',
+      hintKey: 'chat.failure.dccCuaHint',
+      defaultHint:
+        'Verify the exact DCC PID/HWND and release any stale DCC-CUA task lease, then retry. The desktop client will keep the failed receipt for review.',
+      rawDetail: detail,
+      canRetry: true,
       suggestFreshStart: false,
     };
   }

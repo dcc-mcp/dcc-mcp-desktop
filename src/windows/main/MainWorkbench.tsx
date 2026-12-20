@@ -1078,6 +1078,15 @@ export default function MainWorkbench() {
     }
   }, [rightPaneCollapsed, host.isEmbeddedDcc, isMobileHttpLayout]);
 
+  const lastGuidanceSpaceRef = useRef(`${workspaceMode}:${railView}`);
+  useEffect(() => {
+    const spaceId = `${workspaceMode}:${railView}`;
+    if (spaceId === lastGuidanceSpaceRef.current) return;
+    lastGuidanceSpaceRef.current = spaceId;
+    if (host.isEmbeddedDcc || isMobileHttpLayout) return;
+    useGuidanceStore.getState().enterSpace(spaceId);
+  }, [host.isEmbeddedDcc, isMobileHttpLayout, railView, workspaceMode]);
+
   const isRightContainerOverlay = showRightSplit && isCompactViewport;
   const overlayOccluding = Boolean(
     isProfileOverlay || exitModalOpen || goalsPanelOpen || importModalOpen || specialistModalOpen ||

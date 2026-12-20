@@ -18,12 +18,14 @@ const npmCli = [
 if (isNpm && !npmCli) {
   throw new Error('The configured Node.js installation does not include npm');
 }
-const spawnCommand = isNpm ? nodeExecutable : command;
+// Use the same runtime as the wrapper even when the Windows shell has no Node on PATH.
+const useNode = isNpm || command === 'node';
+const spawnCommand = useNode ? nodeExecutable : command;
 const spawnArgs = isNpm ? [npmCli, ...args] : args;
 const pathSeparator = process.platform === 'win32' ? ';' : ':';
 const result = spawnSync(spawnCommand, spawnArgs, {
   stdio: 'inherit',
-  shell: !isNpm && process.platform === 'win32',
+  shell: !useNode && process.platform === 'win32',
   env: {
     Path: [
       nodeDir,

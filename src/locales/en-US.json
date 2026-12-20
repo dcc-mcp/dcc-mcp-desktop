@@ -372,6 +372,8 @@
       "modelRejectedHint": "Try Retry, Start Fresh, or switch to another model in the composer.",
       "timeoutTitle": "Agent run timed out before replying",
       "timeoutHint": "Retry the message or Start Fresh to restart the underlying session.",
+      "dccCuaTitle": "DCC control could not reach the bound window",
+      "dccCuaHint": "Verify the target PID/HWND, release any stale DCC-CUA task lease, and retry. The failed receipt stays available for review.",
       "genericTitle": "Turn could not be completed",
       "genericHint": "Retry this message or Start Fresh if the session became stale."
     }

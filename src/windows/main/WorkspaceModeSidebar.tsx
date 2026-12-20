@@ -126,6 +126,30 @@ import {
 } from '../../components/guidance/OnboardingChecklistCard';
 import type { CueMeshAgentProfile, RailViewId, WorkbenchThread } from '../../types/workbench';
 
+export function isUserBotRosterAgent(
+  agent: {
+    id: string;
+    isLead?: boolean;
+    role?: string;
+    profile?: string;
+    type?: string;
+    templateId?: string;
+    tags?: string[];
+  },
+  leadAgentId: string,
+): boolean {
+  return Boolean(
+    agent.id === leadAgentId ||
+      agent.isLead ||
+      agent.role === 'lead' ||
+      agent.role === 'specialist' ||
+      agent.profile === 'specialist' ||
+      agent.type === 'specialist' ||
+      agent.templateId ||
+      agent.tags?.some((tag) => /user[-_ ]?created|specialist|custom/i.test(tag)),
+  );
+}
+
 const ICON_FILTER_ORDER: LiveExternalSource[] = [
   'codex',
   'claude-code',
@@ -1848,7 +1872,7 @@ function GrokBotsSidebar({
   // Always guarantee at least the primary lead bot is represented even if CueMesh is starting up
   const roster = useMemo<CueMeshAgentProfile[]>(() => {
     if (cuemeshAgents.length > 0) {
-      return cuemeshAgents.map((a) =>
+      return cuemeshAgents.filter((agent) => isUserBotRosterAgent(agent, leadAgentId)).map((a) =>
         a.id === leadAgentId ? { ...a, name: leadName || a.name } : a,
       );
     }
@@ -2512,7 +2536,7 @@ function GrokBotsMiniRail({ onExpand }: { onExpand: () => void }) {
 
   const visibleBots = useMemo(() => {
     if (cuemeshAgents.length > 0) {
-      return cuemeshAgents.filter((b) => !hiddenSet.has(b.id));
+      return cuemeshAgents.filter((b) => isUserBotRosterAgent(b, leadAgentId) && !hiddenSet.has(b.id));
     }
     return [
       {
@@ -3362,9 +3386,9 @@ function EngineeringSidebar({
             >
               {botsCollapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
               <span className="truncate">Bots</span>
-              {cuemeshAgents.filter((a) => a.id !== leadAgentId).length > 0 && (
+              {cuemeshAgents.filter((a) => isUserBotRosterAgent(a, leadAgentId) && a.id !== leadAgentId).length > 0 && (
                 <span className="font-mono-tabular text-[10px] opacity-75">
-                  {cuemeshAgents.filter((a) => a.id !== leadAgentId).length}
+                  {cuemeshAgents.filter((a) => isUserBotRosterAgent(a, leadAgentId) && a.id !== leadAgentId).length}
                 </span>
               )}
             </button>
@@ -3381,7 +3405,7 @@ function EngineeringSidebar({
           </div>
 
           {!botsCollapsed && (() => {
-            const specialistBots = cuemeshAgents.filter((a) => a.id !== leadAgentId);
+            const specialistBots = cuemeshAgents.filter((a) => isUserBotRosterAgent(a, leadAgentId) && a.id !== leadAgentId);
             if (specialistBots.length === 0) {
               return (
                 <div className="px-1">

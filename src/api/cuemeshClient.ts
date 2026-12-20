@@ -532,13 +532,20 @@ export class CueMeshClient {
         type: typeof raw.type === 'string' ? raw.type : 'generic',
         name: id === 'voxy-lead' ? buddyName(typeof raw.name === 'string' ? raw.name : undefined)
           : typeof raw.name === 'string' && raw.name.trim() ? raw.name : id,
+        role: typeof raw.role === 'string' ? raw.role : undefined,
         profile: typeof raw.profile === 'string' ? raw.profile : undefined,
+        templateId:
+          typeof raw.template_id === 'string' && raw.template_id.trim()
+            ? raw.template_id
+            : typeof raw.templateId === 'string' && raw.templateId.trim()
+              ? raw.templateId
+              : undefined,
         provider: typeof raw.provider === 'string' ? raw.provider : null,
         avatar: typeof raw.avatar === 'string' ? raw.avatar : null,
         description: typeof raw.description === 'string' ? raw.description : '',
         instructions: typeof raw.instructions === 'string' ? raw.instructions : '',
         model: typeof raw.model === 'string' ? raw.model : null,
-        isLead: id === 'voxy-lead' || id === 'claude-lead',
+        isLead: id === 'voxy-lead' || id === 'claude-lead' || raw.role === 'lead',
         tags: Array.isArray(raw.tags) ? raw.tags.map(String) : undefined,
         can_chat: typeof raw.can_chat === 'boolean' ? raw.can_chat : undefined,
         available: typeof raw.available === 'boolean' ? raw.available : undefined,
@@ -596,13 +603,16 @@ export class CueMeshClient {
       id,
       type: typeof data.type === 'string' ? data.type : 'generic',
       name: typeof data.name === 'string' && data.name.trim() ? data.name : params.name,
+      role: typeof data.role === 'string' ? data.role : 'specialist',
       provider: typeof data.provider === 'string' ? data.provider : null,
       avatar: typeof data.avatar === 'string' ? data.avatar : params.avatar,
       description: typeof data.description === 'string' ? data.description : params.description,
       instructions: typeof data.instructions === 'string' ? data.instructions : params.instructions,
       model: typeof data.model === 'string' ? data.model : null,
       isLead: false,
-      templateId: params.templateId,
+      templateId: typeof data.template_id === 'string' && data.template_id.trim()
+        ? data.template_id
+        : params.templateId,
     };
   }
 

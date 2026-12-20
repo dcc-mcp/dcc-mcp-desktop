@@ -1379,6 +1379,7 @@ export interface WorkbenchState {
     title?: string,
     mediaKind?: 'image' | 'video',
   ) => void;
+  openPresentationInRightPane: (url: string, title?: string) => void;
   openDccLiveViewportTab: (
     dccApp: string,
     title?: string,
@@ -2021,6 +2022,89 @@ function dispatchCatalog(state: WorkbenchState, thread?: WorkbenchThread): Sessi
     return null;
   }
   return catalog;
+}
+
+export const PRESENTATION_EXT_RE = /\.(?:pptx?|potx|odp)$/i;
+const LOCAL_API_MEDIA_RE = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?)?\/api\/(?:media|image-preview)(?:\?|$)/i;
+const RELATIVE_DIRECT_RESOURCE_RE = /^\/(?:api\/(?:media|image-preview)(?:\?|$)|artifacts\/)/i;
+const VIDEO_EXT_RE = /\.(?:mp4|webm|mov|m4v)(?:$|[?#])/i;
+
+function resolveDirectResourcePathTarget(url: string): string {
+  if (/^data:/i.test(url)) return '';
+  try {
+    const parsed = new URL(url, 'http://127.0.0.1');
+    const queryPath = parsed.searchParams.get('path');
+    if (queryPath) return queryPath.replace(/\\/g, '/');
+    try {
+      return decodeURIComponent(parsed.pathname).replace(/\\/g, '/');
+    } catch {
+      return parsed.pathname.replace(/\\/g, '/');
+    }
+  } catch {
+    return url.split(/[?#]/)[0].replace(/\\/g, '/');
+  }
+}
+
+function resolveDirectResourceUrl(rawUrl: string): {
+  isRemoteOrData: boolean;
+  isRelativeDirect: boolean;
+  cleanUrl: string;
+  targetPath: string;
+  resolvedUrl: string;
+} {
+  const isRemoteOrData = /^https?:\/\//i.test(rawUrl) || rawUrl.startsWith('data:');
+  const isRelativeDirect = RELATIVE_DIRECT_RESOURCE_RE.test(rawUrl);
+  const cleanUrl =
+    isRemoteOrData || isRelativeDirect
+      ? rawUrl
+      : normalizeWorkspaceFileRequest(rawUrl).path || rawUrl;
+  const targetPath =
+    isRemoteOrData || isRelativeDirect
+      ? resolveDirectResourcePathTarget(cleanUrl)
+      : cleanUrl.replace(/\\/g, '/');
+  const bridgeOrigin = !isRemoteOrData ? resolveLocalStudioBridgeOrigin() : null;
+  const resolvedUrl = isRemoteOrData
+    ? cleanUrl
+    : isRelativeDirect
+      ? `${bridgeOrigin || ''}${cleanUrl}`
+      : bridgeOrigin
+        ? `${bridgeOrigin}/api/media?path=${encodeURIComponent(cleanUrl)}`
+        : resolveWorkspaceStreamUrl(cleanUrl);
+  return { isRemoteOrData, isRelativeDirect, cleanUrl, targetPath, resolvedUrl };
+}
+
+function resolveDirectResourceTitle(targetPath: string, fallback: string): string {
+  const name = targetPath.split(/[?#]/)[0].split('/').filter(Boolean).pop();
+  return name || fallback;
+}
+
+/**
+ * Classify explicit direct media/presentation URLs without intercepting local
+ * relative, ellipsis-truncated, or filesystem workspace paths.
+ */
+export function classifyDirectResourceUrl(rawInput: string): 'presentation' | 'media' | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  if (/^data:image\//i.test(trimmed)) return 'media';
+  if (LOCAL_API_MEDIA_RE.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed, 'http://127.0.0.1');
+      const targetPath = (parsed.searchParams.get('path') || parsed.pathname).replace(/\\/g, '/');
+      if (PRESENTATION_EXT_RE.test(targetPath)) return 'presentation';
+    } catch {
+      return 'media';
+    }
+    return 'media';
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (PRESENTATION_EXT_RE.test(parsed.pathname)) return 'presentation';
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
@@ -5584,6 +5668,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   openFileInRightPane: async (filePath, title) => {
     try {
+      const rawInput = filePath.trim();
+      const directResourceKind = classifyDirectResourceUrl(rawInput);
+      if (directResourceKind === 'presentation') {
+        get().openPresentationInRightPane(rawInput, title);
+        return;
+      }
+      if (directResourceKind === 'media') {
+        get().openMediaInRightPane(rawInput, title);
+        return;
+      }
       // Normalize `file://`, `vscode://file/`, `:line:col`, `#L1-L20`, and `.../` prefixes cleanly
       const normalizedReq = normalizeWorkspaceFileRequest(filePath);
       let trimmed = normalizedReq.path;
@@ -5647,6 +5741,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
+      if (loaded.mediaKind === 'presentation' && loaded.mediaUrl && loaded.exists !== false) {
+        get().openPresentationInRightPane(loaded.mediaUrl, title || loaded.name);
+        return;
+      }
+
       if (
         loaded.exists === false ||
         loaded.mediaKind === 'model3d' ||
@@ -5655,7 +5754,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         loaded.mediaKind === 'directory' ||
         loaded.mediaKind === 'html' ||
         loaded.mediaKind === 'pdf' ||
-        loaded.mediaKind === 'audio'
+        loaded.mediaKind === 'audio' ||
+        loaded.mediaKind === 'presentation'
       ) {
         const tabId = `tab-asset-${encodeURIComponent(loaded.path)}`;
         const fav =
@@ -5791,24 +5891,52 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
+  openPresentationInRightPane: (url, title) => {
+    const rawUrl = url.trim();
+    if (!rawUrl) return;
+    const { targetPath, resolvedUrl } = resolveDirectResourceUrl(rawUrl);
+    const displayTitle = title || resolveDirectResourceTitle(targetPath, 'Presentation');
+    const existing = get().rightTabs.find((tab) => tab.kind === 'presentation' && tab.url === resolvedUrl);
+    if (existing) {
+      set({ activeRightTabId: existing.id, rightPaneCollapsed: false });
+      return;
+    }
+    const id = `tab-presentation-${Date.now()}`;
+    const tab: RightTab = {
+      id,
+      fav: '▣',
+      favBg: '#1f2b3d',
+      title: displayTitle,
+      kind: 'presentation',
+      url: resolvedUrl,
+      presentationUrl: resolvedUrl,
+      mediaKind: 'presentation',
+    };
+    set((state) => ({
+      rightTabs: [...state.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+      railView: state.railView === 'home' || state.railView === 'files' ? state.railView : 'home',
+    }));
+    void cuemeshClient.postTraceLog({
+      category: 'presentation',
+      action: 'presentation.preview_opened',
+      summary: `Opened presentation "${displayTitle}" in right container`,
+      data: { url: resolvedUrl },
+    });
+  },
+
   openMediaInRightPane: (url, title, mediaKind) => {
     const rawUrl = url.trim();
-    const isRemoteOrData = /^https?:\/\//i.test(rawUrl) || rawUrl.startsWith('data:');
-    const cleanUrl = isRemoteOrData ? rawUrl : normalizeWorkspaceFileRequest(rawUrl).path || rawUrl;
+    const { targetPath, resolvedUrl } = resolveDirectResourceUrl(rawUrl);
     const inferredKind: 'image' | 'video' =
-      mediaKind ||
-      (/\.(?:mp4|webm|mov|m4v)(?:$|[?#])/i.test(cleanUrl) ? 'video' : 'image');
-    const resolvedUrl = isRemoteOrData
-      ? cleanUrl
-      : /^\/api\/(?:media|image-preview)\?/i.test(cleanUrl) || /^\/artifacts\//i.test(cleanUrl)
-        ? `${resolveLocalStudioBridgeOrigin() || ''}${cleanUrl}`
-        : resolveLocalStudioBridgeOrigin()
-          ? `${resolveLocalStudioBridgeOrigin()}/api/media?path=${encodeURIComponent(cleanUrl)}`
-          : resolveWorkspaceStreamUrl(cleanUrl);
+      mediaKind || (VIDEO_EXT_RE.test(targetPath) ? 'video' : 'image');
     const displayTitle =
       title ||
-      cleanUrl.split(/[?#]/)[0].split(/[/\\]/).pop() ||
-      (inferredKind === 'video' ? 'Video Preview' : 'Image Preview');
+      resolveDirectResourceTitle(
+        targetPath,
+        inferredKind === 'video' ? 'Video Preview' : 'Image Preview',
+      );
     const existing = get().rightTabs.find(
       (t) => t.kind === 'media' && t.url === resolvedUrl,
     );

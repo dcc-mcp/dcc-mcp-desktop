@@ -60,7 +60,7 @@ import {
 } from '../../stores/useWorkbenchStore';
 import type { ChatFontPreset as ChatFontPresetId, ChatSkinId } from '../../types/workbench';
 import type { TFunction } from 'i18next';
-import { LiveCallBar } from './LiveCallBar';
+import { LiveCallBar, LiveCallSummaryCard } from './LiveCallBar';
 import { ProjectContextBar } from './ProjectContextBar';
 import { AutoSpaceContextPill } from '../../components/chat/AutoSpaceContextPill';
 import {
@@ -367,12 +367,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     audioStream: liveAudioStream,
     ringbackStyle,
     elapsedSec: liveElapsedSec,
+    lastHangupSummary,
     toggleCall: toggleStoreLiveCall,
     syncRunOptions: syncLiveRunOptions,
     toggleMute: toggleLiveMute,
     toggleSpeakerMute: toggleLiveSpeakerMute,
     toggleExpanded: toggleLiveExpanded,
     cycleRingtone: cycleLiveRingtone,
+    dismissHangupSummary,
   } = useLiveCallStore();
 
   const effectiveLayout = useMemo(
@@ -1508,6 +1510,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           );
         })()}
 
+        {lastHangupSummary && <LiveCallSummaryCard summary={lastHangupSummary} onDismiss={dismissHangupSummary} />}
         <LiveCallBar
           phase={livePhase}
           interruptStatus={liveInterruptStatus}

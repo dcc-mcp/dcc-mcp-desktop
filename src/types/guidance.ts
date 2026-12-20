@@ -145,6 +145,7 @@ export interface PersistedGuidanceState {
   autoShowShowcasePolicy: ShowcaseAutoPolicy;
   seenNewBadges: string[];
   dismissedSkillBars: string[];
+  visitedSpaceIds: string[];
 }
 
 export interface LaunchGuidanceDecision {

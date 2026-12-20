@@ -1,8 +1,10 @@
 import { memo, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
+  AlertCircle,
   ChevronDown,
   ChevronUp,
+  CheckCircle2,
   MessageSquareText,
   Mic,
   MicOff,
@@ -12,6 +14,7 @@ import {
   Square,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { hintFor } from '@dcc-mcp/live-call/shortcuts';
 import {
@@ -20,7 +23,7 @@ import {
   type LiveCallPhase,
 } from '@dcc-mcp/live-call/types';
 import type { RingbackStyle } from '@dcc-mcp/live-call/ringback';
-import type { LiveCallTranscriptTurn, LiveInterruptStatus } from '../../stores/useLiveCallStore';
+import type { LiveCallHangupSummary, LiveCallTranscriptTurn, LiveInterruptStatus } from '../../stores/useLiveCallStore';
 import { RichMarkdown } from '../../components/RichMarkdown';
 import './LiveCallBar.css';
 
@@ -53,6 +56,42 @@ export interface LiveCallBarProps {
   onCycleRingtone: () => void;
   onHangUp: () => void;
   onOpenWebLink?: (url: string, label?: string) => void;
+}
+
+export function LiveCallSummaryCard({ summary, onDismiss }: { summary: LiveCallHangupSummary; onDismiss: () => void }) {
+  const failed = summary.outcome === 'failed';
+  const cancelled = summary.outcome === 'cancelled';
+  const heading = failed
+    ? '语音通话已结束，执行出现问题'
+    : cancelled
+      ? '语音通话已取消'
+      : '语音通话已结束';
+  return (
+    <section
+      className="mb-2 rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-pane)] px-3 py-2.5 text-[11.5px]"
+      data-testid="live-call-hangup-summary"
+      data-outcome={summary.outcome}
+    >
+      <div className="flex items-start gap-2">
+        {failed ? (
+          <AlertCircle size={15} className="mt-0.5 shrink-0 text-[var(--dcc-failed)]" />
+        ) : cancelled ? (
+          <PhoneOff size={15} className="mt-0.5 shrink-0 text-[var(--dcc-muted)]" />
+        ) : (
+          <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-[var(--dcc-connected)]" />
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 font-medium text-[var(--dcc-text)]">
+            <span>{heading}</span>
+            <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">{Math.floor(summary.elapsedSec / 60)}:{String(summary.elapsedSec % 60).padStart(2, '0')} · {summary.userTurns} 轮指令</span>
+          </div>
+          {summary.lastAssistantText && <p className="mt-1 line-clamp-2 text-[var(--dcc-secondary)]">{summary.lastAssistantText}</p>}
+          {summary.lastUserText && <p className="mt-1 line-clamp-1 text-[10.5px] text-[var(--dcc-muted)]">最后请求：{summary.lastUserText}</p>}
+        </div>
+        <button type="button" onClick={onDismiss} aria-label="收起通话总结" title="收起通话总结" className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"><X size={13} /></button>
+      </div>
+    </section>
+  );
 }
 
 const PHASE_I18N_KEY: Record<LiveCallPhase, string> = {

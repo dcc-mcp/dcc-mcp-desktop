@@ -70,6 +70,11 @@ const LazyMediaPreviewStage = lazy(() =>
     default: m.MediaPreviewStage,
   })),
 );
+const LazyPresentationPreviewSurface = lazy(() =>
+  import('../../components/presentation/PresentationPreviewSurface').then((m) => ({
+    default: m.PresentationPreviewSurface,
+  })),
+);
 
 function RightPanelLoadingFallback({ label, testId }: { label: string; testId?: string }) {
   return (
@@ -154,12 +159,16 @@ export function RightMultiTabPane({
   const mediaVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const activeTab = rightTabs.find((tab) => tab.id === activeRightTabId) ?? rightTabs[0];
+  const activeTabRef = useRef<HTMLDivElement | null>(null);
   const activeLoadedFile =
     (activeTab?.kind === 'code' || activeTab?.kind === 'asset') && activeTab.filePath
       ? loadedFiles[activeTab.filePath]
       : null;
 
   const fileHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeTab?.id, rightPaneCollapsed, widthPx, expandedWide]);
   useLayoutEffect(() => {
     // Mobile replaces the whole conversation. Start at the file, before its actions.
     if (onMobileClose) fileHeading.current?.focus({ preventScroll: true });
@@ -326,6 +335,7 @@ export function RightMultiTabPane({
             return (
               <div
                 key={tab.id}
+                ref={active ? activeTabRef : undefined}
                 onClick={() => selectRightTab(tab.id)}
                 onContextMenu={(e) => {
                   if (tab.url) {
@@ -455,7 +465,9 @@ export function RightMultiTabPane({
             </div>
           }
         >
-          <LazyUniversalAssetViewport
+          {activeLoadedFile.mediaKind === 'presentation' ? (
+            <LazyPresentationPreviewSurface file={activeLoadedFile} title={activeTab.title} />
+          ) : <LazyUniversalAssetViewport
             file={activeLoadedFile}
             studioOrigin={cuemeshClient.getStudioBridgeUrl()}
             agentName={runtimeConfig?.agentName || 'DCC Buddy'}
@@ -483,7 +495,13 @@ export function RightMultiTabPane({
               }));
               showToast(`已截取「${label}」加入输入框`);
             }}
-          />
+          />}
+        </Suspense>
+      )}
+
+      {activeTab.kind === 'presentation' && (
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载 PPTX 演示编辑器…" />}>
+          <LazyPresentationPreviewSurface sourceUrl={activeTab.presentationUrl || activeTab.url} title={activeTab.title} />
         </Suspense>
       )}
 
@@ -1084,6 +1102,7 @@ export function RightMultiTabPane({
             initialGatewayReviewId={activeTab.gatewayReviewId}
             agentDisplayName={runtimeConfig?.agentName || 'DCC Buddy'}
             onOpenTopLevelUrl={(url, title) => openBrowserTab(url, title)}
+            onOpenAssetUrl={(url, title) => void openFileInRightPane(url, title)}
             onSendFeedbackToAgent={(feedback) => {
               setComposerText(feedback);
               useWorkbenchStore.setState({ railView: 'home' });
