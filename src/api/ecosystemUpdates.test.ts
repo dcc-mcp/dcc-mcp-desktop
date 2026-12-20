@@ -65,7 +65,68 @@ describe('desktop component checks', () => {
     invoke.mockResolvedValueOnce({ ...report(ready), channel: 'nightly' });
     await api.checkEcosystemUpdatesNow('nightly');
     finish();
-    expect((await old).policy.channel).toBe('nightly');
+    await expect(old).rejects.toThrow('superseded');
+    const listener = vi.fn();
+    api.subscribeEcosystemUpdates(listener)();
+    expect(listener.mock.calls[0]![0].policy.channel).toBe('nightly');
+  });
+
+  it('uses a fresh bundled fallback instead of the cached installed comparison', async () => {
+    const api = await import('./ecosystemClient');
+    invoke.mockResolvedValueOnce(report({ ...ready, installed_version: '1.32.0', update_available: false }));
+    await api.checkEcosystemUpdatesNow();
+    invoke.mockResolvedValueOnce([{ id: ready.id, version: '1.29.0' }]);
+    bridge.mockResolvedValueOnce({ ok: true, json: async () => ({ policy: { channel: 'stable' }, components: [] }) });
+    const snapshot = await api.fetchEcosystemComponents();
+    expect(snapshot.components.find(c => c.id === ready.id)).toMatchObject({
+      installed_version: '1.29.0', latest_version: '1.32.0', update_available: true,
+    });
+  });
+
+  it('keeps same-channel policy changes and bridge skill offers through progressive checks', async () => {
+    const api = await import('./ecosystemClient');
+    let progress!: () => void;
+    let finish!: () => void;
+    invoke.mockImplementationOnce((_cmd, { onComponent }) => new Promise(resolve => {
+      progress = () => onComponent.onmessage(ready);
+      finish = () => resolve(report(ready));
+    }));
+    const check = api.checkEcosystemUpdatesNow();
+    bridge.mockResolvedValue({ ok: true, json: async () => ({
+      policy: { channel: 'stable', auto_upgrade_enabled: false, component_auto_upgrade: { 'dcc-cua': false },
+        last_checked_at: '2026-12-01T00:00:00Z', cached_latest: { 'dcc-cua': '2.0.0' } },
+      components: [{ ...ready, id: 'stagecut-skills' }, ready],
+    }) });
+    const before = await api.updateEcosystemPolicy({ auto_upgrade_enabled: false });
+    expect(before.components.find(c => c.id === ready.id)?.update_available).toBe(false);
+    progress();
+    const partial = await api.updateEcosystemPolicy({ component_id: ready.id, component_auto_upgrade: false });
+    expect(partial.components.find(c => c.id === ready.id)?.update_available).toBe(true);
+    expect(api.checkEcosystemUpdatesNow()).toBe(check);
+    finish();
+    const snapshot = await check;
+    expect(snapshot.policy.auto_upgrade_enabled).toBe(false);
+    expect(snapshot.components.find(c => c.id === ready.id)).toMatchObject({
+      auto_upgrade: false, latest_version: '1.32.0', update_available: true,
+    });
+    expect(snapshot.components.find(c => c.id === 'stagecut-skills')?.update_available).toBe(true);
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps restart reminders separate from offers after a file swap and a fresh disk check', async () => {
+    const api = await import('./ecosystemClient');
+    const receipt = { ok: true, executed: true, component_id: ready.id, installed_version: '1.32.0',
+      latest_version: '1.32.0', upgraded: true, restart_required: true, restarted: false };
+    invoke.mockResolvedValueOnce(receipt);
+    await api.upgradeEcosystemComponent(ready.id, 'stable', '1.32.0');
+    invoke.mockResolvedValueOnce(report({ ...ready, installed_version: '1.32.0', update_available: false }));
+    const refreshed = await api.checkEcosystemUpdatesNow();
+    expect(refreshed.components.find(c => c.id === ready.id)).toMatchObject({
+      restart_required: true, update_available: false,
+    });
+    invoke.mockResolvedValueOnce({ ...receipt, restart_required: false, restarted: true });
+    const activated = await api.upgradeEcosystemComponent(ready.id, 'stable', '1.32.0');
+    expect(activated.components.find(c => c.id === ready.id)?.restart_required).toBe(false);
   });
 
   it('keeps completed rows when another source never responds', async () => {

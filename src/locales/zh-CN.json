@@ -616,7 +616,7 @@
     "ecosystemUpgradingAll": "正在全部升级…",
     "ecosystemUpgradedToast": "{{name}} 已升级至 v{{version}}",
     "ecosystemAlreadyLatestToast": "{{name}} 已是最新版本",
-    "ecosystemRestartHint": "内嵌运行时需重启客户端以生效"
+    "ecosystemRestartHint": "文件已更新。请重启相关组件并核对运行版本。"
   },
   "liveCall": {
     "phaseIdle": "实时通话",

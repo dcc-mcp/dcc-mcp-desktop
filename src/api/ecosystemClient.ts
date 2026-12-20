@@ -632,7 +632,9 @@ export function reconcileEcosystemSnapshot(
     // A failed check invalidates stale offers. A successful retry clears old errors.
     const latestVersion = checkError ? null : checkHit ? normalizeSemver(checkHit.latest_version)
       : normalizeSemver(cachedRaw) ?? (policy.last_checked_at ? normalizeSemver(existing?.latest_version) : null);
-    const updateAvailable = !checkError && checkHit?.update_available !== false && isNewerSemver(installedVersion, latestVersion);
+    const sameObservation = checkHit && installedVersion === normalizeSemver(checkHit.installed_version);
+    const updateAvailable = !checkError && !(sameObservation && checkHit.update_available === false)
+      && isNewerSemver(installedVersion, latestVersion);
     const status = checkError ? 'check_failed' : updateAvailable ? 'update_available'
       : checkHit?.status === 'verified' && installedVersion === checkHit.installed_version ? 'verified'
       : installedVersion ? latestVersion ? 'up_to_date' : 'installed' : 'not_installed';
@@ -673,6 +675,9 @@ export function reconcileEcosystemSnapshot(
 }
 
 let cachedLastCheck: EcosystemUpdateCheckReport | undefined;
+// Local version probes read the file, not the running process. Keep the
+// activation reminder until a confirmed restart or a new desktop session.
+const pendingActivation = new Set<string>();
 let latestSnapshot: EcosystemComponentsSnapshot | undefined;
 let revision = 0;
 let checking: { channel: string; promise: Promise<EcosystemComponentsSnapshot> } | undefined;
@@ -685,6 +690,7 @@ export function subscribeEcosystemUpdates(listener: (snapshot: EcosystemComponen
 }
 
 function publish(snapshot: EcosystemComponentsSnapshot) {
+  for (const row of snapshot.components) row.restart_required = pendingActivation.has(row.id);
   latestSnapshot = snapshot;
   for (const listener of subscribers) listener(snapshot);
   return snapshot;
@@ -713,9 +719,12 @@ function readBridge() {
 // CueMesh can cache a tag before any platform artifacts exist. Only native
 // catalog results may authorize a desktop component offer.
 function desktopBase(snapshot: EcosystemComponentsSnapshot): EcosystemComponentsSnapshot {
+  const skill = snapshot.components.find(row => resolveHotUpdateTier(row.id) === 'zero_restart_skill');
+  const version = snapshot.policy.cached_latest?.['stagecut-skills'] ??
+    (snapshot.policy.last_checked_at && skill?.latest_version);
   return {
-    policy: { ...snapshot.policy, cached_latest: {}, last_checked_at: null },
-    components: snapshot.components.map(row => ({
+    policy: { ...snapshot.policy, cached_latest: version ? { 'stagecut-skills': version } : {}, last_checked_at: null },
+    components: snapshot.components.map(row => resolveHotUpdateTier(row.id) === 'zero_restart_skill' ? row : ({
       ...row, latest_version: null, update_available: false, check_error: null, release_url: null,
     })),
   };
@@ -752,7 +761,7 @@ export function fetchEcosystemComponents(): Promise<EcosystemComponentsSnapshot>
     ? bounded(invoke<ComponentVersionStatus[]>('get_component_versions'), 6500).catch(() => undefined)
     : Promise.resolve(undefined);
   loading = Promise.all([bridge, local]).then(([base, versions]) => {
-    if (generation !== revision && latestSnapshot) return latestSnapshot;
+    if ((generation !== revision || checking) && latestSnapshot) return latestSnapshot;
     const source = base ? (native ? desktopBase(base) : base) : localSnapshot(latestSnapshot?.policy.channel);
     return publish(reconcileEcosystemSnapshot(source, versions, cachedLastCheck));
   }).finally(() => { loading = undefined; });
@@ -776,31 +785,36 @@ export async function updateEcosystemPolicy(patch: {
       body: JSON.stringify(normalizedPatch),
     },
   );
-  if (patch.channel && cachedLastCheck && cachedLastCheck.channel !== patch.channel) {
-    cachedLastCheck = undefined;
+  const channel = snapshot.policy.channel;
+  if (checking?.channel === channel && isTauriRuntime()) {
+    const current = latestSnapshot?.policy.channel === channel ? latestSnapshot : desktopBase(snapshot);
+    const policy = { ...snapshot.policy, cached_latest: current.policy.cached_latest,
+      last_checked_at: current.policy.last_checked_at };
+    return publish(reconcileEcosystemSnapshot({ ...current, policy }));
   }
+  if (cachedLastCheck?.channel !== channel) cachedLastCheck = undefined;
   revision++;
   checking = undefined;
   return publish(reconcileEcosystemSnapshot(isTauriRuntime() ? desktopBase(snapshot) : snapshot, undefined, cachedLastCheck));
 }
 
 async function checkNative(channel: string, generation: number): Promise<EcosystemComponentsSnapshot> {
-  const base = desktopBase(localSnapshot(channel));
+  const base = () => desktopBase(localSnapshot(channel));
   const rows = new Map<string, EcosystemComponentCheck>();
   const progress = new Channel<EcosystemComponentCheck>();
   let finished = false;
   progress.onmessage = (row) => {
     if (finished || generation !== revision) return;
     rows.set(row.id, row);
-    publish(reconcileEcosystemSnapshot(base, undefined, {
-      channel, checked_at: base.policy.last_checked_at ?? '', errors: {}, components: [...rows.values()],
+    publish(reconcileEcosystemSnapshot(base(), undefined, {
+      channel, checked_at: '', errors: {}, components: [...rows.values()],
     }));
   };
   try {
     const report = await bounded(invoke<EcosystemUpdateCheckReport>('check_ecosystem_updates', {
       channel, onComponent: progress,
     }), 9000);
-    if (generation !== revision) return latestSnapshot ?? base;
+    if (generation !== revision) throw new Error('Update check superseded. Check again.');
     if (report.channel !== channel || !report.components.length) throw new Error('Invalid update response. Please retry.');
     for (const item of CANONICAL_COMPONENTS) {
       if (item.hot_update_tier === 'atomic_sidecar' && !report.components.some(c => c.id === item.id)) {
@@ -808,14 +822,14 @@ async function checkNative(channel: string, generation: number): Promise<Ecosyst
       }
     }
     cachedLastCheck = report;
-    return publish(reconcileEcosystemSnapshot(base, undefined, report));
+    return publish(reconcileEcosystemSnapshot(base(), undefined, report));
   } catch (error) {
-    if (generation !== revision) return latestSnapshot ?? base;
+    if (generation !== revision) throw error;
     const message = error instanceof Error ? error.message : String(error);
     const missing = CANONICAL_COMPONENTS.filter((item) => item.hot_update_tier === 'atomic_sidecar' && !rows.has(item.id));
     cachedLastCheck = { channel, checked_at: new Date().toISOString(), components: [...rows.values()],
       errors: Object.fromEntries(missing.map((item) => [item.id, message])) };
-    publish(reconcileEcosystemSnapshot(base, undefined, cachedLastCheck));
+    publish(reconcileEcosystemSnapshot(base(), undefined, cachedLastCheck));
     throw error;
   } finally {
     finished = true;
@@ -896,6 +910,8 @@ export async function upgradeEcosystemComponent(
         `Could not confirm ${canonicalId} at the requested version. Check again before retrying.`);
     }
     // Use the native command's exact-path readback instead of a second full network sweep.
+    if (report.restart_required && !report.restarted) pendingActivation.add(canonicalId);
+    else if (report.restarted) pendingActivation.delete(canonicalId);
     if (latestSnapshot && latestSnapshot.policy.channel !== selected) return { ...latestSnapshot, ...report };
     revision++;
     checking = undefined;

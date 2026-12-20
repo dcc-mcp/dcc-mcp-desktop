@@ -38,9 +38,10 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
   const desktopBusy = phase === 'downloading' || phase === 'installing' || phase === 'ready';
   const busy = hotRunning || desktopBusy;
   const failed = phase === 'error' || ecosystemComponents.some((component) => component.check_error);
-  const count = notice?.items.length ?? (desktopVisible ? 1 : 0);
+  const pending = ecosystemComponents.filter(component => component.restart_required);
+  const count = (notice?.items.length ?? (desktopVisible ? 1 : 0)) + pending.length;
   const showDesktop = desktopVisible && (!preferences.enableEcosystemUpdatePrompt || desktopBusy);
-  if (!open && !busy && !failed && !showDesktop && (!notice || dismissed === notice.signature)) return null;
+  if (!open && !busy && !failed && !showDesktop && !pending.length && (!notice || dismissed === notice.signature)) return null;
 
   const percent = Number.isFinite(desktop.percent) ? Math.max(0, Math.min(100, Math.round(desktop.percent))) : 0;
   const status = phase === 'downloading' ? t('desktopUpdate.pillDownloading', { percent })
@@ -49,9 +50,10 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
     : hotRunning ? hotLabel || t('proactive.updateCorner.updating')
     : phase === 'error' ? t('desktopUpdate.status.error')
     : failed ? t('desktopUpdate.ecosystemError')
+    : pending.length ? t('desktopUpdate.ecosystemRestartHint')
     : count ? t('proactive.updateCorner.available', { count }) : t('proactive.updateCorner.settings');
   const desktopOnly = desktopVisible && count === 1 && !busy && !failed && (notice?.hasDesktopClientUpdate || showDesktop);
-  const label = busy || failed || !count ? status : desktopOnly ? t('cards.newVersion') : t('cards.updates');
+  const label = busy || failed || pending.length || !count ? status : desktopOnly ? t('cards.newVersion') : t('cards.updates');
   const close = () => {
     setOpen(false);
     anchor.current?.focus({ preventScroll: true });
@@ -106,6 +108,9 @@ export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) 
             </button>
           </div>
           {(busy || failed) && <p role="status">{status}</p>}
+          {pending.length > 0 && <p role="status" className="text-[var(--dcc-warning)]">
+            {pending.map(item => item.name).join(', ')} · {t('desktopUpdate.ecosystemRestartHint')}
+          </p>}
           <CardMarkdown text={notice?.agentSummary} />
           {notice && <ul className="space-y-2">
             {notice.items.map((item) => (

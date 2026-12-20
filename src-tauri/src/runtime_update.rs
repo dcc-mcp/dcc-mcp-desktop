@@ -107,7 +107,7 @@ struct ReleaseRef {
     version: String,
     tag: String,
     release_url: String,
-    checksum: String,
+    checksums: Vec<String>,
     pending: Option<String>,
 }
 
@@ -739,7 +739,7 @@ fn parse_official_release_redirect(
         version: clean.to_string(),
         tag: tag.to_string(),
         release_url: format!("https://github.com/{repo}/releases/tag/{tag}"),
-        checksum: String::new(),
+        checksums: Vec::new(),
         pending: None,
     })
 }
@@ -930,27 +930,32 @@ async fn download_verified_asset(
         "https://github.com/{repo}/releases/download/{}",
         release.tag
     );
-    download_from(&client, &base, &release.checksum, asset_name).await
+    download_from(&client, &base, &release.checksums, asset_name).await
 }
 
 async fn download_from(
     client: &reqwest::Client,
     base: &str,
-    checksum: &str,
+    checksums: &[String],
     asset_name: &str,
 ) -> Result<(Vec<u8>, String), String> {
-    let sha_url = format!("{base}/{checksum}");
-    let body = catalog::get(client, &sha_url, "Checksum download", checksum)
-        .await?
-        .text()
-        .await
-        .map_err(|_| format!("Cannot read {checksum}. Retry the download."))?;
-    let expected_sha = parse_checksum_for_asset(
-        &body,
-        asset_name,
-        checksum == format!("{asset_name}.sha256"),
-    )
-    .ok_or_else(|| format!("Missing or invalid SHA-256 for {asset_name} in {checksum}"))?;
+    let mut expected_sha = None;
+    for checksum in checksums {
+        let sha_url = format!("{base}/{checksum}");
+        let body = catalog::get(client, &sha_url, "Checksum download", checksum)
+            .await?
+            .text()
+            .await
+            .map_err(|_| format!("Cannot read {checksum}. Retry the download."))?;
+        let dedicated = *checksum == format!("{asset_name}.sha256");
+        expected_sha = parse_checksum_for_asset(&body, asset_name, dedicated);
+        if expected_sha.is_some() || dedicated {
+            // Never bypass a malformed dedicated checksum or a digest mismatch.
+            break;
+        }
+    }
+    let expected_sha =
+        expected_sha.ok_or_else(|| format!("Missing or invalid SHA-256 for {asset_name}"))?;
     let asset_url = format!("{base}/{asset_name}");
     let bytes = catalog::get(client, &asset_url, "Package download", asset_name)
         .await?

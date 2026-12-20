@@ -616,7 +616,7 @@
     "ecosystemUpgradingAll": "一括更新中…",
     "ecosystemUpgradedToast": "{{name}} を v{{version}} に更新しました",
     "ecosystemAlreadyLatestToast": "{{name}} はすでに最新です",
-    "ecosystemRestartHint": "組み込みランタイムを反映するには再起動が必要です"
+    "ecosystemRestartHint": "ファイルを更新しました。対象のコンポーネントを再起動し、実行中のバージョンを確認してください。"
   },
   "liveCall": {
     "phaseIdle": "ライブ通話",

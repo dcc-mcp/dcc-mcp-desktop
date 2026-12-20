@@ -616,7 +616,7 @@
     "ecosystemUpgradingAll": "Upgrading all…",
     "ecosystemUpgradedToast": "{{name}} updated to v{{version}}",
     "ecosystemAlreadyLatestToast": "{{name}} is already up to date",
-    "ecosystemRestartHint": "Restart required to apply in-process runtime update"
+    "ecosystemRestartHint": "Files updated. Restart the affected components and verify their running versions."
   },
   "liveCall": {
     "phaseIdle": "Live call",

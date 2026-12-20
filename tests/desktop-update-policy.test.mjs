@@ -156,7 +156,24 @@ test('a rejected or wrong installer receipt cannot show ready and a retry must b
   }
 });
 
-test('returning to the old desktop build stops silent retries until a manual check', async () => {
+test('an unreadable restart record blocks automatic installation but permits manual recovery', async () => {
+  const { get, api } = session(new Map([['dcc_desktop_auto_update', 'true']]));
+  const calls = [];
+  api.__setUpdaterInvokeForTests(async (cmd) => {
+    calls.push(cmd);
+    if (cmd === 'consume_post_update_handoff') throw new Error('invalid record');
+    return cmd === CHECK ? release('stable') : { installed: true, version: '2.0.0' };
+  });
+  await api.consumePostUpdateHandoff();
+  await get().checkForUpdate({ silentAutoInstall: true });
+  assert.equal(get().phase, 'error');
+  assert.deepEqual(calls, ['consume_post_update_handoff']);
+  await get().checkForUpdate();
+  await get().installUpdate();
+  assert.deepEqual(calls, ['consume_post_update_handoff', CHECK, INSTALL]);
+});
+
+test('returning to the old desktop build stops silent retries even after a manual check', async () => {
   const { get, api } = session();
   const calls = [];
   api.__setUpdaterInvokeForTests(async (cmd) => {
@@ -168,8 +185,16 @@ test('returning to the old desktop build stops silent retries until a manual che
   assert.equal(get().phase, 'error');
   await get().checkForUpdate({ silentAutoInstall: true });
   assert.deepEqual(calls, ['consume_post_update_handoff']);
+  api.__setUpdaterInvokeForTests(async () => { throw new Error('offline'); });
+  await get().checkForUpdate();
+  assert.equal(get().phase, 'error');
+  api.__setUpdaterInvokeForTests(async (cmd) => { calls.push(cmd); return release('stable'); });
+  await get().checkForUpdate({ silentAutoInstall: true });
+  assert.deepEqual(calls, ['consume_post_update_handoff']);
   await get().checkForUpdate();
   assert.equal(get().phase, 'available');
+  await get().checkForUpdate({ silentAutoInstall: true });
+  assert.deepEqual(calls, ['consume_post_update_handoff', CHECK]);
 });
 
 test('daemons share a timer; changes take effect live and unmounts release only their own lease', async (t) => {

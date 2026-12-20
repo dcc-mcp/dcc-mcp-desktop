@@ -31,7 +31,12 @@ impl Release {
     }
 }
 
-fn choose(id: &str, nightly: bool, releases: Vec<Release>) -> Result<ReleaseRef, String> {
+fn choose(
+    id: &str,
+    nightly: bool,
+    releases: Vec<Release>,
+    pending: &mut Option<String>,
+) -> Result<Option<ReleaseRef>, String> {
     let repo = repo_for_component(id).ok_or("Unknown component")?;
     let mut candidates = releases
         .into_iter()
@@ -54,7 +59,6 @@ fn choose(id: &str, nightly: bool, releases: Vec<Release>) -> Result<ReleaseRef,
         })
         .collect::<Vec<_>>();
     candidates.sort_by_cached_key(|(version, _)| std::cmp::Reverse(version.clone()));
-    let mut pending = None;
     for (_, entry) in candidates {
         let tag = &entry.tag_name;
         let mut release = super::parse_official_release_redirect(
@@ -65,25 +69,21 @@ fn choose(id: &str, nightly: bool, releases: Vec<Release>) -> Result<ReleaseRef,
         let (name, _) = asset_spec_for_component(id, &release)?;
         let checksum = format!("{name}.sha256");
         let uploaded = entry.uploaded(&name);
-        let checksum_file = std::iter::once(checksum.as_str())
+        release.checksums = std::iter::once(checksum.as_str())
             .chain(super::CHECKSUM_MANIFESTS.iter().copied())
-            .find(|file| entry.uploaded(file));
-        if let (true, Some(file)) = (uploaded, checksum_file) {
-            release.checksum = file.into();
-            release.pending = pending;
-            return Ok(release);
+            .filter(|file| entry.uploaded(file))
+            .map(str::to_owned)
+            .collect();
+        if uploaded && !release.checksums.is_empty() {
+            release.pending = pending.take();
+            return Ok(Some(release));
         }
         let missing = if uploaded { &checksum } else { &name };
         pending.get_or_insert_with(|| format!(
             "{repo} {tag} is missing {missing}. The release may still be publishing. Check again later."
         ));
     }
-    Err(pending.unwrap_or_else(|| {
-        format!(
-            "No published {}release for {repo}.",
-            if nightly { "" } else { "stable " }
-        )
-    }))
+    Ok(None)
 }
 
 fn status_error(stage: &str, repo: &str, status: StatusCode) -> String {
@@ -149,12 +149,40 @@ async fn fetch(
     repo: &str,
     nightly: bool,
 ) -> Result<ReleaseRef, String> {
-    let response = get(client, url, "Release list", repo).await?;
-    let entries = response
-        .json()
-        .await
-        .map_err(|_| format!("Invalid release list for {repo}. Check again later."))?;
-    choose(id, nightly, entries)
+    tokio::time::timeout(RELEASE_CHECK_TIMEOUT, async {
+        let mut page = 1;
+        let mut pending = None;
+        loop {
+            let mut next = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
+            next.query_pairs_mut()
+                .append_pair("page", &page.to_string());
+            let response = get(client, next.as_str(), "Release list", repo).await?;
+            // Use Link only as a continuation signal. Never follow its URL with credentials.
+            let more = response
+                .headers()
+                .get(reqwest::header::LINK)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|links| links.contains("rel=\"next\""));
+            let entries = response
+                .json()
+                .await
+                .map_err(|_| format!("Invalid release list for {repo}. Check again later."))?;
+            if let Some(selected) = choose(id, nightly, entries, &mut pending)? {
+                return Ok(selected);
+            }
+            if !more {
+                return Err(pending.unwrap_or_else(|| {
+                    format!(
+                        "No published {}release for {repo}.",
+                        if nightly { "" } else { "stable " }
+                    )
+                }));
+            }
+            page += 1;
+        }
+    })
+    .await
+    .map_err(|_| format!("Release list for {repo} timed out. Retry the check."))?
 }
 
 impl ReleaseRef {
@@ -207,9 +235,17 @@ mod tests {
             fixture("v1.33.0", &[]),
             fixture("v1.32.0", &[&name, &checksum])
         ]);
-        let selected = choose("dcc-cua", false, serde_json::from_value(data).unwrap()).unwrap();
+        let mut pending = None;
+        let selected = choose(
+            "dcc-cua",
+            false,
+            serde_json::from_value(data).unwrap(),
+            &mut pending,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(selected.tag, "v1.32.0");
-        assert_eq!(selected.checksum, checksum);
+        assert_eq!(selected.checksums, vec![checksum.clone()]);
         assert!(selected.clone().for_installed(Some("1.31.1")).is_ok());
         for installed in ["1.32.0", "1.33.0"] {
             assert!(selected
@@ -218,13 +254,15 @@ mod tests {
                 .unwrap_err()
                 .contains("v1.33.0"));
         }
-        assert!(choose("dcc-cua", false, Vec::new())
-            .unwrap_err()
-            .contains("No published stable"));
+        assert!(choose("dcc-cua", false, Vec::new(), &mut pending)
+            .unwrap()
+            .is_none());
+        assert!(pending.is_none());
         let partial = serde_json::from_value(json!([fixture("v1.32.0", &[&name])])).unwrap();
-        assert!(choose("dcc-cua", false, partial)
-            .unwrap_err()
-            .contains(&checksum));
+        assert!(choose("dcc-cua", false, partial, &mut pending)
+            .unwrap()
+            .is_none());
+        assert!(pending.unwrap().contains(&checksum));
     }
 
     fn responses(replies: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<()>) {
@@ -235,7 +273,12 @@ mod tests {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut request = [0u8; 4096];
                 let _ = stream.read(&mut request).unwrap();
-                write!(stream, "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+                let link = if status == 206 {
+                    "Link: <https://example.invalid/page>; rel=\"next\"\r\n"
+                } else {
+                    ""
+                };
+                write!(stream, "HTTP/1.1 {status} Test\r\n{link}Connection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
             }
         });
         (base, server)
@@ -248,6 +291,7 @@ mod tests {
         let (url, server) = responses(vec![
             (404, String::new()),
             (403, String::new()),
+            (200, "[]".into()),
             (200, body),
         ]);
         let client = reqwest::Client::builder()
@@ -258,9 +302,43 @@ mod tests {
         let check = || fetch(&client, &url, "dcc-cua", "dcc-mcp/dcc-cua", false);
         assert!(check().await.unwrap_err().contains("HTTP 404"));
         assert!(check().await.unwrap_err().contains("Access denied"));
+        assert!(check().await.unwrap_err().contains("No published stable"));
         assert_eq!(check().await.unwrap().version, "1.32.0");
         server.join().unwrap();
         assert!(check().await.unwrap_err().contains("network"));
+    }
+
+    #[tokio::test]
+    async fn paginates_the_same_origin_and_finds_the_digest_in_the_second_manifest() {
+        let (name, checksum) = cua_files();
+        let later = json!([fixture("v1.32.0", &[&name, &checksum])]).to_string();
+        let digest = sha256_hex(b"verified");
+        let (url, server) = responses(vec![
+            (206, json!([fixture("v1.33.0", &[])]).to_string()),
+            (200, later),
+            (200, format!("{digest}  another-tool")),
+            (200, format!("{digest}  tool")),
+            (200, "verified".into()),
+        ]);
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(RELEASE_CHECK_TIMEOUT)
+            .build()
+            .unwrap();
+        let release = fetch(&client, &url, "dcc-cua", "dcc-mcp/dcc-cua", false)
+            .await
+            .unwrap();
+        assert_eq!(release.version, "1.32.0");
+        assert!(release.pending.unwrap().contains("1.33.0"));
+        let sources = ["SHA256SUMS".to_owned(), "checksums.txt".to_owned()];
+        assert_eq!(
+            download_from(&client, &url, &sources, "tool")
+                .await
+                .unwrap()
+                .0,
+            b"verified"
+        );
+        server.join().unwrap();
     }
 
     #[tokio::test]
@@ -280,7 +358,8 @@ mod tests {
             .timeout(RELEASE_CHECK_TIMEOUT)
             .build()
             .unwrap();
-        let attempt = || download_from(&client, &url, "tool.sha256", "tool");
+        let sources = ["tool.sha256".to_owned()];
+        let attempt = || download_from(&client, &url, &sources, "tool");
         assert!(attempt().await.unwrap_err().contains("Checksum download"));
         assert!(attempt().await.unwrap_err().contains("Package download"));
         assert!(attempt().await.unwrap_err().contains("SHA-256 mismatch"));

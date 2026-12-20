@@ -244,6 +244,7 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
       });
 
       const upgradedIds: string[] = [];
+      const restartNames: string[] = [];
       const failedIds: string[] = [];
       const desktopTriggered = false;
       let desktopRequiresRestartConfirm = false;
@@ -279,6 +280,7 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
               failedIds.push(item.id);
             } else {
               upgradedIds.push(item.id);
+              if (res.restart_required && !res.restarted) restartNames.push(item.name);
             }
           } catch {
             // Only simulate completion in an explicitly flagged local preview harness;
@@ -321,14 +323,12 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
           }));
         }
 
-        const summary =
-          failedIds.length > 0
-            ? `已完成 ${upgradedIds.length} 项热更新，${failedIds.length} 项更新未完成，请前往设置页查看`
-            : desktopRequiresRestartConfirm
-              ? nonDesktopItems.length > 0
-                ? `已完成 ${upgradedIds.length} 项零中断生态热更新；DCC Buddy 客户端更新需要重启生效，请在左下角更新卡片确认安装`
-                : 'DCC Buddy 客户端更新需要重启并结束当前会话，请在弹窗或左下角更新卡片确认安装'
-              : `已完成 ${upgradedIds.length} 项零中断生态热更新`;
+        const summary = [
+          upgradedIds.length && `已安装 ${upgradedIds.length} 项更新`,
+          restartNames.length && `请重启 ${restartNames.join('、')} 并核对运行版本`,
+          failedIds.length && `${failedIds.length} 项更新未完成，请前往设置查看`,
+          desktopRequiresRestartConfirm && '安装 DCC Buddy 更新会重启客户端并结束当前会话，请在更新卡片确认',
+        ].filter(Boolean).join('。');
 
         return {
           upgradedIds,

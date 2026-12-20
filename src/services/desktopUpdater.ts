@@ -367,10 +367,10 @@ export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => 
   },
 
   checkForUpdate: async (options) => {
-    const { channel, phase, autoCheckEnabled } = get();
     const background = options?.silentAutoInstall === true;
+    if (background && !testInvokeOverride && isTauriShell()) await consumePostUpdateHandoff();
     if (background && restartUnconfirmed) return;
-    if (!background) restartUnconfirmed = false;
+    const { channel, phase, autoCheckEnabled } = get();
     if ((background && !autoCheckEnabled) || phase === 'downloading' || phase === 'installing') return;
     if (!testInvokeOverride && !isTauriShell()) {
       set({ ...emptyRelease, phase: 'web-mode', lastCheckedAt: new Date().toISOString(), errorMessage: null });
@@ -477,8 +477,10 @@ async function installCheckedUpdate(restartAfterInstall: boolean, stillAllowed =
     if (!receipt?.installed || receipt.version !== availableVersion) {
       throw new Error('The installer did not confirm the selected version. Check for updates again.');
     }
+    restartUnconfirmed = false;
     setState({ phase: 'ready', percent: 100 });
   } catch (cause) {
+    restartUnconfirmed = true;
     setState({ phase: 'error', errorMessage: cause instanceof Error ? cause.message : String(cause) });
   }
 }
@@ -548,7 +550,13 @@ export interface PostUpdateHandoff {
  * restart so the newly launched desktop client can trigger an immediate Gateway,
  * CueMesh, and live DCC instance reconnect burst.
  */
-export async function consumePostUpdateHandoff(): Promise<PostUpdateHandoff | null> {
+let startupHandoff: Promise<PostUpdateHandoff | null> | undefined;
+export function consumePostUpdateHandoff(): Promise<PostUpdateHandoff | null> {
+  if (testInvokeOverride) return readStartupHandoff();
+  return startupHandoff ??= readStartupHandoff();
+}
+
+async function readStartupHandoff(): Promise<PostUpdateHandoff | null> {
   if (!testInvokeOverride && !isTauriShell()) return null;
   try {
     const result = await invokeTauri<PostUpdateHandoff | null>('consume_post_update_handoff');
@@ -564,6 +572,10 @@ export async function consumePostUpdateHandoff(): Promise<PostUpdateHandoff | nu
     }
     return result && result.toVersion ? result : null;
   } catch {
+    restartUnconfirmed = true;
+    useDesktopUpdaterStore.setState({
+      phase: 'error', errorMessage: 'Could not verify the last update. Check for updates manually.',
+    });
     return null;
   }
 }

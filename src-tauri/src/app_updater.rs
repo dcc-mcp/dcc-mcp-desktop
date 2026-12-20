@@ -142,13 +142,13 @@ fn update_handoff_path() -> PathBuf {
         .join("update-handoff.json")
 }
 
-fn write_update_handoff_marker(from_version: &str, to_version: &str) {
-    let path = update_handoff_path();
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
+fn write_update_handoff_marker(
+    path: &std::path::Path,
+    from_version: &str,
+    to_version: &str,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
     }
     let updated_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -159,32 +159,41 @@ fn write_update_handoff_marker(from_version: &str, to_version: &str) {
         to_version: to_version.to_string(),
         updated_at_ms,
     };
-    let Ok(bytes) = serde_json::to_vec(&payload) else {
-        return;
-    };
+    let bytes = serde_json::to_vec(&payload)?;
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
 }
 
-fn remove_update_handoff_marker() {
-    let _ = std::fs::remove_file(update_handoff_path());
-}
-
-/// Consume and delete the one-shot post-update handoff marker so the newly launched
-/// client triggers an immediate Gateway + DCC instance + CueMesh reconnect sweep.
-/// Return a failed restart to the originating build as well. The frontend
-/// surfaces it without treating the marker as proof of installation.
+/// Preserve the unresolved outcome across crashes and repeated launches of
+/// the old binary. Only the installed target consumes the one-shot handoff.
 #[tauri::command]
-pub fn consume_post_update_handoff(app: AppHandle<Wry>) -> Option<PostUpdateHandoff> {
-    let path = update_handoff_path();
-    let raw = std::fs::read(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
-    let handoff = serde_json::from_slice::<PostUpdateHandoff>(&raw).ok()?;
-    let running_version = app.package_info().version.to_string();
-    (handoff.to_version == running_version || handoff.from_version == running_version)
-        .then_some(handoff)
+pub fn consume_post_update_handoff(
+    app: AppHandle<Wry>,
+) -> Result<Option<PostUpdateHandoff>, String> {
+    read_update_handoff(
+        &update_handoff_path(),
+        &app.package_info().version.to_string(),
+    )
+    .map_err(|_| "Could not verify the last update. Check for updates manually.".into())
+}
+
+fn read_update_handoff(
+    path: &std::path::Path,
+    running_version: &str,
+) -> std::io::Result<Option<PostUpdateHandoff>> {
+    let raw = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let handoff = serde_json::from_slice::<PostUpdateHandoff>(&raw)?;
+    if handoff.to_version == running_version {
+        let _ = std::fs::remove_file(path);
+        Ok(Some(handoff))
+    } else {
+        Ok((handoff.from_version == running_version).then_some(handoff))
+    }
 }
 
 /// On Windows, neither WiX MSI (`/passive`) nor all NSIS passive upgrade paths
@@ -533,7 +542,10 @@ pub async fn install_desktop_app_update(
     // Persist a post-update handoff marker so the relaunched client immediately
     // re-syncs Gateway, CueMesh, and already-running DCC instances.
     let current_version = app.package_info().version.to_string();
-    write_update_handoff_marker(&current_version, &target_version);
+    write_update_handoff_marker(&update_handoff_path(), &current_version, &target_version)
+        .map_err(|_| {
+            "Cannot save update progress. Check disk space and permissions, then retry.".to_owned()
+        })?;
 
     // On Windows, arm a detached relaunch watchdog before tearing down and invoking
     // the OS installer so both NSIS passive and WiX MSI upgrades reliably reopen the app.
@@ -552,7 +564,6 @@ pub async fn install_desktop_app_update(
     shutdown_managed_subsystems(&app);
 
     if let Err(err) = update.install(verified_bytes) {
-        remove_update_handoff_marker();
         return Err(format!("Failed to apply verified update: {err}"));
     }
 
@@ -597,6 +608,30 @@ pub fn prepare_for_desktop_update(app: AppHandle<Wry>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn unconfirmed_handoff_survives_until_the_new_binary_starts() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("handoff.json");
+        assert!(read_update_handoff(&path, "1.0.0").unwrap().is_none());
+        std::fs::write(&path, b"{").unwrap();
+        assert!(read_update_handoff(&path, "1.0.0").is_err());
+        assert!(write_update_handoff_marker(&path.join("blocked"), "1.0.0", "2.0.0").is_err());
+        write_update_handoff_marker(&path, "1.0.0", "2.0.0").unwrap();
+        let marker = read_update_handoff(&path, "1.0.0").unwrap().unwrap();
+        assert_eq!(marker.to_version, "2.0.0");
+        for _ in 0..2 {
+            assert_eq!(
+                read_update_handoff(&path, "1.0.0").unwrap().unwrap(),
+                marker
+            );
+        }
+        assert!(read_update_handoff(&path, "0.9.0").unwrap().is_none());
+        assert_eq!(
+            read_update_handoff(&path, "2.0.0").unwrap().unwrap(),
+            marker
+        );
+        assert!(!path.exists());
+    }
     #[cfg(windows)]
     #[test]
     fn relaunch_waits_for_the_selected_version_without_launching_a_real_app() {

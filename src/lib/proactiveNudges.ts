@@ -1,6 +1,11 @@
 import { DCC_ECOSYSTEM_CATALOG, normalizeDccKey } from '../components/DccBrandLogo';
 import { isProactiveTurn } from './autonomy';
-import { isNewerSemver, normalizeEcosystemComponentId, resolveHotUpdateTier } from '../api/ecosystemClient';
+import {
+  isNewerSemver,
+  normalizeEcosystemComponentId,
+  normalizeSemver,
+  resolveHotUpdateTier,
+} from '../api/ecosystemClient';
 import type { DetectedDcc } from '../types/dcc';
 import type { EcosystemComponentCard, EcosystemHotUpdateTier } from '../types/ecosystem';
 import type {
@@ -300,6 +305,8 @@ export function evaluateUpdateNotice(
       // Only the native updater can confirm a release for this platform.
       if (id === 'dcc-mcp-desktop' || pushed.tier === 'desktop_client' || checked.has(id) || itemMap.has(id)) continue;
       const local = input.ecosystemComponents.find((entry) => normalizeEcosystemComponentId(entry.id) === id);
+      if (local?.check_error || (local?.restart_required &&
+          local.installed_version === normalizeSemver(pushed.latestVersion))) continue;
       const currentVersion = local?.installed_version || pushed.currentVersion;
       if (!pushed.latestVersion || pushed.latestVersion === currentVersion) continue;
       if (currentVersion && !isNewerSemver(currentVersion, pushed.latestVersion)) continue;
