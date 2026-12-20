@@ -877,8 +877,8 @@ export function WorkTrackersAndInboxView({ collaboration = false }: { collaborat
     setSyncPreview(null);
   };
   const openSources = () => {
-    setCustomizeSection('runtimes');
-    useGuidanceStore.getState().requestSettingsTab('runtimes');
+    setCustomizeSection('mcp');
+    useGuidanceStore.getState().requestSettingsTab('mcp');
     setRailView('settings');
   };
 

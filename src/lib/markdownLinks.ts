@@ -169,3 +169,14 @@ export function extractComposerHyperlinks(
   }
   return out;
 }
+
+/**
+ * Return a friendly preview only for a draft that is exactly one URL. Mixed
+ * prose and multi-link drafts stay in the real textarea so editing, selection,
+ * and IME composition never compete with a generated visual layer.
+ */
+export function extractStandaloneComposerHyperlink(text: string): DetectedComposerLink | null {
+  const trimmed = text.trim();
+  const links = extractComposerHyperlinks(trimmed, 2);
+  return links.length === 1 && links[0]?.url === trimmed ? links[0] : null;
+}

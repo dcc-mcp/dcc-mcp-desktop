@@ -15,6 +15,7 @@ interface Recording {
 export function useComposerDictation(instanceHint: string) {
   const current = useRef<Recording | null>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   function release(record: Recording, unmount = false) {
     if (current.current !== record) return;
@@ -56,6 +57,7 @@ export function useComposerDictation(instanceHint: string) {
   async function toggle() {
     if (current.current && !current.current.finishing) return finish(current.current);
     cancel();
+    setError(null);
     const { activeThreadId, activeAgentId, composerText, composerRevision, voiceEngine, locale, openAiApiKey, threads } =
       useWorkbenchStore.getState();
     const sessionId = threads.find((thread) => thread.id === activeThreadId)?.cuemeshSessionId;
@@ -93,12 +95,18 @@ export function useComposerDictation(instanceHint: string) {
     try {
       record.session = await startVoiceDictation({
         engine: voiceEngine, locale, openAiApiKey, instanceHint, signal: record.controller.signal,
+        onStatus: (message) => {
+          if (/unavailable|error|无法|不可用|no recognizer|no audio|permission/i.test(message)) {
+            setError(message);
+          }
+        },
         onPartial: (text) => {
           if (current.current === record) setPreview(appendTranscript(composerText, text));
         },
         onFinal,
       });
     } catch {
+      setError('语音转文字不可用，请检查麦克风权限或在设置中配置语音引擎。');
       release(record);
     }
   }
@@ -113,5 +121,5 @@ export function useComposerDictation(instanceHint: string) {
     return true;
   }
 
-  return { preview, cancel, toggle, readyToSubmit };
+  return { preview, error, cancel, toggle, readyToSubmit };
 }

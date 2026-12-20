@@ -12,12 +12,10 @@ import {
   Copy,
   Download,
   ExternalLink,
-  FolderLock,
   FolderOpen,
   Globe,
   HardDrive,
   History,
-  KeyRound,
   LayoutTemplate,
   MessageSquareShare,
   MonitorCog,
@@ -71,7 +69,6 @@ import { VoiceModelsConfigCard } from './VoiceModelsConfigCard';
 import { LocalVoiceSetupCard } from './LocalVoiceSetupCard';
 import { WorkspaceModeSettingsCard } from './WorkspaceModeSettingsCard';
 import { HeadlessServiceHubCard } from './HeadlessServiceHubCard';
-import { CustomRuntimesPanel } from './CustomRuntimesPanel';
 import { StudioDiscoveryAndDeployCard } from './StudioDiscoveryAndDeployCard';
 
 const ComputerControlPage = lazy(() =>
@@ -94,9 +91,6 @@ const ExternalSessionsSettingsPage = lazy(() =>
 const OrchestrationSettingsPage = lazy(() =>
   import('./OrchestrationSettingsPage').then((m) => ({ default: m.OrchestrationSettingsPage })),
 );
-const AiAccountsSettingsPage = lazy(() =>
-  import('./AiAccountsSettingsPage').then((m) => ({ default: m.AiAccountsSettingsPage })),
-);
 const MobileEmulatorSettingsPage = lazy(() =>
   import('./MobileEmulatorSettingsPage').then((m) => ({ default: m.MobileEmulatorSettingsPage })),
 );
@@ -114,11 +108,9 @@ export type CodexSettingsTabId =
   | 'language'
   | 'voice'
   | 'external-sessions'
-  | 'accounts'
   | 'orchestration'
   | 'mobile'
   | 'channels'
-  | 'runtimes'
   | 'mcp'
   | 'computer'
   | 'browser'
@@ -194,17 +186,9 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
     ],
   },
   {
-    id: 'ai',
-    title: 'AI 能力',
+    id: 'capabilities',
+    title: 'DCC 能力',
     items: [
-      {
-        id: 'accounts',
-        label: 'AI 提供商账户',
-        desc: '自动识别 Windows 与 WSL 本地 AI 账户状态、配额进度与自动切换策略',
-        keywords: 'ai accounts provider quota wsl windows codex claude antigravity cuemesh grok deepseek',
-        icon: KeyRound,
-        badge: 'NEW',
-      },
       {
         id: 'orchestration',
         label: '多智能体编排',
@@ -212,13 +196,6 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         keywords: 'orchestration cuemesh cli subagent worktree handoff nesting workers skill stub',
         icon: Workflow,
         badge: 'NEW',
-      },
-      {
-        id: 'runtimes',
-        label: '自定义运行时',
-        desc: '私有本地运行时注册中心、动态端口探活、双向 MCP 握手与追踪器接入',
-        keywords: 'custom runtime local codex desktop cli tracker fpt kitsu ayon multica handshake yaml',
-        icon: FolderLock,
       },
       {
         id: 'mcp',
@@ -355,6 +332,7 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
     setBotDrawerAgentId,
     setCustomizeSection,
     setRailView,
+    openMagpieTab,
     openStandalonePet,
   } = useWorkbenchStore();
 
@@ -571,11 +549,9 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
       <main className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden bg-[var(--dcc-canvas)] px-5 py-6 sm:px-9 sm:py-8">
         <div
           className={`mx-auto space-y-5 pb-12 ${
-            activeTab === 'runtimes'
-              ? 'max-w-[1080px]'
-              : activeTab === 'usage'
-                ? 'max-w-[980px]'
-                : 'max-w-[740px]'
+            activeTab === 'usage'
+              ? 'max-w-[980px]'
+              : 'max-w-[740px]'
           }`}
         >
           <header className="border-b border-[var(--dcc-divider)] pb-4">
@@ -941,8 +917,6 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
             </div>
           )}
 
-          {activeTab === 'runtimes' && <CustomRuntimesPanel />}
-
           {activeTab === 'mcp' && (
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-[15px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-4">
@@ -967,14 +941,8 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
               </div>
               <DccMcpBindingCard />
               <StudioDiscoveryAndDeployCard />
-              <MagpieMcpCard />
+              <MagpieMcpCard onOpenMagpie={openMagpieTab} />
             </div>
-          )}
-
-          {activeTab === 'accounts' && (
-            <Suspense fallback={<div className="text-[12px] text-[var(--dcc-muted)]">加载中…</div>}>
-              <AiAccountsSettingsPage />
-            </Suspense>
           )}
 
           {activeTab === 'orchestration' && (

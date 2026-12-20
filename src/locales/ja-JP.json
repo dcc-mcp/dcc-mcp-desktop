@@ -313,6 +313,9 @@
     "startFreshTooltip": "新規コンテキスト — 上の履歴を残したままエンジンセッションをリセット (Ctrl+Shift+K)",
     "startFreshDivider": "新しいコンテキスト · これ以前の履歴は上に残ります",
     "failure": {
+      "notReady": "会話の準備ができていません。会話を開き直してから送信してください。",
+      "inputRejectedTitle": "メッセージを受け付けられませんでした",
+      "inputRejectedHint": "モデルと添付ファイルを確認してから再度送信してください。拒否された項目は技術詳細で確認できます。",
       "retryBtn": "再試行",
       "detailsToggle": "技術的な詳細",
       "reconciliationTitle": "前のターンが完了前に中断されました",
@@ -338,6 +341,9 @@
     "memory": "メモリ"
   },
   "composer": {
+    "modelPending": "モデルの切り替えが完了するまでお待ちください。",
+    "modelChangeFailed": "モデルを切り替えられませんでした。送信前に選択を確認してください。",
+    "modelUnavailable": "確認済みのモデルがありません。下書きを保持しました。送信前にモデルを選択してください。",
     "chatUnsupported": "このアシスタントはチャットに対応していません。チャット対応のアシスタントを選択してください。",
     "send": "送信",
     "newline": "改行",

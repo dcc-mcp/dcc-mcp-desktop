@@ -7,7 +7,7 @@ import '../../../i18n';
 import { WorkTrackersAndInboxView } from '../WorkTrackersAndInboxView';
 
 const controls = vi.hoisted(() => ({
-  setRailView: vi.fn(), setCustomizeSection: vi.fn(), requestSettingsTab: vi.fn(),
+  setRailView: vi.fn(), openSessionTab: vi.fn(), setCustomizeSection: vi.fn(), requestSettingsTab: vi.fn(),
   composerText: 'Existing notes', setComposerText:vi.fn(),
   showToast: vi.fn(), threads: [], cuemeshAgents: [], leadAgentId: 'lead',
 }));
@@ -87,7 +87,7 @@ it('routes the desktop sidebar through the shared tracker and returns without re
   expect(controls.setRailView).toHaveBeenCalledWith('home');
   expect(controls.setComposerText).not.toHaveBeenCalled();
   act(() => tracker().onOpenSources());
-  expect(controls.requestSettingsTab).toHaveBeenCalledWith('runtimes');
+  expect(controls.requestSettingsTab).toHaveBeenCalledWith('mcp');
 });
 
 it('clears stale selections and scopes related records when changing sources', async () => {
@@ -124,4 +124,23 @@ it('keeps embedded navigation and the existing default list', async () => {
   expect(find('collaboration-sidebar')).toHaveLength(0);
   expect(tracker().activeTab).toBe('list');
   expect(tracker().className).toBe('flex-1');
+});
+
+it('opens the chosen collaboration binding with its original parent, agent and role', async () => {
+  const bindings = ['reviewer', 'worker'].map((role, i) => ({
+    session_id: 'child-' + i, parent_session_id: 'parent-' + i, agent_id: 'agent-' + i,
+    label: 'same label', state: 'active', relation: 'subagent', role,
+  }));
+  client.listIssues.mockResolvedValue({ items: [{ ...item, bound_sessions: bindings }] });
+  await mount();
+  const sessions = tracker().items[0].boundSessions;
+  expect(sessions).toHaveLength(2);
+  for (const i of [1, 0]) {
+    act(() => tracker().onOpenSession(sessions[i]));
+    expect(controls.openSessionTab).toHaveBeenLastCalledWith({
+      sessionId: bindings[i].session_id, parentSessionId: bindings[i].parent_session_id,
+      agentId: bindings[i].agent_id, role: bindings[i].role, label: 'same label',
+    });
+  }
+  expect(controls.setComposerText).not.toHaveBeenCalled();
 });

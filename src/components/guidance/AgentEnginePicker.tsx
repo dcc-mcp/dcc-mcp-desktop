@@ -138,8 +138,8 @@ export function AgentEnginePicker({
                   active
                     ? 'bg-[var(--dcc-active)] ring-1 ring-[var(--dcc-border-strong)]'
                     : 'hover:bg-[var(--dcc-hover)]'
-                } ${installed ? '' : 'opacity-45'}`}
-                style={{ color: installed ? entry.accentColor : 'var(--dcc-muted)' }}
+                }`}
+                style={{ color: installed ? entry.accentColor : 'var(--dcc-secondary)' }}
               >
                 {entry.short}
               </button>

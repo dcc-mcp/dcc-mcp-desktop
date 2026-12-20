@@ -53,6 +53,23 @@
   }
 }
 
+/* The pin owns its column even when the status glyph is showing. Touch
+   users need both controls without hovering first. */
+@media (hover: hover) and (pointer: fine) {
+  .dcc-history-row .dcc-history-status {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    width: 2rem;
+  }
+
+  .dcc-history-row:not(:hover, :has(button:focus-visible)) .dcc-history-pin,
+  .dcc-history-row:is(:hover, :has(button:focus-visible)) .dcc-history-status {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
 .dcc-history-scroll .dcc-history-item {
   color: var(--dcc-secondary);
   background: transparent;
@@ -60,7 +77,7 @@
 }
 
 .dcc-history-scroll .dcc-history-item:hover,
-.dcc-history-row:has(button:focus-visible) .dcc-history-item {
+.dcc-history-row:has(button:focus-visible) {
   color: var(--dcc-text);
   background: var(--dcc-hover);
 }
