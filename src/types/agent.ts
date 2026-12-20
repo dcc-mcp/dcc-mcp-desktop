@@ -12,6 +12,8 @@ export interface DetectedAgent {
   supported_ingress: IngressMode[];
   supported_transports?: AgentTransport[];
   executable?: string | null;
+  preferred_executable?: string | null;
+  managed_executable?: string | null;
   default_args?: string[];
   detected_from?: string[];
   provider_count?: number | null;

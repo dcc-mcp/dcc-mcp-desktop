@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { DCC_ECOSYSTEM_CATALOG, DccBrandLogo } from '../DccBrandLogo';
 import DccMcpBrand from '../DccMcpBrand';
+import { AgentInstallPanelHost } from './AgentInstallPanelHost';
 import { AssistantSetup } from './AssistantSetup';
 import { WORKSPACE_MODE_LIST, type WorkspaceModeId } from '../../config/workspaceModes';
 import { getAvailableLocales } from '../../i18n';
@@ -513,6 +514,7 @@ export function OnboardingWizardModal() {
                 </p>
               </div>
 
+              <AgentInstallPanelHost />
               <AssistantSetup />
 
               <div className="space-y-2 pt-1">

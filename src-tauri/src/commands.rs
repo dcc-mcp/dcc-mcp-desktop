@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use tauri::Wry;
 use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
+use crate::agent_install::{AgentInstallPlan, AgentInstallResult};
 use crate::agent_workspace::{self, AgentChatRequest, AgentProfile, AgentSessionManager};
 use crate::provisioner::{agents, dcc_bridges, marketplace};
 use crate::runtime_update::RuntimeUpdateStatus;
@@ -341,9 +342,23 @@ pub async fn call_dcc_tool(
 
 #[tauri::command]
 pub async fn scan_local_agents() -> Result<Vec<agents::DetectedAgent>, String> {
-    tauri::async_runtime::spawn_blocking(agents::scan)
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::agent_install::enrich_detected_agents(agents::scan())
+    })
+    .await
+    .map_err(|error| format!("Local Agent scan task failed to join: {error}"))
+}
+
+#[tauri::command]
+pub fn list_agent_install_plans() -> Vec<AgentInstallPlan> {
+    crate::agent_install::plans()
+}
+
+#[tauri::command]
+pub async fn install_agent_via_vx(agent_id: String) -> Result<AgentInstallResult, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::agent_install::install(&agent_id))
         .await
-        .map_err(|error| format!("Local Agent scan task failed to join: {error}"))
+        .map_err(|error| format!("Agent installation task failed to join: {error}"))
 }
 
 #[tauri::command]

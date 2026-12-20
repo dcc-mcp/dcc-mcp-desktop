@@ -18,6 +18,8 @@ pub struct DetectedAgent {
     pub supported_ingress: Vec<String>,
     pub supported_transports: Vec<String>,
     pub executable: Option<String>,
+    pub preferred_executable: Option<String>,
+    pub managed_executable: Option<String>,
     pub default_args: Vec<String>,
     pub detected_from: Vec<String>,
     pub provider_count: Option<usize>,
@@ -308,6 +310,8 @@ impl AgentCandidate {
                 .map(|value| (*value).to_string())
                 .collect(),
             executable: executable_path.map(|path| path.to_string_lossy().into_owned()),
+            preferred_executable: None,
+            managed_executable: None,
             default_args: self.default_args(),
             detected_from,
             provider_count: None,
@@ -491,6 +495,24 @@ fn config_contains(path: &Path, needle: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn find_command(command: &str) -> Option<PathBuf> {
+    let probe = if cfg!(windows) { "where" } else { "which" };
+    let mut process = std::process::Command::new(probe);
+    process.arg(command);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        process.creation_flags(0x08000000);
+    }
+    let output = process.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .next()
+        .map(|value| PathBuf::from(value.trim()))
+}
 // Mirror CueMesh's WorkBuddy Code aliases without treating the desktop app as a CLI.
 fn discover_command(command: &str) -> (Option<PathBuf>, bool) {
     let explicit = (command == "codebuddy")
