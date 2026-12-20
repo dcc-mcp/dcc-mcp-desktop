@@ -12,7 +12,6 @@ export type AgentInstallResultStatus =
   | 'managed_copy_unverified'
   | 'managed_path_unavailable'
   | 'managed_install_blocked'
-  | 'managed_install_blocked'
   | 'official_only'
   | 'unsupported';
 
