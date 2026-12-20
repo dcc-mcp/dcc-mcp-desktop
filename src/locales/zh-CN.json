@@ -106,6 +106,8 @@
     "earlier": "更早",
     "older": "加载更早的消息",
     "loading": "正在加载历史消息",
+    "stopRequested": "正在等待任务编号，收到后将停止这项任务。",
+    "connectionChanged": "连接已切换，未发送请求。",
     "cancelUnconfirmed": "已停止本地跟踪，服务端未确认取消。"
   },
   "personaStatus": {

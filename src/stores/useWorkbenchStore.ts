@@ -642,6 +642,26 @@ export function resolveAgentDisplayName(state: {
 
 const activeRunControllers = new Map<string, AbortController>();
 const pendingStops = new Set<string>();
+// The composer can show Stop before CueMesh assigns a run ID. Keep each
+// request separate, including two personal turns started in the same tick.
+let nextLocalTurn = 0;
+type PendingTurn = {
+  threadId: string;
+  sessionId: string;
+  submitted: boolean;
+  stopped: boolean;
+};
+const admitting = new Map<string, PendingTurn>();
+
+function withdrawTurn(threadId: string, turnId: string) {
+  useWorkbenchStore.setState(state => ({
+    threads: state.threads.map(thread => thread.id !== threadId ? thread :
+      updateThreadTurns(thread, thread.turns.map(turn => turn.id === turnId
+        ? { ...turn, streaming: false } : turn))),
+  }));
+  settleOraPhase();
+}
+
 const readError = Symbol('watcher read error');
 type ProjectedTurn = ChatTurn & { [readError]?: boolean };
 const hasReadError = (turn: ProjectedTurn) => Boolean(turn[readError]);
@@ -4206,7 +4226,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const sessionId = thread.cuemeshSessionId;
     const agentId = thread.agentId;
 
-    const turnId = `turn_${Date.now()}`;
+    const turnId = `turn_${Date.now()}_${++nextLocalTurn}`;
+    const connection = cuemeshClient.getConnectionRevision();
+    const admission: PendingTurn = { threadId: thread.id, sessionId, submitted: false, stopped: false };
     const startedAtMs = performance.now();
     const turnSpan = startSpan({
       category: 'thread',
@@ -4253,6 +4275,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       timestamp: formatClock(),
     };
 
+    admitting.set(turnId, admission);
     set((s) => ({
       composerText: overrideText || useOwnInputs ? s.composerText : '',
       composerVoiceMeta: overrideText || useOwnInputs ? s.composerVoiceMeta : null,
@@ -4303,6 +4326,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const primaryMentionedDcc = route.kind === 'online' ? route.instance : undefined;
       const targetPid = route.kind === 'online' ? route.pid : undefined;
 
+      if (admission.stopped) return;
       // 1. Upload any attached reference images to real CueMesh session
       const uploadedImages: { id: string; name: string }[] = [];
       for (const img of images) {
@@ -4315,6 +4339,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               base64Data: img.base64Data,
             })
             .catch(() => null);
+          if (admission.stopped) return;
           if (up?.id) uploadedImages.push({ id: up.id, name: img.name });
         }
       }
@@ -4365,6 +4390,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             offlineTargets.push(`${meta.displayName} (app=${meta.dccId})`);
             mentionSummaries.push(`${meta.displayName} (NOT CURRENTLY ONLINE, app=${meta.dccId})`);
             const setupInfo = await cuemeshClient.getDccSetupStatus(meta.dccId).catch(() => null);
+            if (admission.stopped) return;
             if (setupInfo) {
               set((s) => ({
                 dccSetupStatuses: { ...s.dccSetupStatuses, [meta.dccId]: setupInfo },
@@ -4581,6 +4607,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   attrs: sharedAttrs,
                 };
 
+      if (admission.stopped) return;
+      if (cuemeshClient.getConnectionRevision() !== connection) {
+        throw new Error(i18n.t('conversationNav.connectionChanged'));
+      }
+      admission.submitted = true;
       const startCursor = thread.eventCursor;
       const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
       const run = isCanonicalPersonal
@@ -4599,6 +4630,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             context: runContextPayload,
             options: runOptions,
           });
+      admitting.delete(turnId);
+      if (admission.stopped) {
+        // Never infer the owner from the currently selected conversation.
+        // An unverified or stale response cannot authorize a cancel request.
+        const matches = connection === cuemeshClient.getConnectionRevision()
+          && run.session_id === sessionId && (!run.agent_id || run.agent_id === agentId)
+          && typeof run.id === 'string' && /^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,199}$/.test(run.id);
+        if (!matches) {
+          withdrawTurn(admission.threadId, turnId);
+          get().showToast(i18n.t('conversationNav.cancelUnconfirmed'));
+          endSpan(turnSpan.spanId, { status: 'error', meta: { stopUnconfirmed: true } });
+          return;
+        }
+        set(s => ({
+          threads: s.threads.map(t => t.id !== admission.threadId || t.cuemeshSessionId !== sessionId ? t :
+            { ...t, turns: t.turns.map(tr => tr.id === turnId ? { ...tr, runId: run.id } : tr) }),
+        }));
+        await get().cancelLaneRun(run.id);
+        endSpan(turnSpan.spanId, { status: 'ok', meta: { requestedStop: true } });
+        return;
+      }
       void get().refreshActiveLanes();
 
       set((s) => ({
@@ -4822,6 +4874,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
       }
     } catch (err) {
+      if (admission.stopped) {
+        withdrawTurn(admission.threadId, turnId);
+        if (admission.submitted) {
+          get().showToast(i18n.t('conversationNav.cancelUnconfirmed'));
+          endSpan(turnSpan.spanId, { status: 'error', meta: { stopUnconfirmed: true } });
+        }
+        return;
+      }
       endSpan(turnSpan.spanId, {
         status: 'error',
         ttftMs: firstTokenMs,
@@ -4845,13 +4905,28 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ),
       }));
       settleOraPhase();
+    } finally {
+      admitting.delete(turnId);
+      if (admission.stopped && !admission.submitted) {
+        endSpan(turnSpan.spanId, { status: 'ok', meta: { withdrawn: true } });
+      }
     }
   },
 
   cancelActiveRun: async () => {
     const activeThread = get().threads.find((t) => t.id === get().activeThreadId);
-    if (!activeThread?.activeRunId) return;
-    if (shouldSuppressRepeatStop(activeThread.id)) return;
+    if (!activeThread) return;
+    if (!activeThread.activeRunId) {
+      const turn = [...activeThread.turns].reverse().find(t => t.streaming && !t.runId && admitting.has(t.id));
+      const admission = turn && admitting.get(turn.id);
+      if (!turn || !admission || admission.stopped || admission.threadId !== activeThread.id
+          || admission.sessionId !== activeThread.cuemeshSessionId) return;
+      admission.stopped = true;
+      if (admission.submitted) get().showToast(i18n.t('conversationNav.stopRequested'));
+      else withdrawTurn(activeThread.id, turn.id);
+      return;
+    }
+    if (shouldSuppressRepeatStop(activeThread.id, Date.now(), activeThread.activeRunId)) return;
     logTelemetry({
       category: 'thread',
       action: 'thread.run.cancel',

@@ -106,6 +106,8 @@
     "earlier": "Earlier",
     "older": "Load earlier messages",
     "loading": "Loading earlier messages",
+    "stopRequested": "Waiting for the run ID to stop this task.",
+    "connectionChanged": "The connection changed before your request was sent.",
     "cancelUnconfirmed": "Stopped tracking locally. The server has not confirmed cancellation."
   },
   "personaStatus": {
