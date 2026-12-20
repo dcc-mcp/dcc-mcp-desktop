@@ -646,6 +646,8 @@ fn run() {
             commands::delete_agent_profile,
             commands::list_agent_skills,
             commands::run_agent_prompt,
+            commands::respond_agent_permission,
+            commands::cancel_agent_prompt,
             commands::reset_agent_session,
             cuemesh::cuemesh_request,
             cuemesh::cuemesh_discover,

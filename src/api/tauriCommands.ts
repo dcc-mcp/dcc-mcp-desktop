@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AcpPermissionDecision,
   AgentChatResponse,
   AgentProfile,
   AgentSkill,
@@ -133,6 +134,14 @@ export const runAgentPrompt = ({ gatewayUrl, ...request }: {
 }) => invoke<AgentChatResponse>('run_agent_prompt', {
   request: { ...request, gateway_url: gatewayUrl },
 });
+
+export const respondAgentPermission = (
+  requestId: string,
+  decision: AcpPermissionDecision,
+) => invoke<void>('respond_agent_permission', { requestId, decision });
+
+export const cancelAgentPrompt = (profileId: string) =>
+  invoke<boolean>('cancel_agent_prompt', { profileId });
 
 export const resetAgentSession = (profileId: string) =>
   invoke<void>('reset_agent_session', { profileId });
