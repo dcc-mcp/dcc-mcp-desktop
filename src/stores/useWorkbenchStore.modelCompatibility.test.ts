@@ -473,7 +473,7 @@ describe('workbench model/backend compatibility guards', () => {
     expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
   });
 
-  it('does not pass runtimeConfig.backend when materializing a non-wrapper draft thread', async () => {
+  it('passes claude-lead identity backend instead of runtimeConfig.backend when materializing a draft thread', async () => {
     vi.spyOn(cuemeshClient, 'createSession').mockResolvedValue({
       id: 'ses_claude_new',
       agent_id: 'claude-lead',
@@ -500,7 +500,109 @@ describe('workbench model/backend compatibility guards', () => {
 
     await useWorkbenchStore.getState().materializeDraftThread('draft:claude-lead');
 
-    expect(discover).toHaveBeenCalledWith('claude-lead', 'ses_claude_new', undefined);
+    expect(discover).toHaveBeenCalledWith('claude-lead', 'ses_claude_new', 'claude-code');
+  });
+
+  it('does not inherit runtimeConfig.backend for an unrelated non-wrapper draft thread', async () => {
+    vi.spyOn(cuemeshClient, 'createSession').mockResolvedValue({
+      id: 'ses_custom_new',
+      agent_id: 'custom-helper',
+      title: 'New',
+      updated_at: '',
+    } as never);
+    const discover = vi
+      .spyOn(cuemeshClient, 'discoverModelCatalog')
+      .mockResolvedValue(publishedCatalog('default'));
+    useWorkbenchStore.setState({
+      activeThreadId: 'draft:custom-helper',
+      activeAgentId: 'custom-helper',
+      threads: [
+        makeThread({
+          id: 'draft:custom-helper',
+          cuemeshSessionId: '',
+          agentId: 'custom-helper',
+          isDraft: true,
+        }),
+      ],
+      runtimeConfig: { backend: 'codex' } as never,
+      cuemeshRuntimes: [],
+    });
+
+    await useWorkbenchStore.getState().materializeDraftThread('draft:custom-helper');
+
+    expect(discover).toHaveBeenCalledWith('custom-helper', 'ses_custom_new', undefined);
+  });
+
+  it('restores queued prompt via onAborted when personal steer fallback is rejected by dispatchCatalog', async () => {
+    const sendPrompt = vi.spyOn(useWorkbenchStore.getState(), 'sendPrompt').mockResolvedValue();
+    const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    const onAborted = vi.fn();
+    useWorkbenchStore.setState({
+      activeThreadId: 'personal_voxy-lead',
+      activeAgentId: 'voxy-lead',
+      composerText: 'active draft',
+      draftsByThreadId: { 'personal_voxy-lead': 'active draft' },
+      runtimeChangePending: true,
+      threads: [
+        makeThread({
+          id: 'personal_voxy-lead',
+          cuemeshSessionId: 'personal_voxy-lead',
+          running: false,
+          activeRunId: undefined,
+        }),
+      ],
+      activeLanes: [],
+      modelCatalog: publishedCatalog('gpt-6.1-codex'),
+      runtimeConfig: { backend: 'codex' } as never,
+    });
+
+    await useWorkbenchStore.getState().steerActiveTurn('queued steer', 'steer', {
+      targetThreadId: 'personal_voxy-lead',
+      onAborted,
+    });
+
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(onAborted).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelPending'));
+    expect(useWorkbenchStore.getState().composerText).toBe('active draft');
+  });
+
+  it('restores queued prompt via onAborted when non-personal preempt fallback is rejected by dispatchCatalog', async () => {
+    const cancelLane = vi
+      .spyOn(useWorkbenchStore.getState(), 'cancelLaneRun')
+      .mockImplementation(async () => {
+        useWorkbenchStore.setState((s) => ({
+          threads: s.threads.map((t) =>
+            t.id === 'work' ? { ...t, running: false, activeRunId: undefined } : t,
+          ),
+        }));
+      });
+    const sendPrompt = vi.spyOn(useWorkbenchStore.getState(), 'sendPrompt').mockResolvedValue();
+    const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    const onAborted = vi.fn();
+    useWorkbenchStore.setState({
+      activeThreadId: 'work',
+      activeAgentId: 'voxy-lead',
+      composerText: 'active draft',
+      draftsByThreadId: { work: 'active draft' },
+      pendingModelWrite: 'voxy-lead',
+      threads: [makeThread({ running: true, activeRunId: 'run_active' })],
+      modelCatalog: codexIncompatibleCatalog('gpt-6.1-codex'),
+      runtimeConfig: { backend: 'codex' } as never,
+    });
+
+    await useWorkbenchStore.getState().steerActiveTurn('queued preempt', 'preempt', {
+      targetThreadId: 'work',
+      onAborted,
+    });
+
+    expect(cancelLane).toHaveBeenCalledWith('run_active');
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(onAborted).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelPending'));
+    expect(useWorkbenchStore.getState().composerText).toBe('active draft');
   });
 
   it('refreshes cuemeshRuntimes when switching from codex to claude-code so sonnet recovery send succeeds', async () => {
@@ -750,5 +852,40 @@ describe('workbench model/backend compatibility guards', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('blocks sonnet when wrapper runtime protocols are cleared and catalog confirms codex', async () => {
+    const startPersonalRun = vi.spyOn(cuemeshClient, 'startPersonalRun');
+    const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    useWorkbenchStore.setState({
+      activeThreadId: 'personal_voxy-lead',
+      activeAgentId: 'voxy-lead',
+      composerText: 'blocked sonnet',
+      threads: [
+        makeThread({
+          id: 'personal_voxy-lead',
+          cuemeshSessionId: 'personal_voxy-lead',
+          agentId: 'voxy-lead',
+        }),
+      ],
+      cuemeshRuntimes: [],
+      runtimeConfig: undefined,
+      modelCatalog: {
+        ...publishedCatalog('sonnet'),
+        models: [{ value: 'sonnet', label: 'Sonnet' }],
+        preferenceScope: {
+          userId: 'local',
+          endpoint: 'http://127.0.0.1:7474',
+          backend: 'codex',
+          agentId: 'voxy-lead',
+          sessionId: 'personal_voxy-lead',
+        },
+      },
+    });
+
+    await useWorkbenchStore.getState().sendPrompt();
+
+    expect(startPersonalRun).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
   });
 });

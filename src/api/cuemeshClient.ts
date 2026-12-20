@@ -951,20 +951,22 @@ export class CueMeshClient {
     backendOverride?: PersonalAgentBackend,
   ): Promise<SessionModelCatalog> {
     const generation = this.endpointGeneration;
+    const inferredAgentBackend: PersonalAgentBackend | undefined =
+      /codex/i.test(agentId)
+        ? 'codex'
+        : /claude/i.test(agentId)
+          ? 'claude-code'
+          : undefined;
+    const hostBackend = backendOverride ?? inferredAgentBackend;
     const preferenceScope = await this.preferenceScope(agentId, sessionId, backendOverride);
     const remember = (
       catalog: SessionModelCatalog,
       backend = backendOverride as string | undefined,
       catalogBackendMatches = true,
+      catalogBackendConfirmed = false,
     ) => {
       if (generation !== this.endpointGeneration) throw new Error('CueMesh endpoint changed');
-      const inferredBackend =
-        backend ??
-        (/codex/i.test(agentId)
-          ? 'codex'
-          : /claude/i.test(agentId)
-            ? 'claude-code'
-            : undefined);
+      const inferredBackend = backend ?? inferredAgentBackend;
       const modelValues = catalog.models.map((entry) => entry.value);
       const nonDefaultModels = modelValues.filter((value) => value !== 'default');
       const hasCodexCompatibleModel =
@@ -974,7 +976,9 @@ export class CueMeshClient {
         );
       // A Claude-CLI runtime can still expose exclusively Anthropic options while a stale
       // `codex` backend override is passed in; avoid tagging its scope as `codex`.
+      // Never downgrade when native host discovery or Studio Bridge explicitly confirmed `codex`.
       const effectiveBackend =
+        !catalogBackendConfirmed &&
         inferredBackend?.trim().toLowerCase() === 'codex' &&
         !hasCodexCompatibleModel &&
         nonDefaultModels.length > 0 &&
@@ -1069,9 +1073,9 @@ export class CueMeshClient {
 
     // 1. Native Tauri host discovery (reads ~/.codex/config.toml `model_catalog_json` +
     //    `models_cache.json`, ~/.claude/settings.json, and loopback proxy `/models`).
-    const nativeCatalog = await discoverHostModelsNative(backendOverride);
+    const nativeCatalog = await discoverHostModelsNative(hostBackend);
     if (nativeCatalog && Array.isArray(nativeCatalog.models) && nativeCatalog.models.length > 0) {
-      const bk = backendOverride || nativeCatalog.backend || 'codex';
+      const bk = hostBackend || nativeCatalog.backend || 'codex';
       const isCodex = bk === 'codex';
       const preferredDefault =
 
@@ -1100,12 +1104,12 @@ export class CueMeshClient {
         currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
         tiers: ['standard'],
         currentTier: 'standard',
-      }, bk, !nativeCatalog.backend || nativeCatalog.backend === bk);
+      }, bk, !nativeCatalog.backend || nativeCatalog.backend === bk, Boolean(nativeCatalog.backend) && nativeCatalog.backend === bk);
     }
 
     // 1. Query Studio Bridge unified model catalog (reads full ~/.claude/settings.json 70+ models + ~/.codex/models_cache.json + CueMesh run-options)
     try {
-      const qs = backendOverride ? `?backend=${encodeURIComponent(backendOverride)}` : '';
+      const qs = hostBackend ? `?backend=${encodeURIComponent(hostBackend)}` : '';
       const resp = await fetch(`${this.studioBridgeUrl}/api/models/catalog${qs}`);
       if (resp.ok) {
         const payload = (await resp.json()) as {
@@ -1115,7 +1119,8 @@ export class CueMeshClient {
           efforts?: Array<{ value: string; label: string }>;
         };
         if (Array.isArray(payload.models) && payload.models.length > 0) {
-          const isCodex = (backendOverride || payload.backend) === 'codex';
+          const bridgeBackend = hostBackend || payload.backend;
+          const isCodex = bridgeBackend === 'codex';
 
           const preferredDefault =
             (payload.defaultModel &&
@@ -1144,7 +1149,7 @@ export class CueMeshClient {
             currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
             tiers: ['standard'],
             currentTier: 'standard',
-          }, backendOverride || payload.backend, !payload.backend || !backendOverride || payload.backend === backendOverride);
+          }, bridgeBackend, !payload.backend || !hostBackend || payload.backend === hostBackend, Boolean(payload.backend) && (!hostBackend || payload.backend === hostBackend));
         }
       }
     } catch {
@@ -1194,9 +1199,9 @@ export class CueMeshClient {
       models: [{
         value: 'default',
         label:
-          backendOverride === 'codex'
+          hostBackend === 'codex'
             ? 'Auto (Codex)'
-            : backendOverride === 'claude-code'
+            : hostBackend === 'claude-code'
               ? 'Auto (Claude Code)'
               : 'Auto (Runtime unavailable)',
       }],

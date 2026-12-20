@@ -1992,16 +1992,18 @@ function composerForThread(s: WorkbenchState, next: string | null, mode: 'voice'
   return { composerText, composerVoiceMeta, draftsByThreadId, voiceDraftsByThreadId };
 }
 
-/** A new draft must not inherit a session-scoped option or a different agent's model. */
-function wrapperBackendOverride(
+/**
+ * Resolve an agent's backend override for model catalog discovery without
+ * inheriting `runtimeConfig.backend` for non-wrapper agents.
+ */
+function agentBackendOverride(
   state: Pick<WorkbenchState, 'cuemeshRuntimes' | 'runtimeConfig'>,
   agentId: string,
 ): PersonalAgentBackend | undefined {
-  if (!isWrapperAgentId(agentId)) return undefined;
   const resolved = resolveExecutionBackend({
     agentId,
     runtimes: state.cuemeshRuntimes,
-    runtimeConfigBackend: state.runtimeConfig?.backend,
+    runtimeConfigBackend: isWrapperAgentId(agentId) ? state.runtimeConfig?.backend : undefined,
   });
   return resolved === 'codex' || resolved === 'claude-code' ? resolved : undefined;
 }
@@ -2052,7 +2054,7 @@ async function refreshDraftModels(draft: WorkbenchThread, previousAgentId: strin
   const requestId = modelCatalogRequestId + 1;
   write({ modelCatalogRequestId: requestId, modelCatalog: pendingCatalog() });
   const catalog = await cuemeshClient
-    .discoverModelCatalog(draft.agentId, undefined, wrapperBackendOverride(state, draft.agentId))
+    .discoverModelCatalog(draft.agentId, undefined, agentBackendOverride(state, draft.agentId))
     .catch(() => null);
   if (catalog && read().activeThreadId === draft.id && read().modelCatalogRequestId === requestId) {
     write({ modelCatalog: catalog });
@@ -2919,7 +2921,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     ]);
 
     const bootThread = get().threads.find(thread => thread.id === bootThreadId);
-    const bootBackend = bootThread ? wrapperBackendOverride(get(), bootThread.agentId) : undefined;
+    const bootBackend = bootThread ? agentBackendOverride(get(), bootThread.agentId) : undefined;
     if (bootBackend && bootThread?.agentId === 'voxy-lead' && !bootThread.isDraft &&
         get().activeThreadId === bootThreadId && get().modelCatalogRequestId === bootCatalogRevision) {
       const backendCatalogRequestId = get().modelCatalogRequestId + 1;
@@ -3085,7 +3087,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const catalog = await cuemeshClient.discoverModelCatalog(
         agentId,
         existing.cuemeshSessionId,
-        wrapperBackendOverride(get(), agentId),
+        agentBackendOverride(get(), agentId),
       );
       if (get().activeThreadId === existing.id && get().modelCatalogRequestId === catalogRequestId) {
         set({ modelCatalog: catalog });
@@ -3509,7 +3511,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const draftCatalogRequestId = get().modelCatalogRequestId + 1;
         set({ modelCatalogRequestId: draftCatalogRequestId });
         void cuemeshClient
-          .discoverModelCatalog(agentId, sess.id, wrapperBackendOverride(get(), agentId))
+          .discoverModelCatalog(agentId, sess.id, agentBackendOverride(get(), agentId))
           .then((catalog) => {
             if (get().activeThreadId === sess.id && get().modelCatalogRequestId === draftCatalogRequestId) {
               set({ modelCatalog: catalog });
@@ -3749,7 +3751,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const catalog = await cuemeshClient.discoverModelCatalog(
       thread.agentId,
       thread.cuemeshSessionId,
-      wrapperBackendOverride(get(), thread.agentId),
+      agentBackendOverride(get(), thread.agentId),
     );
     if (get().activeThreadId === threadId && get().modelCatalogRequestId === threadCatalogRequestId) {
       set({ modelCatalog: catalog });
@@ -5444,6 +5446,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         restoreOriginatingDraft();
         return;
       }
+      if (!dispatchCatalog(currentState, targetAfterCancel)) {
+        restoreOriginatingDraft();
+        return;
+      }
       await get().sendPrompt(text);
       return;
     }
@@ -5454,6 +5460,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const currentState = get();
       const targetThread = currentState.threads.find((t) => t.id === activeThread.id);
       if (currentState.activeThreadId !== activeThread.id || !targetThread) {
+        restoreOriginatingDraft();
+        return;
+      }
+      if (!dispatchCatalog(currentState, targetThread)) {
         restoreOriginatingDraft();
         return;
       }

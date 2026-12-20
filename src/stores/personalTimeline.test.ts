@@ -4,6 +4,7 @@ import i18n from '../i18n';
 import { cuemeshClient } from '../api/cuemeshClient';
 import * as commands from '../api/workbenchCommands';
 import { parsePersistedMessagesToTurns, useWorkbenchStore as store } from './useWorkbenchStore';
+import { publishedCatalog } from './modelCatalog.fixture';
 import { mergeTimelinePages } from '../lib/personalTimeline';
 import { selectWorkbenchAppearance } from '../components/WorkbenchAvatar';
 
@@ -374,6 +375,7 @@ describe('personal timeline windows', () => {
     store.setState({
       threads: [{ ...thread, running: false, activeRunId: undefined }],
       activeLanes: [parallelLane],
+      modelCatalog: publishedCatalog('default'),
     });
     const steerSpy = vi.spyOn(cuemeshClient, 'steerPersonalRun');
     const cancelSpy = vi.spyOn(cuemeshClient, 'cancelRun');

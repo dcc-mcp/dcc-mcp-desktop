@@ -391,4 +391,70 @@ describe('CueMeshClient model catalog recovery', () => {
     expect(catalog.currentModel).toBe('hy-eval/hy4-flash');
     expect(catalog.currentEffort).toBe('high');
   });
+
+  it('infers claude-code for claude-lead when backendOverride is omitted', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    discoverHostModelsNative.mockResolvedValueOnce({
+      backend: 'claude-code',
+      defaultModel: 'sonnet',
+      models: [{ value: 'sonnet', label: 'Sonnet' }],
+      efforts: [{ value: 'medium', label: 'Medium' }],
+    });
+
+    const nativeCatalog = await client.discoverModelCatalog('claude-lead', 'ses-claude');
+    expect(discoverHostModelsNative).toHaveBeenLastCalledWith('claude-code');
+    expect(nativeCatalog.preferenceScope?.backend).toBe('claude-code');
+
+    discoverHostModelsNative.mockResolvedValueOnce(null);
+    mockFetch.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/models/catalog')) {
+        return jsonResponse({
+          backend: 'claude-code',
+          defaultModel: 'sonnet',
+          models: [{ value: 'sonnet', label: 'Sonnet' }],
+          efforts: [{ value: 'medium', label: 'Medium' }],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch);
+
+    const bridgeCatalog = await client.discoverModelCatalog('claude-lead', 'ses-claude');
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/models/catalog?backend=claude-code'),
+    );
+    expect(bridgeCatalog.preferenceScope?.backend).toBe('claude-code');
+  });
+
+  it('keeps codex scope when native or bridge catalog confirms backend codex with only Anthropic models', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    discoverHostModelsNative.mockResolvedValueOnce({
+      backend: 'codex',
+      defaultModel: 'sonnet',
+      models: [{ value: 'sonnet', label: 'Sonnet' }],
+      efforts: [{ value: 'medium', label: 'Medium' }],
+    });
+
+    const nativeCatalog = await client.discoverModelCatalog('voxy-lead', 'personal_voxy-lead');
+    expect(nativeCatalog.preferenceScope?.backend).toBe('codex');
+    expect(nativeCatalog.currentModel).toBe('sonnet');
+
+    discoverHostModelsNative.mockResolvedValueOnce(null);
+    mockFetch.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/models/catalog')) {
+        return jsonResponse({
+          backend: 'codex',
+          defaultModel: 'sonnet',
+          models: [{ value: 'sonnet', label: 'Sonnet' }],
+          efforts: [{ value: 'medium', label: 'Medium' }],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch);
+
+    const bridgeCatalog = await client.discoverModelCatalog('voxy-lead', 'personal_voxy-lead');
+    expect(bridgeCatalog.preferenceScope?.backend).toBe('codex');
+    expect(bridgeCatalog.currentModel).toBe('sonnet');
+  });
 });
