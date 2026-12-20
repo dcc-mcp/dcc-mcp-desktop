@@ -290,6 +290,18 @@ export interface AttachedFileRef {
   previewContent?: string;
 }
 
+/** A path reported by the native clipboard after an explicit paste action. */
+export interface NativeClipboardFileRef {
+  path: string;
+  name: string;
+  sizeBytes: number;
+}
+
+export interface NativeClipboardReadResult {
+  files: NativeClipboardFileRef[];
+  rejected: string[];
+}
+
 export interface AttachedImageRef {
   id: string;
   name: string;

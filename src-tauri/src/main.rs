@@ -4,6 +4,7 @@ mod agent_workspace;
 mod app_updater;
 mod assay_bridge;
 mod browser_webview;
+mod clipboard;
 mod commands;
 mod computer_control;
 #[cfg(windows)]
@@ -662,6 +663,7 @@ fn run() {
             browser_webview::clear_embedded_browser_data,
             browser_webview::get_browser_auth_status,
             browser_webview::download_browser_url,
+            clipboard::read_clipboard_files,
             dcc_viewport::get_dcc_viewport_stream_url,
             dcc_viewport::list_running_dcc_windows,
             dcc_viewport::capture_dcc_live_frame,

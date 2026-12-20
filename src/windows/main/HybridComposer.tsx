@@ -96,7 +96,8 @@ import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
 import { AudioLines, Crosshair, GitPullRequest, Globe, History, PhoneCall } from 'lucide-react';
-import { extractComposerHyperlinks } from '../../lib/markdownLinks';
+import { extractStandaloneComposerHyperlink } from '../../lib/markdownLinks';
+import { readNativeClipboardFiles } from '../../api/clipboardClient';
 
 /**
  * Skin and font presets.
@@ -257,6 +258,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     setFilePickerOpen,
     attachWorkspaceFile,
     attachNativeFileList,
+    attachNativeFilePaths,
     removePendingFile,
     removePendingImage,
     removePendingFeedRef,
@@ -319,6 +321,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const [modelSearchQuery, setModelSearchQuery] = useState('');
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [acIndex, setAcIndex] = useState(0);
+  const [composerFocused, setComposerFocused] = useState(false);
 
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const plusBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -408,10 +411,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     [queuedPrompts, activeThread?.id],
   );
   const isRunning = Boolean(activeThread?.running);
-  const detectedComposerLinks = useMemo(
-    () => extractComposerHyperlinks(composerText, 3),
+  const standaloneComposerLink = useMemo(
+    () => extractStandaloneComposerHyperlink(composerText),
     [composerText],
   );
+  const showFriendlyComposerLink = Boolean(standaloneComposerLink && !composerFocused);
 
   // Keep the main chat timeline & sidebar synced whenever a live voice reply finishes.
   useEffect(() => {
@@ -1097,13 +1101,67 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   };
 
   const handlePaste = (ev: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = ev.clipboardData?.files;
-    if (files && files.length > 0) {
-      const hasImage = Array.from(files).some((f) => f.type.startsWith('image/'));
-      if (hasImage) {
-        ev.preventDefault();
-        void attachNativeFileList(files);
-      }
+    const clipboard = ev.clipboardData;
+    if (!clipboard) return;
+    const files = Array.from(clipboard.files ?? []);
+    const itemFiles = Array.from(clipboard.items ?? [])
+      .filter((item) => item.kind === 'file')
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+    const fileList = [...files, ...itemFiles].filter(
+      (file, index, all) =>
+        all.findIndex(
+          (candidate) =>
+            candidate.name === file.name &&
+            candidate.size === file.size &&
+            candidate.type === file.type &&
+            candidate.lastModified === file.lastModified,
+        ) === index,
+    );
+    const clipboardText = clipboard.getData('text/plain');
+    const insertText = (text: string) => {
+      if (!text) return;
+      dictation.cancel();
+      const textarea = textareaRef.current;
+      const current = useWorkbenchStore.getState().composerText;
+      const start = textarea?.selectionStart ?? current.length;
+      const end = textarea?.selectionEnd ?? start;
+      const next = `${current.slice(0, start)}${text}${current.slice(end)}`;
+      setComposerText(next);
+      window.requestAnimationFrame(() => {
+        const nextTextarea = textareaRef.current;
+        if (!nextTextarea) return;
+        const caret = start + text.length;
+        nextTextarea.setSelectionRange(caret, caret);
+        nextTextarea.focus({ preventScroll: true });
+      });
+    };
+
+    if (fileList.length > 0) {
+      ev.preventDefault();
+      if (clipboardText) insertText(clipboardText);
+      void attachNativeFileList(fileList);
+      return;
+    }
+
+    // WebView2 can receive a real paste event while omitting CF_HDROP from the
+    // DOM DataTransfer object. Query the native clipboard only during this
+    // explicit paste, then manually insert text so ordinary paste semantics
+    // remain intact while the native result is pending.
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      ev.preventDefault();
+      void readNativeClipboardFiles().then((nativeResult) => {
+        if (nativeResult.files.length > 0) {
+          if (clipboardText) insertText(clipboardText);
+          void attachNativeFilePaths(nativeResult.files);
+          if (nativeResult.rejected.length > 0) showToast(nativeResult.rejected.join('；'));
+          return;
+        }
+        if (nativeResult.rejected.length > 0 && clipboardText.length === 0) {
+          showToast(nativeResult.rejected.join('；'));
+        }
+        insertText(clipboardText);
+      });
     }
   };
 
@@ -1830,7 +1888,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           })()}
 
           {(Boolean(composerVoiceMeta) ||
-            detectedComposerLinks.length > 0 ||
+            showFriendlyComposerLink ||
             pendingImages.length > 0 ||
             pendingFeedRefs.length > 0 ||
             pendingThreadRefs.length > 0 ||
@@ -2064,23 +2122,47 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 </div>
               ))}
 
-              {detectedComposerLinks.map((lnk) => (
-                <button
-                  key={lnk.url}
-                  type="button"
+              {showFriendlyComposerLink && standaloneComposerLink && (
+                <div
                   data-testid="composer-detected-link"
-                  onClick={() => openBrowserTab(lnk.url, lnk.label)}
-                  title={`${lnk.url}\n点击在右侧内置容器中打开`}
-                  className="inline-flex h-[26px] max-w-[260px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                  className="inline-flex h-[28px] max-w-[360px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-2 pr-1.5 text-[11.5px] text-[var(--dcc-text)]"
                 >
-                  {lnk.kind === 'github-pr' || lnk.kind === 'github-issue' ? (
-                    <GitPullRequest size={11.5} className="shrink-0 text-[var(--dcc-pr-ready-fg)]" />
-                  ) : (
-                    <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
-                  )}
-                  <span className="min-w-0 truncate">{lnk.label}</span>
-                </button>
-              ))}
+                  <button
+                    type="button"
+                    onClick={() => openBrowserTab(standaloneComposerLink.url, standaloneComposerLink.label)}
+                    title={`${standaloneComposerLink.url}\n点击在右侧内置容器中打开`}
+                    className="flex min-w-0 items-center gap-1.5 text-left text-[var(--dcc-link)] hover:underline"
+                  >
+                    {standaloneComposerLink.kind === 'github-pr' || standaloneComposerLink.kind === 'github-issue' ? (
+                      <GitPullRequest size={11.5} className="shrink-0 text-[var(--dcc-pr-ready-fg)]" />
+                    ) : (
+                      <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                    )}
+                    <span className="min-w-0 truncate font-medium">{standaloneComposerLink.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="编辑链接"
+                    title="编辑链接"
+                    onClick={() => {
+                      setComposerFocused(true);
+                      window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+                    }}
+                    className="shrink-0 rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  >
+                    <Pencil size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="移除链接"
+                    title="移除链接"
+                    onClick={() => setComposerText('')}
+                    className="shrink-0 rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -2098,12 +2180,23 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
               dictation.cancel();
               setComposerText(ev.target.value);
             }}
+            onFocus={() => setComposerFocused(true)}
+            onBlur={() => {
+              window.setTimeout(() => {
+                if (document.activeElement !== textareaRef.current) setComposerFocused(false);
+              }, 0);
+            }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={chatUnsupported ? undefined : `发消息，输入 @ 引用文件或跨端会话…`}
             style={{ fontWeight: 'var(--dcc-chat-weight, 400)' }}
-            className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0"
+            className={`${showFriendlyComposerLink ? 'sr-only' : ''} max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0`}
           />
+          {dictation.error && !voiceListening && (
+            <p role="status" className="mt-1 text-[11px] leading-[1.45] text-[var(--dcc-failed)]">
+              {dictation.error}。可在设置 → 语音中选择 Web Speech 或配置本地语音运行时。
+            </p>
+          )}
 
           <input
             ref={imageInputRef}
