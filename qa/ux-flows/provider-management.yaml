@@ -1,0 +1,38 @@
+version: 1
+surface: provider-management
+reference: Magpie supplier/agent management page
+information_architecture:
+  management_page:
+    row_structure: [icon, name, version, status, details, default_model, toggle]
+    status_values: [available, authorization_required, updating, unavailable]
+    row_rules:
+      - Name and version remain visible at all widths.
+      - Status uses text plus icon; color alone is not sufficient.
+      - Details is the single place for endpoint, auth, capabilities, and last error.
+      - Default model is shown as a compact value with an explicit change action.
+      - Toggle is disabled while updating or when authorization is required.
+    actions:
+      - available: open details, change default model, enable or disable
+      - authorization_required: show authorize action and preserve current selection
+      - updating: show progress and prevent duplicate update requests
+      - unavailable: show reason, retry, and keep the previous configuration
+  chat_quick_selector:
+    purpose: Fast selection for the current turn only
+    allowed_content: [icon, short_name, availability_status, current_or_default_model]
+    excluded_content: [endpoint_editor, auth_form, update_logs, destructive_actions]
+    handoff: Link to the management page for configuration or authorization.
+  separation:
+    - Chat selection must not mutate provider credentials or global defaults without confirmation.
+    - Management page changes must not silently alter an active chat turn.
+    - Provider status must be shared by both surfaces without duplicating source-of-truth state.
+hard_gates:
+  - Every provider row exposes an accessible name, version, status, and action label.
+  - Authorization-required and unavailable states explain the next action.
+  - Updating state cannot trigger duplicate downloads or toggles.
+  - Quick selection never shows a provider as available when management state is unavailable.
+  - A provider update is not shown as complete until the running version is read back.
+visual_review:
+  - Row columns remain aligned across long names and missing versions.
+  - Status and toggle have stable right-side alignment.
+  - Empty/loading/error states use the same row geometry.
+  - Narrow layout stacks details without hiding status or primary action.

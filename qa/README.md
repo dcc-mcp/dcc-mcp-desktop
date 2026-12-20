@@ -24,3 +24,9 @@ Visual comparison and soft UX review remain separate reports.
 `ux-flows/sidebar-contract.yaml` defines the session-sidebar information architecture: filters,
 priority/unread semantics, state icons, mark-all-read behavior, spacing/type tokens, and narrow
 layout rules. It is a design contract only; it does not change product logic or create a release gate.
+
+## Provider management contract
+
+`ux-flows/provider-management.yaml` uses the Magpie supplier/Agent management page as a visual
+reference. The full management surface owns authorization, updates, details, and defaults; the
+chat quick selector is intentionally a smaller per-turn control and must link back for configuration.
