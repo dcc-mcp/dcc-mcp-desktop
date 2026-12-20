@@ -1169,18 +1169,30 @@ impl Drop for ActiveWgcSession {
     }
 }
 
+#[cfg(any(windows, test))]
+mod mjpeg_client;
+
 #[cfg(windows)]
 fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::time::{Duration, Instant};
 
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    if stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .is_err()
+    {
+        return;
+    }
     let mut req_buf = [0u8; 2048];
     let n = match stream.read(&mut req_buf) {
         Ok(n) if n > 0 => n,
         _ => return,
     };
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
+    let mut stream = mjpeg_client::Client::new(stream);
     let req_text = String::from_utf8_lossy(&req_buf[..n]);
     let first_line = req_text.lines().next().unwrap_or("");
     let path_and_query = first_line.split_whitespace().nth(1).unwrap_or("");
@@ -1227,6 +1239,9 @@ fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
 
     loop {
         let tick_start = Instant::now();
+        if !stream.begin_frame(tick_start) {
+            break;
+        }
         if cached_hwnd.is_none() || last_lookup.elapsed() >= Duration::from_secs(1) {
             cached_hwnd = find_dcc_window(&dcc, preferred_pid, false).map(|f| f.hwnd);
             last_lookup = Instant::now();
