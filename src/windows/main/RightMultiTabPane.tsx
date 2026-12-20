@@ -59,11 +59,7 @@ const LazyRightMarkdownEditorSurface = lazy(() =>
     default: m.RightMarkdownEditorSurface,
   })),
 );
-const LazyDccLiveViewportSurface = lazy(() =>
-  import('../../components/viewport/DccLiveViewportSurface').then((m) => ({
-    default: m.DccLiveViewportSurface,
-  })),
-);
+const LazyScreenWorkspace = lazy(() => import('../../components/viewport/ScreenWorkspace'));
 const LazySubagentSessionSplitSurface = lazy(() =>
   import('../../components/subagents/SubagentSessionSplitSurface').then((m) => ({
     default: m.SubagentSessionSplitSurface,
@@ -127,6 +123,7 @@ export function RightMultiTabPane({
     closeRightTab,
     openFileInRightPane,
     openDccLiveViewportTab,
+    openPrivateDisplayTab,
     openBrowserTab,
     openNewLauncherTab,
     openSlideshowTab,
@@ -383,29 +380,17 @@ export function RightMultiTabPane({
 
           <button
             type="button"
-            data-testid="right-pane-open-live-viewport"
-            onClick={() => {
-              const firstOnline = instances.find((i) => i.online) ?? instances[0];
-              const app = firstOnline?.dccApp || 'maya';
-              const pidMatch = firstOnline?.name?.match(/\bpid\s+(\d+)\b/i);
-              openDccLiveViewportTab(
-                app,
-                firstOnline ? `${firstOnline.name} 实时视口` : 'MAYA 实时视口',
-                pidMatch ? Number(pidMatch[1]) : undefined,
-              );
-            }}
+            data-testid="right-pane-open-screen"
+            onClick={openPrivateDisplayTab}
             className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border px-2 text-[11px] font-medium transition-colors ${
               activeTab?.kind === 'dcc-viewport'
                 ? 'border-[color-mix(in_srgb,var(--dcc-connected)_50%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_14%,transparent)] text-[var(--dcc-connected)]'
                 : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
             }`}
-            title="在侧边栏实时查看并操控在线 DCC 软件视口"
+            title={t('screen.tabTitle', { defaultValue: '屏幕' })}
           >
             <MonitorPlay size={12} />
-            <span>Live 视口</span>
-            {instances.some((i) => i.online) && (
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
-            )}
+            <span>{t('screen.tabTitle', { defaultValue: '屏幕' })}</span>
           </button>
 
           <button
@@ -457,7 +442,7 @@ export function RightMultiTabPane({
       {/* TAB KIND: Non-Invasive Live DCC Window Stream & Local 0ms Magnetic Snap (`dcc-viewport`) */}
       {activeTab.kind === 'dcc-viewport' && (
         <Suspense fallback={<RightPanelLoadingFallback testId="dcc-live-viewport-stage" label="正在加载实时 DCC 视口…" />}>
-          <LazyDccLiveViewportSurface tab={activeTab} />
+          <LazyScreenWorkspace tab={activeTab} />
         </Suspense>
       )}
 

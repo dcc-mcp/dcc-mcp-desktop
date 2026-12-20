@@ -368,18 +368,20 @@ export class CueMeshClient {
   private endpointGeneration = 0;
   private currentPreferenceScopes = new WeakSet<ModelPreferenceScope>();
 
-  private async preferenceScope(
-    agentId: string, sessionId?: string, backend?: string,
-  ): Promise<ModelPreferenceScope | undefined> {
-    if (!agentId) return undefined;
+  private async resolveEndpointAccount(): Promise<{
+    revision: number;
+    origin: string;
+    userId: string;
+  } | null> {
+    const revision = this.endpointGeneration;
     let endpoint: URL;
     try {
       endpoint = new URL(this.baseUrl);
     } catch {
-      return undefined;
+      return null;
     }
     if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
-        endpoint.search || endpoint.hash || endpoint.pathname !== '/') return undefined;
+        endpoint.search || endpoint.hash || endpoint.pathname !== '/') return null;
     const local = ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname);
     let userId: string | null = 'local';
     if (this.bearerToken || !local) {
@@ -388,12 +390,31 @@ export class CueMeshClient {
         .catch(() => null);
       const account = this.preferenceAccount;
       userId = await account;
-      if (!userId || account !== this.preferenceAccount) {
+      if (!userId || account !== this.preferenceAccount || revision !== this.endpointGeneration) {
         if (!userId && account === this.preferenceAccount) this.preferenceAccount = undefined;
-        return undefined;
+        return null;
       }
     }
-    return { agentId, backend, sessionId, userId, endpoint: endpoint.origin };
+    return { revision, origin: endpoint.origin, userId };
+  }
+
+  /** Resolves the canonical endpoint+account pair for private display isolation. */
+  async getDisplayAccountScope(): Promise<{ revision: number; account: string } | null> {
+    const resolved = await this.resolveEndpointAccount();
+    if (!resolved) return null;
+    return {
+      revision: resolved.revision,
+      account: JSON.stringify([resolved.origin, resolved.userId]),
+    };
+  }
+
+  private async preferenceScope(
+    agentId: string, sessionId?: string, backend?: string,
+  ): Promise<ModelPreferenceScope | undefined> {
+    if (!agentId) return undefined;
+    const resolved = await this.resolveEndpointAccount();
+    if (!resolved) return undefined;
+    return { agentId, backend, sessionId, userId: resolved.userId, endpoint: resolved.origin };
   }
 
   isCurrentModelCatalog(

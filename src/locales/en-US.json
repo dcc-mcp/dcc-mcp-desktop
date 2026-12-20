@@ -5,6 +5,48 @@
     "shortLabel": "EN",
     "bcp47": "en-US"
   },
+  "displayMonitor": {
+    "title": "Live monitor",
+    "virtual": "Virtual display",
+    "local": "Local window",
+    "noLocal": "No local DCC application is running",
+    "empty": "Waiting for an authorized isolated task to publish a virtual display.",
+    "noSession": "Waiting for an authorized virtual session.",
+    "select": "Select virtual display",
+    "disconnected": "The task ended or the connection expired.",
+    "unavailable": "The virtual display could not be verified.",
+    "waiting": "Waiting for a verified live frame…",
+    "recording": "Recording",
+    "preview": "{{app}} virtual display",
+    "isolated": "Physical mouse is not used",
+    "readOnly": "View only",
+    "rejected": "No action acknowledgement was received.",
+    "pending": "Waiting for task acknowledgement…",
+    "owners": { "agent": "Assistant controls", "paused": "Assistant paused", "human": "You have control" },
+    "states": {
+      "connecting": "Connecting",
+      "ready": "Ready",
+      "opening": "Opening",
+      "listening": "Listening",
+      "upload": "Uploading",
+      "whisper": "Transcribing",
+      "planning": "Planning",
+      "preview": "Previewing",
+      "dispatch": "Dispatching",
+      "building": "Building",
+      "verified": "Verified result",
+      "cancelled": "Cancelled",
+      "running": "Running",
+      "failed": "Failed",
+      "clarify": "Needs clarification"
+    },
+    "actions": { "pause": "Pause", "take": "Take over", "resume": "Return to assistant", "front": "Front", "side": "Side", "perspective": "Perspective" }
+  },
+  "screen": {
+    "tabTitle": "Screen",
+    "sourceLabel": "Source · {{source}}",
+    "sources": { "virtual": "Virtual display", "local": "Local", "remote": "Remote" }
+  },
   "cueMeshArtifacts": {
     "title": "CueMesh artifacts (MCP)",
     "description": "Copy the current CueMesh configuration for Magpie-compatible artifacts. This does not check the Magpie service or sign-in status.",

@@ -102,7 +102,30 @@ function prepareStorage(): boolean {
 }
 
 const container = document.getElementById('root');
-if (container && prepareStorage()) {
+if (container && resolveWorkbenchEntrySurface() === 'monitor') {
+  void Promise.all([
+    import('./styles/tokens.css'),
+    import('./i18n'),
+    import('react'),
+    import('react-dom/client'),
+    import('./components/RootErrorBoundary'),
+    import('./api/privateDisplay'),
+    import('./components/viewport/PrivateDisplayMonitor'),
+  ]).then(([, , React, ReactDOM, { RootErrorBoundary }, { resolveIsolatedMonitorScope }, { PrivateDisplayMonitor }]) => {
+    const scope = resolveIsolatedMonitorScope(window.location.search);
+    ReactDOM.createRoot(container).render(
+      React.createElement(
+        RootErrorBoundary,
+        { surface: 'monitor' },
+        React.createElement(
+          'main',
+          { className: 'flex h-screen w-screen flex-col overflow-hidden bg-[var(--dcc-canvas)]' },
+          React.createElement(PrivateDisplayMonitor, { scope }),
+        ),
+      ),
+    );
+  });
+} else if (container && prepareStorage()) {
   installTelemetryBridge();
   installUiAuditBridge();
   installAppContractBridge();

@@ -142,14 +142,16 @@ describe('Sandboxed extension panel capability authorization (#91)', () => {
       'MagpieArtifactSurface',
       'StandardBrowserSurface',
       'RightMarkdownEditorSurface',
-      'DccLiveViewportSurface',
+      'ScreenWorkspace',
       'SubagentSessionSplitSurface',
       'MediaPreviewStage',
     ]) {
       expect(rightPaneSrc).not.toMatch(
-        new RegExp(`^import\\s+\\{[^}]*\\b${surface}\\b[^}]*\\}\\s+from`, 'm'),
+        new RegExp(`^import\\s+(?:\\{[^}]*\\b${surface}\\b[^}]*\\}|${surface}\\b|\\*\\s+as\\s+${surface}\\b)[^;]*\\bfrom\\b`, 'm'),
       );
-      expect(rightPaneSrc).toMatch(new RegExp(`lazy\\(\\s*\\(\\)\\s*=>[\\s\\S]*?${surface}`));
+      expect(rightPaneSrc).toMatch(
+        new RegExp(`const\\s+Lazy${surface}\\s*=\\s*lazy\\(\\s*\\(\\)\\s*=>[^;]*?\\b${surface}\\b`),
+      );
     }
 
     const desktopAppPath = path.resolve(import.meta.dirname, '../../windows/main/DesktopApp.tsx');
