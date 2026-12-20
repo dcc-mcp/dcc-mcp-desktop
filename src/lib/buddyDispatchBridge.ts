@@ -1,4 +1,5 @@
 import type { BuddyRole } from '../types/buddy';
+import { exactDccKey } from '../config/dccCatalog';
 import type { VoxySkin } from '../types/workbench';
 import { emitBuddyDaemonEvent } from '../api/tauriCommands';
 import { isTauriRuntime } from '../api/workbenchCommands';
@@ -68,9 +69,13 @@ const DCC_MATCHERS: Array<{ app: string; pattern: RegExp; defaultRole: BuddyRole
   { app: 'unreal', pattern: /\bunreal\b|\bue5?\b|sequencer|chaos|blueprint|level_actor/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
   { app: 'speedtree', pattern: /\bspeedtree\b|\.spm\b|foliage_tree/i, defaultRole: 'model', defaultSkin: 'classic' },
   { app: '3dsmax', pattern: /\b3dsmax\b|\bmaxscript\b/i, defaultRole: 'model', defaultSkin: 'classic' },
-  { app: 'cinema4d', pattern: /\bcinema\s*4d\b|\bc4d\b/i, defaultRole: 'model', defaultSkin: 'classic' },
+  { app: 'c4d', pattern: /\bcinema\s*4d\b|\bc4d\b/i, defaultRole: 'model', defaultSkin: 'classic' },
   { app: 'zbrush', pattern: /\bzbrush\b|zscript/i, defaultRole: 'model', defaultSkin: 'classic' },
-  { app: 'substance', pattern: /\bsubstance\b|painter|designer/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'substance-designer', pattern: /\bsubstance\s*(?:3d\s*)?designer\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'substance-painter', pattern: /\bsubstance\s*(?:3d\s*)?painter\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'gaea', pattern: /\b(?:gaea|gaeaea)\b/i, defaultRole: 'param', defaultSkin: 'chick' },
+  { app: 'marmoset', pattern: /\b(?:marmoset|toolbag)\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
+  { app: 'lumion', pattern: /\blumion\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
   { app: 'nuke', pattern: /\bnuke\b|compositing/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
   { app: 'photoshop', pattern: /\bphotoshop\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
   { app: 'godot', pattern: /\bgodot\b|gdscript/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
@@ -81,13 +86,22 @@ const DCC_MATCHERS: Array<{ app: string; pattern: RegExp; defaultRole: BuddyRole
   { app: 'browser', pattern: /\bbrowser\b|embedded_browser|webpage|webview|navigate_url/i, defaultRole: 'lead', defaultSkin: 'fold' },
 ];
 
+export function activityHost(value?: string | null): string {
+  const key = value?.trim().toLowerCase() || '';
+  return key === 'ue4' ? 'unreal' : exactDccKey(key) ?? key;
+}
+
 export function inferDccAppFromTool(toolName?: string, title?: string, explicitDcc?: string): string | null {
-  if (explicitDcc && explicitDcc.trim()) {
-    const clean = explicitDcc.trim().toLowerCase();
-    if (clean === 'ue' || clean === 'ue5' || clean === 'ue4') return 'unreal';
-    return clean;
-  }
-  const combined = `${toolName || ''} ${title || ''}`;
+  if (explicitDcc?.trim()) return activityHost(explicitDcc);
+  // A tool namespace is stronger evidence than a file or product named in its title.
+  const tool = (toolName ?? '').trim().toLowerCase().replace(/^mcp__/, '').replace(/^dcc_?mcp_+/, '');
+  const prefix = tool.split(/__|[.:/]/, 1)[0];
+  const host = exactDccKey(prefix) ?? exactDccKey(prefix.replaceAll('_', '-'));
+  if (host) return host;
+  const words = tool.replace(/[_.:/-]+/g, ' ');
+  const named = DCC_MATCHERS.find(entry => words.startsWith(entry.app + ' '));
+  if (named) return named.app;
+  const combined = `${toolName || ''} ${title || ''} ${words}`;
   for (const matcher of DCC_MATCHERS) {
     if (matcher.pattern.test(combined)) {
       return matcher.app;
@@ -109,7 +123,7 @@ export function inferRoleAndSkin(
     }
     return { role: 'lead', skin: 'fold', gesture: 'dash' };
   }
-  if (/skin|weight|paint/.test(combined)) {
+  if (/skin|weight|paint(?!er)/.test(combined)) {
     return { role: 'skin', skin: 'fold', gesture: 'tweak' };
   }
   if (/rig|joint|bone|skeleton|ik|fk/.test(combined)) {

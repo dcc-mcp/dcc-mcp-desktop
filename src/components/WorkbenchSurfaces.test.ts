@@ -5,12 +5,14 @@ import { parse } from 'postcss';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
 import * as artifacts from '../api/artifactsClient';
+import { useBuddyStore } from '../stores/useBuddyStore';
 import { useWorkbenchStore } from '../stores/useWorkbenchStore';
 import { MagpieArtifactSurface } from './artifacts/MagpieArtifactSurface';
 import { DccLiveViewportSurface } from './viewport/DccLiveViewportSurface';
 import '../i18n';
 
 const initial = useWorkbenchStore.getState();
+const initialBuddy = useBuddyStore.getState();
 let view: ReturnType<typeof create>;
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -19,10 +21,12 @@ beforeEach(() => {
     innerWidth: 1080, navigator: { userAgent: '' },
   }));
   useWorkbenchStore.setState({ instances: [], runningDccWindows: [], threads: [] });
+  useBuddyStore.setState({ sessions: [] });
 });
 afterEach(() => {
   act(() => view?.unmount());
   useWorkbenchStore.setState(initial, true);
+  useBuddyStore.setState(initialBuddy, true);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -83,4 +87,136 @@ it('recovers a missing live frame without waking a window or changing the pixels
   act(() => image.props.onError());
   expect(retry().props.disabled).not.toBe(true);
   expect(wake).not.toHaveBeenCalled();
+});
+
+it('keeps the agent HUD takeover action disabled without exact DCC-CUA authorization', async () => {
+  const showToast = vi.fn();
+  useWorkbenchStore.setState({
+    showToast,
+    threads: [{
+      id: 'demo', agentId: 'demo', title: 'Demo', cuemeshSessionId: 'local',
+      turns: [{
+        id: 'turn', agentId: 'demo', userText: 'Inspect Demo', fileRefs: [], imageRefs: [],
+        dccRefs: [], skillChips: [], thoughtText: '', thoughtDurationSec: '',
+        steps: [{ id: 'step', text: 'Inspect Demo', status: 'running' }], steeredNotes: [],
+        replyMarkdown: '', streaming: true, timestamp: '',
+      }],
+      eventCursor: 0, updatedAt: '', running: true,
+    }],
+  });
+  vi.spyOn(cuemeshClient, 'getDccLiveFrame').mockResolvedValue({
+    ok: true, dcc: 'demo', pid: 711, liveWindowFound: true, source: 'none',
+    frameUrl: 'data:image/png;base64,AAAA',
+  });
+  vi.spyOn(cuemeshClient, 'getDccLiveStreamUrl').mockReturnValue(null);
+
+  await act(async () => {
+    view = create(h(DccLiveViewportSurface, {
+      tab: { id: 'test', kind: 'dcc-viewport', dccApp: 'demo', dccPid: 711, title: 'Demo', fav: '', favBg: '' },
+    }));
+  });
+
+  const takeover = view.root.findByProps({ 'data-testid': 'viewport-agent-hud-remote-control' });
+  expect(takeover.props.disabled).toBe(true);
+  expect(takeover.children).toContain('接管');
+  await act(async () => takeover.props.onClick());
+  expect(showToast).toHaveBeenCalledWith(expect.stringContaining('DCC-CUA'));
+  expect(takeover.children).toContain('接管');
+});
+
+it('treats skipped running windows as shared hosts when a GUI MCP instance has no PID', async () => {
+  useWorkbenchStore.setState({
+    instances: [{
+      id: 'maya-no-pid', name: 'Maya', dccApp: 'maya', version: '2025',
+      scene: 'scene.ma', protocol: 'mcp', port: '8080', instanceType: 'gui',
+      online: true, nodes: [], loadedSkills: [],
+    }],
+    runningDccWindows: [{ dccApp: 'maya', pid: 410, title: 'Maya 2025', iconic: false }],
+    activeBuddyDispatches: {
+      appOnly: {
+        sessionId: 'local', toolId: 'tool', toolName: 'inspect_scene', toolKind: 'mcp',
+        role: 'rig', dccApp: 'maya', skin: 'fold', gesture: 'run', label: 'Inspect scene',
+        status: 'running', startedAt: 1, updatedAt: 2,
+      },
+    },
+  });
+  vi.spyOn(cuemeshClient, 'getDccLiveFrame').mockResolvedValue({
+    ok: true, dcc: 'maya', pid: 410, liveWindowFound: true, source: 'none',
+    frameUrl: 'data:image/png;base64,AAAA',
+  });
+  vi.spyOn(cuemeshClient, 'getDccLiveStreamUrl').mockReturnValue(null);
+
+  await act(async () => {
+    view = create(h(DccLiveViewportSurface, {
+      tab: { id: 'maya-tab', kind: 'dcc-viewport', dccApp: 'maya', dccPid: 410, title: 'Maya', fav: '', favBg: '' },
+    }));
+  });
+  expect(view.root.findAllByProps({ 'data-testid': 'viewport-buddy-overlay' })).toHaveLength(0);
+
+  act(() => { useWorkbenchStore.setState({ runningDccWindows: [] }); });
+  expect(view.root.findAllByProps({ 'data-testid': 'viewport-buddy-overlay' })).toHaveLength(1);
+});
+
+it('clears stale frame PID and stream URL when switching to an unpinned target', async () => {
+  useWorkbenchStore.setState({
+    runningDccWindows: [
+      { dccApp: 'maya', pid: 410, title: 'Maya A', iconic: false },
+      { dccApp: 'maya', pid: 411, title: 'Maya B', iconic: false },
+    ],
+  });
+  useBuddyStore.setState({
+    sessions: [{
+      session: 'maya-410', role: 'rig', label: 'Rig 410', dcc_type: 'maya',
+      status: 'busy', detail: 'Working', target: { app: 'maya', pid: 410 },
+      spawned_at_ms: 1, updated_at_ms: 2,
+    }],
+  });
+  const src = 'data:image/png;base64,AAAA';
+  let rejectUnpinned!: (err: Error) => void;
+  const capture = vi.spyOn(cuemeshClient, 'getDccLiveFrame')
+    .mockResolvedValueOnce({
+      ok: true, dcc: 'maya', pid: 410, liveWindowFound: true, source: 'none', frameUrl: src,
+    })
+    .mockRejectedValueOnce(new Error('transient'))
+    .mockImplementationOnce(() => new Promise((_, reject) => { rejectUnpinned = reject; }));
+  const streamUrl = vi.spyOn(cuemeshClient, 'getDccLiveStreamUrl').mockReturnValue(null);
+
+  const pinnedTab = {
+    id: 'maya-tab', kind: 'dcc-viewport' as const, dccApp: 'maya', dccPid: 410,
+    title: 'Maya', fav: '', favBg: '',
+  };
+  await act(async () => {
+    view = create(h(DccLiveViewportSurface, { tab: pinnedTab }));
+  });
+  expect(view.root.findAllByProps({ 'data-testid': 'viewport-buddy-overlay' })).toHaveLength(1);
+  expect(view.root.findByProps({ 'data-testid': 'dcc-live-viewport-img' }).props.src).toBe(src);
+  expect(streamUrl).toHaveBeenLastCalledWith('maya', 410, expect.any(Number));
+
+  // Same-target refresh failure must keep the current valid frame and overlay.
+  const pollCallback = vi.mocked(window.setTimeout).mock.calls.at(-1)?.[0] as (() => void) | undefined;
+  expect(pollCallback).toBeTypeOf('function');
+  await act(async () => {
+    pollCallback?.();
+  });
+  expect(capture).toHaveBeenNthCalledWith(2, 'maya', 410, 1080);
+  expect(view.root.findByProps({ 'data-testid': 'dcc-live-viewport-img' }).props.src).toBe(src);
+  expect(view.root.findAllByProps({ 'data-testid': 'viewport-buddy-overlay' })).toHaveLength(1);
+
+  // Switching to dccPid: undefined must immediately drop the previous frame PID while pending.
+  streamUrl.mockClear();
+  await act(async () => {
+    view.update(h(DccLiveViewportSurface, { tab: { ...pinnedTab, dccPid: undefined } }));
+  });
+  expect(capture).toHaveBeenNthCalledWith(3, 'maya', null, 1080);
+  expect(view.root.findAllByProps({ 'data-testid': 'viewport-buddy-overlay' })).toHaveLength(0);
+  expect(view.root.findAllByProps({ 'data-testid': 'dcc-live-viewport-img' })).toHaveLength(0);
+  expect(streamUrl).toHaveBeenLastCalledWith('maya', null, expect.any(Number));
+
+  // A failed unpinned frame request must not resurrect the retired PID.
+  await act(async () => {
+    rejectUnpinned(new Error('offline'));
+  });
+  expect(view.root.findAllByProps({ 'data-testid': 'viewport-buddy-overlay' })).toHaveLength(0);
+  expect(view.root.findAllByProps({ 'data-testid': 'dcc-live-viewport-img' })).toHaveLength(0);
+  expect(streamUrl).not.toHaveBeenCalledWith('maya', 410, expect.any(Number));
 });
