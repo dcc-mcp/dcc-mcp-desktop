@@ -198,6 +198,8 @@ export interface SubagentPendingApproval {
 }
 export interface SubagentChild {
   proposal_id: string; agent_id: string; session_id: string; run_id: string; label: string; status: string | null;
+  /** Local rail projection only. Never use a roster status alone as a stop target. */
+  stopDisabled?: boolean;
   mode?: string; can_continue?: boolean; effective_skill_ids?: string[] | null;
   dcc_read_scope?: DccReadScope | null;
   pending_approvals?: SubagentPendingApproval[] | null;
@@ -454,6 +456,7 @@ export interface Run {
   id: string;
   status: string;
   kind?: string;
+  source?: string;
   session_id?: string | null;
   agent_id?: string | null;
   output?: string;

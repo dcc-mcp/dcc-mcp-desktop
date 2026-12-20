@@ -1,3 +1,4 @@
+import { useAssistantReadiness } from '../../../lib/useAssistantReadiness';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -11,7 +12,6 @@ import {
 } from 'lucide-react';
 import { openExternalUrl } from '../../../api/workbenchCommands';
 import { AGENT_PLATFORM_CATALOG } from '../../../config/platformDownloads';
-import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 
 type AccountLocationMode = 'windows' | 'wsl';
 
@@ -51,28 +51,18 @@ interface ProviderAccountSummary {
   accentColor: string;
   downloadUrl: string;
   connected: boolean;
-  accountCount: number;
+  offerDownload: boolean;
   profileLabel: string;
   quotaUsedPct: number | null;
   quotaLabel: string;
   scopePathHint: string;
-  supportsManagedMultiAccount: boolean;
 }
 
 export function AiAccountsSettingsPage() {
   const { t } = useTranslation();
-  const {
-    cuemeshAgents,
-    cuemeshRuntimes,
-    detectedAgents,
-    runtimeConfig,
-    refreshRuntimeConfig,
-    showToast,
-  } = useWorkbenchStore();
   const [prefs, setPrefs] = useState<AccountPrefs>(() => loadAccountPrefs());
   const [query, setQuery] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>('cuemesh');
-  const [refreshing, setRefreshing] = useState(false);
 
   const updatePrefs = (patch: Partial<AccountPrefs>) => {
     setPrefs((prev) => {
@@ -82,48 +72,17 @@ export function AiAccountsSettingsPage() {
     });
   };
 
+  const { status, refresh, checking } = useAssistantReadiness(true);
   const providers = useMemo<ProviderAccountSummary[]>(() => {
-    const haystack = [
-      ...cuemeshAgents.map((a) => `${a.id} ${a.name} ${a.provider || ''} ${a.type || ''}`),
-      ...cuemeshRuntimes.map((r) => `${r.agent_id} ${r.name || ''} ${r.provider || ''} ${r.type || ''}`),
-      ...detectedAgents.filter((a) => a.installed).map((a) => `${a.id} ${a.display_name}`),
-    ]
-      .join(' ')
-      .toLowerCase();
-
-    const detectedIds = new Set<string>(['cuemesh']);
-    for (const entry of AGENT_PLATFORM_CATALOG) {
-      if (entry.runtimeKeywords.some((kw) => haystack.includes(kw))) {
-        detectedIds.add(entry.id);
-      }
-    }
-
     const isWsl = prefs.location === 'wsl';
     const scopePrefix = isWsl ? '\\\\wsl$\\Ubuntu\\home\\<user>' : '%USERPROFILE%';
 
     return AGENT_PLATFORM_CATALOG.map((p) => {
-      const isCueMesh = p.id === 'cuemesh';
-      const detected = detectedIds.has(p.id);
-      const connected = isCueMesh ? true : detected && !isWsl;
-      const supportsMulti = ['cuemesh', 'codex', 'claude-code', 'antigravity'].includes(p.id);
-
-      let profileLabel = t('guidance.accounts.notSignedIn');
-      let quotaUsedPct: number | null = null;
-      let quotaLabel = t('guidance.accounts.usageUnavailable');
-
-      if (isCueMesh) {
-        profileLabel = runtimeConfig?.agentName
-          ? `${t('guidance.accounts.systemDefault')} (${runtimeConfig.agentName})`
-          : t('guidance.accounts.systemDefault');
-        quotaUsedPct = 24;
-        quotaLabel = t('guidance.accounts.quotaActive', { pct: 24 });
-      } else if (connected) {
-        profileLabel = t('guidance.accounts.systemDefault');
-        quotaUsedPct = p.id === 'codex' ? 42 : p.id === 'antigravity' ? 31 : 18;
-        quotaLabel = t('guidance.accounts.quotaActive', { pct: quotaUsedPct });
-      } else if (isWsl && detected) {
-        profileLabel = t('guidance.accounts.wslNotLinked');
-      }
+      const state = status(p.id);
+      const connected = !isWsl && state === 'available';
+      const profileLabel = isWsl ? t('guidance.accounts.wslNotLinked') : t(`guidance.assistant.${state}`);
+      const quotaUsedPct = null;
+      const quotaLabel = t('guidance.accounts.usageUnavailable');
 
       return {
         id: p.id,
@@ -132,15 +91,14 @@ export function AiAccountsSettingsPage() {
         accentColor: p.accentColor,
         downloadUrl: p.downloadUrl,
         connected,
-        accountCount: connected ? 1 : 0,
+        offerDownload: !isWsl && state === 'missing' && p.id !== 'cuemesh',
         profileLabel,
         quotaUsedPct,
         quotaLabel,
         scopePathHint: `${scopePrefix}\\.${p.id}`,
-        supportsManagedMultiAccount: supportsMulti,
       };
     });
-  }, [cuemeshAgents, cuemeshRuntimes, detectedAgents, prefs.location, runtimeConfig?.agentName, t]);
+  }, [status, prefs.location, t]);
 
   const filteredProviders = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -152,16 +110,6 @@ export function AiAccountsSettingsPage() {
         p.profileLabel.toLowerCase().includes(q),
     );
   }, [providers, query]);
-
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    try {
-      await refreshRuntimeConfig();
-      showToast(t('guidance.accounts.refreshedToast', { env: prefs.location.toUpperCase() }));
-    } finally {
-      setRefreshing(false);
-    }
-  };
 
   return (
     <div className="space-y-4" data-testid="settings-accounts-page">
@@ -262,12 +210,12 @@ export function AiAccountsSettingsPage() {
         </div>
         <button
           type="button"
-          onClick={() => void handleRefresh()}
+          onClick={refresh} disabled={checking}
           title={t('guidance.accounts.refreshBtn')}
           aria-label={t('guidance.accounts.refreshBtn')}
           className="grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-muted)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
         >
-          <RefreshCw size={13.5} className={refreshing ? 'animate-spin' : ''} />
+          <RefreshCw size={13.5} className={checking ? 'animate-spin' : ''} />
         </button>
       </div>
 
@@ -294,11 +242,6 @@ export function AiAccountsSettingsPage() {
                   </span>
                   <span className="truncate text-[13px] font-medium text-[var(--dcc-text)]">
                     {provider.name}
-                  </span>
-                  <span className="shrink-0 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                    {provider.supportsManagedMultiAccount
-                      ? `· ${provider.accountCount}`
-                      : t('guidance.accounts.usageOnly')}
                   </span>
                 </div>
 
@@ -352,7 +295,7 @@ export function AiAccountsSettingsPage() {
                       </div>
                     </div>
 
-                    {!provider.connected && (
+                    {provider.offerDownload && (
                       <button
                         type="button"
                         onClick={() => void openExternalUrl(provider.downloadUrl)}

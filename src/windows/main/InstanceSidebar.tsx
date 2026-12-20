@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { sceneHosts, sceneReadback } from '../../lib/sceneOutliner';
 import { useVirtualWindow } from '../../hooks/useVirtualWindow';
 import {
   ArrowLeft,
@@ -32,7 +34,14 @@ import {
 } from '../../lib/dccTopology';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
-export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDrawer?: boolean } = {}) {
+export function InstanceSidebar({
+  forceGatewayDrawer = false,
+  onReturnToConversation,
+}: {
+  forceGatewayDrawer?: boolean;
+  onReturnToConversation?: () => void;
+} = {}) {
+  const { t } = useTranslation();
   const {
     railView,
     workspaceMode,
@@ -42,7 +51,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     runningDccWindows,
     activeBoundDccId,
     sceneOutlinerDcc,
-    sceneOutlinerObjects,
+    sceneOutlinerObjects: outlinerReadback,
     sceneOutlinerLoading,
     activeSelectedSceneUri,
     selectingSceneUri,
@@ -80,6 +89,15 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
 
   const activeSetupStatus = dccSetupTargetId ? dccSetupStatuses[dccSetupTargetId] : null;
 
+  const returnToConversation = () => {
+    void openDccSetupDrawer(null);
+    if (onReturnToConversation) {
+      onReturnToConversation();
+    } else {
+      setRailView('home');
+    }
+  };
+
   useEffect(() => {
     if (!activeSetupStatus) return;
     setExePathDraft(
@@ -88,8 +106,13 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     const existingCustom = (runtimeConfig?.customDccEndpoints || []).find(
       (ep) => normalizeDccKey(ep.dcc_app) === activeSetupStatus.dccId,
     );
-    setCustomEndpointDraft(existingCustom?.endpoint_url || '');
-  }, [activeSetupStatus?.dccId, activeSetupStatus?.configuredExecutablePath, runtimeConfig]);
+    setCustomEndpointDraft(existingCustom?.endpoint_url || activeSetupStatus.customEndpointUrl || '');
+  }, [
+    activeSetupStatus?.dccId,
+    activeSetupStatus?.configuredExecutablePath,
+    activeSetupStatus?.customEndpointUrl,
+    runtimeConfig,
+  ]);
 
   const installedPlugins = useMemo(
     () => plugins.filter((p) => p.installed),
@@ -114,6 +137,23 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
     }
     return groups;
   }, [dccFilter]);
+
+  const { objects: sceneOutlinerObjects, emptyKey } = useMemo(() => {
+    const target = sceneOutlinerDcc.trim().toLowerCase();
+    const online = instances.filter((inst) => inst.online);
+    if (!online.length) return { objects: [], emptyKey: 'sidebar.noLiveDcc' };
+    const matches = sceneHosts(online, target);
+    if (!target || !matches.length) return { objects: [], emptyKey: 'sidebar.outliner.chooseHost' };
+    // The bridge only identifies the app. A bound instance cannot prove the source.
+    if (matches.length > 1) return { objects: [], emptyKey: 'sidebar.outliner.ambiguous' };
+    if (sceneOutlinerLoading) return { objects: [], emptyKey: 'sidebar.outliner.loading' };
+
+    const objects = sceneReadback(outlinerReadback, target);
+    return {
+      objects,
+      emptyKey: objects.length ? 'sidebar.outliner.noMatches' : 'sidebar.outliner.noReadback',
+    };
+  }, [instances, sceneOutlinerDcc, sceneOutlinerLoading, outlinerReadback]);
 
   const filteredOutlinerObjects = useMemo(() => {
     const q = outlinerQuery.trim().toLowerCase();
@@ -220,19 +260,6 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
               <span>MCP 与网关</span>
             </button>
 
-            <button
-              type="button"
-              data-testid="customize-nav-runtimes"
-              onClick={() => setCustomizeSection('runtimes')}
-              className={`flex w-full items-center gap-2.5 rounded-[8px] px-2.5 py-1.5 text-left text-[13px] transition-colors ${
-                customizeSection === 'runtimes'
-                  ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                  : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-              }`}
-            >
-              <FolderCog size={14.5} />
-              <span>自定义运行时</span>
-            </button>
           </nav>
 
           {/* Installed direct jump list */}
@@ -298,16 +325,15 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
       {/* Header */}
       <div className="flex h-[52px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] px-3.5">
         <div className="flex min-w-0 items-center gap-2">
-          {!forceGatewayDrawer && !effectiveLayout.showIconRail && (
-            <button
-              type="button"
-              onClick={() => setRailView('home')}
-              title="返回主对话"
-              className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            >
-              <ArrowLeft size={14} />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={returnToConversation}
+            title="返回主对话"
+            aria-label="返回主对话"
+            className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dcc-focus-border)]"
+          >
+            <ArrowLeft size={14} />
+          </button>
           <div className="min-w-0">
             <div className="truncate text-[12.5px] font-semibold text-[var(--dcc-text)]">
               DCC-MCP 网关环境
@@ -711,10 +737,15 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
           <section className="space-y-1.5">
             <div className="flex items-center justify-between px-1">
               <span className="text-[11px] font-medium text-[var(--dcc-muted)]">
-                {sceneOutlinerDcc.toUpperCase()} 场景物体 ({sceneOutlinerObjects.length})
+                {sceneOutlinerObjects.length
+                  ? t('sidebar.outliner.objects', {
+                      app: sceneOutlinerDcc.toUpperCase(),
+                      count: sceneOutlinerObjects.length,
+                    })
+                  : t('sidebar.outliner.title')}
               </span>
               <div className="flex items-center gap-1">
-                {instances.slice(0, 5).map((inst) => (
+                {instances.filter((inst) => inst.online).slice(0, 5).map((inst) => (
                   <button
                     key={inst.id}
                     type="button"
@@ -732,6 +763,7 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
                 <button
                   type="button"
                   onClick={() => void refreshSceneOutliner(sceneOutlinerDcc, true)}
+                  disabled={sceneOutlinerLoading || sceneHosts(instances, sceneOutlinerDcc).length !== 1}
                   title="立即刷新当前 DCC 场景最新节点列表 (POST /api/dcc/refresh-scene)"
                   className="ml-0.5 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
@@ -762,8 +794,8 @@ export function InstanceSidebar({ forceGatewayDrawer = false }: { forceGatewayDr
               className="max-h-[228px] space-y-0.5 overflow-y-auto rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 py-1.5"
             >
               {filteredOutlinerObjects.length === 0 ? (
-                <div className="px-2 py-3 text-center text-[11px] text-[var(--dcc-muted)]">
-                  {sceneOutlinerLoading ? '正在同步实时场景节点…' : '当前场景暂无匹配节点'}
+                <div role="status" className="px-2 py-3 text-center text-[11px] text-[var(--dcc-muted)]">
+                  {t(emptyKey, { app: sceneOutlinerDcc.toUpperCase() })}
                 </div>
               ) : (
                 <>

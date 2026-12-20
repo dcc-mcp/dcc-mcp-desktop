@@ -83,6 +83,8 @@ describe('threadLifecycle', () => {
     expect(shouldSuppressRepeatStop('ses_1', 1400)).toBe(true);
     expect(shouldSuppressRepeatStop('ses_2', 1400)).toBe(false);
     expect(shouldSuppressRepeatStop('ses_1', 2100)).toBe(false);
+    expect(shouldSuppressRepeatStop('ses_1', 2101, 'next')).toBe(false);
+    expect(shouldSuppressRepeatStop('ses_1', 2102, 'next')).toBe(true);
   });
 
   it('matches Ctrl+Shift+K and Cmd+Shift+K for Start Fresh', () => {

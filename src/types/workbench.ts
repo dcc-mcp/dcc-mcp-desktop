@@ -143,6 +143,7 @@ export interface CueMeshRuntimeEntry {
       available?: boolean;
       configured?: boolean;
       transport?: string;
+        protocol?: string;
       controls?: {
         model?: string;
         effort?: string;
@@ -191,10 +192,11 @@ export interface BotChannelBinding {
   platform: ImBotPlatform;
   botName: string;
   cuemeshChannelId?: string | null;
-  appId: string;
-  webhookUrl: string;
-  secretSign: string;
-  verificationToken: string;
+  // Write-only configuration. Omit to retain the existing value, pass '' to clear.
+  appId?: string;
+  webhookUrl?: string;
+  secretSign?: string;
+  verificationToken?: string;
   enabled: boolean;
   autoReply: boolean;
   callbackUrl: string;
@@ -288,6 +290,18 @@ export interface AttachedFileRef {
   previewContent?: string;
 }
 
+/** A path reported by the native clipboard after an explicit paste action. */
+export interface NativeClipboardFileRef {
+  path: string;
+  name: string;
+  sizeBytes: number;
+}
+
+export interface NativeClipboardReadResult {
+  files: NativeClipboardFileRef[];
+  rejected: string[];
+}
+
 export interface AttachedImageRef {
   id: string;
   name: string;
@@ -342,6 +356,22 @@ export interface ExecutionStep {
   };
 }
 
+/** Local selection evidence. Display labels and prompt text never identify a host. */
+export interface DccInstanceBinding {
+  id: string;
+  app: string;
+  pid?: number;
+  launchId?: string;
+}
+
+export interface DccRunIntent {
+  refs: string[];
+  target?:
+    | { kind: 'instance'; binding: DccInstanceBinding }
+    | { kind: 'app'; app: string; previous?: DccInstanceBinding }
+    | { kind: 'unavailable' };
+}
+
 export interface ChatTurn {
   id: string;
   /** Optional structural row kind; `'fresh-start'` renders an engine-reset divider. */
@@ -360,6 +390,7 @@ export interface ChatTurn {
   replyPictures?: Picture[];
   feedRefs?: AttachedFeedRef[];
   dccRefs: string[];
+  dccRun?: DccRunIntent;
   skillChips: string[];
   modelUsed?: string;
   effortUsed?: string;
@@ -421,6 +452,7 @@ export interface QueuedPrompt {
   id: string;
   threadId?: string;
   text: string;
+  dccRun?: DccRunIntent;
   createdAt: string;
   thumbnailUrl?: string;
 }
@@ -551,6 +583,7 @@ export interface DccSetupStatus {
   }>;
   hostInstalled: boolean;
   configuredExecutablePath: string | null;
+  customEndpointUrl?: string | null;
   detectedHostPaths: string[];
   officialDownloadUrl?: string;
   dccmcpCliFound: boolean;

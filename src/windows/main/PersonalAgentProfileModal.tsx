@@ -1,3 +1,6 @@
+import { useTranslation } from 'react-i18next';
+import { CardMarkdown } from '../../components/CardMarkdown';
+import { ReleaseNotesSummary } from '../../components/updater/ReleaseNotesMarkdown';
 import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { nextVoxySkin, type VoxySkin } from '../../types/workbench';
 import { AssistantAvatar } from '../../components/AssistantAvatar';
@@ -108,6 +111,7 @@ function formatDayBucket(iso?: string): string {
 }
 
 export function PersonalAgentProfileModal() {
+  const { t } = useTranslation();
   const {
     agentProfileOpen,
     agentProfileTab,
@@ -301,19 +305,11 @@ export function PersonalAgentProfileModal() {
 
     const turns = [...(personalThread?.turns ?? [])].reverse();
     for (const turn of turns.slice(0, 14)) {
-      const cleanTitle = (turn.userText || 'Proactive studio check-in')
-        .replace(/\s+/g, ' ')
-        .slice(0, 38);
-      const cleanReply = (turn.replyMarkdown || '')
-        .replace(/[#*`>|[\]]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .slice(0, 64);
       items.push({
         id: turn.id,
         bucket: 'Today',
-        title: cleanTitle,
-        summary: cleanReply || (turn.streaming ? 'Running…' : 'Completed in CueMesh'),
+        title: turn.userText || 'Proactive studio check-in',
+        summary: turn.replyMarkdown || (turn.streaming ? 'Running…' : 'Completed in CueMesh'),
         time: turn.timestamp || '',
       });
     }
@@ -550,7 +546,7 @@ export function PersonalAgentProfileModal() {
 
   return (
     <aside
-      aria-label="Personal Agent Right Sidebar"
+      aria-label={t('cards.personalAgent')}
       className="relative flex h-full w-[min(344px,calc(100vw-54px))] shrink-0 flex-col overflow-hidden border-l border-[var(--dcc-divider)] bg-[var(--dcc-pane)] text-[var(--dcc-text)] select-none"
     >
       {/* Top Close Button */}
@@ -668,7 +664,7 @@ export function PersonalAgentProfileModal() {
               setNameDraft(agentName);
               setRenaming(true);
             }}
-            title="点击自定义 Personal Agent 名称"
+            title={t('cards.rename')}
             className="mt-2 inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[15px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
           >
             <span>{agentName}</span>
@@ -787,9 +783,9 @@ export function PersonalAgentProfileModal() {
                   </div>
                 </div>
               </div>
-              <p className="mt-2.5 text-[12px] leading-[1.55] text-[var(--dcc-secondary)]">
-                {selectedAutomation.prompt}
-              </p>
+              <div className="mt-2.5 min-w-0 text-[12px]">
+                <CardMarkdown text={selectedAutomation.prompt} />
+              </div>
             </div>
 
             <div className="space-y-2">
@@ -807,10 +803,10 @@ export function PersonalAgentProfileModal() {
                       )}
                     </span>
                     <div className="text-[12px] font-medium text-[var(--dcc-text)]">
-                      {ev.title}
+                      <ReleaseNotesSummary text={ev.title} />
                     </div>
                     <div className="text-[11px] leading-[1.45] text-[var(--dcc-muted)]">
-                      {ev.detail}
+                      <CardMarkdown text={ev.detail} />
                     </div>
                     <div className="font-mono-tabular text-[10px] text-[var(--dcc-subtle)]">
                       {new Date(ev.ts).toLocaleString([], {
@@ -1087,11 +1083,11 @@ export function PersonalAgentProfileModal() {
                             }`}
                           />
                           <span className="truncate text-[12px] font-medium text-[var(--dcc-text)]">
-                            {task.title}
+                            <ReleaseNotesSummary text={task.title} />
                           </span>
                         </div>
                         <div className="mt-0.5 line-clamp-1 text-[10.5px] text-[var(--dcc-muted)]">
-                          {task.last_result || task.goal}
+                          <ReleaseNotesSummary text={task.last_result || task.goal} />
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
@@ -1138,10 +1134,10 @@ export function PersonalAgentProfileModal() {
                       />
                       <div className="min-w-0 flex-1">
                         <div className="truncate text-[12.5px] font-medium text-[var(--dcc-text)]">
-                          {act.title}
+                          <ReleaseNotesSummary text={act.title} />
                         </div>
                         <div className="line-clamp-1 text-[11.5px] text-[var(--dcc-muted)]">
-                          {act.summary}
+                          <ReleaseNotesSummary text={act.summary} />
                         </div>
                         {act.time && (
                           <div className="mt-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)]">
@@ -1162,7 +1158,7 @@ export function PersonalAgentProfileModal() {
           <div className="space-y-4">
             <div className="space-y-1.5">
               <div className="text-[11.5px] font-semibold text-[var(--dcc-secondary)]">
-                Personal Agent 推理后端 (CueMesh Runtime)
+                {t('cards.backend')} (CueMesh Runtime)
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {(
@@ -1548,7 +1544,7 @@ export function PersonalAgentProfileModal() {
                       setAgentProfileOpen(false);
                     }
                   }}
-                  className="font-mono-tabular text-[11px] text-[#22c55e] hover:underline"
+                  className="font-mono-tabular text-[11px] text-[var(--dcc-connected)] hover:underline"
                   title="点击打开完整 5 层互通记忆中心"
                 >
                   ● Active →

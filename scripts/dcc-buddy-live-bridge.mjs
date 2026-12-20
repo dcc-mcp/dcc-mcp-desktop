@@ -1,10 +1,22 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import {
+  blenderOutlinerTools, blenderReference, blenderSceneHost, blenderToolCatalog,
+  dedupeDccEndpoints, readBlenderRows, selectBlenderRow,
+} from './lib/blender-outliner.mjs';
+import {
+  blenderSceneProgram, blenderScriptRows, blenderScriptSelection, blenderSelectionProgram,
+} from './lib/blender-legacy-scene.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { publicBotBinding, publicBotBindings } from '../src/lib/botBindingView.mjs';
+import {
+  assertBotEventOrigin, botTurnRequest, followBotReply, isBotBindingCurrent,
+  recordBotTurn, resolveBotCallback, webhookReceipt,
+} from './lib/bot-reply.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -670,12 +682,13 @@ async function mcpJsonRpc(endpointUrl, method, params = {}, timeoutMs = 15_000, 
   }
 }
 
-async function mcpCallAndAwaitJob(endpointUrl, toolName, args = {}, timeoutMs = 45_000) {
+async function mcpCallAndAwaitJob(endpointUrl, toolName, args = {}, timeoutMs = 45_000, noRetry = false) {
   const initial = await mcpJsonRpc(
     endpointUrl,
     'tools/call',
     { name: toolName, arguments: args },
     timeoutMs,
+    noRetry,
   );
   const sc = initial?.result?.structuredContent;
   const jobId = sc?.job_id || sc?._meta?.dcc?.jobId;
@@ -811,6 +824,10 @@ let cachedDccDiscoveryAt = 0;
 let inflightDccDiscovery = null;
 
 async function discoverLiveDccs({ force = false } = {}) {
+  return (await discoverDccSources(force)).visible;
+}
+
+async function discoverDccSources(force = false) {
   if (!force && cachedDccDiscovery && Date.now() - cachedDccDiscoveryAt < 12_000) {
     return cachedDccDiscovery;
   }
@@ -1164,7 +1181,17 @@ async function discoverLiveDccs({ force = false } = {}) {
     }
   }
 
-  const list = [...discoveredByEndpoint.values()];
+  // The visible list gives a GUI window precedence over a duplicate MCP
+  // registration. Scene tools still need the verified service endpoint.
+  const list = {
+    visible: [...discoveredByEndpoint.values()],
+    endpoints: dedupeDccEndpoints([
+      ...gwList,
+      ...sidecarList,
+      ...customList,
+      ...fallbackList,
+    ]),
+  };
   cachedDccDiscovery = list;
   cachedDccDiscoveryAt = Date.now();
   return list;
@@ -1309,14 +1336,17 @@ result = {
   };
 }
 
-async function runBlenderPythonSmart(endpointUrl, code, timeoutMs = 6_000) {
-  const toolsList = await mcpJsonRpc(endpointUrl, 'tools/list', {}, 1500);
-  const toolNames = new Set((toolsList?.result?.tools || []).map((t) => t.name));
+async function blenderTools(endpointUrl) {
+  return blenderToolCatalog(endpointUrl, mcpJsonRpc);
+}
+
+async function runBlenderPythonSmart(endpointUrl, code, timeoutMs = 6_000, tools, noRetry = false) {
+  const toolNames = new Set((tools ?? await blenderTools(endpointUrl)).map((t) => t.name));
   if (toolNames.has('execute_python')) {
-    return mcpCallAndAwaitJob(endpointUrl, 'execute_python', { code: String(code || '') }, timeoutMs);
+    return mcpCallAndAwaitJob(endpointUrl, 'execute_python', { code: String(code || '') }, timeoutMs, noRetry);
   }
   if (toolNames.has('dcc_introspect__eval')) {
-    return mcpCallAndAwaitJob(endpointUrl, 'dcc_introspect__eval', { code: String(code || '') }, timeoutMs);
+    return mcpCallAndAwaitJob(endpointUrl, 'dcc_introspect__eval', { code: String(code || '') }, timeoutMs, noRetry);
   }
   throw new Error('Blender MCP endpoint is not exposing execute_python or dcc_introspect__eval');
 }
@@ -2868,6 +2898,7 @@ function serveMediaFileWithRange(req, res, fullPath) {
     }
     res.writeHead(206, {
       'Content-Range': `bytes ${start}-${end}/${st.size}`,
+      'Access-Control-Expose-Headers': 'Content-Range',
       'Accept-Ranges': 'bytes',
       'Content-Length': end - start + 1,
       'Content-Type': mime,
@@ -3332,7 +3363,17 @@ function scanRealLocalCliAgents(forceRefresh = false) {
 // 3. Real Per-Agent Feishu / DingTalk / WeCom Bot Bindings backed by CueMesh
 // ============================================================================
 
-async function loadBotBindings() {
+function readStoredBotBindings() {
+  try {
+    const rows = JSON.parse(fs.readFileSync(BOT_BINDINGS_PATH, 'utf8'));
+    if (Array.isArray(rows)) return rows;
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+  }
+  throw new Error('Bot bindings unavailable');
+}
+
+function readStudioBotBindings() {
   const obsoleteIds = new Set([
     'feishu-studio',
     'wecom-studio',
@@ -3342,17 +3383,12 @@ async function loadBotBindings() {
     'dingtalk-houdini-bot',
     'dingtalk-ue-bot',
   ]);
-  let saved = [];
-  try {
-    if (fs.existsSync(BOT_BINDINGS_PATH)) {
-      saved = JSON.parse(fs.readFileSync(BOT_BINDINGS_PATH, 'utf8')).filter(
-        (b) => b && !obsoleteIds.has(b.id) && (!b.agentId || b.agentId === 'voxy-lead'),
-      );
-    }
-  } catch {
-    saved = [];
-  }
+  return readStoredBotBindings().filter(
+    (b) => b && !obsoleteIds.has(b.id) && (!b.agentId || b.agentId === 'voxy-lead'),
+  );
+}
 
+async function loadBotBindings() {
   try {
     const resp = await fetch(`${CUEMESH_URL}/api/v1/channels`, {
       signal: AbortSignal.timeout(1500),
@@ -3360,7 +3396,7 @@ async function loadBotBindings() {
     if (resp.ok) {
       const data = await resp.json();
       const channels = Array.isArray(data?.channels) ? data.channels : [];
-      const byId = new Map(saved.map((b) => [b.id, b]));
+      const byId = new Map(readStudioBotBindings().map((b) => [b.id, b]));
       for (const ch of channels) {
         if (ch.type !== 'bridge' && ch.type !== 'feishu' && ch.type !== 'wecom') continue;
         const agentId = ch.route?.default_agent || 'voxy-lead';
@@ -3388,16 +3424,32 @@ async function loadBotBindings() {
           });
         }
       }
-      saved = [...byId.values()];
+      return [...byId.values()];
     }
   } catch {
     // CueMesh unreachable
   }
-  return saved;
+  return readStudioBotBindings();
 }
 
 function saveBotBindingsList(list) {
   fs.writeFileSync(BOT_BINDINGS_PATH, JSON.stringify(list, null, 2), 'utf8');
+}
+
+function mergeBotBindingEdit(list, patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('Invalid bot binding');
+  }
+  const matches = patch.id ? list.filter(row => row?.id === patch.id) : [];
+  if (matches.length > 1) throw new Error('Ambiguous bot binding');
+  // Public projections omit write-only fields. Only an explicit string edits
+  // a credential, including the empty string to clear it.
+  for (const key of ['appId', 'webhookUrl', 'secretSign', 'verificationToken']) {
+    if (Object.hasOwn(patch, key) && typeof patch[key] !== 'string') {
+      throw new Error('Invalid bot configuration');
+    }
+  }
+  return { ...matches[0], ...patch };
 }
 
 async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员回执') {
@@ -3418,6 +3470,8 @@ async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员
       }
       const r = await fetch(targetUrl, {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           msgtype: 'markdown',
@@ -3429,6 +3483,8 @@ async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员
     if (binding.platform === 'feishu') {
       const r = await fetch(binding.webhookUrl, {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           msg_type: 'interactive',
@@ -3442,92 +3498,61 @@ async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员
     }
     const r = await fetch(binding.webhookUrl, {
       method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ msgtype: 'markdown', markdown: { content: replyText }, text: replyText }),
     });
-    return { delivered: r.ok, httpStatus: r.status };
+    return await webhookReceipt(binding.platform, r);
   } catch (err) {
     return { delivered: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
-async function dispatchBotMessageToCueMesh(
-  bindingId,
-  inboundText,
-  senderName = 'IM Operator',
-  conversationId = 'conv_studio_01',
-) {
-  const list = await loadBotBindings();
-  const idx = list.findIndex((b) => b.id === bindingId);
-  if (idx < 0) throw new Error(`Bot binding not found: ${bindingId}`);
-  const binding = list[idx];
-
-  const formattedPrompt = `[${binding.platform.toUpperCase()} · ${binding.botName} · @${senderName}] ${inboundText}`;
-
-  let runData = null;
-  let sessionId = 'personal_voxy-lead';
-
+async function dispatchBotMessageToCueMesh(binding, inboundText, senderName, conversationId) {
+  const requestId = crypto.randomUUID();
+  const request = botTurnRequest(
+    binding, inboundText, senderName, conversationId, requestId, readStoredBotBindings,
+  );
   const personalResp = await fetch(`${CUEMESH_URL}/api/v1/personal/voxy-lead/runs`, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
     headers: {
       'Content-Type': 'application/json',
-      'Idempotency-Key': crypto.randomUUID(),
+      'Idempotency-Key': requestId,
     },
-    body: JSON.stringify({
-      content: formattedPrompt,
-      source: binding.platform || 'im',
-      context: {
-        kind: 'channel',
-        app: binding.platform || 'im',
-        attrs: {
-          bot_name: binding.botName,
-          sender: senderName,
-          conversation_id: conversationId,
-        },
-      },
-      options: {},
-    }),
+    body: JSON.stringify(request),
   });
-  if (personalResp.ok) {
-    runData = await personalResp.json();
-    sessionId = runData.personal_session_id || runData.session_id || sessionId;
-  } else {
+  if (!personalResp.ok) {
     throw new Error(`CueMesh personal run failed: HTTP ${personalResp.status}`);
   }
-
-  binding.sessionId = sessionId;
-  binding.lastRunId = runData.id;
-  binding.lastStatus = runData.status || 'queued';
-  binding.lastTriggeredAt = new Date().toISOString();
-  list[idx] = binding;
-  saveBotBindingsList(list);
-
-  if (binding.autoReply && binding.webhookUrl && runData?.id) {
-    (async () => {
-      for (let i = 0; i < 90; i += 1) {
-        await new Promise((r) => setTimeout(r, 1000));
-        try {
-          const check = await fetch(`${CUEMESH_URL}/api/v1/runs/${encodeURIComponent(runData.id)}`);
-          if (!check.ok) break;
-          const rState = await check.json();
-          if (rState.status === 'completed' && rState.output) {
-            await sendOutboundImReply(binding, rState.output, `${binding.botName} · 任务回执`);
-            break;
-          }
-          if (rState.status === 'failed' || rState.status === 'cancelled') break;
-        } catch {
-          break;
-        }
-      }
-    })();
+  const runData = await personalResp.json();
+  const target = recordBotTurn(
+    binding, runData, conversationId, requestId, readStoredBotBindings, saveBotBindingsList,
+  );
+  if (target) {
+    void followBotReply(target, {
+      readBindings: readStoredBotBindings,
+      readRun: async (id, remaining) => {
+        const check = await fetch(`${CUEMESH_URL}/api/v1/runs/${encodeURIComponent(id)}`, {
+          signal: AbortSignal.timeout(remaining),
+          redirect: 'error',
+        });
+        return check.ok ? check.json() : null;
+      },
+      deliver: (current, text) => sendOutboundImReply(current, text, `${current.botName} · 任务回执`),
+    }).catch(() => {
+      // Never retry a reply after an uncertain read or delivery.
+    });
   }
 
   return {
     ok: true,
     bindingId: binding.id,
-    agentId: binding.agentId,
+    agentId: runData.agent_id,
     platform: binding.platform,
-    sessionId,
+    sessionId: runData.session_id,
     runId: runData.id,
     status: runData.status,
   };
@@ -4678,14 +4703,19 @@ async function handleHeadlessPersonalAgentMcp(req, res) {
 // 5. HTTP Server
 // ============================================================================
 
-function readJsonBody(req) {
+function readJsonBody(req, decoder) {
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
-      raw += chunk;
+      try {
+        raw += decoder ? decoder.decode(chunk, { stream: true }) : chunk;
+      } catch (err) {
+        reject(err);
+      }
     });
     req.on('end', () => {
       try {
+        if (decoder) raw += decoder.decode();
         resolve(raw ? JSON.parse(raw) : {});
       } catch (err) {
         reject(err);
@@ -5013,20 +5043,27 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && urlObj.pathname === '/api/bot-bindings') {
-    const bindings = await loadBotBindings();
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ bindings }));
+    try {
+      const bindings = publicBotBindings(await loadBotBindings());
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ bindings }));
+    } catch {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Bot bindings unavailable' }));
+    }
     return;
   }
 
   if (req.method === 'POST' && urlObj.pathname === '/api/bot-bindings') {
     try {
-      const body = await readJsonBody(req);
-      const list = await loadBotBindings();
+      const patch = await readJsonBody(req);
+      const list = readStoredBotBindings();
+      const body = mergeBotBindingEdit(list, patch);
       const id = body.id || `bot_${body.platform || 'feishu'}_${Date.now().toString(36)}`;
       const platform = body.platform || 'feishu';
       const record = {
         id,
+        replyRevision: crypto.randomUUID(),
         agentId: body.agentId,
         platform,
         botName: (body.botName || `${platform.toUpperCase()} Bot`).trim(),
@@ -5037,7 +5074,7 @@ const server = http.createServer(async (req, res) => {
         verificationToken: (body.verificationToken || '').trim(),
         enabled: body.enabled !== false,
         autoReply: body.autoReply !== false,
-        callbackUrl: `http://127.0.0.1:${PORT}/api/bot-bindings/${id}/${platform}/webhook`,
+        callbackUrl: `http://127.0.0.1:${PORT}/api/bot-bindings/${encodeURIComponent(id)}/${platform}/webhook`,
         sessionId: body.sessionId || null,
         lastRunId: body.lastRunId || null,
         lastStatus: 'ready',
@@ -5048,20 +5085,29 @@ const server = http.createServer(async (req, res) => {
       else list.push(record);
       saveBotBindingsList(list);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ binding: record, bindings: list }));
-    } catch (err) {
+      res.end(JSON.stringify({
+        binding: publicBotBinding(record),
+        bindings: publicBotBindings(await loadBotBindings()),
+      }));
+    } catch {
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      res.end(JSON.stringify({ error: 'Bot binding update failed' }));
     }
     return;
   }
 
   if (req.method === 'DELETE' && urlObj.pathname.startsWith('/api/bot-bindings/')) {
-    const id = decodeURIComponent(urlObj.pathname.replace('/api/bot-bindings/', ''));
-    const list = (await loadBotBindings()).filter((b) => b.id !== id);
-    saveBotBindingsList(list);
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok: true, bindings: list }));
+    try {
+      const id = decodeURIComponent(urlObj.pathname.replace('/api/bot-bindings/', ''));
+      const list = readStoredBotBindings().filter((b) => b?.id !== id);
+      saveBotBindingsList(list);
+      const bindings = publicBotBindings(await loadBotBindings()).filter((b) => b.id !== id);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, bindings }));
+    } catch {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'Bot binding removal failed' }));
+    }
     return;
   }
 
@@ -5069,10 +5115,14 @@ const server = http.createServer(async (req, res) => {
     /^\/api\/bot-bindings\/([^/]+)\/(test|feishu\/webhook|dingtalk\/webhook|wecom\/webhook)$/,
   );
   if (req.method === 'POST' && botWebhookMatch) {
-    const bindingId = decodeURIComponent(botWebhookMatch[1]);
     const action = botWebhookMatch[2];
     try {
-      const payload = await readJsonBody(req);
+      const binding = resolveBotCallback(
+        readStudioBotBindings(), decodeURIComponent(botWebhookMatch[1]), action,
+      );
+      // Network chunks can divide a single UTF-8 character in a conversation ID.
+      const payload = await readJsonBody(req, new TextDecoder('utf-8', { fatal: true }));
+      assertBotEventOrigin(binding, payload);
       if (payload.type === 'url_verification' && typeof payload.challenge === 'string') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ challenge: payload.challenge }));
@@ -5080,7 +5130,7 @@ const server = http.createServer(async (req, res) => {
       }
       let text = payload.text || '';
       let sender = payload.sender || 'Studio TD';
-      let convId = payload.conversation_id || 'conv_im_live';
+      let convId = payload.conversation_id;
       if (action === 'feishu/webhook' && payload.event?.message?.content) {
         const parsedContent = JSON.parse(payload.event.message.content);
         text = parsedContent.text || text;
@@ -5092,16 +5142,22 @@ const server = http.createServer(async (req, res) => {
         sender = payload.senderNick || 'DingTalk User';
       }
       const dispatched = await dispatchBotMessageToCueMesh(
-        bindingId,
-        text || '请汇报你当前连接的真实 DCC 实例状态。',
+        binding,
+        text || (action === 'test' ? '请汇报你当前连接的真实 DCC 实例状态。' : ''),
         sender,
-        convId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48),
+        convId ?? (action === 'test' ? 'conv_im_live' : null),
       );
+      // An admitted run cannot be withdrawn. Never select its session after a rebind.
+      if (!isBotBindingCurrent(binding, readStoredBotBindings)) {
+        res.writeHead(action === 'test' ? 409 : 202, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Bot binding changed' }));
+        return;
+      }
       res.writeHead(202, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(dispatched));
-    } catch (err) {
+    } catch {
       res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      res.end(JSON.stringify({ ok: false, error: 'Bot dispatch failed' }));
     }
     return;
   }
@@ -6388,11 +6444,15 @@ function parseDccDeepLinkInput(body) {
     if (dcc === 'houdini' && target && !target.startsWith('/')) {
       target = `/${target}`;
     }
+    if (dcc === 'blender' && withoutScheme.indexOf('?') !== withoutScheme.lastIndexOf('?')) {
+      throw new Error('Invalid Blender object link');
+    }
     const qs = new URLSearchParams(queryPart);
     return {
       dcc,
       action,
       target,
+      ...(dcc === 'blender' ? blenderReference(qs) : {}),
       frame: qs.get('frame') !== 'false',
       focusWindow: qs.get('focus') !== 'false',
     };
@@ -6407,7 +6467,8 @@ function parseDccDeepLinkInput(body) {
 }
 
 async function executeDccDeepLink(body) {
-  const { dcc, target, frame, focusWindow } = parseDccDeepLinkInput(body);
+  const parsed = parseDccDeepLinkInput(body);
+  const { dcc, target, frame, focusWindow } = parsed;
   if (!target) {
     throw new Error('Deep-link target object or node path is required');
   }
@@ -6599,37 +6660,17 @@ except Exception as exc:
   }
 
   if (dcc === 'blender') {
-    const blInst = await resolveDccInstanceByTarget('blender');
+    if (parsed.action !== 'select') throw new Error('Unsupported Blender object action');
+    const { instanceId, scope } = parsed;
+    const blInst = blenderSceneHost((await discoverDccSources(true)).endpoints, instanceId);
     if (!blInst) throw new Error('No online Blender instance found in DCC-MCP Gateway');
-    const py = `
-import bpy, json
-target = ${JSON.stringify(target)}
-for o in list(bpy.context.selected_objects):
-    o.select_set(False)
-obj = bpy.data.objects.get(target)
-if obj is None:
-    for cand in bpy.data.objects:
-        if target.lower() in cand.name.lower():
-            obj = cand
-            break
-if obj is not None:
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-    print(json.dumps({"ok": True, "dcc": "blender", "selected": [obj.name], "nodeType": obj.type, "detail": obj.name}))
-else:
-    print(json.dumps({"ok": False, "dcc": "blender", "staleScene": True, "selected": [], "detail": f"Blender 场景中未找到 {target}"}))
-`;
-    const res = await runBlenderPythonSmart(blInst.endpoint_url, py);
-    const txt = res?.result?.content?.[0]?.text || '';
-    const m = txt.match(/\{[\s\S]*\}/);
-    if (m) {
-      try {
-        return JSON.parse(m[0]);
-      } catch {
-        // Fall through
-      }
-    }
-    return { ok: false, dcc: 'blender', selected: [], detail: `Blender 选择未返回有效结果 (${target})` };
+    const tools = parsed.ref
+      ? await blenderOutlinerTools(blInst, mcpJsonRpc, true)
+      : await blenderTools(blInst.endpoint_url);
+    if (parsed.ref) return selectBlenderRow(blInst, tools, mcpJsonRpc, target, parsed.ref);
+    const py = blenderSelectionProgram(blInst.id, target, scope);
+    const res = await runBlenderPythonSmart(blInst.endpoint_url, py, 6000, tools, true);
+    return blenderScriptSelection(res, target);
   }
 
   if (dcc === 'unreal') {
@@ -6835,19 +6876,14 @@ result = items
   }
 
   if (dcc === 'blender') {
-    const blInst = await resolveDccInstanceByTarget('blender');
+    const blInst = blenderSceneHost((await discoverDccSources()).endpoints);
     if (!blInst) return [];
-    const py = `
-import bpy, json
-from urllib.parse import quote
-sel_names = set(o.name for o in (bpy.context.selected_objects or []))
-items = [{"name": o.name, "shortName": o.name, "path": o.name, "type": o.type, "selected": o.name in sel_names, "uri": "dcc://blender/select/" + quote(o.name, safe="")} for o in list(bpy.data.objects)[:80]]
-print(json.dumps(items))
-`;
-    const res = await runBlenderPythonSmart(blInst.endpoint_url, py);
-    const txt = res?.result?.content?.[0]?.text || '[]';
-    const m = txt.match(/\[[\s\S]*\]/);
-    return m ? JSON.parse(m[0]) : [];
+    const tools = await blenderOutlinerTools(blInst, mcpJsonRpc);
+    const rows = await readBlenderRows(blInst, tools, mcpJsonRpc);
+    if (rows) return rows;
+    const py = blenderSceneProgram(blInst.id);
+    const res = await runBlenderPythonSmart(blInst.endpoint_url, py, 6000, tools);
+    return blenderScriptRows(res, blInst.id);
   }
 
   return [];

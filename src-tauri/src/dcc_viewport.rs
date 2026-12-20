@@ -8,6 +8,11 @@
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Wry};
 
+#[cfg(any(windows, test))]
+mod wgc_frame_slot;
+#[cfg(windows)]
+use wgc_frame_slot::{FrameRead, WgcFrameSlot};
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -376,7 +381,7 @@ const KNOWN_DCC_MATCHERS: &[DccWindowMatcher] = &[
 
 fn is_ignored_helper_process(exe: &str, lower_title: &str) -> bool {
     matches!(
-        exe,
+        exe.strip_suffix(".exe").unwrap_or(exe),
         "windowsterminal"
             | "conhost"
             | "cmd"
@@ -427,7 +432,7 @@ fn classify_dcc_window(exe_basename: &str, window_title: &str) -> Option<&'stati
     None
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn dcc_match_patterns(dcc: &str) -> (&'static [&'static str], &'static [&'static str]) {
     for matcher in KNOWN_DCC_MATCHERS {
         if matcher.canonical_id == dcc || matcher.aliases.contains(&dcc) {
@@ -435,6 +440,23 @@ fn dcc_match_patterns(dcc: &str) -> (&'static [&'static str], &'static [&'static
         }
     }
     (&[], &[])
+}
+
+// A PID match is checked by the caller before title and process lookup.
+// It cannot make a helper process eligible for a viewport.
+#[cfg(any(windows, test))]
+fn matches_viewport_candidate(dcc: &str, exe: &str, lower_title: &str, pid_matches: bool) -> bool {
+    if is_ignored_helper_process(exe, lower_title) {
+        return false;
+    }
+    if pid_matches {
+        return true;
+    }
+    let (exe_pats, title_pats) = dcc_match_patterns(dcc);
+    if exe_pats.is_empty() && title_pats.is_empty() {
+        return !dcc.is_empty() && (exe.contains(dcc) || lower_title.contains(dcc));
+    }
+    exe_pats.iter().any(|p| exe.contains(p)) || title_pats.iter().any(|p| lower_title.contains(p))
 }
 
 #[cfg(windows)]
@@ -654,35 +676,7 @@ fn find_dcc_window(
         }
 
         let exe = query_process_basename(pid).unwrap_or_default();
-        if matches!(
-            exe.as_str(),
-            "windowsterminal"
-                | "conhost"
-                | "cmd"
-                | "pwsh"
-                | "powershell"
-                | "openconsole"
-                | "mintty"
-                | "wt"
-                | "code"
-                | "msedge"
-                | "chrome"
-        ) || lower_title.ends_with(".exe")
-        {
-            return 1;
-        }
-        let (exe_pats, title_pats) = dcc_match_patterns(&ctx.dcc);
-
-        let matched = if ctx.preferred_pid.is_some() {
-            true
-        } else if !exe_pats.is_empty() || !title_pats.is_empty() {
-            exe_pats.iter().any(|p| exe.contains(p))
-                || title_pats.iter().any(|p| lower_title.contains(p))
-        } else {
-            !ctx.dcc.is_empty() && (exe.contains(&ctx.dcc) || lower_title.contains(&ctx.dcc))
-        };
-
-        if !matched {
+        if !matches_viewport_candidate(&ctx.dcc, &exe, &lower_title, ctx.preferred_pid.is_some()) {
             return 1;
         }
 
@@ -1003,12 +997,6 @@ fn ensure_local_mjpeg_server() -> Option<u16> {
 }
 
 #[cfg(windows)]
-struct WgcFrameSlot {
-    seq: u64,
-    jpeg: Vec<u8>,
-}
-
-#[cfg(windows)]
 struct WgcMjpegFlags {
     max_width: u32,
     quality: u8,
@@ -1095,9 +1083,7 @@ impl windows_capture::capture::GraphicsCaptureApiHandler for WgcMjpegHandler {
         )?;
 
         if let Ok(mut guard) = self.slot.lock() {
-            guard.seq = guard.seq.wrapping_add(1);
-            guard.jpeg.clear();
-            guard.jpeg.extend_from_slice(&self.jpeg_buf);
+            guard.publish(&mut self.jpeg_buf);
         }
         Ok(())
     }
@@ -1134,10 +1120,7 @@ impl ActiveWgcSession {
         };
         use windows_capture::window::Window;
 
-        let slot = std::sync::Arc::new(std::sync::Mutex::new(WgcFrameSlot {
-            seq: 0,
-            jpeg: Vec::new(),
-        }));
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(WgcFrameSlot::default()));
         let window = Window::from_raw_hwnd(hwnd as *mut std::ffi::c_void);
         let settings = Settings::new(
             window,
@@ -1175,18 +1158,30 @@ impl Drop for ActiveWgcSession {
     }
 }
 
+#[cfg(any(windows, test))]
+mod mjpeg_client;
+
 #[cfg(windows)]
 fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::time::{Duration, Instant};
 
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    if stream
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .is_err()
+    {
+        return;
+    }
     let mut req_buf = [0u8; 2048];
     let n = match stream.read(&mut req_buf) {
         Ok(n) if n > 0 => n,
         _ => return,
     };
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
+    let mut stream = mjpeg_client::Client::new(stream);
     let req_text = String::from_utf8_lossy(&req_buf[..n]);
     let first_line = req_text.lines().next().unwrap_or("");
     let path_and_query = first_line.split_whitespace().nth(1).unwrap_or("");
@@ -1229,11 +1224,13 @@ fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
     let mut cached_hwnd: Option<isize> = None;
     let mut last_lookup = Instant::now() - Duration::from_secs(5);
     let mut wgc_session: Option<ActiveWgcSession> = None;
-    let mut last_wgc_seq: u64 = 0;
     let mut local_jpeg = Vec::with_capacity(64 * 1024);
 
     loop {
         let tick_start = Instant::now();
+        if !stream.begin_frame(tick_start) {
+            break;
+        }
         if cached_hwnd.is_none() || last_lookup.elapsed() >= Duration::from_secs(1) {
             cached_hwnd = find_dcc_window(&dcc, preferred_pid, false).map(|f| f.hwnd);
             last_lookup = Instant::now();
@@ -1248,30 +1245,24 @@ fn handle_mjpeg_client(mut stream: std::net::TcpStream) {
         // child viewports like Maya Viewport 2.0, Houdini Scene View, and Unreal Engine 5.7 cleanly!)
         if wgc_session.as_ref().map(|s| s.hwnd) != Some(hwnd) {
             wgc_session = ActiveWgcSession::start(hwnd, max_width as u32, quality, frame_budget);
-            last_wgc_seq = 0;
         }
 
-        let mut sent = false;
-        if let Some(ref wgc) = wgc_session {
-            if let Ok(guard) = wgc.slot.lock() {
-                if guard.seq != 0 && !guard.jpeg.is_empty() && guard.seq != last_wgc_seq {
-                    last_wgc_seq = guard.seq;
-                    local_jpeg.clear();
-                    local_jpeg.extend_from_slice(&guard.jpeg);
-                    sent = true;
-                } else if guard.seq != 0 && !guard.jpeg.is_empty() {
-                    // WGC is healthy and alive; wait for next dirty GPU frame without falling back to GDI
-                    drop(guard);
-                    let elapsed = tick_start.elapsed();
-                    if elapsed < frame_budget {
-                        std::thread::sleep(frame_budget - elapsed);
-                    }
-                    continue;
-                }
+        // Release the slot before sleeping or writing to a potentially slow client.
+        let frame = wgc_session
+            .as_ref()
+            .and_then(|wgc| wgc.slot.lock().ok())
+            .map_or(FrameRead::Starting, |mut slot| {
+                slot.read_into(&mut local_jpeg)
+            });
+        if frame == FrameRead::Unchanged {
+            let elapsed = tick_start.elapsed();
+            if elapsed < frame_budget {
+                std::thread::sleep(frame_budget - elapsed);
             }
+            continue;
         }
 
-        if sent {
+        if frame == FrameRead::Ready {
             let part_header = format!(
                 "--dccframe\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
                 local_jpeg.len()
@@ -1998,7 +1989,7 @@ fn send_input_impl(dcc: &str, _event: &DccRemoteInputEvent) -> DccRemoteInputRes
 
 #[cfg(test)]
 mod tests {
-    use super::classify_dcc_window;
+    use super::{classify_dcc_window, matches_viewport_candidate};
 
     #[test]
     fn classifies_houdini_unreal_speedtree_maya_and_rejects_shells() {
@@ -2028,5 +2019,57 @@ mod tests {
         );
         assert_eq!(classify_dcc_window("pwsh", "Houdini build terminal"), None);
         assert_eq!(classify_dcc_window("dcc-mcp-desktop", "DCC Buddy"), None);
+    }
+
+    #[test]
+    fn viewport_lookup_rejects_helpers_even_when_the_title_or_pid_matches() {
+        for helper in ["explorer", "firefox", "dcc-mcp-desktop"] {
+            for (dcc, title) in [
+                ("substance3dpainter", "adobe substance 3d painter"),
+                ("substance3ddesigner", "substance 3d designer"),
+                ("marmoset", "marmoset toolbag"),
+                ("gaea", "quadspinner gaea"),
+                ("lumion", "lumion"),
+            ] {
+                assert_eq!(classify_dcc_window(helper, title), None);
+                for pid_matches in [false, true] {
+                    assert!(
+                        !matches_viewport_candidate(dcc, helper, title, pid_matches),
+                        "{helper} was accepted for {dcc} (PID match: {pid_matches})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn helper_filter_handles_a_lowercased_extension_after_process_lookup() {
+        // Windows paths ending in mixed-case .Exe can keep their suffix after lookup.
+        let title = "adobe substance 3d painter";
+        assert_eq!(classify_dcc_window("explorer.exe", title), None);
+        assert!(!matches_viewport_candidate(
+            "substance3dpainter",
+            "explorer.exe",
+            title,
+            true
+        ));
+    }
+
+    #[test]
+    fn viewport_lookup_preserves_supported_window_matches() {
+        assert!(matches_viewport_candidate(
+            "substance3dpainter",
+            "substance 3d painter",
+            "untitled",
+            false
+        ));
+        assert!(matches_viewport_candidate(
+            "marmoset",
+            "",
+            "marmoset toolbag",
+            false
+        ));
+        assert!(matches_viewport_candidate("maya", "", "untitled", true));
+        assert!(!matches_viewport_candidate("maya", "", "untitled", false));
     }
 }

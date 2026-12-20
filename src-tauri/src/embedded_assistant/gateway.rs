@@ -114,6 +114,26 @@ fn select_instance(rows: &[Value], instance: &Instance) -> Result<Value, Failure
     Ok(row.clone())
 }
 
+fn verify_registration(bound: &Value, current: &Value) -> Result<(), Failure> {
+    // Core can load skills through the discovery endpoint even when the
+    // advertised MCP URL is unchanged. Bind every route to the original grant.
+    for field in [
+        "host",
+        "port",
+        "pid",
+        "host_pid",
+        "launch_id",
+        "started_at",
+        "mcp_url",
+        "discovery_mcp_url",
+    ] {
+        if current[field] != bound[field] {
+            return Err(Failure::InstanceUnavailable);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub(super) struct Scope {
     pub gateway: Gateway,
@@ -138,20 +158,7 @@ impl Scope {
     pub async fn resolve(&self) -> Result<Value, Failure> {
         self.authorize()?;
         let current = self.gateway.resolve(&self.instance).await?;
-        // Core keeps the UUID for the lifetime of one registration. Compare its
-        // launch and endpoint fields when present to also reject replaced rows.
-        for field in [
-            "host",
-            "pid",
-            "host_pid",
-            "launch_id",
-            "started_at",
-            "mcp_url",
-        ] {
-            if current[field] != self.registration[field] {
-                return Err(Failure::InstanceUnavailable);
-            }
-        }
+        verify_registration(&self.registration, &current)?;
         self.authorize()?;
         Ok(current)
     }
@@ -348,6 +355,8 @@ impl Scope {
         &self,
         profile: &host_profile::SceneSummaryProfile,
     ) -> Result<Value, Failure> {
+        // Turn preparation can await other work after the initial grant check.
+        self.resolve().await?;
         let (status, reply) = self.call_scene_info().await?;
         if !status.is_success() || reply["output"]["success"] != true {
             return Err(Failure::InstanceUnavailable);
@@ -543,6 +552,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changed_discovery_routes_reject_the_current_read() {
+        let bound = json!({
+            "host": "127.0.0.1",
+            "port": 6000,
+            "mcp_url": "http://127.0.0.1:6002/mcp",
+            "discovery_mcp_url": "http://127.0.0.1:6001/mcp",
+            "status": "available"
+        });
+        for (field, value) in [
+            ("discovery_mcp_url", json!("http://127.0.0.1:6009/mcp")),
+            ("discovery_mcp_url", json!("")),
+            ("discovery_mcp_url", Value::Null),
+            ("port", json!(6010)),
+        ] {
+            let mut changed = bound.clone();
+            changed[field] = value;
+            assert_eq!(
+                verify_registration(&bound, &changed),
+                Err(Failure::InstanceUnavailable)
+            );
+        }
+
+        let mut legacy = bound.clone();
+        legacy.as_object_mut().unwrap().remove("discovery_mcp_url");
+        assert_eq!(
+            verify_registration(&legacy, &bound),
+            Err(Failure::InstanceUnavailable)
+        );
+        let mut busy = legacy.clone();
+        busy["status"] = json!("busy");
+        busy["scene"] = json!("another-scene");
+        assert_eq!(verify_registration(&legacy, &busy), Ok(()));
+    }
+
+    #[test]
     fn handoff_reads_only_the_bound_tool_and_requires_a_live_full_uuid_receipt() {
         use std::sync::Mutex;
         use std::time::Duration;
@@ -557,12 +601,17 @@ mod tests {
             wrong_receipt: AtomicBool,
             replace_after_read: AtomicBool,
             replaced: AtomicBool,
+            move_after_load: AtomicBool,
+            discovery_moved: AtomicBool,
+            max_host: AtomicBool,
         }
 
         let row = || {
             json!({
                 "instance_id": ID, "instance_short": "142aeb98", "host_pid": 123, "pid": 999,
                 "host": "127.0.0.1", "status": "available", "stale": false, "dcc_type": "maya",
+                "port": 6000, "mcp_url": "http://127.0.0.1:6002/mcp",
+                "discovery_mcp_url": "http://127.0.0.1:6001/mcp",
                 "version": "2022", "scene": "D:/private/Scene.ma", "launch_id": "original"
             })
         };
@@ -578,6 +627,12 @@ mod tests {
                         if core.replaced.load(Ordering::Acquire) {
                             current["launch_id"] = json!("replacement");
                         }
+                        if core.discovery_moved.load(Ordering::Acquire) {
+                            current["discovery_mcp_url"] = json!("http://127.0.0.1:6009/mcp");
+                        }
+                        if core.max_host.load(Ordering::Acquire) {
+                            current["dcc_type"] = json!("3dsmax");
+                        }
                         let mut other = row();
                         other["instance_id"] = json!(OTHER);
                         other["host_pid"] = json!(456);
@@ -585,6 +640,9 @@ mod tests {
                     }))
                     .route("/v1/load_skill", post(|State(core): State<Arc<Fixture>>, Json(body): Json<Value>| async move {
                         core.calls.lock().unwrap().push(body);
+                        if core.move_after_load.swap(false, Ordering::AcqRel) {
+                            core.discovery_moved.store(true, Ordering::Release);
+                        }
                         Json(json!({"instance_id": ID, "loaded": true}))
                     }))
                     .route("/v1/call", post(|State(core): State<Arc<Fixture>>, Json(body): Json<Value>| async move {
@@ -627,6 +685,24 @@ mod tests {
                     json!({"tool_slug": format!("maya.{ID}.maya_scene__get_session_info"), "arguments": {}, "response_format": "json"})
                 ]);
 
+                fixture.calls.lock().unwrap().clear();
+                fixture.move_after_load.store(true, Ordering::Release);
+                assert_eq!(scope.handoff_snapshot().await, Err(Failure::InstanceUnavailable));
+                // A discovery change during loading must prevent the tool call.
+                assert_eq!(fixture.calls.lock().unwrap().len(), 1);
+                assert_eq!(fixture.calls.lock().unwrap()[0]["skill_name"], "maya-scene");
+                // Turn preparation uses a separate summary path for 3ds Max.
+                fixture.max_host.store(true, Ordering::Release);
+                let mut max_scope = scope.clone();
+                max_scope.instance.dcc_type = "3dsmax".into();
+                max_scope.registration["dcc_type"] = json!("3dsmax");
+                let profile = host_profile::scene_summary(&max_scope.instance.dcc_type).unwrap();
+                assert_eq!(max_scope.read_scene_summary(&profile).await, Err(Failure::InstanceUnavailable));
+                assert_eq!(fixture.calls.lock().unwrap().len(), 1);
+                fixture.max_host.store(false, Ordering::Release);
+                // The original grant is still usable when its exact registration returns.
+                fixture.discovery_moved.store(false, Ordering::Release);
+                assert!(scope.handoff_snapshot().await.is_ok());
                 fixture.wrong_receipt.store(true, Ordering::Release);
                 assert_eq!(scope.handoff_snapshot().await, Err(Failure::GatewayUnavailable));
                 fixture.wrong_receipt.store(false, Ordering::Release);

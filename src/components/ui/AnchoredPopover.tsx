@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
 } from 'react';
@@ -24,8 +25,10 @@ export interface ViewportBounds {
   height: number;
 }
 
+type PopoverSide = 'bottom' | 'top' | 'right' | 'left';
+
 export interface PopoverLayoutOptions {
-  side?: 'bottom' | 'top';
+  side?: PopoverSide;
   align?: 'start' | 'end' | 'center';
   offset?: number;
   margin?: number;
@@ -34,13 +37,12 @@ export interface PopoverLayoutOptions {
 export interface ClampedPopoverPosition {
   left: number;
   top: number;
-  resolvedSide: 'bottom' | 'top';
+  resolvedSide: PopoverSide;
 }
 
 /**
  * Pure geometry helper that anchors a popover panel to a trigger rect and
- * clamps it strictly within viewport bounds, auto-flipping vertically when
- * the preferred side overflows.
+ * flips it to the opposite side when that fits, then clamps both axes.
  */
 export function computeClampedPopoverPosition(
   anchor: AnchorRect,
@@ -58,33 +60,23 @@ export function computeClampedPopoverPosition(
   const clampedWidth = Math.min(Math.max(0, panel.width), usableWidth);
   const clampedHeight = Math.min(Math.max(0, panel.height), usableHeight);
 
-  const preferredLeft =
-    align === 'end'
-      ? anchor.right - clampedWidth
-      : align === 'center'
-        ? anchor.left + (anchor.width - clampedWidth) / 2
-        : anchor.left;
-
-  const maxLeft = Math.max(margin, viewport.width - clampedWidth - margin);
-  const left = Math.round(Math.max(margin, Math.min(preferredLeft, maxLeft)));
-
-  const bottomTop = anchor.bottom + offset;
-  const topTop = anchor.top - clampedHeight - offset;
-  const fitsBottom = bottomTop + clampedHeight <= viewport.height - margin;
-  const fitsTop = topTop >= margin;
-
-  let resolvedSide: 'bottom' | 'top' = side;
-  if (side === 'bottom' && !fitsBottom && fitsTop) {
-    resolvedSide = 'top';
-  } else if (side === 'top' && !fitsTop && fitsBottom) {
-    resolvedSide = 'bottom';
-  }
-
-  const preferredTop = resolvedSide === 'bottom' ? bottomTop : topTop;
-  const maxTop = Math.max(margin, viewport.height - clampedHeight - margin);
-  const top = Math.round(Math.max(margin, Math.min(preferredTop, maxTop)));
-
-  return { left, top, resolvedSide };
+  const horizontal = side === 'left' || side === 'right';
+  const preferAfter = side === 'right' || side === 'bottom';
+  const length = horizontal ? clampedWidth : clampedHeight;
+  const before = (horizontal ? anchor.left : anchor.top) - offset - length;
+  const after = (horizontal ? anchor.right : anchor.bottom) + offset;
+  const fitsAfter = after + length <= (horizontal ? viewport.width : viewport.height) - margin;
+  const fitsBefore = before >= margin;
+  const useAfter = fitsAfter === fitsBefore ? preferAfter : fitsAfter;
+  const resolvedSide = horizontal ? (useAfter ? 'right' : 'left') : (useAfter ? 'bottom' : 'top');
+  const main = useAfter ? after : before;
+  const start = horizontal ? anchor.top : anchor.left;
+  const delta = horizontal ? anchor.height - clampedHeight : anchor.width - clampedWidth;
+  const cross = start + (align === 'end' ? delta : align === 'center' ? delta / 2 : 0);
+  const position = computeClampedPointPosition(
+    horizontal ? main : cross, horizontal ? cross : main, panel, viewport, margin,
+  );
+  return { ...position, resolvedSide };
 }
 
 /**
@@ -111,14 +103,13 @@ export function computeClampedPointPosition(
   };
 }
 
-export interface AnchoredPopoverProps {
+export interface AnchoredPopoverProps extends PopoverLayoutOptions {
   open: boolean;
   onClose?: () => void;
   anchorRef: RefObject<HTMLElement | null>;
-  side?: 'bottom' | 'top';
-  align?: 'start' | 'end' | 'center';
-  offset?: number;
-  margin?: number;
+  id?: string;
+  ariaLabel?: string;
+  initialMenuFocus?: 'first' | 'last';
   estimatedWidth?: number;
   estimatedHeight?: number;
   className?: string;
@@ -126,6 +117,10 @@ export interface AnchoredPopoverProps {
   role?: string;
   dataTestId?: string;
   children: ReactNode;
+}
+
+function menuItems(panel: HTMLElement) {
+  return Array.from(panel.querySelectorAll<HTMLElement>('[role^="menuitem"]:not(:disabled):not([aria-disabled="true"])'));
 }
 
 /**
@@ -137,6 +132,9 @@ export function AnchoredPopover({
   open,
   onClose,
   anchorRef,
+  id,
+  ariaLabel,
+  initialMenuFocus = 'first',
   side = 'bottom',
   align = 'start',
   offset = 6,
@@ -155,7 +153,34 @@ export function AnchoredPopover({
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
   useLayoutEffect(() => {
-    if (!open) {
+    if (!open || role !== 'menu' || !panelRef.current) return;
+    menuItems(panelRef.current).at(initialMenuFocus === 'last' ? -1 : 0)?.focus();
+  }, [open, role, initialMenuFocus]);
+
+  const handleMenuKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    const { key, currentTarget } = event;
+    if (key === 'Escape' || key === 'ArrowLeft' || key === 'Tab') {
+      // Return to the anchor before native Tab traversal leaves this portal.
+      if (key !== 'Tab') event.preventDefault();
+      event.stopPropagation();
+      anchorRef.current?.focus({ preventScroll: true });
+      onClose?.();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const items = menuItems(currentTarget);
+    if (!items.length) return;
+    const index = items.indexOf(currentTarget.ownerDocument.activeElement as HTMLElement);
+    const next = key === 'Home' ? 0 : key === 'End' ? items.length - 1 :
+      (index + (key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+  };
+
+  useLayoutEffect(() => {
+    if (!open || typeof window === 'undefined') {
       setPos(null);
       return undefined;
     }
@@ -200,6 +225,7 @@ export function AnchoredPopover({
     if (typeof ResizeObserver !== 'undefined' && panelRef.current) {
       ro = new ResizeObserver(update);
       ro.observe(panelRef.current);
+      if (anchorRef.current) ro.observe(anchorRef.current);
     }
 
     return () => {
@@ -220,7 +246,10 @@ export function AnchoredPopover({
       onClose();
     };
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') onClose();
+      if (ev.key === 'Escape' && !ev.defaultPrevented && !ev.isComposing) {
+        if (role === 'menu') anchorRef.current?.focus({ preventScroll: true });
+        onClose();
+      }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
@@ -228,7 +257,7 @@ export function AnchoredPopover({
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, onClose, anchorRef]);
+  }, [open, onClose, anchorRef, role]);
 
   if (!open) return null;
 
@@ -251,7 +280,10 @@ export function AnchoredPopover({
   const panel = (
     <div
       ref={panelRef}
+      id={id}
       role={role}
+      aria-label={ariaLabel}
+      onKeyDown={role === 'menu' ? handleMenuKey : undefined}
       data-testid={dataTestId}
       className={className}
       style={inlineStyle}

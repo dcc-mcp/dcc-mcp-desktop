@@ -1,3 +1,4 @@
+import { useMountedLesson } from '../../lib/useFirstUseLessons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -121,6 +122,7 @@ export function MagpieArtifactSurface({
   const [sourceTab, setSourceTab] = useState<'magpie' | 'gateway'>(
     initialGatewayReviewId ? 'gateway' : 'magpie',
   );
+  useMountedLesson('magpie', sourceTab === 'magpie');
   const [artifacts, setArtifacts] = useState<MagpieArtifactSummary[]>([]);
   const [selectedArtifactId, setSelectedArtifactId] = useState<string>(initialArtifactId || '');
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
@@ -423,15 +425,19 @@ export function MagpieArtifactSurface({
                 <Database size={11} />
                 <span>DB</span>
               </button>
-              <a
-                href={`${origin}/a/${encodeURIComponent(activeArtifact.id)}/`}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenTopLevelUrl?.(
+                    `${origin}/a/${encodeURIComponent(activeArtifact.id)}/`,
+                    activeArtifact.title,
+                  )
+                }
                 className="inline-flex h-[26px] items-center gap-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
               >
                 <ExternalLink size={11} />
-                <span>独立页</span>
-              </a>
+                <span>内嵌独立页</span>
+              </button>
             </div>
           </div>
         ) : (
@@ -525,13 +531,11 @@ export function MagpieArtifactSurface({
                   <button
                     type="button"
                     onClick={() => {
-                      if (onOpenTopLevelUrl && activeReviewManifest.version_url) {
-                        onOpenTopLevelUrl(
+                      if (activeReviewManifest.version_url) {
+                        onOpenTopLevelUrl?.(
                           activeReviewManifest.version_url,
                           activeReviewManifest.title,
                         );
-                      } else if (activeReviewManifest.version_url) {
-                        window.open(activeReviewManifest.version_url, '_blank', 'noopener');
                       }
                     }}
                     className="inline-flex h-[30px] items-center gap-1 rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
@@ -583,14 +587,13 @@ export function MagpieArtifactSurface({
                           ) : null}
                           <div className="flex items-center justify-between px-3 py-2 text-[11.5px]">
                             <span className="truncate font-medium">{name}</span>
-                            <a
-                              href={fileUrl}
-                              target="_blank"
-                              rel="noreferrer"
+                            <button
+                              type="button"
+                              onClick={() => onOpenTopLevelUrl?.(fileUrl, name)}
                               className="font-mono-tabular text-[11px] text-[var(--dcc-secondary)] underline"
                             >
                               {(file.size_bytes / 1024).toFixed(1)} KB
-                            </a>
+                            </button>
                           </div>
                         </div>
                       );

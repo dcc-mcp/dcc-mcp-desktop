@@ -1,6 +1,6 @@
 import { DCC_ECOSYSTEM_CATALOG, normalizeDccKey } from '../components/DccBrandLogo';
 import { isProactiveTurn } from './autonomy';
-import { resolveHotUpdateTier } from '../api/ecosystemClient';
+import { isNewerSemver, normalizeEcosystemComponentId, resolveHotUpdateTier } from '../api/ecosystemClient';
 import type { DetectedDcc } from '../types/dcc';
 import type { EcosystemComponentCard, EcosystemHotUpdateTier } from '../types/ecosystem';
 import type {
@@ -252,14 +252,102 @@ export function buildDailyAutomationPrompt(dailyTime: string, locale: string): s
   return `每天 ${dailyTime} 自动回顾前一日对话与 DCC 制作进展，整理待跟进事项与生态更新状态，并推送简明晨报通知。`;
 }
 
-/**
- * Pure deterministic evaluator returning prioritized proactive suggestions
- * for the Personal Agent workbench. Never produces duplicate or dismissed nudges.
- */
+/** Merge sensor and agent notices while preserving the original upgrade IDs. */
+export function evaluateUpdateNotice(
+  input: Pick<EvaluateProactiveNudgesInput, 'preferences' | 'ecosystemComponents' | 'desktopUpdater' | 'agentPushedUpdate' | 'nowMs'>,
+): Extract<ProactiveNudge, { kind: 'ecosystem_hot_update' }> | null {
+  const { preferences } = input;
+  const nowMs = input.nowMs ?? Date.now();
+  if (!preferences.enableEcosystemUpdatePrompt) return null;
+  const itemMap = new Map<string, UpdatableEcosystemItem>();
+
+  const checked = new Set<string>();
+  for (const comp of input.ecosystemComponents) {
+    const id = normalizeEcosystemComponentId(comp.id);
+    if (id === 'dcc-mcp-desktop') continue;
+    if (comp.latest_version || comp.check_error) checked.add(id);
+    if (comp.check_error || !comp.update_available || !comp.latest_version) continue;
+    if (comp.installed_version && !isNewerSemver(comp.installed_version, comp.latest_version)) continue;
+    itemMap.set(id, {
+      id: comp.id,
+      name: comp.name || comp.id,
+      currentVersion: comp.installed_version ?? null,
+      latestVersion: comp.latest_version,
+      tier: comp.hot_update_tier ?? resolveHotUpdateTier(comp.id),
+    });
+  }
+
+  const desktopPhaseUpdatable =
+    input.desktopUpdater.phase === 'available' || input.desktopUpdater.phase === 'ready';
+  const desktopAvailableVersion = desktopPhaseUpdatable ? input.desktopUpdater.availableVersion : null;
+  if (
+    desktopAvailableVersion &&
+    input.desktopUpdater.skippedVersion !== desktopAvailableVersion &&
+    (!input.desktopUpdater.currentVersion || isNewerSemver(input.desktopUpdater.currentVersion, desktopAvailableVersion))
+  ) {
+    itemMap.set('dcc-mcp-desktop', {
+      id: 'dcc-mcp-desktop',
+      name: 'DCC Buddy',
+      currentVersion: input.desktopUpdater.currentVersion || null,
+      latestVersion: desktopAvailableVersion,
+      tier: 'desktop_client',
+    });
+  }
+
+  if (input.agentPushedUpdate?.components.length) {
+    for (const pushed of input.agentPushedUpdate.components) {
+      const id = normalizeEcosystemComponentId(pushed.id);
+      // Only the native updater can confirm a release for this platform.
+      if (id === 'dcc-mcp-desktop' || pushed.tier === 'desktop_client' || checked.has(id) || itemMap.has(id)) continue;
+      const local = input.ecosystemComponents.find((entry) => normalizeEcosystemComponentId(entry.id) === id);
+      const currentVersion = local?.installed_version || pushed.currentVersion;
+      if (!pushed.latestVersion || pushed.latestVersion === currentVersion) continue;
+      if (currentVersion && !isNewerSemver(currentVersion, pushed.latestVersion)) continue;
+      itemMap.set(id, { ...pushed, currentVersion, tier: pushed.tier ?? resolveHotUpdateTier(id) });
+    }
+  }
+
+  const items = [...itemMap.values()];
+  if (items.length > 0) {
+    const signature = items
+      .map((it) => `${normalizeEcosystemComponentId(it.id)}@${it.latestVersion}`)
+      .sort()
+      .join('|');
+    const snoozed = isSnoozed(preferences.snoozedUntilByKey, 'ecosystem_updates', nowMs);
+    if (preferences.skippedUpdateSignature !== signature && !snoozed) {
+      const desktopEntry = items.find((it) => it.tier === 'desktop_client') ?? null;
+      return {
+        id: `ecosystem_hot_update:${signature}`,
+        kind: 'ecosystem_hot_update',
+        priority: 90,
+        signature,
+        items,
+        hasZeroRestartSkills: items.some((it) => it.tier === 'zero_restart_skill'),
+        hasAtomicSidecars: items.some((it) => it.tier === 'atomic_sidecar'),
+        hasDesktopClientUpdate: Boolean(desktopEntry),
+        desktopVersion: desktopEntry?.latestVersion ?? null,
+        agentSummary: input.agentPushedUpdate?.components.every((component) =>
+          itemMap.get(normalizeEcosystemComponentId(component.id))?.latestVersion === component.latestVersion
+        ) ? input.agentPushedUpdate.summary : undefined,
+      };
+    }
+  }
+  return null;
+}
+
 export function evaluateProactiveNudges(input: EvaluateProactiveNudgesInput): ProactiveNudge[] {
+  const nudges: ProactiveNudge[] = evaluateConversationNudges(input);
+  const update = evaluateUpdateNotice(input);
+  if (update) nudges.push(update);
+  return nudges.sort((a, b) => b.priority - a.priority);
+}
+
+export function evaluateConversationNudges(
+  input: Omit<EvaluateProactiveNudgesInput, 'ecosystemComponents' | 'desktopUpdater' | 'agentPushedUpdate'>,
+) {
   const nowMs = input.nowMs ?? Date.now();
   const { preferences } = input;
-  const nudges: ProactiveNudge[] = [];
+  const nudges: Exclude<ProactiveNudge, { kind: 'ecosystem_hot_update' }>[] = [];
 
   // 1. Newly installed or running local DCC apps without active MCP bridge
   if (preferences.enableNewDccPrompt) {
@@ -327,75 +415,7 @@ export function evaluateProactiveNudges(input: EvaluateProactiveNudgesInput): Pr
     }
   }
 
-  // 2. Upstream full-ecosystem & StageCut skills hot-updates + Desktop client update
-  if (preferences.enableEcosystemUpdatePrompt) {
-    const itemMap = new Map<string, UpdatableEcosystemItem>();
-
-    for (const comp of input.ecosystemComponents) {
-      if (comp.id === 'dcc-mcp-desktop' || comp.id === 'desktop') continue;
-      if (!comp.update_available || !comp.latest_version) continue;
-      itemMap.set(comp.id, {
-        id: comp.id,
-        name: comp.name || comp.id,
-        currentVersion: comp.installed_version ?? null,
-        latestVersion: comp.latest_version,
-        tier: comp.hot_update_tier ?? resolveHotUpdateTier(comp.id),
-      });
-    }
-
-    const desktopPhaseUpdatable =
-      input.desktopUpdater.phase === 'available' || input.desktopUpdater.phase === 'ready';
-    const desktopAvailableVersion = desktopPhaseUpdatable ? input.desktopUpdater.availableVersion : null;
-    if (
-      desktopAvailableVersion &&
-      input.desktopUpdater.skippedVersion !== desktopAvailableVersion
-    ) {
-      itemMap.set('dcc-mcp-desktop', {
-        id: 'dcc-mcp-desktop',
-        name: 'DCC Buddy',
-        currentVersion: input.desktopUpdater.currentVersion || null,
-        latestVersion: desktopAvailableVersion,
-        tier: 'desktop_client',
-      });
-    }
-
-    if (input.agentPushedUpdate?.components.length) {
-      for (const pushed of input.agentPushedUpdate.components) {
-        if (!itemMap.has(pushed.id)) {
-          itemMap.set(pushed.id, {
-            ...pushed,
-            tier: pushed.tier ?? resolveHotUpdateTier(pushed.id),
-          });
-        }
-      }
-    }
-
-    const items = [...itemMap.values()];
-    if (items.length > 0) {
-      const signature = items
-        .map((it) => `${it.id}@${it.latestVersion}`)
-        .sort()
-        .join('|');
-      const snoozed = isSnoozed(preferences.snoozedUntilByKey, 'ecosystem_updates', nowMs);
-      if (preferences.skippedUpdateSignature !== signature && !snoozed) {
-        const desktopEntry = items.find((it) => it.tier === 'desktop_client') ?? null;
-        nudges.push({
-          id: `ecosystem_hot_update:${signature}`,
-          kind: 'ecosystem_hot_update',
-          priority: 90,
-          signature,
-          items,
-          hasZeroRestartSkills: items.some((it) => it.tier === 'zero_restart_skill'),
-          hasAtomicSidecars: items.some((it) => it.tier === 'atomic_sidecar'),
-          hasDesktopClientUpdate: Boolean(desktopEntry),
-          desktopVersion: desktopEntry?.latestVersion ?? null,
-          agentSummary: input.agentPushedUpdate?.summary,
-        });
-      }
-    }
-  }
-
-  // 3. Proactive Personal Agent daily reflection & scheduled automation proposal
+  // Proactive Personal Agent daily reflection & scheduled automation proposal
   if (preferences.enableDailyReflectionPrompt) {
     const activity = analyzeTodayActivity(input.threads, input.automations, nowMs);
     const notDismissedToday = preferences.dismissedReflectionDate !== activity.dateKey;

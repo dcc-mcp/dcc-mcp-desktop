@@ -1,4 +1,7 @@
+import { readInventory, type AssistantInventory } from '../lib/assistantReadiness';
+import { invoke } from '@tauri-apps/api/core';
 import { buddyName } from '../lib/buddyIdentity';
+import { publicBotBindings } from '../lib/botBindingView.mjs';
 import type { SessionImage } from '../lib/conversationMedia';
 import type { PublishedImage } from '../vendor/conversation/images';
 import { assertEventCursor, eventPageLimit } from '../lib/cueMeshCursor';
@@ -8,6 +11,7 @@ import {
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { cueMeshRunOptions, RunInputError } from './runAdmission';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
 import {
   captureDccLiveFrameNative,
@@ -77,6 +81,11 @@ export interface CueMeshRuntimeSummary {
   storage?: string;
 }
 
+export function isUnsupportedSessionApiError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return /CueMesh HTTP 404[^\n]*\/api\/v1\/sessions(?:[/?)]|$)/i.test(message);
+}
+
 export interface CueMeshRawSession {
   id: string;
   agent_id: string;
@@ -96,6 +105,7 @@ export interface CueMeshRawSession {
 
 export interface CueMeshRawMessage {
   id: string;
+  session_id?: string;
   images?: readonly PublishedImage[];
   role: string;
   content: string;
@@ -111,6 +121,18 @@ export interface CueMeshRawMessage {
     trigger_name?: string;
     attrs?: Record<string, unknown>;
   };
+}
+
+// Accept legacy records without a session tag, but never project another session's data.
+// A retransmitted message replaces its earlier copy without changing its position.
+function sessionMessages(messages: CueMeshRawMessage[], sessionId: string): CueMeshRawMessage[] {
+  const rows = new Map<string, CueMeshRawMessage>();
+  if (!Array.isArray(messages)) return [];
+  for (const message of messages) {
+    if (!message?.id || (message.session_id && message.session_id !== sessionId)) continue;
+    rows.set(message.id, message);
+  }
+  return Array.from(rows.values());
 }
 
 export interface CueMeshMessageHistory {
@@ -303,6 +325,16 @@ function makeIdempotencyKey(): string {
   return `key_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function isTauriSetupRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function isFetchUnavailableError(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes('Loopback HTTP request failed');
+}
+
 export class CueMeshClient {
   private baseUrl: string;
   private studioBridgeUrl: string;
@@ -316,6 +348,11 @@ export class CueMeshClient {
     this.baseUrl = baseUrl.replace(/\/$/, '');
     this.studioBridgeUrl = studioBridgeUrl.replace(/\/$/, '');
     this.bearerToken = bearerToken;
+  }
+
+  /** Opaque local revision. Credentials never leave the client. */
+  getConnectionRevision(): number {
+    return this.endpointGeneration;
   }
 
   getBaseUrl(): string {
@@ -379,8 +416,9 @@ export class CueMeshClient {
     });
   }
 
-  setEndpoint(baseUrl: string, bearerToken?: string): void {
+  setEndpoint(baseUrl: string, bearerToken?: string, studioBridgeUrl?: string): void {
     const clean = baseUrl.replace(/\/$/, '');
+    const previousBaseUrl = this.baseUrl;
     // A status refresh may omit the token for an unchanged endpoint. A new
     // endpoint can only use credentials supplied for that endpoint.
     const token = this.baseUrl === clean && bearerToken === undefined ? this.bearerToken : bearerToken;
@@ -391,7 +429,16 @@ export class CueMeshClient {
       this.profileModels.clear();
     }
     this.baseUrl = clean;
-    this.studioBridgeUrl = clean;
+    // The packaged Desktop has two local contracts. CueMesh owns the main
+    // session API, while the optional Studio Bridge owns DCC setup, workspace
+    // files, and local browser helpers. Keep an existing bridge when a
+    // CueMesh status refresh changes only the session endpoint.
+    const bridge = studioBridgeUrl?.trim().replace(/\/$/, '');
+    if (bridge) {
+      this.studioBridgeUrl = bridge;
+    } else if (this.studioBridgeUrl === previousBaseUrl || !this.studioBridgeUrl) {
+      this.studioBridgeUrl = clean;
+    }
     this.bearerToken = token;
   }
 
@@ -421,6 +468,9 @@ export class CueMeshClient {
       signal: init?.signal,
     });
     if (!resp.ok) {
+      if (resp.status === 422 && init?.method === 'POST' && /\/runs(?:\/[^/]+\/steer)?$/.test(path)) {
+        throw await RunInputError.fromResponse(resp);
+      }
       let detail = '';
       try {
         const errBody = (await resp.json()) as { error?: string };
@@ -442,9 +492,9 @@ export class CueMeshClient {
     return data;
   }
 
-  async listAgents(): Promise<CueMeshAgentProfile[]> {
+  async listAgents(signal?: AbortSignal): Promise<CueMeshAgentProfile[]> {
     const generation = this.endpointGeneration;
-    const { data } = await this.requestJson<{ agents?: Array<Record<string, unknown>> }>('/api/v1/agents');
+    const { data } = await this.requestJson<{ agents?: Array<Record<string, unknown>> }>('/api/v1/agents', { signal });
     const list = Array.isArray(data?.agents) ? data.agents : [];
     if (generation === this.endpointGeneration) {
       this.profileModels.clear();
@@ -477,15 +527,27 @@ export class CueMeshClient {
     });
   }
 
-  async listRuntimes(): Promise<{
+  async preferredAssistant(): Promise<string | null> {
+    const { data } = await this.requestJson<{ default_agent_id?: unknown }>(
+      '/api/v1/settings/preferences', { signal: AbortSignal.timeout(3500) },
+    );
+    return typeof data?.default_agent_id === 'string' ? data.default_agent_id : null;
+  }
+
+  async listRuntimes(refresh = false): Promise<{
+    inventory: AssistantInventory;
     runtimes: CueMeshRuntimeEntry[];
     installedCommands: Array<{ id: string; name: string; command: string }>;
   }> {
     const { data } = await this.requestJson<{
       runtimes?: CueMeshRuntimeEntry[];
       installed_commands?: Array<{ id: string; name: string; command: string }>;
-    }>('/api/v1/runtimes');
+      local_discovery?: Parameters<typeof readInventory>[0]['local_discovery'];
+      discovery_pending?: boolean;
+      default_agent_id?: string;
+    }>(refresh ? '/api/v1/runtimes?refresh=true' : '/api/v1/runtimes', { signal: AbortSignal.timeout(5000) });
     return {
+      inventory: readInventory(data ?? {}),
       runtimes: Array.isArray(data?.runtimes) ? data.runtimes : [],
       installedCommands: Array.isArray(data?.installed_commands) ? data.installed_commands : [],
     };
@@ -846,7 +908,7 @@ export class CueMeshClient {
       signal ? { signal } : undefined,
     );
     return {
-      messages: Array.isArray(data?.messages) ? data.messages : [],
+      messages: sessionMessages(data?.messages, sessionId),
       event_cursor: typeof data?.event_cursor === 'number' ? data.event_cursor : -1,
     };
   }
@@ -1056,7 +1118,15 @@ export class CueMeshClient {
 
     return {
       source: 'default',
-      models: [{ value: 'default', label: 'Auto (ACP Runtime)' }],
+      models: [{
+        value: 'default',
+        label:
+          backendOverride === 'codex'
+            ? 'Auto (Codex)'
+            : backendOverride === 'claude-code'
+              ? 'Auto (Claude Code)'
+              : 'Auto (Runtime unavailable)',
+      }],
       currentModel: 'default',
       efforts: [
         { value: 'low', label: 'Low' },
@@ -1117,55 +1187,22 @@ export class CueMeshClient {
     };
     context?: Record<string, unknown>;
   }): Promise<CueMeshRunRecord> {
-    const cleanOptions: Record<string, unknown> = {};
-    if (params.options?.model && params.options.model !== 'default') {
-      cleanOptions.model = params.options.model;
-    }
-    if (params.options?.effort) {
-      cleanOptions.effort = params.options.effort;
-    }
-    if (params.options?.tier) {
-      cleanOptions.tier = params.options.tier;
-    }
-    if (params.options?.permission_mode) {
-      cleanOptions.permission_mode = params.options.permission_mode;
-    }
-    if (params.options?.skill_ids && params.options.skill_ids.length > 0) {
-      cleanOptions.skill_ids = params.options.skill_ids;
-    }
     const body: Record<string, unknown> = {
       content: params.content,
-      options: cleanOptions,
+      options: cueMeshRunOptions(params.options),
     };
     if (params.context) {
       body.context = params.context;
     }
-    const submitOnce = async () => {
-      const { data } = await this.requestJson<CueMeshRunRecord>(
-        `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/runs`,
-        {
-          method: 'POST',
-          extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
-          jsonBody: body,
-        },
-      );
-      return data;
-    };
-    try {
-      return await submitOnce();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('409') && /reconcile|unconfirmed prompt outcome/i.test(msg)) {
-        const reconciled = await this.reconcileSessionUncertainRuns(
-          params.sessionId,
-          'Auto-reconciled stale interrupted run from desktop workbench before continuing',
-        );
-        if (reconciled > 0) {
-          return await submitOnce();
-        }
-      }
-      throw err;
-    }
+    const { data } = await this.requestJson<CueMeshRunRecord>(
+      `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/runs`,
+      {
+        method: 'POST',
+        extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
+        jsonBody: body,
+      },
+    );
+    return data;
   }
 
   async getSessionResume(sessionId: string): Promise<{
@@ -1447,28 +1484,33 @@ export class CueMeshClient {
   // ============================================================================
 
   readLocalBotBindings(): BotChannelBinding[] {
+    if (typeof window === 'undefined') return [];
     try {
-      if (typeof window !== 'undefined') {
-        const raw = window.localStorage.getItem('dcc_buddy_bot_bindings_v1');
-        if (raw) {
-          const parsed = JSON.parse(raw) as unknown;
-          if (Array.isArray(parsed)) return parsed as BotChannelBinding[];
-        }
-      }
+      const raw = window.localStorage.getItem('dcc_buddy_bot_bindings_v1');
+      if (raw === null) return [];
+      const rows = publicBotBindings(JSON.parse(raw));
+      if (JSON.stringify(rows) !== raw) this.writeLocalBotBindings(rows);
+      return rows;
     } catch {
-      // Ignore storage errors
+      // An unreadable legacy cache may still contain private settings.
+      this.writeLocalBotBindings([]);
+      return [];
     }
-    return [];
   }
 
-  writeLocalBotBindings(bindings: BotChannelBinding[]): void {
+  writeLocalBotBindings(bindings: BotChannelBinding[]): BotChannelBinding[] {
+    const rows = publicBotBindings(bindings);
+    if (typeof window === 'undefined') return rows;
     try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem('dcc_buddy_bot_bindings_v1', JSON.stringify(bindings));
-      }
+      window.localStorage.setItem('dcc_buddy_bot_bindings_v1', JSON.stringify(rows));
     } catch {
-      // Ignore storage quota errors
+      try {
+        window.localStorage.removeItem('dcc_buddy_bot_bindings_v1');
+      } catch {
+        // Storage may be disabled. Never return the unfiltered input.
+      }
     }
+    return rows;
   }
 
   async listBotBindings(nativeBindings?: BotChannelBinding[] | null): Promise<BotChannelBinding[]> {
@@ -1522,10 +1564,6 @@ export class CueMeshClient {
           platform: resolvedPlatform,
           botName: ch.route?.bot_name || ch.id,
           cuemeshChannelId: ch.id,
-          appId: '',
-          webhookUrl: '',
-          secretSign: '',
-          verificationToken: '',
           enabled: Boolean(ch.status?.configured ?? true),
           autoReply: true,
           callbackUrl: `${this.baseUrl}/api/v1/channels/${ch.id}/ingress`,
@@ -1537,10 +1575,7 @@ export class CueMeshClient {
     }
 
     const merged = Array.from(byId.values());
-    if (merged.length > 0) {
-      this.writeLocalBotBindings(merged);
-    }
-    return merged;
+    return merged.length > 0 ? this.writeLocalBotBindings(merged) : [];
   }
 
   async saveBotBinding(
@@ -1549,19 +1584,23 @@ export class CueMeshClient {
     try {
       const resp = await fetch(`${this.studioBridgeUrl}/api/bot-bindings`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(binding),
       });
       if (resp.ok) {
         const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
         const list = Array.isArray(body.bindings) ? body.bindings : [];
-        this.writeLocalBotBindings(list);
-        return list;
+        return this.writeLocalBotBindings(list);
       }
     } catch {
-      // Fall back to local storage persistence when standalone bridge is absent
+      // Metadata can be kept locally. Credentials require the owning service.
     }
     const existing = this.readLocalBotBindings();
+    const privateFields = ['appId', 'webhookUrl', 'secretSign', 'verificationToken'] as const;
+    if (privateFields.some(key => binding[key] !== undefined && (binding.id || binding[key] !== ''))) {
+      throw new Error('Bot binding service unavailable. Private settings were not saved.');
+    }
     const id = binding.id || `bot_${binding.platform}_${Date.now().toString(36)}`;
     const record: BotChannelBinding = {
       id,
@@ -1569,20 +1608,15 @@ export class CueMeshClient {
       platform: binding.platform,
       botName: binding.botName,
       cuemeshChannelId: binding.cuemeshChannelId ?? null,
-      appId: binding.appId || '',
-      webhookUrl: binding.webhookUrl || '',
-      secretSign: binding.secretSign || '',
-      verificationToken: binding.verificationToken || '',
       enabled: binding.enabled ?? true,
       autoReply: binding.autoReply ?? true,
       callbackUrl: binding.callbackUrl || `${this.baseUrl}/api/v1/channels/${id}/ingress`,
-      lastStatus: binding.webhookUrl ? 'ready' : 'local_only',
+      lastStatus: 'local_only',
     };
     const next = existing.some((b) => b.id === id)
       ? existing.map((b) => (b.id === id ? record : b))
       : [...existing, record];
-    this.writeLocalBotBindings(next);
-    return next;
+    return this.writeLocalBotBindings(next);
   }
 
   async deleteBotBinding(bindingId: string): Promise<BotChannelBinding[]> {
@@ -1594,15 +1628,13 @@ export class CueMeshClient {
       if (resp.ok) {
         const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
         const list = Array.isArray(body.bindings) ? body.bindings : [];
-        this.writeLocalBotBindings(list);
-        return list;
+        return this.writeLocalBotBindings(list);
       }
     } catch {
       // Fall back to local persistence
     }
     const next = this.readLocalBotBindings().filter((b) => b.id !== bindingId);
-    this.writeLocalBotBindings(next);
-    return next;
+    return this.writeLocalBotBindings(next);
   }
 
   async dispatchFeedDigestViaCueMeshChannels(
@@ -1636,7 +1668,7 @@ export class CueMeshClient {
           transport: 'cuemesh-channel',
           error: resp.ok ? null : `HTTP ${resp.status}`,
         });
-      } catch (err) {
+      } catch {
         results.push({
           bindingId: binding.id,
           botName: binding.botName,
@@ -1644,7 +1676,7 @@ export class CueMeshClient {
           delivered: false,
           httpStatus: null,
           transport: 'cuemesh-channel',
-          error: err instanceof Error ? err.message : String(err),
+          error: 'CueMesh channel request failed',
         });
       }
     }
@@ -2296,7 +2328,7 @@ export class CueMeshClient {
       episodes: PersonalEpisodeSummary[];
       memory_gauge: PersonalMemoryGauge;
     }>(`/api/v1/personal/${encodeURIComponent(agentId)}/timeline${suffix}`);
-    return data;
+    return { ...data, messages: sessionMessages(data?.messages, data?.session?.id ?? 'personal_' + agentId) };
   }
 
   async startPersonalRun(params: {
@@ -2310,43 +2342,26 @@ export class CueMeshClient {
     options?: Record<string, unknown>;
   }): Promise<CueMeshRunRecord & { personal_session_id?: string; lane_id?: string; dcc_lock?: string | null }> {
     const agentId = params.agentId || 'voxy-lead';
-    const submitOnce = async () => {
-      const { data } = await this.requestJson<
-        CueMeshRunRecord & {
-          personal_session_id?: string;
-          lane_id?: string;
-          dcc_lock?: string | null;
-        }
-      >(`/api/v1/personal/${encodeURIComponent(agentId)}/runs`, {
-        method: 'POST',
-        extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
-        jsonBody: {
-          content: params.content,
-          source: params.source || 'desktop',
-          lane: params.lane || 'auto',
-          ...(params.dccLock ? { dcc_lock: params.dccLock } : {}),
-          ...(params.parentRunId ? { parent_run_id: params.parentRunId } : {}),
-          context: params.context ?? { kind: 'other', app: params.source || 'desktop' },
-          options: params.options ?? {},
-        },
-      });
-      return data;
-    };
-    try {
-      return await submitOnce();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('409') && /reconcile|unconfirmed prompt outcome/i.test(msg)) {
-        const reconciled = await this.reconcileSessionUncertainRuns(
-          `personal_${agentId}`,
-          'Auto-reconciled stale interrupted personal run before continuing',
-        );
-        if (reconciled > 0) {
-          return await submitOnce();
-        }
+    const { data } = await this.requestJson<
+      CueMeshRunRecord & {
+        personal_session_id?: string;
+        lane_id?: string;
+        dcc_lock?: string | null;
       }
-      throw err;
-    }
+    >(`/api/v1/personal/${encodeURIComponent(agentId)}/runs`, {
+      method: 'POST',
+      extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
+      jsonBody: {
+        content: params.content,
+        source: params.source || 'desktop',
+        lane: params.lane || 'auto',
+        ...(params.dccLock ? { dcc_lock: params.dccLock } : {}),
+        ...(params.parentRunId ? { parent_run_id: params.parentRunId } : {}),
+        context: params.context ?? { kind: 'other', app: params.source || 'desktop' },
+        options: cueMeshRunOptions(params.options),
+      },
+    });
+    return data;
   }
 
   async listPersonalLanes(
@@ -2394,7 +2409,7 @@ export class CueMeshClient {
           note: params.note,
           mode: params.mode || 'steer',
           source: params.source || 'desktop',
-          options: params.options ?? {},
+          options: cueMeshRunOptions(params.options),
         },
       },
     );
@@ -3015,9 +3030,16 @@ export class CueMeshClient {
       });
       if (resp.ok) {
         const body = (await resp.json()) as { config: StudioRuntimeConfig };
+        if (patch.backend && body.config?.backend !== patch.backend) {
+          throw new Error('Runtime change was not confirmed');
+        }
         return { ...body.config, agentName: buddyName(body.config.agentName) };
       }
-    } catch {
+      if (patch.backend) {
+        throw new Error(`Runtime configuration rejected (HTTP ${resp.status})`);
+      }
+    } catch (error) {
+      if (patch.backend) throw error;
       // Fall back to embedded CueMesh identity + local config persistence
     }
     const next = this.buildDefaultRuntimeConfig(patch);
@@ -3275,13 +3297,21 @@ export class CueMeshClient {
   }
 
   async getDccSetupStatus(dcc: string): Promise<DccSetupStatus> {
-    const resp = await fetch(
-      `${this.studioBridgeUrl}/api/dcc/setup-status?dcc=${encodeURIComponent(dcc)}`,
-    );
-    if (!resp.ok) {
+    const url = `${this.studioBridgeUrl}/api/dcc/setup-status?dcc=${encodeURIComponent(dcc)}`;
+    let resp: Response;
+    try {
+      resp = await fetch(url);
+    } catch (error) {
+      if (!isTauriSetupRuntime() || !isFetchUnavailableError(error)) {
+        throw error;
+      }
+      return invoke<DccSetupStatus>('inspect_dcc_setup', { dcc });
+    }
+    if (resp.ok) return (await resp.json()) as DccSetupStatus;
+    if (resp.status !== 404 || !isTauriSetupRuntime()) {
       throw new Error(`Setup status failed (${resp.status})`);
     }
-    return (await resp.json()) as DccSetupStatus;
+    return invoke<DccSetupStatus>('inspect_dcc_setup', { dcc });
   }
 
   async configureDccApp(params: {
@@ -3290,16 +3320,28 @@ export class CueMeshClient {
     customEndpointUrl?: string;
     transport?: 'mcp' | 'ue_http';
   }): Promise<DccSetupStatus> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/configure-app`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const body = (await resp.json()) as DccSetupStatus & { error?: string };
-    if (!resp.ok || !body.ok) {
+    let resp: Response;
+    try {
+      resp = await fetch(`${this.studioBridgeUrl}/api/dcc/configure-app`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+    } catch (error) {
+      if (!isTauriSetupRuntime() || !isFetchUnavailableError(error)) {
+        throw error;
+      }
+      return invoke<DccSetupStatus>('configure_dcc_setup', { request: params });
+    }
+    if (resp.ok) {
+      const body = (await resp.json()) as DccSetupStatus & { error?: string };
+      if (body.ok) return body;
       throw new Error(body.error || `Configure DCC failed (${resp.status})`);
     }
-    return body;
+    if (resp.status !== 404 || !isTauriSetupRuntime()) {
+      throw new Error(`Configure DCC failed (${resp.status})`);
+    }
+    return invoke<DccSetupStatus>('configure_dcc_setup', { request: params });
   }
 
   async installDccAdapter(params: {
@@ -3307,13 +3349,31 @@ export class CueMeshClient {
     dccPath?: string;
     execute?: boolean;
   }): Promise<DccAdapterInstallResult> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/install-adapter`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const body = (await resp.json()) as DccAdapterInstallResult;
-    return body;
+    let resp: Response;
+    try {
+      resp = await fetch(`${this.studioBridgeUrl}/api/dcc/install-adapter`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+    } catch (error) {
+      if (!isTauriSetupRuntime() || !isFetchUnavailableError(error)) {
+        throw error;
+      }
+      return invoke<DccAdapterInstallResult>('install_dcc_adapter', { request: params });
+    }
+    if (resp.ok) return (await resp.json()) as DccAdapterInstallResult;
+    if (resp.status !== 404 || !isTauriSetupRuntime()) {
+      let detail = `Install DCC adapter failed (${resp.status})`;
+      try {
+        const body = (await resp.json()) as { error?: string };
+        if (body.error) detail = body.error;
+      } catch {
+        // Preserve the HTTP status when the bridge returned a non-JSON error page.
+      }
+      throw new Error(detail);
+    }
+    return invoke<DccAdapterInstallResult>('install_dcc_adapter', { request: params });
   }
 
   async refreshDccScene(dcc: string): Promise<{

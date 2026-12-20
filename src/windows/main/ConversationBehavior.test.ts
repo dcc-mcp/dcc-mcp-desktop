@@ -6,6 +6,7 @@ import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ChatTurn, WorkbenchThread } from '../../types/workbench';
 import { RightMultiTabPane } from './RightMultiTabPane';
 import { CenterChatPane } from './CenterChatPane';
+import { HybridComposer } from './HybridComposer';
 
 vi.mock('./HybridComposer', () => ({ HybridComposer: () => null }));
 vi.mock('../../components/RichMarkdown', () => ({
@@ -55,6 +56,46 @@ afterEach(() => {
   act(() => { view?.unmount(); });
   useWorkbenchStore.setState(initial, true);
   vi.unstubAllGlobals();
+});
+
+describe('chat start layout', () => {
+  it('never marks a pending or rejected submission read and avoids a blind retry', () => {
+    const pending = { ...turn('pending', true), runId: undefined };
+    update({ reasoningDisplayMode: 'hidden', threads: [thread([pending])] });
+    mount();
+    const read = () => find({ 'data-testid': 'chat-read-receipt' });
+    expect.soft(read()).toHaveLength(0);
+    update({ threads: [thread([{ ...pending, streaming: false, errorText: 'CueMesh HTTP 422 (options.model)' }])] });
+    expect(read()).toHaveLength(0);
+    const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+    expect(card.findAllByType('button')).toHaveLength(0);
+    expect(card.findByType('pre').children.join('')).toContain('options.model');
+    update({ threads: [thread([{ ...turn('accepted'), replyMarkdown: 'Done' }])] });
+    expect(read()).toHaveLength(1);
+  });
+
+  it('keeps the composer mounted while suggestions expand or the first message arrives', () => {
+    update({ threads: [thread([])] });
+    mount();
+    const composer = view.root.findByType(HybridComposer);
+    expect(find({ 'data-conversation-start': true })).toHaveLength(1);
+    expect(find({ 'data-testid': 'home-questions' })).toHaveLength(1);
+    update({composerText: 'draft in progress'});
+    expect(view.root.findByType(HybridComposer)).toBe(composer);
+    update({threads: [thread([turn('reply', true)])]});
+    expect(find({ 'data-conversation-start': true })).toHaveLength(0);
+    expect(find({ 'data-testid': 'home-questions' })).toHaveLength(0);
+    expect(view.root.findByType(HybridComposer)).toBe(composer);
+  });
+
+  it('gives pending decisions priority even before the first visible turn', () => {
+    update({ threads: [thread([])], pendingApprovalsBySession: {
+      [id]: [{session_id:id, approval_id:'approval', run_id:'r', title:'Review', detail:'', options:[]}],
+    } });
+    mount();
+    expect(find({ 'data-testid': 'home-questions' })).toHaveLength(0);
+    expect(find({id:'pending-approvals-anchor'})).toHaveLength(1);
+  });
 });
 
 describe('mobile conversation and live author', () => {

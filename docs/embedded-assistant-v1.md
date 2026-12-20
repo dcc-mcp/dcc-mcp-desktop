@@ -139,6 +139,12 @@ native executable or Node entry point before passing structured arguments.
 
 ## Scope and lifecycle
 
+The gateway compares the registered port, MCP URL and discovery URL with the
+original grant. These addresses can use different ports. A change to any of
+them returns `instance_unavailable` while the registration differs. This also
+applies to cancellation. An unconfirmed cancellation must not be reported as a
+stopped run. Check the original instance before retrying any operation.
+
 Each issued grant lasts 30 minutes and is scoped to one live Core registration
 and its own CueMesh session history. A new grant starts a new conversation list.
 Revoke when the panel closes. Expiry and revoke end the isolated runtime and

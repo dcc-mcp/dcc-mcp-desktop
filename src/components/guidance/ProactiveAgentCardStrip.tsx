@@ -1,10 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowUpCircle,
   CalendarClock,
   ChevronLeft,
   ChevronRight,
-  CornerUpRight,
   Loader2,
   PlugZap,
   Sparkles,
@@ -15,20 +13,11 @@ import { DccBrandLogo } from '../DccBrandLogo';
 import {
   buildDailyAutomationPrompt,
   buildDailyReflectionPrompt,
-  evaluateProactiveNudges,
-  type ProactiveNudge,
+  evaluateConversationNudges,
 } from '../../lib/proactiveNudges';
-import { useDesktopUpdaterStore } from '../../services/desktopUpdater';
-import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
-/**
- * Calm, single-card proactive Personal Agent suggestion bar mounted right above
- * the composer. Handles consent-gated local DCC onboarding, 3-tier ecosystem
- * hot-updates with quick-route jump to the Update Corner, and personalized daily
- * reflection / scheduled automation proposals.
- */
 export function ProactiveAgentCardStrip() {
   const { t, i18n } = useTranslation();
   const [cursorIndex, setCursorIndex] = useState(0);
@@ -36,18 +25,11 @@ export function ProactiveAgentCardStrip() {
 
   const preferences = useProactiveAgentStore((s) => s.preferences);
   const detectedDccs = useProactiveAgentStore((s) => s.detectedDccs);
-  const ecosystemComponents = useProactiveAgentStore((s) => s.ecosystemComponents);
-  const agentPushedUpdate = useProactiveAgentStore((s) => s.agentPushedUpdate);
   const agentPushedDcc = useProactiveAgentStore((s) => s.agentPushedDcc);
   const forceReflectionPreview = useProactiveAgentStore((s) => s.forceReflectionPreview);
-  const hotUpdateRunning = useProactiveAgentStore((s) => s.hotUpdateRunning);
-  const hotUpdateProgressLabel = useProactiveAgentStore((s) => s.hotUpdateProgressLabel);
   const dismissDccForever = useProactiveAgentStore((s) => s.dismissDccForever);
   const snoozeKey = useProactiveAgentStore((s) => s.snoozeKey);
-  const skipUpdateSignature = useProactiveAgentStore((s) => s.skipUpdateSignature);
   const dismissReflectionToday = useProactiveAgentStore((s) => s.dismissReflectionToday);
-  const pulseUpdateCorner = useProactiveAgentStore((s) => s.pulseUpdateCorner);
-  const authorizeEcosystemHotUpdate = useProactiveAgentStore((s) => s.authorizeEcosystemHotUpdate);
 
   const runningDccWindows = useWorkbenchStore((s) => s.runningDccWindows);
   const liveInstances = useWorkbenchStore((s) => s.instances);
@@ -57,32 +39,15 @@ export function ProactiveAgentCardStrip() {
   const openDccSetupDrawer = useWorkbenchStore((s) => s.openDccSetupDrawer);
   const sendPrompt = useWorkbenchStore((s) => s.sendPrompt);
   const saveAutomationJob = useWorkbenchStore((s) => s.saveAutomationJob);
-  const setRailView = useWorkbenchStore((s) => s.setRailView);
   const showToast = useWorkbenchStore((s) => s.showToast);
 
-  const desktopPhase = useDesktopUpdaterStore((s) => s.phase);
-  const desktopCurrentVersion = useDesktopUpdaterStore((s) => s.currentVersion);
-  const desktopAvailableVersion = useDesktopUpdaterStore((s) => s.availableVersion);
-  const desktopSkippedVersion = useDesktopUpdaterStore((s) => s.skippedVersion);
-  const openUpdateModal = useDesktopUpdaterStore((s) => s.openUpdateModal);
-
-  const requestSettingsTab = useGuidanceStore((s) => s.requestSettingsTab);
-
-  const nudges = useMemo<ProactiveNudge[]>(
+  const nudges = useMemo(
     () =>
-      evaluateProactiveNudges({
+      evaluateConversationNudges({
         preferences,
         detectedDccs: detectedDccs ?? [],
         runningDccWindows: runningDccWindows ?? [],
         liveInstances: liveInstances ?? [],
-        ecosystemComponents: ecosystemComponents ?? [],
-        desktopUpdater: {
-          phase: desktopPhase ?? 'idle',
-          currentVersion: desktopCurrentVersion ?? '',
-          availableVersion: desktopAvailableVersion ?? null,
-          skippedVersion: desktopSkippedVersion ?? null,
-        },
-        agentPushedUpdate,
         agentPushedDcc,
         threads: threads ?? [],
         automations: automations ?? [],
@@ -93,12 +58,6 @@ export function ProactiveAgentCardStrip() {
       detectedDccs,
       runningDccWindows,
       liveInstances,
-      ecosystemComponents,
-      desktopPhase,
-      desktopCurrentVersion,
-      desktopAvailableVersion,
-      desktopSkippedVersion,
-      agentPushedUpdate,
       agentPushedDcc,
       threads,
       automations,
@@ -111,16 +70,6 @@ export function ProactiveAgentCardStrip() {
   const safeIndex = Math.min(cursorIndex, nudges.length - 1);
   const active = nudges[safeIndex];
   const locale = i18n?.resolvedLanguage || i18n?.language || 'zh-CN';
-
-  const handleQuickRouteUpdateCorner = (hasDesktopUpdate: boolean) => {
-    pulseUpdateCorner();
-    if (hasDesktopUpdate && (desktopPhase === 'available' || desktopPhase === 'ready')) {
-      openUpdateModal();
-      return;
-    }
-    requestSettingsTab('updates');
-    setRailView('settings');
-  };
 
   return (
     <section
@@ -135,23 +84,14 @@ export function ProactiveAgentCardStrip() {
           <div className="flex min-w-0 items-center gap-1.5">
             {active.kind === 'new_dcc_detected' ? (
               <DccBrandLogo dccApp={active.primaryDcc.dccId} size={14} />
-            ) : active.kind === 'ecosystem_hot_update' ? (
-              <ArrowUpCircle size={14} className="shrink-0 text-[var(--dcc-link)]" />
             ) : (
               <Sparkles size={14} className="shrink-0 text-[var(--dcc-link)]" />
             )}
             <span className="truncate text-[11.5px] font-semibold text-[var(--dcc-text)]">
               {active.kind === 'new_dcc_detected'
                 ? t('proactive.newDcc.badge')
-                : active.kind === 'ecosystem_hot_update'
-                  ? t('proactive.updates.badge')
-                  : t('proactive.reflection.badge')}
+                : t('proactive.reflection.badge')}
             </span>
-            {active.kind === 'ecosystem_hot_update' && active.hasZeroRestartSkills && (
-              <span className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-1.5 py-[1px] font-mono-tabular text-[10px] text-[var(--dcc-connected)]">
-                {t('proactive.updates.zeroRestartTag')}
-              </span>
-            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
@@ -190,8 +130,6 @@ export function ProactiveAgentCardStrip() {
               onClick={() => {
                 if (active.kind === 'new_dcc_detected') {
                   snoozeKey(`dcc:${active.primaryDcc.dccId}`);
-                } else if (active.kind === 'ecosystem_hot_update') {
-                  skipUpdateSignature(active.signature);
                 } else {
                   dismissReflectionToday();
                 }
@@ -252,63 +190,6 @@ export function ProactiveAgentCardStrip() {
                 className="inline-flex h-[28px] items-center whitespace-nowrap rounded-[8px] px-2 text-[11px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
               >
                 {t('proactive.newDcc.neverAskApp')}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {active.kind === 'ecosystem_hot_update' && (
-          <div className="mt-1.5 space-y-2">
-            <p className="text-[12.5px] leading-[1.5] text-[var(--dcc-secondary)]">
-              {active.agentSummary ||
-                t('proactive.updates.prompt', {
-                  count: active.items.length,
-                })}
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {active.items.map((item) => (
-                <span
-                  key={item.id}
-                  className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2 py-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-secondary)]"
-                >
-                  <span className="font-medium text-[var(--dcc-text)]">{item.name}</span>
-                  <span>
-                    {item.currentVersion ? `v${item.currentVersion}→` : ''}v{item.latestVersion}
-                  </span>
-                </span>
-              ))}
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                data-testid="proactive-update-authorize-btn"
-                disabled={hotUpdateRunning}
-                onClick={() => {
-                  void authorizeEcosystemHotUpdate(active.items, {
-                    includeDesktopClient: active.hasDesktopClientUpdate,
-                  }).then((outcome) => {
-                    showToast(outcome.summary);
-                  });
-                }}
-                className="inline-flex h-[28px] items-center gap-1.5 whitespace-nowrap rounded-[8px] bg-[var(--dcc-ink-btn)] px-3 text-[11.5px] font-semibold text-[var(--dcc-ink-btn-fg)] transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                {hotUpdateRunning ? (
-                  <Loader2 size={12} className="motion-safe:animate-spin" />
-                ) : (
-                  <ArrowUpCircle size={12} />
-                )}
-                <span>
-                  {hotUpdateProgressLabel || t('proactive.updates.authorizeHotUpdate')}
-                </span>
-              </button>
-              <button
-                type="button"
-                data-testid="proactive-update-corner-jump-btn"
-                onClick={() => handleQuickRouteUpdateCorner(active.hasDesktopClientUpdate)}
-                className="inline-flex h-[28px] items-center gap-1 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] text-[var(--dcc-secondary)] hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
-              >
-                <CornerUpRight size={11.5} />
-                <span>{t('proactive.updates.jumpUpdateCorner')}</span>
               </button>
             </div>
           </div>

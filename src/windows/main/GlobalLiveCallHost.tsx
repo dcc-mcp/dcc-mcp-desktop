@@ -37,6 +37,8 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
 
   const {
     phase,
+    interruptStatus,
+    interruptTurn,
     activeSessionId,
     activeEnvironmentLabel,
     muted,
@@ -155,6 +157,8 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
         <LiveCallBar
           floating
           phase={phase}
+          interruptStatus={interruptStatus}
+          onInterrupt={interruptTurn}
           muted={muted}
           speakerMuted={speakerMuted}
           expanded={expanded}
@@ -166,7 +170,7 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
               ? currentModelObj?.label ?? modelCatalog.currentModel
               : null)
           }
-          environmentLabel={activeEnvironmentLabel || computedEnvLabel}
+          environmentLabel={activeEnvironmentLabel ?? undefined}
           pendingApprovalCount={pendingApprovalCount}
           onFocusApprovals={() => {
             setRailView('home');

@@ -147,9 +147,6 @@
 }
 
 @container buddy-composer (max-width: 560px) {
-  .dcc-composer-actions :is(.dcc-steer, .dcc-send) > span {
-    display: none;
-  }
   .dcc-composer .dcc-composer-box {
     padding: 8px;
   }
@@ -164,6 +161,20 @@
     max-width: 100%;
     overflow: auto;
     bottom: calc(100% + 8px);
+  }
+  .dcc-composer-toolbar > div:first-child > div > button {
+    padding-inline: 4px;
+  }
+}
+
+/* The toolbar's content box can be narrow even on a wide split desktop.
+   Keep the model and effort targets in place when folding secondary actions. */
+@container (max-width: 544px) {
+  .dcc-composer-actions {
+    position: relative;
+  }
+  .dcc-composer-actions :is(.dcc-steer, .dcc-send) > span {
+    display: none;
   }
   .dcc-composer-actions .dcc-composer-more {
     display: grid;
@@ -188,9 +199,6 @@
     padding-inline: 0;
     justify-content: center;
   }
-  .dcc-composer-toolbar > div:first-child > div > button {
-    padding-inline: 4px;
-  }
 }
 @container buddy-composer (max-width: 348px) {
   .dcc-composer-toolbar > div:first-child > div > button > span:not(:only-child) {
@@ -205,5 +213,51 @@
   :is([data-dcc-mobile], [data-dcc-embedded]) .dcc-composer-actions button {
     min-height: 44px;
     min-width: 44px;
+  }
+}
+
+.dcc-settings-pane {
+  container: buddy-settings / inline-size;
+}
+@container buddy-settings (width < 720px) {
+  .dcc-settings-pane > :only-child {
+    flex-direction: column;
+  }
+  .dcc-settings-pane .dcc-settings-rail {
+    width: 100%;
+    max-height: min(42%, 256px);
+    overflow-y: auto;
+    border-right-width: 0;
+    border-bottom: 1px solid var(--dcc-divider);
+  }
+  .dcc-settings-rail .dcc-settings-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+  }
+  .dcc-settings-pane .dcc-settings-rail .dcc-settings-tools > :last-child {
+    flex: 1 1 136px;
+    min-width: 0;
+    min-height: 44px;
+    margin: 0;
+  }
+  .dcc-settings-rail > nav {
+    min-height: 68px;
+  }
+  .dcc-settings-rail .dcc-settings-group {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 168px), 1fr));
+  }
+  .dcc-settings-group > :first-child {
+    grid-column: 1 / -1;
+  }
+  .dcc-settings-rail button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .dcc-settings-pane > :only-child > main {
+    min-height: 0;
   }
 }

@@ -8,6 +8,7 @@ const browser = vi.hoisted(() => ({
   download: vi.fn().mockResolvedValue(null), reveal: vi.fn(), openFile: vi.fn(),
   events: new Map<string, (event: { payload: object }) => void>(),
 }));
+vi.mock('../../lib/useFirstUseLessons', () => ({ useMountedLesson: vi.fn() }));
 vi.mock('../../api/workbenchCommands', () => ({
   isTauriRuntime: () => browser.native, embeddedBrowserAction: browser.action,
   syncEmbeddedBrowser: browser.sync, LIVE_BRIDGE_HTTP: 'http://127.0.0.1:17475',

@@ -22,6 +22,9 @@ const runtime = {
 
 beforeEach(() => {
   cache.clear();
+  // A running local service must not replace the catalog supplied by this fixture.
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ models: [] })));
+
   vi.stubGlobal('window', {
     localStorage: {
       getItem: (name: string) => cache.get(name) ?? null,

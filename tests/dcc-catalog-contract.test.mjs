@@ -67,6 +67,15 @@ test('src/config/dccCatalog.ts normalizes aliases, legacy versioned IDs, and der
   assert.equal(mod.normalizeDccKey('zbrush-cua'), 'zbrush');
   assert.equal(mod.normalizeDccKey('substance3d_painter'), 'substance-painter');
   assert.equal(mod.normalizeDccKey('Substance 3D Designer'), 'substance-designer');
+  // The native viewport reports compact IDs, while the gateway uses underscores.
+  assert.equal(mod.normalizeDccKey('substance3dpainter'), 'substance-painter');
+  assert.equal(mod.normalizeDccKey('substance3ddesigner'), 'substance-designer');
+  assert.equal(mod.normalizeDccKey('substance3d_designer'), 'substance-designer');
+  assert.equal(mod.normalizeDccKey('@dcc-target:gaea'), 'gaea');
+  assert.equal(mod.normalizeDccKey('gaeaea'), 'gaea');
+  assert.equal(mod.normalizeDccKey('QuadSpinner Gaea'), 'gaea');
+  const adobe = mod.getOriginHostOptions(['substance3dpainter', 'substance3ddesigner']);
+  assert.deepEqual(adobe.slice(0, 3).map(({ id }) => id), ['desktop', 'substance-painter', 'substance-designer']);
   assert.equal(mod.normalizeDccKey(''), 'dcc');
 
   const featured = mod.getFeaturedBindingTargets();
@@ -79,6 +88,21 @@ test('src/config/dccCatalog.ts normalizes aliases, legacy versioned IDs, and der
   assert.equal(origins[0].id, 'desktop');
   assert.ok(origins.some((item) => item.id === 'c4d'));
   assert.ok(origins.some((item) => item.id === 'custom-hydra'));
+});
+
+test('a Designer reference cannot borrow a live Painter instance', async () => {
+  const { resolveDccReferenceMeta } = await loadModule('src/components/DccBrandLogo.tsx');
+  const paint = { id: 'paint', name: 'Paint', dccApp: 'substance3dpainter', scene: 'paint.spp' };
+  const graph = { id: 'graph', name: 'Graph', dccApp: 'substance3ddesigner', scene: 'graph.sbs' };
+  const target = '@dcc-target:substance3ddesigner';
+  const offline = resolveDccReferenceMeta(target, [paint]);
+  assert.equal(offline.dccId, 'substance-designer');
+  assert.equal(offline.online, false);
+  assert.equal(offline.scene, undefined);
+  for (const instances of [[paint, graph], [graph, paint]]) {
+    assert.equal(resolveDccReferenceMeta(target, instances).scene, graph.scene);
+    assert.equal(resolveDccReferenceMeta('@dcc-target:substance3d_painter', instances).scene, paint.scene);
+  }
 });
 
 test('regression guard: Rust dcc_bridges.rs and frontend files do not regress to hardcoded DCC logic', () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Camera,
@@ -77,6 +77,24 @@ interface DccChoiceItem {
 }
 
 type ViewportFpsPreset = 24 | 30 | 60;
+
+const FRAME_PROBE_MS = 4000;
+
+function viewportVisible() {
+  return typeof document === 'undefined' || (!document.hidden && document.visibilityState !== 'hidden');
+}
+
+function watchVisibility(notify: () => void) {
+  if (typeof document === 'undefined') return () => {};
+  document.addEventListener('visibilitychange', notify);
+  return () => document.removeEventListener('visibilitychange', notify);
+}
+
+// A bridge can return HTTP 200 with an empty envelope. Only real frames merit the FPS budget.
+function nextFrameDelay(frame: DccLiveFramePayload | undefined, started: number, budget: number, minimum: number) {
+  if (!frame?.ok || !frame.frameUrl || frame.iconic || frame.liveWindowFound === false) return FRAME_PROBE_MS;
+  return Math.max(minimum, Math.round(budget - (performance.now() - started)));
+}
 
 const MONITOR_WALL_PRESETS: Array<{ preset: ViewportGridPreset; label: string; desc: string }> = [
   { preset: 'auto', label: '自适应', desc: '按在线 DCC 实例数自动排布监视墙' },
@@ -262,6 +280,7 @@ function MultiScreenViewportTile({
   tileCount,
   choice,
   allChoices,
+  visible,
   streaming,
   fps,
   maxWidth,
@@ -279,6 +298,7 @@ function MultiScreenViewportTile({
   tileCount: number;
   choice: DccChoiceItem | null;
   allChoices: DccChoiceItem[];
+  visible: boolean;
   streaming: boolean;
   fps: number;
   maxWidth: number;
@@ -300,6 +320,7 @@ function MultiScreenViewportTile({
   const ultraDense = tileCount >= 16;
   const dcc = choice?.dccApp || '';
   const pid = choice?.pid ?? null;
+  const capturable = Boolean(choice && !isHeadlessDccInstance(choice));
 
   const refreshFrame = useCallback(async () => {
     if (!choice) return;
@@ -309,18 +330,20 @@ function MultiScreenViewportTile({
   }, [choice, dcc, pid, maxWidth, onFrameReady, slotIndex]);
 
   useEffect(() => {
-    if (!choice || isHeadlessDccInstance({ instanceType: choice.instanceType })) {
+    if (!capturable) {
       setFrame(null);
       onFrameReady(slotIndex, null);
       return;
     }
+    if (!visible) return;
     let cancelled = false;
     let timer: number | null = null;
     const budgetMs = Math.max(16, Math.round(1000 / Math.max(1, fps)));
     const tick = async () => {
       const started = performance.now();
+      let data: DccLiveFramePayload | undefined;
       try {
-        const data = await cuemeshClient.getDccLiveFrame(dcc, pid, maxWidth);
+        data = await cuemeshClient.getDccLiveFrame(dcc, pid, maxWidth);
         if (!cancelled) {
           setFrame(data);
           onFrameReady(slotIndex, data.frameUrl || null);
@@ -329,8 +352,7 @@ function MultiScreenViewportTile({
         // Keep last good frame visible across transient contention
       }
       if (!cancelled && streaming) {
-        const elapsed = performance.now() - started;
-        const delayMs = Math.max(8, Math.round(budgetMs - elapsed));
+        const delayMs = nextFrameDelay(data, started, budgetMs, 8);
         timer = window.setTimeout(() => void tick(), delayMs);
       }
     };
@@ -339,7 +361,7 @@ function MultiScreenViewportTile({
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [choice, dcc, pid, maxWidth, streaming, fps, slotIndex, onFrameReady]);
+  }, [capturable, dcc, pid, maxWidth, visible, streaming, fps, slotIndex, onFrameReady]);
 
   const imgSrc = frame?.frameUrl || null;
 
@@ -620,32 +642,6 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   // True 60 FPS high-fluidity stream budget (configurable 24 / 30 / 60fps; zero-copy loopback MJPEG when available).
   const targetFps = activeRunning || remoteControl ? fpsPreset : Math.min(fpsPreset, 30);
 
-  useEffect(() => {
-    let active = true;
-    if (!targetDcc || !streaming || frame?.iconic || frame?.liveWindowFound === false) {
-      setNativeStreamUrl(null);
-      return;
-    }
-    void getDccViewportStreamUrlNative(targetDcc, targetPid ?? frame?.pid ?? null, targetFps, 1080)
-      .then((url) => {
-        if (active) setNativeStreamUrl(url);
-      })
-      .catch(() => {
-        if (active) setNativeStreamUrl(null);
-      });
-    return () => {
-      active = false;
-    };
-  }, [streaming, frame?.iconic, frame?.liveWindowFound, frame?.pid, targetDcc, targetPid, targetFps]);
-
-  const liveMjpegUrl = useMemo(() => {
-    if (!targetDcc || !streaming || frame?.iconic || frame?.liveWindowFound === false) return null;
-    return (
-      nativeStreamUrl ||
-      cuemeshClient.getDccLiveStreamUrl(targetDcc, targetPid ?? frame?.pid ?? null, targetFps)
-    );
-  }, [nativeStreamUrl, streaming, frame?.iconic, frame?.liveWindowFound, frame?.pid, targetDcc, targetPid, targetFps]);
-
   // Strict per-DCC matching (only fall back to generic non-DCC dispatches)
   const activeSingleBuddyDispatch = useMemo(
     () =>
@@ -732,13 +728,11 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   );
   const gridMode = gridLayout.slotCount;
 
-  const activeChoiceKey = useMemo(() => {
-    if (!targetDcc) return dccChoices[0]?.key || '';
-    const exact = dccChoices.find(
-      (c) => c.dccApp === targetDcc && (targetPid == null || c.pid === targetPid),
-    );
-    return exact?.key || dccChoices[0]?.key || '';
-  }, [dccChoices, targetDcc, targetPid]);
+  const activeSingleChoice = useMemo(
+    () => dccChoices.find((c) => c.dccApp === targetDcc && (targetPid == null || c.pid === targetPid)) ?? null,
+    [dccChoices, targetDcc, targetPid],
+  );
+  const activeChoiceKey = activeSingleChoice?.key || dccChoices[0]?.key || '';
 
   // Resolve distinct live hosts for 2/4/8/16/24-channel monitor wall slots; excess slots stay null (Broadcast Standby)
   const resolvedGridChoices = useMemo<Array<DccChoiceItem | null>>(() => {
@@ -802,13 +796,14 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     }
   }, []);
 
-  const fetchFrame = useCallback(async (): Promise<DccLiveFramePayload> => {
+  const fetchFrame = useCallback(async (isCurrent?: () => boolean): Promise<DccLiveFramePayload> => {
     if (!targetDcc) {
       setFrame(null);
       setLoading(false);
       return { ok: false, liveWindowFound: false, dcc: '' } as DccLiveFramePayload;
     }
     const data = await cuemeshClient.getDccLiveFrame(targetDcc, targetPid ?? null, 1080);
+    if (isCurrent && !isCurrent()) return data;
     setFrame(data);
     setLoading(false);
     if (data.frameUrl) recordFrameDelivered();
@@ -867,11 +862,38 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     return () => ro.disconnect();
   }, [syncImageOverlayBounds, zoom, pan.x, pan.y, frame?.frameUrl]);
 
-  const activeSingleChoice = useMemo(
-    () => dccChoices.find((c) => c.key === activeChoiceKey) ?? null,
-    [dccChoices, activeChoiceKey],
-  );
   const activeSingleIsHeadless = isHeadlessDccInstance(activeSingleChoice);
+  // A matching discovery wakes a slow probe. Unrelated inventory updates must not restart it.
+  const targetOnline = Boolean(activeSingleChoice?.online);
+  const visible = useSyncExternalStore(watchVisibility, viewportVisible, viewportVisible);
+  const singleVisible = visible && gridMode === 1 && !activeSingleIsHeadless;
+
+  useEffect(() => {
+    let active = true;
+    if (!singleVisible || !targetDcc || !streaming || frame?.iconic || frame?.liveWindowFound === false) {
+      setNativeStreamUrl(null);
+      return;
+    }
+    void getDccViewportStreamUrlNative(targetDcc, targetPid ?? frame?.pid ?? null, targetFps, 1080)
+      .then((url) => {
+        if (active) setNativeStreamUrl(url);
+      })
+      .catch(() => {
+        if (active) setNativeStreamUrl(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [singleVisible, streaming, frame?.iconic, frame?.liveWindowFound, frame?.pid, targetDcc, targetPid, targetFps]);
+
+  const liveMjpegUrl = useMemo(() => {
+    if (!singleVisible || !targetDcc || !streaming || frame?.iconic || frame?.liveWindowFound === false) return null;
+    return (
+      nativeStreamUrl ||
+      cuemeshClient.getDccLiveStreamUrl(targetDcc, targetPid ?? frame?.pid ?? null, targetFps)
+    );
+  }, [singleVisible, nativeStreamUrl, streaming, frame?.iconic, frame?.liveWindowFound, frame?.pid, targetDcc, targetPid, targetFps]);
+
   const parentGuiChoiceForActive = useMemo(() => {
     if (!activeSingleChoice?.parentPid) return null;
     return (
@@ -891,24 +913,28 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       setStreamFailed(false);
       return;
     }
+    if (!singleVisible) {
+      setStreamHealthy(false);
+      return;
+    }
     let cancelled = false;
     let timer: number | null = null;
     setLoading(true);
     frameCounterRef.current = { count: 0, windowStart: Date.now() };
     const runLoop = async () => {
       const started = performance.now();
+      let data: DccLiveFramePayload | undefined;
       try {
-        await fetchFrame();
+        data = await fetchFrame(() => !cancelled);
       } catch {
         // Keep a previous valid frame. A rejected first request must leave loading.
         if (!cancelled) setLoading(false);
       }
       if (cancelled || !streaming) return;
       const budgetMs = streamHealthy
-        ? 4000
+        ? FRAME_PROBE_MS
         : Math.max(16, Math.round(1000 / Math.max(1, targetFps)));
-      const elapsed = performance.now() - started;
-      const delayMs = Math.max(1, Math.round(budgetMs - elapsed));
+      const delayMs = nextFrameDelay(data, started, budgetMs, 1);
       timer = window.setTimeout(() => void runLoop(), delayMs);
     };
     void runLoop();
@@ -916,11 +942,12 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       cancelled = true;
       if (timer !== null) window.clearTimeout(timer);
     };
-  }, [targetDcc, targetPid, streaming, targetFps, streamHealthy, fetchFrame, retry]);
+  }, [targetDcc, targetPid, targetOnline, activeSingleIsHeadless, singleVisible, streaming,
+    targetFps, streamHealthy, fetchFrame, retry]);
 
   // Automatic Before / After keyframe capture aligned to Agent run lifecycle
   useEffect(() => {
-    if (!targetDcc) return;
+    if (!targetDcc || !singleVisible) return;
     if (activeRunning && !wasRunningRef.current) {
       wasRunningRef.current = true;
       void fetchFrame().then((snap) => {
@@ -928,13 +955,14 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       });
     } else if (!activeRunning && wasRunningRef.current) {
       wasRunningRef.current = false;
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
         void fetchFrame().then((snap) => {
           if (snap.frameUrl) setAfterFrameUrl(snap.frameUrl);
         });
       }, 280);
+      return () => window.clearTimeout(timer);
     }
-  }, [activeRunning, targetDcc, fetchFrame]);
+  }, [activeRunning, targetDcc, singleVisible, fetchFrame]);
 
   const scheduleImmediateRefresh = useCallback(() => {
     window.setTimeout(() => {
@@ -1722,6 +1750,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   tileCount={gridMode}
                   choice={choice}
                   allChoices={dccChoices}
+                  visible={visible}
                   streaming={streaming}
                   fps={Math.min(fpsPreset, gridLayout.maxFps)}
                   maxWidth={gridLayout.captureMaxWidth}
