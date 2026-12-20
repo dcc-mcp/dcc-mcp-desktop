@@ -105,7 +105,9 @@ import { RightMultiTabPane } from './RightMultiTabPane';
 import { WorkTrackersAndInboxView } from './WorkTrackersAndInboxView';
 import { AgentBotBindingDrawer, CreateSpecialistAgentModal } from './SpecialistAgentModals';
 import { ActivityRail, CustomTitlebar } from './TitlebarAndRail';
-import { WorkspaceFilePickerModal } from './WorkspaceFilePickerModal';
+const WorkspaceFilePickerModal = lazy(() =>
+  import('./WorkspaceFilePickerModal').then(m => ({ default: m.WorkspaceFilePickerModal })),
+);
 import { WorkspaceModeSidebar } from './WorkspaceModeSidebar';
 import { GlobalLiveCallHost } from './GlobalLiveCallHost';
 import { useDockTheme } from '../../platform/dockTheme';
@@ -806,7 +808,12 @@ export default function MainWorkbench() {
 
     const onGlobalKeyDown = (ev: KeyboardEvent) => {
       // An embedded host owns application shortcuts. Only close our own overlays.
-      if (ev.defaultPrevented || ev.isComposing || (host.isEmbeddedDcc && ev.key !== 'Escape')) return;
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 ||
+          (host.isEmbeddedDcc && ev.key !== 'Escape')) return;
+      if (useWorkbenchStore.getState().filePickerOpen) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'p') ev.preventDefault();
+        return;
+      }
       const mod = ev.ctrlKey || ev.metaKey;
       const keyLow = ev.key.toLowerCase();
       if (mod && keyLow === 'p') {
@@ -993,12 +1000,8 @@ export default function MainWorkbench() {
     return () => globalThis.clearInterval(id);
   }, [cuemeshOnline]);
 
-  const showRightSplit =
-    !rightPaneCollapsed &&
-    !host.isEmbeddedDcc &&
-    (railView === 'home' ||
-      railView === 'feed' ||
-      railView === 'memory');
+  const supportsRightSplit = railView === 'home' || railView === 'feed' || railView === 'memory';
+  const showRightSplit = !rightPaneCollapsed && !host.isEmbeddedDcc && supportsRightSplit;
 
   const showDockedAgentProfile =
     agentProfileOpen &&
@@ -1056,6 +1059,15 @@ export default function MainWorkbench() {
       useGuidanceStore.getState().markChecklistFlag('openedRightSplit');
     }
   }, [rightPaneCollapsed, host.isEmbeddedDcc, isMobileHttpLayout]);
+
+  const lastGuidanceSpaceRef = useRef(`${workspaceMode}:${railView}`);
+  useEffect(() => {
+    const spaceId = `${workspaceMode}:${railView}`;
+    if (spaceId === lastGuidanceSpaceRef.current) return;
+    lastGuidanceSpaceRef.current = spaceId;
+    if (host.isEmbeddedDcc || isMobileHttpLayout) return;
+    useGuidanceStore.getState().enterSpace(spaceId);
+  }, [host.isEmbeddedDcc, isMobileHttpLayout, railView, workspaceMode]);
 
   const isRightContainerOverlay = showRightSplit && isCompactViewport;
   const overlayOccluding = Boolean(
@@ -1256,7 +1268,11 @@ export default function MainWorkbench() {
         <CreateSpecialistAgentModal />
         <AgentBotBindingDrawer />
         <MuseGoalsDrawer />
-        <WorkspaceFilePickerModal />
+        {filePickerOpen && (
+          <Suspense fallback={null}>
+            <WorkspaceFilePickerModal onPreview={showMobilePreview} onAttached={returnToChat} />
+          </Suspense>
+        )}
 
         {toastMessage && (
           <div
@@ -1516,7 +1532,15 @@ export default function MainWorkbench() {
       <AnchoredMicroTourPopover isEmbeddedDcc={host.isEmbeddedDcc} />
       <AgentBotBindingDrawer />
       <MuseGoalsDrawer />
-      <WorkspaceFilePickerModal />
+      {filePickerOpen && (
+        <Suspense fallback={null}>
+          <WorkspaceFilePickerModal
+            canPreview={!host.isEmbeddedDcc}
+            onPreview={() => { if (!supportsRightSplit) setRailView('home'); }}
+            onAttached={() => { if (railView !== 'home') setRailView('home'); }}
+          />
+        </Suspense>
+      )}
       <DesktopExitPromptModal />
       <AppLifecycleOverlay />
       <DesktopTeachingCoachHost />

@@ -30,6 +30,19 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
   }
 
   const nowIso = new Date().toISOString();
+  // Synthetic files only. Previews never resolve paths on the machine running the fixture.
+  const sampleFiles = [
+    ['tools/scene.py', 'python', 'def scene_name():\n    return "Courtyard"\n'],
+    ['tools/scene_export.py', 'python', 'def export_frame():\n    return 48\n'],
+    ['shots/courtyard/lighting.usda', 'usd', '#usda 1.0\n'],
+    ['renders/courtyard/frame_0048.json', 'json', '{"frame":48}\n'],
+    ['notes/review.md', 'markdown', '# Courtyard\n\nReview the shadows at frame 48.\n'],
+  ].map(([relativePath, language, content]) => ({
+    path: '/workspace/' + relativePath, relativePath, language, content,
+    name: path.basename(relativePath), ext: path.extname(relativePath),
+    updatedAt: nowIso, sizeBytes: Buffer.byteLength(content),
+    source: relativePath.startsWith('renders/') ? 'dcc_output' : 'workspace',
+  }));
   const state = {
     seq: 1,
     runCounter: 1,
@@ -223,6 +236,16 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
       }
       if (p === '/api/v1/gateway') {
         return sendJson(req, res, { status: 'ok', version: '0.22.5', online: true });
+      }
+      if (method === 'GET' && p === '/api/workspace/files') {
+        const q = (u.searchParams.get('q') ?? '').trim().toLowerCase();
+        const items = sampleFiles.filter(file => file.relativePath.toLowerCase().includes(q))
+          .map(({ content, ...metadata }) => metadata);
+        return sendJson(req, res, { items });
+      }
+      if (method === 'GET' && p === '/api/workspace/file') {
+        const file = sampleFiles.find(item => item.path === u.searchParams.get('path'));
+        return file ? sendJson(req, res, { ...file, exists: true }) : sendJson(req, res, { error: 'File not found' }, 404);
       }
       if (p === '/api/v1/agents') {
         return sendJson(req, res, {

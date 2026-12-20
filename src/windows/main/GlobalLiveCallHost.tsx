@@ -3,7 +3,7 @@ import { isLiveCallActive, isLiveCallVisible } from '@dcc-mcp/live-call/types';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveAgentDisplayName, useWorkbenchStore } from '../../stores/useWorkbenchStore';
-import { LiveCallBar } from './LiveCallBar';
+import { LiveCallBar, LiveCallSummaryCard } from './LiveCallBar';
 
 function shortDirName(raw?: string | null): string {
   if (!raw) return '';
@@ -49,6 +49,7 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
     caption,
     progressLabel,
     transcriptTurns,
+    lastHangupSummary,
     audioStream,
     ringbackStyle,
     elapsedSec,
@@ -58,6 +59,7 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
     toggleExpanded,
     cycleRingtone,
     hangUp,
+    dismissHangupSummary,
   } = useLiveCallStore();
 
   const activeThread = useMemo(
@@ -122,7 +124,12 @@ export function GlobalLiveCallHost({ embedded = false }: { embedded?: boolean })
   // On every other view, keep a persistent floating call dock visible so users can freely
   // switch environments during a call without losing controls or transcript.
   if (embedded || railView === 'home' || !isLiveCallVisible(phase)) {
-    return null;
+    if (embedded || railView === 'home' || !lastHangupSummary) return null;
+    return (
+      <div data-testid="global-live-call-summary" className="pointer-events-none fixed bottom-4 left-1/2 z-40 w-[min(760px,calc(100vw-32px))] -translate-x-1/2">
+        <div className="pointer-events-auto"><LiveCallSummaryCard summary={lastHangupSummary} onDismiss={dismissHangupSummary} /></div>
+      </div>
+    );
   }
 
   const agentDisplayName = resolveAgentDisplayName({

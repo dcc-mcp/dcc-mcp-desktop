@@ -24,6 +24,7 @@ function baseState(overrides: Partial<PersistedGuidanceState> = {}): PersistedGu
     autoShowShowcasePolicy: 'major_minor',
     seenNewBadges: [],
     dismissedSkillBars: [],
+    visitedSpaceIds: [],
     ...overrides,
   };
 }

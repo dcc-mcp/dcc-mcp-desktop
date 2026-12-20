@@ -217,8 +217,9 @@ export function resolvePreviewableMediaUrl(
   if (/^https?:\/\/.+\.(png|jpe?g|webp|gif|svg|bmp|avif)(\?.*)?$/i.test(rawTrimmed)) {
     return { url: rawTrimmed, kind: 'image' };
   }
-  if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/(?:media|image-preview)\?/i.test(rawTrimmed)) {
-    const isVid = /\.(mp4|webm|mov|m4v)(?:$|&)/i.test(new URL(rawTrimmed).searchParams.get('path') || rawTrimmed);
+  if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/(?:media|image-preview)(?:\?|$)/i.test(rawTrimmed)) {
+    const parsedUrl = new URL(rawTrimmed);
+    const isVid = /\.(mp4|webm|mov|m4v)(?:$|&)/i.test(parsedUrl.searchParams.get('path') || rawTrimmed);
     return { url: rawTrimmed, kind: isVid ? 'video' : 'image' };
   }
   if (/^\/api\/(?:media|image-preview)\?/i.test(rawTrimmed)) {

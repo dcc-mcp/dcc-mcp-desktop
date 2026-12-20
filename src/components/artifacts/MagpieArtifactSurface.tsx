@@ -41,6 +41,7 @@ interface MagpieArtifactSurfaceProps {
   agentDisplayName?: string;
   onSendFeedbackToAgent?: (promptText: string) => void;
   onOpenTopLevelUrl?: (url: string, title: string) => void;
+  onOpenAssetUrl?: (url: string, title: string) => void;
 }
 
 const DEMO_DCC_PANEL_HTML = `<!doctype html>
@@ -114,6 +115,7 @@ export function MagpieArtifactSurface({
   agentDisplayName = 'DCC Buddy',
   onSendFeedbackToAgent,
   onOpenTopLevelUrl,
+  onOpenAssetUrl,
 }: MagpieArtifactSurfaceProps) {
   const { t } = useTranslation();
   const [sourceTab, setSourceTab] = useState<'magpie' | 'gateway'>(
@@ -549,6 +551,7 @@ export function MagpieArtifactSurface({
                         file.proxy_url ||
                         `/api/v1/gateway/reviews/${activeReviewManifest.id}/${activeReviewManifest.version}/files/${name}`
                       }`;
+                      const isPresentation = /\.(?:pptx?|potx|odp)$/i.test(name) || /presentation/i.test(file.mime);
                       return (
                         <div
                           key={name}
@@ -568,6 +571,15 @@ export function MagpieArtifactSurface({
                               preload="metadata"
                               className="max-h-[220px] w-full bg-[var(--dcc-viewport-bg)]"
                             />
+                          ) : isPresentation ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenAssetUrl?.(fileUrl, name)}
+                              className="flex min-h-[160px] w-full flex-col items-center justify-center gap-2 bg-[var(--dcc-viewport-panel)] text-[var(--dcc-text)] hover:bg-[var(--dcc-active)]"
+                            >
+                              <span className="grid h-12 w-12 place-items-center rounded-xl border border-[var(--dcc-focus-border)]/40 bg-[var(--dcc-focus-border)]/15 text-xl text-[var(--dcc-link)]">▣</span>
+                              <span className="text-[12px] font-medium">打开 PPTX 演示与编辑</span>
+                            </button>
                           ) : null}
                           <div className="flex items-center justify-between px-3 py-2 text-[11.5px]">
                             <span className="truncate font-medium">{name}</span>

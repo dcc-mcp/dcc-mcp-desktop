@@ -9,7 +9,15 @@
 
 import { DEFAULT_AGENT_LINK_REGISTRY } from '@auroraview/agent-ui/link-protocol';
 
-export type FileMediaKind = 'image' | 'video' | 'audio' | 'model3d' | 'hdr' | 'document' | null;
+export type FileMediaKind =
+  | 'image'
+  | 'video'
+  | 'audio'
+  | 'model3d'
+  | 'hdr'
+  | 'document'
+  | 'presentation'
+  | null;
 
 export interface ParsedFileRef {
   raw: string;
@@ -33,7 +41,7 @@ const AUDIO_EXT_RE = /\.(?:mp3|wav|flac|ogg|m4a|aac)$/i;
 const MODEL_3D_EXT_RE =
   /\.(?:fbx|glb|gltf|obj|mtl|stl|ply|dae|3ds|usd|usda|usdc|usdz|abc|vdb|ma|mb|hip|hiplc|hipnc|blend|max|c4d|nk|kra|psd)$/i;
 const HDR_EXT_RE = /\.(?:exr|hdr)$/i;
-const DOCUMENT_EXT_RE = /\.(?:md|mdx|docx?|pdf|csv|tsv|xlsx?|rtf|html?)$/i;
+const DOCUMENT_EXT_RE = /\.(?:md|mdx|docx?|pdf|csv|tsv|xlsx?|rtf|html?|pptx?|potx|odp)$/i;
 const KNOWN_FILE_EXT_RE =
   /\.(?:py|tsx?|jsx?|mjs|cjs|rs|toml|json|jsonl|xml|ya?ml|ini|cfg|md|mdx|txt|log|csv|tsv|pdf|docx?|xlsx?|rtf|css|scss|less|html?|sh|ps1|bat|cmd|cpp|cc|cxx|hpp|h|c|cs|go|java|kt|swift|mel|vex|glsl|hlsl|wgsl|sql|env|lock|png|jpe?g|webp|gif|svg|bmp|avif|ico|tga|tiff?|mp4|webm|mov|m4v|mp3|wav|flac|ogg|m4a|aac|fbx|glb|gltf|obj|mtl|stl|ply|dae|3ds|usd|usda|usdc|usdz|abc|vdb|ma|mb|hip|hiplc|hipnc|blend|max|c4d|nk|kra|psd|exr|hdr)$/i;
 
@@ -59,6 +67,9 @@ export function classifyFileExtension(cleanPath: string): {
   if (AUDIO_EXT_RE.test(base)) return { ext, mediaKind: 'audio', isKnownFile: true };
   if (MODEL_3D_EXT_RE.test(base)) return { ext, mediaKind: 'model3d', isKnownFile: true };
   if (HDR_EXT_RE.test(base)) return { ext, mediaKind: 'hdr', isKnownFile: true };
+  if (/\.(?:pptx?|potx|odp)$/i.test(base)) {
+    return { ext, mediaKind: 'presentation', isKnownFile: true };
+  }
   if (DOCUMENT_EXT_RE.test(base)) return { ext, mediaKind: 'document', isKnownFile: true };
   return { ext, mediaKind: null, isKnownFile: KNOWN_FILE_EXT_RE.test(base) };
 }

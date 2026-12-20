@@ -208,6 +208,19 @@ export interface LiveCallTranscriptTurn {
   timestamp: number;
 }
 
+export interface LiveCallHangupSummary {
+  id: string;
+  callId: string | null;
+  sessionId: string | null;
+  elapsedSec: number;
+  userTurns: number;
+  assistantTurns: number;
+  outcome: 'completed' | 'failed' | 'cancelled';
+  lastUserText: string;
+  lastAssistantText: string;
+  createdAt: number;
+}
+
 interface LiveCallStoreState {
   phase: LiveCallPhase;
   activeSessionId: string | null;
@@ -229,6 +242,7 @@ interface LiveCallStoreState {
   caption: string;
   progressLabel: string;
   transcriptTurns: LiveCallTranscriptTurn[];
+  lastHangupSummary: LiveCallHangupSummary | null;
   audioStream: MediaStream | null;
   ringbackStyle: RingbackStyle;
   elapsedSec: number;
@@ -236,6 +250,7 @@ interface LiveCallStoreState {
   syncRunOptions: (options: LiveCallRunOptionsSync) => Promise<void>;
   syncEnvironmentContext: (env: LiveCallEnvironmentSync) => Promise<void>;
   hangUp: () => Promise<void>;
+  dismissHangupSummary: () => void;
   toggleMute: () => void;
   toggleSpeakerMute: () => void;
   toggleExpanded: () => void;
@@ -368,6 +383,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
   caption: '',
   progressLabel: '',
   transcriptTurns: [],
+  lastHangupSummary: null,
   audioStream: null,
   ringbackStyle: readSavedRingback(),
   elapsedSec: 0,
@@ -564,6 +580,29 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     // are closed by toggleCall's cancellation checks instead of opening a call
     // the user already asked to stop.
     callStartToken += 1;
+    const beforeHangup = get();
+    const userTurns = beforeHangup.transcriptTurns.filter((turn) => turn.role === 'user');
+    const assistantTurns = beforeHangup.transcriptTurns.filter((turn) => turn.role === 'assistant');
+    const lastUserText = userTurns.at(-1)?.text || beforeHangup.heard || '';
+    const lastAssistantText = assistantTurns.at(-1)?.text || beforeHangup.caption || '';
+    const outcome: LiveCallHangupSummary['outcome'] =
+      beforeHangup.phase === 'error' || /失败|failed|error/i.test(lastAssistantText)
+        ? 'failed'
+        : beforeHangup.phase === 'connecting'
+          ? 'cancelled'
+          : 'completed';
+    const hangupSummary: LiveCallHangupSummary = {
+      id: `live-summary-${Date.now()}`,
+      callId: activeCallId,
+      sessionId: beforeHangup.activeSessionId,
+      elapsedSec: beforeHangup.elapsedSec,
+      userTurns: userTurns.length,
+      assistantTurns: assistantTurns.length,
+      outcome,
+      lastUserText: lastUserText.slice(0, 240),
+      lastAssistantText: lastAssistantText.slice(0, 360),
+      createdAt: Date.now(),
+    };
     logTelemetry({
       category: 'live-call',
       action: 'live.hangup',
@@ -615,6 +654,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       caption: '',
       progressLabel: '',
       transcriptTurns: [],
+      lastHangupSummary: hangupSummary,
       audioStream: null,
       elapsedSec: 0,
     });
@@ -622,6 +662,8 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       await resolveLiveClient().deleteSession(callId);
     }
   },
+
+  dismissHangupSummary: () => set({ lastHangupSummary: null }),
 
   toggleCall: async (options = {}) => {
     // Hang-up must never be blocked by an in-flight start: the user must be

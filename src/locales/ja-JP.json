@@ -174,15 +174,36 @@
   },
   "filePicker": {
     "title": "ワークスペースファイル・DCC 生成物を選択",
-    "searchPlaceholder": "ファイル名、パス、拡張子 (.obj, .fbx, .py, .tsx) で検索…",
+    "searchPlaceholder": "ファイル名、パス、拡張子で検索",
     "filterAll": "すべて ({{count}})",
     "filterDcc": "DCC 生成物",
-    "filterCode": "ソースコード",
-    "browseDiskBtn": "ローカルディスクを参照…",
+    "filterCode": "ワークスペース",
+    "browseDiskBtn": "参照",
     "emptyFiles": "一致するファイルが見つかりません",
     "attachAction": "添付",
     "previewAction": "プレビュー",
-    "escHint": "↑↓ 移動 · Enter 入力欄に添付 · Esc 閉じる"
+    "escHint": "↑↓ 選択 · Enter 添付 · Esc 閉じる",
+    "searching": "ファイルを検索中…",
+    "searchFailed": "ワークスペースを検索できません。接続を確認してください。",
+    "retry": "再試行",
+    "attaching": "ファイルを添付中…",
+    "attachFile": "{{name}} を添付",
+    "previewFile": "{{name}} をプレビュー"
+  },
+  "launcher": {
+    "placeholder": "ファイル、シーン内の対象を検索、または URL を入力",
+    "results": "検索結果",
+    "selectObject": "対象を選択",
+    "quickAccess": "クイックアクセス",
+    "changes": "変更内容",
+    "gateway": "ゲートウェイ",
+    "files": "ファイル選択",
+    "renders": "レンダー",
+    "viewport": "ライブ表示",
+    "library": "ライブラリ",
+    "offline": "接続中の DCC はありません",
+    "newTab": "新しいタブ",
+    "empty": "一致するファイルやオブジェクトがありません"
   },
   "chat": {
     "compareImage": "比較",
@@ -234,6 +255,8 @@
       "modelRejectedHint": "再試行・新規コンテキストを試すか、別のモデルに切り替えてください。",
       "timeoutTitle": "エージェントの応答がタイムアウトしました",
       "timeoutHint": "再試行するか、新規コンテキストでセッションを再起動してください。",
+      "dccCuaTitle": "DCC 制御がバインドされたウィンドウに接続できませんでした",
+      "dccCuaHint": "対象 PID/HWND と残った DCC-CUA タスクリースを確認してから再試行してください。失敗レシートは確認用に保持されます。",
       "genericTitle": "ターンを完了できませんでした",
       "genericHint": "再試行するか、セッションが不安定な場合は新規コンテキストをお試しください。"
     }
@@ -245,6 +268,7 @@
     "memory": "メモリ"
   },
   "composer": {
+    "suggestions": "入力候補",
     "chatUnsupported": "このアシスタントはチャットに対応していません。チャット対応のアシスタントを選択してください。",
     "send": "送信",
     "newline": "改行",
@@ -300,6 +324,7 @@
     "openPluginsCenter": "プラグイン＆スキルセンターを開く…"
   },
   "rightPane": {
+    "closeTab": "{{title}} を閉じる",
     "diffTab": "変更",
     "browserNewTitle": "新しい内蔵ブラウザタブ",
     "collapseTitle": "右パネルを閉じる",

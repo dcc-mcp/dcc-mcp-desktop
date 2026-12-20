@@ -174,15 +174,36 @@
   },
   "filePicker": {
     "title": "Select Workspace File or DCC Artifact",
-    "searchPlaceholder": "Search filename, path, or extension (.obj, .fbx, .py, .tsx)…",
+    "searchPlaceholder": "Search by name, path or extension",
     "filterAll": "All ({{count}})",
     "filterDcc": "DCC Outputs",
-    "filterCode": "Source Code",
-    "browseDiskBtn": "Browse Local Disk…",
+    "filterCode": "Workspace",
+    "browseDiskBtn": "Browse",
     "emptyFiles": "No matching files found",
     "attachAction": "Attach",
     "previewAction": "Preview",
-    "escHint": "↑↓ Navigate · Enter Attach to Composer · Esc Close"
+    "escHint": "↑↓ Select · Enter Attach · Esc Close",
+    "searching": "Searching for files…",
+    "searchFailed": "Couldn’t search the workspace. Check your connection and try again.",
+    "retry": "Retry",
+    "attaching": "Attaching file…",
+    "attachFile": "Attach {{name}}",
+    "previewFile": "Preview {{name}}"
+  },
+  "launcher": {
+    "placeholder": "Find files, scene objects or enter a URL",
+    "results": "Search results",
+    "selectObject": "Select object",
+    "quickAccess": "Quick access",
+    "changes": "Changes",
+    "gateway": "Gateway",
+    "files": "Pick files",
+    "renders": "Renders",
+    "viewport": "Live view",
+    "library": "Library",
+    "offline": "No DCC application is online",
+    "newTab": "New tab",
+    "empty": "No matching files or scene objects"
   },
   "chat": {
     "compareImage": "Compare",
@@ -234,6 +255,8 @@
       "modelRejectedHint": "Try Retry, Start Fresh, or switch to another model in the composer.",
       "timeoutTitle": "Agent run timed out before replying",
       "timeoutHint": "Retry the message or Start Fresh to restart the underlying session.",
+      "dccCuaTitle": "DCC control could not reach the bound window",
+      "dccCuaHint": "Verify the target PID/HWND, release any stale DCC-CUA task lease, and retry. The failed receipt stays available for review.",
       "genericTitle": "Turn could not be completed",
       "genericHint": "Retry this message or Start Fresh if the session became stale."
     }
@@ -245,6 +268,7 @@
     "memory": "Memory"
   },
   "composer": {
+    "suggestions": "Suggestions",
     "chatUnsupported": "This assistant does not support chat. Select an assistant that supports conversations.",
     "send": "Send",
     "newline": "New line",
@@ -300,6 +324,7 @@
     "openPluginsCenter": "Open Plugins & Skills Center..."
   },
   "rightPane": {
+    "closeTab": "Close {{title}}",
     "diffTab": "Changes",
     "browserNewTitle": "New built-in browser tab",
     "collapseTitle": "Collapse right pane",

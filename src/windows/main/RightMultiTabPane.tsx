@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Camera,
@@ -8,27 +8,22 @@ import {
   Copy,
   Download,
   FileCode2,
-  FileText,
   Film,
-  FolderOpen,
   GitBranch,
   Maximize2,
   Minimize2,
   MonitorPlay,
   PanelRightClose,
   Plus,
-  Presentation,
   RefreshCw,
   Repeat,
-  Search,
   SkipBack,
   SkipForward,
   Table,
-  TerminalSquare,
   X,
 } from 'lucide-react';
 import { LIVE_BRIDGE_HTTP } from '../../api/workbenchCommands';
-import { DccBrandLogo } from '../../components/DccBrandLogo';
+import { WorkspaceLauncher } from './WorkspaceLauncher';
 import {
   FloatingLinkContextMenu,
   resolvePreviewableImageUrl,
@@ -70,6 +65,11 @@ const LazySubagentSessionSplitSurface = lazy(() =>
 const LazyMediaPreviewStage = lazy(() =>
   import('../../components/ui/MediaPreviewStage').then((m) => ({
     default: m.MediaPreviewStage,
+  })),
+);
+const LazyPresentationPreviewSurface = lazy(() =>
+  import('../../components/presentation/PresentationPreviewSurface').then((m) => ({
+    default: m.PresentationPreviewSurface,
   })),
 );
 
@@ -115,7 +115,6 @@ export function RightMultiTabPane({
     gitDiff,
     loadedFiles,
     workspaceFiles,
-    sceneOutlinerObjects,
     sceneOutlinerDcc,
     specialistModalOpen,
     botDrawerAgentId,
@@ -127,10 +126,8 @@ export function RightMultiTabPane({
     openDccLiveViewportTab,
     openBrowserTab,
     openNewLauncherTab,
-    openSlideshowTab,
     captureBrowserImageToChat,
     setLightboxImageUrl,
-    setFilePickerOpen,
     attachWorkspaceFile,
     refreshLiveDccsAndFiles,
     triggerDccDeepLink,
@@ -145,7 +142,6 @@ export function RightMultiTabPane({
     if (onToggleExpandedWide) onToggleExpandedWide();
     else setLocalExpandedWide((v) => !v);
   };
-  const [launcherQuery, setLauncherQuery] = useState('');
   const [slideIdx, setSlideIdx] = useState(0);
   const [ctxMenu, setCtxMenu] = useState<LinkContextMenuState | null>(null);
   const [csvRawMode, setCsvRawMode] = useState(false);
@@ -155,6 +151,15 @@ export function RightMultiTabPane({
   const mediaVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const activeTab = rightTabs.find((tab) => tab.id === activeRightTabId) ?? rightTabs[0];
+  const activeTabRef = useRef<HTMLDivElement>(null);
+  const fileHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    activeTabRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeTab?.id, rightPaneCollapsed, widthPx, expandedWide]);
+  useLayoutEffect(() => {
+    // Mobile replaces the whole conversation. Start at the file, before its actions.
+    if (onMobileClose) fileHeading.current?.focus({ preventScroll: true });
+  }, [activeTab?.id, onMobileClose]);
   const activeLoadedFile =
     (activeTab?.kind === 'code' || activeTab?.kind === 'asset') && activeTab.filePath
       ? loadedFiles[activeTab.filePath]
@@ -172,22 +177,12 @@ export function RightMultiTabPane({
         updatedAt: f.updatedAt,
         sizeKb: (f.sizeBytes / 1024).toFixed(1),
       }));
+const LazyPresentationPreviewSurface = lazy(() =>
+  import('../../components/presentation/PresentationPreviewSurface').then((m) => ({
+    default: m.PresentationPreviewSurface,
+  })),
+);
   }, [workspaceFiles]);
-
-  const launcherMatches = useMemo(() => {
-    const q = launcherQuery.trim().toLowerCase();
-    if (!q) return { files: [], objects: [] };
-    return {
-      files: workspaceFiles
-        .filter(
-          (f) => f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q),
-        )
-        .slice(0, 6),
-      objects: sceneOutlinerObjects
-        .filter((o) => o.name.toLowerCase().includes(q) || o.path.toLowerCase().includes(q))
-        .slice(0, 5),
-    };
-  }, [launcherQuery, workspaceFiles, sceneOutlinerObjects]);
 
   const anyModalOpen = Boolean(
     specialistModalOpen ||
@@ -208,34 +203,12 @@ export function RightMultiTabPane({
     window.setTimeout(() => setCopiedCode(false), 1400);
   };
 
-  const handleLauncherSubmit = (ev: React.FormEvent) => {
-    ev.preventDefault();
-    const raw = launcherQuery.trim();
-    if (!raw) return;
-    if (/^dcc:\/\//i.test(raw)) {
-      void triggerDccDeepLink(raw);
-      setLauncherQuery('');
-      return;
-    }
-    if (
-      /^https?:\/\//i.test(raw) ||
-      /^127\.0\.0\.1|^localhost/i.test(raw) ||
-      /^[a-z0-9-]+\.[a-z]{2,}/i.test(raw)
-    ) {
-      const normalized = /^https?:\/\//i.test(raw)
-        ? raw
-        : raw.startsWith('127.0.0.1') || raw.startsWith('localhost')
-          ? `http://${raw}`
-          : `https://${raw}`;
-      openBrowserTab(normalized, raw.replace(/^https?:\/\//i, '').slice(0, 24));
-      setLauncherQuery('');
-      return;
-    }
-    if (launcherMatches.files[0]) {
-      void openFileInRightPane(launcherMatches.files[0].path, launcherMatches.files[0].name);
-      setLauncherQuery('');
-    }
-  };
+  const liveTarget = instances.find(instance => instance.online && instance.dccApp === sceneOutlinerDcc)
+    ?? instances.find(instance => instance.online && instance.dccApp);
+  const openViewport = liveTarget ? () => {
+    const pid = liveTarget.pid ?? Number(liveTarget.name.match(/\bpid\s+(\d+)\b/i)?.[1]);
+    openDccLiveViewportTab(liveTarget.dccApp, `${liveTarget.name} · ${t('launcher.viewport')}`, pid || undefined);
+  } : undefined;
 
   const baseWidthStyle: React.CSSProperties = fillOverlay
     ? { width: '100%', height: '100%', minWidth: 0 }
@@ -309,14 +282,16 @@ export function RightMultiTabPane({
       className="flex h-full min-w-0 shrink-0 flex-col overflow-hidden bg-[var(--dcc-pane)] text-[var(--dcc-text)]"
     >
       {/* Compact Single-Row Multi-Tab Header Bar */}
-      <div className="flex h-[36px] shrink-0 items-center justify-between gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2 select-none">
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-0.5">
+      <div className="dcc-preview-tabs flex min-h-9 shrink-0 items-center justify-between gap-1 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-2 select-none">
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto py-1">
           {rightTabs.map((tab) => {
             const active = tab.id === activeTab?.id;
+            const title = tab.kind === 'newtab' ? t('launcher.newTab')
+              : tab.kind === 'diff' ? t('rightPane.diffTab') : tab.title;
             return (
               <div
                 key={tab.id}
-                onClick={() => selectRightTab(tab.id)}
+                ref={active ? activeTabRef : undefined}
                 onContextMenu={(e) => {
                   if (tab.url) {
                     e.preventDefault();
@@ -324,42 +299,47 @@ export function RightMultiTabPane({
                       x: e.clientX,
                       y: e.clientY,
                       url: tab.url,
-                      label: tab.title,
+                      label: title,
                     });
                   }
                 }}
-                title={tab.url ? `${tab.title}（右键可在外部浏览器打开）` : tab.title}
-                className={`group flex h-[25px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[7px] border px-2 text-[11px] transition-colors ${
+                title={tab.filePath || title}
+                className={`group flex shrink-0 items-center whitespace-nowrap rounded-[7px] border text-[11px] transition-colors ${
                   active
                     ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-tab-active)] font-medium text-[var(--dcc-text)] shadow-sm'
                     : 'border-[var(--dcc-divider)] bg-[var(--dcc-hover)] text-[var(--dcc-secondary)] hover:border-[var(--dcc-card-border)] hover:bg-[var(--dcc-active)] hover:text-[var(--dcc-text)]'
                 }`}
               >
-                {tab.kind === 'diff' ? (
-                  <span className="font-mono-tabular text-[11px]">
-                    <span className="text-[var(--dcc-connected)]">+{gitDiff.totalAdded}</span>{' '}
-                    <span className="text-[var(--dcc-failed)]">
-                      -{gitDiff.totalRemoved}
+                <button
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  aria-label={title}
+                  onClick={() => selectRightTab(tab.id)}
+                  className="inline-flex h-[25px] shrink-0 items-center whitespace-nowrap rounded-md px-2"
+                >
+                  {tab.kind === 'diff' ? (
+                    <span className="font-mono-tabular text-[11px]">
+                      <span className="text-[var(--dcc-connected)]">+{gitDiff.totalAdded}</span>{' '}
+                      <span className="text-[var(--dcc-failed)]">
+                        -{gitDiff.totalRemoved}
+                      </span>
                     </span>
-                  </span>
-                ) : tab.kind === 'session' ? (
-                  <span className="inline-flex min-w-0 items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-running)]" />
-                    <span className="max-w-[132px] truncate">{tab.title}</span>
-                  </span>
-                ) : (
-                  <span className="max-w-[148px] truncate">{tab.title}</span>
-                )}
+                  ) : tab.kind === 'session' ? (
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-running)]" />
+                      <span className="max-w-[132px] truncate">{title}</span>
+                    </span>
+                  ) : (
+                    <span className="max-w-[148px] truncate">{title}</span>
+                  )}
+                </button>
                 {rightTabs.length > 1 && (
                   <button
                     type="button"
-                    aria-label={`关闭 ${tab.title}`}
-                    title="关闭标签页"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeRightTab(tab.id);
-                    }}
-                    className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-[var(--dcc-muted)] opacity-60 hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] group-hover:opacity-100"
+                    aria-label={t('rightPane.closeTab', { title })}
+                    title={t('rightPane.closeTab', { title })}
+                    onClick={() => closeRightTab(tab.id)}
+                    className="grid size-6 shrink-0 place-items-center rounded text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                   >
                     <X size={10.5} />
                   </button>
@@ -367,45 +347,36 @@ export function RightMultiTabPane({
               </div>
             );
           })}
-
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5 text-[var(--dcc-muted)]">
           <button
             type="button"
             data-testid="right-pane-open-live-viewport"
-            onClick={() => {
-              const firstOnline = instances.find((i) => i.online) ?? instances[0];
-              const app = firstOnline?.dccApp || 'maya';
-              const pidMatch = firstOnline?.name?.match(/\bpid\s+(\d+)\b/i);
-              openDccLiveViewportTab(
-                app,
-                firstOnline ? `${firstOnline.name} 实时视口` : 'MAYA 实时视口',
-                pidMatch ? Number(pidMatch[1]) : undefined,
-              );
-            }}
+            aria-label={t('launcher.viewport')}
+            disabled={!openViewport}
+            onClick={openViewport}
             className={`inline-flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[7px] border px-2 text-[11px] font-medium transition-colors ${
               activeTab?.kind === 'dcc-viewport'
                 ? 'border-[color-mix(in_srgb,var(--dcc-connected)_50%,transparent)] bg-[color-mix(in_srgb,var(--dcc-connected)_14%,transparent)] text-[var(--dcc-connected)]'
                 : 'border-[var(--dcc-card-border)] bg-[var(--dcc-card)] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]'
             }`}
-            title="在侧边栏实时查看并操控在线 DCC 软件视口"
+            title={t(openViewport ? 'launcher.viewport' : 'launcher.offline')}
           >
             <MonitorPlay size={12} />
-            <span>Live 视口</span>
-            {instances.some((i) => i.online) && (
+            <span className="dcc-viewport-label">{t('launcher.viewport')}</span>
+            {liveTarget && (
               <span className="h-1.5 w-1.5 rounded-full bg-[var(--dcc-connected)]" />
             )}
           </button>
-
           <button
             type="button"
             onClick={openNewLauncherTab}
             className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-[7px] text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-            title="新建标签页"
+            aria-label={t('launcher.newTab')}
+            title={t('launcher.newTab')}
           >
             <Plus size={13.5} />
           </button>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-0.5 text-[var(--dcc-muted)]">
           <button
             type="button"
             data-testid="right-pane-expand-wide"
@@ -457,33 +428,46 @@ export function RightMultiTabPane({
             </div>
           }
         >
-          <LazyUniversalAssetViewport
-            file={activeLoadedFile}
-            agentName={runtimeConfig?.agentName || 'DCC Buddy'}
-            onOpenFile={(fp, tName) => void openFileInRightPane(fp, tName)}
-            onAskAgentToGenerate={(promptText) => {
-              setComposerText(promptText);
-              useWorkbenchStore.setState({ railView: 'home' });
-              showToast('已将生成/导出指令填入聊天框，可确认后直接发送');
-            }}
-            onCaptureToChat={(dataUrl, label) => {
-              const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1]! : '';
-              useWorkbenchStore.setState((s) => ({
-                pendingImages: [
-                  ...s.pendingImages,
-                  {
-                    id: `img_3d_${Date.now()}`,
-                    name: `${label.replace(/[^a-zA-Z0-9._-]/g, '_')}.png`,
-                    mimeType: 'image/png',
-                    dataUrl,
-                    base64Data,
-                    kind: 'viewport',
-                  },
-                ],
-                railView: 'home',
-              }));
-              showToast(`已截取「${label}」加入输入框`);
-            }}
+          {activeLoadedFile.mediaKind === 'presentation' ? (
+            <LazyPresentationPreviewSurface file={activeLoadedFile} title={activeTab.title} />
+          ) : (
+            <LazyUniversalAssetViewport
+              file={activeLoadedFile}
+              agentName={runtimeConfig?.agentName || 'DCC Buddy'}
+              onOpenFile={(fp, tName) => void openFileInRightPane(fp, tName)}
+              onAskAgentToGenerate={(promptText) => {
+                setComposerText(promptText);
+                useWorkbenchStore.setState({ railView: 'home' });
+                showToast('已将生成/导出指令填入聊天框，可确认后直接发送');
+              }}
+              onCaptureToChat={(dataUrl, label) => {
+                const base64Data = dataUrl.includes(',') ? dataUrl.split(',')[1]! : '';
+                useWorkbenchStore.setState((s) => ({
+                  pendingImages: [
+                    ...s.pendingImages,
+                    {
+                      id: `img_3d_${Date.now()}`,
+                      name: `${label.replace(/[^a-zA-Z0-9._-]/g, '_')}.png`,
+                      mimeType: 'image/png',
+                      dataUrl,
+                      base64Data,
+                      kind: 'viewport',
+                    },
+                  ],
+                  railView: 'home',
+                }));
+                showToast(`已截取「${label}」加入输入框`);
+              }}
+            />
+          )}
+        </Suspense>
+      )}
+
+      {activeTab.kind === 'presentation' && (
+        <Suspense fallback={<RightPanelLoadingFallback label="正在加载 PPTX 演示编辑器…" />}>
+          <LazyPresentationPreviewSurface
+            sourceUrl={activeTab.presentationUrl || activeTab.url}
+            title={activeTab.title}
           />
         </Suspense>
       )}
@@ -507,7 +491,7 @@ export function RightMultiTabPane({
                 </span>
               ) : (
                 /\.gif(?:$|[?#])/i.test(activeTab.url || activeTab.title) && (
-                  <span className="shrink-0 rounded-full bg-[#22c55e]/15 px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#16a34a] dark:text-[#4ade80]">
+                <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--dcc-connected)]">
                     GIF · ANIMATED
                   </span>
                 )
@@ -657,141 +641,7 @@ export function RightMultiTabPane({
       )}
 
       {/* TAB KIND: Launcher (`newtab`) */}
-      {activeTab.kind === 'newtab' && (
-        <div className="flex flex-1 flex-col items-center justify-center bg-[var(--dcc-canvas)] px-6 pb-10 select-none">
-          <div className="w-full max-w-[430px] space-y-6">
-            <div className="relative">
-              <form onSubmit={handleLauncherSubmit}>
-                <div className="flex h-[40px] items-center gap-2.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-4 transition-colors focus-within:border-[var(--dcc-focus-border)]">
-                  <Search size={14} className="shrink-0 text-[var(--dcc-muted)]" />
-                  <input
-                    type="text"
-                    value={launcherQuery}
-                    onChange={(e) => setLauncherQuery(e.target.value)}
-                    placeholder="搜索文件、输入 URL 或 dcc:// 模型路径"
-                    className="w-full bg-transparent text-[12.5px] text-[var(--dcc-text)] placeholder:text-[var(--dcc-muted)]"
-                  />
-                </div>
-              </form>
-
-              {(launcherMatches.files.length > 0 || launcherMatches.objects.length > 0) && (
-                <div
-                  className="absolute left-0 right-0 top-[46px] z-30 max-h-[250px] overflow-y-auto rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12px]"
-                  style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-                >
-                  {launcherMatches.objects.map((obj) => (
-                    <button
-                      key={obj.uri}
-                      type="button"
-                      onClick={() => {
-                        void triggerDccDeepLink(obj.uri);
-                        setLauncherQuery('');
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-[9px] px-3 py-1.5 text-left hover:bg-[var(--dcc-hover)]"
-                    >
-                      <span className="flex min-w-0 items-center gap-2">
-                        <DccBrandLogo dccApp={sceneOutlinerDcc} size={14} />
-                        <span className="truncate font-mono-tabular text-[var(--dcc-link)]">
-                          {obj.name}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-[10.5px] text-[var(--dcc-muted)]">
-                        定位选中
-                      </span>
-                    </button>
-                  ))}
-                  {launcherMatches.files.map((file) => (
-                    <button
-                      key={file.path}
-                      type="button"
-                      onClick={() => {
-                        const imgUrl = resolvePreviewableImageUrl(file.path);
-                        if (imgUrl) {
-                          openBrowserTab(imgUrl, file.name);
-                        } else {
-                          void openFileInRightPane(file.path, file.name);
-                        }
-                        setLauncherQuery('');
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-[9px] px-3 py-1.5 text-left hover:bg-[var(--dcc-hover)]"
-                    >
-                      <span className="truncate font-mono-tabular text-[var(--dcc-text)]">
-                        {file.relativePath}
-                      </span>
-                      <span className="shrink-0 text-[10.5px] text-[var(--dcc-muted)]">
-                        {(file.sizeBytes / 1024).toFixed(1)} KB
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="space-y-2.5">
-              <div className="px-1 text-[11.5px] font-medium text-[var(--dcc-muted)]">快速打开</div>
-              <div className="grid grid-cols-4 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => selectRightTab('tab-diff')}
-                  className="flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
-                >
-                  <TerminalSquare size={15} className="text-[var(--dcc-secondary)]" />
-                  <span className="text-[12px] font-medium text-[var(--dcc-text)]">代码变更</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => openBrowserTab('http://127.0.0.1:9765/instances', 'DCC-MCP 网关')}
-                  className="flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
-                >
-                  <FileText size={15} className="text-[var(--dcc-secondary)]" />
-                  <span className="text-[12px] font-medium text-[var(--dcc-text)]">网关状态</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setFilePickerOpen(true)}
-                  className="flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
-                >
-                  <FolderOpen size={15} className="text-[var(--dcc-secondary)]" />
-                  <span className="text-[12px] font-medium text-[var(--dcc-text)]">工作区文件</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={openSlideshowTab}
-                  className="flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
-                >
-                  <Presentation size={15} className="text-[var(--dcc-secondary)]" />
-                  <span className="text-[12px] font-medium text-[var(--dcc-text)]">渲染图集</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => openDccLiveViewportTab(sceneOutlinerDcc || 'maya')}
-                  className="col-span-2 flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
-                >
-                  <MonitorPlay size={15} className="text-[#38bdf8]" />
-                  <span className="text-[12px] font-medium text-[var(--dcc-text)]">
-                    DCC 实时视口与本机 0ms 磁吸分屏
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => void openFileInRightPane('P:/tmp/dcc_buddy_e2e', '3D 与渲染资产库')}
-                  className="col-span-2 flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
-                >
-                  <FolderOpen size={15} className="text-[#f59e0b]" />
-                  <span className="text-[12px] font-medium text-[var(--dcc-text)]">
-                    3D 模型 (FBX/OBJ/GLB) 与 EXR 资产画廊
-                  </span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {activeTab.kind === 'newtab' && <WorkspaceLauncher openViewport={openViewport} onMobileClose={onMobileClose} />}
 
       {/* TAB KIND: Viewport Render Slideshow (`slides`) */}
       {activeTab.kind === 'slides' && (
@@ -963,9 +813,9 @@ export function RightMultiTabPane({
                   .map((line, i) => {
                     const cls =
                       line.startsWith('+') && !line.startsWith('+++')
-                        ? 'bg-[#22c55e]/12 text-[#15803d] dark:text-[#86efac]'
+                        ? 'bg-[color-mix(in_srgb,var(--dcc-connected)_10%,transparent)] text-[var(--dcc-connected)]'
                         : line.startsWith('-') && !line.startsWith('---')
-                          ? 'bg-[#ef4444]/12 text-[#b91c1c] dark:text-[#fca5a5]'
+                          ? 'bg-[color-mix(in_srgb,var(--dcc-failed)_10%,transparent)] text-[var(--dcc-failed)]'
                           : line.startsWith('@@')
                             ? 'text-[var(--dcc-link)]'
                             : 'text-[var(--dcc-secondary)]';
@@ -984,11 +834,11 @@ export function RightMultiTabPane({
       {/* TAB KIND: Real Workspace File & CSV Data Table Viewer (`code`) */}
       {activeTab.kind === 'code' && (
         <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
-          <div className="flex h-[38px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 text-[11.5px]">
-            <div className="flex min-w-0 items-center gap-1.5 font-mono-tabular text-[var(--dcc-muted)]">
+          <div className="dcc-file-toolbar flex min-h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 text-[11.5px]">
+            <h2 ref={fileHeading} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 rounded font-mono-tabular text-[var(--dcc-secondary)]">
               <FileCode2 size={13} className="shrink-0 text-[var(--dcc-link)]" />
-              <span className="truncate">{activeLoadedFile?.path || activeTab.filePath}</span>
-            </div>
+              <span className="truncate" title={activeLoadedFile?.path || activeTab.filePath}>{activeLoadedFile?.path || activeTab.filePath}</span>
+            </h2>
 
             {activeLoadedFile && (
               <div className="flex shrink-0 items-center gap-1.5">
@@ -1005,22 +855,24 @@ export function RightMultiTabPane({
                 <button
                   type="button"
                   onClick={() => {
-                    const found = workspaceFiles.find((w) => w.path === activeLoadedFile.path);
-                    if (found) {
-                      void attachWorkspaceFile(found);
-                    }
+                    const item = workspaceFiles.find(file => file.path === activeLoadedFile.path);
+                    void attachWorkspaceFile(item ?? {
+                      ...activeLoadedFile, relativePath: activeLoadedFile.name, source: 'workspace',
+                    });
+                    onMobileClose?.();
                   }}
-                  className="rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                  className="shrink-0 whitespace-nowrap rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                 >
                   {t('rightPane.attachToChat')}
                 </button>
                 <button
                   type="button"
+                  aria-label={t('rightPane.copyBtn')}
                   onClick={() => void copyFileContent(activeLoadedFile.content)}
                   className="inline-flex items-center gap-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
                 >
                   {copiedCode ? <Check size={11.5} /> : <Copy size={11.5} />}
-                  <span>{t('rightPane.copyBtn')}</span>
+                  <span className="dcc-copy-label">{t('rightPane.copyBtn')}</span>
                 </button>
               </div>
             )}
@@ -1092,6 +944,7 @@ export function RightMultiTabPane({
             initialGatewayReviewId={activeTab.gatewayReviewId}
             agentDisplayName={runtimeConfig?.agentName || 'DCC Buddy'}
             onOpenTopLevelUrl={(url, title) => openBrowserTab(url, title)}
+            onOpenAssetUrl={(url, title) => void openFileInRightPane(url, title)}
             onSendFeedbackToAgent={(feedback) => {
               setComposerText(feedback);
               useWorkbenchStore.setState({ railView: 'home' });

@@ -434,6 +434,7 @@ export type RightTabKind =
   | 'report'
   | 'editor'
   | 'media'
+  | 'presentation'
   | 'asset'
   | 'dcc-viewport'
   | 'artifact'
@@ -465,11 +466,14 @@ export interface RightTab {
     | 'audio'
     | 'pdf'
     | 'html'
+    | 'presentation'
+    | 'presentation'
     | 'model3d'
     | 'hdr_image'
     | 'dcc_scene'
     | 'directory'
     | 'pending';
+  presentationUrl?: string;
   editorPath?: string;
   editorScope?: 'personal-memory' | 'workspace';
   editorHash?: string;
@@ -719,6 +723,7 @@ export interface LoadedWorkspaceFile {
     | 'audio'
     | 'pdf'
     | 'html'
+    | 'presentation'
     | 'model3d'
     | 'hdr_image'
     | 'dcc_scene'

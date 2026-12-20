@@ -1207,6 +1207,87 @@ button:focus-visible {
   height: 0;
 }
 
+/* Shared keyboard feedback for file, scene and command results. */
+.dcc-preview-tabs button:focus-visible,
+.dcc-file-toolbar :is(h2, button):focus-visible,
+.dcc-search-surface .dcc-result-input:focus-within,
+.dcc-search-surface button:focus-visible {
+  outline: var(--dcc-focus-width, 2px) solid var(--dc-focus, var(--dcc-link));
+  outline-offset: var(--dcc-focus-offset, 2px);
+}
+
+.dcc-result-row[aria-selected="true"] {
+  background: var(--dcc-active);
+  color: var(--dcc-text);
+  box-shadow: inset 2px 0 var(--dc-focus, var(--dcc-link));
+}
+
+.dcc-search-surface button:disabled,
+.dcc-preview-tabs button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.dcc-preview-tabs button:focus-visible {
+  outline-offset: -2px;
+}
+
+.dcc-file-picker {
+  /* Keep the search input still when loading or filtering changes the list height. */
+  --picker-top: clamp(16px, (100dvh - 560px) / 2, 18dvh);
+  margin-block-start: var(--picker-top);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - var(--picker-top) - 16px);
+}
+
+.dcc-file-picker > div {
+  max-height: calc(100dvh - var(--picker-top) - 18px);
+}
+
+.dcc-preview-tabs,
+.dcc-file-toolbar,
+.dcc-launcher {
+  container-type: inline-size;
+}
+
+.dcc-launcher-actions {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@container (max-width: 560px) {
+  .dcc-viewport-label {
+    display: none;
+  }
+}
+
+@container (max-width: 360px) {
+  .dcc-copy-label {
+    display: none;
+  }
+
+  .dcc-launcher-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 520px) {
+  .dcc-file-picker .dcc-file-label {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .dcc-preview-tabs button,
+  .dcc-file-toolbar button,
+  .dcc-search-surface button,
+  .dcc-result-input {
+    min-height: var(--dcc-target, 44px);
+    min-width: var(--dcc-target, 44px);
+  }
+}
+
 /* Picker lists & dialogs: slim matte scrollbar with zero horizontal leak. */
 .dcc-scroll-thin {
   overflow-x: hidden;

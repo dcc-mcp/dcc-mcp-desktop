@@ -71,6 +71,10 @@ describe('threadLifecycle', () => {
     ).toBe('generic');
     expect(classifyTurnFailure('Codex turn did not complete').kind).toBe('model_rejected');
     expect(classifyTurnFailure('Codex turn produced no output for 120s').kind).toBe('timeout');
+    const dccFailure = classifyTurnFailure('window_already_held_on_connection: queue_unavailable');
+    expect(dccFailure.kind).toBe('dcc_cua');
+    expect(dccFailure.canRetry).toBe(true);
+    expect(dccFailure.suggestFreshStart).toBe(false);
   });
 
   it('debounces rapid duplicate Stop clicks per thread without blocking separate threads', () => {

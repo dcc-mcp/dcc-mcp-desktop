@@ -59,7 +59,7 @@ import {
 } from '../../stores/useWorkbenchStore';
 import type { ChatFontPreset as ChatFontPresetId, ChatSkinId } from '../../types/workbench';
 import type { TFunction } from 'i18next';
-import { LiveCallBar } from './LiveCallBar';
+import { LiveCallBar, LiveCallSummaryCard } from './LiveCallBar';
 import { ProjectContextBar } from './ProjectContextBar';
 import { AutoSpaceContextPill } from '../../components/chat/AutoSpaceContextPill';
 import {
@@ -88,6 +88,7 @@ import {
 import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
+import { isComposingKey, useResultNavigation } from '../../lib/useResultNavigation';
 import { submitAction, submitShortcut, type SubmitMode } from '../../platform/dockTheme';
 import { playUiSound } from '../../lib/uiSounds';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
@@ -321,7 +322,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const moreRef = useRef<HTMLButtonElement | null>(null);
   const [modelSearchQuery, setModelSearchQuery] = useState('');
   const [queueCollapsed, setQueueCollapsed] = useState(false);
-  const [acIndex, setAcIndex] = useState(0);
+  const [dismissedSuggestion, setDismissedSuggestion] = useState<{ threadId: string; text: string } | null>(null);
 
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const plusBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -349,12 +350,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     audioStream: liveAudioStream,
     ringbackStyle,
     elapsedSec: liveElapsedSec,
+    lastHangupSummary,
     toggleCall: toggleStoreLiveCall,
     syncRunOptions: syncLiveRunOptions,
     toggleMute: toggleLiveMute,
     toggleSpeakerMute: toggleLiveSpeakerMute,
     toggleExpanded: toggleLiveExpanded,
     cycleRingtone: cycleLiveRingtone,
+    dismissHangupSummary,
   } = useLiveCallStore();
 
   const effectiveLayout = useMemo(
@@ -869,6 +872,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       .slice(0, 12);
   }, [extSessions, extMentionSource, extMentionQuery]);
 
+  const dismissed = dismissedSuggestion?.threadId === activeThreadId && dismissedSuggestion?.text === composerText;
+  const suggestionsOpen = !extMentionOpen && !dismissed && Boolean(inlineMenu?.length);
+  const suggestions = useResultNavigation(suggestionsOpen ? composerText : '', suggestionsOpen ? inlineMenu.length : 0);
+
   useOverlayOcclusion(
     plusMenuOpen ||
       modelPopoverOpen ||
@@ -876,18 +883,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       skinPopoverOpen ||
       moreOpen ||
       extMentionOpen ||
-      Boolean(inlineMenu && inlineMenu.length > 0),
+      suggestionsOpen,
   );
 
   const applyInlineItem = (index: number) => {
     if (!inlineMenu || !inlineMenu[index]) return;
     const chosen = inlineMenu[index];
-    const nextText = composerText.replace(/(?:^|\s)[@$/][^\s@$/]*$/, (m) =>
-      m.startsWith(' ') ? ' ' : '',
-    );
+    const nextText = composerText.replace(/[@$/][^\s@$/]*$/, '');
     setComposerText(nextText);
     chosen.onSelect();
-    setAcIndex(0);
+    textareaRef.current?.focus();
   };
 
   const chatUnsupported = cuemeshAgents.find(agent => agent.id === (activeThread?.agentId || leadAgentId))?.can_chat === false;
@@ -994,26 +999,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   }, [pendingFeedRefs.length]);
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (ev.defaultPrevented || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
-    if (inlineMenu && inlineMenu.length > 0) {
-      if (ev.key === 'ArrowDown') {
+    if (ev.defaultPrevented || isComposingKey(ev)) return;
+    if (suggestionsOpen) {
+      if (suggestions.handleKey(ev, applyInlineItem)) return;
+      if (ev.key === 'Tab' && !ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
         ev.preventDefault();
-        setAcIndex((i) => (i + 1) % inlineMenu.length);
-        return;
-      }
-      if (ev.key === 'ArrowUp') {
-        ev.preventDefault();
-        setAcIndex((i) => (i - 1 + inlineMenu.length) % inlineMenu.length);
-        return;
-      }
-      if (ev.key === 'Enter' || ev.key === 'Tab') {
-        ev.preventDefault();
-        applyInlineItem(acIndex % inlineMenu.length);
+        applyInlineItem(suggestions.activeIndex);
         return;
       }
       if (ev.key === 'Escape') {
         ev.preventDefault();
-        setComposerText(composerText.replace(/[@$/][^\s@$/]*$/, ''));
+        setDismissedSuggestion({ threadId: activeThreadId, text: composerText });
         return;
       }
     }
@@ -1443,6 +1439,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
           );
         })()}
 
+        {lastHangupSummary && <LiveCallSummaryCard summary={lastHangupSummary} onDismiss={dismissHangupSummary} />}
         <LiveCallBar
           phase={livePhase}
           muted={liveMuted}
@@ -1636,14 +1633,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             </div>
           )}
 
-          {!extMentionOpen && inlineMenu && inlineMenu.length > 0 && (
+          {suggestionsOpen && (
             <div
+              id={suggestions.listId}
+              role="listbox"
+              aria-label={t('composer.suggestions')}
               data-testid="composer-inline-menu"
               className="dcc-scroll-thin absolute bottom-full left-0 right-0 z-40 mb-2 max-h-[264px] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5"
               style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
             >
               {inlineMenu.map((item, idx) => {
-                const active = idx === acIndex % inlineMenu.length;
+                const active = idx === suggestions.activeIndex;
                 if (item.slashId) {
                   const SlashIcon =
                     item.slashId === 'status'
@@ -1664,9 +1664,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                       key={item.key}
                       type="button"
                       data-testid={`slash-cmd-${item.slashId}`}
-                      onMouseEnter={() => setAcIndex(idx)}
+                      role="option"
+                      tabIndex={-1}
+                      {...suggestions.rowProps(idx)}
                       onClick={() => applyInlineItem(idx)}
-                      className={`flex w-full items-center justify-between gap-3 rounded-[9px] px-3 py-2 text-left transition-colors ${
+                      className={`dcc-result-row flex w-full items-center justify-between gap-3 rounded-[9px] px-3 py-2 text-left transition-colors ${
                         active ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
                       }`}
                     >
@@ -1717,9 +1719,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     key={item.key}
                     type="button"
                     data-testid={item.isExtRoot ? 'mention-ext-root' : undefined}
-                    onMouseEnter={() => setAcIndex(idx)}
+                    role="option"
+                    tabIndex={-1}
+                    {...suggestions.rowProps(idx)}
                     onClick={() => applyInlineItem(idx)}
-                    className={`flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-1.5 text-left transition-colors ${
+                    className={`dcc-result-row flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-1.5 text-left transition-colors ${
                       active ? 'bg-[var(--dcc-active)]' : 'hover:bg-[var(--dcc-hover)]'
                     }`}
                   >
@@ -2090,10 +2094,15 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             readOnly={chatUnsupported}
             ref={textareaRef}
             aria-label={t('composer.messageTo', { agent: agentDisplayName })}
+            aria-autocomplete="list"
+            {...suggestions.inputProps}
             enterKeyHint={submitMode === 'ctrlEnter' ? 'enter' : 'send'}
             rows={submitMode && !bottomDock ? 2 : 1}
             value={composerText}
-            onChange={(ev) => setComposerText(ev.target.value)}
+            onChange={(ev) => {
+              setDismissedSuggestion(null);
+              setComposerText(ev.target.value);
+            }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={chatUnsupported ? undefined : `发消息，输入 @ 引用文件或跨端会话…`}
@@ -2133,6 +2142,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 <button
                   ref={plusBtnRef}
                   type="button"
+                  aria-label={t('composer.plusFiles')}
+                  aria-expanded={plusMenuOpen}
                   onClick={() => {
                     setPlusMenuOpen((v) => !v);
                     setPlusSubView('root');

@@ -1250,8 +1250,8 @@ export interface WorkbenchState {
   flushStagedImageHandoffs: (threadId: string) => 'applied' | 'staged' | 'discarded';
   setQuotedSelection: (text: string | null) => void;
   setFilePickerOpen: (open: boolean) => void;
-  searchFiles: (query: string) => Promise<void>;
-  attachWorkspaceFile: (item: WorkspaceFileItem) => Promise<void>;
+  searchFiles: (query: string, signal?: AbortSignal) => Promise<WorkspaceFileItem[]>;
+  attachWorkspaceFile: (item: WorkspaceFileItem, signal?: AbortSignal) => Promise<void>;
   attachNativeFileList: (files: FileList) => Promise<void>;
   removePendingFile: (id: string) => void;
   removePendingImage: (id: string) => void;
@@ -1305,6 +1305,7 @@ export interface WorkbenchState {
     title?: string,
     mediaKind?: 'image' | 'video',
   ) => void;
+  openPresentationInRightPane: (url: string, title?: string) => void;
   openDccLiveViewportTab: (dccApp: string, title?: string, pid?: number) => void;
   setAutoFollowDccViewport: (enabled: boolean) => void;
   snapLocalDccWindow: (
@@ -4001,31 +4002,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     return outcome;
   },
   setQuotedSelection: (quotedSelection) => set({ quotedSelection }),
-  setFilePickerOpen: (filePickerOpen) => {
-    set({ filePickerOpen });
-    if (filePickerOpen) {
-      void get().searchFiles('');
-    }
-  },
+  setFilePickerOpen: (filePickerOpen) => set({ filePickerOpen }),
+  // Search results belong to the picker. Other surfaces share the unfiltered inventory.
+  searchFiles: (query, signal) => cuemeshClient.searchWorkspaceFiles(query, signal),
 
-  searchFiles: async (query) => {
-    const items = await cuemeshClient.searchWorkspaceFiles(query);
-    set({ workspaceFiles: items });
-  },
-
-  attachWorkspaceFile: async (item) => {
-    if (get().pendingFiles.some((f) => f.path === item.path)) {
-      set({ filePickerOpen: false });
-      return;
-    }
+  attachWorkspaceFile: async (item, signal) => {
+    const threadId = get().activeThreadId;
+    const isStale = () => signal?.aborted || get().activeThreadId !== threadId ||
+      get().pendingFiles.some((f) => f.path === item.path);
+    if (isStale()) return;
     let previewContent = '';
     try {
-      const loaded = await cuemeshClient.readWorkspaceFile(item.path);
+      const loaded = await cuemeshClient.readWorkspaceFile(item.path, signal);
+      if (isStale()) return;
       previewContent = loaded.content.slice(0, 3000);
       set((s) => ({ loadedFiles: { ...s.loadedFiles, [item.path]: loaded } }));
     } catch {
       previewContent = '';
     }
+    if (isStale()) return;
     const ref: AttachedFileRef = {
       id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: item.name,
@@ -4038,7 +4033,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     };
     set((s) => ({
       pendingFiles: [...s.pendingFiles, ref],
-      filePickerOpen: false,
     }));
   },
 
@@ -4077,7 +4071,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         set((s) => ({ pendingFiles: [...s.pendingFiles, ref] }));
       }
     }
-    set({ filePickerOpen: false });
   },
 
   removePendingFile: (id) =>
@@ -5277,6 +5270,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   openFileInRightPane: async (filePath, title) => {
     try {
+      const rawInput = filePath.trim();
+      const directMediaUrl = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/(?:media|image-preview)(?:\?|$)/i.test(rawInput);
+      const directPresentationUrl =
+        /\.(?:pptx?|potx|odp)(?:$|[?#])/i.test(rawInput) ||
+        (directMediaUrl && /(?:pptx?|potx|odp)(?:%2f|%5c|$)/i.test(rawInput));
+      if (directPresentationUrl) {
+        get().openPresentationInRightPane(rawInput, title);
+        return;
+      }
+      if (directMediaUrl || /^data:image\//i.test(rawInput)) {
+        get().openMediaInRightPane(rawInput, title);
+        return;
+      }
       // Normalize `file://`, `vscode://file/`, `:line:col`, `#L1-L20`, and `.../` prefixes cleanly
       const normalizedReq = normalizeWorkspaceFileRequest(filePath);
       let trimmed = normalizedReq.path;
@@ -5340,6 +5346,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
+      if (loaded.mediaKind === 'presentation' && loaded.mediaUrl && loaded.exists !== false) {
+        get().openPresentationInRightPane(loaded.mediaUrl, title || loaded.name);
+        return;
+      }
+
       if (
         loaded.exists === false ||
         loaded.mediaKind === 'model3d' ||
@@ -5349,9 +5360,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         loaded.mediaKind === 'html' ||
         loaded.mediaKind === 'pdf' ||
         loaded.mediaKind === 'audio'
+        || loaded.mediaKind === 'presentation'
       ) {
-        const safeKey = loaded.path.replace(/[^a-zA-Z0-9._-]/g, '_').slice(-48);
-        const tabId = `tab-asset-${safeKey}`;
+        const tabId = `tab-asset-${encodeURIComponent(loaded.path)}`;
         const fav =
           loaded.mediaKind === 'model3d'
             ? '3D'
@@ -5386,7 +5397,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
 
       if (loaded.ext.toLowerCase() === '.md' || loaded.ext.toLowerCase() === '.mdx') {
-        const tabId = `tab-editor-ws-${loaded.name}`;
+        const tabId = `tab-editor-workspace-${encodeURIComponent(loaded.path)}`;
         set((s) => {
           const exists = s.rightTabs.some((t) => t.id === tabId);
           const tab: RightTab = {
@@ -5412,7 +5423,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         return;
       }
 
-      const tabId = `tab-file-${loaded.name}`;
+      const tabId = `tab-file-${encodeURIComponent(loaded.path)}`;
       set((s) => {
         const exists = s.rightTabs.some((t) => t.id === tabId);
         const tab: RightTab = {
@@ -5451,7 +5462,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         content = wsRes.content;
       }
       const displayTitle = title || normalizedPath.split(/[/\\]/).pop() || normalizedPath;
-      const tabId = `tab-editor-${scope}-${normalizedPath.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+      const tabId = `tab-editor-${scope}-${encodeURIComponent(normalizedPath)}`;
       const tab: RightTab = {
         id: tabId,
         fav: '✎',
@@ -5483,6 +5494,49 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     } catch (err) {
       get().showToast(err instanceof Error ? err.message : String(err));
     }
+  },
+
+  openPresentationInRightPane: (url, title) => {
+    const rawUrl = url.trim();
+    if (!rawUrl) return;
+    const isRemoteOrData = /^https?:\/\//i.test(rawUrl) || rawUrl.startsWith('data:');
+    const cleanUrl = isRemoteOrData ? rawUrl : normalizeWorkspaceFileRequest(rawUrl).path || rawUrl;
+    const resolvedUrl = isRemoteOrData
+      ? cleanUrl
+      : /^\/api\/(?:media|image-preview)\?/i.test(cleanUrl) || /^\/artifacts\//i.test(cleanUrl)
+        ? `${resolveLocalStudioBridgeOrigin() || ''}${cleanUrl}`
+        : resolveLocalStudioBridgeOrigin()
+          ? `${resolveLocalStudioBridgeOrigin()}/api/media?path=${encodeURIComponent(cleanUrl)}`
+          : resolveWorkspaceStreamUrl(cleanUrl);
+    const displayTitle = title || cleanUrl.split(/[?#]/)[0].split(/[\\/]/).pop() || 'Presentation';
+    const existing = get().rightTabs.find((tab) => tab.kind === 'presentation' && tab.url === resolvedUrl);
+    if (existing) {
+      set({ activeRightTabId: existing.id, rightPaneCollapsed: false });
+      return;
+    }
+    const id = `tab-presentation-${Date.now()}`;
+    const tab: RightTab = {
+      id,
+      fav: '▣',
+      favBg: '#1f2b3d',
+      title: displayTitle,
+      kind: 'presentation',
+      url: resolvedUrl,
+      presentationUrl: resolvedUrl,
+      mediaKind: 'presentation',
+    };
+    set((state) => ({
+      rightTabs: [...state.rightTabs, tab],
+      activeRightTabId: id,
+      rightPaneCollapsed: false,
+      railView: state.railView === 'home' || state.railView === 'files' ? state.railView : 'home',
+    }));
+    void cuemeshClient.postTraceLog({
+      category: 'presentation',
+      action: 'presentation.preview_opened',
+      summary: `Opened presentation "${displayTitle}" in right container`,
+      data: { url: resolvedUrl },
+    });
   },
 
   openMediaInRightPane: (url, title, mediaKind) => {

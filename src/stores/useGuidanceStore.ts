@@ -36,6 +36,7 @@ function defaultPersistedState(): PersistedGuidanceState {
     autoShowShowcasePolicy: 'major_minor',
     seenNewBadges: [],
     dismissedSkillBars: [],
+    visitedSpaceIds: [],
   };
 }
 
@@ -56,6 +57,7 @@ export function loadPersistedGuidanceState(): PersistedGuidanceState {
       preferredDccStack: Array.isArray(parsed.preferredDccStack) ? parsed.preferredDccStack : [],
       seenNewBadges: Array.isArray(parsed.seenNewBadges) ? parsed.seenNewBadges : [],
       dismissedSkillBars: Array.isArray(parsed.dismissedSkillBars) ? parsed.dismissedSkillBars : [],
+      visitedSpaceIds: Array.isArray(parsed.visitedSpaceIds) ? parsed.visitedSpaceIds : [],
     };
   } catch {
     return defaultPersistedState();
@@ -169,6 +171,7 @@ export interface GuidanceStoreState extends PersistedGuidanceState {
   setAutoShowShowcasePolicy: (policy: ShowcaseAutoPolicy) => void;
   markBadgeSeen: (badgeId: string) => void;
   dismissSkillBar: (barId: string) => void;
+  enterSpace: (spaceId: string) => boolean;
 
   requestSettingsTab: (tab: GuidanceSettingsTab | null) => void;
   resetGuidanceForReplay: () => void;
@@ -191,6 +194,7 @@ function extractPersisted(s: GuidanceStoreState): PersistedGuidanceState {
     autoShowShowcasePolicy: s.autoShowShowcasePolicy,
     seenNewBadges: s.seenNewBadges,
     dismissedSkillBars: s.dismissedSkillBars,
+    visitedSpaceIds: s.visitedSpaceIds,
   };
 }
 
@@ -328,6 +332,18 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
     dismissSkillBar: (barId) => {
       if (get().dismissedSkillBars.includes(barId)) return;
       persistPatch({ dismissedSkillBars: [...get().dismissedSkillBars, barId] });
+    },
+
+    enterSpace: (spaceId) => {
+      const key = spaceId.trim();
+      if (!key || get().visitedSpaceIds.includes(key)) return false;
+      persistPatch({
+        visitedSpaceIds: [...get().visitedSpaceIds, key].slice(-80),
+        microTourOpen: true,
+        microTourStep: 1,
+        checklistFlags: { ...get().checklistFlags, startedMicroTour: true },
+      });
+      return true;
     },
 
     requestSettingsTab: (tab) => set({ requestedSettingsTab: tab }),

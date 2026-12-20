@@ -2804,6 +2804,17 @@ function getMediaMimeAndKind(ext) {
   };
   if (audioMap[low]) return { mime: audioMap[low], mediaKind: 'audio' };
   if (low === '.pdf') return { mime: 'application/pdf', mediaKind: 'pdf' };
+  if (['.ppt', '.pptx', '.potx', '.odp'].includes(low)) {
+    return {
+      mime:
+        low === '.ppt'
+          ? 'application/vnd.ms-powerpoint'
+          : low === '.odp'
+            ? 'application/vnd.oasis.opendocument.presentation'
+            : 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      mediaKind: 'presentation',
+    };
+  }
   if (low === '.html' || low === '.htm') return { mime: 'text/html; charset=utf-8', mediaKind: 'html' };
   if (MODEL_3D_EXTS.has(low)) {
     const modelMime =
@@ -3044,7 +3055,7 @@ function safeReadWorkspaceFile(requestedPath) {
   const binaryOnlyExts = new Set([
     '.png', '.jpg', '.jpeg', '.webp', '.gif', '.ico', '.bmp',
     '.mp4', '.webm', '.mov', '.m4v', '.ogg', '.mp3', '.wav', '.flac', '.m4a', '.aac',
-    '.pdf', '.fbx', '.glb', '.stl', '.usdz', '.exr', '.hdr',
+    '.pdf', '.ppt', '.pptx', '.potx', '.odp', '.fbx', '.glb', '.stl', '.usdz', '.exr', '.hdr',
     '.mb', '.blend', '.hip', '.hiplc', '.hipnc', '.usdc', '.abc', '.vdb', '.max', '.c4d', '.kra', '.psd',
     '.exe', '.dll',
   ]);

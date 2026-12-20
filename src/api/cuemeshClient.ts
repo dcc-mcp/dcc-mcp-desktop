@@ -1689,18 +1689,25 @@ export class CueMeshClient {
   // Studio Bridge: Real Workspace File Explorer, Git Diff & Installed Skills
   // ============================================================================
 
-  async searchWorkspaceFiles(query = ''): Promise<WorkspaceFileItem[]> {
+  async searchWorkspaceFiles(query = '', signal?: AbortSignal): Promise<WorkspaceFileItem[]> {
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/workspace/files?q=${encodeURIComponent(query)}`,
+      { signal },
     );
-    if (!resp.ok) return [];
+    if (!resp.ok) throw new Error(`Search files HTTP ${resp.status}`);
     const body = (await resp.json()) as { items?: WorkspaceFileItem[] };
-    return Array.isArray(body.items) ? body.items : [];
+    if (!Array.isArray(body?.items) || body.items.some(file =>
+      !file || typeof file.path !== 'string' || !file.path || typeof file.name !== 'string' ||
+      typeof file.relativePath !== 'string' || typeof file.ext !== 'string' ||
+      !Number.isFinite(file.sizeBytes) || file.sizeBytes < 0
+    )) throw new Error('Invalid workspace file list');
+    return body.items;
   }
 
-  async readWorkspaceFile(filePath: string): Promise<LoadedWorkspaceFile> {
+  async readWorkspaceFile(filePath: string, signal?: AbortSignal): Promise<LoadedWorkspaceFile> {
     const resp = await fetch(
       `${this.studioBridgeUrl}/api/workspace/file?path=${encodeURIComponent(filePath)}`,
+      { signal },
     );
     if (!resp.ok) {
       throw new Error(`Read file HTTP ${resp.status}`);
