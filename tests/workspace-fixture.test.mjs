@@ -46,3 +46,17 @@ test('CI Node helper preserves executable identity and literal arguments without
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), [process.execPath, ...args]);
 });
+
+test('CI Node helper preserves the inherited Windows shell environment', () => {
+  const result = spawnSync(process.execPath, [
+    resolve(import.meta.dirname, '../scripts/ci/node-env.mjs'), 'node', '-e',
+    'console.log(JSON.stringify({ hasComSpec: Boolean(process.env.ComSpec), hasPathExt: Boolean(process.env.PATHEXT), pathKeys: Object.keys(process.env).filter(key => /^path$/i.test(key)) }))',
+  ], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  const env = JSON.parse(result.stdout);
+  if (process.platform === 'win32') {
+    assert.equal(env.hasComSpec, true);
+    assert.equal(env.hasPathExt, true);
+    assert.deepEqual(env.pathKeys, ['Path']);
+  }
+});
