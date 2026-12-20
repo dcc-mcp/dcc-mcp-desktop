@@ -101,7 +101,8 @@ it('keeps the agent HUD takeover action disabled without exact DCC-CUA authoriza
     }],
   });
   vi.spyOn(cuemeshClient, 'getDccLiveFrame').mockResolvedValue({
-    ok: true, dcc: 'demo', pid: 711, liveWindowFound: true, frameUrl: 'data:image/png;base64,AAAA',
+    ok: true, dcc: 'demo', pid: 711, liveWindowFound: true, source: 'none',
+    frameUrl: 'data:image/png;base64,AAAA',
   });
   vi.spyOn(cuemeshClient, 'getDccLiveStreamUrl').mockReturnValue(null);
 
