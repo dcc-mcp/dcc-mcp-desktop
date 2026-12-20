@@ -84,3 +84,37 @@ it('recovers a missing live frame without waking a window or changing the pixels
   expect(retry().props.disabled).not.toBe(true);
   expect(wake).not.toHaveBeenCalled();
 });
+
+it('keeps the agent HUD takeover action disabled without exact DCC-CUA authorization', async () => {
+  const showToast = vi.fn();
+  useWorkbenchStore.setState({
+    showToast,
+    threads: [{
+      id: 'demo', agentId: 'demo', title: 'Demo', cuemeshSessionId: 'local',
+      turns: [{
+        id: 'turn', agentId: 'demo', userText: 'Inspect Demo', fileRefs: [], imageRefs: [],
+        dccRefs: [], skillChips: [], thoughtText: '', thoughtDurationSec: '',
+        steps: [{ id: 'step', text: 'Inspect Demo', status: 'running' }], steeredNotes: [],
+        replyMarkdown: '', streaming: true, timestamp: '',
+      }],
+      eventCursor: 0, updatedAt: '', running: true,
+    }],
+  });
+  vi.spyOn(cuemeshClient, 'getDccLiveFrame').mockResolvedValue({
+    ok: true, dcc: 'demo', pid: 711, liveWindowFound: true, frameUrl: 'data:image/png;base64,AAAA',
+  });
+  vi.spyOn(cuemeshClient, 'getDccLiveStreamUrl').mockReturnValue(null);
+
+  await act(async () => {
+    view = create(h(DccLiveViewportSurface, {
+      tab: { id: 'test', kind: 'dcc-viewport', dccApp: 'demo', dccPid: 711, title: 'Demo', fav: '', favBg: '' },
+    }));
+  });
+
+  const takeover = view.root.findByProps({ 'data-testid': 'viewport-agent-hud-remote-control' });
+  expect(takeover.props.disabled).toBe(true);
+  expect(takeover.children).toContain('接管');
+  await act(async () => takeover.props.onClick());
+  expect(showToast).toHaveBeenCalledWith(expect.stringContaining('DCC-CUA'));
+  expect(takeover.children).toContain('接管');
+});

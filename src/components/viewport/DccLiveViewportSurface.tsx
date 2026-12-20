@@ -2041,8 +2041,17 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                   )}
                   <button
                     type="button"
-                    onClick={() => setRemoteControl((v) => !v)}
-                    className="inline-flex h-[20px] shrink-0 items-center rounded-[5px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[10px] whitespace-nowrap text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)]"
+                    data-testid="viewport-agent-hud-remote-control"
+                    disabled={!directControlAuthorized}
+                    onClick={() => {
+                      if (!directControlAuthorized) {
+                        showToast(DCC_VIEWPORT_INPUT_UNAVAILABLE);
+                        return;
+                      }
+                      setRemoteControl((v) => !v);
+                    }}
+                    title={directControlAuthorized ? 'Use the exact DCC-CUA task binding to control the window' : DCC_VIEWPORT_INPUT_UNAVAILABLE}
+                    className="inline-flex h-[20px] shrink-0 items-center rounded-[5px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 text-[10px] whitespace-nowrap text-[var(--dcc-secondary)] hover:text-[var(--dcc-text)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     {remoteControl ? '退出接管' : '接管'}
                   </button>
