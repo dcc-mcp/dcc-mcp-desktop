@@ -89,12 +89,6 @@ jobs:
             channel="stable"
             tag="${GITHUB_REF_NAME}"
             checkout_ref="${GITHUB_SHA}" # Pin the tag-push payload, not a later tag lookup.
-          elif [[ "${{ needs.release-please.outputs.release_created }}" == "true" ]]; then
-            should_build="true"
-            should_publish="true"
-            channel="stable"
-            tag="${RELEASE_PLEASE_TAG}"
-            checkout_ref="refs/tags/${tag}"
           elif [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
             should_build="true"
             should_publish="true"
@@ -142,7 +136,7 @@ jobs:
   prepare-notes:
     name: Prepare release notes from the release checkout
     needs: plan
-    if: needs.plan.outputs.should_build == 'true'
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     outputs:
       commit: ${{ steps.prepare.outputs.commit }}
@@ -170,7 +164,7 @@ jobs:
   build:
     name: Build (${{ matrix.platform }})
     needs: [plan, prepare-notes]
-    if: needs.plan.outputs.should_build == 'true'
+    if: always() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.plan.outputs.should_build == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -293,7 +287,7 @@ jobs:
     outputs:
       manifest_sha256: ${{ steps.readback.outputs.manifest_sha256 }}
     needs: [plan, prepare-notes, build]
-    if: needs.plan.outputs.should_build == 'true'
+    if: always() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.build.result == 'success' && needs.plan.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -334,6 +328,8 @@ jobs:
         run: |
           node scripts/ci/create-updater-manifest.mjs release-artifacts "$TAG" "$GITHUB_REPOSITORY" --prepared release-inputs/prepared-notes.json --output "$MANIFEST"
           node scripts/ci/prepared-release-notes.mjs verify "$CHANNEL" "$TAG" release-inputs/prepared-notes.json "release-artifacts/$MANIFEST" "$GITHUB_REPOSITORY"
+          test -s "release-artifacts/$MANIFEST"
+          test "$(find release-artifacts -type f \( -iname '*.msi' -o -iname '*.dmg' -o -iname '*.AppImage' -o -iname '*.deb' \) | wc -l)" -ge 1
       - name: Upload updater manifest workflow artifact
         uses: actions/upload-artifact@v4
         with:
