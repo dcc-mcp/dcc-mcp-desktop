@@ -1380,11 +1380,32 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                       <button
                         type="button"
                         onClick={() => {
-                          removeQueuedPrompt(qp.id);
+                          const queuedItem = qp;
+                          const queuedIndex = queuedPrompts.findIndex(
+                            (q) => q.id === queuedItem.id,
+                          );
+                          const targetThreadId = activeThread?.id;
                           const isPersonal = Boolean(
                             activeThread?.cuemeshSessionId?.startsWith('personal_'),
                           );
-                          void steerActiveTurn(qp.text, isPersonal ? 'steer' : 'preempt');
+                          removeQueuedPrompt(queuedItem.id);
+                          void steerActiveTurn(
+                            queuedItem.text,
+                            isPersonal ? 'steer' : 'preempt',
+                            {
+                              targetThreadId,
+                              onAborted: () => {
+                                useWorkbenchStore.setState((s) => {
+                                  if (s.queuedPrompts.some((q) => q.id === queuedItem.id)) return s;
+                                  const next = [...s.queuedPrompts];
+                                  const insertAt =
+                                    queuedIndex >= 0 ? Math.min(queuedIndex, next.length) : 0;
+                                  next.splice(insertAt, 0, queuedItem);
+                                  return { queuedPrompts: next };
+                                });
+                              },
+                            },
+                          );
                         }}
                         title={
                           activeThread?.cuemeshSessionId?.startsWith('personal_')
