@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { buildAgentInstallTool } from './agentInstallViewModel';
+import {
+  buildAgentInstallTool,
+  reconcileAgentInstallResults,
+  withInstallingState,
+} from './agentInstallViewModel';
 import type { AgentInstallPlan } from '../api/agentInstall';
 
 const plan: AgentInstallPlan = {
@@ -27,6 +31,53 @@ describe('agent install panel view model', () => {
     });
     expect(view.status).toBe('installed');
     expect(view.command).toContain('Dcc Buddy');
+    expect(view.capabilities.canInstall).toBe(false);
+    expect(view.capabilities.canRetry).toBe(false);
+    expect(view.capabilities.canRecheck).toBe(true);
+  });
+
+  it('keeps non-agent prerequisite plans installed from managedExecutable after refresh', () => {
+    const nodePlan: AgentInstallPlan = {
+      id: 'node',
+      displayName: 'Node.js 22 + npm',
+      support: 'vx',
+      officialUrl: 'https://nodejs.org/en/download',
+      vxTool: 'node@22',
+      displayCommand: 'vx install node@22',
+      scope: 'vx_managed',
+      managedEntrypointAvailable: true,
+      managedExecutable: 'C:\\Dcc Buddy\\managed\\vx\\0.9.38\\node.exe',
+      executionAllowed: true,
+    };
+    const reconciled = reconcileAgentInstallResults(
+      {
+        node: {
+          agentId: 'node',
+          status: 'completed',
+          scope: 'vx_managed',
+          command: 'vx install node@22',
+          verifiedByVx: true,
+          currentProcessAvailable: false,
+          managedEntrypointAvailable: true,
+          exitCode: 0,
+        },
+      },
+      [],
+      [nodePlan],
+    );
+    expect(reconciled.node?.verifiedByVx).toBe(true);
+    const view = buildAgentInstallTool(nodePlan, undefined, reconciled.node);
+    expect(view.status).toBe('installed');
+    expect(view.command).toBe(nodePlan.managedExecutable);
+    expect(view.capabilities.canInstall).toBe(false);
+  });
+
+  it('disables install, retry, and recheck while installing', () => {
+    const installing = withInstallingState(buildAgentInstallTool(plan, undefined));
+    expect(installing.status).toBe('installing');
+    expect(installing.capabilities.canInstall).toBe(false);
+    expect(installing.capabilities.canRetry).toBe(false);
+    expect(installing.capabilities.canRecheck).toBe(false);
   });
 
   it('does not enable install when VX is blocked', () => {
@@ -60,7 +111,9 @@ describe('agent install panel view model', () => {
       });
       expect(view.status).toBe('install-failed');
       expect(view.errorDetail).toBeTruthy();
+      expect(view.capabilities.canInstall).toBe(false);
       expect(view.capabilities.canRetry).toBe(true);
+      expect(view.capabilities.canRecheck).toBe(false);
       expect(view.capabilities.canReportFeedback).toBe(false);
     }
   });

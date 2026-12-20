@@ -25,6 +25,7 @@ export interface AgentInstallPlan {
   displayCommand: string | null;
   scope: 'vx_managed' | 'official';
   managedEntrypointAvailable: boolean;
+  managedExecutable?: string | null;
   executionAllowed?: boolean;
   blockedReason?: string | null;
 }

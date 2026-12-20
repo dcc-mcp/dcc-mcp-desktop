@@ -8,36 +8,16 @@ import {
 import '../../vendor/agent-install-panel/agent-install-panel.css';
 import { listAgentInstallPlans, installAgentViaVx, type AgentInstallPlan, type AgentInstallResult } from '../../api/agentInstall';
 import { scanLocalAgents, openExternalUrl } from '../../api/workbenchCommands';
-import { buildAgentInstallTool } from '../../lib/agentInstallViewModel';
+import {
+  buildAgentInstallTool,
+  reconcileAgentInstallResults,
+  withInstallingState,
+} from '../../lib/agentInstallViewModel';
 import { invalidateAssistantReadiness } from '../../lib/useAssistantReadiness';
 import type { DetectedAgent } from '../../types/agent';
 
 function findDetectedAgent(agents: DetectedAgent[], toolId: string): DetectedAgent | undefined {
   return agents.find((agent) => agent.id === toolId);
-}
-
-function reconcileResults(
-  current: Record<string, AgentInstallResult>,
-  agents: DetectedAgent[],
-  clearToolId?: string,
-): Record<string, AgentInstallResult> {
-  let changed = false;
-  const next: Record<string, AgentInstallResult> = {};
-  for (const [id, result] of Object.entries(current)) {
-    if (clearToolId && id === clearToolId) {
-      changed = true;
-      continue;
-    }
-    const detected = findDetectedAgent(agents, id);
-    const hasNative = Boolean(detected?.executable);
-    const hasManaged = Boolean(detected?.managed_executable || detected?.preferred_executable);
-    if (hasNative || (result.verifiedByVx && !hasManaged)) {
-      changed = true;
-      continue;
-    }
-    next[id] = result;
-  }
-  return changed ? next : current;
 }
 
 export function AgentInstallPanelHost() {
@@ -51,7 +31,7 @@ export function AgentInstallPanelHost() {
     const [nextPlans, nextAgents] = await Promise.all([listAgentInstallPlans(), scanLocalAgents()]);
     setPlans(nextPlans);
     setAgents(nextAgents);
-    setResults((current) => reconcileResults(current, nextAgents, clearToolId));
+    setResults((current) => reconcileAgentInstallResults(current, nextAgents, nextPlans, clearToolId));
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
@@ -72,7 +52,7 @@ export function AgentInstallPanelHost() {
       officialDownloadLabel: view.officialDownloadLabel ? t('guidance.install.officialDownload') : undefined,
     };
     if (!busy.has(plan.id)) return localized;
-    return { ...localized, status: 'installing' } as AgentInstallTool;
+    return withInstallingState(localized);
   }), [agents, busy, plans, results, t]);
 
   const onAction = async (action: AgentInstallAction) => {
@@ -84,7 +64,7 @@ export function AgentInstallPanelHost() {
     }
     if (action.type === 'copy-command') {
       const detected = findDetectedAgent(agents, plan.id);
-      const command = detected?.executable ?? detected?.managed_executable ?? detected?.preferred_executable ?? plan.displayCommand;
+      const command = detected?.executable ?? detected?.managed_executable ?? detected?.preferred_executable ?? plan.managedExecutable ?? plan.displayCommand;
       if (command) await navigator.clipboard?.writeText(command);
       return;
     }

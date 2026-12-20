@@ -350,8 +350,10 @@ pub async fn scan_local_agents() -> Result<Vec<agents::DetectedAgent>, String> {
 }
 
 #[tauri::command]
-pub fn list_agent_install_plans() -> Vec<AgentInstallPlan> {
-    crate::agent_install::plans()
+pub async fn list_agent_install_plans() -> Result<Vec<AgentInstallPlan>, String> {
+    tauri::async_runtime::spawn_blocking(crate::agent_install::plans)
+        .await
+        .map_err(|error| format!("Agent install plan query failed to join: {error}"))
 }
 
 #[tauri::command]

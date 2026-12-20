@@ -18,10 +18,14 @@ detect source drift before updating the pinned files.
 2. A missing supported CLI can be installed into the VX-managed store after an
    explicit user action. The desktop runs a fixed `vx install <tool>` recipe.
    User text never becomes a process argument.
-3. After installation the desktop calls `vx which <tool>` and stores the
-   verified absolute executable path in the discovery projection. CueMesh can
-   start that path with the original argument list without relying on a shell,
-   a profile script, or the system PATH.
+3. After installation the desktop calls `vx which <tool>` (or `vx where codebuddy --json`) and stores the
+   verified absolute executable path in the discovery projection (`scan_local_agents`)
+   and on `AgentInstallPlan.managedExecutable` (so prerequisite runtimes such as
+   `Node.js 22 + npm` remain recognized as installed without appearing as chat connectors).
+   When seeding default manifests on startup without a native PATH binary, embedded CueMesh
+   writes the YAML-quoted managed absolute entrypoint for `voxy-lead`, `codex`, and `codebuddy`.
+   Existing manifests and global PATH are left untouched; an already-running CueMesh server
+   does not hot-reload newly installed managed binaries in-place.
 4. An existing native command wins over a same-name VX command. The projection
    records `PATH conflict preserved` and keeps the managed path available for
    an explicit future choice.
@@ -46,13 +50,16 @@ global npm installation and does not edit either the user or system PATH.
 
 ## State contract
 
-`list_agent_install_plans` returns the fixed allowlist and official fallback
-URLs. `install_agent_via_vx` returns a bounded status, exit code, verification
-flag, and scope. It never returns command output. `scan_local_agents` merges a
-verified VX absolute entrypoint into `managed_executable` and
-`preferred_executable` when no native executable exists. `AgentCanvasView`
-passes that absolute path to the ACP process while preserving arguments and
-standard input/output behavior.
+`list_agent_install_plans` returns the fixed allowlist, official fallback
+URLs, and any verified `managedExecutable` path for VX-managed recipes
+(including prerequisite runtimes such as `node`). `install_agent_via_vx` returns
+a bounded status, exit code, verification flag, and scope. It never returns
+command output. `scan_local_agents` merges verified VX absolute entrypoints
+for agent recipes into `managed_executable` and `preferred_executable` when no
+native executable exists. `AssistantSetup` recognizes `managed_executable` and
+`preferred_executable` as `needs_verification` (online) or `offline` (offline)
+instead of `missing`, and `AgentCanvasView` passes that absolute path to the
+ACP process while preserving arguments and standard input/output behavior.
 
 The install result is considered ready only when `verifiedByVx` is true. A
 successful process exit without a positive `vx which` readback remains an

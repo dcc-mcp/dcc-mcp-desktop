@@ -105,4 +105,21 @@ describe('assistant discovery', () => {
     expect(readInventory({ local_discovery: { runtimes: [row, { id: 12, availability: 'available' }] } }).probes)
       .toEqual([{ id: 'workbuddy', availability: 'needs_login' }]);
   });
+  it('recognizes managed and preferred executables without a native PATH binary', () => {
+    const managedCodex: DetectedAgent = {
+      id: 'codex', display_name: 'Codex', version: 'VX managed', installed: true,
+      connected: false, config_path: null, supported_ingress: ['cli'],
+      executable: null, managed_executable: 'C:\\Dcc Buddy\\managed\\codex.exe',
+    };
+    const preferredClaude: DetectedAgent = {
+      id: 'claude-code', display_name: 'Claude Code', version: 'VX managed', installed: true,
+      connected: false, config_path: null, supported_ingress: ['cli'],
+      executable: null, preferred_executable: 'C:\\Dcc Buddy\\managed\\claude.exe',
+    };
+    const env = { ...environment, inventory: undefined, detected: [managedCodex, preferredClaude] };
+    expect(assistantReadiness(env).status('codex')).toBe('needs_verification');
+    expect(assistantReadiness(env).status('claude-code')).toBe('needs_verification');
+    expect(assistantReadiness({ ...env, online: false }).status('codex')).toBe('offline');
+    expect(assistantReadiness({ ...env, online: false }).status('claude-code')).toBe('offline');
+  });
 });

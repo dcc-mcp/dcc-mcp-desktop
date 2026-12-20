@@ -3,12 +3,16 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
 const PINNED_VX_VERSION: &str = "0.9.38";
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Returns the expected SHA-256 digest of the uncompressed `vx` 0.9.38 binary
 /// for the given Rust `target_os`, `target_arch`, and `target_env`.
@@ -61,6 +65,7 @@ pub struct AgentInstallPlan {
     pub display_command: Option<&'static str>,
     pub scope: &'static str,
     pub managed_entrypoint_available: bool,
+    pub managed_executable: Option<String>,
     pub execution_allowed: bool,
     pub blocked_reason: Option<&'static str>,
 }
@@ -285,7 +290,35 @@ fn existing_managed_vx() -> Option<ManagedVx> {
     })
 }
 
+fn prepare_vx_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn publish_verified_binary(
+    source: &Path,
+    dest: &Path,
+    expected_sha256: &str,
+) -> Result<(), &'static str> {
+    let parent = dest.parent().ok_or("managed_path_unavailable")?;
+    fs::create_dir_all(parent).map_err(|_| "managed_path_unavailable")?;
+    let temp = tempfile::NamedTempFile::new_in(parent).map_err(|_| "managed_copy_failed")?;
+    fs::copy(source, temp.path()).map_err(|_| "managed_copy_failed")?;
+    #[cfg(unix)]
+    if let Ok(meta) = fs::metadata(source) {
+        let _ = fs::set_permissions(temp.path(), meta.permissions());
+    }
+    if digest(temp.path()).as_deref() != Some(expected_sha256) {
+        return Err("managed_copy_unverified");
+    }
+    temp.persist(dest).map_err(|_| "managed_copy_failed")?;
+    Ok(())
+}
+
 fn prepare_managed_vx() -> Result<ManagedVx, &'static str> {
+    let _guard = prepare_vx_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(vx) = existing_managed_vx() {
         return Ok(vx);
     }
@@ -295,12 +328,8 @@ fn prepare_managed_vx() -> Result<ManagedVx, &'static str> {
         return Err("vx_source_untrusted");
     }
     let root = app_root().ok_or("managed_path_unavailable")?;
-    fs::create_dir_all(&root).map_err(|_| "managed_path_unavailable")?;
     let exe = root.join(if cfg!(windows) { "vx.exe" } else { "vx" });
-    fs::copy(&source, &exe).map_err(|_| "managed_copy_failed")?;
-    if digest(&exe).as_deref() != Some(expected) {
-        return Err("managed_copy_unverified");
-    }
+    publish_verified_binary(&source, &exe, expected)?;
     Ok(ManagedVx {
         exe,
         home: root.join("vx-home"),
@@ -324,6 +353,22 @@ fn limited_path() -> String {
     }
 }
 
+fn wait_child_with_timeout(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            _ => return None,
+        }
+    }
+}
+
 fn run_vx(vx: &ManagedVx, args: &[&str]) -> (bool, Option<i32>) {
     let mut child = match command_for(&vx.exe, args)
         .current_dir(&vx.root)
@@ -339,39 +384,14 @@ fn run_vx(vx: &ManagedVx, args: &[&str]) -> (bool, Option<i32>) {
         Ok(v) => v,
         Err(_) => return (false, None),
     };
-    let deadline = Instant::now() + Duration::from_secs(15 * 60);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return (status.success(), status.code()),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(100)),
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return (false, None);
-            }
-            _ => return (false, None),
-        }
+    match wait_child_with_timeout(&mut child, INSTALL_TIMEOUT) {
+        Some(status) => (status.success(), status.code()),
+        None => (false, None),
     }
 }
 
-fn managed_tool_available(vx: &ManagedVx, recipe: Recipe) -> bool {
-    run_vx(vx, recipe.probe_args).0
-}
-
-fn managed_tool_path(vx: &ManagedVx, recipe: Recipe) -> Option<PathBuf> {
-    let out = command_for(&vx.exe, recipe.probe_args)
-        .current_dir(&vx.root)
-        .env("VX_HOME", &vx.home)
-        .env("PATH", limited_path())
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    if let Ok(json) = serde_json::from_str::<Value>(&text) {
+fn parse_tool_path(text: &str) -> Option<PathBuf> {
+    if let Ok(json) = serde_json::from_str::<Value>(text) {
         if let Some(path) = json_path(&json) {
             return Some(path);
         }
@@ -389,6 +409,46 @@ fn managed_tool_path(vx: &ManagedVx, recipe: Recipe) -> Option<PathBuf> {
         }
     }
     None
+}
+
+fn managed_tool_path(vx: &ManagedVx, recipe: Recipe) -> Option<PathBuf> {
+    let mut child = command_for(&vx.exe, recipe.probe_args)
+        .current_dir(&vx.root)
+        .env("VX_HOME", &vx.home)
+        .env("PATH", limited_path())
+        .env("CI", "1")
+        .env("VX_NO_UPDATE_CHECK", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take();
+    let reader = stdout.map(|mut pipe| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let status = wait_child_with_timeout(&mut child, PROBE_TIMEOUT);
+    let out_bytes = reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if !status.is_some_and(|s| s.success()) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out_bytes);
+    parse_tool_path(&text)
+}
+
+pub(crate) fn managed_executable_for(agent_id: &str) -> Option<String> {
+    let r = recipe(agent_id)?;
+    if r.support != "vx" {
+        return None;
+    }
+    let vx = existing_managed_vx()?;
+    managed_tool_path(&vx, r).map(|path| path.to_string_lossy().into_owned())
 }
 
 fn json_path(value: &Value) -> Option<PathBuf> {
@@ -410,7 +470,8 @@ fn json_path(value: &Value) -> Option<PathBuf> {
 }
 
 pub fn plans() -> Vec<AgentInstallPlan> {
-    let allowed = existing_managed_vx().is_some()
+    let existing_vx = existing_managed_vx();
+    let allowed = existing_vx.is_some()
         || pinned_vx_sha256().is_some_and(|expected| {
             crate::provisioner::agents::find_command("vx")
                 .and_then(|p| digest(&p))
@@ -419,25 +480,33 @@ pub fn plans() -> Vec<AgentInstallPlan> {
         });
     RECIPES
         .iter()
-        .map(|r| AgentInstallPlan {
-            id: r.id,
-            display_name: r.display_name,
-            support: r.support,
-            official_url: r.official_url,
-            vx_tool: r.vx_tool,
-            display_command: r.display_command,
-            scope: if r.vx_tool.is_some() {
-                "vx_managed"
-            } else {
-                "official"
-            },
-            managed_entrypoint_available: r.vx_tool.is_some(),
-            execution_allowed: allowed && r.vx_tool.is_some(),
-            blocked_reason: if r.vx_tool.is_some() && !allowed {
-                Some("trusted_vx_0_9_38_required")
-            } else {
-                None
-            },
+        .map(|r| {
+            let managed_executable = existing_vx
+                .as_ref()
+                .filter(|_| r.support == "vx")
+                .and_then(|vx| managed_tool_path(vx, *r))
+                .map(|path| path.to_string_lossy().into_owned());
+            AgentInstallPlan {
+                id: r.id,
+                display_name: r.display_name,
+                support: r.support,
+                official_url: r.official_url,
+                vx_tool: r.vx_tool,
+                display_command: r.display_command,
+                scope: if r.vx_tool.is_some() {
+                    "vx_managed"
+                } else {
+                    "official"
+                },
+                managed_entrypoint_available: r.vx_tool.is_some(),
+                managed_executable,
+                execution_allowed: allowed && r.vx_tool.is_some(),
+                blocked_reason: if r.vx_tool.is_some() && !allowed {
+                    Some("trusted_vx_0_9_38_required")
+                } else {
+                    None
+                },
+            }
         })
         .collect()
 }
@@ -448,7 +517,10 @@ pub(crate) fn enrich_detected_agents(
     let Some(vx) = existing_managed_vx() else {
         return agents;
     };
-    for r in RECIPES.iter().filter(|r| r.support == "vx") {
+    for r in RECIPES
+        .iter()
+        .filter(|r| r.support == "vx" && r.binary_name.is_some())
+    {
         let Some(path) = managed_tool_path(&vx, *r) else {
             continue;
         };
@@ -554,7 +626,7 @@ pub fn install(agent_id: &str) -> AgentInstallResult {
         }
     }
     let (success, code) = run_vx(&vx, r.install_args);
-    let verified = success && managed_tool_available(&vx, r) && managed_tool_path(&vx, r).is_some();
+    let verified = success && managed_tool_path(&vx, r).is_some();
     result(
         agent_id,
         ResultData {
@@ -634,5 +706,78 @@ mod tests {
         assert_eq!(unique.len(), 7);
         assert!(pinned_vx_sha256_for_target("freebsd", "x86_64", "").is_none());
         assert!(pinned_vx_sha256_for_target("linux", "x86_64", "uclibc").is_none());
+    }
+
+    #[test]
+    fn publish_verified_binary_is_atomic_and_rejects_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source.bin");
+        let dest = dir.path().join("vx.bin");
+        fs::write(&src, b"trusted-vx-payload").unwrap();
+        let expected = digest(&src).unwrap();
+
+        assert_eq!(
+            publish_verified_binary(&src, &dest, "0000"),
+            Err("managed_copy_unverified")
+        );
+        assert!(!dest.exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        // Replacing an existing corrupt file must succeed atomically.
+        fs::write(&dest, b"corrupt-payload").unwrap();
+        assert_eq!(publish_verified_binary(&src, &dest, &expected), Ok(()));
+        assert_eq!(digest(&dest).as_deref(), Some(expected.as_str()));
+
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let src = src.clone();
+                let dest = dest.clone();
+                let expected = expected.clone();
+                thread::spawn(move || {
+                    let _guard = prepare_vx_lock()
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    publish_verified_binary(&src, &dest, &expected)
+                })
+            })
+            .collect();
+        for handle in handles {
+            assert_eq!(handle.join().unwrap(), Ok(()));
+        }
+        assert_eq!(digest(&dest).as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn wait_child_with_timeout_kills_stalled_process() {
+        #[cfg(windows)]
+        let mut child = Command::new("cmd")
+            .args(["/D", "/C", "ping", "-n", "10", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        #[cfg(not(windows))]
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 10"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let started = Instant::now();
+        assert!(wait_child_with_timeout(&mut child, Duration::from_millis(200)).is_none());
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn parse_tool_path_reads_json_and_prefixed_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("tool.exe");
+        fs::write(&bin, b"ok").unwrap();
+        let json = serde_json::json!({ "path": bin.to_string_lossy() }).to_string();
+        assert_eq!(parse_tool_path(&json).as_deref(), Some(bin.as_path()));
+        let line = format!("path: \"{}\"\n", bin.to_string_lossy());
+        assert_eq!(parse_tool_path(&line).as_deref(), Some(bin.as_path()));
+        assert!(parse_tool_path("not a real path").is_none());
     }
 }

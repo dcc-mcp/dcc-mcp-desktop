@@ -56,10 +56,10 @@ export function buildAgentInstallTool(
   lastResult?: AgentInstallResult,
 ): AgentInstallToolModel {
   const native = detected?.executable ?? null;
-  const managed = detected?.managed_executable ?? detected?.preferred_executable ?? null;
+  const managed = detected?.managed_executable ?? detected?.preferred_executable ?? plan.managedExecutable ?? null;
   const verifiedManaged = Boolean(lastResult?.verifiedByVx || managed);
   const conflict = Boolean(native && managed && native !== managed);
-  const installable = plan.support === 'vx' && plan.executionAllowed === true && !native;
+  const installable = plan.support === 'vx' && plan.executionAllowed === true && !native && !verifiedManaged;
   const installFailed = Boolean(
     !native && lastResult && INSTALL_FAILURE_STATUSES.has(lastResult.status),
   );
@@ -92,7 +92,7 @@ export function buildAgentInstallTool(
       ],
     },
     capabilities: {
-      canInstall: installable,
+      canInstall: status === 'installable',
       canRetry: status === 'install-failed',
       canRecheck: status !== 'install-failed',
       canCopyInstallCommand: Boolean(plan.displayCommand),
@@ -102,4 +102,54 @@ export function buildAgentInstallTool(
       canSelectRuntime: false,
     },
   };
+}
+
+export function withInstallingState<
+  T extends {
+    status: string;
+    capabilities?: {
+      canInstall?: boolean;
+      canRetry?: boolean;
+      canRecheck?: boolean;
+    };
+  },
+>(tool: T): Omit<T, 'status'> & { status: 'installing' } {
+  return {
+    ...tool,
+    status: 'installing',
+    capabilities: {
+      ...tool.capabilities,
+      canInstall: false,
+      canRetry: false,
+      canRecheck: false,
+    },
+  };
+}
+
+export function reconcileAgentInstallResults(
+  current: Record<string, AgentInstallResult>,
+  agents: readonly DetectedAgent[],
+  plans: readonly AgentInstallPlan[],
+  clearToolId?: string,
+): Record<string, AgentInstallResult> {
+  let changed = false;
+  const next: Record<string, AgentInstallResult> = {};
+  for (const [id, result] of Object.entries(current)) {
+    if (clearToolId && id === clearToolId) {
+      changed = true;
+      continue;
+    }
+    const detected = agents.find((agent) => agent.id === id);
+    const plan = plans.find((item) => item.id === id);
+    const hasNative = Boolean(detected?.executable);
+    const hasManaged = Boolean(
+      detected?.managed_executable || detected?.preferred_executable || plan?.managedExecutable,
+    );
+    if (hasNative || (result.verifiedByVx && !hasManaged)) {
+      changed = true;
+      continue;
+    }
+    next[id] = result;
+  }
+  return changed ? next : current;
 }
