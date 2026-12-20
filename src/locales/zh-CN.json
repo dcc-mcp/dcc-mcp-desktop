@@ -5,6 +5,28 @@
     "shortLabel": "中文",
     "bcp47": "zh-CN"
   },
+  "displayMonitor": {
+    "title": "实时监控",
+    "virtual": "虚拟屏幕",
+    "local": "本机窗口",
+    "noLocal": "尚无在运行的本机应用",
+    "empty": "等待隔离任务发布已验证的虚拟屏幕。",
+    "noSession": "等待已授权的虚拟会话。",
+    "select": "选择虚拟屏幕",
+    "disconnected": "任务已结束或连接已过期。",
+    "unavailable": "无法验证虚拟屏幕，请检查任务授权。",
+    "waiting": "等待已验证的实时画面…",
+    "recording": "录制中",
+    "preview": "{{app}} 虚拟屏幕",
+    "isolated": "不占用本机鼠标",
+    "readOnly": "仅查看",
+    "rejected": "未收到操作确认。",
+    "pending": "等待任务确认…",
+    "owners": { "agent": "助手控制中", "paused": "助手已暂停", "human": "你已接手" },
+    "states": { "connecting": "连接中", "ready": "已就绪", "building": "构建中", "verified": "结果已验证", "running": "运行中", "failed": "失败" },
+    "actions": { "pause": "暂停", "take": "接手", "resume": "交还助手", "front": "正面", "side": "侧面", "perspective": "透视" }
+  },
+  "screen": { "tabTitle": "屏幕" },
   "cueMeshArtifacts": {
     "title": "CueMesh 制品（MCP）",
     "description": "复制当前 CueMesh 配置，用于发布和查看 Magpie 兼容制品。这里不检查 Magpie 管理端或登录状态。",

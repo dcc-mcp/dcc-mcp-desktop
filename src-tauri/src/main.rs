@@ -24,6 +24,7 @@ mod feed_engine;
 mod lan_diagnostics;
 mod live_call;
 mod live_call_commands;
+mod private_display;
 mod provisioner;
 mod runtime_update;
 mod script_automation;
@@ -670,6 +671,11 @@ fn run() {
             dcc_viewport::wake_dcc_window_behind,
             dcc_viewport::snap_dcc_window,
             dcc_viewport::send_dcc_viewport_input,
+            private_display::private_display_scopes,
+            private_display::private_display_showcase,
+            private_display::private_display_list,
+            private_display::private_display_frame,
+            private_display::private_display_control,
             complete_startup,
             browser_webview::launch_shared_cdp_browser,
             workbench_bridge::get_ecosystem_status,

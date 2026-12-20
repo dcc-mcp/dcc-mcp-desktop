@@ -102,6 +102,7 @@ import { PersonalMemoryView } from './PersonalMemoryView';
 import { useCuaNavigation } from './settings/cuaNavigation';
 import { RailSecondaryView } from './RailSecondaryViews';
 import { RightMultiTabPane } from './RightMultiTabPane';
+import { privateDisplay } from '../../api/privateDisplay';
 import { WorkTrackersAndInboxView } from './WorkTrackersAndInboxView';
 import { AgentBotBindingDrawer, CreateSpecialistAgentModal } from './SpecialistAgentModals';
 import { ActivityRail, CustomTitlebar } from './TitlebarAndRail';
@@ -1037,18 +1038,24 @@ export default function MainWorkbench() {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      let updateModalOpen = false;
-      try {
-        updateModalOpen = Boolean(useDesktopUpdaterStore.getState().updateModalOpen);
-      } catch {
-        updateModalOpen = false;
-      }
-      useGuidanceStore.getState().evaluateLaunchGuidance({
-        isEmbeddedDcc: host.isEmbeddedDcc,
-        isMobileWeb: isMobileHttpLayout,
-        isTauriDesktop: isTauriRuntime(),
-        updateModalOpen,
-      });
+      void privateDisplay.showcaseEnabled().then((showcase) => {
+        if (showcase) {
+          useWorkbenchStore.getState().openPrivateDisplayTab();
+          return;
+        }
+        let updateModalOpen = false;
+        try {
+          updateModalOpen = Boolean(useDesktopUpdaterStore.getState().updateModalOpen);
+        } catch {
+          updateModalOpen = false;
+        }
+        useGuidanceStore.getState().evaluateLaunchGuidance({
+          isEmbeddedDcc: host.isEmbeddedDcc,
+          isMobileWeb: isMobileHttpLayout,
+          isTauriDesktop: isTauriRuntime(),
+          updateModalOpen,
+        });
+      }).catch(() => undefined);
     }, 220);
     return () => window.clearTimeout(timer);
   }, [host.isEmbeddedDcc, isMobileHttpLayout]);

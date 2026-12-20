@@ -1380,6 +1380,7 @@ export interface WorkbenchState {
     mediaKind?: 'image' | 'video',
   ) => void;
   openDccLiveViewportTab: (dccApp: string, title?: string, pid?: number) => void;
+  openPrivateDisplayTab: () => void;
   setAutoFollowDccViewport: (enabled: boolean) => void;
   snapLocalDccWindow: (
     dccApp: string,
@@ -1924,6 +1925,16 @@ function writeBootstrapCache(data: BootstrapCacheSnapshot): void {
   } catch {
     // Ignore quota errors.
   }
+}
+
+function isScreenTabId(id: string): boolean {
+  return id === 'tab-screen' || id === 'tab-private-display' || id.startsWith('tab-dcc-viewport-');
+}
+
+function canonicalizeScreenTabs(tabs: RightTab[], next: RightTab): RightTab[] {
+  const existing = tabs.find((tab) => isScreenTabId(tab.id));
+  const canonical = { ...(existing ?? {}), ...next, id: 'tab-screen' } as RightTab;
+  return [...tabs.filter((tab) => !isScreenTabId(tab.id)), canonical];
 }
 
 const initialBootstrapCache = readBootstrapCache();
@@ -5538,9 +5549,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     })),
 
   selectRightTab: (tabId) => {
-    const tab = get().rightTabs.find((t) => t.id === tabId);
+    const state = get();
+    const tab = state.rightTabs.find((t) => t.id === tabId);
+    const canonicalId = isScreenTabId(tabId) ? 'tab-screen' : tabId;
     set({
-      activeRightTabId: tabId,
+      rightTabs: tab && canonicalId !== tabId ? canonicalizeScreenTabs(state.rightTabs, { ...tab, id: canonicalId }) : state.rightTabs,
+      activeRightTabId: canonicalId,
       rightPaneCollapsed: false,
       browserAddressInput: tab?.kind === 'browser' && tab.url ? tab.url : get().browserAddressInput,
     });
@@ -5820,7 +5834,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   openDccLiveViewportTab: (dccApp, title, pid) => {
     const cleanDcc = dccApp.trim().toLowerCase().replace(/^dcc-target:/, '') || 'maya';
-    const tabId = `tab-dcc-viewport-${cleanDcc}`;
+    const tabId = 'tab-screen';
     const resolvedPid =
       typeof pid === 'number' && pid > 0
         ? pid
@@ -5829,10 +5843,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             const match = inst?.name.match(/\bpid\s+(\d+)\b/i);
             return match ? Number(match[1]) : undefined;
           })();
-    const displayTitle =
-      title || (resolvedPid ? `${cleanDcc.toUpperCase()} #${resolvedPid}` : `${cleanDcc.toUpperCase()} 实时视口`);
+    const displayTitle = i18n.t('screen.tabTitle', { defaultValue: '屏幕' });
     set((s) => {
-      const exists = s.rightTabs.some((t) => t.id === tabId);
       const tab: RightTab = {
         id: tabId,
         fav: '◈',
@@ -5841,16 +5853,32 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         kind: 'dcc-viewport',
         dccApp: cleanDcc,
         dccPid: resolvedPid,
+        monitorSource: 'local',
       };
       return {
-        rightTabs: exists
-          ? s.rightTabs.map((t) => (t.id === tabId ? tab : t))
-          : [...s.rightTabs, tab],
+        rightTabs: canonicalizeScreenTabs(s.rightTabs, tab),
         activeRightTabId: tabId,
         rightPaneCollapsed: false,
         railView: 'home',
       };
     });
+  },
+
+  openPrivateDisplayTab: () => {
+    const tab: RightTab = {
+      id: 'tab-screen',
+      fav: '◈',
+      favBg: 'var(--dcc-card)',
+      title: i18n.t('screen.tabTitle', { defaultValue: '屏幕' }),
+      kind: 'dcc-viewport',
+      monitorSource: 'virtual',
+    };
+    set((s) => ({
+      rightTabs: canonicalizeScreenTabs(s.rightTabs, tab),
+      activeRightTabId: tab.id,
+      rightPaneCollapsed: false,
+      railView: 'home',
+    }));
   },
 
   snapLocalDccWindow: async (dccApp, mode = 'snap-side-by-side') => {
