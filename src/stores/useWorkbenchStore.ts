@@ -135,6 +135,7 @@ import type {
   AttachedFeedRef,
   AttachedFileRef,
   AttachedImageRef,
+  NativeClipboardFileRef,
   AttachedThreadRef,
   BotChannelBinding,
   BuddyInstance,
@@ -1286,7 +1287,8 @@ export interface WorkbenchState {
   setFilePickerOpen: (open: boolean) => void;
   searchFiles: (query: string, signal?: AbortSignal) => Promise<WorkspaceFileItem[]>;
   attachWorkspaceFile: (item: WorkspaceFileItem, signal?: AbortSignal) => Promise<void>;
-  attachNativeFileList: (files: FileList) => Promise<void>;
+  attachNativeFileList: (files: FileList | readonly File[]) => Promise<void>;
+  attachNativeFilePaths: (files: NativeClipboardFileRef[]) => Promise<void>;
   removePendingFile: (id: string) => void;
   removePendingImage: (id: string) => void;
   removePendingFeedRef: (id: string) => void;
@@ -4058,13 +4060,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   attachNativeFileList: async (files) => {
+    const threadId = get().activeThreadId;
     for (const file of Array.from(files)) {
+      if (get().activeThreadId !== threadId) return;
       if (file.type.startsWith('image/')) {
         const dataUrl = await new Promise<string>((resolve) => {
           const reader = new FileReader();
           reader.onload = () => resolve(String(reader.result || ''));
           reader.readAsDataURL(file);
         });
+        if (get().activeThreadId !== threadId) return;
         const commaIdx = dataUrl.indexOf(',');
         const base64Data = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : '';
         const imgRef: AttachedImageRef = {
@@ -4075,9 +4080,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           base64Data,
           kind: 'upload',
         };
-        set((s) => ({ pendingImages: [...s.pendingImages, imgRef] }));
+        set((s) => {
+          if (s.activeThreadId !== threadId) return s;
+          const duplicate = s.pendingImages.some(
+            (image) => image.name === imgRef.name && image.mimeType === imgRef.mimeType,
+          );
+          return duplicate ? s : { pendingImages: [...s.pendingImages, imgRef] };
+        });
       } else {
         const textSample = await file.text().catch(() => '');
+        if (get().activeThreadId !== threadId) return;
         const ext = file.name.includes('.') ? `.${file.name.split('.').pop()}` : '';
         const ref: AttachedFileRef = {
           id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -4089,8 +4101,37 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           language: ext.replace('.', '') || 'plaintext',
           previewContent: textSample.slice(0, 3000),
         };
-        set((s) => ({ pendingFiles: [...s.pendingFiles, ref] }));
+        set((s) => {
+          if (s.activeThreadId !== threadId) return s;
+          const duplicate = s.pendingFiles.some(
+            (pending) => pending.path === ref.path && pending.sizeBytes === ref.sizeBytes,
+          );
+          return duplicate ? s : { pendingFiles: [...s.pendingFiles, ref] };
+        });
       }
+    }
+  },
+
+  attachNativeFilePaths: async (files) => {
+    const threadId = get().activeThreadId;
+    for (const file of files) {
+      if (get().activeThreadId !== threadId) return;
+      const name = file.name.trim() || file.path.split(/[\\/]/).pop() || file.path;
+      const ext = name.includes('.') ? `.${name.split('.').pop()}` : '';
+      const ref: AttachedFileRef = {
+        id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name,
+        path: file.path,
+        relativePath: file.path,
+        ext,
+        sizeBytes: Math.max(0, Number(file.sizeBytes) || 0),
+        language: ext.replace('.', '') || 'plaintext',
+      };
+      set((s) => {
+        if (s.activeThreadId !== threadId) return s;
+        const duplicate = s.pendingFiles.some((pending) => pending.path === ref.path);
+        return duplicate ? s : { pendingFiles: [...s.pendingFiles, ref] };
+      });
     }
   },
 

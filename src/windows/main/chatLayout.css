@@ -72,12 +72,12 @@
   flex-shrink: 0;
   margin-top: auto;
 }
-.dcc-chat-pane[data-conversation-start]::after {
+.dcc-chat-pane[data-conversation-start] .dcc-chat-scroll::after {
   content: '';
   flex: 0 0 clamp(0px, calc(40dvh - 112px), 340px);
 }
 @media (max-height: 480px) {
-  .dcc-chat-pane[data-conversation-start]::after { display: none; }
+  .dcc-chat-pane[data-conversation-start] .dcc-chat-scroll::after { display: none; }
 }
 @container dcc-chat (max-width: 440px) {
   .dcc-chat-welcome h1 { font-size: 16px; line-height: 24px; }
