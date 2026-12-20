@@ -42,7 +42,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { startVoiceDictation, type DictationSession } from '../../api/voiceClient';
+import { useComposerDictation } from './useComposerDictation';
 import {
   DCC_ECOSYSTEM_CATALOG,
   DccBrandLogo,
@@ -89,7 +89,6 @@ import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import { submitAction, submitShortcut, type SubmitMode } from '../../platform/dockTheme';
-import { playUiSound } from '../../lib/uiSounds';
 import { useLiveCallStore } from '../../stores/useLiveCallStore';
 import { resolveCallShortcut } from '@dcc-mcp/live-call/shortcuts';
 import { isLiveCallActive } from '@dcc-mcp/live-call/types';
@@ -215,11 +214,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const {
     workspaceMode,
     layoutOverrides,
-    locale,
     chatSkin,
     chatFont,
-    voiceEngine,
-    openAiApiKey,
     voiceListening,
     runtimeConfig,
     personalMemory,
@@ -278,7 +274,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     setPersistentMode,
     composerStatusOpen,
     setComposerStatusOpen,
-    setVoiceListening,
     sendPrompt,
     cancelActiveRun,
     steerActiveTurn,
@@ -331,7 +326,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const diskFileInputRef = useRef<HTMLInputElement | null>(null);
-  const dictationRef = useRef<DictationSession | null>(null);
   const {
     phase: livePhase,
     interruptStatus: liveInterruptStatus,
@@ -379,6 +373,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     cuemeshAgents,
     leadAgentId,
   });
+  const dictation = useComposerDictation(agentDisplayName);
+  const inputText = dictation.preview ?? composerText;
   const activeThread =
     threads.find((th) => th.id === activeThreadId) ??
     threads.find((th) => th.id === 'personal_voxy-lead') ??
@@ -440,7 +436,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     const limit = bottomDock ? 96 : 180;
     el.style.overflowY = nextScrollHeight > limit ? 'auto' : 'hidden';
     el.style.height = `${Math.min(nextScrollHeight, limit)}px`;
-  }, [composerText, bottomDock]);
+  }, [inputText, bottomDock]);
 
   // Searchable 43-DCC Catalog + Live Running Instances list inside `+` -> DCC Environment
   const filteredDccPicker = useMemo(() => {
@@ -899,7 +895,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     !chatUnsupported &&
     !externalRefsLoading &&
     !externalRefsFailed &&
-    (composerText.trim().length > 0 ||
+    (inputText.trim().length > 0 ||
       pendingFiles.length > 0 ||
       pendingImages.length > 0 ||
       pendingFeedRefs.length > 0 ||
@@ -941,7 +937,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     if (!prepared.ready) return;
     if (prepared.combinedText !== undefined) {
       setComposerText(prepared.combinedText);
-      await Promise.resolve();
     }
     await sendPrompt();
   }, [chatUnsupported, preparePromptWithExternalRefs, setComposerText, sendPrompt]);
@@ -997,6 +992,20 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
   const handleKeyDown = (ev: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (ev.defaultPrevented || ev.nativeEvent.isComposing || ev.nativeEvent.keyCode === 229) return;
+    if (ev.key === 'Escape' && dictation.cancel()) {
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === 'Enter' && ev.repeat && composerVoiceMeta?.inputModality === 'voice_dictation') {
+      ev.preventDefault();
+      return;
+    }
+    if (ev.key === 'Enter' && (!ev.shiftKey || ev.altKey) && (!embedded || submitAction(ev.nativeEvent, submitMode) === 'send') &&
+        !dictation.readyToSubmit(activeThreadId, composerText)) {
+      ev.preventDefault();
+      if (embedded) ev.stopPropagation();
+      return;
+    }
     if (inlineMenu && inlineMenu.length > 0) {
       if (ev.key === 'ArrowDown') {
         ev.preventDefault();
@@ -1068,47 +1077,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
         void attachNativeFileList(files);
       }
     }
-  };
-
-  const toggleVoice = async () => {
-    if (voiceListening) {
-      playUiSound('mic-off');
-      setVoiceListening(false);
-      await dictationRef.current?.stop();
-      dictationRef.current = null;
-      return;
-    }
-    playUiSound('mic-on');
-    setVoiceListening(true);
-    dictationRef.current = await startVoiceDictation({
-      engine: voiceEngine,
-      locale,
-      openAiApiKey,
-      instanceHint: agentDisplayName,
-      onPartial: (partial) => {
-        setComposerText(partial);
-        if (partial.trim()) {
-          setComposerVoiceMeta({
-            inputModality: 'voice_dictation',
-            provider: voiceEngine,
-            locale,
-            possibleHomophones: true,
-          });
-        }
-      },
-      onFinal: (finalText, meta) => {
-        if (finalText.trim()) {
-          setComposerText(finalText);
-          setComposerVoiceMeta({
-            inputModality: 'voice_dictation',
-            provider: meta?.provider ?? voiceEngine,
-            locale: meta?.locale ?? locale,
-            possibleHomophones: true,
-          });
-        }
-        setVoiceListening(false);
-      },
-    });
   };
 
   const currentModelObj =
@@ -1770,7 +1738,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                     borderBottomRightRadius: 'var(--dcc-composer-radius, 20px)',
                   }
                 : workspaceMode === 'studio' &&
-                    !composerText.includes('\n') &&
+                    !inputText.includes('\n') &&
                     pendingFiles.length === 0 &&
                     pendingImages.length === 0 &&
                     pendingFeedRefs.length === 0 &&
@@ -2096,8 +2064,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             aria-label={t('composer.messageTo', { agent: agentDisplayName })}
             enterKeyHint={submitMode === 'ctrlEnter' ? 'enter' : 'send'}
             rows={submitMode && !bottomDock ? 2 : 1}
-            value={composerText}
-            onChange={(ev) => setComposerText(ev.target.value)}
+            value={inputText}
+            onChange={(ev) => {
+              dictation.cancel();
+              setComposerText(ev.target.value);
+            }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={chatUnsupported ? undefined : `发消息，输入 @ 引用文件或跨端会话…`}
@@ -2242,6 +2213,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                           type="button"
                           data-testid="composer-dispatch-coding-task"
                           onClick={() => {
+                            if (!dictation.readyToSubmit(activeThreadId, composerText)) return;
                             setPlusMenuOpen(false);
                             void dispatchCodingTaskFromPersonal({
                               prompt: composerText.trim() || undefined,
@@ -3182,7 +3154,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                 {canSend && (
                   <button
                     type="button"
-                    onClick={handleQueueWithExternalRefs}
+                    onClick={() => {
+                      if (dictation.readyToSubmit(activeThreadId, composerText)) handleQueueWithExternalRefs();
+                    }}
                     className="grid h-[30px] w-[30px] place-items-center rounded-full text-[var(--dcc-muted)] transition-all hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] active:scale-[0.95]"
                     title="加入排队消息 (Alt+Enter)"
                   >
@@ -3192,7 +3166,10 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
                 <button
                   type="button"
-                  onClick={() => void toggleVoice()}
+                  onClick={() => void dictation.toggle()}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape' && dictation.cancel()) event.preventDefault();
+                  }}
                   className={`grid h-[30px] w-[30px] place-items-center rounded-full transition-all active:scale-[0.95] ${
                     voiceListening
                       ? 'bg-[color-mix(in_srgb,var(--dcc-failed)_15%,transparent)] text-[var(--dcc-failed)]'
@@ -3236,7 +3213,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               {isRunning && canSend && (
                 <button
                   type="button"
-                  onClick={() => void handleSteerWithExternalRefs()}
+                  onClick={() => {
+                    if (dictation.readyToSubmit(activeThreadId, composerText)) void handleSteerWithExternalRefs();
+                  }}
                   aria-label={t('composer.steer')}
                   className="dcc-steer inline-flex h-[30px] shrink-0 items-center whitespace-nowrap gap-1 rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-canvas)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-all hover:bg-[var(--dcc-active)] active:scale-[0.96]"
                   title={
@@ -3270,6 +3249,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                   type="button"
                   disabled={!canSend}
                   onClick={() => {
+                    if (!dictation.readyToSubmit(activeThreadId, composerText)) return;
                     const directSlash = matchExactSlashCommand(composerText);
                     if (directSlash) {
                       setComposerText('');
