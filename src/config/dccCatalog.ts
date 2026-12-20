@@ -199,4 +199,3 @@ export function getOriginHostOptions(
 
   return options;
 }
-

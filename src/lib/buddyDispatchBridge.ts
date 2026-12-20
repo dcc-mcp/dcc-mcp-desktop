@@ -312,6 +312,3 @@ export function clearAllBuddyDaemonSessions(): void {
     void sendDaemonEvent({ type: 'session_end', session: key });
   }
 }
-
-
-

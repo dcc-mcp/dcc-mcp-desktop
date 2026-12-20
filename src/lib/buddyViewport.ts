@@ -75,4 +75,3 @@ export function resolveBuddyDispatchForDcc(
   const loose = local.find(d => !d.dccApp && d.status === 'running') ?? local.find(d => !d.dccApp);
   return loose ?? (generic ? sessionDispatch(generic, host) : null);
 }
-
