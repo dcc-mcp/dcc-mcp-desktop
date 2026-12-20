@@ -5,6 +5,15 @@
     "shortLabel": "中文",
     "bcp47": "zh-CN"
   },
+  "cueMeshArtifacts": {
+    "title": "CueMesh 制品（MCP）",
+    "description": "复制当前 CueMesh 配置，用于发布和查看 Magpie 兼容制品。这里不检查 Magpie 管理端或登录状态。",
+    "copy": "复制 MCP 配置",
+    "copied": "已复制 JSON",
+    "copyFailed": "无法访问剪贴板，请选中上方 JSON 手动复制。",
+    "invalid": "请检查 CueMesh 地址。仅可复制不含凭证或查询参数的服务地址或中继地址。",
+    "help": "管理本机助手连接，请使用桌面端的“MCP 与插件市场”入口。"
+  },
   "portraitMotion": {
     "label": "助手头像动效",
     "help": "跟随系统时，开启“减少动态效果”会让头像保持静止。选择“开启”仅为当前助手启用动效，不更改系统设置或历史消息。",
