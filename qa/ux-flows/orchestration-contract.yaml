@@ -1,0 +1,50 @@
+version: 1
+surface: orchestration
+reference: Orca-style orchestration workspace
+roles:
+  orchestrator:
+    responsibility: Decompose the request, assign bounded work, aggregate results, and report evidence.
+    required_evidence: [goal, assignments, dependency_graph, final_summary]
+  worker:
+    responsibility: Execute one bounded task in an isolated session/worktree and return a receipt.
+    required_evidence: [task_id, scope, status, changed_files, tests, blockers]
+  reviewer:
+    responsibility: Check correctness, UX contract, security boundaries, and evidence quality.
+    required_evidence: [reviewed_task_ids, findings, approval_or_changes_requested]
+entities:
+  tasks:
+    states: [queued, running, waiting, succeeded, failed, cancelled, blocked]
+    evidence: [task_id, owner_role, scope, dependencies, status, receipt]
+  worktrees:
+    states: [provisioning, active, dirty, clean, reclaimed, cleanup_failed]
+    evidence: [path, branch, base_sha, owner_task_id, cleanup_result]
+  pull_requests:
+    states: [draft, review, checks_pending, approved, merged, closed]
+    evidence: [url, head_sha, checks, review_state]
+  artifacts:
+    states: [planned, producing, ready, invalid, archived]
+    evidence: [artifact_id, source_task_id, checksum_or_version, local_path_or_url]
+workflow:
+  - orchestrator creates bounded tasks with explicit dependencies and role/model assignment.
+  - workers run concurrently only when dependencies allow; each has an isolated worktree.
+  - worker results are receipts, not implicit success; orchestrator aggregates only verified receipts.
+  - reviewer checks the aggregate and requests changes before PR approval.
+  - merge/release remains a separate gated action.
+concurrency:
+  rules:
+    - No two workers mutate the same worktree.
+    - Independent tasks may run concurrently with visible status and resource limits.
+    - A failed worker does not silently reroute or duplicate another worker.
+    - Retry uses the same task id and a new attempt number, preserving prior evidence.
+  display: Show active workers, task progress, dependencies, and blocked reasons in one summary.
+recovery:
+  failure: Preserve logs, changed files, and last known state; expose retry or reassign action.
+  cancellation: Stop admission of new work, request cooperative cancellation, then mark unresolved tasks cancelled.
+  aggregation_failure: Keep worker receipts and show partial results as incomplete, never complete.
+  cleanup: Reclaim clean worktrees automatically; dirty or cleanup_failed worktrees require explicit review.
+hard_gates:
+  - Aggregator cannot claim success without receipts for every required task.
+  - Cancelled or blocked tasks are visible in the final summary.
+  - Worktree cleanup reports the actual result.
+  - PR/artifact status is read back from the source of truth before display as complete.
+  - Worker model and orchestrator model roles remain distinguishable in UI.

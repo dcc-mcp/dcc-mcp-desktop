@@ -42,3 +42,9 @@ compatibility, checksum/provenance, restart, confirmation, and rollback must be 
 `ux-flows/model-binding.yaml` defines Orca-style binding precedence: session override, Agent binding,
 then global default. The quick selector is per-session; persistent provider/default changes belong to
 management surfaces. Restore must read back the effective binding and preserve drafts on incompatibility.
+
+## Orchestration contract
+
+`ux-flows/orchestration-contract.yaml` uses an Orca-style split between orchestrator, worker, and
+reviewer roles. It requires visible task/worktree/PR/artifact receipts, bounded concurrency, explicit
+aggregation, retry/cancel states, and truthful worktree cleanup.
