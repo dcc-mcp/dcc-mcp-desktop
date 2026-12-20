@@ -1,3 +1,4 @@
+import { ComposerSnow, SnowPreference } from './ComposerSnow';
 import { ConversationGallery } from '../../components/ConversationGallery';
 import { AgentVoiceModalityPill } from '@auroraview/agent-ui/composer-controls';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -205,7 +206,8 @@ function EffortSignalBars({ level }: { level: number }) {
   );
 }
 
-export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
+export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPickerRequest }: {
+  dccPickerRequest?: { anchor: React.RefObject<HTMLButtonElement | null> };
   embedded?: boolean;
   submitMode?: SubmitMode;
   bottomDock?: boolean;
@@ -320,6 +322,25 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const plusBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dccTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [headerPicker, setHeaderPicker] = useState(false);
+  useEffect(() => {
+    if (!dccPickerRequest) return;
+    setHeaderPicker(true);
+    setDccFilterQuery('');
+    setPlusMenuOpen(true);
+    setPlusSubView('dcc');
+    setModelPopoverOpen(false);
+    setEffortPopoverOpen(false);
+    setSkinPopoverOpen(false);
+  }, [dccPickerRequest]);
+  const pickerAnchor = headerPicker && dccPickerRequest ? dccPickerRequest.anchor : plusBtnRef;
+  const closePicker = () => {
+    setHeaderPicker(false);
+    setPlusMenuOpen(false);
+    setPlusSubView('root');
+    pickerAnchor.current?.focus({ preventScroll: true });
+  };
   const modelBtnRef = useRef<HTMLButtonElement | null>(null);
   const effortBtnRef = useRef<HTMLButtonElement | null>(null);
   const skinBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -441,14 +462,15 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   // Searchable 43-DCC Catalog + Live Running Instances list inside `+` -> DCC Environment
   const filteredDccPicker = useMemo(() => {
     const q = dccFilterQuery.trim().toLowerCase();
-    const live = instances.filter(
+    const connected = instances.filter((instance) => instance.online);
+    const live = connected.filter(
       (i) =>
         !q ||
         i.name.toLowerCase().includes(q) ||
         i.dccApp.toLowerCase().includes(q) ||
         i.scene.toLowerCase().includes(q),
     );
-    const liveKeys = new Set(instances.map((i) => normalizeDccKey(i.dccApp)));
+    const liveKeys = new Set(connected.map((i) => normalizeDccKey(i.dccApp)));
     const catalogRest = DCC_ECOSYSTEM_CATALOG.filter(
       (c) =>
         !liveKeys.has(c.id) &&
@@ -1238,7 +1260,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
   return (
     <div ref={rootContainerRef} className="dcc-composer shrink-0 px-3 pb-4 pt-1 sm:px-5 lg:px-6">
-      <div className="relative mx-auto w-full max-w-[min(880px,97%)] xl:max-w-[940px]">
+      <div className="relative mx-auto w-full max-w-[min(840px,100%)]">
         {/* Queued Messages Card (strictly scoped to the active thread) */}
         {visibleQueuedPrompts.length > 0 && (
           <div className="mb-2.5 overflow-hidden rounded-[14px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[12px]">
@@ -1758,6 +1780,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
             data-dcc-slot="composer"
             className="dcc-composer-box relative flex flex-col border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 pb-2.5 pt-3 transition-colors focus-within:border-[var(--dcc-focus-border)] sm:px-4"
           >
+          {!embedded && <ComposerSnow empty={!composerText} />}
           {quotedSelection && (() => {
             const urlMatch = quotedSelection.match(/\((https?:\/\/[^\s)]+)\)/);
             const urlStr = urlMatch?.[1] || '';
@@ -2113,8 +2136,12 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
               <div className="relative shrink-0">
                 <button
                   ref={plusBtnRef}
+                  aria-label={t('chatMenu.add')}
+                  aria-haspopup="dialog"
+                  aria-expanded={plusMenuOpen}
                   type="button"
                   onClick={() => {
+                    setHeaderPicker(false);
                     setPlusMenuOpen((v) => !v);
                     setPlusSubView('root');
                     setDccFilterQuery('');
@@ -2134,16 +2161,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
                 <AnchoredPopover
                   open={plusMenuOpen}
-                  onClose={() => {
-                    setPlusMenuOpen(false);
-                    setPlusSubView('root');
-                  }}
-                  anchorRef={plusBtnRef}
-                  side="top"
+                  role="dialog"
+                  ariaLabel={t(plusSubView === 'dcc' ? 'chatMenu.dcc' : 'chatMenu.add')}
+                  margin={16}
+                  onClose={closePicker}
+                  anchorRef={pickerAnchor}
+                  side={headerPicker ? 'bottom' : 'top'}
                   align="start"
                   estimatedWidth={320}
                   estimatedHeight={340}
-                  className="dcc-composer-popover max-h-[min(420px,calc(100vh-24px))] w-[min(320px,calc(100vw-16px))] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
+                  className="dcc-composer-popover dcc-picker-panel dcc-scroll-thin w-[min(320px,calc(100vw-32px))] overflow-y-auto rounded-[12px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-1.5 text-[12.5px]"
                 >
                     {plusSubView === 'root' ? (
                       <>
@@ -2302,15 +2329,16 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                         {/* Clean Scalable Entry for 40+ DCC Softwares */}
                         <button
                           type="button"
+                          ref={dccTriggerRef}
                           onClick={() => setPlusSubView('dcc')}
                           className="flex w-full items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-left text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                         >
                           <span className="flex items-center gap-2.5">
                             <Cpu size={14} className="shrink-0" />
-                            <span>指定 DCC 软件环境 (@)</span>
+                            <span className="min-w-0 truncate">{t('chatMenu.dcc')}</span>
                           </span>
                           <span className="inline-flex items-center gap-1 font-mono-tabular text-[11px] text-[var(--dcc-muted)]">
-                            <span>{instances.length} 在线</span>
+                            <span>{t('chatMenu.count', { count: instances.filter((item) => item.online).length })}</span>
                             <ChevronRight size={12.5} />
                           </span>
                         </button>
@@ -2451,19 +2479,36 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                           <Blocks size={14} className="shrink-0" />
                           <span>{t('composer.openPluginsCenter', 'Open Plugins & Skills Center...')}</span>
                         </button>
+                        {!embedded && <SnowPreference />}
                       </>
                     ) : (
                       /* Searchable 43-DCC Selector Sub-Panel */
-                      <div className="space-y-1.5">
-                        <div className="flex items-center gap-1.5 border-b border-[var(--dcc-divider)] pb-1.5">
+                      <div className="space-y-1.5" onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+                        const options = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('input,button[aria-pressed]'));
+                        if (!options.length) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const index = options.indexOf(event.target as HTMLElement);
+                        options[(index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length]?.focus();
+                      }}>
+                        <div className="flex items-center gap-2 border-b border-[var(--dcc-divider)] pb-1.5">
                           <button
                             type="button"
-                            onClick={() => setPlusSubView('root')}
+                            aria-label={headerPicker ? t('proactive.common.dismiss') : t('chatMenu.back')}
+                            onClick={() => {
+                              if (headerPicker) {
+                                closePicker();
+                                return;
+                              }
+                              setPlusSubView('root');
+                              requestAnimationFrame(() => dccTriggerRef.current?.focus());
+                            }}
                             className="grid h-6 w-6 place-items-center rounded hover:bg-[var(--dcc-hover)]"
                           >
-                            <ArrowLeft size={13} />
+                            {headerPicker ? <X size={14} /> : <ArrowLeft size={14} />}
                           </button>
-                          <div className="relative flex-1">
+                          <div className="relative min-w-0 flex-1">
                             <Search
                               size={12}
                               className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-[var(--dcc-muted)]"
@@ -2472,17 +2517,20 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                               autoFocus
                               value={dccFilterQuery}
                               onChange={(e) => setDccFilterQuery(e.target.value)}
-                              placeholder={`搜索 ${DCC_ECOSYSTEM_CATALOG.length}+ 款 DCC 软件…`}
+                              aria-label={t('chatMenu.search')}
+                              placeholder={t('chatMenu.search')}
                               className="h-[26px] w-full rounded-[6px] bg-[var(--dcc-canvas)] pl-6 pr-2 text-[11.5px] text-[var(--dcc-text)]"
                             />
                           </div>
                         </div>
 
-                        <div className="max-h-[230px] space-y-2 overflow-y-auto pr-0.5">
+                        <div className="dcc-scroll-thin max-h-[min(288px,calc(100vh-104px))] space-y-2 overflow-y-auto pr-0.5">
+                          {!filteredDccPicker.live.length && !filteredDccPicker.catalogRest.length &&
+                            <p role="status" className="p-2 text-xs text-[var(--dcc-muted)]">{t('chatMenu.empty')}</p>}
                           {filteredDccPicker.live.length > 0 && (
                             <div className="space-y-0.5">
                               <div className="px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                                当前在线实例 ({filteredDccPicker.live.length})
+                                {t('chatMenu.online')} · {filteredDccPicker.live.length}
                               </div>
                               {filteredDccPicker.live.map((inst) => {
                                 const selected = pendingDccRefs.includes(inst.id);
@@ -2490,10 +2538,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                                   <button
                                     key={inst.id}
                                     type="button"
+                                    aria-pressed={selected}
+                                    title={inst.name}
                                     onClick={() => {
                                       togglePendingDccRef(inst.id);
-                                      setPlusMenuOpen(false);
-                                      setPlusSubView('root');
+                                      closePicker();
                                     }}
                                     className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12px] hover:bg-[var(--dcc-hover)]"
                                   >
@@ -2515,7 +2564,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
 
                           <div className="space-y-0.5">
                             <div className="px-2 py-0.5 text-[10.5px] font-medium text-[var(--dcc-muted)]">
-                              DCC 生态目录 ({filteredDccPicker.catalogRest.length})
+                              {t('chatMenu.catalog')} · {filteredDccPicker.catalogRest.length}
                             </div>
                             {filteredDccPicker.catalogRest.map((prod) => {
                               const selected = pendingDccRefs.includes(prod.id);
@@ -2523,10 +2572,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                                 <button
                                   key={prod.id}
                                   type="button"
+                                  title={prod.name}
+                                  aria-pressed={selected}
                                   onClick={() => {
                                     togglePendingDccRef(prod.id);
-                                    setPlusMenuOpen(false);
-                                    setPlusSubView('root');
+                                    closePicker();
                                   }}
                                   className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                                 >
@@ -2537,8 +2587,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
                                   {selected ? (
                                     <Check size={12} />
                                   ) : (
-                                    <span className="shrink-0 text-[10px] text-[var(--dcc-muted)]">
-                                      {prod.categoryLabel.slice(0, 4)}
+                                    <span className="max-w-20 truncate text-[11px] text-[var(--dcc-muted)]">
+                                      {prod.categoryLabel}
                                     </span>
                                   )}
                                 </button>

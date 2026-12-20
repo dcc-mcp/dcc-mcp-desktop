@@ -89,6 +89,9 @@ import {
   useWorkbenchStore,
 } from '../../stores/useWorkbenchStore';
 import type { ChatSkinId, ChatTurn } from '../../types/workbench';
+import { AssistantMenu } from './AssistantMenu';
+import './chatLayout.css';
+import { HomeQuestions } from './HomeQuestions';
 import { HybridComposer } from './HybridComposer';
 import { ProactiveAgentCardStrip } from '../../components/guidance/ProactiveAgentCardStrip';
 import { DurableHandoffList } from '../../components/handoffs/DurableHandoffList';
@@ -1185,6 +1188,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     () => (activeSessionId ? (pendingApprovalsBySession[activeSessionId] ?? []) : []),
     [activeSessionId, pendingApprovalsBySession],
   );
+  const showWelcome = !turns.length && !pendingApprovals.length && !activeThread?.running;
   const latestTurn = turns.length > 0 ? turns[turns.length - 1] ?? null : null;
   const appearance = useWorkbenchAppearance(chatAgentId);
   const isAgentActive = isBusyActivity(appearance.state);
@@ -1208,6 +1212,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   // Serialize header call starts: the store guard only checks `activeDial`,
   // which stays null while dialing, so two quick clicks could open two calls.
   const headerCallBusyRef = useRef(false);
+  const [dccPickerRequest, setDccPickerRequest] = useState<{ anchor: React.RefObject<HTMLButtonElement | null> }>();
   const [headerMoreOpen, setHeaderMoreOpen] = useState(false);
   const headerMoreAnchorRef = useRef<HTMLDivElement | null>(null);
   useOverlayOcclusion(headerMoreOpen);
@@ -1294,50 +1299,6 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     pendingApprovals.length, personalHistoryLoading,
   );
 
-  const starters = useMemo(
-    () =>
-      workspaceMode === 'muse'
-        ? [
-            {
-              title: '快速巡检当前在线 DCC 场景',
-              desc: '并发采集网关内所有在线 DCC 场景状态，整理表格并附带 dcc:// 定位链接。',
-              prompt: '帮我看看当前场景',
-            },
-            {
-              title: '沉淀跨端互通记忆',
-              desc: '记录项目规范、单位或导出路径，在桌面端与各 DCC 面板中持续生效。',
-              prompt:
-                '记住：当前项目资产统一使用厘米单位，提交前自动核对材质贴图路径与命名规范。',
-            },
-            {
-              title: '创建交互 Space 看板',
-              desc: '用 CueMesh Artifacts 生成可交互可视化微应用或资产核查表，固定在左侧 Spaces。',
-              prompt:
-                '请帮我创建一个交互式 DCC 资产自检清单 Space，支持勾选模型拓扑、UV、贴图路径与灯光检查项。',
-            },
-          ]
-        : [
-            {
-              title: '快速巡检当前在线 DCC 场景',
-              desc: '单次并发采集网关内所有在线 DCC 场景状态，以表格呈现并附带 dcc:// 模型定位链接。',
-              prompt: '帮我看看当前场景',
-            },
-            {
-              title: '写入跨桌面端与 DCC 互通记忆',
-              desc: '记录项目单位、命名或导出规范，在各 DCC 面板与桌面端自动同步。',
-              prompt:
-                '记住：当前项目资产统一使用厘米单位，导出动画默认保留 1-48 帧关键帧并检查路径。',
-            },
-            {
-              title: '在右侧内置容器对照阅读仓库或文档',
-              desc: '输出带链接的技术摘要，左键点击即可在右侧内置容器中直接阅读，右键可在外部浏览器打开。',
-              prompt:
-                '请简要列出 dcc-mcp-core (https://github.com/loonghao/dcc-mcp-core) 与 qtpy-mcp (https://pypi.org/project/qtpy-mcp/) 的核心定位对比表格，方便我点击链接在右侧对比查看。',
-            },
-          ],
-    [workspaceMode],
-  );
-
   const [highlightedTurnKey, setHighlightedTurnKey] = useState<string | null>(null);
   const highlightedTurnIdx = useMemo(() => {
     if (!highlightedTurnKey) return null;
@@ -1360,6 +1321,14 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     alwaysIncludeIndex: highlightedTurnIdx,
   });
 
+  useEffect(() => {
+    if (highlightedTurnIdx === null || highlightedTurnIdx < 0 || !highlightedTurnKey) return;
+    const timer = window.setTimeout(() => setHighlightedTurnKey(null), 2400);
+    const row = contentRef.current?.querySelector('[data-turn-index="' + highlightedTurnIdx + '"]');
+    row?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    return () => window.clearTimeout(timer);
+  }, [highlightedTurnIdx, highlightedTurnKey]);
+
   const handleJumpToTurn = (target: { turnAnchor?: string; turnIndex?: number }) => {
     let el: Element | null = null;
     if (target.turnAnchor) {
@@ -1370,18 +1339,16 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
     if (!el && typeof target.turnIndex === 'number') {
       el = document.querySelector(`[data-turn-index="${target.turnIndex}"]`);
     }
+    if (!el && target.turnAnchor) {
+      setHighlightedTurnKey(target.turnAnchor);
+      return;
+    }
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       const key =
         el.getAttribute('data-turn-id') ||
         el.getAttribute('data-turn-anchor') ||
         (typeof target.turnIndex === 'number' ? String(target.turnIndex) : null);
-      if (key) {
-        setHighlightedTurnKey(key);
-        window.setTimeout(() => {
-          setHighlightedTurnKey((prev) => (prev === key ? null : prev));
-        }, 2400);
-      }
+      if (key) setHighlightedTurnKey(key);
     }
   };
 
@@ -1395,10 +1362,11 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
   }, []);
 
   return (
-    <main className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
+    <main data-conversation-start={showWelcome && !embedded && !bottomDock ? true : undefined}
+      className="dcc-chat-pane flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)]">
       {/* Mode-Aware Top Header: Muse Minimal | Grok Bots Identity | Engineering Thread Bar */}
       {embedded || mobile ? null : effectiveLayout.minimalPersonalHeader ? (
-        <header className="grid h-[48px] shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
+        <header className="dcc-chat-header grid h-[48px] shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1.5 border-b border-[var(--dcc-divider)] px-3 select-none sm:px-4">
           {/* Left: Clean Sidebar Toggle + Back to Main Chat when inside a Side Chat */}
           <div className="flex shrink-0 items-center gap-1">
             {sidebarCollapsed && (
@@ -1424,36 +1392,19 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             )}
           </div>
 
-          {/* Center: Quiet Codex/Antigravity-style Identity (no idle status noise) */}
-          <button
-            type="button"
-            onClick={() => setAgentProfileOpen(!agentProfileOpen)}
-            title={`${agentDisplayName} · 个人档案与记忆 (Ctrl+Shift+I)`}
-            className="group inline-flex min-w-0 max-w-full justify-self-center items-center justify-center gap-1.5 rounded-full px-2 py-1 transition-colors hover:bg-[var(--dcc-hover)]"
-          >
-            <span className="grid h-[24px] w-[24px] shrink-0 place-items-center overflow-hidden rounded-full bg-[var(--dcc-card)]">
-              <AssistantAvatar {...appearance} size={22} animate={chatAgentId === leadAgentId} />
-            </span>
-
-            <span className="inline-flex min-w-0 items-center gap-1 text-[13.5px] font-medium tracking-[-0.01em] text-[var(--dcc-text)]">
-              <span className="max-w-[200px] truncate">
-                {isSideChat ? activeThread?.title || '支线对话' : agentDisplayName}
+          <AssistantMenu title={isSideChat ? activeThread?.title || agentDisplayName : agentDisplayName}
+            onProfile={() => setAgentProfileOpen(!agentProfileOpen)}
+            onDcc={(anchor) => setDccPickerRequest({ anchor })}>
+            <AssistantAvatar {...appearance} size={24} animate={chatAgentId === leadAgentId} />
+            {museStatus && (
+              <span data-testid="voxy-muse-micro-status" className="inline-flex min-w-0 truncate">
+                <AgentPresenceStatus phase={museStatus.phase} detail={museStatus.label} className="!px-1.5 !py-0 !text-[11px]" />
               </span>
-              {museStatus && (
-                <span data-testid="voxy-muse-micro-status" className="inline-flex">
-                  <AgentPresenceStatus
-                    phase={museStatus.phase}
-                    detail={museStatus.label}
-                    className="!px-1.5 !py-0 !text-[11px]"
-                  />
-                </span>
-              )}
-              <ChevronDown size={11} className="shrink-0 text-[var(--dcc-muted)]" />
-            </span>
-          </button>
+            )}
+          </AssistantMenu>
 
           {/* Right: Quiet Contextual Actions */}
-          <div className="flex items-center justify-end gap-1">
+          <div className="dcc-chat-header-tools flex items-center justify-end gap-1">
             {activeThread && !activeThread.isDraft && turns.length > 0 && !activeThread.running && (
               <button
                 type="button"
@@ -1947,9 +1898,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       <div
         ref={scrollRef}
         data-dcc-slot="thread"
-        className={`dcc-chat-scroll flex-1 overflow-y-auto overflow-x-hidden ${
-          !rightPaneCollapsed ? 'px-3 sm:px-4 lg:px-5' : 'px-3 sm:px-5 lg:px-7'
-        } ${
+        className={`dcc-chat-scroll flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-5 lg:px-6 ${
           showFloatingAgentPill
             ? 'pb-5 pt-[92px] sm:pb-6 sm:pt-[92px]'
             : 'py-4 sm:py-5'
@@ -1957,7 +1906,7 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       >
         <div
           ref={contentRef}
-          className={`dcc-chat-turns mx-auto w-full max-w-[min(780px,96%)] xl:max-w-[820px] ${
+          className={`dcc-chat-turns mx-auto w-full max-w-[min(840px,100%)] ${
             chatSkin === 'compact-td' ? 'space-y-4' : 'space-y-6'
           }`}
         >
@@ -2021,28 +1970,9 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
             </div>
           )}
 
-          {turns.length === 0 && (
-            <div className="dcc-chat-welcome flex flex-col items-center justify-center pt-12 pb-6 text-center">
-              <div className="mb-3 grid h-[52px] w-[52px] place-items-center rounded-full border border-[var(--dcc-divider)] bg-[var(--dcc-card)]">
-                <AssistantAvatar {...appearance} state="idle" size={44} animate />
-              </div>
-              <h1 className="text-[18px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
-                你好，今天想处理什么？
-              </h1>
-
-              <div className="dcc-chat-suggestions mt-5 flex flex-wrap items-center justify-center gap-2">
-                {starters.map((item) => (
-                  <button
-                    key={item.title}
-                    type="button"
-                    title={item.desc}
-                    onClick={() => void sendPrompt(item.prompt)}
-                    className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3.5 py-1.5 text-[13px] text-[var(--dcc-secondary)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-                  >
-                    {item.title}
-                  </button>
-                ))}
-              </div>
+          {showWelcome && (
+            <div className="dcc-chat-welcome">
+              <HomeQuestions portrait={<AssistantAvatar {...appearance} state="idle" size={32} animate />} />
             </div>
           )}
 
@@ -2102,11 +2032,10 @@ export function CenterChatPane({ embedded = false, mobile = false, submitMode, b
       </div>
       </div>
 
-      {/* Proactive Personal Agent Nudge Strip (New DCC, Ecosystem Hot-Updates, Daily Reflection) */}
-      <ProactiveAgentCardStrip />
+      {turns.length > 0 && <ProactiveAgentCardStrip />}
 
       {/* Bottom Calm Composer */}
-      <HybridComposer embedded={embedded} submitMode={submitMode} bottomDock={bottomDock} />
+      <HybridComposer dccPickerRequest={dccPickerRequest} embedded={embedded} submitMode={submitMode} bottomDock={bottomDock} />
     </main>
   );
 }

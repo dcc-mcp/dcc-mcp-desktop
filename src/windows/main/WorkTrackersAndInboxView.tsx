@@ -6,7 +6,7 @@
  * `WorkItemsWorkspace` component while keeping zero duplicated table/board/drawer UI.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WorkItemsWorkspace,
   type CreateWorkItemDraft,
@@ -51,6 +51,11 @@ import {
   type WorkTrackerSummary,
 } from '../../api/cuemeshNextClient';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { useGuidanceStore } from '../../stores/useGuidanceStore';
+import { CollaborationSidebar } from './collaboration/CollaborationSidebar';
+import { projectCounts, scopeItems, scopeRelations } from './collaboration/scope';
+import { useNavigationLabels } from './navigationLabels';
+import './collaboration/workspace.css';
 
 const ZH_WORK_TRACKER_LABELS: Partial<WorkTrackerLabels> = {
   workspaceTitle: '工单',
@@ -171,7 +176,7 @@ function mapIssueToAgentWorkItem(
     labels: issue.labels || [],
     externalBindings: (issue.external_bindings || []).map((b) => ({
       trackerId: b.tracker_id,
-      driver: b.driver,
+      driver: b.driver || b.tracker_id,
       externalId: b.external_id,
       externalKey: b.external_key ?? null,
       url: b.url ?? null,
@@ -219,7 +224,11 @@ function mapIssueToAgentWorkItem(
   };
 }
 
-export function WorkTrackersAndInboxView() {
+export function WorkTrackersAndInboxView({ collaboration = false }: { collaboration?: boolean } = {}) {
+  const nav = useNavigationLabels();
+  const [source, setSource] = useState('all');
+  const [loadError, setLoadError] = useState(false);
+  const request = useRef(0);
   const {
     cuemeshAgents,
     activeThreadId,
@@ -234,7 +243,7 @@ export function WorkTrackersAndInboxView() {
     showToast,
   } = useWorkbenchStore();
 
-  const [activeTab, setActiveTab] = useState<WorkTrackerTab>('list');
+  const [activeTab, setActiveTab] = useState<WorkTrackerTab>(collaboration ? 'board' : 'list');
   const [searchQuery, setSearchQuery] = useState('');
   const [projectFilter, setProjectFilter] = useState('all');
   const [loading, setLoading] = useState(false);
@@ -268,18 +277,22 @@ export function WorkTrackersAndInboxView() {
     [cuemeshAgents],
   );
 
+  const serverQuery = searchQuery.includes(':') ? searchQuery.trim() : undefined;
   const loadAll = useCallback(async () => {
+    const current = ++request.current;
+    setLoadError(false);
     setLoading(true);
     try {
       const [issuesRes, prsRes, trackersRes, inboxRes] = await Promise.all([
         listIssues({
           limit: 200,
-          q: searchQuery.includes(':') ? searchQuery.trim() : undefined,
+          q: serverQuery,
         }),
         listIssuePrs({ limit: 150 }).catch(() => ({ count: 0, items: [] as IssuePrRow[] })),
         listWorkTrackers().catch(() => ({ count: 0, trackers: [] as WorkTrackerSummary[] })),
         getNeedsYouInbox(50).catch(() => null),
       ]);
+      if (current !== request.current) return;
       setIssues(issuesRes.items || []);
       setProjects(issuesRes.projects || []);
       setPrRows(prsRes.items || []);
@@ -305,26 +318,28 @@ export function WorkTrackersAndInboxView() {
             }
           }),
         );
-        setExternalItems(fetched.flat());
+        if (current === request.current) setExternalItems(fetched.flat());
       } else {
         setExternalItems([]);
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : '加载工单与审批数据失败');
+      if (current !== request.current) return;
+      setLoadError(true);
+      if (!collaboration) showToast(err instanceof Error ? err.message : '加载工单与审批数据失败');
     } finally {
-      setLoading(false);
+      if (current === request.current) setLoading(false);
     }
-  }, [searchQuery, showToast]);
+  }, [serverQuery, collaboration, showToast]);
 
   useEffect(() => {
     const timer = window.setTimeout(
       () => {
         void loadAll();
       },
-      searchQuery.includes(':') ? 240 : 0,
+      serverQuery ? 240 : 0,
     );
-    return () => window.clearTimeout(timer);
-  }, [loadAll, searchQuery]);
+    return () => { window.clearTimeout(timer); request.current++; };
+  }, [loadAll, serverQuery]);
 
   useEffect(() => {
     if (!selectedIssueId) {
@@ -364,8 +379,8 @@ export function WorkTrackersAndInboxView() {
   }, [issues]);
 
   const mappedItems = useMemo<AgentWorkItem[]>(
-    () => issues.map((iss) => mapIssueToAgentWorkItem(iss, subtaskCountMap)),
-    [issues, subtaskCountMap],
+    () => scopeItems(issues.map((iss) => mapIssueToAgentWorkItem(iss, subtaskCountMap)), source),
+    [issues, subtaskCountMap, source],
   );
 
   const selectedItem = useMemo(
@@ -410,13 +425,8 @@ export function WorkTrackersAndInboxView() {
   );
 
   const mappedProjects = useMemo<WorkProjectSummary[]>(
-    () =>
-      projects.map((p) => ({
-        id: p.name,
-        name: p.name,
-        count: p.count,
-      })),
-    [projects],
+    () => projectCounts(mappedItems, source === 'all' ? projects : []),
+    [mappedItems, projects, source],
   );
 
   const mappedSources = useMemo<WorkTrackerSource[]>(
@@ -440,6 +450,7 @@ export function WorkTrackersAndInboxView() {
       }
     }
     return externalItems
+      .filter((ext) => source === 'all' || ext.tracker_id === source)
       .filter((ext) => !imported.has(`${ext.tracker_id}::${ext.external_id}`))
       .map((ext) => ({
         trackerId: ext.tracker_id,
@@ -449,7 +460,7 @@ export function WorkTrackersAndInboxView() {
         rawStatus: ext.raw_status,
         project: ext.folder?.project ?? null,
       }));
-  }, [externalItems, issues, sources]);
+  }, [externalItems, issues, sources, source]);
 
   const mappedNeedsYou = useMemo<WorkNeedsYouItem[]>(
     () =>
@@ -855,58 +866,93 @@ export function WorkTrackersAndInboxView() {
     }
   };
 
+  const scoped = useMemo(
+    () => scopeRelations(mappedItems, mappedPrs, mappedNeedsYou, source, projectFilter),
+    [mappedItems, mappedPrs, mappedNeedsYou, source, projectFilter],
+  );
+  const changeView = (tab: WorkTrackerTab, project?: string) => {
+    setActiveTab(tab);
+    if (project !== undefined) setProjectFilter(project);
+    setSelectedIssueId(null);
+    setSyncPreview(null);
+  };
+  const openSources = () => {
+    setCustomizeSection('runtimes');
+    useGuidanceStore.getState().requestSettingsTab('runtimes');
+    setRailView('settings');
+  };
+
   return (
     <div
-      data-testid="work-trackers-view"
-      className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]"
+      data-testid={collaboration ? 'collaboration-workspace' : 'work-trackers-view'}
+      data-collaboration-view={collaboration ? activeTab : undefined}
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--dcc-canvas)] lg:flex-row"
     >
-      <WorkItemsWorkspace
-        items={mappedItems}
-        prs={mappedPrs}
-        projects={mappedProjects}
-        sources={mappedSources}
-        externalItems={mappedExternalItems}
-        needsYouItems={mappedNeedsYou}
-        selectedItem={selectedItem}
-        selectedSubtasks={mappedSubtasks}
-        selectedPendingApprovals={mappedPendingApprovals}
-        syncPreview={syncPreview}
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
-        query={searchQuery}
-        onQueryChange={setSearchQuery}
-        projectFilter={projectFilter}
-        onProjectFilterChange={setProjectFilter}
-        loading={loading}
-        busyKey={busyKey}
-        labels={ZH_WORK_TRACKER_LABELS}
-        className="flex-1"
-        onRefresh={() => void loadAll()}
-        onOpenSources={() => {
-          setCustomizeSection('runtimes');
-          setRailView('settings');
-        }}
-        onSelectItem={(id) => {
-          setSelectedIssueId(id);
-          setSyncPreview(null);
-        }}
-        onCreateItem={handleCreateItem}
-        onUpdateItem={handleUpdateItem}
-        onCreateSubtask={handleCreateSubtask}
-        onOpenSession={handleOpenSession}
-        onDispatchSubagent={handleDispatchSubagent}
-        onLinkPr={handleLinkPr}
-        onUnlinkPr={handleUnlinkPr}
-        onLocateArtifact={handleLocateArtifact}
-        onPreviewSync={handlePreviewSync}
-        onExecuteSync={handleExecuteSync}
-        onClearSyncPreview={() => setSyncPreview(null)}
-        onResolveApproval={handleResolveApproval}
-        onAddComment={handleAddComment}
-        onOpenUrl={(url) => openBrowserTab(url, 'External')}
-        onImportExternal={handleImportExternal}
-        onDispatchExternal={handleDispatchExternal}
-      />
+      {collaboration && (
+        <CollaborationSidebar projects={mappedProjects} sources={mappedSources}
+          itemCount={scoped.items.length} prCount={scoped.prs.length} inboxCount={scoped.inbox.length}
+          loading={loading} tab={activeTab} project={projectFilter} source={source}
+          onSource={(next) => {
+            setSource(next);
+            setSearchQuery('');
+            changeView('board', 'all');
+          }}
+          onView={changeView} onReturn={() => setRailView('home')} onSettings={() => setRailView('settings')}
+          onConnect={openSources} onReview={() => setRailView('assay')} />
+      )}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col" aria-busy={loading}>
+        {collaboration && loadError && (
+          <div role="alert" className="flex items-center justify-between gap-2 px-4 py-2 text-sm text-[var(--dcc-warning)]">
+            <span>{nav.failed}</span>
+            <button type="button" className="h-8 shrink-0 whitespace-nowrap px-2 underline" onClick={() => void loadAll()}>{nav.retry}</button>
+          </div>
+        )}
+        <WorkItemsWorkspace
+          key={source}
+          items={mappedItems}
+          prs={collaboration ? scoped.prs : mappedPrs}
+          projects={mappedProjects}
+          sources={mappedSources}
+          externalItems={mappedExternalItems}
+          needsYouItems={collaboration ? scoped.inbox : mappedNeedsYou}
+          selectedItem={selectedItem}
+          selectedSubtasks={mappedSubtasks}
+          selectedPendingApprovals={mappedPendingApprovals}
+          syncPreview={syncPreview}
+          activeTab={activeTab}
+          onTabChange={(tab) => changeView(tab)}
+          query={searchQuery}
+          onQueryChange={setSearchQuery}
+          projectFilter={projectFilter}
+          onProjectFilterChange={(project) => changeView(activeTab, project)}
+          loading={loading}
+          busyKey={busyKey}
+          labels={collaboration ? { ...ZH_WORK_TRACKER_LABELS, workspaceTitle: nav[activeTab] } : ZH_WORK_TRACKER_LABELS}
+          className={collaboration ? 'dcc-collaboration-tracker' : 'flex-1'}
+          onRefresh={() => void loadAll()}
+          onOpenSources={openSources}
+          onSelectItem={(id) => {
+            setSelectedIssueId(id);
+            setSyncPreview(null);
+          }}
+          onCreateItem={handleCreateItem}
+          onUpdateItem={handleUpdateItem}
+          onCreateSubtask={handleCreateSubtask}
+          onOpenSession={handleOpenSession}
+          onDispatchSubagent={handleDispatchSubagent}
+          onLinkPr={handleLinkPr}
+          onUnlinkPr={handleUnlinkPr}
+          onLocateArtifact={handleLocateArtifact}
+          onPreviewSync={handlePreviewSync}
+          onExecuteSync={handleExecuteSync}
+          onClearSyncPreview={() => setSyncPreview(null)}
+          onResolveApproval={handleResolveApproval}
+          onAddComment={handleAddComment}
+          onOpenUrl={(url) => openBrowserTab(url, 'External')}
+          onImportExternal={handleImportExternal}
+          onDispatchExternal={handleDispatchExternal}
+        />
+      </div>
     </div>
   );
 }

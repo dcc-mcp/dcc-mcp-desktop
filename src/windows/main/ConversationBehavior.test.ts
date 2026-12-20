@@ -6,6 +6,7 @@ import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { ChatTurn, WorkbenchThread } from '../../types/workbench';
 import { RightMultiTabPane } from './RightMultiTabPane';
 import { CenterChatPane } from './CenterChatPane';
+import { HybridComposer } from './HybridComposer';
 
 vi.mock('./HybridComposer', () => ({ HybridComposer: () => null }));
 vi.mock('../../components/RichMarkdown', () => ({
@@ -55,6 +56,31 @@ afterEach(() => {
   act(() => { view?.unmount(); });
   useWorkbenchStore.setState(initial, true);
   vi.unstubAllGlobals();
+});
+
+describe('chat start layout', () => {
+  it('keeps the composer mounted while suggestions expand or the first message arrives', () => {
+    update({ threads: [thread([])] });
+    mount();
+    const composer = view.root.findByType(HybridComposer);
+    expect(find({ 'data-conversation-start': true })).toHaveLength(1);
+    expect(find({ 'data-testid': 'home-questions' })).toHaveLength(1);
+    update({composerText: 'draft in progress'});
+    expect(view.root.findByType(HybridComposer)).toBe(composer);
+    update({threads: [thread([turn('reply', true)])]});
+    expect(find({ 'data-conversation-start': true })).toHaveLength(0);
+    expect(find({ 'data-testid': 'home-questions' })).toHaveLength(0);
+    expect(view.root.findByType(HybridComposer)).toBe(composer);
+  });
+
+  it('gives pending decisions priority even before the first visible turn', () => {
+    update({ threads: [thread([])], pendingApprovalsBySession: {
+      [id]: [{session_id:id, approval_id:'approval', run_id:'r', title:'Review', detail:'', options:[]}],
+    } });
+    mount();
+    expect(find({ 'data-testid': 'home-questions' })).toHaveLength(0);
+    expect(find({id:'pending-approvals-anchor'})).toHaveLength(1);
+  });
 });
 
 describe('mobile conversation and live author', () => {

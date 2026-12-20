@@ -1,12 +1,13 @@
 import { BUDDY_NAME } from '../../../lib/buddyIdentity';
 import { VOXY_SKINS } from '../../../types/workbench';
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { cuaNavigation, CuaContentReady } from './cuaNavigation';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
   AppWindow,
   ArrowLeft,
+  BookOpen,
   Bug,
   Copy,
   Download,
@@ -101,7 +102,12 @@ const MobileEmulatorSettingsPage = lazy(() =>
 );
 import { consumePendingSettingsTab } from '../CodeReviewPrView';
 
+const MemorySettings = lazy(() =>
+  import('../PersonalMemoryView').then((module) => ({ default: module.PersonalMemoryView })),
+);
+
 export type CodexSettingsTabId =
+  | 'memory'
   | 'general'
   | 'usage'
   | 'appearance'
@@ -149,6 +155,13 @@ const SETTINGS_NAV_GROUPS: SettingsNavGroup[] = [
         desc: '切换 研发工作台 / Muse / GrokBot 工作台布局与对话展示密度',
         keywords: 'mode layout codex studio muse grokbot sidebar reasoning display',
         icon: LayoutTemplate,
+      },
+      {
+        id: 'memory',
+        label: '记忆',
+        desc: '跨端共享范围、核心索引、专题与历史归档',
+        keywords: 'memory MEMORY.md recall search topics archive federation 互通记忆 共享 搜索 归档 記憶',
+        icon: BookOpen,
       },
       {
         id: 'usage',
@@ -348,14 +361,20 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
   const [activeTab, setActiveTab] = useState<CodexSettingsTabId>(() => {
     const pending = consumePendingSettingsTab();
     if (cuaNavigation.initialTab) return cuaNavigation.initialTab;
-    if (pending === 'usage' || pending === 'external-sessions') return pending;
+    if (pending === 'memory' || pending === 'usage' || pending === 'external-sessions') return pending;
     if (typeof window !== 'undefined') {
       const qTab = new URLSearchParams(window.location.search).get('tab');
-      if (qTab === 'usage' || qTab === 'external-sessions') return qTab;
+      if (qTab === 'memory' || qTab === 'usage' || qTab === 'external-sessions') return qTab;
     }
     return 'general';
   });
   const [searchQuery, setSearchQuery] = useState('');
+  const lastSettingsTab = useRef<CodexSettingsTabId>('general');
+  const [memoryVisited, setMemoryVisited] = useState(activeTab === 'memory');
+  useEffect(() => {
+    if (activeTab === 'memory') setMemoryVisited(true);
+    else lastSettingsTab.current = activeTab;
+  }, [activeTab]);
   const requestedSettingsTab = useGuidanceStore((s) => s.requestedSettingsTab);
   const requestSettingsTab = useGuidanceStore((s) => s.requestSettingsTab);
   useLayoutEffect(() => {
@@ -382,12 +401,13 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
       ...group,
       items: group.items.filter(
         (item) =>
+          (item.id === 'memory' && t('conversationNav.memory').toLowerCase().includes(q)) ||
           item.label.toLowerCase().includes(q) ||
           item.desc.toLowerCase().includes(q) ||
           item.keywords.toLowerCase().includes(q),
       ),
     })).filter((g) => g.items.length > 0);
-  }, [searchQuery]);
+  }, [searchQuery, t]);
 
   const currentTabMeta =
     activeTab === 'checklist'
@@ -401,6 +421,8 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
   return (
     <div
       data-testid="codex-settings-workspace"
+      data-memory-active={activeTab === 'memory' || undefined}
+      style={{ containerType: 'inline-size', containerName: 'settings-workspace' }}
       className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]"
     >
       {/* Left Categorized Navigation Column (matches Codex desktop settings rail) */}
@@ -475,7 +497,7 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
                       strokeWidth={active ? 2 : 1.75}
                       className={`shrink-0 ${active ? 'text-[var(--dcc-text)]' : 'text-[var(--dcc-muted)]'}`}
                     />
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                    <span className="min-w-0 flex-1 truncate">{item.id === 'memory' ? t('conversationNav.memory') : item.label}</span>
                     {item.badge && (
                       <span className="shrink-0 rounded-[5px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-1.5 py-0.5 font-mono-tabular text-[9.5px] font-medium text-[var(--dcc-muted)]">
                         {item.badge}
@@ -521,7 +543,19 @@ export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: ()
       </aside>
 
       {/* Right Clean Detail Canvas */}
-      {activeTab === 'external-sessions' ? (
+      {(activeTab === 'memory' || memoryVisited) && (
+        <div hidden={activeTab !== 'memory'} className="min-h-0 min-w-0 flex-1 data-[active=true]:flex"
+          data-active={activeTab === 'memory'}>
+          <Suspense fallback={<span role="status" className="p-4">{t('memoryPage.loading')}</span>}>
+            <MemorySettings onBack={() => {
+              setSearchQuery('');
+              setActiveTab(lastSettingsTab.current);
+              requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-testid="settings-tab-memory"]')?.focus());
+            }} />
+          </Suspense>
+        </div>
+      )}
+      {activeTab === 'memory' ? null : activeTab === 'external-sessions' ? (
         <main className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]">
           <Suspense
             fallback={
