@@ -30,3 +30,9 @@ layout rules. It is a design contract only; it does not change product logic or 
 `ux-flows/provider-management.yaml` uses the Magpie supplier/Agent management page as a visual
 reference. The full management surface owns authorization, updates, details, and defaults; the
 chat quick selector is intentionally a smaller per-turn control and must link back for configuration.
+
+## Agent/component lifecycle contract
+
+`ux-flows/component-lifecycle.yaml` defines install and update states for CueMesh, DCC-CUA, Agent
+Buddy, Core, and DCC plugins. It is a UX contract: progress, redacted logs, cancellation, retries,
+compatibility, checksum/provenance, restart, confirmation, and rollback must be visible and truthful.
