@@ -553,7 +553,7 @@ export function OnboardingWizardModal() {
                   <span className="min-w-0 flex-1 text-[var(--dcc-muted)]">
                     {t('guidance.wizard.dccSetupTip')}
                   </span>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <div className="flex shrink-0 flex-col items-stretch gap-1.5 sm:flex-row sm:items-center sm:justify-end">
                     <button
                       type="button"
                       data-testid="onboarding-setup-dcc-now-btn"

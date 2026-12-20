@@ -6,7 +6,7 @@ import { useAssistantReadiness } from '../../lib/useAssistantReadiness';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 
-const action = 'min-h-11 whitespace-nowrap shrink-0 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-sm hover:bg-[var(--dcc-hover)] focus-visible:outline-2 disabled:opacity-60';
+const action = 'min-h-11 min-w-0 whitespace-nowrap shrink-0 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-3 text-sm hover:bg-[var(--dcc-hover)] focus-visible:outline-2 disabled:opacity-60';
 
 export function AssistantSetup() {
   const { t } = useTranslation();
@@ -73,7 +73,7 @@ export function AssistantSetup() {
           ))}
         </div>
       )}
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row">
         <button className={action} type="button" onClick={settings}>
           {t('guidance.assistant.magpie')}
         </button>
