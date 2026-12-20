@@ -250,6 +250,12 @@ export interface LiveCallHangupSummary {
   createdAt: number;
 }
 
+export function resolveHangupOutcome(phase: LiveCallPhase): LiveCallHangupSummary['outcome'] {
+  if (phase === 'error') return 'failed';
+  if (phase === 'connecting') return 'cancelled';
+  return 'completed';
+}
+
 export type LiveInterruptStatus =
   | 'ready' | 'pending' | 'stopped' | 'empty'
   | 'unsupported' | 'expired' | 'denied' | 'changed' | 'unconfirmed';
@@ -867,12 +873,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     const assistantTurns = beforeHangup.transcriptTurns.filter((turn) => turn.role === 'assistant');
     const lastUserText = userTurns.at(-1)?.text || beforeHangup.heard || '';
     const lastAssistantText = assistantTurns.at(-1)?.text || beforeHangup.caption || '';
-    const outcome: LiveCallHangupSummary['outcome'] =
-      beforeHangup.phase === 'error' || /失败|failed|error/i.test(lastAssistantText)
-        ? 'failed'
-        : beforeHangup.phase === 'connecting'
-          ? 'cancelled'
-          : 'completed';
+    const outcome = resolveHangupOutcome(beforeHangup.phase);
     const hangupSummary: LiveCallHangupSummary = {
       id: `live-summary-${Date.now()}`,
       callId: activeCallId,
@@ -969,6 +970,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       heard: '',
       caption: '',
       transcriptTurns: [],
+      lastHangupSummary: null,
       elapsedSec: 0,
     });
 

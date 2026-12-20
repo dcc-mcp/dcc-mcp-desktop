@@ -2024,6 +2024,38 @@ function dispatchCatalog(state: WorkbenchState, thread?: WorkbenchThread): Sessi
   return catalog;
 }
 
+export const PRESENTATION_EXT_RE = /\.(?:pptx?|potx|odp)$/i;
+const LOCAL_API_MEDIA_RE = /^(?:https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?)?\/api\/(?:media|image-preview)(?:\?|$)/i;
+
+/**
+ * Classify explicit direct media/presentation URLs without intercepting local
+ * relative, ellipsis-truncated, or filesystem workspace paths.
+ */
+export function classifyDirectResourceUrl(rawInput: string): 'presentation' | 'media' | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+  if (/^data:image\//i.test(trimmed)) return 'media';
+  if (LOCAL_API_MEDIA_RE.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed, 'http://127.0.0.1');
+      const targetPath = (parsed.searchParams.get('path') || parsed.pathname).replace(/\\/g, '/');
+      if (PRESENTATION_EXT_RE.test(targetPath)) return 'presentation';
+    } catch {
+      return 'media';
+    }
+    return 'media';
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (PRESENTATION_EXT_RE.test(parsed.pathname)) return 'presentation';
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   railView: 'home',
   navHistory: initialNav.entries,
@@ -5586,13 +5618,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   openFileInRightPane: async (filePath, title) => {
     try {
       const rawInput = filePath.trim();
-      const directMediaUrl = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/(?:media|image-preview)(?:\?|$)/i.test(rawInput);
-      const directPresentationUrl = /\.(?:pptx?|potx|odp)(?:$|[?#])/i.test(rawInput) || (directMediaUrl && /(?:pptx?|potx|odp)(?:%2f|%5c|$)/i.test(rawInput));
-      if (directPresentationUrl) {
+      const directResourceKind = classifyDirectResourceUrl(rawInput);
+      if (directResourceKind === 'presentation') {
         get().openPresentationInRightPane(rawInput, title);
         return;
       }
-      if (directMediaUrl || /^data:image\//i.test(rawInput)) {
+      if (directResourceKind === 'media') {
         get().openMediaInRightPane(rawInput, title);
         return;
       }

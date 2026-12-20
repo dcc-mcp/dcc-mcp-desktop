@@ -115,6 +115,7 @@ export interface CueMeshAgentAdmission {
 
 export interface CueMeshAgentProfile extends CueMeshAgentAdmission {
   id: string;
+  role?: string;
   profile?: string;
   type?: string;
   name: string;

@@ -360,12 +360,22 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
 
     enterSpace: (spaceId) => {
       const key = spaceId.trim();
-      if (!key || get().visitedSpaceIds.includes(key)) return false;
+      if (!key) return false;
+      const state = get();
+      if (state.visitedSpaceIds.includes(key)) return false;
+      // Avoid double-modals: defer opening the space micro-tour while another modal is visible.
+      if (state.wizardOpen || state.whatsNewOpen || state.microTourOpen) return false;
+      const nextVisited = [...state.visitedSpaceIds, key].slice(-80);
+      // Respect tutorial opt-out and completed micro-tour flags without re-opening.
+      if (state.tutorialsEnabled === false || state.microTourCompleted) {
+        persistPatch({ visitedSpaceIds: nextVisited });
+        return false;
+      }
       persistPatch({
-        visitedSpaceIds: [...get().visitedSpaceIds, key].slice(-80),
+        visitedSpaceIds: nextVisited,
         microTourOpen: true,
         microTourStep: 1,
-        checklistFlags: { ...get().checklistFlags, startedMicroTour: true },
+        checklistFlags: { ...state.checklistFlags, startedMicroTour: true },
       });
       return true;
     },

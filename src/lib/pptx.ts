@@ -1,8 +1,7 @@
 import { unzipSync, zipSync } from 'fflate';
 
 const REL_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
-const DRAWING_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
-const EMU_PER_INCH = 914400;
+export const EMU_PER_INCH = 914400;
 
 export interface PptxShape {
   id: string;
@@ -57,9 +56,10 @@ function numberAttr(node: Element | null, name: string, fallback = 0): number {
   return Number.isFinite(value) ? value : fallback;
 }
 
-function resolveZipPath(basePath: string, target: string): string {
-  const base = basePath.split('/').slice(0, -1);
-  for (const part of target.split('/')) {
+export function resolveZipPath(basePath: string, target: string): string {
+  const normalizedTarget = target.replace(/\\/g, '/');
+  const base = normalizedTarget.startsWith('/') ? [] : basePath.replace(/\\/g, '/').split('/').slice(0, -1);
+  for (const part of normalizedTarget.split('/')) {
     if (!part || part === '.') continue;
     if (part === '..') base.pop();
     else base.push(part);
@@ -69,15 +69,6 @@ function resolveZipPath(basePath: string, target: string): string {
 
 function decode(bytes: Uint8Array | undefined): string {
   return bytes ? new TextDecoder().decode(bytes) : '';
-}
-
-function escapeXml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
 }
 
 function toCssColor(node: Element | null): string | undefined {
@@ -105,6 +96,8 @@ function readRelationships(entries: Record<string, Uint8Array>, relsPath: string
     if (!relationship.localName?.toLowerCase().includes('relationship')) continue;
     const id = attr(relationship, 'Id');
     const target = attr(relationship, 'Target');
+    const targetMode = attr(relationship, 'TargetMode');
+    if (targetMode.toLowerCase() === 'external') continue;
     if (id && target) map.set(id, resolveZipPath(relsPath.replace('/_rels/', '/'), target));
   }
   return map;
@@ -157,19 +150,88 @@ function parseShape(shape: Element, slideRelationships: Map<string, string>, ent
   };
 }
 
+const DRAWING_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+
+function findShapeElement(doc: Document, xmlId: string): Element | null {
+  for (const node of allLocal(doc.documentElement, 'sp')) {
+    const nv = localName(node, 'cNvPr');
+    if (nv && attr(nv, 'id') === xmlId) return node;
+  }
+  return null;
+}
+
+function setParagraphText(doc: Document, paragraph: Element, text: string): void {
+  const textNodes = allLocal(paragraph, 't');
+  if (textNodes.length > 0) {
+    textNodes[0]!.textContent = text;
+    for (let i = 1; i < textNodes.length; i += 1) {
+      textNodes[i]!.textContent = '';
+    }
+    return;
+  }
+  const existingRun = localName(paragraph, 'r');
+  if (existingRun) {
+    const tEl = doc.createElementNS(existingRun.namespaceURI || DRAWING_NS, `${existingRun.prefix ? `${existingRun.prefix}:` : ''}t`);
+    tEl.textContent = text;
+    existingRun.appendChild(tEl);
+    return;
+  }
+  const ns = paragraph.namespaceURI || DRAWING_NS;
+  const prefix = paragraph.prefix ? `${paragraph.prefix}:` : '';
+  const run = doc.createElementNS(ns, `${prefix}r`);
+  const tEl = doc.createElementNS(ns, `${prefix}t`);
+  tEl.textContent = text;
+  run.appendChild(tEl);
+  const endPara = localName(paragraph, 'endParaRPr');
+  if (endPara && endPara.parentNode === paragraph) paragraph.insertBefore(run, endPara);
+  else paragraph.appendChild(run);
+}
+
+export function updateSlideXmlShapeText(xml: string, shape: PptxShape): string {
+  if (shape.kind !== 'text' || !shape.xmlId) return xml;
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length > 0) return xml;
+  const shapeEl = findShapeElement(doc, shape.xmlId);
+  if (!shapeEl) return xml;
+  const txBody = localName(shapeEl, 'txBody');
+  if (!txBody) return xml;
+  const lines = shape.text.split(/\r?\n/);
+  const existingParagraphs = allLocal(txBody, 'p');
+  if (existingParagraphs.length === 0) {
+    const ns = DRAWING_NS;
+    for (const line of lines) {
+      const pEl = doc.createElementNS(ns, 'a:p');
+      const rEl = doc.createElementNS(ns, 'a:r');
+      const tEl = doc.createElementNS(ns, 'a:t');
+      tEl.textContent = line;
+      rEl.appendChild(tEl);
+      pEl.appendChild(rEl);
+      txBody.appendChild(pEl);
+    }
+    return new XMLSerializer().serializeToString(doc);
+  }
+  const templateParagraph = existingParagraphs[0]!;
+  for (let i = 0; i < lines.length; i += 1) {
+    let pEl = existingParagraphs[i];
+    if (!pEl) {
+      pEl = templateParagraph.cloneNode(true) as Element;
+      const runs = allLocal(pEl, 'r');
+      for (let r = 1; r < runs.length; r += 1) {
+        runs[r]!.parentNode?.removeChild(runs[r]!);
+      }
+      txBody.appendChild(pEl);
+    }
+    setParagraphText(doc, pEl, lines[i] ?? '');
+  }
+  for (let i = lines.length; i < existingParagraphs.length; i += 1) {
+    const stale = existingParagraphs[i]!;
+    stale.parentNode?.removeChild(stale);
+  }
+  return new XMLSerializer().serializeToString(doc);
+}
+
 function replaceShapeText(xml: string, shape: PptxShape): string {
-  if (shape.kind !== 'text') return xml;
-  const escaped = escapeXml(shape.text).replace(/\n/g, '&#xA;');
-  return xml.replace(/<p:sp\b[\s\S]*?<\/p:sp>/g, (block) => {
-    const cNvPr = block.match(/<p:cNvPr\b[^>]*\bid="([^"]+)"[^>]*>/);
-    if (!cNvPr || cNvPr[1] !== shape.xmlId) return block;
-    let first = true;
-    return block.replace(/(<a:t\b[^>]*>)[\s\S]*?(<\/a:t>)/g, (_match, open, close) => {
-      const text = first ? escaped : '';
-      first = false;
-      return `${open}${text}${close}`;
-    });
-  });
+  return updateSlideXmlShapeText(xml, shape);
 }
 
 export async function parsePptx(arrayBuffer: ArrayBuffer): Promise<PptxDeck> {
@@ -195,7 +257,8 @@ export async function parsePptx(arrayBuffer: ArrayBuffer): Promise<PptxDeck> {
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     const slideRelsPath = slidePath.replace('/slides/', '/slides/_rels/') + '.rels';
     const relationships = readRelationships(entries, slideRelsPath);
-    const background = toCssColor(localName(localName(doc.documentElement, 'bg') || doc.documentElement, 'solidFill')) || '#ffffff';
+    const backgroundNode = localName(doc.documentElement, 'bg');
+    const background = toCssColor(localName(backgroundNode, 'solidFill')) || '#ffffff';
     const shapes = allLocal(doc.documentElement, 'sp')
       .concat(allLocal(doc.documentElement, 'pic'))
       .map((shape) => parseShape(shape, relationships, entries, objectUrls))

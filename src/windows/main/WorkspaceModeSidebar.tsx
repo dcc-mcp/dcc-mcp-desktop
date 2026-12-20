@@ -126,10 +126,23 @@ import {
 } from '../../components/guidance/OnboardingChecklistCard';
 import type { CueMeshAgentProfile, RailViewId, WorkbenchThread } from '../../types/workbench';
 
-function isUserBotRosterAgent(agent: { id: string; isLead?: boolean; profile?: string; type?: string; templateId?: string; tags?: string[] }, leadAgentId: string): boolean {
+export function isUserBotRosterAgent(
+  agent: {
+    id: string;
+    isLead?: boolean;
+    role?: string;
+    profile?: string;
+    type?: string;
+    templateId?: string;
+    tags?: string[];
+  },
+  leadAgentId: string,
+): boolean {
   return Boolean(
     agent.id === leadAgentId ||
       agent.isLead ||
+      agent.role === 'lead' ||
+      agent.role === 'specialist' ||
       agent.profile === 'specialist' ||
       agent.type === 'specialist' ||
       agent.templateId ||
