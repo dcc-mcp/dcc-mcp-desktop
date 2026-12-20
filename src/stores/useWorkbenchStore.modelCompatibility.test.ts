@@ -252,7 +252,7 @@ describe('workbench model/backend compatibility guards', () => {
     expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
   });
 
-  it('revalidates sonnet when switching backend from claude-code to codex', async () => {
+  it('revalidates sonnet when switching backend from claude-code to codex and persists the choice', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('window', { setTimeout, clearTimeout });
     try {
@@ -260,9 +260,17 @@ describe('workbench model/backend compatibility guards', () => {
         backend: 'codex',
       } as never);
       vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue([]);
-      vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(
-        codexIncompatibleCatalog('sonnet'),
-      );
+      const rememberSelection = vi
+        .spyOn(cuemeshClient, 'rememberModelSelection')
+        .mockImplementation(() => {});
+      vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue({
+        ...codexIncompatibleCatalog('sonnet'),
+        models: [
+          { value: 'default', label: 'Auto (Codex)' },
+          { value: 'sonnet', label: 'Sonnet' },
+          { value: 'gpt-6.1-codex', label: 'GPT-6.1 Codex' },
+        ],
+      });
       vi.spyOn(useWorkbenchStore.getState(), 'refreshTraceLogs').mockResolvedValue();
       vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
       useWorkbenchStore.setState({
@@ -284,8 +292,214 @@ describe('workbench model/backend compatibility guards', () => {
       await switching;
 
       expect(useWorkbenchStore.getState().modelCatalog.currentModel).toBe('gpt-6.1-codex');
+      expect(rememberSelection).toHaveBeenCalledWith(
+        expect.objectContaining({ currentModel: 'gpt-6.1-codex' }),
+        'voxy-lead',
+        'personal_voxy-lead',
+      );
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('allows non-wrapper claude-lead to dispatch sonnet when runtimeConfig.backend is codex', async () => {
+    const startRun = vi.spyOn(cuemeshClient, 'startSessionRun').mockResolvedValue({
+      id: 'run_claude_ok',
+      session_id: 'claude-work',
+      status: 'completed',
+    } as never);
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({
+      status: 'completed',
+      replyText: 'ok',
+      eventCursor: 1,
+    } as never);
+    vi.spyOn(cuemeshClient, 'getSessionMessages').mockResolvedValue({
+      messages: [{ role: 'assistant', text: 'ok' }],
+      event_cursor: 1,
+    } as never);
+    const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    useWorkbenchStore.setState({
+      activeThreadId: 'claude-work',
+      activeAgentId: 'claude-lead',
+      composerText: 'hello claude',
+      threads: [
+        makeThread({
+          id: 'claude-work',
+          cuemeshSessionId: 'claude-work',
+          agentId: 'claude-lead',
+        }),
+      ],
+      modelCatalog: {
+        ...publishedCatalog('sonnet'),
+        models: [{ value: 'sonnet', label: 'Sonnet' }],
+      },
+      runtimeConfig: { backend: 'codex' } as never,
+      cuemeshRuntimes: [],
+    });
+
+    await useWorkbenchStore.getState().sendPrompt();
+
+    expect(startRun).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
+  });
+
+  it('allows voxy-lead to dispatch sonnet when its live runtime protocol is claude-cli despite stale codex config', async () => {
+    const startPersonalRun = vi.spyOn(cuemeshClient, 'startPersonalRun').mockResolvedValue({
+      run_id: 'run_voxy_claude_ok',
+      session_id: 'personal_voxy-lead',
+      lane_id: 'main',
+      status: 'running',
+    } as never);
+    vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({
+      status: 'completed',
+      replyText: 'ok',
+      eventCursor: 1,
+    } as never);
+    vi.spyOn(cuemeshClient, 'getSessionMessages').mockResolvedValue({
+      messages: [{ role: 'assistant', text: 'ok' }],
+      event_cursor: 1,
+    } as never);
+    const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    useWorkbenchStore.setState({
+      activeThreadId: 'personal_voxy-lead',
+      activeAgentId: 'voxy-lead',
+      composerText: 'hello voxy claude',
+      threads: [
+        makeThread({
+          id: 'personal_voxy-lead',
+          cuemeshSessionId: 'personal_voxy-lead',
+          agentId: 'voxy-lead',
+        }),
+      ],
+      modelCatalog: codexIncompatibleCatalog('sonnet'),
+      runtimeConfig: { backend: 'codex' } as never,
+      cuemeshRuntimes: [
+        {
+          agent_id: 'voxy-lead',
+          entrypoints: {
+            acp: { available: true, configured: true, protocol: 'claude-cli' },
+          },
+        },
+      ],
+    });
+
+    await useWorkbenchStore.getState().sendPrompt();
+
+    expect(startPersonalRun).toHaveBeenCalledTimes(1);
+    expect(toast).not.toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
+  });
+
+  it('blocks codex-specialist dispatching sonnet even when runtimeConfig.backend is claude-code', async () => {
+    const startRun = vi.spyOn(cuemeshClient, 'startSessionRun');
+    const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    useWorkbenchStore.setState({
+      activeThreadId: 'codex-work',
+      activeAgentId: 'codex-specialist',
+      composerText: 'run codex task',
+      threads: [
+        makeThread({
+          id: 'codex-work',
+          cuemeshSessionId: 'codex-work',
+          agentId: 'codex-specialist',
+        }),
+      ],
+      modelCatalog: {
+        ...publishedCatalog('sonnet'),
+        models: [
+          { value: 'sonnet', label: 'Sonnet' },
+          { value: 'gpt-6.1-codex', label: 'GPT-6.1 Codex' },
+        ],
+      },
+      runtimeConfig: { backend: 'claude-code' } as never,
+      cuemeshRuntimes: [],
+    });
+
+    await useWorkbenchStore.getState().sendPrompt();
+
+    expect(startRun).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
+  });
+
+  it('blocks steerActiveTurn before cancelling when profile.model falls back to sonnet on codex', async () => {
+    const cancelLane = vi.spyOn(useWorkbenchStore.getState(), 'cancelLaneRun').mockResolvedValue();
+    const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    const onAborted = vi.fn();
+    useWorkbenchStore.setState({
+      activeThreadId: 'work',
+      activeAgentId: 'voxy-lead',
+      composerText: 'stop now',
+      draftsByThreadId: { work: 'stop now' },
+      threads: [makeThread({ running: true, activeRunId: 'run_active' })],
+      cuemeshAgents: [{ id: 'voxy-lead', name: 'Voxy', model: 'sonnet' } as never],
+      modelCatalog: {
+        ...codexIncompatibleCatalog('default'),
+        source: 'default',
+        models: [{ value: 'default', label: 'Auto (Codex)' }],
+      },
+      runtimeConfig: { backend: 'codex' } as never,
+    });
+
+    await useWorkbenchStore.getState().steerActiveTurn(undefined, 'preempt', { onAborted });
+
+    expect(cancelLane).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().composerText).toBe('stop now');
+    expect(onAborted).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
+  });
+
+  it('does not overwrite composer draft when steering a queued note is rejected', async () => {
+    const cancelLane = vi.spyOn(useWorkbenchStore.getState(), 'cancelLaneRun').mockResolvedValue();
+    const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+    const onAborted = vi.fn();
+    useWorkbenchStore.setState({
+      activeThreadId: 'work',
+      activeAgentId: 'voxy-lead',
+      composerText: 'draft in progress',
+      draftsByThreadId: { work: 'draft in progress' },
+      threads: [makeThread({ running: true, activeRunId: 'run_active' })],
+      modelCatalog: codexIncompatibleCatalog('sonnet'),
+      runtimeConfig: { backend: 'codex' } as never,
+    });
+
+    await useWorkbenchStore.getState().steerActiveTurn('queued follow-up', 'preempt', {
+      targetThreadId: 'work',
+      onAborted,
+    });
+
+    expect(cancelLane).not.toHaveBeenCalled();
+    expect(useWorkbenchStore.getState().composerText).toBe('draft in progress');
+    expect(useWorkbenchStore.getState().draftsByThreadId.work).toBe('draft in progress');
+    expect(onAborted).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
+  });
+
+  it('does not pass runtimeConfig.backend when materializing a non-wrapper draft thread', async () => {
+    vi.spyOn(cuemeshClient, 'createSession').mockResolvedValue({
+      id: 'ses_claude_new',
+      agent_id: 'claude-lead',
+      title: 'New',
+      updated_at: '',
+    } as never);
+    const discover = vi
+      .spyOn(cuemeshClient, 'discoverModelCatalog')
+      .mockResolvedValue(publishedCatalog('sonnet'));
+    useWorkbenchStore.setState({
+      activeThreadId: 'draft:claude-lead',
+      activeAgentId: 'claude-lead',
+      threads: [
+        makeThread({
+          id: 'draft:claude-lead',
+          cuemeshSessionId: '',
+          agentId: 'claude-lead',
+          isDraft: true,
+        }),
+      ],
+      runtimeConfig: { backend: 'codex' } as never,
+      cuemeshRuntimes: [],
+    });
+
+    await useWorkbenchStore.getState().materializeDraftThread('draft:claude-lead');
+
+    expect(discover).toHaveBeenCalledWith('claude-lead', 'ses_claude_new', undefined);
   });
 });

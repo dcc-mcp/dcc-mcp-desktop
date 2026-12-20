@@ -21,7 +21,17 @@ const start = vi.mocked(startVoiceDictation);
 const stop = vi.fn(async () => {});
 const send = vi.fn(async () => {});
 const queue = vi.fn();
-const steer = vi.fn(async () => {});
+const steer = vi.fn<
+  (
+    note?: string,
+    mode?: 'preempt' | 'steer',
+    opts?: {
+      targetThreadId?: string;
+      fallbackComposerText?: string;
+      onAborted?: () => void;
+    },
+  ) => Promise<void>
+>(async () => {});
 const thread = (id: string) => ({
   id, agentId: 'fixture', cuemeshSessionId: id, title: id, isDraft: true,
   updatedAt: '', turns: [], running: false, eventCursor: -1,
@@ -293,5 +303,37 @@ describe('ordinary composer dictation', () => {
     expect(submissions).toEqual([]);
     await act(async () => { input().props.onKeyDown(event('Enter')); });
     expect(submissions).toEqual([['b', 'draft B']]);
+  });
+
+  it('restores a queued prompt in place when immediate steering is aborted', async () => {
+    steer.mockImplementationOnce(async (_note, _mode, opts?: { onAborted?: () => void }) => {
+      opts?.onAborted?.();
+    });
+    act(() => {
+      useWorkbenchStore.setState({
+        composerText: 'active draft',
+        draftsByThreadId: { a: 'active draft' },
+        queuedPrompts: [
+          { id: 'q1', threadId: 'a', text: 'first queued', createdAt: '10:00' },
+          { id: 'q2', threadId: 'a', text: 'second queued', createdAt: '10:01' },
+        ],
+      });
+    });
+
+    const steerBtn = view.root.findAllByProps({
+      title: '立即插队打断当前回复并发送',
+    })[0];
+    await act(async () => {
+      steerBtn.props.onClick();
+    });
+
+    expect(steer).toHaveBeenCalledWith(
+      'first queued',
+      'preempt',
+      expect.objectContaining({ targetThreadId: 'a', onAborted: expect.any(Function) }),
+    );
+    expect(state().queuedPrompts.map((q) => q.id)).toEqual(['q1', 'q2']);
+    expect(state().composerText).toBe('active draft');
+    expect(state().draftsByThreadId.a).toBe('active draft');
   });
 });

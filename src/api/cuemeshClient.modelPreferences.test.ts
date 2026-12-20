@@ -257,8 +257,67 @@ describe('CueMeshClient model catalog recovery', () => {
     // The stale local model and unsupported tier are both filtered out.
     expect(catalog.currentModel).toBe('claude-sonnet-4-6');
     expect(catalog.currentTier).toBe('standard');
+    expect(catalog.preferenceScope?.backend).toBe('claude-code');
     // The authoritative agent options short-circuit host discovery.
     expect(discoverHostModelsNative).not.toHaveBeenCalled();
+  });
+
+  it('filters stale sonnet preference and profile model on a confirmed Codex catalog', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    // Stale legacy key shared across backends plus a stale agent profile model.
+    store.set('dcc_selected_model_voxy-lead', 'sonnet');
+    mockFetch.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/agents') && !url.includes('/run-options')) {
+        return jsonResponse({ agents: [{ id: 'voxy-lead', model: 'sonnet' }] });
+      }
+      if (url.includes('/api/v1/agents/voxy-lead/run-options')) {
+        return jsonResponse({
+          models: ['default', 'sonnet', 'gpt-6.1-codex'],
+          efforts: ['medium', 'high'],
+          tiers: ['standard'],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch);
+
+    await client.listAgents();
+    const catalog = await client.discoverModelCatalog(
+      'voxy-lead', 'personal_voxy-lead', 'codex',
+    );
+
+    expect(catalog.currentModel).toBe('gpt-6.1-codex');
+    expect(catalog.preferenceScope?.backend).toBe('codex');
+  });
+
+  it('filters stale sonnet preference stored under a scoped Codex key', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    store.set(
+      prefKey(['local', 'http://127.0.0.1:7474', 'codex', 'voxy-lead', 'personal_voxy-lead']),
+      JSON.stringify({
+        model: 'sonnet',
+        effort: 'medium',
+        tier: 'standard',
+        savedAt: Date.now(),
+      }),
+    );
+    mockFetch.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/agents/voxy-lead/run-options')) {
+        return jsonResponse({
+          models: ['default', 'sonnet', 'gpt-6.1-codex'],
+          efforts: ['medium'],
+          tiers: ['standard'],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch);
+
+    const catalog = await client.discoverModelCatalog(
+      'voxy-lead', 'personal_voxy-lead', 'codex',
+    );
+
+    expect(catalog.currentModel).toBe('gpt-6.1-codex');
   });
 
   it('restores model, effort, and tier from the bridge catalog', async () => {

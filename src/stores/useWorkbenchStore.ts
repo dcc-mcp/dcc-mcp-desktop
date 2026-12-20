@@ -40,7 +40,12 @@ import {
 } from '../lib/dccRunTarget';
 import { loadEmulatorPrefs } from '../lib/emulatorPrefs';
 import { loadOrchestrationPolicy } from '../lib/orchestrationPolicy';
-import { isIncompatibleModelBackendPair } from '../lib/modelCompatibility';
+import {
+  isIncompatibleModelBackendPair,
+  isWrapperAgentId,
+  pickCompatibleModel,
+  resolveExecutionBackend,
+} from '../lib/modelCompatibility';
 import { buildRunOptions, resolveDispatchCatalog } from '../lib/runOptions';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
@@ -1988,14 +1993,47 @@ function composerForThread(s: WorkbenchState, next: string | null, mode: 'voice'
 }
 
 /** A new draft must not inherit a session-scoped option or a different agent's model. */
+function wrapperBackendOverride(
+  state: Pick<WorkbenchState, 'cuemeshRuntimes' | 'runtimeConfig'>,
+  agentId: string,
+): PersonalAgentBackend | undefined {
+  if (!isWrapperAgentId(agentId)) return undefined;
+  const resolved = resolveExecutionBackend({
+    agentId,
+    runtimes: state.cuemeshRuntimes,
+    runtimeConfigBackend: state.runtimeConfig?.backend,
+  });
+  return resolved === 'codex' || resolved === 'claude-code' ? resolved : undefined;
+}
+
+function isThreadModelBackendIncompatible(
+  state: WorkbenchState,
+  thread?: WorkbenchThread,
+): boolean {
+  const recipient = thread?.agentId || state.activeAgentId || state.leadAgentId;
+  const profile = state.cuemeshAgents.find((agent) => agent.id === recipient);
+  const effectiveCatalog = resolveDispatchCatalog(state.modelCatalog, profile?.model);
+  const model = effectiveCatalog?.currentModel ?? state.modelCatalog.currentModel;
+  const backend = resolveExecutionBackend({
+    agentId: recipient,
+    runtimes: state.cuemeshRuntimes,
+    catalogBackend: state.modelCatalog.preferenceScope?.backend,
+    runtimeConfigBackend: state.runtimeConfig?.backend,
+  });
+  return isIncompatibleModelBackendPair(model, backend);
+}
+
 async function refreshDraftModels(draft: WorkbenchThread, previousAgentId: string): Promise<void> {
   const { getState: read, setState: write } = useWorkbenchStore;
-  const { modelCatalog, modelCatalogRequestId } = read();
+  const state = read();
+  const { modelCatalog, modelCatalogRequestId } = state;
   if (draft.agentId === previousAgentId && modelCatalog.models.length && modelCatalog.source !== 'acp_options' &&
       cuemeshClient.isCurrentModelCatalog(modelCatalog, draft.agentId)) return;
   const requestId = modelCatalogRequestId + 1;
   write({ modelCatalogRequestId: requestId, modelCatalog: pendingCatalog() });
-  const catalog = await cuemeshClient.discoverModelCatalog(draft.agentId).catch(() => null);
+  const catalog = await cuemeshClient
+    .discoverModelCatalog(draft.agentId, undefined, wrapperBackendOverride(state, draft.agentId))
+    .catch(() => null);
   if (catalog && read().activeThreadId === draft.id && read().modelCatalogRequestId === requestId) {
     write({ modelCatalog: catalog });
   }
@@ -2022,7 +2060,12 @@ function dispatchCatalog(state: WorkbenchState, thread?: WorkbenchThread): Sessi
     state.showToast(i18n.t('composer.modelUnavailable'));
     return null;
   }
-  const selectedBackend = catalog.preferenceScope?.backend || state.runtimeConfig?.backend;
+  const selectedBackend = resolveExecutionBackend({
+    agentId: recipient,
+    runtimes: state.cuemeshRuntimes,
+    catalogBackend: catalog.preferenceScope?.backend,
+    runtimeConfigBackend: state.runtimeConfig?.backend,
+  });
   if (isIncompatibleModelBackendPair(catalog.currentModel, selectedBackend)) {
     state.showToast(i18n.t('composer.modelBackendMismatch'));
     return null;
@@ -2855,14 +2898,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       },
     ]);
 
-    const configuredBackend = get().runtimeConfig?.backend;
     const bootThread = get().threads.find(thread => thread.id === bootThreadId);
-    if (configuredBackend && bootThread?.agentId === 'voxy-lead' && !bootThread.isDraft &&
+    const bootBackend = bootThread ? wrapperBackendOverride(get(), bootThread.agentId) : undefined;
+    if (bootBackend && bootThread?.agentId === 'voxy-lead' && !bootThread.isDraft &&
         get().activeThreadId === bootThreadId && get().modelCatalogRequestId === bootCatalogRevision) {
       const backendCatalogRequestId = get().modelCatalogRequestId + 1;
       set({ modelCatalogRequestId: backendCatalogRequestId });
       const refreshedCatalog = await cuemeshClient
-        .discoverModelCatalog(bootThread.agentId, bootThread.cuemeshSessionId, configuredBackend)
+        .discoverModelCatalog(bootThread.agentId, bootThread.cuemeshSessionId, bootBackend)
         .catch(() => null);
       if (refreshedCatalog && get().activeThreadId === bootThreadId &&
           get().modelCatalogRequestId === backendCatalogRequestId) {
@@ -3019,7 +3062,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         }
       }
       if (get().activeThreadId !== existing.id || get().modelCatalogRequestId !== catalogRequestId) return;
-      const catalog = await cuemeshClient.discoverModelCatalog(agentId, existing.cuemeshSessionId);
+      const catalog = await cuemeshClient.discoverModelCatalog(
+        agentId,
+        existing.cuemeshSessionId,
+        wrapperBackendOverride(get(), agentId),
+      );
       if (get().activeThreadId === existing.id && get().modelCatalogRequestId === catalogRequestId) {
         set({ modelCatalog: catalog });
       }
@@ -3442,7 +3489,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const draftCatalogRequestId = get().modelCatalogRequestId + 1;
         set({ modelCatalogRequestId: draftCatalogRequestId });
         void cuemeshClient
-          .discoverModelCatalog(agentId, sess.id, get().runtimeConfig?.backend)
+          .discoverModelCatalog(agentId, sess.id, wrapperBackendOverride(get(), agentId))
           .then((catalog) => {
             if (get().activeThreadId === sess.id && get().modelCatalogRequestId === draftCatalogRequestId) {
               set({ modelCatalog: catalog });
@@ -3682,6 +3729,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const catalog = await cuemeshClient.discoverModelCatalog(
       thread.agentId,
       thread.cuemeshSessionId,
+      wrapperBackendOverride(get(), thread.agentId),
     );
     if (get().activeThreadId === threadId && get().modelCatalogRequestId === threadCatalogRequestId) {
       set({ modelCatalog: catalog });
@@ -5284,6 +5332,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     if (!text) return;
     const activeThread = get().threads.find((t) => t.id === initiatingThreadId);
     const restoreOriginatingDraft = () => {
+      if (note && !opts?.fallbackComposerText) {
+        opts?.onAborted?.();
+        return;
+      }
       const restoreText = opts?.fallbackComposerText ?? text;
       set((s) => {
         const nextDrafts = { ...s.draftsByThreadId };
@@ -5318,8 +5370,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       restoreOriginatingDraft();
       return;
     }
-    const steerBackend = get().modelCatalog.preferenceScope?.backend || get().runtimeConfig?.backend;
-    if (isIncompatibleModelBackendPair(get().modelCatalog.currentModel, steerBackend)) {
+    if (isThreadModelBackendIncompatible(get(), activeThread)) {
       get().showToast(i18n.t('composer.modelBackendMismatch'));
       restoreOriginatingDraft();
       return;
@@ -5358,11 +5409,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         currentState.cuemeshAgents.find(
           (agent) => agent.id === (targetAfterCancel?.agentId || currentState.leadAgentId),
         )?.can_chat === false;
-      const afterCancelBackend =
-        currentState.modelCatalog.preferenceScope?.backend || currentState.runtimeConfig?.backend;
-      const afterCancelMismatch = isIncompatibleModelBackendPair(
-        currentState.modelCatalog.currentModel,
-        afterCancelBackend,
+      const afterCancelMismatch = isThreadModelBackendIncompatible(
+        currentState,
+        targetAfterCancel,
       );
       if (
         currentState.activeThreadId !== activeThread.id ||
@@ -7502,19 +7551,25 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
         cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', backend),
       ]);
-      const revalidatedCatalog = isIncompatibleModelBackendPair(catalog.currentModel, backend)
-        ? {
-            ...catalog,
-            currentModel:
-              catalog.models.find((m) => !isIncompatibleModelBackendPair(m.value, backend))?.value ?? '',
-          }
-        : catalog;
+      const revalidatedModel = isIncompatibleModelBackendPair(catalog.currentModel, backend)
+        ? pickCompatibleModel(catalog.models, backend)
+        : catalog.currentModel;
+      const revalidatedCatalog =
+        revalidatedModel !== catalog.currentModel
+          ? { ...catalog, currentModel: revalidatedModel }
+          : catalog;
+      const isLatestCatalogRequest = get().modelCatalogRequestId === backendCatalogRequestId;
+      if (
+        isLatestCatalogRequest &&
+        revalidatedCatalog.currentModel &&
+        revalidatedCatalog.currentModel !== 'default' &&
+        !isIncompatibleModelBackendPair(revalidatedCatalog.currentModel, backend)
+      ) {
+        cuemeshClient.rememberModelSelection(revalidatedCatalog, 'voxy-lead', 'personal_voxy-lead');
+      }
       set({
         cuemeshAgents: agents,
-        modelCatalog:
-          get().modelCatalogRequestId === backendCatalogRequestId
-            ? revalidatedCatalog
-            : get().modelCatalog,
+        modelCatalog: isLatestCatalogRequest ? revalidatedCatalog : get().modelCatalog,
       });
       await get().refreshTraceLogs(get().traceLogCategory);
       get().showToast(

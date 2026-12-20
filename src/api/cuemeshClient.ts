@@ -12,6 +12,7 @@ import {
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import { cueMeshRunOptions, RunInputError } from './runAdmission';
+import { isIncompatibleModelBackendPair, pickCompatibleModel } from '../lib/modelCompatibility';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
 import {
   captureDccLiveFrameNative,
@@ -951,18 +952,58 @@ export class CueMeshClient {
   ): Promise<SessionModelCatalog> {
     const generation = this.endpointGeneration;
     const preferenceScope = await this.preferenceScope(agentId, sessionId, backendOverride);
-    const remember = (catalog: SessionModelCatalog, backend = backendOverride as string | undefined) => {
+    const remember = (
+      catalog: SessionModelCatalog,
+      backend = backendOverride as string | undefined,
+      catalogBackendMatches = true,
+    ) => {
       if (generation !== this.endpointGeneration) throw new Error('CueMesh endpoint changed');
-      const scope = preferenceScope && { ...preferenceScope, backend };
+      const inferredBackend =
+        backend ??
+        (/codex/i.test(agentId)
+          ? 'codex'
+          : /claude/i.test(agentId)
+            ? 'claude-code'
+            : undefined);
+      const modelValues = catalog.models.map((entry) => entry.value);
+      const hasCodexCompatibleModel =
+        inferredBackend?.trim().toLowerCase() === 'codex' &&
+        modelValues.some(
+          (value) => value !== 'default' && !isIncompatibleModelBackendPair(value, inferredBackend),
+        );
+      // A Claude-CLI runtime can still expose exclusively Anthropic options while a stale
+      // `codex` backend override is passed in; avoid tagging its scope as `codex`.
+      const effectiveBackend =
+        inferredBackend?.trim().toLowerCase() === 'codex' &&
+        !hasCodexCompatibleModel &&
+        modelValues.length > 0 &&
+        modelValues.every((value) => isIncompatibleModelBackendPair(value, inferredBackend))
+          ? 'claude-code'
+          : inferredBackend;
+      const scope = preferenceScope && { ...preferenceScope, backend: effectiveBackend };
       if (scope) this.currentPreferenceScopes.add(scope);
       const saved = scope ? loadModelPreference(scope) : null;
       const sessionCurrent = catalog.source === 'acp_options';
       const accepted = (values: string[], ...candidates: (string | undefined | null)[]) =>
         candidates.find((value): value is string => !!value && values.includes(value)) ?? values[0];
       const profile = this.profileModels.get(agentId);
-      const model = accepted(catalog.models.map((entry) => entry.value),
-        sessionCurrent ? catalog.currentModel : undefined,
-        saved?.model, profile, catalog.currentModel);
+      const filterOverride = (value: string | undefined | null) =>
+        hasCodexCompatibleModel &&
+        (value === 'default' || isIncompatibleModelBackendPair(value, inferredBackend))
+          ? undefined
+          : value;
+      const filterCatalogDefault = (value: string | undefined | null) =>
+        catalogBackendMatches ? filterOverride(value) : value;
+      const modelFallback = hasCodexCompatibleModel
+        ? pickCompatibleModel(catalog.models, inferredBackend)
+        : modelValues[0];
+      const model =
+        [
+          filterCatalogDefault(sessionCurrent ? catalog.currentModel : undefined),
+          filterOverride(saved?.model),
+          filterOverride(profile),
+          filterCatalogDefault(catalog.currentModel),
+        ].find((value): value is string => !!value && modelValues.includes(value)) ?? modelFallback;
       const effort = accepted(catalog.efforts.map((entry) => entry.value),
         sessionCurrent ? catalog.currentEffort : undefined,
         saved?.effort, catalog.currentEffort, 'medium');
@@ -1058,7 +1099,7 @@ export class CueMeshClient {
         currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
         tiers: ['standard'],
         currentTier: 'standard',
-      }, bk);
+      }, bk, !nativeCatalog.backend || nativeCatalog.backend === bk);
     }
 
     // 1. Query Studio Bridge unified model catalog (reads full ~/.claude/settings.json 70+ models + ~/.codex/models_cache.json + CueMesh run-options)
@@ -1102,7 +1143,7 @@ export class CueMeshClient {
             currentEffort: efforts.find((e) => e.value === 'medium')?.value || efforts[0].value,
             tiers: ['standard'],
             currentTier: 'standard',
-          }, backendOverride || payload.backend);
+          }, backendOverride || payload.backend, !payload.backend || !backendOverride || payload.backend === backendOverride);
         }
       }
     } catch {
