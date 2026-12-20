@@ -617,7 +617,13 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     onSelect: () => void;
   };
 
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState(false);
+  useEffect(() => {
+    setSuggestionsDismissed(false);
+  }, [activeThreadId, composerText]);
+
   const inlineMenu = useMemo<InlineMenuItem[] | null>(() => {
+    if (suggestionsDismissed) return null;
     const match = composerText.match(/(?:^|\s)([@$/])([^\s@$/]*)$/);
     if (!match) return null;
     const trigger = match[1] as '@' | '$' | '/';
@@ -817,6 +823,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
     const combined = [...extShortcutItems, ...dccItems, ...catalogDccItems, ...fileItems];
     return combined.length > 0 ? combined : null;
   }, [
+    suggestionsDismissed,
     composerText,
     slashCommandDefs,
     executeSlashCommand,
@@ -880,9 +887,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
   const applyInlineItem = (index: number) => {
     if (!inlineMenu || !inlineMenu[index]) return;
     const chosen = inlineMenu[index];
-    const nextText = composerText.replace(/(?:^|\s)[@$/][^\s@$/]*$/, (m) =>
-      m.startsWith(' ') ? ' ' : '',
-    );
+    const nextText = composerText.replace(/[@$/][^\s@$/]*$/, '');
     setComposerText(nextText);
     chosen.onSelect();
     setAcIndex(0);
@@ -1024,7 +1029,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock }: {
       }
       if (ev.key === 'Escape') {
         ev.preventDefault();
-        setComposerText(composerText.replace(/[@$/][^\s@$/]*$/, ''));
+        setSuggestionsDismissed(true);
+        setAcIndex(0);
         return;
       }
     }
