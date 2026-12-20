@@ -376,7 +376,7 @@ const KNOWN_DCC_MATCHERS: &[DccWindowMatcher] = &[
 
 fn is_ignored_helper_process(exe: &str, lower_title: &str) -> bool {
     matches!(
-        exe,
+        exe.strip_suffix(".exe").unwrap_or(exe),
         "windowsterminal"
             | "conhost"
             | "cmd"
@@ -427,7 +427,7 @@ fn classify_dcc_window(exe_basename: &str, window_title: &str) -> Option<&'stati
     None
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn dcc_match_patterns(dcc: &str) -> (&'static [&'static str], &'static [&'static str]) {
     for matcher in KNOWN_DCC_MATCHERS {
         if matcher.canonical_id == dcc || matcher.aliases.contains(&dcc) {
@@ -435,6 +435,23 @@ fn dcc_match_patterns(dcc: &str) -> (&'static [&'static str], &'static [&'static
         }
     }
     (&[], &[])
+}
+
+// A PID match is checked by the caller before title and process lookup.
+// It cannot make a helper process eligible for a viewport.
+#[cfg(any(windows, test))]
+fn matches_viewport_candidate(dcc: &str, exe: &str, lower_title: &str, pid_matches: bool) -> bool {
+    if is_ignored_helper_process(exe, lower_title) {
+        return false;
+    }
+    if pid_matches {
+        return true;
+    }
+    let (exe_pats, title_pats) = dcc_match_patterns(dcc);
+    if exe_pats.is_empty() && title_pats.is_empty() {
+        return !dcc.is_empty() && (exe.contains(dcc) || lower_title.contains(dcc));
+    }
+    exe_pats.iter().any(|p| exe.contains(p)) || title_pats.iter().any(|p| lower_title.contains(p))
 }
 
 #[cfg(windows)]
@@ -654,35 +671,7 @@ fn find_dcc_window(
         }
 
         let exe = query_process_basename(pid).unwrap_or_default();
-        if matches!(
-            exe.as_str(),
-            "windowsterminal"
-                | "conhost"
-                | "cmd"
-                | "pwsh"
-                | "powershell"
-                | "openconsole"
-                | "mintty"
-                | "wt"
-                | "code"
-                | "msedge"
-                | "chrome"
-        ) || lower_title.ends_with(".exe")
-        {
-            return 1;
-        }
-        let (exe_pats, title_pats) = dcc_match_patterns(&ctx.dcc);
-
-        let matched = if ctx.preferred_pid.is_some() {
-            true
-        } else if !exe_pats.is_empty() || !title_pats.is_empty() {
-            exe_pats.iter().any(|p| exe.contains(p))
-                || title_pats.iter().any(|p| lower_title.contains(p))
-        } else {
-            !ctx.dcc.is_empty() && (exe.contains(&ctx.dcc) || lower_title.contains(&ctx.dcc))
-        };
-
-        if !matched {
+        if !matches_viewport_candidate(&ctx.dcc, &exe, &lower_title, ctx.preferred_pid.is_some()) {
             return 1;
         }
 
@@ -1998,7 +1987,7 @@ fn send_input_impl(dcc: &str, _event: &DccRemoteInputEvent) -> DccRemoteInputRes
 
 #[cfg(test)]
 mod tests {
-    use super::classify_dcc_window;
+    use super::{classify_dcc_window, matches_viewport_candidate};
 
     #[test]
     fn classifies_houdini_unreal_speedtree_maya_and_rejects_shells() {
@@ -2028,5 +2017,57 @@ mod tests {
         );
         assert_eq!(classify_dcc_window("pwsh", "Houdini build terminal"), None);
         assert_eq!(classify_dcc_window("dcc-mcp-desktop", "DCC Buddy"), None);
+    }
+
+    #[test]
+    fn viewport_lookup_rejects_helpers_even_when_the_title_or_pid_matches() {
+        for helper in ["explorer", "firefox", "dcc-mcp-desktop"] {
+            for (dcc, title) in [
+                ("substance3dpainter", "adobe substance 3d painter"),
+                ("substance3ddesigner", "substance 3d designer"),
+                ("marmoset", "marmoset toolbag"),
+                ("gaea", "quadspinner gaea"),
+                ("lumion", "lumion"),
+            ] {
+                assert_eq!(classify_dcc_window(helper, title), None);
+                for pid_matches in [false, true] {
+                    assert!(
+                        !matches_viewport_candidate(dcc, helper, title, pid_matches),
+                        "{helper} was accepted for {dcc} (PID match: {pid_matches})"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn helper_filter_handles_a_lowercased_extension_after_process_lookup() {
+        // Windows paths ending in mixed-case .Exe can keep their suffix after lookup.
+        let title = "adobe substance 3d painter";
+        assert_eq!(classify_dcc_window("explorer.exe", title), None);
+        assert!(!matches_viewport_candidate(
+            "substance3dpainter",
+            "explorer.exe",
+            title,
+            true
+        ));
+    }
+
+    #[test]
+    fn viewport_lookup_preserves_supported_window_matches() {
+        assert!(matches_viewport_candidate(
+            "substance3dpainter",
+            "substance 3d painter",
+            "untitled",
+            false
+        ));
+        assert!(matches_viewport_candidate(
+            "marmoset",
+            "",
+            "marmoset toolbag",
+            false
+        ));
+        assert!(matches_viewport_candidate("maya", "", "untitled", true));
+        assert!(!matches_viewport_candidate("maya", "", "untitled", false));
     }
 }
