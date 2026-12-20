@@ -313,9 +313,11 @@ class PreviewLifetimeTests(unittest.TestCase):
         self.mutex = "Local\\DccBuddy.Test." + uuid.uuid4().hex
 
     def start(self, *args):
+        # Python checks TMPDIR before TEMP and TMP, including on Windows.
+        scratch = str(self.folder)
         process = subprocess.Popen(
             [sys.executable, "-B", "-E", "-s", "preview_test_host.py", self.mutex, *args],
-            cwd=launch.HERE, env=dict(os.environ, TMP=str(self.folder), TEMP=str(self.folder)),
+            cwd=launch.HERE, env=dict(os.environ, TMPDIR=scratch, TEMP=scratch, TMP=scratch),
             creationflags=subprocess.CREATE_NO_WINDOW, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True,
         )
@@ -367,7 +369,9 @@ class PreviewLifetimeTests(unittest.TestCase):
 
     def test_forced_launcher_exit_stops_tree_and_releases_slot(self):
         import _winapi
-        owner, root, handles = self.running_preview("--live-preview")
+        with tempfile.TemporaryDirectory() as inherited, patch.dict(os.environ, TMPDIR=inherited):
+            owner, root, handles = self.running_preview("--live-preview")
+            self.assertEqual(list(Path(inherited).iterdir()), [])
         owner.kill()
         owner.wait(timeout=5)
         for handle in handles:
