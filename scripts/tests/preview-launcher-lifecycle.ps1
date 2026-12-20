@@ -162,12 +162,19 @@ function Start-Process {
         [object]$ArgumentList,
         [string]$WorkingDirectory,
         [string]$WindowStyle,
+        [switch]$Wait,
         [switch]$PassThru,
         [string]$RedirectStandardOutput,
         [string]$RedirectStandardError
     )
     if ([IO.Path]::GetFileName($FilePath) -ne 'dcc-mcp-desktop.exe') {
         return & $moduleStartProcess @PSBoundParameters
+    }
+    if ($ArgumentList -eq '--prepare-portable-profile') {
+        if (!$Wait -or !$PassThru -or $env:DCC_BUDDY_PORTABLE_RESERVATION -ne $env:DCC_BUDDY_HOME) {
+            throw 'The launcher must wait for its profile gate.'
+        }
+        return [pscustomobject]@{ ExitCode = 0 }
     }
     $shellName = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh.exe' } else { 'powershell.exe' }
     $startInfo = [Diagnostics.ProcessStartInfo]::new()
@@ -187,7 +194,7 @@ function Start-Process {
 
     $dialogPattern = [regex]::new(
         '(?m)^[ \t]*Add-Type -AssemblyName System\.Windows\.Forms\r?\n' +
-        '[ \t]*\[System\.Windows\.Forms\.MessageBox\]::Show\(\$errorMessage, ''DCC Buddy'', ''OK'', ''Error''\) \| Out-Null[ \t]*$'
+        '[ \t]*\[System\.Windows\.Forms\.MessageBox\]::Show\(\$errorMessage, ''DCC Buddy'', ''OK'', ''Error''\) \| Out-Null[ \t]*\r?$'
     )
     $dialogMatches = $dialogPattern.Matches($launcherText)
     Assert-Condition ($dialogMatches.Count -eq 1) 'Expected exactly one error-dialog block in the copied launcher.'
@@ -224,7 +231,9 @@ function Start-Process {
 
     $sentinelInfo = [Diagnostics.ProcessStartInfo]::new()
     $sentinelInfo.FileName = $childShell
-    $sentinelInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -Command `"Start-Sleep -Seconds 30 # $treeToken-sentinel`""
+    # Outlive both 45-second startup windows and their teardown checks. The
+    # finally block always stops this independent control process.
+    $sentinelInfo.Arguments = "-NoLogo -NoProfile -NonInteractive -Command `"Start-Sleep -Seconds 240 # $treeToken-sentinel`""
     $sentinelInfo.UseShellExecute = $false
     $sentinelInfo.CreateNoWindow = $true
     $sentinelInfo.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden

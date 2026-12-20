@@ -1272,7 +1272,77 @@ fn asset_spec_for_component(
     }
 }
 
+/// Keep the primary claim through discovery and installation. Additional
+/// destinations (PATH, bundled siblings) can belong to other profiles.
+struct UpdateLease {
+    canonical_dir: PathBuf,
+    _lock: fs::File,
+}
+
+impl UpdateLease {
+    fn claim(dir: &Path) -> Result<Self, String> {
+        let lock = dcc_mcp_desktop::app_migration::claim_sidecar_directory(dir)?;
+        Ok(Self {
+            canonical_dir: dir.canonicalize().map_err(|e| e.to_string())?,
+            _lock: lock,
+        })
+    }
+
+    fn with_destination<T>(
+        &self,
+        target: &Path,
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let dir = target
+            .parent()
+            .ok_or("Missing installation directory")?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        let _extra = (dir != self.canonical_dir)
+            .then(|| dcc_mcp_desktop::app_migration::claim_sidecar_directory(&dir))
+            .transpose()?;
+        action()
+    }
+}
+
+async fn install_verified_targets(
+    lease: &Arc<UpdateLease>,
+    targets: Vec<PathBuf>,
+    version: &str,
+    bytes: Vec<u8>,
+) -> Result<PathBuf, String> {
+    let lease = Arc::clone(lease);
+    let version = version.to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut installed = None;
+        let mut failure = None;
+        for target in targets {
+            let result = lease.with_destination(&target, || {
+                // A secondary location may have changed during the download.
+                if probe_binary_version_sync(&target)
+                    .is_some_and(|v| !is_newer_semver(Some(&v), Some(&version)))
+                {
+                    return Ok(());
+                }
+                install_verified_binary_to_path(&target, &bytes)
+            });
+            match result {
+                Ok(()) => {
+                    installed.get_or_insert(target);
+                }
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        installed.ok_or_else(|| failure.unwrap_or_else(|| "No installation target".into()))
+    })
+    .await
+    .map_err(|err| format!("binary swap task failed: {err}"))?
+}
+
 async fn download_and_install_release(
+    lease: &Arc<UpdateLease>,
     component_id: &str,
     repo: &str,
     rel: &ReleaseRef,
@@ -1302,30 +1372,7 @@ async fn download_and_install_release(
         .map_err(|err| format!("archive extraction task failed: {err}"))??,
     };
 
-    let targets_owned = targets.to_vec();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut installed_primary: Option<PathBuf> = None;
-        let mut last_err: Option<String> = None;
-        for (idx, target) in targets_owned.iter().enumerate() {
-            match install_verified_binary_to_path(target, &binary_bytes) {
-                Ok(()) => {
-                    if installed_primary.is_none() {
-                        installed_primary = Some(target.clone());
-                    }
-                }
-                Err(err) => {
-                    if idx == 0 {
-                        last_err = Some(err);
-                    }
-                }
-            }
-        }
-        installed_primary.ok_or_else(|| {
-            last_err.unwrap_or_else(|| "failed to install verified binary".to_string())
-        })
-    })
-    .await
-    .map_err(|err| format!("binary swap task failed: {err}"))?
+    install_verified_targets(lease, targets.to_vec(), &rel.version, binary_bytes).await
 }
 
 fn run_command_capture_sync(bin: &Path, args: &[&str]) -> Result<(bool, String), String> {
@@ -1468,6 +1515,11 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
         }
     };
 
+    // Acquire before probing. A failed claim still reports observed versions,
+    // but must never authorize an install based on an unlocked probe.
+    let target = canonical_user_bin_dir()
+        .ok_or_else(|| "LOCALAPPDATA / HOME environment variable is not set.".to_string())
+        .and_then(|dir| UpdateLease::claim(&dir).map(|lease| (dir, Arc::new(lease))));
     let before = match cid.as_str() {
         "dcc-mcp" => {
             probe_best_component_binary(app, &["dccmcp"], Some(crate::sidecar::CLI_SIDECAR)).await
@@ -1489,21 +1541,24 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
     };
 
     let previous_version = before.version.clone();
-    let Some(bin_dir) = canonical_user_bin_dir() else {
-        return ComponentUpgradeReport {
-            ok: false,
-            component_id: cid,
-            executed: false,
-            upgraded: false,
-            previous_version,
-            installed_version: before.version,
-            latest_version: Some(release.version),
-            installed_path: before.path.map(|p| p.to_string_lossy().into_owned()),
-            restart_required: false,
-            restarted: false,
-            message: "Unable to resolve canonical user binary directory.".to_string(),
-            error: Some("LOCALAPPDATA / HOME environment variable is not set.".to_string()),
-        };
+    let (bin_dir, sidecar_lease) = match target {
+        Ok(owned) => owned,
+        Err(error) => {
+            return ComponentUpgradeReport {
+                ok: false,
+                component_id: cid,
+                executed: false,
+                upgraded: false,
+                previous_version,
+                installed_version: before.version,
+                latest_version: Some(release.version),
+                installed_path: before.path.map(|p| p.to_string_lossy().into_owned()),
+                restart_required: false,
+                restarted: false,
+                message: "Unable to prepare the user binary directory.".to_string(),
+                error: Some(error),
+            }
+        }
     };
 
     let mut restarted = false;
@@ -1538,7 +1593,14 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                             targets.push(existing.clone());
                         }
                     }
-                    download_and_install_release("dcc-cua", repo, &release, &targets).await
+                    download_and_install_release(
+                        &sidecar_lease,
+                        "dcc-cua",
+                        repo,
+                        &release,
+                        &targets,
+                    )
+                    .await
                 }
             }
         }
@@ -1615,32 +1677,13 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                             }
                         }
 
-                        let swap_res = tauri::async_runtime::spawn_blocking(move || {
-                            let mut installed_primary: Option<PathBuf> = None;
-                            let mut last_err: Option<String> = None;
-                            for (idx, target) in targets.iter().enumerate() {
-                                match install_verified_binary_to_path(target, &binary_bytes) {
-                                    Ok(()) => {
-                                        if installed_primary.is_none() {
-                                            installed_primary = Some(target.clone());
-                                        }
-                                    }
-                                    Err(err) => {
-                                        if idx == 0 {
-                                            last_err = Some(err);
-                                        }
-                                    }
-                                }
-                            }
-                            installed_primary.ok_or_else(|| {
-                                last_err.unwrap_or_else(|| {
-                                    "failed to install verified agent-buddy-daemon".to_string()
-                                })
-                            })
-                        })
-                        .await
-                        .map_err(|err| format!("binary swap task failed: {err}"))
-                        .and_then(|inner| inner);
+                        let swap_res = install_verified_targets(
+                            &sidecar_lease,
+                            targets,
+                            &release.version,
+                            binary_bytes,
+                        )
+                        .await;
 
                         if let Some(mgr) = buddy_mgr.as_ref() {
                             let mgr_ref = Arc::clone(mgr.inner());
@@ -1738,8 +1781,14 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                         targets.push(existing.clone());
                     }
                 }
-                let installed =
-                    download_and_install_release("cuemesh", repo, &release, &targets).await;
+                let installed = download_and_install_release(
+                    &sidecar_lease,
+                    "cuemesh",
+                    repo,
+                    &release,
+                    &targets,
+                )
+                .await;
                 if installed.is_ok()
                     && is_newer_semver(
                         Some(crate::cuemesh_host::CUEMESH_EMBEDDED_VERSION),
@@ -1768,18 +1817,21 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                 let mut satisfied_path: Option<PathBuf> = None;
                 if let Some(user_cli) = preferred_user_dccmcp_binary() {
                     let user_cli_for_run = user_cli.clone();
+                    let lease = Arc::clone(&sidecar_lease);
                     if let Ok(Ok((true, _))) = tauri::async_runtime::spawn_blocking(move || {
-                        run_command_capture_sync(
-                            &user_cli_for_run,
-                            &[
-                                "--no-update-maintenance",
-                                "--output",
-                                "json",
-                                "update",
-                                "apply",
-                                "--yes",
-                            ],
-                        )
+                        lease.with_destination(&user_cli_for_run, || {
+                            run_command_capture_sync(
+                                &user_cli_for_run,
+                                &[
+                                    "--no-update-maintenance",
+                                    "--output",
+                                    "json",
+                                    "update",
+                                    "apply",
+                                    "--yes",
+                                ],
+                            )
+                        })
                     })
                     .await
                     {
@@ -1800,7 +1852,14 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                 if let Some(path) = satisfied_path {
                     Ok(path)
                 } else {
-                    download_and_install_release("dcc-mcp", repo, &release, &[primary]).await
+                    download_and_install_release(
+                        &sidecar_lease,
+                        "dcc-mcp",
+                        repo,
+                        &release,
+                        &[primary],
+                    )
+                    .await
                 }
             }
         }
@@ -1812,7 +1871,8 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                 notes.push(format!("dcc-mcp-server is already at v{}", release.version));
                 Ok(before.path.clone().unwrap_or(primary))
             } else {
-                download_and_install_release("server", repo, &release, &[primary]).await
+                download_and_install_release(&sidecar_lease, "server", repo, &release, &[primary])
+                    .await
             }
         }
         _ => Err(format!("unsupported upgrade component: {cid}")),
@@ -2058,6 +2118,36 @@ mod tests {
             false,
         )
         .is_err());
+    }
+
+    #[test]
+    fn update_lease_covers_each_actual_destination_without_relocking_aliases() {
+        let home = tempfile::tempdir().unwrap();
+        let alternate = tempfile::tempdir().unwrap();
+        let lease = UpdateLease::claim(home.path()).unwrap();
+        let alias = home.path().join("child");
+        fs::create_dir(&alias).unwrap();
+        lease
+            .with_destination(&alias.join("../tool"), || {
+                assert!(UpdateLease::claim(home.path()).is_err());
+                Ok(())
+            })
+            .unwrap();
+        let tool = alternate.path().join("tool");
+        let competitor = UpdateLease::claim(alternate.path()).unwrap();
+        assert!(lease
+            .with_destination(&tool, || -> Result<(), String> {
+                panic!("cannot replace a target held by another updater")
+            })
+            .is_err());
+        drop(competitor);
+        lease
+            .with_destination(&tool, || {
+                assert!(UpdateLease::claim(alternate.path()).is_err());
+                Ok(())
+            })
+            .unwrap();
+        assert!(UpdateLease::claim(alternate.path()).is_ok());
     }
 
     #[test]
