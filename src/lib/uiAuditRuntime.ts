@@ -200,10 +200,18 @@ function clipRectToScrollAncestors(el: Element, rect: AuditRect): AuditRect | nu
   };
 }
 
-function rectsOverlap(a: AuditRect, b: AuditRect, minOverlapPx = 4): boolean {
-  const ox = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
-  const oy = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
-  return ox >= minOverlapPx && oy >= minOverlapPx;
+/** Compare clipped hit areas, independently of their text or test selectors. */
+export function interactiveConflict(
+  a: AuditRect, b: AuditRect,
+  relation: { sameLayer: boolean; nested: boolean; sameRow: boolean },
+): 'overlap' | 'spacing' | null {
+  if (!relation.sameLayer || relation.nested) return null;
+  const overlapX = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const overlapY = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  if (overlapY < 6) return null;
+  if (overlapX >= 6 || (relation.sameRow && overlapX > 0)) return 'overlap';
+  // Reserve at least two pixels between adjacent actions in a compact row.
+  return relation.sameRow && overlapX > -2 ? 'spacing' : null;
 }
 
 export function runDomUiAudit(root: ParentNode = document): UiAuditReport {
@@ -440,20 +448,29 @@ export function runDomUiAudit(root: ParentNode = document): UiAuditReport {
     return null;
   };
 
-  for (let i = 0; i < interactiveBoxes.length; i += 1) {
-    const a = interactiveBoxes[i];
-    const layerA = resolveOverlayLayer(a.el);
-    for (let j = i + 1; j < interactiveBoxes.length; j += 1) {
-      const b = interactiveBoxes[j];
-      const layerB = resolveOverlayLayer(b.el);
-      if (layerA !== layerB) continue;
-      if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
-      if (rectsOverlap(a.rect, b.rect, 6)) {
+  // Resolve ancestors once per target, outside the pairwise comparison.
+  const targets = interactiveBoxes.map(box => ({
+    ...box,
+    layer: resolveOverlayLayer(box.el),
+    row: box.el.closest('.dcc-history-row, .dcc-composer-toolbar'),
+  }));
+  for (let i = 0; i < targets.length; i += 1) {
+    const a = targets[i];
+    for (let j = i + 1; j < targets.length; j += 1) {
+      const b = targets[j];
+      const conflict = interactiveConflict(a.rect, b.rect, {
+        sameLayer: a.layer === b.layer,
+        nested: a.el.contains(b.el) || b.el.contains(a.el),
+        sameRow: Boolean(a.row && a.row === b.row && !a.layer),
+      });
+      if (conflict) {
+        const overlap = conflict === 'overlap';
         pushIssue({
-          rule: 'layout.interactive-overlap',
-          category: 'layout',
+          rule: overlap ? 'layout.interactive-overlap' : 'spacing.adjacent-actions',
+          category: overlap ? 'layout' : 'spacing',
           severity: 'error',
-          message: `Interactive controls overlap: ${a.selector} and ${b.selector}`,
+          message: (overlap ? 'Interactive controls overlap: ' : 'Adjacent actions need a 2px gap: ')
+            + a.selector + ' and ' + b.selector,
           selector: a.selector,
           rect: a.rect,
           details: { otherSelector: b.selector, otherRect: b.rect },

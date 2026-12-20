@@ -1187,7 +1187,8 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
 
   return (
     <div
-      className="dcc-history-row group relative h-8 [content-visibility:auto] [@media(pointer:coarse)]:h-11"
+      data-active={active || undefined}
+      className="dcc-history-row dcc-history-item relative flex h-8 gap-1 rounded-lg [content-visibility:auto] [@media(pointer:coarse)]:h-11"
       onContextMenu={(event) => {
         event.preventDefault();
         onMenu({ thread, x: event.clientX, y: event.clientY });
@@ -1198,7 +1199,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
         aria-current={active ? 'page' : undefined}
         data-testid="muse-history-thread"
         title={time ? `${title} · ${time}` : title}
-        className={`dcc-history-item flex h-full w-full min-w-0 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left text-[13px] leading-5 ${museFocus}`}
+        className={`flex h-full min-w-0 flex-1 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left text-[13px] leading-5 ${museFocus}`}
         onClick={() => openMuseThread(thread.id)}
         onMouseEnter={prefetch}
         onMouseLeave={cancel}
@@ -1213,7 +1214,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
         }}
       >
         <span className="min-w-0 flex-1 truncate">{title}</span>
-        <span className="grid w-4 shrink-0 place-items-center text-[var(--dcc-muted)] group-hover:opacity-0 group-has-[:focus-visible]:opacity-0">
+        <span className="dcc-history-status pointer-events-none grid w-4 shrink-0 place-items-center text-[var(--dcc-muted)]">
           {museThreadStatus(thread, busy, live, nav)}
         </span>
       </button>
@@ -1222,7 +1223,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
         data-testid="muse-history-pin"
         title={thread.pinned ? nav.unpin : nav.pin}
         aria-label={`${thread.pinned ? nav.unpin : nav.pin} · ${title}`}
-        className={`pointer-events-none absolute inset-y-0 right-0 grid w-8 shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] opacity-0 hover:text-[var(--dcc-text)] focus-visible:pointer-events-auto group-hover:pointer-events-auto group-hover:opacity-100 group-has-[:focus-visible]:opacity-100 ${museFocus}`}
+        className={`dcc-history-pin grid h-full w-8 shrink-0 place-items-center rounded-lg text-[var(--dcc-muted)] hover:text-[var(--dcc-text)] [@media(pointer:coarse)]:w-11 ${museFocus}`}
         onClick={() => useWorkbenchStore.getState().togglePinThread(thread.id)}
       >
         {thread.pinned ? <PinOff size={13} /> : <Pin size={13} />}
