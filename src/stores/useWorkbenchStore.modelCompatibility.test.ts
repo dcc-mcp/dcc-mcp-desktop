@@ -502,4 +502,253 @@ describe('workbench model/backend compatibility guards', () => {
 
     expect(discover).toHaveBeenCalledWith('claude-lead', 'ses_claude_new', undefined);
   });
+
+  it('refreshes cuemeshRuntimes when switching from codex to claude-code so sonnet recovery send succeeds', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { setTimeout, clearTimeout });
+    try {
+      const updatedInventory = { probes: [], installed: ['claude'], pending: false };
+      vi.spyOn(cuemeshClient, 'updateRuntimeConfig').mockResolvedValue({
+        backend: 'claude-code',
+      } as never);
+      vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue([]);
+      const listRuntimes = vi.spyOn(cuemeshClient, 'listRuntimes').mockResolvedValue({
+        runtimes: [
+          {
+            agent_id: 'voxy-lead',
+            entrypoints: {
+              acp: { available: true, configured: true, protocol: 'claude-cli' },
+            },
+          },
+        ],
+        installedCommands: [],
+        inventory: updatedInventory,
+      });
+      const discover = vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue({
+        ...publishedCatalog('sonnet'),
+        models: [
+          { value: 'sonnet', label: 'Sonnet' },
+          { value: 'claude-sonnet-4-6', label: 'Sonnet 4.6' },
+        ],
+        preferenceScope: {
+          userId: 'local',
+          endpoint: 'http://127.0.0.1:7474',
+          backend: 'claude-code',
+          agentId: 'voxy-lead',
+          sessionId: 'personal_voxy-lead',
+        },
+      });
+      const startPersonalRun = vi.spyOn(cuemeshClient, 'startPersonalRun').mockResolvedValue({
+        run_id: 'run_recovered',
+        session_id: 'personal_voxy-lead',
+        lane_id: 'main',
+        status: 'running',
+      } as never);
+      vi.spyOn(cuemeshClient, 'watchSessionRun').mockResolvedValue({
+        status: 'completed',
+        replyText: 'ok',
+        eventCursor: 1,
+      } as never);
+      vi.spyOn(cuemeshClient, 'getSessionMessages').mockResolvedValue({
+        messages: [{ role: 'assistant', text: 'ok' }],
+        event_cursor: 1,
+      } as never);
+      vi.spyOn(useWorkbenchStore.getState(), 'refreshTraceLogs').mockResolvedValue();
+      const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+      useWorkbenchStore.setState({
+        activeThreadId: 'personal_voxy-lead',
+        activeAgentId: 'voxy-lead',
+        composerText: 'retry after switching',
+        threads: [
+          makeThread({
+            id: 'personal_voxy-lead',
+            cuemeshSessionId: 'personal_voxy-lead',
+            agentId: 'voxy-lead',
+          }),
+        ],
+        runtimeConfig: { backend: 'codex' } as never,
+        cuemeshRuntimes: [
+          {
+            agent_id: 'voxy-lead',
+            entrypoints: {
+              acp: { available: true, configured: true, protocol: 'codex-app-server' },
+            },
+          },
+        ],
+        modelCatalog: codexIncompatibleCatalog('sonnet'),
+      });
+
+      const switching = useWorkbenchStore.getState().switchAgentBackend('claude-code');
+      await vi.advanceTimersByTimeAsync(400);
+      await switching;
+
+      expect(listRuntimes).toHaveBeenCalledWith(true);
+      expect(useWorkbenchStore.getState().assistantInventory).toEqual(updatedInventory);
+      expect(useWorkbenchStore.getState().cuemeshRuntimes[0].entrypoints?.acp?.protocol).toBe(
+        'claude-cli',
+      );
+
+      await useWorkbenchStore.getState().sendPrompt();
+      expect(startPersonalRun).toHaveBeenCalledTimes(1);
+      expect(toast).not.toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
+
+      await useWorkbenchStore.getState().selectThread('personal_voxy-lead');
+      expect(discover).toHaveBeenLastCalledWith('voxy-lead', 'personal_voxy-lead', 'claude-code');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes cuemeshRuntimes when switching from claude-code to codex so thread switches and sends enforce codex', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { setTimeout, clearTimeout });
+    try {
+      vi.spyOn(cuemeshClient, 'updateRuntimeConfig').mockResolvedValue({
+        backend: 'codex',
+      } as never);
+      vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue([]);
+      vi.spyOn(cuemeshClient, 'listRuntimes').mockResolvedValue({
+        runtimes: [
+          {
+            agent_id: 'voxy-lead',
+            entrypoints: {
+              acp: { available: true, configured: true, protocol: 'codex-app-server' },
+            },
+          },
+        ],
+        installedCommands: [],
+        inventory: { probes: [], installed: ['codex'], pending: false },
+      });
+      const discover = vi
+        .spyOn(cuemeshClient, 'discoverModelCatalog')
+        .mockResolvedValue(codexIncompatibleCatalog('sonnet'));
+      const startPersonalRun = vi.spyOn(cuemeshClient, 'startPersonalRun');
+      vi.spyOn(useWorkbenchStore.getState(), 'refreshTraceLogs').mockResolvedValue();
+      const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+      useWorkbenchStore.setState({
+        activeThreadId: 'personal_voxy-lead',
+        activeAgentId: 'voxy-lead',
+        composerText: 'should be blocked',
+        threads: [
+          makeThread({
+            id: 'personal_voxy-lead',
+            cuemeshSessionId: 'personal_voxy-lead',
+            agentId: 'voxy-lead',
+          }),
+        ],
+        runtimeConfig: { backend: 'claude-code' } as never,
+        cuemeshRuntimes: [
+          {
+            agent_id: 'voxy-lead',
+            entrypoints: {
+              acp: { available: true, configured: true, protocol: 'claude-cli' },
+            },
+          },
+        ],
+        modelCatalog: {
+          ...publishedCatalog('sonnet'),
+          models: [
+            { value: 'sonnet', label: 'Sonnet' },
+            { value: 'gpt-6.1-codex', label: 'GPT-6.1 Codex' },
+          ],
+          preferenceScope: {
+            userId: 'local',
+            endpoint: 'http://127.0.0.1:7474',
+            backend: 'claude-code',
+            agentId: 'voxy-lead',
+            sessionId: 'personal_voxy-lead',
+          },
+        },
+      });
+
+      const switching = useWorkbenchStore.getState().switchAgentBackend('codex');
+      await vi.advanceTimersByTimeAsync(400);
+      await switching;
+
+      expect(useWorkbenchStore.getState().cuemeshRuntimes[0].entrypoints?.acp?.protocol).toBe(
+        'codex-app-server',
+      );
+      await useWorkbenchStore.getState().selectThread('personal_voxy-lead');
+      expect(discover).toHaveBeenLastCalledWith('voxy-lead', 'personal_voxy-lead', 'codex');
+
+      // Even if a stale sonnet catalog leaks back in, codex runtime protocol must block dispatch.
+      useWorkbenchStore.setState({
+        modelCatalog: codexIncompatibleCatalog('sonnet'),
+        composerText: 'should be blocked',
+      });
+      await useWorkbenchStore.getState().sendPrompt();
+      expect(startPersonalRun).not.toHaveBeenCalled();
+      expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears stale voxy-lead runtime protocols when listRuntimes fails after switching backend', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('window', { setTimeout, clearTimeout });
+    try {
+      const priorInventory = { probes: [], installed: ['codex'], pending: false };
+      vi.spyOn(cuemeshClient, 'updateRuntimeConfig').mockResolvedValue({
+        backend: 'codex',
+      } as never);
+      vi.spyOn(cuemeshClient, 'listAgents').mockResolvedValue([]);
+      vi.spyOn(cuemeshClient, 'listRuntimes').mockRejectedValue(new Error('runtimes offline'));
+      vi.spyOn(cuemeshClient, 'discoverModelCatalog').mockResolvedValue(
+        codexIncompatibleCatalog('sonnet'),
+      );
+      const startPersonalRun = vi.spyOn(cuemeshClient, 'startPersonalRun');
+      vi.spyOn(useWorkbenchStore.getState(), 'refreshTraceLogs').mockResolvedValue();
+      const toast = vi.spyOn(useWorkbenchStore.getState(), 'showToast').mockImplementation(() => {});
+      useWorkbenchStore.setState({
+        activeThreadId: 'personal_voxy-lead',
+        activeAgentId: 'voxy-lead',
+        composerText: 'blocked after fallback',
+        threads: [
+          makeThread({
+            id: 'personal_voxy-lead',
+            cuemeshSessionId: 'personal_voxy-lead',
+            agentId: 'voxy-lead',
+          }),
+        ],
+        assistantInventory: priorInventory,
+        runtimeConfig: { backend: 'claude-code' } as never,
+        cuemeshRuntimes: [
+          {
+            agent_id: 'voxy-lead',
+            entrypoints: {
+              acp: { available: true, configured: true, protocol: 'claude-cli' },
+              model: { available: true, configured: true, protocol: 'claude-cli' },
+            },
+          },
+          {
+            agent_id: 'other-claude',
+            entrypoints: {
+              acp: { available: true, configured: true, protocol: 'claude-cli' },
+            },
+          },
+        ],
+      });
+
+      const switching = useWorkbenchStore.getState().switchAgentBackend('codex');
+      await vi.advanceTimersByTimeAsync(400);
+      await switching;
+
+      const runtimes = useWorkbenchStore.getState().cuemeshRuntimes;
+      expect(runtimes[0].entrypoints?.acp?.protocol).toBeUndefined();
+      expect(runtimes[0].entrypoints?.model?.protocol).toBeUndefined();
+      expect(runtimes[1].entrypoints?.acp?.protocol).toBe('claude-cli');
+      expect(useWorkbenchStore.getState().assistantInventory).toEqual(priorInventory);
+
+      useWorkbenchStore.setState({
+        modelCatalog: codexIncompatibleCatalog('sonnet'),
+        composerText: 'blocked after fallback',
+      });
+      await useWorkbenchStore.getState().sendPrompt();
+      expect(startPersonalRun).not.toHaveBeenCalled();
+      expect(toast).toHaveBeenCalledWith(i18n.t('composer.modelBackendMismatch'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

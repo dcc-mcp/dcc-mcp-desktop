@@ -262,6 +262,48 @@ describe('CueMeshClient model catalog recovery', () => {
     expect(discoverHostModelsNative).not.toHaveBeenCalled();
   });
 
+  it('infers claude-code backend when pure Anthropic options include default', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    mockFetch.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/agents/voxy-lead/run-options')) {
+        return jsonResponse({
+          models: ['default', 'claude-sonnet-4-6', 'sonnet'],
+          efforts: ['medium', 'high'],
+          tiers: ['standard'],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch);
+
+    const catalog = await client.discoverModelCatalog(
+      'voxy-lead', 'personal_voxy-lead', 'codex',
+    );
+
+    expect(catalog.preferenceScope?.backend).toBe('claude-code');
+  });
+
+  it('keeps codex backend when options only contain default', async () => {
+    const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
+    mockFetch.mockImplementation((async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/v1/agents/voxy-lead/run-options')) {
+        return jsonResponse({
+          models: ['default'],
+          efforts: ['medium'],
+          tiers: ['standard'],
+        });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    }) as typeof fetch);
+
+    const catalog = await client.discoverModelCatalog(
+      'voxy-lead', 'personal_voxy-lead', 'codex',
+    );
+
+    expect(catalog.preferenceScope?.backend).toBe('codex');
+  });
+
   it('filters stale sonnet preference and profile model on a confirmed Codex catalog', async () => {
     const client = new CueMeshClient('http://127.0.0.1:7474', 'http://127.0.0.1:7474');
     // Stale legacy key shared across backends plus a stale agent profile model.

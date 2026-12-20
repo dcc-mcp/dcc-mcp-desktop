@@ -966,18 +966,19 @@ export class CueMeshClient {
             ? 'claude-code'
             : undefined);
       const modelValues = catalog.models.map((entry) => entry.value);
+      const nonDefaultModels = modelValues.filter((value) => value !== 'default');
       const hasCodexCompatibleModel =
         inferredBackend?.trim().toLowerCase() === 'codex' &&
-        modelValues.some(
-          (value) => value !== 'default' && !isIncompatibleModelBackendPair(value, inferredBackend),
+        nonDefaultModels.some(
+          (value) => !isIncompatibleModelBackendPair(value, inferredBackend),
         );
       // A Claude-CLI runtime can still expose exclusively Anthropic options while a stale
       // `codex` backend override is passed in; avoid tagging its scope as `codex`.
       const effectiveBackend =
         inferredBackend?.trim().toLowerCase() === 'codex' &&
         !hasCodexCompatibleModel &&
-        modelValues.length > 0 &&
-        modelValues.every((value) => isIncompatibleModelBackendPair(value, inferredBackend))
+        nonDefaultModels.length > 0 &&
+        nonDefaultModels.every((value) => isIncompatibleModelBackendPair(value, inferredBackend))
           ? 'claude-code'
           : inferredBackend;
       const scope = preferenceScope && { ...preferenceScope, backend: effectiveBackend };

@@ -2006,6 +2006,26 @@ function wrapperBackendOverride(
   return resolved === 'codex' || resolved === 'claude-code' ? resolved : undefined;
 }
 
+function clearStaleWrapperProtocols(
+  runtimes: CueMeshRuntimeEntry[],
+  agentId: string,
+): CueMeshRuntimeEntry[] {
+  return runtimes.map((row) => {
+    if (row.agent_id !== agentId || !row.entrypoints) return row;
+    const entrypoints = { ...row.entrypoints };
+    let changed = false;
+    for (const key of ['acp', 'model'] as const) {
+      const entry = entrypoints[key];
+      if (entry?.protocol) {
+        const { protocol: _stale, ...rest } = entry;
+        entrypoints[key] = rest;
+        changed = true;
+      }
+    }
+    return changed ? { ...row, entrypoints } : row;
+  });
+}
+
 function isThreadModelBackendIncompatible(
   state: WorkbenchState,
   thread?: WorkbenchThread,
@@ -7547,8 +7567,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       await new Promise((resolve) => window.setTimeout(resolve, 380));
       const backendCatalogRequestId = get().modelCatalogRequestId + 1;
       set({ modelCatalogRequestId: backendCatalogRequestId });
-      const [agents, catalog] = await Promise.all([
+      const [agents, runtimeData, catalog] = await Promise.all([
         cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
+        cuemeshClient.listRuntimes(true).catch(() => null),
         cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', backend),
       ]);
       const revalidatedModel = isIncompatibleModelBackendPair(catalog.currentModel, backend)
@@ -7569,6 +7590,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
       set({
         cuemeshAgents: agents,
+        ...(runtimeData
+          ? {
+              cuemeshRuntimes: runtimeData.runtimes,
+              assistantInventory: runtimeData.inventory,
+            }
+          : {
+              cuemeshRuntimes: clearStaleWrapperProtocols(get().cuemeshRuntimes, 'voxy-lead'),
+            }),
         modelCatalog: isLatestCatalogRequest ? revalidatedCatalog : get().modelCatalog,
       });
       await get().refreshTraceLogs(get().traceLogCategory);
