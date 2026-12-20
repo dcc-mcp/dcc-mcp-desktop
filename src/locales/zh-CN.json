@@ -23,10 +23,30 @@
     "rejected": "未收到操作确认。",
     "pending": "等待任务确认…",
     "owners": { "agent": "助手控制中", "paused": "助手已暂停", "human": "你已接手" },
-    "states": { "connecting": "连接中", "ready": "已就绪", "building": "构建中", "verified": "结果已验证", "running": "运行中", "failed": "失败" },
+    "states": {
+      "connecting": "连接中",
+      "ready": "已就绪",
+      "opening": "打开中",
+      "listening": "聆听中",
+      "upload": "上传中",
+      "whisper": "转写中",
+      "planning": "规划中",
+      "preview": "预览中",
+      "dispatch": "派发中",
+      "building": "构建中",
+      "verified": "结果已验证",
+      "cancelled": "已取消",
+      "running": "运行中",
+      "failed": "失败",
+      "clarify": "待澄清"
+    },
     "actions": { "pause": "暂停", "take": "接手", "resume": "交还助手", "front": "正面", "side": "侧面", "perspective": "透视" }
   },
-  "screen": { "tabTitle": "屏幕" },
+  "screen": {
+    "tabTitle": "屏幕",
+    "sourceLabel": "来源 · {{source}}",
+    "sources": { "virtual": "虚拟屏", "local": "本地", "remote": "远程" }
+  },
   "cueMeshArtifacts": {
     "title": "CueMesh 制品（MCP）",
     "description": "复制当前 CueMesh 配置，用于发布和查看 Magpie 兼容制品。这里不检查 Magpie 管理端或登录状态。",

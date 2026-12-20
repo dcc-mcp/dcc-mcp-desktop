@@ -558,6 +558,7 @@ async function run() {
       const opened = await evalJs(`(() => {
         const btn =
           document.querySelector('[data-testid="rail-open-dcc-viewport"]') ||
+          document.querySelector('[data-testid="right-pane-open-screen"]') ||
           document.querySelector('[data-testid="right-pane-open-live-viewport"]') ||
           [...document.querySelectorAll('button')].find((b) =>
             /实时 DCC 视口|DCC 实时视口|Live 视口|Live Viewport/i.test([b.getAttribute('aria-label'), b.getAttribute('title'), b.textContent].filter(Boolean).join(' '))

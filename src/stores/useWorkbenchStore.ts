@@ -1379,7 +1379,12 @@ export interface WorkbenchState {
     title?: string,
     mediaKind?: 'image' | 'video',
   ) => void;
-  openDccLiveViewportTab: (dccApp: string, title?: string, pid?: number) => void;
+  openDccLiveViewportTab: (
+    dccApp: string,
+    title?: string,
+    pid?: number,
+    options?: { autoFollow?: boolean },
+  ) => void;
   openPrivateDisplayTab: () => void;
   setAutoFollowDccViewport: (enabled: boolean) => void;
   snapLocalDccWindow: (
@@ -1934,6 +1939,10 @@ function isScreenTabId(id: string): boolean {
 function canonicalizeScreenTabs(tabs: RightTab[], next: RightTab): RightTab[] {
   const existing = tabs.find((tab) => isScreenTabId(tab.id));
   const canonical = { ...(existing ?? {}), ...next, id: 'tab-screen' } as RightTab;
+  if (next.monitorSource === 'virtual') {
+    delete canonical.dccApp;
+    delete canonical.dccPid;
+  }
   return [...tabs.filter((tab) => !isScreenTabId(tab.id)), canonical];
 }
 
@@ -4720,6 +4729,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           primaryMentionedDcc.dccApp,
           `${primaryMentionedDcc.name} 实时视口`,
           targetPid,
+          { autoFollow: true },
         );
       }
 
@@ -4919,6 +4929,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                     dccHit,
                     inst ? `${inst.name} 实时视口` : `${dccHit.toUpperCase()} 实时视口`,
                     pidMatch ? Number(pidMatch[1]) : undefined,
+                    { autoFollow: true },
                   );
                   break;
                 }
@@ -5832,7 +5843,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   setAutoFollowDccViewport: (enabled) => set({ autoFollowDccViewport: enabled }),
 
-  openDccLiveViewportTab: (dccApp, title, pid) => {
+  openDccLiveViewportTab: (dccApp, title, pid, options) => {
     const cleanDcc = dccApp.trim().toLowerCase().replace(/^dcc-target:/, '') || 'maya';
     const tabId = 'tab-screen';
     const resolvedPid =
@@ -5845,6 +5856,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           })();
     const displayTitle = title?.trim() || i18n.t('screen.tabTitle', { defaultValue: '屏幕' });
     set((s) => {
+      if (options?.autoFollow) {
+        const currentScreen = s.rightTabs.find((tab) => isScreenTabId(tab.id));
+        if (currentScreen?.monitorSource === 'virtual') {
+          return s;
+        }
+      }
       const tab: RightTab = {
         id: tabId,
         fav: '◈',
@@ -5871,6 +5888,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       favBg: 'var(--dcc-card)',
       title: i18n.t('screen.tabTitle', { defaultValue: '屏幕' }),
       kind: 'dcc-viewport',
+      dccApp: undefined,
+      dccPid: undefined,
       monitorSource: 'virtual',
     };
     set((s) => ({

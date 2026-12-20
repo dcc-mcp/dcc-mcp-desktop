@@ -1038,7 +1038,7 @@ export default function MainWorkbench() {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void privateDisplay.showcaseEnabled().then((showcase) => {
+      void privateDisplay.showcaseEnabled().catch(() => false).then((showcase) => {
         if (showcase) {
           useWorkbenchStore.getState().openPrivateDisplayTab();
           return;
@@ -1055,7 +1055,7 @@ export default function MainWorkbench() {
           isTauriDesktop: isTauriRuntime(),
           updateModalOpen,
         });
-      }).catch(() => undefined);
+      });
     }, 220);
     return () => window.clearTimeout(timer);
   }, [host.isEmbeddedDcc, isMobileHttpLayout]);

@@ -61,7 +61,9 @@ export const DISPLAY_TTL_MS = 3500;
 export const privateDisplay = {
   showcaseEnabled: () => x11Showcase
     ? Promise.resolve(true)
-    : invoke<boolean>('private_display_showcase'),
+    : (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+        ? invoke<boolean>('private_display_showcase').catch(() => false)
+        : Promise.resolve(false)),
   scopes: () => privateDisplayCall<DisplayScope[]>('private_display_scopes', {}, '/scopes'),
   list: (scope: DisplayScope) => privateDisplayCall<DisplayInfo[]>(
     'private_display_list', { scope }, '/list',
@@ -71,6 +73,12 @@ export const privateDisplay = {
   control: (scope: DisplayScope, instance: string, epoch: number, action: DisplayCommand) =>
     privateDisplayCall<string>('private_display_control', { scope, instance, epoch, action }, '/control'),
 };
+
+export function resolveIsolatedMonitorScope(search: string): DisplayScope | null {
+  const session = new URLSearchParams(search).get('session') ?? '';
+  if (!/^[a-f0-9]{32}$/.test(session)) return null;
+  return { account: 'local', workspace: 'isolated', session };
+}
 
 export function sameBinding(a: DisplayInfo, b: DisplayInfo): boolean {
   return a.version === 1 && b.version === 1 && a.provider === 'dcc-cua' && a.provider === b.provider &&

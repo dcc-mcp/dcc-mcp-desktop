@@ -227,7 +227,7 @@ export function detectPlatformCapabilities(viewportWidth?: number): PlatformCapa
   };
 }
 
-export type WorkbenchEntrySurface = 'pet' | 'personal' | 'gateway';
+export type WorkbenchEntrySurface = 'pet' | 'monitor' | 'personal' | 'gateway';
 export type SavedWorkbenchMode = 'personal' | 'gateway';
 
 const WORKBENCH_MODE_STORAGE_KEY = 'dcc_buddy_workbench_mode_v2';
@@ -260,6 +260,9 @@ export function resolveWorkbenchEntrySurface(options?: {
   const qs = new URLSearchParams(search);
   if (qs.get('window') === 'pet') {
     return 'pet';
+  }
+  if (qs.get('window') === 'monitor') {
+    return 'monitor';
   }
   const explicitWorkbench = (qs.get('workbench') || '').trim().toLowerCase();
   if (explicitWorkbench === 'gateway') {

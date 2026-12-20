@@ -29,7 +29,7 @@ const CLOCK_SKEW_MS: u64 = 1_000;
 const UNAVAILABLE: &str = "unavailable";
 type Mac256 = Hmac<Sha256>;
 
-#[derive(Clone, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Scope {
     account: String,
@@ -649,36 +649,37 @@ impl Monitor {
         )
     }
 
-    fn scopes(&mut self) -> Option<Vec<Scope>> {
-        let directory = self.directory()?;
-        let expected: Scope = serde_json::from_str(&std::env::var(SCOPE_ENV).ok()?).ok()?;
+    fn scopes_for(&mut self, expected: &Scope) -> Option<Vec<Scope>> {
         if !expected.valid() {
             return None;
         }
-        let file: GrantFile = read_json(&directory.path.join("grants.json"))?;
-        if file.version != 1 {
-            return None;
-        }
-        let now = now_ms()?;
-        let mut scopes = Vec::new();
-        for grant in file.grants {
-            if grant.scope != expected {
-                continue;
-            }
-            if !grant.live(&grant.scope, now) {
-                continue;
-            }
+        let directory = self.directory()?;
+        let grants = directory.grants(expected)?;
+        let mut visible = Vec::new();
+        for grant in grants {
             let Some((folder, _pin)) = directory.channel(&grant) else {
                 continue;
             };
-            if self.read(&grant, &folder, None).is_none() {
-                continue;
-            }
-            if !scopes.iter().any(|scope: &Scope| scope == &grant.scope) {
-                scopes.push(grant.scope);
+            if let Some(frame) = self.read(&grant, &folder, None) {
+                visible.push((grant, frame.info));
             }
         }
-        Some(scopes)
+        // Recheck revocation and freshness after reading frames.
+        let current = directory.grants(expected)?;
+        let now = now_ms()?;
+        let live = visible
+            .into_iter()
+            .any(|(grant, info)| current.contains(&grant) && fresh(info.frame.sent_ms, now));
+        Some(if live {
+            vec![expected.clone()]
+        } else {
+            Vec::new()
+        })
+    }
+
+    fn scopes(&mut self) -> Option<Vec<Scope>> {
+        let expected: Scope = serde_json::from_str(&std::env::var(SCOPE_ENV).ok()?).ok()?;
+        self.scopes_for(&expected)
     }
 
     fn frame(&mut self, scope: &Scope, instance: &str, after: u64) -> Option<DisplayFrame> {
@@ -842,9 +843,16 @@ pub(super) async fn private_display_scopes(
     .ok_or(UNAVAILABLE)
 }
 
+fn showcase_enabled(has_grants: bool, has_scope: bool) -> bool {
+    has_grants && has_scope
+}
+
 #[tauri::command]
 pub(super) fn private_display_showcase() -> bool {
-    std::env::var_os(GRANTS_ENV).is_some() && std::env::var_os(SCOPE_ENV).is_some()
+    showcase_enabled(
+        std::env::var_os(GRANTS_ENV).is_some(),
+        std::env::var_os(SCOPE_ENV).is_some(),
+    )
 }
 
 #[tauri::command]

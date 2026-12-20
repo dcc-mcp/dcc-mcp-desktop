@@ -830,3 +830,38 @@ fn symlinks_in_the_path_or_at_either_endpoint_cannot_redirect_reads_or_writes() 
     assert_eq!(fs::read(alias).unwrap(), b"sentinel");
     assert!(f.control().is_symlink());
 }
+
+#[test]
+fn scopes_for_reuses_grant_checks_and_excludes_duplicate_instances() {
+    let f = Fixture::new();
+    let mut monitor = f.monitor();
+    assert_eq!(monitor.scopes_for(&scope()), Some(vec![scope()]));
+
+    let wrong = Scope {
+        account: "account-B".into(),
+        workspace: "workspace-A".into(),
+        session: "session-A".into(),
+    };
+    assert_eq!(monitor.scopes_for(&wrong), Some(Vec::new()));
+
+    let invalid = Scope {
+        account: "   ".into(),
+        workspace: "workspace-A".into(),
+        session: "session-A".into(),
+    };
+    assert!(monitor.scopes_for(&invalid).is_none());
+
+    // Duplicate instance entries must be rejected just like Directory::grants.
+    let mut duplicate = f.grant.clone();
+    duplicate["scope"] = serde_json::to_value(wrong).unwrap();
+    f.grants(json!([f.grant, duplicate]));
+    assert_eq!(monitor.scopes_for(&scope()), Some(Vec::new()));
+}
+
+#[test]
+fn showcase_enabled_requires_both_grants_and_scope_flags() {
+    assert!(!showcase_enabled(false, false));
+    assert!(!showcase_enabled(true, false));
+    assert!(!showcase_enabled(false, true));
+    assert!(showcase_enabled(true, true));
+}

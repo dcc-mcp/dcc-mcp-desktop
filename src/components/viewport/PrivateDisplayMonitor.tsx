@@ -15,6 +15,7 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
   const { t } = useTranslation();
   const [frame, setFrame] = useState<DisplayFrame | null>(null);
   const [pending, setPending] = useState<string>();
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const [warning, setWarning] = useState(false);
   const busy = useRef(false);
   const visible = useRef(true);
@@ -71,20 +72,27 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
     if (frame?.ack === pending) {
       busy.current = false;
       setPending(undefined);
+      setUnconfirmed(false);
       setWarning(false);
-      return;
     }
+  }, [pending, frame?.ack]);
+
+  useEffect(() => {
+    if (!pending || pending === 'sending') return;
+    // Retain the published request ID after timeout so the viewer never
+    // unlocks a duplicate click that could bypass receiver idempotency.
     const id = setTimeout(() => {
-      busy.current = false;
-      setPending(undefined);
+      setUnconfirmed(true);
       setWarning(true);
     }, DISPLAY_TTL_MS);
     return () => clearTimeout(id);
-  }, [pending, frame?.ack]);
+  }, [pending]);
 
   async function act(action: DisplayCommand) {
     if (busy.current || !visible.current || !frame || !availableActions(frame).includes(action)) return;
     busy.current = true;
+    setUnconfirmed(false);
+    setWarning(false);
     setPending('sending');
     try {
       const id = await privateDisplay.control(scope, frame.instance, frame.epoch, action);
@@ -92,6 +100,7 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
     } catch {
       busy.current = false;
       setPending(undefined);
+      setUnconfirmed(false);
       setWarning(true);
     }
   }
@@ -137,7 +146,7 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
           {!availableActions(frame).length && <span className="text-[11px] text-[var(--dcc-muted)]">{t('displayMonitor.readOnly')}</span>}
         </div>
         {(warning || pending) && <p role="status" className="mt-1 text-[11px] text-[var(--dcc-secondary)]">
-          {t(pending ? 'displayMonitor.pending' : 'displayMonitor.rejected')}
+          {t(pending && !unconfirmed ? 'displayMonitor.pending' : 'displayMonitor.rejected')}
         </p>}
       </div>
     </>

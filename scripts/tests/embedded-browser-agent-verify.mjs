@@ -450,7 +450,7 @@ async function main() {
 
     // Open Live DCC Viewport tab
     await cdp.evalJs(`(() => {
-      const btn = document.querySelector('[data-testid="right-pane-open-live-viewport"]') || document.querySelector('[data-testid="rail-open-dcc-viewport"]');
+      const btn = document.querySelector('[data-testid="right-pane-open-screen"]') || document.querySelector('[data-testid="right-pane-open-live-viewport"]') || document.querySelector('[data-testid="rail-open-dcc-viewport"]');
       if (btn) btn.click();
     })()`);
     await wait(800);
