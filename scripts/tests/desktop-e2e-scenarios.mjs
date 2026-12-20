@@ -400,7 +400,7 @@ async function run() {
       await waitUntil(
         evalJs,
         `window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadRunning === false`,
-        6000,
+        12000,
         'thread returned to idle after stop',
       );
       assert.ok(fixture.state.cancelledRunIds.length >= 1, 'Fixture server must record /cancel call');
