@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { buddyName } from '../lib/buddyIdentity';
+import { publicBotBindings } from '../lib/botBindingView.mjs';
 import type { SessionImage } from '../lib/conversationMedia';
 import type { PublishedImage } from '../vendor/conversation/images';
 import { assertEventCursor, eventPageLimit } from '../lib/cueMeshCursor';
@@ -1473,28 +1474,33 @@ export class CueMeshClient {
   // ============================================================================
 
   readLocalBotBindings(): BotChannelBinding[] {
+    if (typeof window === 'undefined') return [];
     try {
-      if (typeof window !== 'undefined') {
-        const raw = window.localStorage.getItem('dcc_buddy_bot_bindings_v1');
-        if (raw) {
-          const parsed = JSON.parse(raw) as unknown;
-          if (Array.isArray(parsed)) return parsed as BotChannelBinding[];
-        }
-      }
+      const raw = window.localStorage.getItem('dcc_buddy_bot_bindings_v1');
+      if (raw === null) return [];
+      const rows = publicBotBindings(JSON.parse(raw));
+      if (JSON.stringify(rows) !== raw) this.writeLocalBotBindings(rows);
+      return rows;
     } catch {
-      // Ignore storage errors
+      // An unreadable legacy cache may still contain private settings.
+      this.writeLocalBotBindings([]);
+      return [];
     }
-    return [];
   }
 
-  writeLocalBotBindings(bindings: BotChannelBinding[]): void {
+  writeLocalBotBindings(bindings: BotChannelBinding[]): BotChannelBinding[] {
+    const rows = publicBotBindings(bindings);
+    if (typeof window === 'undefined') return rows;
     try {
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem('dcc_buddy_bot_bindings_v1', JSON.stringify(bindings));
-      }
+      window.localStorage.setItem('dcc_buddy_bot_bindings_v1', JSON.stringify(rows));
     } catch {
-      // Ignore storage quota errors
+      try {
+        window.localStorage.removeItem('dcc_buddy_bot_bindings_v1');
+      } catch {
+        // Storage may be disabled. Never return the unfiltered input.
+      }
     }
+    return rows;
   }
 
   async listBotBindings(nativeBindings?: BotChannelBinding[] | null): Promise<BotChannelBinding[]> {
@@ -1548,10 +1554,6 @@ export class CueMeshClient {
           platform: resolvedPlatform,
           botName: ch.route?.bot_name || ch.id,
           cuemeshChannelId: ch.id,
-          appId: '',
-          webhookUrl: '',
-          secretSign: '',
-          verificationToken: '',
           enabled: Boolean(ch.status?.configured ?? true),
           autoReply: true,
           callbackUrl: `${this.baseUrl}/api/v1/channels/${ch.id}/ingress`,
@@ -1563,10 +1565,7 @@ export class CueMeshClient {
     }
 
     const merged = Array.from(byId.values());
-    if (merged.length > 0) {
-      this.writeLocalBotBindings(merged);
-    }
-    return merged;
+    return merged.length > 0 ? this.writeLocalBotBindings(merged) : [];
   }
 
   async saveBotBinding(
@@ -1575,19 +1574,23 @@ export class CueMeshClient {
     try {
       const resp = await fetch(`${this.studioBridgeUrl}/api/bot-bindings`, {
         method: 'POST',
+        redirect: 'error',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(binding),
       });
       if (resp.ok) {
         const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
         const list = Array.isArray(body.bindings) ? body.bindings : [];
-        this.writeLocalBotBindings(list);
-        return list;
+        return this.writeLocalBotBindings(list);
       }
     } catch {
-      // Fall back to local storage persistence when standalone bridge is absent
+      // Metadata can be kept locally. Credentials require the owning service.
     }
     const existing = this.readLocalBotBindings();
+    const privateFields = ['appId', 'webhookUrl', 'secretSign', 'verificationToken'] as const;
+    if (privateFields.some(key => binding[key] !== undefined && (binding.id || binding[key] !== ''))) {
+      throw new Error('Bot binding service unavailable. Private settings were not saved.');
+    }
     const id = binding.id || `bot_${binding.platform}_${Date.now().toString(36)}`;
     const record: BotChannelBinding = {
       id,
@@ -1595,20 +1598,15 @@ export class CueMeshClient {
       platform: binding.platform,
       botName: binding.botName,
       cuemeshChannelId: binding.cuemeshChannelId ?? null,
-      appId: binding.appId || '',
-      webhookUrl: binding.webhookUrl || '',
-      secretSign: binding.secretSign || '',
-      verificationToken: binding.verificationToken || '',
       enabled: binding.enabled ?? true,
       autoReply: binding.autoReply ?? true,
       callbackUrl: binding.callbackUrl || `${this.baseUrl}/api/v1/channels/${id}/ingress`,
-      lastStatus: binding.webhookUrl ? 'ready' : 'local_only',
+      lastStatus: 'local_only',
     };
     const next = existing.some((b) => b.id === id)
       ? existing.map((b) => (b.id === id ? record : b))
       : [...existing, record];
-    this.writeLocalBotBindings(next);
-    return next;
+    return this.writeLocalBotBindings(next);
   }
 
   async deleteBotBinding(bindingId: string): Promise<BotChannelBinding[]> {
@@ -1620,15 +1618,13 @@ export class CueMeshClient {
       if (resp.ok) {
         const body = (await resp.json()) as { bindings?: BotChannelBinding[] };
         const list = Array.isArray(body.bindings) ? body.bindings : [];
-        this.writeLocalBotBindings(list);
-        return list;
+        return this.writeLocalBotBindings(list);
       }
     } catch {
       // Fall back to local persistence
     }
     const next = this.readLocalBotBindings().filter((b) => b.id !== bindingId);
-    this.writeLocalBotBindings(next);
-    return next;
+    return this.writeLocalBotBindings(next);
   }
 
   async dispatchFeedDigestViaCueMeshChannels(
@@ -1662,7 +1658,7 @@ export class CueMeshClient {
           transport: 'cuemesh-channel',
           error: resp.ok ? null : `HTTP ${resp.status}`,
         });
-      } catch (err) {
+      } catch {
         results.push({
           bindingId: binding.id,
           botName: binding.botName,
@@ -1670,7 +1666,7 @@ export class CueMeshClient {
           delivered: false,
           httpStatus: null,
           transport: 'cuemesh-channel',
-          error: err instanceof Error ? err.message : String(err),
+          error: 'CueMesh channel request failed',
         });
       }
     }
