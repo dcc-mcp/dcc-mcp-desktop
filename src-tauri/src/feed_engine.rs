@@ -1392,13 +1392,13 @@ pub fn upsert_bot_binding_local(payload: &Value) -> Result<Vec<BotChannelBinding
 }
 
 fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
-    let platform = normalize_platform(
+    let requested_platform = normalize_platform(
         payload
             .get("platform")
             .and_then(Value::as_str)
             .unwrap_or("feishu"),
     );
-    let agent_id = payload
+    let requested_agent_id = payload
         .get("agentId")
         .and_then(Value::as_str)
         .map(str::trim)
@@ -1411,7 +1411,12 @@ fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string)
-        .unwrap_or_else(|| format!("{agent_id} · {}", platform.to_uppercase()));
+        .unwrap_or_else(|| {
+            format!(
+                "{requested_agent_id} · {}",
+                requested_platform.to_uppercase()
+            )
+        });
     let id = payload
         .get("id")
         .and_then(Value::as_str)
@@ -1421,12 +1426,34 @@ fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
         .unwrap_or_else(|| {
             format!(
                 "bot_{}_{}",
-                platform,
+                requested_platform,
                 &Uuid::new_v4().simple().to_string()[..8]
             )
         });
 
     let existing = list.iter().find(|b| b.id == id).cloned();
+    let platform = payload
+        .get("platform")
+        .and_then(Value::as_str)
+        .map(normalize_platform)
+        .or_else(|| existing.as_ref().map(|row| row.platform.clone()))
+        .unwrap_or(requested_platform);
+    let agent_id = payload
+        .get("agentId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| existing.as_ref().map(|row| row.agent_id.clone()))
+        .unwrap_or(requested_agent_id);
+    let bot_name = payload
+        .get("botName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| existing.as_ref().map(|row| row.bot_name.clone()))
+        .unwrap_or_else(|| format!("{agent_id} · {}", platform.to_uppercase()));
     let webhook_url = payload
         .get("webhookUrl")
         .and_then(Value::as_str)
@@ -2507,31 +2534,32 @@ mod tests {
             assert_eq!(report.results.len(), 4);
             assert!(report.results.iter().all(|r| r.delivered));
 
-            let logs = received.lock().unwrap();
-            assert_eq!(logs.len(), 4);
-            // Verify platform-specific envelopes & signatures
-            let wecom = logs.iter().find(|(k, _, _)| k == "wecom").unwrap();
-            assert_eq!(
-                wecom.2.get("msgtype").and_then(Value::as_str),
-                Some("markdown")
-            );
-            let wechat = logs.iter().find(|(k, _, _)| k == "wechat").unwrap();
-            assert!(wechat
-                .2
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap()
-                .contains("DCC-MCP v0.2"));
-            let feishu = logs.iter().find(|(k, _, _)| k == "feishu").unwrap();
-            assert_eq!(
-                feishu.2.get("msg_type").and_then(Value::as_str),
-                Some("interactive")
-            );
-            assert!(feishu.2.get("sign").and_then(Value::as_str).is_some());
-            let ding = logs.iter().find(|(k, _, _)| k == "dingtalk").unwrap();
-            assert!(ding.1.contains_key("sign") && ding.1.contains_key("timestamp"));
+            {
+                let logs = received.lock().unwrap();
+                assert_eq!(logs.len(), 4);
+                // Verify platform-specific envelopes & signatures
+                let wecom = logs.iter().find(|(k, _, _)| k == "wecom").unwrap();
+                assert_eq!(
+                    wecom.2.get("msgtype").and_then(Value::as_str),
+                    Some("markdown")
+                );
+                let wechat = logs.iter().find(|(k, _, _)| k == "wechat").unwrap();
+                assert!(wechat
+                    .2
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap()
+                    .contains("DCC-MCP v0.2"));
+                let feishu = logs.iter().find(|(k, _, _)| k == "feishu").unwrap();
+                assert_eq!(
+                    feishu.2.get("msg_type").and_then(Value::as_str),
+                    Some("interactive")
+                );
+                assert!(feishu.2.get("sign").and_then(Value::as_str).is_some());
+                let ding = logs.iter().find(|(k, _, _)| k == "dingtalk").unwrap();
+                assert!(ding.1.contains_key("sign") && ding.1.contains_key("timestamp"));
+            }
 
-            drop(logs);
             server.abort();
             verify_binding_edits_during_delivery(&items).await;
         });
