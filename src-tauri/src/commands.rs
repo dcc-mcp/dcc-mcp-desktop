@@ -512,9 +512,30 @@ pub async fn list_agent_skills() -> Result<Vec<agent_workspace::AgentSkill>, Str
 #[tauri::command]
 pub async fn run_agent_prompt(
     state: State<'_, Arc<AgentSessionManager>>,
+    app: AppHandle<Wry>,
     request: AgentChatRequest,
 ) -> Result<agent_workspace::AgentChatResponse, String> {
-    agent_workspace::run_prompt(Arc::clone(state.inner()), request).await
+    agent_workspace::run_prompt(Arc::clone(state.inner()), app, request).await
+}
+
+#[tauri::command]
+pub fn respond_agent_permission(
+    state: State<'_, Arc<AgentSessionManager>>,
+    request_id: String,
+    decision: agent_workspace::AcpPermissionDecision,
+) -> Result<(), String> {
+    state.respond_permission(&request_id, decision)
+}
+
+#[tauri::command]
+pub async fn cancel_agent_prompt(
+    state: State<'_, Arc<AgentSessionManager>>,
+    profile_id: String,
+) -> Result<bool, String> {
+    let manager = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || manager.cancel_turn(&profile_id))
+        .await
+        .map_err(|error| format!("agent cancel task failed to join: {error}"))?
 }
 
 #[tauri::command]
