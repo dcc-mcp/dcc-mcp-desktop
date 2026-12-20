@@ -1208,7 +1208,7 @@ export default function MainWorkbench() {
           ) : mobileTab === 'feed' ? (
             <FeedView />
           ) : mobileTab === 'settings' ? (
-            <RailSecondaryView />
+            <RailSecondaryView onReturnToChat={returnToChat} />
           ) : railView === 'work' ? (
             <WorkTrackersAndInboxView />
           ) : railView === 'files' ? (

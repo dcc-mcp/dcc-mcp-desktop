@@ -316,7 +316,7 @@ const VALID_TAB_IDS = new Set<string>([...ALL_NAV_ITEMS.map((i) => i.id), 'check
  * - Left categorized navigation sidebar with instant keyword search & distinct active pill.
  * - Right clean detail canvas displaying only the active settings section.
  */
-export function CodexSettingsWorkspace() {
+export function CodexSettingsWorkspace({ onReturnToChat }: { onReturnToChat?: () => void }) {
   const { t } = useTranslation();
   const {
     skin,
@@ -404,15 +404,15 @@ export function CodexSettingsWorkspace() {
       className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-[var(--dcc-canvas)]"
     >
       {/* Left Categorized Navigation Column (matches Codex desktop settings rail) */}
-      <aside className="flex w-[232px] shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none">
-        <div className="space-y-2.5 px-3 pb-2.5 pt-4">
+      <aside className="dcc-settings-rail flex w-[232px] shrink-0 flex-col border-r border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] select-none">
+        <div className="dcc-settings-tools space-y-2.5 px-3 pb-2.5 pt-4">
           <div className="flex items-center justify-between gap-2 px-1">
             <div className="text-[14px] font-semibold tracking-[-0.015em] text-[var(--dcc-text)]">
               {t('views.settingsTitle')}
             </div>
             <button
               type="button"
-              onClick={() => setRailView('home')}
+              onClick={onReturnToChat ?? (() => setRailView('home'))}
               title="返回对话"
               className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] px-2 text-[11px] text-[var(--dcc-muted)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
             >
@@ -450,7 +450,7 @@ export function CodexSettingsWorkspace() {
           aria-label="Settings sections"
         >
           {filteredGroups.map((group) => (
-            <div key={group.id} className="space-y-0.5">
+            <div key={group.id} className="dcc-settings-group space-y-0.5">
               <div className="px-2.5 pb-1 text-[10.5px] font-medium text-[var(--dcc-muted)]">
                 {group.title}
               </div>
