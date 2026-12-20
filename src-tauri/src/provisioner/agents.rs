@@ -236,13 +236,17 @@ impl AgentCandidate {
     }
 
     fn detect(&self) -> DetectedAgent {
-        let executable_path = self.command.and_then(find_command);
+        let (executable_path, blocked) = self.command.map(discover_command).unwrap_or_default();
         let paths = self
             .config_paths
             .iter()
             .map(|relative| home_config_path(relative))
             .collect::<Vec<_>>();
-        self.detect_with(executable_path, paths, agent_config_path(self.id).ok())
+        let mut result = self.detect_with(executable_path, paths, agent_config_path(self.id).ok());
+        if blocked {
+            result.detected_from.push("not_executable".to_string());
+        }
+        result
     }
 
     fn detect_with(
@@ -282,10 +286,8 @@ impl AgentCandidate {
             id: self.id.to_string(),
             display_name: self.display_name.to_string(),
             version: if command_installed {
-                executable_path
-                    .as_deref()
-                    .and_then(detect_version)
-                    .unwrap_or_else(|| "detected".to_string())
+                // CueMesh owns runtime and login probes. Never spawn arbitrary PATH entries at boot.
+                "detected".to_string()
             } else if config_installed {
                 "config detected".to_string()
             } else {
@@ -489,58 +491,130 @@ fn config_contains(path: &Path, needle: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn find_command(command: &str) -> Option<PathBuf> {
-    let probe = if cfg!(windows) { "where" } else { "which" };
-    let mut process = std::process::Command::new(probe);
-    process.arg(command);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        process.creation_flags(0x08000000);
-    }
-    let output = process.output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .next()
-        .map(|value| PathBuf::from(value.trim()))
+// Mirror CueMesh's WorkBuddy Code aliases without treating the desktop app as a CLI.
+fn discover_command(command: &str) -> (Option<PathBuf>, bool) {
+    let explicit = (command == "codebuddy")
+        .then(|| env::var_os("WORKBUDDY_CODE_BIN"))
+        .flatten()
+        .map(|s| s.to_string_lossy().trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let paths = env::var_os("PATH").unwrap_or_default();
+    resolve_command(
+        command,
+        explicit.as_deref().map(Path::new),
+        env::split_paths(&paths),
+    )
 }
 
-fn detect_version(path: &Path) -> Option<String> {
-    let mut process = if cfg!(windows)
-        && path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                matches!(extension.to_ascii_lowercase().as_str(), "cmd" | "bat")
-            }) {
-        let mut process = std::process::Command::new("cmd");
-        process.args(["/D", "/C"]).arg(path).arg("--version");
-        process
-    } else {
-        let mut process = std::process::Command::new(path);
-        process.arg("--version");
-        process
+fn resolve_command(
+    command: &str,
+    explicit: Option<&Path>,
+    paths: impl Iterator<Item = PathBuf>,
+) -> (Option<PathBuf>, bool) {
+    let mut blocked = false;
+    let roots: Vec<_> = paths.filter(|p| p.is_absolute()).collect();
+    let names = match explicit {
+        Some(path) if path.is_absolute() => vec![path.to_path_buf()],
+        Some(path)
+            if matches!(
+                path.components().next(),
+                Some(std::path::Component::Normal(_))
+            ) && path.components().count() == 1 =>
+        {
+            vec![path.to_path_buf()]
+        }
+        Some(_) => return (None, true),
+        None if command == "codebuddy" => ["codebuddy", "workbuddy-code", "codebuddy-code"]
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
+        None => vec![PathBuf::from(command)],
     };
+    for name in names {
+        let bases = if name.is_absolute() {
+            vec![name]
+        } else {
+            roots.iter().map(|dir| dir.join(&name)).collect()
+        };
+        for base in bases {
+            let files = if cfg!(windows) && base.extension().is_none() {
+                ["exe", "cmd", "bat", "com"]
+                    .map(|ext| base.with_extension(ext))
+                    .to_vec()
+            } else {
+                vec![base]
+            };
+            for path in files {
+                let Ok(meta) = path.metadata() else { continue };
+                if is_executable(&path, &meta) {
+                    return (Some(path), false);
+                }
+                blocked = true;
+            }
+        }
+    }
+    (None, blocked)
+}
+
+fn is_executable(_path: &Path, meta: &fs::Metadata) -> bool {
+    if !meta.is_file() || meta.len() == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        process.creation_flags(0x08000000);
+        _path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "exe" | "cmd" | "bat" | "com"
+                )
+            })
     }
-    match process.output() {
-        Ok(output) if output.status.success() => {
-            let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            (!text.is_empty()).then_some(text)
-        }
-        _ => None,
-    }
+    #[cfg(not(any(unix, windows)))]
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbuddy_aliases_are_metadata_only_and_never_override_an_explicit_path() {
+        let root = env::temp_dir().join(format!("dcc-buddy-path-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let resolve = |explicit| resolve_command("codebuddy", explicit, [root.clone()].into_iter());
+        assert_eq!(resolve(None), (None, false));
+        for invalid in [".", "..", "relative/command"] {
+            assert_eq!(resolve(Some(Path::new(invalid))), (None, true));
+        }
+        for name in ["workbuddy-code", "codebuddy-code", "codebuddy"] {
+            let path = if cfg!(windows) {
+                root.join(name).with_extension("cmd")
+            } else {
+                root.join(name)
+            };
+            fs::write(&path, "").unwrap();
+            assert_eq!(resolve(None), (None, true));
+            fs::write(&path, "test fixture").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(resolve(None), (None, true));
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            assert_eq!(resolve(None), (Some(path.clone()), false));
+            assert_eq!(resolve(Some(Path::new("unknown"))), (None, false));
+            fs::remove_file(path).unwrap();
+        }
+        fs::remove_dir(root).unwrap();
+    }
 
     #[test]
     fn owned_agent_config_uses_the_selected_gateway() {

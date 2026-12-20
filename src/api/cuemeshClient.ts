@@ -1,3 +1,4 @@
+import { readInventory, type AssistantInventory } from '../lib/assistantReadiness';
 import { invoke } from '@tauri-apps/api/core';
 import { buddyName } from '../lib/buddyIdentity';
 import { publicBotBindings } from '../lib/botBindingView.mjs';
@@ -469,9 +470,9 @@ export class CueMeshClient {
     return data;
   }
 
-  async listAgents(): Promise<CueMeshAgentProfile[]> {
+  async listAgents(signal?: AbortSignal): Promise<CueMeshAgentProfile[]> {
     const generation = this.endpointGeneration;
-    const { data } = await this.requestJson<{ agents?: Array<Record<string, unknown>> }>('/api/v1/agents');
+    const { data } = await this.requestJson<{ agents?: Array<Record<string, unknown>> }>('/api/v1/agents', { signal });
     const list = Array.isArray(data?.agents) ? data.agents : [];
     if (generation === this.endpointGeneration) {
       this.profileModels.clear();
@@ -504,15 +505,27 @@ export class CueMeshClient {
     });
   }
 
-  async listRuntimes(): Promise<{
+  async preferredAssistant(): Promise<string | null> {
+    const { data } = await this.requestJson<{ default_agent_id?: unknown }>(
+      '/api/v1/settings/preferences', { signal: AbortSignal.timeout(3500) },
+    );
+    return typeof data?.default_agent_id === 'string' ? data.default_agent_id : null;
+  }
+
+  async listRuntimes(refresh = false): Promise<{
+    inventory: AssistantInventory;
     runtimes: CueMeshRuntimeEntry[];
     installedCommands: Array<{ id: string; name: string; command: string }>;
   }> {
     const { data } = await this.requestJson<{
       runtimes?: CueMeshRuntimeEntry[];
       installed_commands?: Array<{ id: string; name: string; command: string }>;
-    }>('/api/v1/runtimes');
+      local_discovery?: Parameters<typeof readInventory>[0]['local_discovery'];
+      discovery_pending?: boolean;
+      default_agent_id?: string;
+    }>(refresh ? '/api/v1/runtimes?refresh=true' : '/api/v1/runtimes', { signal: AbortSignal.timeout(5000) });
     return {
+      inventory: readInventory(data ?? {}),
       runtimes: Array.isArray(data?.runtimes) ? data.runtimes : [],
       installedCommands: Array.isArray(data?.installed_commands) ? data.installed_commands : [],
     };

@@ -1,3 +1,4 @@
+import type { FirstUseTopic } from '../lib/firstUse';
 import type { WorkspaceModeId } from '../config/workspaceModes';
 import type { RailViewId } from './workbench';
 
@@ -64,7 +65,7 @@ export type GuidanceAction =
   | { type: 'open_specialist_modal' }
   | { type: 'open_right_pane'; tab?: 'artifacts' | 'browser' | 'diff' }
   | { type: 'prefill_prompt'; prompt: LocalizedCopy }
-  | { type: 'open_wizard' }
+  | { type: 'open_wizard'; step?: number }
   | { type: 'start_micro_tour' }
   | { type: 'open_whats_new'; version?: string }
   | { type: 'open_external_download'; url: string; label?: string };
@@ -120,10 +121,18 @@ export interface ChecklistFlags {
   viewedWhatsNew: boolean;
   startedMicroTour: boolean;
   installedOrchestration: boolean;
+  openedBrowser?: boolean;
+  openedMagpie?: boolean;
+  completedReply?: boolean;
+  connectedDcc?: boolean;
+  choseAssistant?: boolean;
 }
 
 export interface PersistedGuidanceState {
   schemaVersion: 1;
+  tutorialsEnabled?: boolean;
+  seenTips?: FirstUseTopic[];
+  resumeStep?: number;
   lastLaunchedVersion: string | null;
   onboardingStatus: OnboardingStatus;
   preferredOpenMode: EngineOpenMode;

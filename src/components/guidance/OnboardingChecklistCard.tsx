@@ -3,7 +3,6 @@ import { useTranslation } from 'react-i18next';
 import { Check, RotateCcw } from 'lucide-react';
 import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
-import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { GuidanceAction } from '../../types/guidance';
 
 export interface DerivedChecklistMilestone {
@@ -28,28 +27,28 @@ export function useDerivedChecklistMilestones(): {
     onboardingStatus,
     checklistFlags,
     microTourCompleted,
-    lastSeenShowcaseVersion,
+    resumeStep,
   } = useGuidanceStore();
-  const { threads, instances, cuemeshAgents, rightPaneCollapsed } = useWorkbenchStore();
-
   return useMemo(() => {
-    const hasConversation = threads.some((th) => th.turns.length > 0);
-    const hasOnlineDcc = instances.some((inst) => inst.online !== false);
-    const hasSpecialist = cuemeshAgents.length > 1 || checklistFlags.createdSpecialist;
-    const hasWorktreeThread = threads.some((th) => Boolean(th.worktreePath));
-
     const items: DerivedChecklistMilestone[] = [
       {
         id: 'setup',
         label: t('guidance.checklist.setup'),
         complete: onboardingStatus === 'completed',
-        actionLabel: t('guidance.checklist.actWizard'),
+        actionLabel: t(resumeStep && resumeStep > 1 ? 'guidance.tips.resume' : 'guidance.checklist.actWizard'),
         action: { type: 'open_wizard' },
       },
       {
+        id: 'assistant',
+        label: t('guidance.tips.assistant'),
+        complete: Boolean(checklistFlags.choseAssistant),
+        actionLabel: t('guidance.checklist.actOpen'),
+        action: { type: 'open_wizard', step: 3 },
+      },
+      {
         id: 'first-chat',
-        label: t('guidance.checklist.firstChat'),
-        complete: hasConversation,
+        label: t('guidance.tips.chat'),
+        complete: Boolean(checklistFlags.completedReply),
         actionLabel: t('guidance.checklist.actTry'),
         action: {
           type: 'prefill_prompt',
@@ -63,28 +62,35 @@ export function useDerivedChecklistMilestones(): {
       {
         id: 'dcc-connect',
         label: t('guidance.checklist.connectDcc'),
-        complete: hasOnlineDcc,
+        complete: Boolean(checklistFlags.connectedDcc),
         actionLabel: t('guidance.checklist.actInspect'),
         action: { type: 'navigate_rail', view: 'plugins' },
       },
       {
-        id: 'right-split',
-        label: t('guidance.checklist.splitPane'),
-        complete: !rightPaneCollapsed || checklistFlags.openedRightSplit,
+        id: 'browser',
+        label: t('guidance.tips.browser'),
+        complete: Boolean(checklistFlags.openedBrowser),
         actionLabel: t('guidance.checklist.actOpen'),
-        action: { type: 'open_right_pane', tab: 'diff' },
+        action: { type: 'open_right_pane', tab: 'browser' },
+      },
+      {
+        id: 'magpie',
+        label: t('guidance.tips.magpie'),
+        complete: Boolean(checklistFlags.openedMagpie),
+        actionLabel: t('guidance.checklist.actOpen'),
+        action: { type: 'open_right_pane', tab: 'artifacts' },
       },
       {
         id: 'create-bot',
         label: t('guidance.checklist.createBot'),
-        complete: hasSpecialist,
+        complete: checklistFlags.createdSpecialist,
         actionLabel: t('guidance.checklist.actCreate'),
         action: { type: 'open_specialist_modal' },
       },
       {
-        id: 'worktree',
-        label: t('guidance.checklist.worktree'),
-        complete: hasWorktreeThread || microTourCompleted,
+        id: 'tour',
+        label: t('guidance.tips.tour'),
+        complete: microTourCompleted,
         actionLabel: t('guidance.checklist.actTour'),
         action: { type: 'start_micro_tour' },
       },
@@ -98,7 +104,7 @@ export function useDerivedChecklistMilestones(): {
       {
         id: 'whats-new',
         label: t('guidance.checklist.whatsNew'),
-        complete: checklistFlags.viewedWhatsNew || Boolean(lastSeenShowcaseVersion),
+        complete: checklistFlags.viewedWhatsNew,
         actionLabel: t('guidance.checklist.actView'),
         action: { type: 'open_whats_new' },
       },
@@ -111,11 +117,7 @@ export function useDerivedChecklistMilestones(): {
     onboardingStatus,
     checklistFlags,
     microTourCompleted,
-    lastSeenShowcaseVersion,
-    threads,
-    instances,
-    cuemeshAgents,
-    rightPaneCollapsed,
+    resumeStep,
   ]);
 }
 
@@ -252,6 +254,9 @@ export function SettingsChecklistPage() {
     checklistHiddenInSidebar,
     setChecklistHiddenInSidebar,
     openWizard,
+    tutorialsEnabled,
+    setTutorialsEnabled,
+    replayTips,
     openWhatsNew,
   } = useGuidanceStore();
   const { items, completedCount, totalCount } = useDerivedChecklistMilestones();
@@ -276,6 +281,15 @@ export function SettingsChecklistPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex min-h-11 cursor-pointer items-center gap-2 text-sm">
+              <input type="checkbox" checked={tutorialsEnabled !== false}
+                onChange={event => setTutorialsEnabled(event.target.checked)} />
+              {t('guidance.tips.enabled')}
+            </label>
+            <button type="button" onClick={replayTips}
+              className="min-h-11 rounded-[8px] border border-[var(--dcc-card-border)] px-3 text-sm hover:bg-[var(--dcc-hover)]">
+              {t('guidance.tips.replay')}
+            </button>
             <button
               type="button"
               onClick={() => openWizard(1)}

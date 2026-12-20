@@ -384,9 +384,11 @@ export async function searchNativeGatewayTools(
 }
 
 export async function scanLocalAgents(): Promise<DetectedAgent[]> {
+  if (isTauriRuntime()) return invoke<DetectedAgent[]>('scan_local_agents');
   try {
     const resp = await fetch(`${LIVE_BRIDGE_HTTP}/api/local/cli-agents`, {
       headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(3500),
     });
     if (resp.ok) {
       const data = (await resp.json()) as { agents?: DetectedAgent[] };
@@ -395,10 +397,7 @@ export async function scanLocalAgents(): Promise<DetectedAgent[]> {
       }
     }
   } catch {
-    // Fall through to native Tauri scan when bridge is unreachable
-  }
-  if (isTauriRuntime()) {
-    return invoke<DetectedAgent[]>('scan_local_agents');
+    // Browser hosts can continue with CueMesh discovery when the bridge is offline.
   }
   return [];
 }
