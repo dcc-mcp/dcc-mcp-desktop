@@ -176,7 +176,7 @@ export function CreateSpecialistAgentModal() {
             ? 'claude-lead'
             : templateId;
       const engineDirective = `Execution engine: ${activePlatform.name} (${engineSelection.model}, reasoning=${engineSelection.effort}, mode=${engineSelection.openMode}, host=${hostTarget}).`;
-      await createSpecialistAgent({
+      const created = await createSpecialistAgent({
         templateId: resolvedTemplateId,
         name: name.trim(),
         avatar,
@@ -190,6 +190,7 @@ export function CreateSpecialistAgentModal() {
         botName: botName.trim() || undefined,
         webhookUrl: webhookUrl.trim() || undefined,
       });
+      if (!created) return;
       useGuidanceStore.getState().markChecklistFlag('createdSpecialist');
       setName('');
       setDescription('');

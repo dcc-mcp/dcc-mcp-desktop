@@ -1,3 +1,4 @@
+import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
 import {
   appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix, updateLiveHistory,
 } from '../lib/personalTimeline';
@@ -1006,6 +1007,8 @@ export interface WorkbenchState {
   cuemeshError: string | null;
   cuemeshAgents: CueMeshAgentProfile[];
   cuemeshRuntimes: CueMeshRuntimeEntry[];
+  assistantInventory?: AssistantInventory;
+  preferredAssistantId?: string;
   leadAgentId: string;
   activeAgentId: string;
   modelCatalog: SessionModelCatalog;
@@ -1963,6 +1966,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         agent.id === 'voxy-lead' ? { ...agent, name: buddyName(agent.name) } : agent)
     : [],
   cuemeshRuntimes: [],
+  preferredAssistantId: initialPrefs.activeAgentId ?? initialPrefs.leadAgentId,
   leadAgentId: initialLeadId,
   activeAgentId: initialPrefs.activeAgentId ?? initialBootstrapCache.activeAgentId ?? 'voxy-lead',
   modelCatalog: {
@@ -2494,7 +2498,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     let eco = await getEcosystemStatus().catch(() => null);
     if (eco) set({ ecosystem: eco });
 
-    // Scan local CLI agents asynchronously so subprocess `--version` probes never block CueMesh startup
+    // Inventory is best-effort and never gates the conversation.
     void scanLocalAgents()
       .then((localAgents) => set({ detectedAgents: localAgents }))
       .catch(() => {});
@@ -2515,18 +2519,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       const nativeBindings = await invokeNativeListBotBindings().catch(() => null);
       const [agents, runtimeData, rawSessions, botBindings, bots] = await Promise.all([
         cuemeshClient.listAgents(),
-        cuemeshClient.listRuntimes().catch(() => ({ runtimes: [], installedCommands: [] })),
+        cuemeshClient.listRuntimes().catch(() => ({ runtimes: [], installedCommands: [], inventory: undefined })),
         cuemeshClient.listSessions().catch(() => []),
         cuemeshClient.listBotBindings(nativeBindings).catch(() => []),
         cuemeshClient.listBots().catch(() => []),
       ]);
 
-      const preferredLead =
-        agents.find((a) => a.id === 'voxy-lead')?.id ||
-        agents.find((a) => a.can_chat ?? (a.capabilities?.acp === 'supported'))?.id ||
-        agents[0]?.id ||
-        'voxy-lead';
-      const preferredActive = preferredLead;
+      const { lead: preferredLead, active: preferredActive } = startupAgents(agents, loadPrefs());
 
       // 1a. Hydrate canonical Personal Agent Infinite Timeline (`personal_<lead>`)
       const personalTl = await cuemeshClient
@@ -2587,7 +2586,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
 
       const hydratedThreads = [personalThread, ...extraThreads];
+      const selectedSession = extraThreads.find(thread => thread.agentId === preferredActive) ??
+        (preferredActive === preferredLead ? personalThread : undefined);
       if (cuemeshClient.getConnectionRevision() !== rosterRevision) return;
+      if (selectedSession && selectedSession !== personalThread) {
+        const history = await cuemeshClient
+          .getSessionMessages(selectedSession.cuemeshSessionId)
+          .catch(() => null);
+        if (history) {
+          selectedSession.turns = parsePersistedMessagesToTurns(history.messages, preferredActive);
+          selectedSession.eventCursor = history.event_cursor;
+          selectedSession.historyLoaded = true;
+        }
+      }
       set({
         liveRosterRevision: rosterRevision,
         cuemeshOnline: true,
@@ -2595,11 +2606,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshAgents: agents,
         skin: loadPrefs().skin ?? agentSkin(agents.find((agent) => agent.id === preferredLead), hostProfile),
         cuemeshRuntimes: runtimeData.runtimes,
+        assistantInventory: runtimeData.inventory,
         leadAgentId: preferredLead,
         activeAgentId: preferredActive,
         threads: hydratedThreads,
-        ...composerForThread(get(), personalThread.id),
-        activeThreadId: personalThread.id,
+        ...composerForThread(get(), selectedSession?.id ?? null),
+        activeThreadId: selectedSession?.id ?? null,
         personalHasMore: Boolean(personalTl?.has_more),
         personalEarliestSeq: personalTl?.earliest_seq ?? null,
         personalTotalMessages: personalTl?.total_messages ?? personalTurns.length,
@@ -2617,10 +2629,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       const bootstrapCatalogRequestId = get().modelCatalogRequestId + 1;
       set({modelCatalogRequestId: bootstrapCatalogRequestId});
-      const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, personalSessionId);
-      if (get().modelCatalogRequestId === bootstrapCatalogRequestId) set({ modelCatalog: catalog });
+      const catalog = await cuemeshClient.discoverModelCatalog(preferredActive, selectedSession?.cuemeshSessionId);
+      if (catalog && get().modelCatalogRequestId === bootstrapCatalogRequestId) set({ modelCatalog: catalog });
       set({ bootstrapPhase: 'ready' });
-      void get().refreshSessionApprovals(personalSessionId);
+      if (selectedSession) void get().refreshSessionApprovals(selectedSession.cuemeshSessionId);
     } catch (err) {
       set({
         cuemeshOnline: false,
@@ -2782,6 +2794,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     savePrefs({ activeAgentId: agentId });
     const existing = get().threads.find((t) => t.agentId === agentId);
     set({
+      preferredAssistantId: agentId,
       activeAgentId: agentId,
       ...composerForThread(get(), existing?.id ?? null),
       activeThreadId: existing?.id ?? null,

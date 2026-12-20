@@ -1,3 +1,4 @@
+import { firstUseTopics, wizardProgress, type FirstUseTopic } from '../lib/firstUse';
 import { create } from 'zustand';
 import { getBundledAppVersion, getShowcaseEntry, isSemverGreater } from '../services/showcaseRegistry';
 import type {
@@ -25,6 +26,9 @@ function defaultPersistedState(): PersistedGuidanceState {
   return {
     schemaVersion: 1,
     lastLaunchedVersion: null,
+    tutorialsEnabled: true,
+    seenTips: [],
+    resumeStep: 1,
     onboardingStatus: 'pending',
     preferredOpenMode: 'chat',
     preferredDccStack: [],
@@ -48,6 +52,9 @@ export function loadPersistedGuidanceState(): PersistedGuidanceState {
     return {
       ...defaultPersistedState(),
       ...parsed,
+      tutorialsEnabled: parsed.tutorialsEnabled !== false,
+      seenTips: firstUseTopics.filter(topic => Array.isArray(parsed.seenTips) && parsed.seenTips.includes(topic)),
+      resumeStep: wizardProgress(parsed.resumeStep),
       schemaVersion: 1,
       checklistFlags: {
         ...DEFAULT_CHECKLIST_FLAGS,
@@ -99,7 +106,7 @@ export function resolveLaunchGuidance(params: {
   // Only auto-open the first-run setup wizard in the native Tauri desktop shell so
   // automated headless web previews and CDP UI audits stay unobstructed by default.
   if (
-    isTauriDesktop &&
+    isTauriDesktop && persisted.tutorialsEnabled !== false &&
     persisted.lastLaunchedVersion === null &&
     persisted.onboardingStatus === 'pending'
   ) {
@@ -148,6 +155,9 @@ export interface GuidanceStoreState extends PersistedGuidanceState {
     updateModalOpen?: boolean;
   }) => LaunchGuidanceDecision;
 
+  setTutorialsEnabled: (enabled: boolean) => void;
+  takeTip: (topic: FirstUseTopic) => boolean;
+  replayTips: () => void;
   openWizard: (step?: number) => void;
   closeWizard: (outcome?: OnboardingStatus) => void;
   setWizardStep: (step: number) => void;
@@ -180,6 +190,9 @@ function extractPersisted(s: GuidanceStoreState): PersistedGuidanceState {
   return {
     schemaVersion: 1,
     lastLaunchedVersion: s.lastLaunchedVersion,
+    tutorialsEnabled: s.tutorialsEnabled,
+    resumeStep: s.resumeStep,
+    seenTips: s.seenTips,
     onboardingStatus: s.onboardingStatus,
     preferredOpenMode: s.preferredOpenMode,
     preferredDccStack: s.preferredDccStack,
@@ -238,10 +251,20 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
       return decision;
     },
 
-    openWizard: (step = 1) =>
-      set({
+    setTutorialsEnabled: (enabled) => persistPatch({ tutorialsEnabled: enabled }),
+    takeTip: (topic) => {
+      const state = get();
+      if (state.tutorialsEnabled === false || state.wizardOpen || state.microTourOpen ||
+          state.whatsNewOpen || state.seenTips?.includes(topic)) return false;
+      persistPatch({ seenTips: [...(state.seenTips ?? []), topic] });
+      return true;
+    },
+    replayTips: () => persistPatch({ tutorialsEnabled: true, seenTips: [] }),
+    openWizard: (step = get().resumeStep ?? 1) =>
+      persistPatch({
+        resumeStep: wizardProgress(step),
         wizardOpen: true,
-        wizardStep: Math.max(1, Math.min(4, step)),
+        wizardStep: wizardProgress(step),
         whatsNewOpen: false,
         microTourOpen: false,
       }),
@@ -251,12 +274,13 @@ export const useGuidanceStore = create<GuidanceStoreState>((set, get) => {
       const nextStatus = outcome ?? (get().onboardingStatus === 'pending' ? 'skipped' : get().onboardingStatus);
       persistPatch({
         wizardOpen: false,
-        onboardingStatus: nextStatus,
+        onboardingStatus: get().onboardingStatus === 'completed' ? 'completed' : nextStatus,
+        resumeStep: nextStatus === 'completed' ? 1 : get().wizardStep,
         lastSeenShowcaseVersion: get().lastSeenShowcaseVersion ?? currentVersion,
       });
     },
 
-    setWizardStep: (step) => set({ wizardStep: Math.max(1, Math.min(4, step)) }),
+    setWizardStep: (step) => persistPatch({ wizardStep: wizardProgress(step), resumeStep: wizardProgress(step) }),
 
     setPreferredOpenMode: (mode) => persistPatch({ preferredOpenMode: mode }),
 

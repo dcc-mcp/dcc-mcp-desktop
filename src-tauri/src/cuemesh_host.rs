@@ -544,8 +544,12 @@ impl<R: Runtime> CueMeshHostManager<R> {
         .map_err(|err| format!("Failed to configure CueMesh DCC-MCP Gateway URL: {err}"))?
         .with_owner_pid(Some(std::process::id()));
 
-        if automatic_manifests {
-            app_state = app_state.with_local_runtime_defaults(workspace_dir);
+        // Discovery must also run with desktop or user manifests. Keep their
+        // directory authoritative instead of adding duplicate default agents.
+        let configured_directory = Arc::clone(&app_state.directory);
+        app_state = app_state.with_local_runtime_defaults(workspace_dir);
+        if !automatic_manifests {
+            app_state.directory = configured_directory;
         }
 
         if let Some(dir) = web_dir {
@@ -1259,6 +1263,30 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|a| a["id"] == "voxy-lead" && a["can_chat"] == true));
+
+            // Seeded desktop manifests must not disable real CLI discovery or
+            // acquire duplicate agents from the automatic runtime defaults.
+            for query in ["", "?refresh=true"] {
+                let runtimes: Value = client
+                    .get(format!("{base}/api/v1/runtimes{query}"))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap();
+                assert!(runtimes["local_discovery"]["runtimes"].is_array());
+                assert!(!runtimes["local_discovery"]["runtimes"]
+                    .as_array()
+                    .unwrap()
+                    .is_empty());
+                let rows = runtimes["runtimes"].as_array().unwrap();
+                for id in ["voxy-lead", "dcc-main", "codex"] {
+                    assert_eq!(rows.iter().filter(|row| row["agent_id"] == id).count(), 1);
+                }
+            }
 
             // Mobile Network & QR Pairing
             let net: Value = client
