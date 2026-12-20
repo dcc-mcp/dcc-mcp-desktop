@@ -1,7 +1,8 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import {
-  blenderOutlinerTools, blenderReference, blenderSceneHost, readBlenderRows, selectBlenderRow,
+  blenderOutlinerTools, blenderReference, blenderSceneHost, blenderToolCatalog,
+  dedupeDccEndpoints, readBlenderRows, selectBlenderRow,
 } from './lib/blender-outliner.mjs';
 import {
   blenderSceneProgram, blenderScriptRows, blenderScriptSelection, blenderSelectionProgram,
@@ -1184,7 +1185,12 @@ async function discoverDccSources(force = false) {
   // registration. Scene tools still need the verified service endpoint.
   const list = {
     visible: [...discoveredByEndpoint.values()],
-    endpoints: [...gwList, ...sidecarList, ...customList.filter(Boolean), ...fallbackList.filter(Boolean)],
+    endpoints: dedupeDccEndpoints([
+      ...gwList,
+      ...sidecarList,
+      ...customList,
+      ...fallbackList,
+    ]),
   };
   cachedDccDiscovery = list;
   cachedDccDiscoveryAt = Date.now();
@@ -1331,9 +1337,7 @@ result = {
 }
 
 async function blenderTools(endpointUrl) {
-  const response = await mcpJsonRpc(endpointUrl, 'tools/list', {}, 1500);
-  if (response?.error || !Array.isArray(response?.result?.tools)) throw new Error('Missing Blender tools');
-  return response.result.tools;
+  return blenderToolCatalog(endpointUrl, mcpJsonRpc);
 }
 
 async function runBlenderPythonSmart(endpointUrl, code, timeoutMs = 6_000, tools, noRetry = false) {

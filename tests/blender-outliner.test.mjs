@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   blenderOutlinerTools,
   blenderReference,
   blenderSceneHost,
+  blenderToolCatalog,
+  dedupeDccEndpoints,
   readBlenderRows,
   selectBlenderRow,
 } from '../scripts/lib/blender-outliner.mjs';
@@ -199,4 +202,74 @@ test('both wrapped and direct script replies must confirm the actual selection',
   const refused = { ok: false, dcc: 'blender', staleScene: true, selected: [] };
   assert.deepEqual(blenderScriptSelection(receipt({ stdout: JSON.stringify(refused) }), row.name), refused);
   assert.throws(() => blenderScriptSelection(receipt({ stdout: 'noise ' + JSON.stringify(confirmed) }), row.name));
+});
+
+test('endpoint deduplication keeps source priority and preserves multi-instance rejection', () => {
+  const gateway = { ...host, id: 'gateway-id', protocol: 'gateway' };
+  const sidecar = { ...host, id: 'sidecar-id', endpoint_url: 'HTTP://127.0.0.1:9700/mcp/' };
+  const custom = { ...host, id: 'custom-id', dcc_app: 'Blender', endpoint_url: ' http://127.0.0.1:9700/mcp ' };
+  const defaultPortA = { ...host, id: 'default-a', endpoint_url: 'http://127.0.0.1:80/mcp' };
+  const defaultPortB = { ...host, id: 'default-b', endpoint_url: 'http://127.0.0.1/mcp/' };
+  const distinct = { ...other, id: 'other-id' };
+
+  const single = dedupeDccEndpoints([gateway, sidecar, null, custom, undefined]);
+  assert.deepEqual(single, [gateway]);
+  assert.equal(blenderSceneHost(single), gateway);
+
+  assert.deepEqual(dedupeDccEndpoints([defaultPortA, defaultPortB]), [defaultPortA]);
+
+  const multiple = dedupeDccEndpoints([gateway, sidecar, distinct]);
+  assert.deepEqual(multiple, [gateway, distinct]);
+  assert.throws(() => blenderSceneHost(multiple), /unique/);
+
+  const nonUrlA = { ...host, id: 'non-url-a', endpoint_url: 'custom-endpoint/' };
+  const nonUrlB = { ...host, id: 'non-url-b', endpoint_url: 'custom-endpoint' };
+  assert.deepEqual(dedupeDccEndpoints([nonUrlA, nonUrlB]), [nonUrlA]);
+
+  const noUrlA = { ...host, id: 'no-url-a', endpoint_url: '' };
+  const noUrlB = { ...host, id: 'no-url-b', endpoint_url: '' };
+  assert.deepEqual(dedupeDccEndpoints([noUrlA, noUrlB]), [noUrlA, noUrlB]);
+  assert.equal(blenderSceneHost([noUrlA, noUrlB]), null);
+});
+
+test('paginated tool catalog finds legacy eval tools on later pages without loading skills', async () => {
+  const calls = [];
+  const catalog = await blenderToolCatalog(host.endpoint_url, async (endpoint, method, params) => {
+    calls.push({ endpoint, method, params });
+    if (!params.cursor) {
+      return { result: { tools: [tool('load_skill', 'skill_name')], nextCursor: 'page-2' } };
+    }
+    return { result: { tools: [tools[2]] } };
+  });
+  assert.deepEqual(calls, [
+    { endpoint: host.endpoint_url, method: 'tools/list', params: {} },
+    { endpoint: host.endpoint_url, method: 'tools/list', params: { cursor: 'page-2' } },
+  ]);
+  assert.deepEqual(catalog, [tool('load_skill', 'skill_name'), tools[2]]);
+
+  for (const nextCursor of [0, '', 'page-2']) {
+    let count = 0;
+    await assert.rejects(blenderToolCatalog(host.endpoint_url, async () => {
+      count++;
+      assert.ok(count <= 2);
+      return { result: { tools: [tools[2]], nextCursor } };
+    }), /Invalid Blender tool page/);
+  }
+});
+
+test('live bridge wires endpoint deduplication and paginated catalog for Blender routes', () => {
+  const bridgeUrl = new URL('../scripts/dcc-buddy-live-bridge.mjs', import.meta.url);
+  const src = fs.readFileSync(bridgeUrl, 'utf8');
+  assert.match(
+    src,
+    /endpoints:\s*dedupeDccEndpoints\(\[\s*\.\.\.gwList,\s*\.\.\.sidecarList,\s*\.\.\.customList,\s*\.\.\.fallbackList,?\s*\]\)/,
+  );
+  assert.match(
+    src,
+    /async function blenderTools\(endpointUrl\)\s*\{\s*return blenderToolCatalog\(endpointUrl,\s*mcpJsonRpc\);\s*\}/,
+  );
+  assert.match(
+    src,
+    /parsed\.ref\s*\?\s*await blenderOutlinerTools\(blInst,\s*mcpJsonRpc,\s*true\)\s*:\s*await blenderTools\(blInst\.endpoint_url\)/,
+  );
 });

@@ -1,3 +1,33 @@
+function endpointDedupeKey(row) {
+  const dccApp = String(row?.dcc_app || '').trim().toLowerCase();
+  const raw = typeof row?.endpoint_url === 'string' ? row.endpoint_url.trim() : '';
+  if (!raw) return '';
+  let normalized = raw.replace(/\/+$/, '');
+  try {
+    const url = new URL(raw);
+    const pathname = url.pathname.replace(/\/+$/, '') || '/';
+    normalized = `${url.protocol}//${url.host}${pathname}${url.search}`;
+  } catch {
+    // Keep trimmed string fallback for non-URL values.
+  }
+  return `${dccApp}\0${normalized}`;
+}
+
+export function dedupeDccEndpoints(rows) {
+  const seen = new Set();
+  const deduped = [];
+  for (const row of rows || []) {
+    if (!row) continue;
+    const key = endpointDedupeKey(row);
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    deduped.push(row);
+  }
+  return deduped;
+}
+
 // Only DCC-MCP registrations have scene access. A visible window can coexist
 // with a registered host but cannot identify an endpoint by itself.
 export function blenderSceneHost(rows, instanceId) {
@@ -24,7 +54,7 @@ function namedTool(tools, names, parameter) {
 const listNames = ['list_objects', 'blender_scene__list_objects'];
 const selectNames = ['set_selection', 'blender_objects__set_selection'];
 
-async function catalog(endpoint, rpc) {
+export async function blenderToolCatalog(endpoint, rpc) {
   const tools = [];
   const cursors = new Set();
   const deadline = performance.now() + 6000;
@@ -46,7 +76,7 @@ async function catalog(endpoint, rpc) {
 
 export async function blenderOutlinerTools(host, rpc, selection = false) {
   const endpoint = host.endpoint_url;
-  const tools = await catalog(endpoint, rpc);
+  const tools = await blenderToolCatalog(endpoint, rpc);
   const names = selection ? selectNames : listNames;
   if (tools.some(tool => names.includes(tool?.name))) return tools;
   const loader = namedTool(tools, ['load_skill'], 'skill_name');
@@ -59,7 +89,7 @@ export async function blenderOutlinerTools(host, rpc, selection = false) {
       || result.result.structuredContent?.success === false) {
     throw new Error('Blender scene skill unavailable');
   }
-  return catalog(endpoint, rpc);
+  return blenderToolCatalog(endpoint, rpc);
 }
 
 function toolResult(reply, host) {
