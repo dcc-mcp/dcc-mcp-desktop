@@ -6,11 +6,12 @@ import { isDesktopUpdateIndicatorVisible, useDesktopUpdaterStore } from '../../s
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import { CardMarkdown } from '../CardMarkdown';
 import { AnchoredPopover } from '../ui/AnchoredPopover';
 
 const actionClass = 'inline-flex min-h-8 shrink-0 items-center whitespace-nowrap rounded-lg px-2 text-xs hover:bg-[var(--dcc-hover)] focus-visible:outline-2 focus-visible:outline-[var(--dcc-focus)] [@media(pointer:coarse)]:min-h-11';
 
-export function QuietUpdateCorner() {
+export function QuietUpdateCorner({ expanded = false }: { expanded?: boolean }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
@@ -37,7 +38,7 @@ export function QuietUpdateCorner() {
   const desktopBusy = phase === 'downloading' || phase === 'installing' || phase === 'ready';
   const busy = hotRunning || desktopBusy;
   const failed = phase === 'error' || ecosystemComponents.some((component) => component.check_error);
-  const count = notice?.items.length ?? 0;
+  const count = notice?.items.length ?? (desktopVisible ? 1 : 0);
   const showDesktop = desktopVisible && (!preferences.enableEcosystemUpdatePrompt || desktopBusy);
   if (!open && !busy && !failed && !showDesktop && (!notice || dismissed === notice.signature)) return null;
 
@@ -48,7 +49,9 @@ export function QuietUpdateCorner() {
     : hotRunning ? hotLabel || t('proactive.updateCorner.updating')
     : phase === 'error' ? t('desktopUpdate.status.error')
     : failed ? t('desktopUpdate.ecosystemError')
-    : t('proactive.updateCorner.available', { count: count || 1 });
+    : count ? t('proactive.updateCorner.available', { count }) : t('proactive.updateCorner.settings');
+  const desktopOnly = desktopVisible && count === 1 && !busy && !failed && (notice?.hasDesktopClientUpdate || showDesktop);
+  const label = busy || failed || !count ? status : desktopOnly ? t('cards.newVersion') : t('cards.updates');
   const close = () => {
     setOpen(false);
     anchor.current?.focus({ preventScroll: true });
@@ -66,28 +69,31 @@ export function QuietUpdateCorner() {
   const hotItems = notice?.items.filter((item) => item.tier !== 'desktop_client') ?? [];
 
   return (
-    <div data-testid="quiet-update-corner" className="shrink-0"
+    <div data-testid="quiet-update-corner" className={expanded ? "min-w-0 shrink-0 px-2" : "shrink-0"}
       data-update-state={hotRunning ? 'hot-updating' : desktopBusy ? phase : failed ? 'check-failed' : 'awaiting-confirmation'}>
       <button
         ref={anchor}
         type="button"
         data-testid="quiet-update-corner-action"
-        aria-label={status}
-        title={status}
+        aria-label={label === status ? status : [label, status].join(' · ')}
+        title={label}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        onClick={() => setOpen(!open)}
-        className={`relative grid size-8 shrink-0 place-items-center whitespace-nowrap rounded-lg hover:bg-[var(--dcc-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-focus)] [@media(pointer:coarse)]:size-11 ${
+        onClick={() => desktopOnly && !open ? reviewDesktop() : setOpen(!open)}
+        className={`relative inline-flex min-h-8 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg text-xs [@media(pointer:coarse)]:min-h-11 ${expanded ? 'w-full px-2' : 'w-8 justify-center [@media(pointer:coarse)]:w-11'} hover:bg-[var(--dcc-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--dcc-focus)] ${
           failed ? 'text-[var(--dcc-failed)]' : highlighted || open ? 'text-[var(--dcc-link)]' : 'text-[var(--dcc-secondary)]'
         }`}
       >
-        {busy ? <Loader2 size={16} aria-hidden className="motion-safe:animate-spin" />
-          : failed ? <AlertCircle size={16} aria-hidden /> : <ArrowUpCircle size={16} aria-hidden />}
+        {busy ? <Loader2 size={16} aria-hidden className="shrink-0 motion-safe:animate-spin" />
+          : failed ? <AlertCircle size={16} aria-hidden className="shrink-0" /> : <ArrowUpCircle size={16} aria-hidden className="shrink-0" />}
         <span className="sr-only" role="status">{status}</span>
-        <span aria-hidden className="absolute -right-0.5 top-0 min-w-3 rounded-full bg-[var(--dcc-active)] px-0.5 text-center font-mono-tabular text-[10px] leading-3 text-[var(--dcc-text)]">
-          {phase === 'downloading' ? `${percent}%` : busy || failed ? null : count > 9 ? '9+' : count || 1}
-        </span>
+        {expanded && <span className="min-w-0 flex-1 truncate text-left">{label}</span>}
+        {(!expanded && phase === 'downloading' || !busy && !failed && count > (expanded ? 1 : 0)) && (
+          <span aria-hidden className={`${expanded ? 'px-1.5 text-[11px]' : 'absolute -right-0.5 top-0 px-0.5 text-[10px] leading-3'} min-w-3 rounded-full bg-[var(--dcc-active)] text-center font-mono-tabular text-[var(--dcc-text)]`}>
+            {phase === 'downloading' ? `${percent}%` : count > 9 ? '9+' : count}
+          </span>
+        )}
       </button>
       <AnchoredPopover open={open} anchorRef={anchor} side="top" align="start" margin={16}
         onClose={close} estimatedWidth={336} className="dcc-scroll-thin w-[336px] overflow-y-auto rounded-xl border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] text-[var(--dcc-text)]">
@@ -100,13 +106,15 @@ export function QuietUpdateCorner() {
             </button>
           </div>
           {(busy || failed) && <p role="status">{status}</p>}
-          {notice?.agentSummary && <p>{notice.agentSummary}</p>}
+          <CardMarkdown text={notice?.agentSummary} />
           {notice && <ul className="space-y-2">
             {notice.items.map((item) => (
               <li key={item.id}>
                 <div className="flex flex-wrap justify-between gap-x-2">
                   <span className="font-medium">{item.name}</span>
-                  <span className="font-mono-tabular">{item.currentVersion && `v${item.currentVersion} → `}v{item.latestVersion}</span>
+                  <span className="font-mono-tabular">
+                    {item.currentVersion || t('cards.unknown')} → {item.latestVersion}
+                  </span>
                 </div>
                 <span className="text-[var(--dcc-secondary)]">
                   {item.tier === 'desktop_client' ? t('proactive.updateCorner.desktopRestartHint')

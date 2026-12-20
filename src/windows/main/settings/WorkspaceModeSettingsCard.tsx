@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { Check, LayoutTemplate, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import {
   resolveEffectiveLayoutConfig,
@@ -220,6 +221,7 @@ function ModeLayoutPreview({ mode, active }: { mode: WorkspaceModeId; active: bo
 }
 
 export function WorkspaceModeSettingsCard() {
+  const { t } = useTranslation();
   const {
     workspaceMode,
     layoutOverrides,
@@ -287,7 +289,7 @@ export function WorkspaceModeSettingsCard() {
                       </span>
                     </div>
                     <div className="mt-0.5 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
-                      {preset.badge}
+                      {preset.id === 'muse' ? t('cards.personalAgent') : preset.badge}
                     </div>
                   </div>
 

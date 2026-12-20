@@ -8,6 +8,15 @@ import { ReleaseNotesMarkdown } from './ReleaseNotesMarkdown';
 import { selectReleaseNotes } from './selectReleaseNotes';
 import { InstallButton, UpdateStatus } from './UpdateStatus';
 
+// Match the two GitHub routes produced by the native migration planner.
+function officialReleaseLink(url: string | null, route: 'compare' | 'releases/tag') {
+  const prefix = 'https://github.com/dcc-mcp/dcc-mcp-desktop/' + route + '/';
+  if (!url?.startsWith(prefix)) return null;
+  const versions = url.slice(prefix.length).split('...');
+  return versions.length === (route === 'compare' ? 2 : 1)
+    && versions.every((v) => /^v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(v)) ? url : null;
+}
+
 function BrandEmblem() {
   return (
     <svg
@@ -49,8 +58,8 @@ export function UpdateReleaseModal() {
     isMultiVersionJump,
     directUpgradeSupported,
     bridgeRequiredVersion,
-    bridgeDownloadUrl,
-    compareChangelogUrl,
+    bridgeDownloadUrl: bridgeUrl,
+    compareChangelogUrl: compareUrl,
     closeUpdateModal,
     dismissBanner,
     skipVersion,
@@ -99,6 +108,8 @@ export function UpdateReleaseModal() {
       : null;
 
   const showProgressStrip = phase !== 'available';
+  const bridgeDownloadUrl = officialReleaseLink(bridgeUrl, 'releases/tag');
+  const compareChangelogUrl = officialReleaseLink(compareUrl, 'compare');
 
   return (
     <div
@@ -117,10 +128,10 @@ export function UpdateReleaseModal() {
         data-testid="desktop-update-modal"
         onClick={(event) => event.stopPropagation()}
         style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-        className="flex max-h-[82vh] w-full max-w-[560px] flex-col overflow-hidden rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]"
+        className="dcc-scroll-thin max-h-[calc(100vh-32px)] w-full max-w-[560px] overflow-y-auto [overflow-wrap:anywhere] rounded-[16px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] text-[var(--dcc-text)]"
       >
         {/* Clean Brand Header — single clear hierarchy, no competing pill noise */}
-        <header className="flex items-start justify-between gap-3 border-b border-[var(--dcc-divider)] px-6 py-4">
+        <header className="flex items-start justify-between gap-3 border-b border-[var(--dcc-divider)] px-3 sm:px-6 py-4">
           <div className="flex min-w-0 items-center gap-3.5">
             <BrandEmblem />
             <div className="min-w-0">
@@ -129,19 +140,16 @@ export function UpdateReleaseModal() {
                   id="desktop-update-modal-title"
                   className="truncate text-[15px] font-semibold tracking-[-0.01em] text-[var(--dcc-text)]"
                 >
-                  DCC Buddy v{availableVersion}
+                  DCC Buddy
                 </h2>
                 <span className="shrink-0 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2 py-[1px] font-mono-tabular text-[10px] font-medium text-[var(--dcc-muted)]">
                   {t(`desktopUpdate.channels.${channel}`)}
                 </span>
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11.5px] text-[var(--dcc-muted)]">
-                <span className="font-mono-tabular text-[var(--dcc-secondary)]">
-                  {t('desktopUpdate.versionTransition', {
-                    current: currentVersion,
-                    next: availableVersion,
-                  })}
-                </span>
+                <span>{t('cards.current')} <bdi className="font-mono-tabular">{currentVersion || t('cards.unknown')}</bdi></span>
+                <span aria-hidden="true">→</span>
+                <span className="text-[var(--dcc-text)]">{t('cards.target')} <bdi className="font-mono-tabular">{availableVersion}</bdi></span>
                 {formattedDate && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -169,7 +177,7 @@ export function UpdateReleaseModal() {
         {!directUpgradeSupported && bridgeRequiredVersion ? (
           <div
             data-testid="desktop-update-bridge-notice"
-            className="flex items-start justify-between gap-3 border-b border-[var(--dcc-pr-error-border)] bg-[var(--dcc-pr-error-bg)] px-6 py-2.5 text-[11.5px] text-[var(--dcc-pr-error-fg)]"
+            className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--dcc-pr-error-border)] bg-[var(--dcc-pr-error-bg)] px-3 sm:px-6 py-2.5 text-[11.5px] text-[var(--dcc-pr-error-fg)]"
           >
             <div className="flex items-start gap-2">
               <AlertTriangle size={14} aria-hidden className="mt-0.5 shrink-0" />
@@ -185,17 +193,19 @@ export function UpdateReleaseModal() {
               <button
                 type="button"
                 onClick={() => void openExternalUrl(bridgeDownloadUrl)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--dcc-pr-error-border)] px-2 py-1 text-[11px] font-medium hover:opacity-90"
+                className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--dcc-pr-error-border)] px-2 py-1 text-[11px] font-medium hover:opacity-90"
               >
-                <span>{t('desktopUpdate.openBridgeRelease', { bridge: bridgeRequiredVersion })}</span>
+                <span className="min-w-0 truncate">{t('desktopUpdate.openBridgeRelease', { bridge: bridgeRequiredVersion })}</span>
                 <ExternalLink size={11} aria-hidden />
               </button>
             )}
           </div>
+        ) : !directUpgradeSupported ? (
+          <p role="status" className="px-3 py-2 text-xs sm:px-6">{t('cards.manual')}</p>
         ) : isMultiVersionJump ? (
           <div
             data-testid="desktop-update-jump-notice"
-            className="flex items-center justify-between gap-3 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-6 py-2 text-[11.5px] text-[var(--dcc-secondary)]"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 sm:px-6 py-2 text-[11.5px] text-[var(--dcc-secondary)]"
           >
             <span className="min-w-0">
               {t('desktopUpdate.multiVersionJump', {
@@ -207,7 +217,7 @@ export function UpdateReleaseModal() {
               <button
                 type="button"
                 onClick={() => void openExternalUrl(compareChangelogUrl)}
-                className="inline-flex shrink-0 items-center gap-1 text-[11px] font-medium text-[var(--dcc-link)] hover:underline"
+                className="inline-flex max-w-full shrink-0 items-center gap-1 whitespace-nowrap text-[11px] font-medium text-[var(--dcc-link)] hover:underline"
               >
                 <span>{t('desktopUpdate.viewFullComparison')}</span>
                 <ExternalLink size={11} aria-hidden />
@@ -218,7 +228,7 @@ export function UpdateReleaseModal() {
 
         {/* Live Progress / Error Strip (only rendered when actively downloading/installing/restarting/error) */}
         {showProgressStrip && (
-          <div className="border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-6 py-3">
+          <div className="border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 sm:px-6 py-3">
             <UpdateStatus state={state} />
           </div>
         )}
@@ -227,7 +237,7 @@ export function UpdateReleaseModal() {
         <div
           data-testid="release-notes-body"
           lang={selectedNotes.language}
-          className="min-h-0 flex-1 overflow-y-auto px-6 py-4 text-[13px] leading-[1.65] text-[var(--dcc-secondary)] [overflow-wrap:anywhere]"
+          className="px-3 sm:px-6 py-4 text-[13px] leading-[1.65] text-[var(--dcc-secondary)] [overflow-wrap:anywhere]"
         >
           {selectedNotes.fallback && (
             <p
@@ -264,8 +274,8 @@ export function UpdateReleaseModal() {
         </div>
 
         {/* Calm Continuity Note + Clear Action Hierarchy */}
-        <footer className="space-y-2.5 border-t border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-6 py-3.5">
-          {phase === 'available' && (
+        <footer className="sticky bottom-0 space-y-2.5 border-t border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 sm:px-6 py-3.5">
+          {phase === 'available' && directUpgradeSupported && (
             <p className="flex items-center gap-1.5 text-[11px] text-[var(--dcc-muted)]">
               <ShieldCheck size={12.5} aria-hidden className="shrink-0 text-[var(--dcc-link)]" />
               <span>{t('desktopUpdate.reconnectHint')}</span>
@@ -286,7 +296,7 @@ export function UpdateReleaseModal() {
               <span />
             )}
 
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               {!busy && (
                 <button
                   type="button"

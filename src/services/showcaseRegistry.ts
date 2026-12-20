@@ -7,7 +7,12 @@ import type { ReleaseShowcaseManifest } from '../types/guidance';
 // "Full Changelog" tab works 100% offline with zero extra network calls.
 // Guarded with try/catch so non-Vite esbuild Node tests run cleanly.
 let markdownModules: Record<string, string> = {};
+let changelog = '';
 try {
+  const history = import.meta.glob<string>('../../CHANGELOG.md', {
+    eager: true, query: '?raw', import: 'default',
+  });
+  changelog = history['../../CHANGELOG.md'] ?? '';
   markdownModules = import.meta.glob<string>('../../release-notes/*/*.md', {
     eager: true,
     query: '?raw',
@@ -57,12 +62,25 @@ for (const [filePath, rawContent] of Object.entries(markdownModules)) {
   const match = filePath.match(/release-notes\/([^/]+)\/(en-US|zh-CN|ja-JP)\.md$/);
   if (!match) continue;
   const [, ver, locale] = match;
-  let entry = versionMap.get(ver);
-  if (!entry) {
-    entry = { version: ver, showcase: null, notesByLocale: {} };
-    versionMap.set(ver, entry);
-  }
+  const entry = indexVersion(ver);
   entry.notesByLocale[locale as 'en-US' | 'zh-CN' | 'ja-JP'] = rawContent;
+}
+
+// The release pipeline uses the exact CHANGELOG section when a translation
+// is missing. Do not infer highlights or update availability from its position.
+function indexVersion(version: string) {
+  const entry: VersionChangelogEntry = versionMap.get(version) ?? { version, showcase: null, notesByLocale: {} };
+  versionMap.set(version, entry);
+  return entry;
+}
+
+indexVersion(bundledVersion);
+for (const section of changelog.split(/^##[ \t]+/m).slice(1)) {
+  const [title, ...body] = section.split(/\r?\n/);
+  const version = /^\[v?(\d+\.\d+\.\d+)\](?:\(|\s|$)/.exec(title)?.[1];
+  if (!version || isSemverGreater(version, bundledVersion)) continue;
+  const text = body.join('\n').trim();
+  if (text) indexVersion(version).notesByLocale['en-US'] ??= text;
 }
 
 export function getBundledAppVersion(): string {
@@ -74,13 +92,7 @@ export function listShowcaseVersions(): VersionChangelogEntry[] {
 }
 
 export function getShowcaseEntry(version?: string | null): VersionChangelogEntry | null {
-  const versions = listShowcaseVersions();
-  if (versions.length === 0) return null;
-  if (version) {
-    const exact = versionMap.get(version);
-    if (exact) return exact;
-  }
-  return versionMap.get(bundledVersion) ?? versions[0] ?? null;
+  return versionMap.get(version || bundledVersion) ?? null;
 }
 
 export function hasRichShowcaseForVersion(version: string): boolean {

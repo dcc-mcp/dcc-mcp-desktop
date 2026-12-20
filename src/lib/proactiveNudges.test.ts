@@ -153,6 +153,25 @@ describe('proactiveNudges evaluator', () => {
     }
   });
 
+  it('rejects stale agent versions when no native update is confirmed', () => {
+    const nudges = evaluateProactiveNudges({
+      preferences: DEFAULT_PROACTIVE_PREFERENCES,
+      detectedDccs: [], runningDccWindows: [], liveInstances: [],
+      ecosystemComponents: [{
+        id: 'dcc-mcp', name: 'DCC-MCP', role_desc: '', repo: '', installed_version: '2.0.0',
+        latest_version: null, managed_by: '', status: 'current', update_available: false,
+        auto_upgrade: false, upgrade_method: '', hot_update_tier: 'atomic_sidecar',
+      }],
+      desktopUpdater: { phase: 'current', currentVersion: '0.1.14', availableVersion: null, skippedVersion: null },
+      agentPushedUpdate: {
+        components: [{ id: 'dcc-mcp', name: 'DCC-MCP', currentVersion: '2.0.0', latestVersion: '1.9.0', tier: 'atomic_sidecar' }],
+        pushedAt: NOW,
+      },
+      threads: [], automations: [], nowMs: NOW,
+    });
+    expect(nudges).toHaveLength(0);
+  });
+
   it('aggregates 3-tier ecosystem updates (zero-restart skills, atomic sidecars, desktop client) and honors skipped signature', () => {
     const components: EcosystemComponentCard[] = [
       {

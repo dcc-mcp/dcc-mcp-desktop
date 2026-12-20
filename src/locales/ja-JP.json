@@ -519,6 +519,19 @@
     "toastUninstalled": "プラグインを解除しました：{{name}}",
     "toastConfigured": "プラグイン設定を保存しました：{{name}}"
   },
+  "cards": {
+    "personalAgent": "パーソナルアシスタント",
+    "runningVersion": "実行中のバージョン",
+    "newVersion": "新しいバージョン",
+    "updates": "更新があります",
+    "current": "現在のバージョン",
+    "target": "更新後のバージョン",
+    "unknown": "未確認",
+    "manual": "直接インストールできません。更新設定で対応パッケージをご確認ください。",
+    "rename": "パーソナルアシスタントの名前を変更",
+    "backend": "パーソナルアシスタントのバックエンド",
+    "shortened": "内容の一部を省略しました。"
+  },
   "desktopUpdate": {
     "title": "DCC Buddy デスクトップの更新",
     "installed": "インストール済み：v{{version}}",

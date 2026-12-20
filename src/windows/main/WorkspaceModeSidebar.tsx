@@ -1553,6 +1553,7 @@ function MuseSidebar({
         onDelete={(id) => void deleteThread(id)}
       />
 
+      <QuietUpdateCorner expanded />
       <div className="flex min-h-12 shrink-0 items-center gap-0.5 border-t border-[var(--dcc-divider)] px-2">
         {showGatewayStrip ? (
           <button
@@ -1568,7 +1569,6 @@ function MuseSidebar({
         ) : (
           <span className="min-w-0 flex-1 truncate px-1.5 text-[12px] text-[var(--dcc-muted)]">v{getBundledAppVersion()}</span>
         )}
-        <QuietUpdateCorner />
         <div className="[@media(pointer:coarse)]:hidden"><SidebarMenuTrigger customize /></div>
         <button
           type="button"
@@ -2431,6 +2431,7 @@ function GrokBotsSidebar({
       </div>
 
       {/* Bottom-Left Account & Global Settings Bar */}
+      <QuietUpdateCorner expanded />
       <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-[var(--dcc-divider)] px-2.5 py-2">
         <button
           type="button"
@@ -2465,7 +2466,6 @@ function GrokBotsSidebar({
           {theme === 'dark' ? <Sun size={13.5} /> : <Moon size={13.5} />}
         </button>
 
-        <QuietUpdateCorner />
         <button
           type="button"
           onClick={() => setRailView('settings')}
@@ -3754,7 +3754,8 @@ function EngineeringSidebar({
       />
 
       {/* Keep updates accessible even when the device strip is disabled. */}
-      {!showGatewayStrip ? <div className="flex shrink-0 justify-end px-2"><QuietUpdateCorner /></div> : (
+      <QuietUpdateCorner expanded />
+      {showGatewayStrip && (
         <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-[var(--dcc-divider)] px-2.5 py-2">
           <button
             type="button"
@@ -3782,7 +3783,6 @@ function EngineeringSidebar({
           </button>
 
           <div className="flex shrink-0 items-center gap-0.5">
-            <QuietUpdateCorner />
             <button
               type="button"
               onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}

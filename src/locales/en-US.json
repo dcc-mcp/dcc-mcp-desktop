@@ -519,6 +519,19 @@
     "toastUninstalled": "Uninstalled plugin: {{name}}",
     "toastConfigured": "Saved plugin settings: {{name}}"
   },
+  "cards": {
+    "personalAgent": "Personal Agent",
+    "runningVersion": "Running version",
+    "newVersion": "New version",
+    "updates": "Updates available",
+    "current": "Current",
+    "target": "Available",
+    "unknown": "Unconfirmed",
+    "manual": "Direct installation is unavailable. Check for a compatible package in update settings.",
+    "rename": "Rename Personal Agent",
+    "backend": "Personal Agent backend",
+    "shortened": "Content shortened."
+  },
   "desktopUpdate": {
     "title": "DCC Buddy desktop updates",
     "installed": "Installed version: v{{version}}",

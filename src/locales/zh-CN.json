@@ -519,6 +519,19 @@
     "toastUninstalled": "已卸载插件：{{name}}",
     "toastConfigured": "已保存插件配置：{{name}}"
   },
+  "cards": {
+    "personalAgent": "个人助手",
+    "runningVersion": "当前运行版本",
+    "newVersion": "有新版本",
+    "updates": "有可用更新",
+    "current": "当前版本",
+    "target": "可用版本",
+    "unknown": "未确认",
+    "manual": "暂不可直接安装，请在更新设置中核对适用的安装包。",
+    "rename": "更改个人助手名称",
+    "backend": "个人助手推理后端",
+    "shortened": "部分内容已省略。"
+  },
   "desktopUpdate": {
     "title": "DCC Buddy 桌面更新",
     "installed": "已安装版本：v{{version}}",

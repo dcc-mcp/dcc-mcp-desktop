@@ -383,19 +383,20 @@ describe('Muse personal navigation', () => {
 });
 
 describe('Update entry', () => {
-  const item = { id: 'stagecut-skills', name: 'StageCut', currentVersion: '1', latestVersion: '2', tier: 'zero_restart_skill' } as const;
+  const item = { id: 'stagecut-skills', name: 'StageCut', currentVersion: '1.0.0', latestVersion: '2.0.0', tier: 'zero_restart_skill' } as const;
   const action = 'quiet-update-corner-action';
 
   it('deduplicates aliases and keeps desktop consent separate from component consent', async () => {
     const authorize = vi.fn().mockResolvedValue({ summary: 'Done' });
     const review = vi.fn();
-    useDesktopUpdaterStore.setState({ phase: 'available', availableVersion: '1.4.0', openUpdateModal: review });
+    useDesktopUpdaterStore.setState({ phase: 'available', currentVersion: '1.3.0', availableVersion: '1.4.0', skippedVersion: null, bannerDismissedVersion: null, openUpdateModal: review });
     useProactiveAgentStore.setState({
       authorizeEcosystemHotUpdate: authorize,
       agentPushedUpdate: { components: [item, { ...item, id: 'skills' }, { ...item, id: 'desktop', tier: 'desktop_client' }], pushedAt: 1 },
     });
     mount();
     expect(byId(action).props['aria-label']).toContain('2');
+    expect(JSON.stringify(view.toJSON())).toContain(i18n.t('cards.updates'));
     expect(JSON.stringify(view.toJSON())).not.toContain('1.4.0');
     vi.stubGlobal('window', Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
     click(action);
@@ -408,6 +409,34 @@ describe('Update entry', () => {
     const desktopButton = view.root.findAllByType('button').find(button => button.children[0] === i18n.t('desktopUpdate.manageDesktop'));
     act(() => desktopButton!.props.onClick());
     expect(review).toHaveBeenCalledOnce();
+  });
+
+  it('does not let old assistant announcements override desktop checks or skips', () => {
+    useDesktopUpdaterStore.setState({ phase: 'current', currentVersion: '1.4.0', availableVersion: null });
+    useProactiveAgentStore.setState({
+      agentPushedUpdate: { components: [{ ...item, id: 'desktop', tier: 'desktop_client' }], pushedAt: 1 },
+    });
+    mount();
+    expect(view.root.findAllByProps({ 'data-testid': action })).toHaveLength(0);
+    act(() => useDesktopUpdaterStore.setState({ phase: 'available', availableVersion: '1.5.0' }));
+    expect(JSON.stringify(view.toJSON())).toContain(i18n.t('cards.newVersion'));
+    expect(JSON.stringify(view.toJSON())).not.toContain('1.5.0');
+    act(() => useDesktopUpdaterStore.setState({ bannerDismissedVersion: '1.5.0' }));
+    expect(view.root.findAllByProps({ 'data-testid': action })).toHaveLength(0);
+  });
+
+  it('keeps aliases skipped and ignores stale summaries after a component check', () => {
+    useProactiveAgentStore.setState({
+      preferences: { ...proactive.preferences, skippedUpdateSignature: 'stagecut-skills@2.0.0' },
+      agentPushedUpdate: { components: [{ ...item, id: 'skills' }], pushedAt: 1 },
+    });
+    mount();
+    expect(view.root.findAllByProps({ 'data-testid': action })).toHaveLength(0);
+    act(() => useProactiveAgentStore.setState({
+      preferences: proactive.preferences,
+      agentPushedUpdate: { components: [{ ...item, currentVersion: '2', latestVersion: '2' }], pushedAt: 1 },
+    }));
+    expect(view.root.findAllByProps({ 'data-testid': action })).toHaveLength(0);
   });
 
   it('never mounts a second update prompt in the composer', () => {

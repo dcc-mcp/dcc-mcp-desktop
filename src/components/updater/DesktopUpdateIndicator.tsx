@@ -30,14 +30,14 @@ export function DesktopUpdateIndicator() {
         ? t('desktopUpdate.pillInstalling')
         : phase === 'ready'
           ? t('desktopUpdate.pillReady')
-          : t('desktopUpdate.pillAvailable', { version: availableVersion });
+          : t('cards.newVersion');
 
   return (
     <button
       type="button"
       data-testid="desktop-update-indicator"
       onClick={openUpdateModal}
-      title={t('desktopUpdate.pillTooltip', { version: availableVersion })}
+      title={label}
       className="mr-1 inline-flex h-[22px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-2.5 text-[11px] font-medium text-[var(--dcc-text)] transition-colors hover:border-[var(--dcc-link)] hover:bg-[var(--dcc-active)] active:scale-[0.98] focus-visible:outline-offset-2"
     >
       {busy ? (
