@@ -699,21 +699,21 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
   syncEnvironmentContext: async (env) => {
     const prev = get();
-    const nextSessionId =
-      env.sessionId !== undefined
-        ? isDraftThreadId(env.sessionId)
-          ? prev.activeSessionId
-          : env.sessionId?.trim() || prev.activeSessionId
-        : prev.activeSessionId;
-    const nextLabel =
-      env.environmentLabel !== undefined
-        ? env.environmentLabel?.trim() || null
-        : prev.activeEnvironmentLabel;
-    const nextProjectDir =
-      env.projectDir !== undefined ? env.projectDir?.trim() || null : prev.activeProjectDir;
-    const nextDccApp = env.dccApp !== undefined ? env.dccApp?.trim() || null : prev.activeDccApp;
-    const nextRailView =
-      env.railView !== undefined ? env.railView?.trim() || null : prev.activeRailView;
+    const callId = activeCallId;
+    const turns = activeTurns;
+    // A sidebar selection while dialing, or a draft without an admitted
+    // session, cannot supply the identity of an existing call.
+    if (!callId && callToggleInFlight) return;
+    const requested = env.sessionId?.trim();
+    const target = requested && !isDraftThreadId(requested) ? requested : null;
+    if (callId && env.sessionId !== undefined && !target) return;
+    const nextSessionId = target ?? prev.activeSessionId;
+    const nextField = (value: string | null | undefined, current: string | null) =>
+      value === undefined && nextSessionId === prev.activeSessionId ? current : value?.trim() || null;
+    const nextLabel = nextField(env.environmentLabel, prev.activeEnvironmentLabel);
+    const nextProjectDir = nextField(env.projectDir, prev.activeProjectDir);
+    const nextDccApp = nextField(env.dccApp, prev.activeDccApp);
+    const nextRailView = nextField(env.railView, prev.activeRailView);
 
     const changed =
       nextSessionId !== prev.activeSessionId ||
@@ -724,37 +724,32 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
     if (!changed && !env.context) return;
 
-    // Keep confirmed call identity separate from desired environment state.
-    // The session id is only committed after the backend acknowledges it, so a
-    // rejected PATCH never makes the UI claim an identity the backend has not
-    // accepted. Other environment labels update optimistically.
-    set({
-      activeEnvironmentLabel: nextLabel,
-      activeProjectDir: nextProjectDir,
-      activeDccApp: nextDccApp,
-      activeRailView: nextRailView,
-    });
-
-    logTelemetry({
-      category: 'live-call',
-      action: 'live.environment.switched',
-      meta: {
-        callId: activeCallId,
-        sessionId: nextSessionId,
-        environmentLabel: nextLabel,
-        projectDir: nextProjectDir,
-        dccApp: nextDccApp,
-        railView: nextRailView,
-      },
-    });
-
-    if (!activeCallId) {
-      // No backend session to acknowledge against: adopt the identity locally.
-      set({ activeSessionId: nextSessionId });
-      return;
-    }
-    const callId = activeCallId;
+    const commit = () => {
+      set({
+        activeSessionId: nextSessionId,
+        activeEnvironmentLabel: nextLabel,
+        activeProjectDir: nextProjectDir,
+        activeDccApp: nextDccApp,
+        activeRailView: nextRailView,
+      });
+      logTelemetry({
+        category: 'live-call',
+        action: 'live.environment.switched',
+        meta: {
+          callId,
+          sessionId: nextSessionId,
+          environmentLabel: nextLabel,
+          projectDir: nextProjectDir,
+          dccApp: nextDccApp,
+          railView: nextRailView,
+        },
+      });
+    };
+    if (!callId) return commit();
+    if (!turns || !nextSessionId) return;
     const token = ++sessionSyncToken;
+    const isCurrent = () =>
+      activeTurns === turns && activeCallId === callId && token > confirmedSessionSyncToken;
     const contextParts = [
       env.context?.trim(),
       nextLabel ? `Environment: ${nextLabel}` : null,
@@ -767,14 +762,17 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
       const ack = await resolveLiveClient().updateSession(callId, {
         sessionId: nextSessionId,
         context: contextParts.join(' · ') || undefined,
-      }, activeConnection);
-      // Ignore acks for ended calls and stale acks that cannot improve on the
-      // last committed confirmation. A newer PATCH failing must not erase an
-      // earlier successful confirmation for the same call.
-      if (activeCallId !== callId || token <= confirmedSessionSyncToken) return;
+      }, turns.connection);
+      if (!isCurrent()) return;
+      // Options-only servers return HTTP 200 and the original session.
+      // Only a matching receipt may advance the confirmed revision.
+      if (ack?.callId !== callId || ack.sessionId !== nextSessionId) {
+        throw new CueMeshLiveError('session_unconfirmed', 'Voice session change was not confirmed.', 0);
+      }
       confirmedSessionSyncToken = token;
-      set({ activeSessionId: ack?.sessionId ?? nextSessionId });
+      commit();
     } catch (cause) {
+      if (!isCurrent()) return;
       // Non-fatal: older CueMesh backends may not accept sessionId/context on PATCH.
       // Keep the last confirmed identity; a later environment change retries.
       logTelemetry({
@@ -872,6 +870,11 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     stopElapsedTimer();
     set({
       phase: 'connecting',
+      activeSessionId: null,
+      activeEnvironmentLabel: null,
+      activeProjectDir: null,
+      activeDccApp: null,
+      activeRailView: null,
       interruptStatus: 'ready',
       heard: '',
       caption: '',
