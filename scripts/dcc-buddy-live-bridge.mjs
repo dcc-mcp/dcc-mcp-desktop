@@ -5,6 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { publicBotBinding, publicBotBindings } from '../src/lib/botBindingView.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -3022,6 +3023,17 @@ function scanRealLocalCliAgents() {
 // 3. Real Per-Agent Feishu / DingTalk / WeCom Bot Bindings backed by CueMesh
 // ============================================================================
 
+// Writes must use the complete private table, never a filtered discovery or UI list.
+function readStoredBotBindings() {
+  try {
+    const rows = JSON.parse(fs.readFileSync(BOT_BINDINGS_PATH, 'utf8'));
+    if (Array.isArray(rows)) return rows;
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+  }
+  throw new Error('Bot bindings unavailable');
+}
+
 async function loadBotBindings() {
   const obsoleteIds = new Set([
     'feishu-studio',
@@ -3034,11 +3046,9 @@ async function loadBotBindings() {
   ]);
   let saved = [];
   try {
-    if (fs.existsSync(BOT_BINDINGS_PATH)) {
-      saved = JSON.parse(fs.readFileSync(BOT_BINDINGS_PATH, 'utf8')).filter(
-        (b) => b && !obsoleteIds.has(b.id) && (!b.agentId || b.agentId === 'voxy-lead'),
-      );
-    }
+    saved = readStoredBotBindings().filter(
+      (b) => b && !obsoleteIds.has(b.id) && (!b.agentId || b.agentId === 'voxy-lead'),
+    );
   } catch {
     saved = [];
   }
@@ -3086,6 +3096,22 @@ async function loadBotBindings() {
 
 function saveBotBindingsList(list) {
   fs.writeFileSync(BOT_BINDINGS_PATH, JSON.stringify(list, null, 2), 'utf8');
+}
+
+function mergeBotBindingEdit(list, patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('Invalid bot binding');
+  }
+  const matches = patch.id ? list.filter(row => row?.id === patch.id) : [];
+  if (matches.length > 1) throw new Error('Ambiguous bot binding');
+  // Public projections omit write-only fields. Only an explicit string edits
+  // a credential, including the empty string to clear it.
+  for (const key of ['appId', 'webhookUrl', 'secretSign', 'verificationToken']) {
+    if (Object.hasOwn(patch, key) && typeof patch[key] !== 'string') {
+      throw new Error('Invalid bot configuration');
+    }
+  }
+  return { ...matches[0], ...patch };
 }
 
 async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员回执') {
@@ -3880,7 +3906,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && urlObj.pathname === '/api/bot-bindings') {
-    const bindings = await loadBotBindings();
+    const bindings = publicBotBindings(await loadBotBindings());
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({ bindings }));
     return;
@@ -3888,8 +3914,9 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && urlObj.pathname === '/api/bot-bindings') {
     try {
-      const body = await readJsonBody(req);
-      const list = await loadBotBindings();
+      const patch = await readJsonBody(req);
+      const list = readStoredBotBindings();
+      const body = mergeBotBindingEdit(list, patch);
       const id = body.id || `bot_${body.platform || 'feishu'}_${Date.now().toString(36)}`;
       const platform = body.platform || 'feishu';
       const record = {
@@ -3915,20 +3942,29 @@ const server = http.createServer(async (req, res) => {
       else list.push(record);
       saveBotBindingsList(list);
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ binding: record, bindings: list }));
-    } catch (err) {
+      res.end(JSON.stringify({
+        binding: publicBotBinding(record),
+        bindings: publicBotBindings(await loadBotBindings()),
+      }));
+    } catch {
       res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      res.end(JSON.stringify({ error: 'Bot binding update failed' }));
     }
     return;
   }
 
   if (req.method === 'DELETE' && urlObj.pathname.startsWith('/api/bot-bindings/')) {
-    const id = decodeURIComponent(urlObj.pathname.replace('/api/bot-bindings/', ''));
-    const list = (await loadBotBindings()).filter((b) => b.id !== id);
-    saveBotBindingsList(list);
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok: true, bindings: list }));
+    try {
+      const id = decodeURIComponent(urlObj.pathname.replace('/api/bot-bindings/', ''));
+      const list = readStoredBotBindings().filter((b) => b?.id !== id);
+      saveBotBindingsList(list);
+      const bindings = publicBotBindings(await loadBotBindings()).filter((b) => b.id !== id);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, bindings }));
+    } catch {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: 'Bot binding removal failed' }));
+    }
     return;
   }
 

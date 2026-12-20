@@ -131,10 +131,11 @@ export interface BotChannelBinding {
   platform: ImBotPlatform;
   botName: string;
   cuemeshChannelId?: string | null;
-  appId: string;
-  webhookUrl: string;
-  secretSign: string;
-  verificationToken: string;
+  // Write-only configuration. Omit to retain the existing value, pass '' to clear.
+  appId?: string;
+  webhookUrl?: string;
+  secretSign?: string;
+  verificationToken?: string;
   enabled: boolean;
   autoReply: boolean;
   callbackUrl: string;

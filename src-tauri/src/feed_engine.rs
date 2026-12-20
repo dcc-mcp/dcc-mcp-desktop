@@ -1680,7 +1680,7 @@ pub async fn deliver_message_to_binding(
                         delivered: false,
                         http_status: None,
                         transport: format!("{platform}-webhook"),
-                        error: Some(err.to_string()),
+                        error: Some(err.without_url().to_string()),
                     };
                 }
             },
@@ -1725,8 +1725,7 @@ pub async fn deliver_message_to_binding(
             let err_text = if ok {
                 None
             } else {
-                let txt = resp.text().await.unwrap_or_default();
-                Some(format!("CueMesh channel HTTP {status}: {txt}"))
+                Some(format!("CueMesh channel HTTP {status}"))
             };
             ChannelDispatchResult {
                 binding_id: binding.id.clone(),
@@ -1745,7 +1744,7 @@ pub async fn deliver_message_to_binding(
             delivered: false,
             http_status: None,
             transport: "cuemesh-channel".to_string(),
-            error: Some(err.to_string()),
+            error: Some(err.without_url().to_string()),
         },
     }
 }
@@ -1829,9 +1828,7 @@ pub async fn dispatch_items_to_channels(
                 slot.last_status = Some(if res.delivered {
                     "feed_dispatched".to_string()
                 } else {
-                    res.error
-                        .clone()
-                        .unwrap_or_else(|| "dispatch_failed".to_string())
+                    "dispatch_failed".to_string()
                 });
             }
             results.push(res);
@@ -1892,19 +1889,54 @@ pub fn toggle_feed_like(id: String) -> Result<Value, String> {
     toggle_feed_like_local(&id)
 }
 
-#[tauri::command]
-pub fn list_bot_bindings() -> Vec<BotChannelBinding> {
-    load_bot_bindings_local()
+// The disk model also powers delivery. Project only at the WebView boundary
+// so serializing a private record for storage never erases its credentials.
+fn bot_binding_views(rows: Vec<BotChannelBinding>) -> Vec<Value> {
+    rows.into_iter()
+        .map(|row| {
+            let channel = row.cuemesh_channel_id.as_ref().unwrap_or(&row.id);
+            let callback = Url::parse(&row.callback_url)
+                .ok()
+                .filter(|url| {
+                    matches!(url.scheme(), "http" | "https")
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && row.callback_url != row.webhook_url
+                        && (url.path() == format!("/api/v1/channels/{channel}/ingress")
+                            || url.path()
+                                == format!("/api/bot-bindings/{}/{}/webhook", row.id, row.platform))
+                })
+                .map(|url| url.to_string())
+                .unwrap_or_default();
+            json!({
+                "id": row.id, "agentId": row.agent_id, "platform": row.platform,
+                "botName": row.bot_name, "cuemeshChannelId": row.cuemesh_channel_id,
+                "enabled": row.enabled, "autoReply": row.auto_reply, "callbackUrl": callback,
+                "sessionId": row.session_id, "lastRunId": row.last_run_id,
+                "lastStatus": row.last_status.as_deref().filter(|status| matches!(*status,
+                    "ready" | "unconfigured" | "local_only" | "feed_dispatched" | "dispatch_failed" |
+                    "queued" | "running" | "retry_wait" | "cancel_requested" | "cancelled" | "completed" | "failed")),
+                "lastTriggeredAt": row.last_triggered_at,
+            })
+        })
+        .collect()
 }
 
 #[tauri::command]
-pub fn save_bot_binding(binding: Value) -> Result<Vec<BotChannelBinding>, String> {
-    upsert_bot_binding_local(&binding)
+pub fn list_bot_bindings() -> Vec<Value> {
+    bot_binding_views(load_bot_bindings_local())
 }
 
 #[tauri::command]
-pub fn delete_bot_binding(binding_id: String) -> Result<Vec<BotChannelBinding>, String> {
-    delete_bot_binding_local(binding_id.trim())
+pub fn save_bot_binding(binding: Value) -> Result<Vec<Value>, String> {
+    upsert_bot_binding_local(&binding).map(bot_binding_views)
+}
+
+#[tauri::command]
+pub fn delete_bot_binding(binding_id: String) -> Result<Vec<Value>, String> {
+    delete_bot_binding_local(binding_id.trim()).map(bot_binding_views)
 }
 
 #[tauri::command]
@@ -1963,6 +1995,34 @@ mod tests {
             chat_prompt: "Analyze".to_string(),
             liked: false,
         }
+    }
+
+    #[test]
+    fn bot_command_views_exclude_private_fields_without_changing_storage() {
+        let mut row: BotChannelBinding = serde_json::from_value(json!({
+            "id": "fixture", "platform": "wecom", "botName": "Example",
+            "appId": "example", "webhookUrl": "https://fixture.invalid/private",
+            "secretSign": "fixture-sign", "verificationToken": "fixture-token",
+            "callbackUrl": "http://127.0.0.1:7474/api/v1/channels/fixture/ingress"
+        }))
+        .unwrap();
+        let view = &bot_binding_views(vec![row.clone()])[0];
+        assert_eq!(view["callbackUrl"], row.callback_url);
+        let stored = serde_json::to_value(&row).unwrap();
+        for key in ["appId", "webhookUrl", "secretSign", "verificationToken"] {
+            assert!(view.get(key).is_none());
+            assert!(stored[key].is_string());
+        }
+        row.callback_url.push_str("?key=fixture");
+        row.last_status = Some(format!("Request failed at {}", row.webhook_url));
+        let view = bot_binding_views(vec![row.clone()]);
+        assert!(view[0]["lastStatus"].is_null());
+        row.last_status = Some("feed_dispatched".into());
+        assert_eq!(
+            bot_binding_views(vec![row.clone()])[0]["lastStatus"],
+            "feed_dispatched"
+        );
+        assert_eq!(bot_binding_views(vec![row])[0]["callbackUrl"], "");
     }
 
     #[test]
