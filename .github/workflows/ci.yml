@@ -22,7 +22,7 @@ jobs:
       - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.39"
+          cache-key-prefix: "vx-tools-v0.9.40"
           setup: "true"
       - name: Validate all versioned release notes (offline)
         run: vx node scripts/ci/prepared-release-notes.mjs validate
@@ -48,7 +48,7 @@ jobs:
       - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.39"
+          cache-key-prefix: "vx-tools-v0.9.40"
           setup: "true"
       - name: Run AI-native UI audit and Bombadil chaos invariants
         run: vx just test-ai-ui-audit .audit-output
@@ -82,7 +82,7 @@ jobs:
       - uses: vx-org/vx@b642d13c7df30fba2f90bb4b3a71b880553e9dab
         with:
           version: "0.9.40"
-          cache-key-prefix: "vx-tools-v0.9.39"
+          cache-key-prefix: "vx-tools-v0.9.40"
           setup: "true"
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
