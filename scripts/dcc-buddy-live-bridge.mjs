@@ -6,6 +6,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { publicBotBinding, publicBotBindings } from '../src/lib/botBindingView.mjs';
+import {
+  assertBotEventOrigin, botTurnRequest, followBotReply, isBotBindingCurrent,
+  recordBotTurn, resolveBotCallback, webhookReceipt,
+} from './lib/bot-reply.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -3323,7 +3327,6 @@ function scanRealLocalCliAgents(forceRefresh = false) {
 // 3. Real Per-Agent Feishu / DingTalk / WeCom Bot Bindings backed by CueMesh
 // ============================================================================
 
-// Writes must use the complete private table, never a filtered discovery or UI list.
 function readStoredBotBindings() {
   try {
     const rows = JSON.parse(fs.readFileSync(BOT_BINDINGS_PATH, 'utf8'));
@@ -3334,7 +3337,7 @@ function readStoredBotBindings() {
   throw new Error('Bot bindings unavailable');
 }
 
-async function loadBotBindings() {
+function readStudioBotBindings() {
   const obsoleteIds = new Set([
     'feishu-studio',
     'wecom-studio',
@@ -3344,15 +3347,12 @@ async function loadBotBindings() {
     'dingtalk-houdini-bot',
     'dingtalk-ue-bot',
   ]);
-  let saved = [];
-  try {
-    saved = readStoredBotBindings().filter(
-      (b) => b && !obsoleteIds.has(b.id) && (!b.agentId || b.agentId === 'voxy-lead'),
-    );
-  } catch {
-    saved = [];
-  }
+  return readStoredBotBindings().filter(
+    (b) => b && !obsoleteIds.has(b.id) && (!b.agentId || b.agentId === 'voxy-lead'),
+  );
+}
 
+async function loadBotBindings() {
   try {
     const resp = await fetch(`${CUEMESH_URL}/api/v1/channels`, {
       signal: AbortSignal.timeout(1500),
@@ -3360,7 +3360,7 @@ async function loadBotBindings() {
     if (resp.ok) {
       const data = await resp.json();
       const channels = Array.isArray(data?.channels) ? data.channels : [];
-      const byId = new Map(saved.map((b) => [b.id, b]));
+      const byId = new Map(readStudioBotBindings().map((b) => [b.id, b]));
       for (const ch of channels) {
         if (ch.type !== 'bridge' && ch.type !== 'feishu' && ch.type !== 'wecom') continue;
         const agentId = ch.route?.default_agent || 'voxy-lead';
@@ -3388,12 +3388,12 @@ async function loadBotBindings() {
           });
         }
       }
-      saved = [...byId.values()];
+      return [...byId.values()];
     }
   } catch {
     // CueMesh unreachable
   }
-  return saved;
+  return readStudioBotBindings();
 }
 
 function saveBotBindingsList(list) {
@@ -3434,6 +3434,8 @@ async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员
       }
       const r = await fetch(targetUrl, {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           msgtype: 'markdown',
@@ -3445,6 +3447,8 @@ async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员
     if (binding.platform === 'feishu') {
       const r = await fetch(binding.webhookUrl, {
         method: 'POST',
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000),
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           msg_type: 'interactive',
@@ -3458,92 +3462,61 @@ async function sendOutboundImReply(binding, replyText, title = 'DCC Buddy 专员
     }
     const r = await fetch(binding.webhookUrl, {
       method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(8000),
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ msgtype: 'markdown', markdown: { content: replyText }, text: replyText }),
     });
-    return { delivered: r.ok, httpStatus: r.status };
+    return await webhookReceipt(binding.platform, r);
   } catch (err) {
     return { delivered: false, error: err instanceof Error ? err.message : String(err) };
   }
 }
 
-async function dispatchBotMessageToCueMesh(
-  bindingId,
-  inboundText,
-  senderName = 'IM Operator',
-  conversationId = 'conv_studio_01',
-) {
-  const list = await loadBotBindings();
-  const idx = list.findIndex((b) => b.id === bindingId);
-  if (idx < 0) throw new Error(`Bot binding not found: ${bindingId}`);
-  const binding = list[idx];
-
-  const formattedPrompt = `[${binding.platform.toUpperCase()} · ${binding.botName} · @${senderName}] ${inboundText}`;
-
-  let runData = null;
-  let sessionId = 'personal_voxy-lead';
-
+async function dispatchBotMessageToCueMesh(binding, inboundText, senderName, conversationId) {
+  const requestId = crypto.randomUUID();
+  const request = botTurnRequest(
+    binding, inboundText, senderName, conversationId, requestId, readStoredBotBindings,
+  );
   const personalResp = await fetch(`${CUEMESH_URL}/api/v1/personal/voxy-lead/runs`, {
     method: 'POST',
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
     headers: {
       'Content-Type': 'application/json',
-      'Idempotency-Key': crypto.randomUUID(),
+      'Idempotency-Key': requestId,
     },
-    body: JSON.stringify({
-      content: formattedPrompt,
-      source: binding.platform || 'im',
-      context: {
-        kind: 'channel',
-        app: binding.platform || 'im',
-        attrs: {
-          bot_name: binding.botName,
-          sender: senderName,
-          conversation_id: conversationId,
-        },
-      },
-      options: {},
-    }),
+    body: JSON.stringify(request),
   });
-  if (personalResp.ok) {
-    runData = await personalResp.json();
-    sessionId = runData.personal_session_id || runData.session_id || sessionId;
-  } else {
+  if (!personalResp.ok) {
     throw new Error(`CueMesh personal run failed: HTTP ${personalResp.status}`);
   }
-
-  binding.sessionId = sessionId;
-  binding.lastRunId = runData.id;
-  binding.lastStatus = runData.status || 'queued';
-  binding.lastTriggeredAt = new Date().toISOString();
-  list[idx] = binding;
-  saveBotBindingsList(list);
-
-  if (binding.autoReply && binding.webhookUrl && runData?.id) {
-    (async () => {
-      for (let i = 0; i < 90; i += 1) {
-        await new Promise((r) => setTimeout(r, 1000));
-        try {
-          const check = await fetch(`${CUEMESH_URL}/api/v1/runs/${encodeURIComponent(runData.id)}`);
-          if (!check.ok) break;
-          const rState = await check.json();
-          if (rState.status === 'completed' && rState.output) {
-            await sendOutboundImReply(binding, rState.output, `${binding.botName} · 任务回执`);
-            break;
-          }
-          if (rState.status === 'failed' || rState.status === 'cancelled') break;
-        } catch {
-          break;
-        }
-      }
-    })();
+  const runData = await personalResp.json();
+  const target = recordBotTurn(
+    binding, runData, conversationId, requestId, readStoredBotBindings, saveBotBindingsList,
+  );
+  if (target) {
+    void followBotReply(target, {
+      readBindings: readStoredBotBindings,
+      readRun: async (id, remaining) => {
+        const check = await fetch(`${CUEMESH_URL}/api/v1/runs/${encodeURIComponent(id)}`, {
+          signal: AbortSignal.timeout(remaining),
+          redirect: 'error',
+        });
+        return check.ok ? check.json() : null;
+      },
+      deliver: (current, text) => sendOutboundImReply(current, text, `${current.botName} · 任务回执`),
+    }).catch(() => {
+      // Never retry a reply after an uncertain read or delivery.
+    });
   }
 
   return {
     ok: true,
     bindingId: binding.id,
-    agentId: binding.agentId,
+    agentId: runData.agent_id,
     platform: binding.platform,
-    sessionId,
+    sessionId: runData.session_id,
     runId: runData.id,
     status: runData.status,
   };
@@ -4694,14 +4667,19 @@ async function handleHeadlessPersonalAgentMcp(req, res) {
 // 5. HTTP Server
 // ============================================================================
 
-function readJsonBody(req) {
+function readJsonBody(req, decoder) {
   return new Promise((resolve, reject) => {
     let raw = '';
     req.on('data', (chunk) => {
-      raw += chunk;
+      try {
+        raw += decoder ? decoder.decode(chunk, { stream: true }) : chunk;
+      } catch (err) {
+        reject(err);
+      }
     });
     req.on('end', () => {
       try {
+        if (decoder) raw += decoder.decode();
         resolve(raw ? JSON.parse(raw) : {});
       } catch (err) {
         reject(err);
@@ -5029,9 +5007,14 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && urlObj.pathname === '/api/bot-bindings') {
-    const bindings = publicBotBindings(await loadBotBindings());
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ bindings }));
+    try {
+      const bindings = publicBotBindings(await loadBotBindings());
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ bindings }));
+    } catch {
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'Bot bindings unavailable' }));
+    }
     return;
   }
 
@@ -5044,6 +5027,7 @@ const server = http.createServer(async (req, res) => {
       const platform = body.platform || 'feishu';
       const record = {
         id,
+        replyRevision: crypto.randomUUID(),
         agentId: body.agentId,
         platform,
         botName: (body.botName || `${platform.toUpperCase()} Bot`).trim(),
@@ -5054,7 +5038,7 @@ const server = http.createServer(async (req, res) => {
         verificationToken: (body.verificationToken || '').trim(),
         enabled: body.enabled !== false,
         autoReply: body.autoReply !== false,
-        callbackUrl: `http://127.0.0.1:${PORT}/api/bot-bindings/${id}/${platform}/webhook`,
+        callbackUrl: `http://127.0.0.1:${PORT}/api/bot-bindings/${encodeURIComponent(id)}/${platform}/webhook`,
         sessionId: body.sessionId || null,
         lastRunId: body.lastRunId || null,
         lastStatus: 'ready',
@@ -5095,10 +5079,14 @@ const server = http.createServer(async (req, res) => {
     /^\/api\/bot-bindings\/([^/]+)\/(test|feishu\/webhook|dingtalk\/webhook|wecom\/webhook)$/,
   );
   if (req.method === 'POST' && botWebhookMatch) {
-    const bindingId = decodeURIComponent(botWebhookMatch[1]);
     const action = botWebhookMatch[2];
     try {
-      const payload = await readJsonBody(req);
+      const binding = resolveBotCallback(
+        readStudioBotBindings(), decodeURIComponent(botWebhookMatch[1]), action,
+      );
+      // Network chunks can divide a single UTF-8 character in a conversation ID.
+      const payload = await readJsonBody(req, new TextDecoder('utf-8', { fatal: true }));
+      assertBotEventOrigin(binding, payload);
       if (payload.type === 'url_verification' && typeof payload.challenge === 'string') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ challenge: payload.challenge }));
@@ -5106,7 +5094,7 @@ const server = http.createServer(async (req, res) => {
       }
       let text = payload.text || '';
       let sender = payload.sender || 'Studio TD';
-      let convId = payload.conversation_id || 'conv_im_live';
+      let convId = payload.conversation_id;
       if (action === 'feishu/webhook' && payload.event?.message?.content) {
         const parsedContent = JSON.parse(payload.event.message.content);
         text = parsedContent.text || text;
@@ -5118,16 +5106,22 @@ const server = http.createServer(async (req, res) => {
         sender = payload.senderNick || 'DingTalk User';
       }
       const dispatched = await dispatchBotMessageToCueMesh(
-        bindingId,
-        text || '请汇报你当前连接的真实 DCC 实例状态。',
+        binding,
+        text || (action === 'test' ? '请汇报你当前连接的真实 DCC 实例状态。' : ''),
         sender,
-        convId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48),
+        convId ?? (action === 'test' ? 'conv_im_live' : null),
       );
+      // An admitted run cannot be withdrawn. Never select its session after a rebind.
+      if (!isBotBindingCurrent(binding, readStoredBotBindings)) {
+        res.writeHead(action === 'test' ? 409 : 202, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Bot binding changed' }));
+        return;
+      }
       res.writeHead(202, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify(dispatched));
-    } catch (err) {
+    } catch {
       res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+      res.end(JSON.stringify({ ok: false, error: 'Bot dispatch failed' }));
     }
     return;
   }
