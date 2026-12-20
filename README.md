@@ -1,9 +1,11 @@
-# DCC Buddy
+# DCC Buddy (Desktop Workspace)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="public/branding/dcc-buddy-lockup-dark.svg">
   <img alt="DCC Buddy" src="public/branding/dcc-buddy-lockup-light.svg" width="360">
 </picture>
+
+[Website](https://dcc-mcp.github.io/) · [For Agents](https://dcc-mcp.github.io/agents) · [llms.txt](https://dcc-mcp.github.io/llms.txt) · [DCC-MCP Core](https://github.com/dcc-mcp/dcc-mcp-core) · [CLI (`dcc-mcp-cli`)](https://github.com/dcc-mcp/dcc-mcp-cli) · [Companion Daemon (`agent-buddy`)](https://github.com/dcc-mcp/agent-buddy) · [Shared Chat UI (`dcc-assistant`)](https://github.com/dcc-mcp/dcc-assistant)
 
 Cross-platform desktop client for the `dcc-mcp` ecosystem (repository: `dcc-mcp-desktop`). Built with Tauri v2, React, TypeScript, and a Rust shell for tray behavior, local gateway lifecycle, and companion status integration with [`agent-buddy`](https://github.com/dcc-mcp/agent-buddy).
 
