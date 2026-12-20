@@ -30,6 +30,7 @@ import {
   mapRealtimeEvent,
   openAiConversationItemEvent,
   openAiResponseCreateEvent,
+  type RealtimeUiEvent,
 } from '@dcc-mcp/live-call/events';
 import {
   Ringback,
@@ -144,11 +145,9 @@ let activeCallId: string | null = null;
 let activeConnection: LiveCallConnection | string | undefined;
 let activeTurns: ReturnType<typeof createLiveTurns> | null = null;
 let activeEventsStop: (() => void) | null = null;
-let utteranceTimer: number | null = null;
 let elapsedTimer: number | null = null;
 let ringback: Ringback | null = null;
 let persistentAudio: HTMLAudioElement | null = null;
-let heardBuffer = '';
 let desiredRunOptions: LiveRunOptionSnapshot = { ...EMPTY_RUN_OPTIONS };
 let acknowledgedRunOptions: LiveRunOptionSnapshot = { ...EMPTY_RUN_OPTIONS };
 let desiredOptionsRevision = 0;
@@ -182,10 +181,6 @@ function stopLiveEvents() {
 function releaseCallMedia() {
   activeConnection = undefined;
   stopLiveEvents();
-  if (utteranceTimer !== null && typeof window !== 'undefined') {
-    window.clearTimeout(utteranceTimer);
-    utteranceTimer = null;
-  }
   stopElapsedTimer();
   activeDial?.close();
   activeDial = null;
@@ -304,10 +299,6 @@ function appendUserTranscriptTurn(text: string) {
   if (!clean) return;
   useLiveCallStore.setState((state) => {
     const prev = state.transcriptTurns;
-    const last = prev[prev.length - 1];
-    if (last && last.role === 'user' && last.text === clean) {
-      return state;
-    }
     const next = [
       ...prev.map((t) => (t.streaming ? { ...t, streaming: false } : t)),
       { id: makeTurnId('u'), role: 'user' as const, text: clean, timestamp: Date.now() },
@@ -540,21 +531,79 @@ function createLiveTurns(callId: string, connection?: LiveCallConnection | strin
   return turns;
 }
 
-function submitUtterance(rawText: string) {
-  const text = rawText.trim();
+// Each dial owns its preview and replay history. Silence cannot commit a caption.
+function createLiveInput() {
+  let preview = '';
+  let previewItem: string | undefined;
+  let previous: { text: string; itemKey?: string; at: number } | undefined;
+  // The visible transcript scrolls off after 24 turns. Replay protection lasts
+  // until the dial closes and keeps only identities, never old transcript text.
+  const seen = new Set<string>();
+
+  function remember(key: string) {
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }
+
+  function echo(text: string) {
+    return !preview && previous?.text === text && Date.now() - previous.at < 6000;
+  }
+
+  function finish(text: string, itemKey?: string) {
+    preview = '';
+    previewItem = undefined;
+    previous = { text, itemKey, at: Date.now() };
+    useLiveCallStore.setState({ heard: text });
+  }
+
+  return {
+    caption(delta: string, itemKey?: string) {
+      if (itemKey && seen.has(`item:${itemKey}`)) return;
+      if (itemKey && previewItem && itemKey !== previewItem) preview = '';
+      previewItem = itemKey ?? previewItem;
+      preview = appendCaption(preview, delta, 160);
+      useLiveCallStore.setState({ heard: preview });
+    },
+    final({ text, itemKey, eventId }: Extract<RealtimeUiEvent, { kind: 'userFinal' }>) {
+      if (itemKey && !remember(`item:${itemKey}`)) return;
+      if (eventId && !remember(`event:${eventId}`)) return;
+      // Two frames can describe one utterance. Different provider items
+      // or fresh speech distinguish a genuine repetition from an echo.
+      if (echo(text) && (!itemKey || !previous?.itemKey)) {
+        if (previous) previous.itemKey ??= itemKey;
+        return;
+      }
+      if (!previewItem || previewItem === itemKey) finish(text, itemKey);
+      const utteranceId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `utt_${crypto.randomUUID()}`
+          : `utt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      remember(`receipt:${utteranceId}`);
+      submitUtterance(text, utteranceId);
+    },
+    receipt({ role, text, utteranceId }: CueMeshLiveEvent['data']) {
+      if (role !== 'user' || typeof text !== 'string' || !text.trim()) return;
+      const confirmed = text.trim();
+      const id = typeof utteranceId === 'string' ? utteranceId.trim() : '';
+      if (id ? !remember(`receipt:${id}`) : echo(confirmed)) return;
+      // The service may own a turn and send the receipt after the next
+      // caption has begun. Never treat that receipt as another command.
+      if (!preview || (!previewItem && preview.trim() === confirmed)) finish(confirmed);
+      appendUserTranscriptTurn(confirmed);
+    },
+  };
+}
+
+function submitUtterance(text: string, utteranceId: string) {
   const callId = activeCallId;
   const turns = activeTurns;
   if (!text || !callId || !turns) return;
   const isCurrent = turns.beginUtterance();
-  heardBuffer = '';
   appendUserTranscriptTurn(text);
   useLiveCallStore.setState((s) => ({
     phase: s.phase === 'live' ? 'thinking' : s.phase,
   }));
-  const utteranceId =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? `utt_${crypto.randomUUID()}`
-      : `utt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const targetOpts = desiredRunOptions;
   void resolveLiveClient().postUtterance(callId, {
     text,
@@ -815,7 +864,6 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
     sessionSyncToken = 0;
     confirmedSessionSyncToken = 0;
     playUiSound('call-end');
-    heardBuffer = '';
     captionBuffer = '';
     set({
       phase: 'idle',
@@ -865,7 +913,7 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
     const customTone = readCustomRingtone();
     const style = get().ringbackStyle;
-    heardBuffer = '';
+    const input = createLiveInput();
     captionBuffer = '';
     stopElapsedTimer();
     set({
@@ -907,28 +955,11 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
           const mapped = mapRealtimeEvent(event);
           if (!mapped) return;
           if (mapped.kind === 'userCaption') {
-            heardBuffer = appendCaption(heardBuffer, mapped.delta, 160);
-            set({ heard: heardBuffer });
-            if (utteranceTimer !== null && typeof window !== 'undefined') {
-              window.clearTimeout(utteranceTimer);
-            }
-            if (typeof window !== 'undefined') {
-              utteranceTimer = window.setTimeout(() => {
-                utteranceTimer = null;
-                if (heardBuffer.trim()) {
-                  submitUtterance(heardBuffer);
-                }
-              }, 1200);
-            }
+            input.caption(mapped.delta, mapped.itemKey);
             return;
           }
           if (mapped.kind === 'userFinal') {
-            if (utteranceTimer !== null && typeof window !== 'undefined') {
-              window.clearTimeout(utteranceTimer);
-              utteranceTimer = null;
-            }
-            set({ heard: mapped.text });
-            submitUtterance(mapped.text);
+            input.final(mapped);
             return;
           }
           if (mapped.kind === 'agentCaption') {
@@ -1099,7 +1130,9 @@ export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
 
       activeEventsStop = resolveLiveClient().subscribeEvents(started.callId, (ev) => {
         if (activeTurns !== turns || !turns.accept(ev)) return;
-        if (ev.event === 'live.run.progress') {
+        if (ev.event === 'live.transcript.done') {
+          input.receipt(ev.data);
+        } else if (ev.event === 'live.run.progress') {
           const tool = typeof ev.data.tool === 'string' ? ev.data.tool : '';
           const status = typeof ev.data.status === 'string' ? ev.data.status : '';
           const detail = typeof ev.data.detail === 'string' ? ev.data.detail : '';

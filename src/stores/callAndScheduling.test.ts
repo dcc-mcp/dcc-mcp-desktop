@@ -252,6 +252,132 @@ describe('Live call environment switching, automated voice loop & thread schedul
     expect(fakeVoice.fakeTrack.stop).toHaveBeenCalled();
   });
 
+  describe('live input transcripts', () => {
+    async function connectInput(provider: 'codex' | 'openai') {
+      const voice = createFakeVoiceDeps();
+      const posts: Array<{ text: string; utteranceId: string; final?: boolean }> = [];
+      let receive!: (event: CueMeshLiveEvent) => void;
+      configureLiveCallTransportForTest({
+        voiceDeps: voice.voiceDeps,
+        getLiveConfig: async () => ({ approval: { mode: 'ui', voice_max_risk: 'none', always_ui: [] } }),
+        startLiveSession: async () => ({
+          callId: 'call', sessionId: 'session', provider, sdp: 'answer', voice: 'alloy', eventsUrl: '/events',
+        }),
+        postLiveUtterance: async (_, body) => {
+          posts.push(body);
+          return { accepted: true };
+        },
+        subscribeLiveEvents: (_, callback) => { receive = callback; return () => {}; },
+        deleteLiveSession: async () => {},
+      });
+      await useLiveCallStore.getState().toggleCall();
+      return { emit: voice.emitRealtime, posts, receive, state: useLiveCallStore.getState };
+    }
+
+    it('keeps a paused caption provisional until the corrected final arrives', async () => {
+      const { emit, posts, receive, state } = await connectInput('codex');
+      vi.useFakeTimers();
+      // The node test environment otherwise skips the browser timeout path.
+      vi.stubGlobal('window', { setTimeout, clearTimeout });
+      try {
+        emit({ type: 'session.input_transcript.delta', delta: 'stop' });
+        vi.advanceTimersByTime(1200);
+        expect(state()).toMatchObject({ heard: 'stop', phase: 'live', transcriptTurns: [] });
+        expect(posts).toHaveLength(0);
+        emit({ type: 'session.input_transcript.done', text: 'do not stop', event_id: 'first' });
+        emit({ type: 'session.input_transcript.done', text: 'do not stop', event_id: 'echo' });
+        expect(posts).toMatchObject([{ text: 'do not stop', final: true }]);
+        emit({ type: 'session.input_transcript.delta', delta: 'new' });
+        receive({ seq: 1, event: 'live.transcript.done', data: { role: 'user', ...posts[0] } });
+        vi.advanceTimersByTime(30000);
+        expect(state().heard).toBe('new');
+        receive({ seq: 2, event: 'live.transcript.done', data: { role: 'user', text: 'new turn', utteranceId: 'srv_2' } });
+        expect(state().transcriptTurns.map(t => t.text)).toEqual(['do not stop', 'new turn']);
+        expect(posts).toHaveLength(1);
+      } finally {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    });
+
+    it('retains speech identities past the visible transcript window', async () => {
+      const { emit, posts, receive, state } = await connectInput('openai');
+      const type = 'conversation.item.input_audio_transcription.completed';
+      for (let i = 0; i < 40; i++) {
+        emit({ type, item_id: 'item-' + i, transcript: 'command ' + i });
+      }
+      expect(state().transcriptTurns).toHaveLength(24);
+      emit({ type, item_id: 'item-0', transcript: 'command 0' });
+      receive({ seq: 1, event: 'live.transcript.done', data: { role: 'user', ...posts[0] } });
+      expect(posts).toHaveLength(40);
+      expect(state().heard).toBe('command 39');
+      expect(state().transcriptTurns.at(-1)?.text).toBe('command 39');
+    });
+
+    it('keeps a newer preview intact when the preceding receipt arrives late', async () => {
+      const { emit, receive, state, posts } = await connectInput('codex');
+      const type = 'session.input_transcript.delta';
+      emit({ type, delta: 'next ' });
+      receive({ seq: 1, event: 'live.transcript.done', data: { role: 'user', text: 'previous', utteranceId: 'old' } });
+      emit({ type, delta: 'question' });
+      expect(state().heard).toBe('next question');
+      expect(state().transcriptTurns.map(t => t.text)).toEqual(['previous']);
+      expect(posts).toHaveLength(0);
+    });
+
+    it('keeps an in-progress item separate from another item finishing late', async () => {
+      const { emit, state, posts } = await connectInput('openai');
+      const delta = 'conversation.item.input_audio_transcription.delta';
+      const type = 'conversation.item.input_audio_transcription.completed';
+      emit({ type: delta, item_id: 'one', delta: 'old' });
+      emit({ type: delta, item_id: 'two', delta: 'next ' });
+      emit({ type, item_id: 'one', transcript: 'older task' });
+      emit({ type: delta, item_id: 'two', delta: 'scope' });
+      expect(state().heard).toBe('next scope');
+      expect(posts).toMatchObject([{ text: 'older task' }]);
+      emit({ type, item_id: 'two', transcript: 'next scope' });
+      expect(posts).toHaveLength(2);
+    });
+
+    it('does not carry completed speech IDs into a new call', async () => {
+      const frame = { type: 'session.input_transcript.done', text: 'check', item_id: 'first' };
+      const a = await connectInput('codex');
+      a.emit(frame);
+      a.emit(frame);
+      await a.state().hangUp();
+      const b = await connectInput('codex');
+      b.emit(frame);
+      expect(a.posts).toHaveLength(1);
+      expect(b.posts).toHaveLength(1);
+    });
+
+    it('keeps distinct server receipts even when the user repeats the same words', async () => {
+      const { emit, receive, state, posts } = await connectInput('codex');
+      const receipt = (seq: number, utteranceId: string) =>
+        receive({ seq, event: 'live.transcript.done', data: { role: 'user', text: 'yes', utteranceId } });
+      receipt(1, 'first');
+      receipt(2, 'first');
+      receipt(3, 'second');
+      emit({ type: 'session.input_transcript.done', text: 'yes' });
+      expect(state().transcriptTurns.map(t => t.text)).toEqual(['yes', 'yes']);
+      expect(posts).toHaveLength(0);
+    });
+
+    it('ignores a replay without swallowing a new item with the same words', async () => {
+      const { emit, posts, state } = await connectInput('openai');
+      const type = 'conversation.item.input_audio_transcription.completed';
+      emit({ type, item_id: 'one', transcript: 'repeat' });
+      emit({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'two', delta: 're' });
+      emit({ type: 'conversation.item.input_audio_transcription.delta', item_id: 'one', delta: 'old' });
+      emit({ type, item_id: 'one', transcript: 'repeat' });
+      expect(state().heard).toBe('re');
+      expect(posts).toHaveLength(1);
+      emit({ type, item_id: 'two', transcript: 'repeat' });
+      expect(posts).toHaveLength(2);
+      expect(state().transcriptTurns.map(t => t.text)).toEqual(['repeat', 'repeat']);
+    });
+  });
+
   describe('interrupting a live turn without hanging up', () => {
     const stopped = { accepted: true, interrupted: true, runId: 'run_a', transport: 'client_managed' } as const;
     const state = useLiveCallStore.getState;
