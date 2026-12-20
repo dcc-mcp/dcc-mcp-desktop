@@ -17,6 +17,7 @@
   "cuemesh-ui/views/CueRuntimeSettingsPanel.tsx": 68,
   "cuemesh-ui/views/CueStudioSessionPanel.tsx": 180,
   "cuemesh-ui/views/CueTeamsBoardPanel.tsx": 238,
+  "vendor/agent-install-panel/agent-install-panel.css": 55,
   "vendor/conversation/conversation.css": 32,
   "windows/external/ExternalGatewayApp.tsx": 74,
   "windows/main/AgentCanvasView.tsx": 216,

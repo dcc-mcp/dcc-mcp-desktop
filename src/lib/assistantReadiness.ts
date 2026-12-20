@@ -64,7 +64,7 @@ export function assistantReadiness(env: Environment) {
     const probe = inventory?.probes.find(item => same(item.id));
     if (online && probe && probe.availability !== 'missing') return probe.availability;
     const candidates = detected.filter(item => same(item.id));
-    if (candidates.some(item => item.executable) || (online && inventory?.installed.some(same))) {
+    if (candidates.some(item => item.executable || item.preferred_executable || item.managed_executable) || (online && inventory?.installed.some(same))) {
       return online ? 'needs_verification' : 'offline';
     }
     if (candidates.some(item => item.detected_from?.includes('not_executable'))) return 'not_executable';

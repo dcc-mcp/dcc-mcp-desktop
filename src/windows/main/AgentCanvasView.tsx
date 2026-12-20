@@ -12,6 +12,7 @@ import { detectedAgentTransport, unavailableAgentMessage } from './agentDiscover
 import type { CueMeshRequest } from './cuemesh/chatRequests';
 import type { CueMeshOpenLocation } from '../tray/quickPanelContract';
 import type { AgentProfile, AgentSkill, AgentTransport, DetectedAgent } from '../../types/agent';
+import { resolveAgentCommand } from '../../lib/managedAgentResolver';
 
 interface AgentCanvasViewProps {
   gatewayUrl: string; gatewayReachable: boolean; gatewayVerified: boolean; visible: boolean; cueMeshRequest?: CueMeshRequest;
@@ -136,13 +137,14 @@ export default memo(function AgentCanvasView({ gatewayUrl, gatewayReachable, gat
   const tabs: Array<{ id: WorkspaceTab; label: string; count?: number; icon: typeof LayoutDashboard }> = [{ id: 'overview', label: 'Overview', icon: LayoutDashboard }, { id: 'agents', label: 'Agents', count: profiles.length, icon: Users }, { id: 'connectors', label: 'Connectors', count: installedAgents.length, icon: Plug }, { id: 'skills', label: 'Skills', count: skills.length, icon: Sparkles }, { id: 'cuemesh', label: 'CueMesh', icon: Waypoints }];
 
   const makeDetectedProfile = (agent: DetectedAgent, transport: AgentTransport): AgentProfile => {
+    const resolved = resolveAgentCommand(agent);
     return makeProfile({
       id: `local-${agent.id}`,
       name: agent.display_name,
       description: `${agent.display_name} detected on this computer.`,
       transport,
-      command: agent.executable ?? agent.id,
-      args: agent.default_args ?? [],
+      command: resolved.command ?? agent.id,
+      args: resolved.args,
     });
   };
 

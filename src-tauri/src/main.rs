@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agent_install;
 mod agent_workspace;
 mod app_updater;
 mod assay_bridge;
@@ -622,6 +623,8 @@ fn run() {
             commands::load_dcc_skill,
             commands::call_dcc_tool,
             commands::scan_local_agents,
+            commands::list_agent_install_plans,
+            commands::install_agent_via_vx,
             commands::provision_agent,
             commands::scan_dcc_installations,
             commands::install_dcc_bridge,

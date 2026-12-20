@@ -671,32 +671,96 @@ fn generate_hex_secret() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
+fn format_yaml_command(executable: &str, args: &[&str]) -> String {
+    let mut parts = Vec::with_capacity(args.len() + 1);
+    parts.push(serde_json::to_string(executable).unwrap_or_else(|_| format!("\"{executable}\"")));
+    parts.extend(args.iter().map(|arg| (*arg).to_string()));
+    format!("[{}]", parts.join(", "))
+}
+
+fn apply_managed_command(
+    template: &str,
+    bare_command: &str,
+    managed_executable: Option<&str>,
+    args: &[&str],
+) -> String {
+    let Some(path) = managed_executable else {
+        return template.to_string();
+    };
+    let needle = format!("command: {bare_command}");
+    let replacement = format!("command: {}", format_yaml_command(path, args));
+    template.replacen(&needle, &replacement, 1)
+}
+
 fn build_voxy_lead_manifest(gateway_url: &str) -> String {
+    build_voxy_lead_manifest_with_lookup(
+        gateway_url,
+        command_exists_on_path,
+        crate::agent_install::managed_executable_for,
+    )
+}
+
+fn build_voxy_lead_manifest_with_lookup(
+    gateway_url: &str,
+    find_native: impl Fn(&str) -> bool,
+    find_managed: impl Fn(&str) -> Option<String>,
+) -> String {
     let clean_gw = gateway_url.trim_end_matches('/');
-    let prefer_claude = command_exists_on_path("claude") && !command_exists_on_path("codex");
-    let (agent_type, provider, entrypoint_lines): (&str, &str, &[&str]) = if prefer_claude {
+    let native_claude = find_native("claude");
+    let native_codex = find_native("codex");
+    let (agent_type, provider, command_line, protocol, discover_models): (
+        &str,
+        &str,
+        String,
+        &str,
+        bool,
+    ) = if native_claude && !native_codex {
         (
             "claude",
             "anthropic",
-            &[
-                "        command: [claude]",
-                "        cwd: env:CUEMESH_WORKSPACE",
-                "        protocol: claude-cli",
-                "        discover_models: true",
-                "        delegation_target: true",
-            ],
+            "        command: [claude]".to_string(),
+            "claude-cli",
+            true,
         )
-    } else {
+    } else if native_codex {
         (
             "generic",
             "openai",
-            &[
-                "        command: [codex, app-server]",
-                "        cwd: env:CUEMESH_WORKSPACE",
-                "        protocol: codex-app-server",
-                "        delegation_target: true",
-            ],
+            "        command: [codex, app-server]".to_string(),
+            "codex-app-server",
+            false,
         )
+    } else {
+        let managed_claude = find_managed("claude-code");
+        let managed_codex = find_managed("codex");
+        if let Some(claude) = managed_claude.filter(|_| managed_codex.is_none()) {
+            (
+                "claude",
+                "anthropic",
+                format!("        command: {}", format_yaml_command(&claude, &[])),
+                "claude-cli",
+                true,
+            )
+        } else if let Some(codex) = managed_codex {
+            (
+                "generic",
+                "openai",
+                format!(
+                    "        command: {}",
+                    format_yaml_command(&codex, &["app-server"])
+                ),
+                "codex-app-server",
+                false,
+            )
+        } else {
+            (
+                "generic",
+                "openai",
+                "        command: [codex, app-server]".to_string(),
+                "codex-app-server",
+                false,
+            )
+        }
     };
 
     let mut lines = vec![
@@ -721,10 +785,14 @@ fn build_voxy_lead_manifest(gateway_url: &str) -> String {
         "      scoped `dcc-cua` / `ui-control` with P0 YieldOverlay handoff for exact-window UI work.".to_string(),
         "    entrypoints:".to_string(),
         "      acp:".to_string(),
+        command_line,
+        "        cwd: env:CUEMESH_WORKSPACE".to_string(),
+        format!("        protocol: {protocol}"),
     ];
-    for ep in entrypoint_lines {
-        lines.push((*ep).to_string());
+    if discover_models {
+        lines.push("        discover_models: true".to_string());
     }
+    lines.push("        delegation_target: true".to_string());
     lines.extend([
         "    mcpServers:".to_string(),
         "      items:".to_string(),
@@ -836,14 +904,36 @@ fn seed_default_desktop_manifests(manifests_dir: &Path, gateway_url: &str) -> Re
         return Ok(());
     }
     let voxy_yaml = build_voxy_lead_manifest(gateway_url);
+    let managed_codex = if command_exists_on_path("codex") {
+        None
+    } else {
+        crate::agent_install::managed_executable_for("codex")
+    };
+    let codex_yaml = apply_managed_command(
+        TEMPLATE_CODEX,
+        "[codex, app-server]",
+        managed_codex.as_deref(),
+        &["app-server"],
+    );
+    let managed_codebuddy = if command_exists_on_path("codebuddy") {
+        None
+    } else {
+        crate::agent_install::managed_executable_for("codebuddy")
+    };
+    let codebuddy_yaml = apply_managed_command(
+        TEMPLATE_CODEBUDDY,
+        "[codebuddy, --acp]",
+        managed_codebuddy.as_deref(),
+        &["--acp"],
+    );
     let specs: &[(&str, &str, &str)] = &[
         ("desktop-voxy-lead.cuemesh.yaml", "voxy-lead", &voxy_yaml),
         ("desktop.cuemesh.yaml", "dcc-main", TEMPLATE_MAIN),
-        ("desktop-codex.cuemesh.yaml", "codex", TEMPLATE_CODEX),
+        ("desktop-codex.cuemesh.yaml", "codex", &codex_yaml),
         (
             "desktop-codebuddy.cuemesh.yaml",
             "codebuddy",
-            TEMPLATE_CODEBUDDY,
+            &codebuddy_yaml,
         ),
         (
             "desktop-workbuddy-acp.cuemesh.yaml",
@@ -1509,5 +1599,34 @@ mod tests {
         assert_eq!(fs::read_to_string(&target).unwrap(), custom);
 
         let _ = fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn binds_managed_absolute_entrypoints_when_native_missing() {
+        let win_codex = r"C:\Users\demo\Dcc Buddy\managed\vx\0.9.38\codex.exe";
+        let yaml = build_voxy_lead_manifest_with_lookup(
+            "http://127.0.0.1:9765",
+            |_| false,
+            |id| (id == "codex").then(|| win_codex.to_string()),
+        );
+        assert!(yaml.contains(
+            r#"command: ["C:\\Users\\demo\\Dcc Buddy\\managed\\vx\\0.9.38\\codex.exe", app-server]"#
+        ));
+
+        let native_wins = build_voxy_lead_manifest_with_lookup(
+            "http://127.0.0.1:9765",
+            |id| id == "claude",
+            |id| (id == "codex").then(|| win_codex.to_string()),
+        );
+        assert!(native_wins.contains("command: [claude]"));
+        assert!(native_wins.contains("discover_models: true"));
+
+        let patched = apply_managed_command(
+            TEMPLATE_CODEBUDDY,
+            "[codebuddy, --acp]",
+            Some(r"C:\Dcc Buddy\codebuddy.exe"),
+            &["--acp"],
+        );
+        assert!(patched.contains(r#"command: ["C:\\Dcc Buddy\\codebuddy.exe", --acp]"#));
     }
 }

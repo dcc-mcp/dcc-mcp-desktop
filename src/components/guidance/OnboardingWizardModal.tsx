@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { DCC_ECOSYSTEM_CATALOG, DccBrandLogo } from '../DccBrandLogo';
 import DccMcpBrand from '../DccMcpBrand';
+import { AgentInstallPanelHost } from './AgentInstallPanelHost';
 import { AssistantSetup } from './AssistantSetup';
 import { WORKSPACE_MODE_LIST, type WorkspaceModeId } from '../../config/workspaceModes';
 import { getAvailableLocales } from '../../i18n';
@@ -513,6 +514,7 @@ export function OnboardingWizardModal() {
                 </p>
               </div>
 
+              <AgentInstallPanelHost />
               <AssistantSetup />
 
               <div className="space-y-2 pt-1">
@@ -551,7 +553,7 @@ export function OnboardingWizardModal() {
                   <span className="min-w-0 flex-1 text-[var(--dcc-muted)]">
                     {t('guidance.wizard.dccSetupTip')}
                   </span>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <div className="flex shrink-0 flex-col items-stretch gap-1.5 sm:flex-row sm:items-center sm:justify-end">
                     <button
                       type="button"
                       data-testid="onboarding-setup-dcc-now-btn"

@@ -747,6 +747,27 @@ mod tests {
     }
 
     #[test]
+    fn absolute_managed_style_entrypoint_round_trips_without_shell_resolution() {
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("tests")
+            .join("fixtures")
+            .join("acp-fixture.mjs");
+        let node = crate::provisioner::agents::find_command("node")
+            .expect("the test toolchain must provide node");
+        let mut request = fixture_request(&fixture, "absolute entrypoint");
+        request.profile.command = Some(node.to_string_lossy().into_owned());
+        request.profile.args = vec![
+            fixture.to_string_lossy().into_owned(),
+            "--fixture-arg".into(),
+        ];
+        let response =
+            run_prompt_blocking(request).expect("absolute ACP entrypoint should complete");
+        assert_eq!(response.text, "fixture response");
+        assert_eq!(response.session_id.as_deref(), Some("fixture-session"));
+    }
+
+    #[test]
     fn acp_manager_reuses_the_same_process_session() {
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
