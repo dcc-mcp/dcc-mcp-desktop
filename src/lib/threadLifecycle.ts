@@ -199,15 +199,15 @@ export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
   };
 }
 
-/** Per-thread Stop debouncer (1000ms double-click guard). */
-const lastStopByThread = new Map<string, number>();
+/** A double-click targets one run. A new run in the same thread is independent. */
+const lastStopByThread = new Map<string, { runId: string; at: number }>();
 
-export function shouldSuppressRepeatStop(threadId: string, nowMs = Date.now()): boolean {
+export function shouldSuppressRepeatStop(threadId: string, nowMs = Date.now(), runId = threadId): boolean {
   const prev = lastStopByThread.get(threadId);
-  if (prev !== undefined && nowMs - prev < STOP_REPEAT_GUARD_MS) {
+  if (prev?.runId === runId && nowMs - prev.at < STOP_REPEAT_GUARD_MS) {
     return true;
   }
-  lastStopByThread.set(threadId, nowMs);
+  lastStopByThread.set(threadId, { runId, at: nowMs });
   return false;
 }
 

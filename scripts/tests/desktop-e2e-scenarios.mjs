@@ -379,12 +379,15 @@ async function run() {
         return { skippedReason: 'Requires deterministic LONG_STREAM fixture run.' };
       }
       await submitComposerPrompt(evalJs, 'LONG_STREAM inspect every bone weight');
+      // The composer can already be running during local preparation. This
+      // scenario specifically exercises cancellation of a server-owned run.
       await waitUntil(
-        evalJs,
+        expr => Boolean(fixture.state.longStreamRunId) && evalJs(expr),
         `Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadRunning)`,
         5000,
-        'LONG_STREAM activeThreadRunning=true',
+        'LONG_STREAM admitted and running',
       );
+      const startedId = fixture.state.longStreamRunId;
       const stopped = await evalJs(`(() => {
         const stopBtn = document.querySelector('button[data-dcc-slot="stop"]:not(:disabled)') || [...document.querySelectorAll('button')].find((b) => {
           const label = [b.getAttribute('aria-label'), b.getAttribute('title'), b.getAttribute('data-testid'), b.textContent]
@@ -398,12 +401,12 @@ async function run() {
       })()`);
       assert.ok(stopped, 'Accessible Stop button must be present while turn is streaming');
       await waitUntil(
-        evalJs,
+        expr => fixture.state.cancelledRunIds.includes(startedId) && evalJs(expr),
         `window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadRunning === false`,
         6000,
         'thread returned to idle after stop',
       );
-      assert.ok(fixture.state.cancelledRunIds.length >= 1, 'Fixture server must record /cancel call');
+      assert.deepEqual(fixture.state.cancelledRunIds, [startedId], 'Only the displayed run should stop once');
       return { cancelledRunIds: fixture.state.cancelledRunIds };
     });
 

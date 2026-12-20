@@ -106,6 +106,8 @@
     "earlier": "それ以前",
     "older": "以前のメッセージを読み込む",
     "loading": "以前のメッセージを読み込み中",
+    "stopRequested": "実行 ID を受け取り次第、このタスクを停止します。",
+    "connectionChanged": "接続が変わったため、リクエストを送信しませんでした。",
     "cancelUnconfirmed": "ローカルでの追跡を停止しました。サーバー側のキャンセルは未確認です。"
   },
   "personaStatus": {

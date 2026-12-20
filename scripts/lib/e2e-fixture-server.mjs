@@ -51,6 +51,7 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
     approvalsBySession: new Map([['personal_voxy-lead', []]]),
     approvalDecisions: [],
     cancelledRunIds: [],
+    longStreamRunId: null,
     timers: new Set(),
   };
 
@@ -124,6 +125,7 @@ export async function startDeterministicE2eFixture(distDir = path.resolve(proces
     }
 
     if (text.includes('LONG_STREAM')) {
+      state.longStreamRunId = runId;
       const chunks = [
         'Streaming step 1: scanning scene graph… ',
         'Streaming step 2: inspecting shader links… ',
