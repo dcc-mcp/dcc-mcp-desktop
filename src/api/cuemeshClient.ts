@@ -11,6 +11,7 @@ import {
   resolveLocalStudioBridgeOrigin,
 } from '../platform/platformAdapter';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import { cueMeshRunOptions, RunInputError } from './runAdmission';
 import { loadModelPreference, saveModelPreference } from '../lib/modelPreferences';
 import {
   captureDccLiveFrameNative,
@@ -449,6 +450,9 @@ export class CueMeshClient {
       signal: init?.signal,
     });
     if (!resp.ok) {
+      if (resp.status === 422 && init?.method === 'POST' && /\/runs(?:\/[^/]+\/steer)?$/.test(path)) {
+        throw await RunInputError.fromResponse(resp);
+      }
       let detail = '';
       try {
         const errBody = (await resp.json()) as { error?: string };
@@ -1157,55 +1161,22 @@ export class CueMeshClient {
     };
     context?: Record<string, unknown>;
   }): Promise<CueMeshRunRecord> {
-    const cleanOptions: Record<string, unknown> = {};
-    if (params.options?.model && params.options.model !== 'default') {
-      cleanOptions.model = params.options.model;
-    }
-    if (params.options?.effort) {
-      cleanOptions.effort = params.options.effort;
-    }
-    if (params.options?.tier) {
-      cleanOptions.tier = params.options.tier;
-    }
-    if (params.options?.permission_mode) {
-      cleanOptions.permission_mode = params.options.permission_mode;
-    }
-    if (params.options?.skill_ids && params.options.skill_ids.length > 0) {
-      cleanOptions.skill_ids = params.options.skill_ids;
-    }
     const body: Record<string, unknown> = {
       content: params.content,
-      options: cleanOptions,
+      options: cueMeshRunOptions(params.options),
     };
     if (params.context) {
       body.context = params.context;
     }
-    const submitOnce = async () => {
-      const { data } = await this.requestJson<CueMeshRunRecord>(
-        `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/runs`,
-        {
-          method: 'POST',
-          extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
-          jsonBody: body,
-        },
-      );
-      return data;
-    };
-    try {
-      return await submitOnce();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('409') && /reconcile|unconfirmed prompt outcome/i.test(msg)) {
-        const reconciled = await this.reconcileSessionUncertainRuns(
-          params.sessionId,
-          'Auto-reconciled stale interrupted run from desktop workbench before continuing',
-        );
-        if (reconciled > 0) {
-          return await submitOnce();
-        }
-      }
-      throw err;
-    }
+    const { data } = await this.requestJson<CueMeshRunRecord>(
+      `/api/v1/sessions/${encodeURIComponent(params.sessionId)}/runs`,
+      {
+        method: 'POST',
+        extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
+        jsonBody: body,
+      },
+    );
+    return data;
   }
 
   async getSessionResume(sessionId: string): Promise<{
@@ -2345,43 +2316,26 @@ export class CueMeshClient {
     options?: Record<string, unknown>;
   }): Promise<CueMeshRunRecord & { personal_session_id?: string; lane_id?: string; dcc_lock?: string | null }> {
     const agentId = params.agentId || 'voxy-lead';
-    const submitOnce = async () => {
-      const { data } = await this.requestJson<
-        CueMeshRunRecord & {
-          personal_session_id?: string;
-          lane_id?: string;
-          dcc_lock?: string | null;
-        }
-      >(`/api/v1/personal/${encodeURIComponent(agentId)}/runs`, {
-        method: 'POST',
-        extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
-        jsonBody: {
-          content: params.content,
-          source: params.source || 'desktop',
-          lane: params.lane || 'auto',
-          ...(params.dccLock ? { dcc_lock: params.dccLock } : {}),
-          ...(params.parentRunId ? { parent_run_id: params.parentRunId } : {}),
-          context: params.context ?? { kind: 'other', app: params.source || 'desktop' },
-          options: params.options ?? {},
-        },
-      });
-      return data;
-    };
-    try {
-      return await submitOnce();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes('409') && /reconcile|unconfirmed prompt outcome/i.test(msg)) {
-        const reconciled = await this.reconcileSessionUncertainRuns(
-          `personal_${agentId}`,
-          'Auto-reconciled stale interrupted personal run before continuing',
-        );
-        if (reconciled > 0) {
-          return await submitOnce();
-        }
+    const { data } = await this.requestJson<
+      CueMeshRunRecord & {
+        personal_session_id?: string;
+        lane_id?: string;
+        dcc_lock?: string | null;
       }
-      throw err;
-    }
+    >(`/api/v1/personal/${encodeURIComponent(agentId)}/runs`, {
+      method: 'POST',
+      extraHeaders: { 'Idempotency-Key': makeIdempotencyKey() },
+      jsonBody: {
+        content: params.content,
+        source: params.source || 'desktop',
+        lane: params.lane || 'auto',
+        ...(params.dccLock ? { dcc_lock: params.dccLock } : {}),
+        ...(params.parentRunId ? { parent_run_id: params.parentRunId } : {}),
+        context: params.context ?? { kind: 'other', app: params.source || 'desktop' },
+        options: cueMeshRunOptions(params.options),
+      },
+    });
+    return data;
   }
 
   async listPersonalLanes(
@@ -2429,7 +2383,7 @@ export class CueMeshClient {
           note: params.note,
           mode: params.mode || 'steer',
           source: params.source || 'desktop',
-          options: params.options ?? {},
+          options: cueMeshRunOptions(params.options),
         },
       },
     );

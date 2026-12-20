@@ -313,6 +313,9 @@
     "startFreshTooltip": "Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)",
     "startFreshDivider": "Fresh context · earlier messages stay visible above",
     "failure": {
+      "notReady": "This conversation is not ready. Reopen it before sending.",
+      "inputRejectedTitle": "Message not accepted",
+      "inputRejectedHint": "Check the model and attachments before sending again. Technical details may identify the rejected field.",
       "retryBtn": "Retry",
       "detailsToggle": "Technical details",
       "reconciliationTitle": "Previous turn was interrupted before finishing",

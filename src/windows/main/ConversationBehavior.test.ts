@@ -59,6 +59,21 @@ afterEach(() => {
 });
 
 describe('chat start layout', () => {
+  it('never marks a pending or rejected submission read and avoids a blind retry', () => {
+    const pending = { ...turn('pending', true), runId: undefined };
+    update({ reasoningDisplayMode: 'hidden', threads: [thread([pending])] });
+    mount();
+    const read = () => find({ 'data-testid': 'chat-read-receipt' });
+    expect.soft(read()).toHaveLength(0);
+    update({ threads: [thread([{ ...pending, streaming: false, errorText: 'CueMesh HTTP 422 (options.model)' }])] });
+    expect(read()).toHaveLength(0);
+    const card = view.root.findByProps({ 'data-testid': 'failed-turn-recovery-card' });
+    expect(card.findAllByType('button')).toHaveLength(0);
+    expect(card.findByType('pre').children.join('')).toContain('options.model');
+    update({ threads: [thread([{ ...turn('accepted'), replyMarkdown: 'Done' }])] });
+    expect(read()).toHaveLength(1);
+  });
+
   it('keeps the composer mounted while suggestions expand or the first message arrives', () => {
     update({ threads: [thread([])] });
     mount();

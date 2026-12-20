@@ -64,6 +64,7 @@ export function isOrphanEmptySideThread(
 }
 
 export type TurnFailureKind =
+  | 'input_rejected'
   | 'reconciliation'
   | 'predecessor_blocked'
   | 'rate_limit'
@@ -86,6 +87,19 @@ export interface ClassifiedTurnFailure {
 export function classifyTurnFailure(rawError: string): ClassifiedTurnFailure {
   const detail = (rawError || '').trim();
   const low = detail.toLowerCase();
+
+  if (/^(?:CueMesh HTTP 422|Invalid run input)\b/.test(detail)) {
+    return {
+      kind: 'input_rejected',
+      titleKey: 'chat.failure.inputRejectedTitle',
+      defaultTitle: 'Message not accepted',
+      hintKey: 'chat.failure.inputRejectedHint',
+      defaultHint: 'Check the model and attachments before sending again. See technical details for the rejected field.',
+      rawDetail: detail,
+      canRetry: false,
+      suggestFreshStart: false,
+    };
+  }
 
   if (
     low.includes('needs_reconciliation') ||

@@ -1,3 +1,4 @@
+import { RunInputError } from '../api/runAdmission';
 import { startupAgents, type AssistantInventory } from '../lib/assistantReadiness';
 import {
   appendReply, hasPersistedReply, mergeTimelinePages, recordPrompt, retainTimelinePrefix, updateLiveHistory,
@@ -654,6 +655,39 @@ type PendingTurn = {
   stopped: boolean;
 };
 const admitting = new Map<string, PendingTurn>();
+
+/** Recover only an unaccepted submission, without overwriting a subsequent edit. */
+function recoverRejectedInput(
+  current: WorkbenchState,
+  submitted: WorkbenchState,
+  owner: WorkbenchThread,
+  revision: number,
+): Partial<WorkbenchState> {
+  const id = owner.id;
+  if (!current.threads.some(thread => thread.id === id && thread.agentId === owner.agentId &&
+      thread.cuemeshSessionId === owner.cuemeshSessionId) || (current.composerRevision[id] ?? 0) !== revision) return {};
+  const text = submitted.composerText;
+  const stored = current.draftsByThreadId[id];
+  if (stored && stored !== text) return {};
+  const draftsByThreadId = text ? { ...current.draftsByThreadId, [id]: text } : current.draftsByThreadId;
+  if (current.activeThreadId !== id) return { draftsByThreadId };
+  if (current.composerText || current.quotedSelection || current.pendingFiles.length ||
+      current.pendingImages.length || current.pendingFeedRefs.length || current.pendingThreadRefs.length ||
+      current.pendingDccRefs.length || current.pendingSkillIds.length) return {};
+  return {
+    draftsByThreadId,
+    composerText: text,
+    composerVoiceMeta: submitted.composerVoiceMeta,
+    quotedSelection: submitted.quotedSelection,
+    pendingFiles: submitted.pendingFiles,
+    pendingImages: submitted.pendingImages,
+    pendingFeedRefs: submitted.pendingFeedRefs,
+    pendingThreadRefs: submitted.pendingThreadRefs,
+    pendingDccRefs: submitted.pendingDccRefs,
+    pendingDccBindings: submitted.pendingDccBindings,
+    pendingSkillIds: submitted.pendingSkillIds,
+  };
+}
 
 function withdrawTurn(threadId: string, turnId: string) {
   useWorkbenchStore.setState(state => ({
@@ -3177,6 +3211,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (!sess || typeof sess.id !== 'string' || !sess.id.trim()) {
           throw new Error('Invalid session response: missing session id');
         }
+        if (sess.agent_id !== agentId) {
+          throw new Error(i18n.t('chat.failure.notReady'));
+        }
         const materialized: WorkbenchThread = {
           id: sess.id,
           cuemeshSessionId: sess.id,
@@ -4217,6 +4254,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
     }
 
+    if (!thread.cuemeshSessionId?.trim() || !thread.agentId?.trim()) {
+      get().showToast(i18n.t('chat.failure.notReady'));
+      return;
+    }
+    const inputRevision = get().composerRevision[thread.id] ?? 0;
     const surfaceSource = resolveCurrentSurfaceSource();
     const useOwnInputs = isExplicitRetry || preservePendingInputs;
     // Persisted dccRefs are display labels, not an instance grant.
@@ -4941,7 +4983,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         ttftMs: firstTokenMs,
         meta: { error: err instanceof Error ? err.message : String(err) },
       });
+      const restore = err instanceof RunInputError && admitting.has(turnId) &&
+        overrideText === undefined && !useOwnInputs && cuemeshClient.getConnectionRevision() === connection;
       set((s) => ({
+        ...(restore ? recoverRejectedInput(s, state, thread!, inputRevision) : {}),
         threads: s.threads.map((t) =>
           t.id === thread!.id
             ? updateThreadTurns(t, t.turns.map((tr) =>
