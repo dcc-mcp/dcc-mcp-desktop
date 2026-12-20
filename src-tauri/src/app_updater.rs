@@ -142,13 +142,13 @@ fn update_handoff_path() -> PathBuf {
         .join("update-handoff.json")
 }
 
-fn write_update_handoff_marker(from_version: &str, to_version: &str) {
-    let path = update_handoff_path();
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if std::fs::create_dir_all(parent).is_err() {
-        return;
+fn write_update_handoff_marker(
+    path: &std::path::Path,
+    from_version: &str,
+    to_version: &str,
+) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
     }
     let updated_at_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -159,31 +159,41 @@ fn write_update_handoff_marker(from_version: &str, to_version: &str) {
         to_version: to_version.to_string(),
         updated_at_ms,
     };
-    let Ok(bytes) = serde_json::to_vec(&payload) else {
-        return;
-    };
+    let bytes = serde_json::to_vec(&payload)?;
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)
 }
 
-fn remove_update_handoff_marker() {
-    let _ = std::fs::remove_file(update_handoff_path());
-}
-
-/// Consume and delete the one-shot post-update handoff marker so the newly launched
-/// client triggers an immediate Gateway + DCC instance + CueMesh reconnect sweep.
-/// Validates `to_version` against the currently running app version so stale markers
-/// from failed or rolled-back installations are rejected.
+/// Preserve the unresolved outcome across crashes and repeated launches of
+/// the old binary. Only the installed target consumes the one-shot handoff.
 #[tauri::command]
-pub fn consume_post_update_handoff(app: AppHandle<Wry>) -> Option<PostUpdateHandoff> {
-    let path = update_handoff_path();
-    let raw = std::fs::read(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
-    let handoff = serde_json::from_slice::<PostUpdateHandoff>(&raw).ok()?;
-    let running_version = app.package_info().version.to_string();
-    (handoff.to_version == running_version).then_some(handoff)
+pub fn consume_post_update_handoff(
+    app: AppHandle<Wry>,
+) -> Result<Option<PostUpdateHandoff>, String> {
+    read_update_handoff(
+        &update_handoff_path(),
+        &app.package_info().version.to_string(),
+    )
+    .map_err(|_| "Could not verify the last update. Check for updates manually.".into())
+}
+
+fn read_update_handoff(
+    path: &std::path::Path,
+    running_version: &str,
+) -> std::io::Result<Option<PostUpdateHandoff>> {
+    let raw = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let handoff = serde_json::from_slice::<PostUpdateHandoff>(&raw)?;
+    if handoff.to_version == running_version {
+        let _ = std::fs::remove_file(path);
+        Ok(Some(handoff))
+    } else {
+        Ok((handoff.from_version == running_version).then_some(handoff))
+    }
 }
 
 /// On Windows, neither WiX MSI (`/passive`) nor all NSIS passive upgrade paths
@@ -193,12 +203,7 @@ pub fn consume_post_update_handoff(app: AppHandle<Wry>) -> Option<PostUpdateHand
 /// instance is already running. `sidecarkit` single-instance election ensures
 /// zero duplicate windows even if NSIS also relaunches the app.
 #[cfg(windows)]
-fn spawn_windows_post_update_relaunch_helper(old_pid: u32, exe_path: &std::path::Path) {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const DETACHED_PROCESS: u32 = 0x0000_0008;
-
+fn windows_relaunch_script(old_pid: u32, exe_path: &std::path::Path, target: &str) -> String {
     let escaped_exe = exe_path.to_string_lossy().replace('\'', "''");
     let exe_stem = exe_path
         .file_stem()
@@ -206,27 +211,29 @@ fn spawn_windows_post_update_relaunch_helper(old_pid: u32, exe_path: &std::path:
         .unwrap_or("dcc-mcp-desktop")
         .replace('\'', "''");
 
-    let script = format!(
+    format!(
         concat!(
             "$oldPid = {old_pid}; ",
             "$exe = '{escaped_exe}'; ",
             "$stem = '{exe_stem}'; ",
+            "$target = '{target}'; ",
             "$deadline = (Get-Date).AddSeconds(120); ",
             "while ((Get-Date) -lt $deadline) {{ ",
             "  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) {{ break }} ",
             "  Start-Sleep -Milliseconds 300 ",
             "}}; ",
+            "if (Get-Process -Id $oldPid -ErrorAction SilentlyContinue) {{ exit 1 }}; ",
             "Start-Sleep -Milliseconds 1500; ",
             "$readyDeadline = (Get-Date).AddSeconds(90); ",
             "while ((Get-Date) -lt $readyDeadline) {{ ",
-            "  $peers = Get-Process -Name $stem -ErrorAction SilentlyContinue | Where-Object {{ $_.Id -ne $oldPid }}; ",
+            "  $peers = Get-Process -Name $stem -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq $exe }}; ",
             "  if ($peers) {{ exit 0 }}; ",
             "  if (Test-Path -LiteralPath $exe) {{ ",
             "    try {{ ",
             "      $fs = [System.IO.File]::Open($exe, 'Open', 'Read', 'Read'); ",
             "      $fs.Close(); ",
-            "      Start-Process -FilePath $exe; ",
-            "      exit 0 ",
+            "      $observed = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion; ",
+            "      if ($observed -ceq $target) {{ Start-Process -FilePath $exe -ErrorAction Stop; exit 0 }} ",
             "    }} catch {{ }} ",
             "  }}; ",
             "  Start-Sleep -Milliseconds 500 ",
@@ -235,7 +242,21 @@ fn spawn_windows_post_update_relaunch_helper(old_pid: u32, exe_path: &std::path:
         old_pid = old_pid,
         escaped_exe = escaped_exe,
         exe_stem = exe_stem,
-    );
+        target = target.replace('\'', "''"),
+    )
+}
+
+#[cfg(windows)]
+fn spawn_windows_post_update_relaunch_helper(
+    old_pid: u32,
+    exe_path: &std::path::Path,
+    target: &str,
+) {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let script = windows_relaunch_script(old_pid, exe_path, target);
 
     let _ = std::process::Command::new("powershell.exe")
         .args([
@@ -521,14 +542,21 @@ pub async fn install_desktop_app_update(
     // Persist a post-update handoff marker so the relaunched client immediately
     // re-syncs Gateway, CueMesh, and already-running DCC instances.
     let current_version = app.package_info().version.to_string();
-    write_update_handoff_marker(&current_version, &target_version);
+    write_update_handoff_marker(&update_handoff_path(), &current_version, &target_version)
+        .map_err(|_| {
+            "Cannot save update progress. Check disk space and permissions, then retry.".to_owned()
+        })?;
 
     // On Windows, arm a detached relaunch watchdog before tearing down and invoking
     // the OS installer so both NSIS passive and WiX MSI upgrades reliably reopen the app.
     #[cfg(windows)]
     if should_restart {
         if let Ok(exe_path) = std::env::current_exe() {
-            spawn_windows_post_update_relaunch_helper(std::process::id(), &exe_path);
+            spawn_windows_post_update_relaunch_helper(
+                std::process::id(),
+                &exe_path,
+                &target_version,
+            );
         }
     }
 
@@ -536,7 +564,6 @@ pub async fn install_desktop_app_update(
     shutdown_managed_subsystems(&app);
 
     if let Err(err) = update.install(verified_bytes) {
-        remove_update_handoff_marker();
         return Err(format!("Failed to apply verified update: {err}"));
     }
 
@@ -580,6 +607,64 @@ pub fn prepare_for_desktop_update(app: AppHandle<Wry>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unconfirmed_handoff_survives_until_the_new_binary_starts() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("handoff.json");
+        assert!(read_update_handoff(&path, "1.0.0").unwrap().is_none());
+        std::fs::write(&path, b"{").unwrap();
+        assert!(read_update_handoff(&path, "1.0.0").is_err());
+        assert!(write_update_handoff_marker(&path.join("blocked"), "1.0.0", "2.0.0").is_err());
+        write_update_handoff_marker(&path, "1.0.0", "2.0.0").unwrap();
+        let marker = read_update_handoff(&path, "1.0.0").unwrap().unwrap();
+        assert_eq!(marker.to_version, "2.0.0");
+        for _ in 0..2 {
+            assert_eq!(
+                read_update_handoff(&path, "1.0.0").unwrap().unwrap(),
+                marker
+            );
+        }
+        assert!(read_update_handoff(&path, "0.9.0").unwrap().is_none());
+        assert_eq!(
+            read_update_handoff(&path, "2.0.0").unwrap().unwrap(),
+            marker
+        );
+        assert!(!path.exists());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn relaunch_waits_for_the_selected_version_without_launching_a_real_app() {
+        use std::os::windows::process::CommandExt;
+        let fixture = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+        let script = windows_relaunch_script(42, &fixture, "2.0.0").replace(
+            "[System.Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion",
+            "(Read-FixtureVersion)",
+        );
+        let stubs = r#"
+            $script:attempt = 0
+            function Get-Process { return $null }
+            $script:sleeps = 0
+            function Start-Sleep { $script:sleeps++; if ($script:sleeps -gt 3) { exit 9 } }
+            function Read-FixtureVersion {
+                $script:attempt++
+                if ($script:attempt -eq 1) { return '1.0.0' }
+                return '2.0.0'
+            }
+            function Start-Process { Write-Output "launch-attempt-$script:attempt" }
+        "#;
+        let output = std::process::Command::new("powershell.exe")
+            .creation_flags(0x0800_0000)
+            .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!("{stubs}\n{script}"))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "launch-attempt-2"
+        );
+    }
 
     // No windows, production profile or installer. Use the actual updater plugin's public
     // builder on Tauri's mock runtime, with its ordinary HTTPS and SemVer policies intact.

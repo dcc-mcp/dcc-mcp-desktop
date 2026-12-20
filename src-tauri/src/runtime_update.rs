@@ -15,6 +15,8 @@ use tauri_plugin_shell::ShellExt;
 
 use crate::sidecar::BuddySidecarManager;
 
+mod catalog;
+
 const SIDECAR_PINS: &str = include_str!("../../config/sidecars.json");
 const RELEASE_CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 const RELEASE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
@@ -26,15 +28,6 @@ static UPGRADE_SERIALIZER: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 fn upgrade_lock() -> &'static tokio::sync::Mutex<()> {
     UPGRADE_SERIALIZER.get_or_init(|| tokio::sync::Mutex::new(()))
-}
-
-fn platform_upgrade_supported(component_id: &str) -> bool {
-    let dummy = ReleaseRef {
-        version: "0.0.0".to_string(),
-        tag: "v0.0.0".to_string(),
-        release_url: String::new(),
-    };
-    asset_spec_for_component(component_id, &dummy).is_ok()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +67,7 @@ pub struct EcosystemComponentCheck {
     pub release_url: Option<String>,
     pub status: String,
     pub error: Option<String>,
+    pub publication_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -113,6 +107,8 @@ struct ReleaseRef {
     version: String,
     tag: String,
     release_url: String,
+    checksums: Vec<String>,
+    pending: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -439,8 +435,17 @@ pub(crate) fn probe_binary_version_bounded(path: &Path) -> Option<String> {
     if !path.is_file() {
         return None;
     }
-    let (ok, stdout, _) =
-        run_command_bounded(path, &["--version"], VERSION_PROBE_TIMEOUT, &[]).ok()?;
+    let (ok, stdout, _) = run_command_bounded(
+        path,
+        &["--version"],
+        VERSION_PROBE_TIMEOUT,
+        &[
+            ("DCC_MCP_DISABLE_UPDATE_CHECK", "1"),
+            ("DCC_CUA_NO_UPDATE_CHECK", "1"),
+            ("DCC_MCP_CLI_AUTO_UPDATE", "false"),
+        ],
+    )
+    .ok()?;
     if !ok {
         return None;
     }
@@ -515,9 +520,21 @@ async fn probe_best_component_binary<R: Runtime>(
     .ok()
     .flatten();
 
+    // The normal on-disk search already includes the bundled executable.
+    // Use the shell fallback only when the installation layout hides it.
     let bundled = match sidecar_name {
-        Some(name) => probe_sidecar_fallback(app, name).await,
-        None => None,
+        Some(name)
+            if std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join(exe_file_name(name))))
+                .is_none_or(|path| !path.is_file()) =>
+        {
+            tokio::time::timeout(VERSION_PROBE_TIMEOUT, probe_sidecar_fallback(app, name))
+                .await
+                .ok()
+                .flatten()
+        }
+        _ => None,
     };
 
     match (disk, bundled) {
@@ -559,7 +576,7 @@ async fn probe_cuemesh_installation() -> ProbedBinary {
                 ProbedBinary {
                     version: found.version,
                     path: found.path,
-                    managed_by: "CueMesh runtime updater".to_string(),
+                    managed_by: format!("Standalone CueMesh CLI · embedded kernel v{embedded_ver}"),
                     status: "installed".to_string(),
                 }
             }
@@ -722,225 +739,120 @@ fn parse_official_release_redirect(
         version: clean.to_string(),
         tag: tag.to_string(),
         release_url: format!("https://github.com/{repo}/releases/tag/{tag}"),
+        checksums: Vec::new(),
+        pending: None,
     })
 }
 
-async fn fetch_latest_release_from_redirect_url(
-    repo: &str,
-    url: &str,
-    allow_prerelease: bool,
-) -> Result<ReleaseRef, String> {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(RELEASE_CHECK_TIMEOUT)
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|err| format!("failed to build HTTP client: {err}"))?;
-
-    let resp = client
-        .head(url)
-        .send()
-        .await
-        .map_err(|err| format!("release check request failed for {repo}: {err}"))?;
-
-    if resp.status().is_redirection() {
-        let location = resp
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|val| val.to_str().ok())
-            .ok_or_else(|| format!("missing Location header for {repo}"))?;
-        return parse_official_release_redirect(repo, location, allow_prerelease);
-    }
-
-    Err(format!(
-        "expected redirect from {url}, got HTTP {}",
-        resp.status()
-    ))
-}
-
-async fn fetch_latest_release_via_github_api(
-    repo: &str,
-    nightly: bool,
-) -> Result<ReleaseRef, String> {
-    let client = reqwest::Client::builder()
-        .timeout(RELEASE_CHECK_TIMEOUT)
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|err| format!("failed to build HTTP client: {err}"))?;
-
-    let url = if nightly {
-        format!("https://api.github.com/repos/{repo}/releases?per_page=10")
-    } else {
-        format!("https://api.github.com/repos/{repo}/releases/latest")
+async fn check_component<R: Runtime>(
+    app: &AppHandle<R>,
+    id: &str,
+    channel: &str,
+    progress: Option<&tauri::ipc::Channel<EcosystemComponentCheck>>,
+) -> EcosystemComponentCheck {
+    let probe = async {
+        match id {
+            "dcc-mcp" => {
+                probe_best_component_binary(app, &["dccmcp"], Some(crate::sidecar::CLI_SIDECAR))
+                    .await
+            }
+            "dcc-cua" => probe_best_component_binary(app, &["dcc-cua"], Some("dcc-cua")).await,
+            "agent-buddy" => {
+                probe_best_component_binary(
+                    app,
+                    &["agent-buddy-daemon", "dcc-buddy-daemon"],
+                    Some(crate::sidecar::BUDDY_SIDECAR),
+                )
+                .await
+            }
+            "cuemesh" => probe_cuemesh_installation().await,
+            _ => unreachable!(),
+        }
     };
-    let mut req = client
-        .get(&url)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json");
-    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
-        let trimmed = token.trim();
-        if !trimmed.is_empty() {
-            req = req.bearer_auth(trimmed);
+    let (local, remote) = tokio::join!(
+        tokio::time::timeout(RELEASE_CHECK_TIMEOUT, probe),
+        catalog::resolve(id, channel),
+    );
+    let (probed, release) = match local {
+        Ok(p) => {
+            let release = remote.and_then(|r| r.for_installed(p.version.as_deref()));
+            (p, release)
         }
-    }
-    let resp = req
-        .send()
-        .await
-        .map_err(|err| format!("GitHub API request failed for {repo}: {err}"))?;
-    if !resp.status().is_success() {
-        return Err(format!(
-            "GitHub API returned HTTP {} for {repo}",
-            resp.status()
-        ));
-    }
-    let payload: Value = resp
-        .json()
-        .await
-        .map_err(|err| format!("invalid GitHub API JSON for {repo}: {err}"))?;
-
-    let pick_entry = |entry: &Value| -> Option<ReleaseRef> {
-        if entry.get("draft").and_then(Value::as_bool) == Some(true) {
-            return None;
-        }
-        let tag = entry.get("tag_name").and_then(Value::as_str)?;
-        let clean = tag.trim_start_matches('v');
-        let parsed = parse_semver(clean)?;
-        if !nightly && !parsed.pre.is_empty() {
-            return None;
-        }
-        let release_url = entry
-            .get("html_url")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned)
-            .unwrap_or_else(|| format!("https://github.com/{repo}/releases/tag/{tag}"));
-        Some(ReleaseRef {
-            version: clean.to_string(),
-            tag: tag.to_string(),
-            release_url,
-        })
+        Err(_) => (
+            ProbedBinary {
+                version: None,
+                path: None,
+                managed_by: String::new(),
+                status: "unknown".into(),
+            },
+            Err(format!(
+                "Local version probe timed out for {id}. Retry the check."
+            )),
+        ),
     };
-
-    if nightly {
-        payload
-            .as_array()
-            .and_then(|list| list.iter().find_map(pick_entry))
-            .ok_or_else(|| format!("no non-draft releases found for {repo}"))
+    let (latest_version, release_url, error, publication_note) = match release {
+        Ok(release) => (
+            Some(release.version),
+            Some(release.release_url),
+            None,
+            release.pending,
+        ),
+        Err(error) => (None, None, Some(error), None),
+    };
+    let update_available = is_newer_semver(probed.version.as_deref(), latest_version.as_deref());
+    let status = if error.is_some() {
+        "check_failed"
+    } else if update_available {
+        "update_available"
+    } else if probed.version.is_some() {
+        "up_to_date"
     } else {
-        pick_entry(&payload).ok_or_else(|| format!("no stable release found for {repo}"))
+        "not_installed"
+    };
+    let result = EcosystemComponentCheck {
+        id: id.into(),
+        repo: repo_for_component(id).unwrap_or_default().into(),
+        installed_version: probed.version,
+        latest_version,
+        installed_path: probed.path.map(|p| p.to_string_lossy().into_owned()),
+        managed_by: probed.managed_by,
+        update_available,
+        release_url,
+        status: status.into(),
+        error,
+        publication_note,
+    };
+    if let Some(progress) = progress {
+        let _ = progress.send(result.clone());
     }
-}
-
-async fn fetch_latest_github_release(repo: &str, channel: &str) -> Result<ReleaseRef, String> {
-    let nightly = channel.eq_ignore_ascii_case("nightly");
-    if nightly {
-        if let Ok(rel) = fetch_latest_release_via_github_api(repo, true).await {
-            return Ok(rel);
-        }
-    }
-    let redirect_url = format!("https://github.com/{repo}/releases/latest");
-    match fetch_latest_release_from_redirect_url(repo, &redirect_url, nightly).await {
-        Ok(rel) => Ok(rel),
-        Err(redirect_err) => fetch_latest_release_via_github_api(repo, nightly)
-            .await
-            .map_err(|api_err| format!("{redirect_err}; fallback API error: {api_err}")),
-    }
+    result
 }
 
 pub async fn check_ecosystem_updates<R: Runtime>(
     app: &AppHandle<R>,
     channel: Option<String>,
+    on_component: Option<tauri::ipc::Channel<EcosystemComponentCheck>>,
 ) -> EcosystemUpdateCheckReport {
-    let resolved_channel = match channel.as_deref().map(str::trim) {
-        Some("nightly") => "nightly".to_string(),
-        _ => "stable".to_string(),
+    let channel = if channel.as_deref() == Some("nightly") {
+        "nightly"
+    } else {
+        "stable"
     };
-
-    let (
-        cli_probe,
-        cua_probe,
-        buddy_probe,
-        cuemesh_probe,
-        cli_rel,
-        cua_rel,
-        buddy_rel,
-        cuemesh_rel,
-        desktop_rel,
-    ) = tokio::join!(
-        probe_best_component_binary(app, &["dccmcp"], Some(crate::sidecar::CLI_SIDECAR)),
-        probe_best_component_binary(app, &["dcc-cua"], Some("dcc-cua")),
-        probe_best_component_binary(
-            app,
-            &["agent-buddy-daemon", "dcc-buddy-daemon"],
-            Some(crate::sidecar::BUDDY_SIDECAR),
-        ),
-        probe_cuemesh_installation(),
-        fetch_latest_github_release("dcc-mcp/dcc-mcp-cli", &resolved_channel),
-        fetch_latest_github_release("dcc-mcp/dcc-cua", &resolved_channel),
-        fetch_latest_github_release("dcc-mcp/agent-buddy", &resolved_channel),
-        fetch_latest_github_release("dcc-mcp/cuemesh", &resolved_channel),
-        fetch_latest_github_release("dcc-mcp/dcc-mcp-desktop", &resolved_channel),
+    // The signed desktop updater owns the desktop feed, including bridge policy.
+    let progress = on_component.as_ref();
+    let (cli, cua, buddy, cue) = tokio::join!(
+        check_component(app, "dcc-mcp", channel, progress),
+        check_component(app, "dcc-cua", channel, progress),
+        check_component(app, "agent-buddy", channel, progress),
+        check_component(app, "cuemesh", channel, progress),
     );
-
-    let desktop_probe = ProbedBinary {
-        version: Some(env!("CARGO_PKG_VERSION").to_string()),
-        path: std::env::current_exe().ok(),
-        managed_by: "DCC Buddy updater".to_string(),
-        status: "installed".to_string(),
-    };
-
-    let rows = [
-        ("dcc-mcp", "dcc-mcp/dcc-mcp-cli", cli_probe, cli_rel),
-        ("dcc-cua", "dcc-mcp/dcc-cua", cua_probe, cua_rel),
-        ("agent-buddy", "dcc-mcp/agent-buddy", buddy_probe, buddy_rel),
-        ("cuemesh", "dcc-mcp/cuemesh", cuemesh_probe, cuemesh_rel),
-        (
-            "dcc-mcp-desktop",
-            "dcc-mcp/dcc-mcp-desktop",
-            desktop_probe,
-            desktop_rel,
-        ),
-    ];
-
-    let mut errors = HashMap::new();
-    let mut components = Vec::with_capacity(rows.len());
-
-    for (id, repo, probed, rel_res) in rows {
-        let (latest_version, release_url, err_msg) = match rel_res {
-            Ok(rel) => (Some(rel.version), Some(rel.release_url), None),
-            Err(err) => {
-                errors.insert(id.to_string(), err.clone());
-                (None, None, Some(err))
-            }
-        };
-        let can_upgrade = id == "dcc-mcp-desktop" || platform_upgrade_supported(id);
-        let update_available =
-            can_upgrade && is_newer_semver(probed.version.as_deref(), latest_version.as_deref());
-        let status = if update_available {
-            "update_available"
-        } else if probed.version.is_some() {
-            if latest_version.is_some() {
-                "up_to_date"
-            } else {
-                "installed"
-            }
-        } else {
-            "not_installed"
-        };
-        components.push(EcosystemComponentCheck {
-            id: id.to_string(),
-            repo: repo.to_string(),
-            installed_version: probed.version,
-            latest_version,
-            installed_path: probed.path.map(|p| p.to_string_lossy().into_owned()),
-            managed_by: probed.managed_by,
-            update_available,
-            release_url,
-            status: status.to_string(),
-            error: err_msg,
-        });
-    }
-
+    let components = vec![cli, cua, buddy, cue];
+    let errors = components
+        .iter()
+        .filter_map(|row| row.error.clone().map(|error| (row.id.clone(), error)))
+        .collect();
     EcosystemUpdateCheckReport {
-        channel: resolved_channel,
+        channel: channel.into(),
         checked_at: chrono::Utc::now().to_rfc3339(),
         components,
         errors,
@@ -975,99 +887,81 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn build_download_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
+        .https_only(true)
         .timeout(RELEASE_DOWNLOAD_TIMEOUT)
         .user_agent(USER_AGENT)
         .build()
         .map_err(|err| format!("failed to build download HTTP client: {err}"))
 }
 
-fn parse_checksum_for_asset(text: &str, asset_name: &str) -> Option<String> {
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+const CHECKSUM_MANIFESTS: &[&str] = &[
+    "SHA256SUMS",
+    "SHA256SUMS.txt",
+    "checksums.txt",
+    #[cfg(target_os = "macos")]
+    "dcc-mcp-core-release-checksums-macos-universal2.txt",
+    #[cfg(windows)]
+    "dcc-mcp-core-release-checksums-windows-x86_64.txt",
+    #[cfg(target_os = "linux")]
+    "dcc-mcp-core-release-checksums-linux-x86_64.txt",
+];
+
+fn parse_checksum_for_asset(text: &str, asset_name: &str, dedicated: bool) -> Option<String> {
+    text.lines().find_map(|line| {
         let mut parts = line.split_whitespace();
-        let hash = parts.next()?.trim().trim_start_matches("sha256:");
-        if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
-            continue;
-        }
-        let file = parts.next().map(|s| s.trim_start_matches('*'));
-        if file.is_none() || file == Some(asset_name) {
-            return Some(hash.to_ascii_lowercase());
-        }
-    }
-    None
-}
-
-async fn resolve_expected_sha256(
-    client: &reqwest::Client,
-    base: &str,
-    asset_name: &str,
-) -> Result<String, String> {
-    let sha_url = format!("{base}/{asset_name}.sha256");
-    let sha_resp = client
-        .get(&sha_url)
-        .send()
-        .await
-        .map_err(|err| format!("failed to fetch checksum {sha_url}: {err}"))?;
-    if sha_resp.status().is_success() {
-        let sha_text = sha_resp
-            .text()
-            .await
-            .map_err(|err| format!("failed reading checksum {sha_url}: {err}"))?;
-        return parse_sha256_sidecar(&sha_text)
-            .ok_or_else(|| format!("invalid SHA-256 format in {sha_url}"));
-    }
-
-    // Fallback for releases that publish a consolidated checksum manifest (e.g. macOS server releases).
-    for manifest_name in [
-        "SHA256SUMS",
-        "SHA256SUMS.txt",
-        "checksums.txt",
-        "dcc-mcp-core-release-checksums-macos-universal2.txt",
-        "dcc-mcp-core-release-checksums-windows-x86_64.txt",
-        "dcc-mcp-core-release-checksums-linux-x86_64.txt",
-    ] {
-        let url = format!("{base}/{manifest_name}");
-        if let Ok(resp) = client.get(&url).send().await {
-            if resp.status().is_success() {
-                if let Ok(body) = resp.text().await {
-                    if let Some(found) = parse_checksum_for_asset(&body, asset_name) {
-                        return Ok(found);
-                    }
-                }
+        let digest = parts.next()?;
+        match parts.next() {
+            Some(name) if name.trim_start_matches('*') == asset_name => {
+                parse_sha256_sidecar(digest)
             }
+            None if dedicated => parse_sha256_sidecar(digest),
+            _ => None,
         }
-    }
-
-    Err(format!(
-        "checksum asset unavailable ({sha_url}): HTTP {}",
-        sha_resp.status()
-    ))
+    })
 }
 
 async fn download_verified_asset(
     repo: &str,
-    tag: &str,
+    release: &ReleaseRef,
     asset_name: &str,
 ) -> Result<(Vec<u8>, String), String> {
     let client = build_download_client()?;
-    let base = format!("https://github.com/{repo}/releases/download/{tag}");
-    let asset_url = format!("{base}/{asset_name}");
-    let expected_sha = resolve_expected_sha256(&client, &base, asset_name).await?;
+    let base = format!(
+        "https://github.com/{repo}/releases/download/{}",
+        release.tag
+    );
+    download_from(&client, &base, &release.checksums, asset_name).await
+}
 
-    let asset_resp = client
-        .get(&asset_url)
-        .send()
-        .await
-        .map_err(|err| format!("failed downloading {asset_url}: {err}"))?;
-    if !asset_resp.status().is_success() {
-        return Err(format!(
-            "release asset unavailable ({asset_url}): HTTP {}",
-            asset_resp.status()
-        ));
+async fn download_from(
+    client: &reqwest::Client,
+    base: &str,
+    checksums: &[String],
+    asset_name: &str,
+) -> Result<(Vec<u8>, String), String> {
+    let mut expected_sha = None;
+    for checksum in checksums {
+        let sha_url = format!("{base}/{checksum}");
+        let body = catalog::get(client, &sha_url, "Checksum download", checksum)
+            .await?
+            .text()
+            .await
+            .map_err(|_| format!("Cannot read {checksum}. Retry the download."))?;
+        let dedicated = *checksum == format!("{asset_name}.sha256");
+        expected_sha = parse_checksum_for_asset(&body, asset_name, dedicated);
+        if expected_sha.is_some() || dedicated {
+            // Never bypass a malformed dedicated checksum or a digest mismatch.
+            break;
+        }
     }
-    let bytes = asset_resp
+    let expected_sha =
+        expected_sha.ok_or_else(|| format!("Missing or invalid SHA-256 for {asset_name}"))?;
+    let asset_url = format!("{base}/{asset_name}");
+    let bytes = catalog::get(client, &asset_url, "Package download", asset_name)
+        .await?
         .bytes()
         .await
-        .map_err(|err| format!("failed reading {asset_url}: {err}"))?
+        .map_err(|_| format!("Cannot read {asset_name}. Retry the download."))?
         .to_vec();
 
     let actual_sha = sha256_hex(&bytes);
@@ -1354,7 +1248,7 @@ async fn download_and_install_release(
         ));
     }
     let (asset_name, archive_member) = asset_spec_for_component(component_id, rel)?;
-    let (asset_bytes, _) = download_verified_asset(repo, &rel.tag, &asset_name).await?;
+    let (asset_bytes, _) = download_verified_asset(repo, rel, &asset_name).await?;
 
     let binary_bytes = match archive_member {
         None => asset_bytes,
@@ -1443,10 +1337,15 @@ async fn try_dccmcp_ensure_component<R: Runtime>(
     Ok((out.success, detail))
 }
 
+fn meets_target(observed: Option<&str>, expected: &str) -> bool {
+    matches!((observed.and_then(parse_semver), parse_semver(expected)), (Some(actual), Some(target)) if actual >= target)
+}
+
 pub async fn upgrade_ecosystem_component<R: Runtime>(
     app: &AppHandle<R>,
     raw_component_id: &str,
     channel: Option<String>,
+    expected_version: Option<String>,
 ) -> ComponentUpgradeReport {
     let _upgrade_guard = upgrade_lock().lock().await;
     let cid = normalize_component_id(raw_component_id).to_string();
@@ -1495,7 +1394,13 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
         };
     };
 
-    let release = match fetch_latest_github_release(repo, resolved_channel).await {
+    let release = match catalog::resolve(&cid, resolved_channel).await.and_then(|release| {
+        if expected_version.as_deref().is_some_and(|expected| expected != release.version) {
+            Err("The offered component version has changed. Check for updates again before installing.".to_string())
+        } else {
+            Ok(release)
+        }
+    }) {
         Ok(rel) => rel,
         Err(err) => {
             return ComponentUpgradeReport {
@@ -1561,8 +1466,27 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
         }
     };
 
+    let release = match release.for_installed(previous_version.as_deref()) {
+        Ok(release) => release,
+        Err(error) => {
+            return ComponentUpgradeReport {
+                ok: false,
+                component_id: cid,
+                executed: false,
+                upgraded: false,
+                previous_version,
+                installed_version: before.version,
+                latest_version: None,
+                installed_path: before.path.map(|p| p.to_string_lossy().into_owned()),
+                restart_required: false,
+                restarted: false,
+                message: error.clone(),
+                error: Some(error),
+            }
+        }
+    };
     let mut restarted = false;
-    let restart_required = false;
+    let mut restart_required = false;
     let mut notes: Vec<String> = Vec::new();
     let upgrade_res: Result<PathBuf, String> = match cid.as_str() {
         "dcc-cua" => {
@@ -1574,7 +1498,12 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                 Ok(before.path.clone().unwrap_or(target_path))
             } else {
                 let mut satisfied_path: Option<PathBuf> = None;
-                if let Ok((true, _)) = try_dccmcp_ensure_component(app, "dcc-cua").await {
+                if release.pending.is_none()
+                    && matches!(
+                        try_dccmcp_ensure_component(app, "dcc-cua").await,
+                        Ok((true, _))
+                    )
+                {
                     let check =
                         probe_best_component_binary(app, &["dcc-cua"], Some("dcc-cua")).await;
                     if check.version.is_some()
@@ -1643,7 +1572,7 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                         };
                     }
                 };
-                match download_verified_asset(repo, &release.tag, &asset_name).await {
+                match download_verified_asset(repo, &release, &asset_name).await {
                     Err(err) => Err(err),
                     Ok((binary_bytes, _)) => {
                         let buddy_mgr = app.try_state::<Arc<BuddySidecarManager<R>>>();
@@ -1656,7 +1585,12 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                         }
 
                         // Best-effort reconcile paired skills via canonical `dccmcp components ensure dcc-buddy`.
-                        if let Ok((true, _)) = try_dccmcp_ensure_component(app, "dcc-buddy").await {
+                        if release.pending.is_none()
+                            && matches!(
+                                try_dccmcp_ensure_component(app, "dcc-buddy").await,
+                                Ok((true, _))
+                            )
+                        {
                             notes.push(
                                 "Reconciled dcc-buddy skills via dccmcp manifest".to_string(),
                             );
@@ -1692,12 +1626,26 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                             })
                             .await
                             {
-                                Ok(Ok(_)) => {
+                                Ok(Ok(status))
+                                    if meets_target(
+                                        status.version.as_deref(),
+                                        &release.version,
+                                    ) =>
+                                {
                                     restarted = true;
                                     notes.push(
                                         "Restarted live agent-buddy-daemon automatically"
                                             .to_string(),
                                     );
+                                }
+                                Ok(Ok(status)) => {
+                                    return ComponentUpgradeReport {
+                                        ok: false, component_id: cid, executed: true, upgraded: false, previous_version,
+                                        installed_version: status.version, latest_version: Some(release.version),
+                                        installed_path: None, restart_required: true, restarted: false,
+                                        message: "The daemon did not confirm the requested version.".into(),
+                                        error: Some("The running daemon version could not be confirmed. Restart DCC Buddy and check again.".into()),
+                                    };
                                 }
                                 Ok(Err(restart_err)) => {
                                     return ComponentUpgradeReport {
@@ -1815,7 +1763,9 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                 Ok(before.path.clone().unwrap_or(primary))
             } else {
                 let mut satisfied_path: Option<PathBuf> = None;
-                if let Some(user_cli) = preferred_user_dccmcp_binary() {
+                if let Some(user_cli) =
+                    preferred_user_dccmcp_binary().filter(|_| release.pending.is_none())
+                {
                     let user_cli_for_run = user_cli.clone();
                     let lease = Arc::clone(&sidecar_lease);
                     if let Ok(Ok((true, _))) = tauri::async_runtime::spawn_blocking(move || {
@@ -1878,35 +1828,25 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
         _ => Err(format!("unsupported upgrade component: {cid}")),
     };
 
-    let after = match cid.as_str() {
-        "dcc-mcp" => {
-            probe_best_component_binary(app, &["dccmcp"], Some(crate::sidecar::CLI_SIDECAR)).await
-        }
-        "dcc-cua" => probe_best_component_binary(app, &["dcc-cua"], Some("dcc-cua")).await,
-        "agent-buddy" => {
-            probe_best_component_binary(
-                app,
-                &["agent-buddy-daemon", "dcc-buddy-daemon"],
-                Some(crate::sidecar::BUDDY_SIDECAR),
-            )
-            .await
-        }
-        "cuemesh" => probe_cuemesh_installation().await,
-        "server" => {
-            probe_best_component_binary(app, &["dcc-mcp-server"], Some("dcc-mcp-server")).await
-        }
-        _ => before,
-    };
-
     match upgrade_res {
         Ok(target_path) => {
-            let (verified_ver, verified_path) = match probe_binary_version_sync(&target_path) {
-                Some(ver) => (Some(ver), Some(target_path)),
-                None => (after.version, after.path),
+            // A newer copy elsewhere on PATH cannot verify the selected destination.
+            let observed = if cid == "cuemesh"
+                && std::env::current_exe().ok().as_ref() == Some(&target_path)
+            {
+                Some(crate::cuemesh_host::CUEMESH_EMBEDDED_VERSION.to_string())
+            } else {
+                let path = target_path.clone();
+                tauri::async_runtime::spawn_blocking(move || probe_binary_version_sync(&path))
+                    .await
+                    .ok()
+                    .flatten()
             };
-            let upgraded = is_newer_semver(previous_version.as_deref(), verified_ver.as_deref());
-            let still_behind = verified_ver.is_none()
-                || is_newer_semver(verified_ver.as_deref(), Some(&release.version));
+            let verified_ver = observed;
+            let verified_path = Some(target_path);
+            let upgraded = previous_version.is_none()
+                || is_newer_semver(previous_version.as_deref(), verified_ver.as_deref());
+            let still_behind = !meets_target(verified_ver.as_deref(), &release.version);
             if still_behind {
                 let err = format!(
                     "{cid} could not be verified at v{} after upgrade attempt (observed {})",
@@ -1927,6 +1867,16 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
                     message: err.clone(),
                     error: Some(err),
                 };
+            }
+            if upgraded
+                && matches!(cid.as_str(), "dcc-cua" | "server" | "agent-buddy")
+                && !restarted
+            {
+                restart_required = true;
+                notes.push("Installed on disk. Restart the running component and check its version before use.".into());
+            }
+            if let Some(pending) = &release.pending {
+                notes.push(pending.clone());
             }
             let summary = if !notes.is_empty() {
                 notes.join(" · ")
@@ -1963,9 +1913,9 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
             executed: false,
             upgraded: false,
             previous_version,
-            installed_version: after.version,
+            installed_version: None,
             latest_version: Some(release.version),
-            installed_path: after.path.map(|p| p.to_string_lossy().into_owned()),
+            installed_path: None,
             restart_required,
             restarted,
             message: format!("Failed to upgrade {cid}: {err}"),
@@ -1976,13 +1926,17 @@ pub async fn upgrade_ecosystem_component<R: Runtime>(
 
 pub async fn check_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> RuntimeUpdateStatus {
     let probed = probe_best_component_binary(app, &["dcc-cua"], Some("dcc-cua")).await;
-    let rel = fetch_latest_github_release("dcc-mcp/dcc-cua", "stable").await;
+    let rel = catalog::resolve("dcc-cua", "stable")
+        .await
+        .and_then(|r| r.for_installed(probed.version.as_deref()));
     let (latest_version, release_url, err_note) = match rel {
         Ok(r) => (Some(r.version), Some(r.release_url), None),
         Err(err) => (None, None, Some(err)),
     };
     let update_available = is_newer_semver(probed.version.as_deref(), latest_version.as_deref());
-    let status = if update_available {
+    let status = if err_note.is_some() {
+        "check_failed".to_string()
+    } else if update_available {
         "update_available".to_string()
     } else if probed.version.is_some() {
         "ready".to_string()
@@ -2025,7 +1979,7 @@ pub async fn check_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> RuntimeUpdateStatu
 }
 
 pub async fn update_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> Result<RuntimeUpdateStatus, String> {
-    let report = upgrade_ecosystem_component(app, "dcc-cua", None).await;
+    let report = upgrade_ecosystem_component(app, "dcc-cua", None, None).await;
     if !report.ok {
         return Err(report.error.unwrap_or(report.message));
     }
@@ -2039,7 +1993,12 @@ pub async fn update_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> Result<RuntimeUpd
             .latest_version
             .as_deref()
             .map(|v| format!("https://github.com/dcc-mcp/dcc-cua/releases/tag/v{v}")),
-        status: "ready".to_string(),
+        status: if report.restart_required {
+            "restart_required"
+        } else {
+            "ready"
+        }
+        .to_string(),
         update_supported: true,
         message: report.message,
     })
@@ -2048,8 +2007,6 @@ pub async fn update_dcc_cua<R: Runtime>(app: &AppHandle<R>) -> Result<RuntimeUpd
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
 
     #[test]
     fn normalizes_component_aliases_and_repositories() {
@@ -2151,6 +2108,35 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
+    #[ignore = "requires a checksum-verified release archive in an isolated fixture"]
+    fn upgrade_an_isolated_cua_copy_and_read_back_the_exact_target() {
+        let root = PathBuf::from(std::env::var_os("DCC_BUDDY_TEST_UPDATE_FIXTURE").unwrap());
+        let archive = root.join("dcc-cua-1.32.0-x86_64-pc-windows-msvc.zip");
+        let bytes = fs::read(&archive).unwrap();
+        assert_eq!(
+            sha256_hex(&bytes),
+            "7de9d98c59e4c179927cf7c1f85062bbc53bee613d746c9a6ceff72b37c166a7"
+        );
+        let checksum = fs::read_to_string(archive.with_extension("zip.sha256")).unwrap();
+        assert_eq!(sha256_hex(&bytes), parse_sha256_sidecar(&checksum).unwrap());
+        let extracted = extract_member_from_zip(&bytes, "dcc-cua.exe").unwrap();
+        let fixture = tempfile::tempdir_in(root).unwrap();
+        let target = fixture.path().join("dcc-cua.exe");
+        fs::copy("binaries/dcc-cua-x86_64-pc-windows-msvc.exe", &target).unwrap();
+        let before = probe_binary_version_sync(&target).unwrap();
+        assert!(is_newer_semver(Some(&before), Some("1.32.0")));
+        install_verified_binary_to_path(&target, &extracted).unwrap();
+        let observed = probe_binary_version_sync(&target).unwrap();
+        assert_eq!(observed, "1.32.0");
+        assert_eq!(
+            probe_binary_version_sync(&target).as_deref(),
+            Some("1.32.0")
+        );
+        println!("isolated copy: {before} -> {observed}, second process confirmed {observed}");
+    }
+
+    #[test]
     fn sha256_sidecar_parser_and_atomic_swap_work_safely() {
         let digest = sha256_hex(b"hello-upgrade");
         assert_eq!(
@@ -2171,32 +2157,5 @@ mod tests {
             fs::read(AtomicBinarySwap::backup_path_for(&target)).unwrap(),
             b"old-binary"
         );
-    }
-
-    #[tokio::test]
-    async fn redirect_check_parses_location_header_without_following() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut buf = [0u8; 1024];
-            let _ = stream.read(&mut buf);
-            let resp = "HTTP/1.1 302 Found\r\n\
-                        Location: https://github.com/dcc-mcp/cuemesh/releases/tag/v0.9.0\r\n\
-                        Content-Length: 0\r\n\
-                        Connection: close\r\n\r\n";
-            stream.write_all(resp.as_bytes()).unwrap();
-        });
-
-        let rel = fetch_latest_release_from_redirect_url(
-            "dcc-mcp/cuemesh",
-            &format!("http://{addr}/releases/latest"),
-            false,
-        )
-        .await
-        .unwrap();
-        server.join().unwrap();
-        assert_eq!(rel.version, "0.9.0");
-        assert_eq!(rel.tag, "v0.9.0");
     }
 }

@@ -60,6 +60,7 @@ import {
   resolveEffectiveLayoutConfig,
 } from '../../config/workspaceModes';
 import { detectPlatformCapabilities, isTauriShell } from '../../platform/platformAdapter';
+import { subscribeEcosystemUpdates } from '../../api/ecosystemClient';
 import { publishConversationPreferences } from './publishConversationPreferences';
 import { isStartFreshShortcut } from '../../lib/threadLifecycle';
 import {
@@ -698,9 +699,18 @@ export default function MainWorkbench() {
     const poll = () => {
       if (disposed) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      void useProactiveAgentStore.getState().pollProactiveSensors({ checkRemoteUpdates: false });
+      void useProactiveAgentStore.getState().pollProactiveSensors({
+        checkRemoteUpdates: isTauriShell() && useDesktopUpdaterStore.getState().autoCheckEnabled,
+      });
     };
-    const initialTimer = globalThis.setTimeout(poll, 4500);
+    const unsubscribe = subscribeEcosystemUpdates((snapshot) => {
+      useProactiveAgentStore.setState({ ecosystemComponents: snapshot.components, ecosystemPolicy: snapshot.policy });
+    });
+    const initialTimer = globalThis.setTimeout(poll, 1500);
+    const resume = () => {
+      if (Date.now() - (useProactiveAgentStore.getState().lastSensorPollAt ?? 0) >= 15 * 60_000) poll();
+    };
+    globalThis.document?.addEventListener('visibilitychange', resume);
     const intervalId = globalThis.setInterval(poll, 30 * 60 * 1000);
     const win = window as unknown as Record<string, unknown>;
     win.__DCC_PROACTIVE_AGENT__ = {
@@ -712,6 +722,8 @@ export default function MainWorkbench() {
     return () => {
       disposed = true;
       globalThis.clearTimeout(initialTimer);
+      globalThis.document?.removeEventListener('visibilitychange', resume);
+      unsubscribe();
       globalThis.clearInterval(intervalId);
       delete win.__DCC_PROACTIVE_AGENT__;
     };

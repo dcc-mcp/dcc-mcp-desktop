@@ -641,12 +641,14 @@
       "available": "DCC Buddy v{{version}} is available.",
       "downloading": "Downloading v{{version}}…",
       "installing": "Installing v{{version}}…",
-      "ready": "v{{version}} is installed. Restarting DCC Buddy…",
+      "ready": "The v{{version}} installer started. DCC Buddy will verify the version after restart…",
       "current": "You’re up to date on the {{channel}} channel.",
       "no-release": "No update is published for this platform on the {{channel}} channel.",
       "web-mode": "Open the desktop app to check for and install desktop updates.",
       "error": "The update could not be completed. Check your connection and try “Check now” again."
     },
+    "unconfirmed": "DCC Buddy is still running v{{current}} after restart. The update to v{{target}} was not confirmed. Check for updates and retry.",
+    "ecosystemVerified": "Installed version verified",
     "ecosystemScope": "Manage tool and runtime updates here. The desktop app uses its own update settings.",
     "manageDesktop": "Review desktop updates",
     "ecosystemError": "The component update request failed. Check the connection to your runtime and try again.",
@@ -656,7 +658,7 @@
     "ecosystemUpgradingAll": "Upgrading all…",
     "ecosystemUpgradedToast": "{{name}} updated to v{{version}}",
     "ecosystemAlreadyLatestToast": "{{name}} is already up to date",
-    "ecosystemRestartHint": "Restart required to apply in-process runtime update"
+    "ecosystemRestartHint": "Files updated. Restart the affected components and verify their running versions."
   },
   "liveCall": {
     "phaseIdle": "Live call",

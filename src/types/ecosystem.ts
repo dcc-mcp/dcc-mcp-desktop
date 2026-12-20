@@ -264,6 +264,8 @@ export interface EcosystemComponentCard {
   installed_path?: string | null;
   release_url?: string | null;
   check_error?: string | null;
+  publication_note?: string | null;
+  restart_required?: boolean;
   managed_by: string;
   status: 'up_to_date' | 'update_available' | 'installed' | 'not_installed' | string;
   update_available: boolean;

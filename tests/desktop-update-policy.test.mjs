@@ -136,6 +136,67 @@ function clockFor(t) {
 }
 const MIN = 60_000;
 
+test('a rejected or wrong installer receipt cannot show ready and a retry must be rechecked', async () => {
+  for (const receipt of [{ installed: false, version: '2.0.0' }, { installed: true, version: '1.9.0' }]) {
+    const { get, api } = session();
+    let installs = 0;
+    api.__setUpdaterInvokeForTests(async (cmd) => {
+      if (cmd === CHECK) return release('stable');
+      if (cmd === INSTALL) return ++installs === 1 ? receipt : { installed: true, version: '2.0.0' };
+      throw new Error('unexpected operation');
+    });
+    await get().checkForUpdate();
+    await get().installUpdate();
+    assert.equal(get().phase, 'error');
+    await get().installUpdate();
+    assert.equal(installs, 1);
+    await get().checkForUpdate();
+    await get().installUpdate();
+    assert.equal(get().phase, 'ready');
+  }
+});
+
+test('an unreadable restart record blocks automatic installation but permits manual recovery', async () => {
+  const { get, api } = session(new Map([['dcc_desktop_auto_update', 'true']]));
+  const calls = [];
+  api.__setUpdaterInvokeForTests(async (cmd) => {
+    calls.push(cmd);
+    if (cmd === 'consume_post_update_handoff') throw new Error('invalid record');
+    return cmd === CHECK ? release('stable') : { installed: true, version: '2.0.0' };
+  });
+  await api.consumePostUpdateHandoff();
+  await get().checkForUpdate({ silentAutoInstall: true });
+  assert.equal(get().phase, 'error');
+  assert.deepEqual(calls, ['consume_post_update_handoff']);
+  await get().checkForUpdate();
+  await get().installUpdate();
+  assert.deepEqual(calls, ['consume_post_update_handoff', CHECK, INSTALL]);
+});
+
+test('returning to the old desktop build stops silent retries even after a manual check', async () => {
+  const { get, api } = session();
+  const calls = [];
+  api.__setUpdaterInvokeForTests(async (cmd) => {
+    calls.push(cmd);
+    if (cmd === 'consume_post_update_handoff') return { fromVersion: bundledVersion, toVersion: '99.0.0' };
+    return release('stable');
+  });
+  assert.equal(await api.consumePostUpdateHandoff(), null);
+  assert.equal(get().phase, 'error');
+  await get().checkForUpdate({ silentAutoInstall: true });
+  assert.deepEqual(calls, ['consume_post_update_handoff']);
+  api.__setUpdaterInvokeForTests(async () => { throw new Error('offline'); });
+  await get().checkForUpdate();
+  assert.equal(get().phase, 'error');
+  api.__setUpdaterInvokeForTests(async (cmd) => { calls.push(cmd); return release('stable'); });
+  await get().checkForUpdate({ silentAutoInstall: true });
+  assert.deepEqual(calls, ['consume_post_update_handoff']);
+  await get().checkForUpdate();
+  assert.equal(get().phase, 'available');
+  await get().checkForUpdate({ silentAutoInstall: true });
+  assert.deepEqual(calls, ['consume_post_update_handoff', CHECK]);
+});
+
 test('daemons share a timer; changes take effect live and unmounts release only their own lease', async (t) => {
   const clock = clockFor(t);
   const { get, start, calls, api } = session(new Map(), undefined, clock);
@@ -146,7 +207,7 @@ test('daemons share a timer; changes take effect live and unmounts release only 
 
   const stopFirst = start(), stopSecond = start();
   stopFirst(); stopFirst();
-  await clock.advance(5999);
+  await clock.advance(1499);
   assert.equal(calls.length, 0);
   await clock.advance(1);
   assert.deepEqual(calls.map(c => c.cmd), [CHECK]);
@@ -169,7 +230,7 @@ test('manual-only survives restart and disabling checks cancels a pending startu
   const clock = clockFor(t), storage = new Map();
   const before = session(storage, undefined, clock);
   const stop = before.start();
-  await clock.advance(5999);
+  await clock.advance(1499);
   before.get().setAutoCheckEnabled(false);
   await clock.advance(2 * 60 * MIN);
   assert.equal(before.calls.length, 0);

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -10,7 +10,8 @@ import {
 } from 'lucide-react';
 import {
   checkEcosystemUpdatesNow,
-  fetchEcosystemComponents,
+  refreshEcosystemIfDue,
+  subscribeEcosystemUpdates,
   updateEcosystemPolicy,
   upgradeEcosystemComponent,
 } from '../../../api/ecosystemClient';
@@ -48,7 +49,6 @@ function hotUpdateTierBadgeKey(comp: EcosystemComponentCard): string {
   return 'proactive.updates.tierAtomicSidecar';
 }
 
-const STALE_CHECK_MS = 15 * 60 * 1000;
 
 export function EcosystemVersionsCard() {
   const { t } = useTranslation();
@@ -66,7 +66,7 @@ export function EcosystemVersionsCard() {
   const [componentNotes, setComponentNotes] = useState<
     Record<string, { kind: 'ok' | 'error'; text: string }>
   >({});
-  const autoCheckedRef = useRef(false);
+  const autoCheck = useDesktopUpdaterStore((state) => state.autoCheckEnabled);
 
   const updatableComponents = useMemo(
     () =>
@@ -78,36 +78,19 @@ export function EcosystemVersionsCard() {
 
   useEffect(() => {
     let cancelled = false;
-    void fetchEcosystemComponents()
-      .then((snap) => {
-        if (cancelled) return;
-        setPolicy(snap.policy);
-        setComponents(snap.components);
-
-        const lastCheckedMs = snap.policy.last_checked_at
-          ? Date.parse(snap.policy.last_checked_at)
-          : NaN;
-        const stale = !Number.isFinite(lastCheckedMs) || Date.now() - lastCheckedMs > STALE_CHECK_MS;
-        if (!autoCheckedRef.current && stale) {
-          autoCheckedRef.current = true;
-          setChecking(true);
-          void checkEcosystemUpdatesNow(snap.policy.channel)
-            .then((fresh) => {
-              if (cancelled) return;
-              setPolicy(fresh.policy);
-              setComponents(fresh.components);
-            })
-            .catch(() => undefined)
-            .finally(() => {
-              if (!cancelled) setChecking(false);
-            });
-        }
-      })
-      .catch(() => undefined);
+    const unsubscribe = subscribeEcosystemUpdates((snapshot) => {
+      setPolicy(snapshot.policy);
+      setComponents(snapshot.components);
+    });
+    setChecking(true);
+    void refreshEcosystemIfDue(autoCheck)
+      .catch(() => { if (!cancelled) showToast(t('desktopUpdate.ecosystemError')); })
+      .finally(() => { if (!cancelled) setChecking(false); });
     return () => {
       cancelled = true;
+      unsubscribe();
     };
-  }, []);
+  }, [autoCheck, showToast, t]);
 
   const handleToggleGlobalAuto = async (enabled: boolean) => {
     try {
@@ -125,6 +108,8 @@ export function EcosystemVersionsCard() {
       const snap = await updateEcosystemPolicy({ channel });
       setPolicy(snap.policy);
       setComponents(snap.components);
+      setComponentNotes({});
+      if (autoCheck) await checkEcosystemUpdatesNow(channel);
       showToast(`已切换更新通道至 ${channel === 'stable' ? 'Stable 正式版' : 'Nightly 预览版'}`);
     } catch {
       showToast(t('desktopUpdate.ecosystemError'));
@@ -146,6 +131,7 @@ export function EcosystemVersionsCard() {
 
   const handleCheckNow = async () => {
     setChecking(true);
+    setComponentNotes({});
     try {
       void useDesktopUpdaterStore.getState().checkForUpdate({ silentAutoInstall: false });
       const snap = await checkEcosystemUpdatesNow(policy.channel);
@@ -158,7 +144,7 @@ export function EcosystemVersionsCard() {
       } else if (errCount > 0) {
         showToast(`检查完成，但有 ${errCount} 个组件未能读取最新版本`);
       } else {
-        showToast('所有核心生态组件均已是最新版本');
+        showToast('已检查的组件没有可用更新');
       }
     } catch (cause) {
       showToast(cause instanceof Error ? cause.message : t('desktopUpdate.ecosystemError'));
@@ -175,7 +161,7 @@ export function EcosystemVersionsCard() {
       return next;
     });
     try {
-      const res = await upgradeEcosystemComponent(comp.id, policy.channel);
+      const res = await upgradeEcosystemComponent(comp.id, policy.channel, comp.latest_version);
       setPolicy(res.policy);
       setComponents(res.components);
       const label = componentName(comp);
@@ -191,12 +177,11 @@ export function EcosystemVersionsCard() {
         ...prev,
         [comp.id]: {
           kind: 'ok',
-          text: res.restart_required
-            ? `${noteText} · ${t('desktopUpdate.ecosystemRestartHint')}`
-            : noteText,
+          text: noteText,
         },
       }));
-      showToast(noteText);
+      showToast(res.restart_required && !res.restarted
+        ? `${label} · ${t('desktopUpdate.ecosystemRestartHint')}` : noteText);
     } catch (cause) {
       const errMsg = cause instanceof Error ? cause.message : t('desktopUpdate.ecosystemError');
       setComponentNotes((prev) => ({
@@ -214,14 +199,16 @@ export function EcosystemVersionsCard() {
     setUpgradingAll(true);
     let upgradedCount = 0;
     let failedCount = 0;
+    const pending: string[] = [];
     try {
       for (const comp of updatableComponents) {
         setUpgradingId(comp.id);
         try {
-          const res = await upgradeEcosystemComponent(comp.id, policy.channel);
+          const res = await upgradeEcosystemComponent(comp.id, policy.channel, comp.latest_version);
           setPolicy(res.policy);
           setComponents(res.components);
-          if (res.upgraded) upgradedCount += 1;
+          if (res.restart_required && !res.restarted) pending.push(componentName(comp));
+          else if (res.upgraded) upgradedCount += 1;
           setComponentNotes((prev) => ({
             ...prev,
             [comp.id]: {
@@ -243,11 +230,11 @@ export function EcosystemVersionsCard() {
           }));
         }
       }
-      if (failedCount > 0) {
-        showToast(`批量升级完成：${upgradedCount} 个成功，${failedCount} 个失败`);
-      } else {
-        showToast(`已成功升级 ${upgradedCount} 个生态组件`);
-      }
+      showToast([
+        `已完成 ${upgradedCount} 项更新`,
+        failedCount && `${failedCount} 项失败`,
+        pending.length && `${pending.join('、')} · ${t('desktopUpdate.ecosystemRestartHint')}`,
+      ].filter(Boolean).join('。'));
     } finally {
       setUpgradingId(null);
       setUpgradingAll(false);
@@ -273,6 +260,7 @@ export function EcosystemVersionsCard() {
               <button
                 key={ch}
                 type="button"
+                disabled={checking || upgradingAll || upgradingId !== null}
                 onClick={() => void handleChannelChange(ch)}
                 className={`whitespace-nowrap shrink-0 rounded-[6px] px-2.5 py-1 transition-colors ${
                   policy.channel === ch
@@ -307,7 +295,7 @@ export function EcosystemVersionsCard() {
 
           <button
             type="button"
-            disabled={checking || upgradingAll}
+            disabled={checking || upgradingAll || upgradingId !== null}
             onClick={() => void handleCheckNow()}
             className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[11.5px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
           >
@@ -405,18 +393,20 @@ export function EcosystemVersionsCard() {
                     {t(hotUpdateTierBadgeKey(comp))}
                   </span>
                   <code className="rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[11px] text-[var(--dcc-text)]">
-                    {comp.installed_version ? `v${comp.installed_version}` : '未安装'}
+                    {comp.installed_version ? `v${comp.installed_version}` : comp.check_error || checking ? '—' : '未安装'}
                   </code>
                   {isDesktop ? null : comp.update_available && comp.latest_version ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-[color-mix(in_srgb,var(--dcc-running)_16%,transparent)] px-2 py-0.5 font-mono-tabular text-[10.5px] font-medium text-[var(--dcc-running)]">
                       <ArrowUpCircle size={11} />
                       <span>可升级至 v{comp.latest_version}</span>
                     </span>
-                  ) : comp.installed_version && comp.latest_version ? (
+                  ) : comp.restart_required ? null : comp.installed_version && comp.latest_version && !comp.check_error ? (
                     <span className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] text-[var(--dcc-connected)]">
                       <CheckCircle2 size={11} />
                       <span>{t('desktopUpdate.ecosystemUpToDate')}</span>
                     </span>
+                  ) : comp.status === 'verified' ? (
+                    <span className="text-[10.5px] text-[var(--dcc-connected)]">{t('desktopUpdate.ecosystemVerified')}</span>
                   ) : comp.installed_version ? (
                     <span className="inline-flex items-center gap-1 font-mono-tabular text-[10.5px] text-[var(--dcc-muted)]">
                       <span>{t('desktopUpdate.ecosystemUnchecked')}</span>
@@ -428,6 +418,9 @@ export function EcosystemVersionsCard() {
                 </div>
 
                 <div className="text-[11.5px] text-[var(--dcc-muted)]">{comp.role_desc}</div>
+                {comp.restart_required && (
+                  <div className="text-[11px] text-[var(--dcc-warning)]">{t('desktopUpdate.ecosystemRestartHint')}</div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-3 font-mono-tabular text-[10.5px] text-[var(--dcc-subtle)]">
                   <span>升级方式: {comp.upgrade_method}</span>
@@ -438,16 +431,16 @@ export function EcosystemVersionsCard() {
                   )}
                 </div>
 
-                {comp.check_error && !note && (
+                {(comp.check_error || comp.publication_note) && !note && (
                   <div className="flex items-center gap-1 text-[11px] text-[var(--dcc-warning)]">
                     <AlertTriangle size={11} className="shrink-0" />
-                    <span className="min-w-0 truncate" title={comp.check_error}>
-                      {comp.check_error}
+                    <span className="min-w-0 break-words" title={comp.check_error || comp.publication_note || undefined}>
+                      {comp.check_error || comp.publication_note}
                     </span>
                   </div>
                 )}
 
-                {note && (
+                {note && (!comp.restart_required || note.kind === 'error') && (
                   <div
                     className={`flex items-center gap-1 text-[11px] ${
                       note.kind === 'error'
@@ -487,7 +480,7 @@ export function EcosystemVersionsCard() {
 
                   <button
                     type="button"
-                    disabled={isBusy || upgradingAll}
+                    disabled={checking || upgradingId !== null || upgradingAll}
                     onClick={() => void handleUpgradeComponent(comp)}
                     className="inline-flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[7px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)] disabled:opacity-50"
                   >

@@ -5,6 +5,7 @@ import {
   buildDailyReflectionPrompt,
   DEFAULT_PROACTIVE_PREFERENCES,
   evaluateProactiveNudges,
+  evaluateUpdateNotice,
   normalizeDailyTime,
 } from './proactiveNudges';
 import type { DetectedDcc } from '../types/dcc';
@@ -63,6 +64,21 @@ function makeThread(overrides: Partial<WorkbenchThread> = {}): WorkbenchThread {
 }
 
 describe('proactiveNudges evaluator', () => {
+  it('does not offer a duplicate installation from an old push while a restart is pending', () => {
+    expect(evaluateUpdateNotice({
+      preferences: DEFAULT_PROACTIVE_PREFERENCES,
+      desktopUpdater: { phase: 'idle', currentVersion: '0.1.14', skippedVersion: null, availableVersion: null },
+      ecosystemComponents: [{
+        id: 'dcc-cua', name: 'DCC-CUA', installed_version: '1.32.0', restart_required: true,
+        update_available: false, status: 'verified', role_desc: '', repo: '', managed_by: '',
+        auto_upgrade: true, upgrade_method: '',
+      }],
+      agentPushedUpdate: { pushedAt: NOW, components: [{
+        id: 'cua', name: 'DCC-CUA', tier: 'atomic_sidecar', currentVersion: '1.29.0', latestVersion: 'v1.32.0',
+      }] },
+    })).toBeNull();
+  });
+
   it('surfaces newly installed local DCC without MCP bridge and skips connected or dismissed apps', () => {
     const detectedDccs: DetectedDcc[] = [
       {
