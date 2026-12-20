@@ -71,7 +71,6 @@ jobs:
         env:
           CUSTOM_TAG: ${{ inputs.tag }}
           REQUESTED_CHANNEL: ${{ inputs.channel }}
-          RELEASE_PLEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
           set -euo pipefail
           pkg_ver="$(node -p "require('./package.json').version")"
@@ -396,7 +395,7 @@ jobs:
   public-feed:
     name: Check the public Desktop update channel (read only)
     needs: [plan, prepare-notes, publish]
-    if: needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true'
+    if: always() && needs.plan.result == 'success' && needs.prepare-notes.result == 'success' && needs.publish.result == 'success' && needs.plan.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
