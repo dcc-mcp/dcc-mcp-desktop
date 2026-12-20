@@ -1,3 +1,5 @@
+import { CardMarkdown } from './CardMarkdown';
+import type { Root } from 'mdast';
 import {
   Children,
   Fragment,
@@ -370,18 +372,6 @@ function preprocessMarkdownForAst(raw: string): string {
         (_m, id, name, sched, expr) =>
           `\n\`\`\`trigger-card\n${JSON.stringify({ id, name, schedule: sched, expr })}\n\`\`\`\n`,
       );
-      // Convert GitHub-style blockquote alerts (`> [!NOTE]\n> body`) into clean alert fences without literal `[!NOTE]`
-      s = s.replace(
-        /(?:^|\n)>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*\n((?:>[^\n]*(?:\n|$))+)/gi,
-        (_m, kind, bodyLines) => {
-          const cleanedBody = String(bodyLines)
-            .split('\n')
-            .map((l) => l.replace(/^>\s?/, ''))
-            .join('\n')
-            .trim();
-          return `\n\`\`\`gfm-callout-${String(kind).toLowerCase()}\n${cleanedBody}\n\`\`\`\n`;
-        },
-      );
       // Wrap bare dcc:// URIs (only when they include a concrete target node!) into explicit Markdown links
       s = s.replace(/(^|[\s，。；：、])(dcc:\/\/[^\s)`'"<>]+)/gi, (full, lead, uri) => {
         const { dcc, target } = parseDccUriMeta(uri);
@@ -592,22 +582,9 @@ function CodeBlockCard({
   }
 
   if (lowLang.startsWith('gfm-callout-')) {
-    const kind = lowLang.replace('gfm-callout-', '').toUpperCase();
-    const Icon =
-      kind === 'WARNING' || kind === 'CAUTION'
-        ? AlertTriangle
-        : kind === 'TIP'
-          ? Lightbulb
-          : Info;
-    return (
-      <div className="my-3 rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-pane)] px-3.5 py-2.5 text-[13.5px] leading-[1.65] text-[var(--dcc-secondary)]">
-        <div className="mb-1 flex items-center gap-1.5 font-mono-tabular text-[11px] font-semibold uppercase tracking-wide text-[var(--dcc-text)]">
-          <Icon size={13} />
-          <span>{kind}</span>
-        </div>
-        <div className="whitespace-pre-wrap">{code}</div>
-      </div>
-    );
+    return <ChatAlert kind={lowLang.slice('gfm-callout-'.length).toUpperCase()}>
+      <CardMarkdown text={code} />
+    </ChatAlert>;
   }
 
   const isExplicitAgUiFence =
@@ -753,6 +730,39 @@ function flattenChildrenText(children: ReactNode): string {
   return parts.join('');
 }
 
+// Mark a parsed quote instead of turning its source into a code fence. This
+// preserves the chat renderer's normal inline code, list and link handling.
+function remarkChatAlerts() {
+  return (root: Root) => {
+    for (const quote of root.children) {
+      if (quote.type !== 'blockquote') continue;
+      const first = quote.children[0];
+      if (first?.type !== 'paragraph') continue;
+      const marker = first.children[0];
+      if (marker?.type !== 'text') continue;
+      const match = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\r?\n|$)/i.exec(marker.value);
+      if (!match) continue;
+      marker.value = marker.value.slice(match[0].length);
+      if (!marker.value) first.children.shift();
+      if (!first.children.length) quote.children.shift();
+      quote.data = { ...quote.data, hProperties: { 'data-alert': match[1].toUpperCase() } };
+    }
+  };
+}
+
+function ChatAlert({ kind, children }: { kind: string; children: ReactNode }) {
+  const Icon = kind === 'WARNING' || kind === 'CAUTION' ? AlertTriangle : kind === 'TIP' ? Lightbulb : Info;
+  return (
+    <div className="my-3 min-w-0 rounded-[11px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-pane)] px-3.5 py-2.5 text-[13.5px] leading-[1.65] text-[var(--dcc-secondary)] [overflow-wrap:anywhere]">
+      <div className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[var(--dcc-text)]">
+        <Icon size={13} aria-hidden />
+        <span>{kind}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
+
 // Keep the parser behind a memo boundary. Parent updates (including new callback
 // identities) must not parse an unchanged snapshot or an already sealed part.
 const MarkdownPart = memo(function MarkdownPart({ text, components }: {
@@ -760,7 +770,7 @@ const MarkdownPart = memo(function MarkdownPart({ text, components }: {
   components: Components;
 }) {
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={safeUrlTransform} components={components}>
+    <ReactMarkdown remarkPlugins={[remarkGfm, remarkChatAlerts]} urlTransform={safeUrlTransform} components={components}>
       {text}
     </ReactMarkdown>
   );
@@ -1487,27 +1497,9 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         );
       },
 
-      blockquote({ children }) {
-        const rawText = flattenChildrenText(children).trim();
-        const alertMatch = rawText.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]/i);
-        if (alertMatch) {
-          const kind = alertMatch[1].toUpperCase();
-          const Icon =
-            kind === 'WARNING' || kind === 'CAUTION'
-              ? AlertTriangle
-              : kind === 'TIP'
-                ? Lightbulb
-                : Info;
-          return (
-            <div className="my-3 rounded-[10px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3.5 py-2.5 text-[13.5px] text-[var(--dcc-secondary)]">
-              <div className="mb-1 flex items-center gap-1.5 font-mono-tabular text-[11px] font-semibold uppercase tracking-wide text-[var(--dcc-text)]">
-                <Icon size={13} />
-                <span>{kind}</span>
-              </div>
-              <div>{children}</div>
-            </div>
-          );
-        }
+      blockquote({ children, node }) {
+        const kind = node?.properties['data-alert'];
+        if (typeof kind === 'string') return <ChatAlert kind={kind}>{children}</ChatAlert>;
         return (
           <blockquote className="my-3 border-l-2 border-[var(--dcc-border-strong)] pl-3.5 text-[13.8px] text-[var(--dcc-secondary)]">
             {children}

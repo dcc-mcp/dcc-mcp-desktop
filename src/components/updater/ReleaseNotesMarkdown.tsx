@@ -131,13 +131,15 @@ function components(labels: ReleaseMarkdownLabels): Components {
 
 interface MarkdownProps { text: string; labels?: ReleaseMarkdownLabels }
 
-function renderNotes({ text, labels = englishLabels }: MarkdownProps, summary: boolean) {
+const inlineElements = ['em', 'strong', 'del', 'code', 'br', 'a', 'img'];
+
+function renderNotes({ text, labels = englishLabels }: MarkdownProps, summary: boolean, inline = false) {
   const bounded = boundedNote(text)?.text || '';
   if (requiresPlainText(bounded)) {
-    return summary ? safeExcerpt(bounded) : <><p>{labels.simplified}</p><pre><code>{bounded}</code></pre></>;
+    return summary || inline ? safeExcerpt(bounded) : <><p>{labels.simplified}</p><pre><code>{bounded}</code></pre></>;
   }
   return <ReactMarkdown remarkPlugins={[remarkGfm, [releaseDocument, { summary, text: bounded, labels }]]}
-    allowedElements={allowedElements} unwrapDisallowed components={components(labels)} urlTransform={() => ''}>
+    allowedElements={inline ? inlineElements : allowedElements} unwrapDisallowed components={components(labels)} urlTransform={() => ''}>
     {bounded}
   </ReactMarkdown>;
 }
@@ -149,4 +151,9 @@ export function ReleaseNotesMarkdown(props: MarkdownProps) {
 
 export function ReleaseNotesSummary({ text }: { text: string }) {
   return <>{renderNotes({ text }, true)}</>;
+}
+
+/** Inline-only markup for labels nested in buttons and headings. */
+export function CardLabel({ text }: { text: string }) {
+  return <span className="release-notes-markdown">{renderNotes({ text }, false, true)}</span>;
 }

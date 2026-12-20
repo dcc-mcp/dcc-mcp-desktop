@@ -1,6 +1,6 @@
 import { DCC_ECOSYSTEM_CATALOG, normalizeDccKey } from '../components/DccBrandLogo';
 import { isProactiveTurn } from './autonomy';
-import { normalizeEcosystemComponentId, resolveHotUpdateTier } from '../api/ecosystemClient';
+import { isNewerSemver, normalizeEcosystemComponentId, resolveHotUpdateTier } from '../api/ecosystemClient';
 import type { DetectedDcc } from '../types/dcc';
 import type { EcosystemComponentCard, EcosystemHotUpdateTier } from '../types/ecosystem';
 import type {
@@ -261,10 +261,13 @@ export function evaluateUpdateNotice(
   if (!preferences.enableEcosystemUpdatePrompt) return null;
   const itemMap = new Map<string, UpdatableEcosystemItem>();
 
+  const checked = new Set<string>();
   for (const comp of input.ecosystemComponents) {
     const id = normalizeEcosystemComponentId(comp.id);
     if (id === 'dcc-mcp-desktop') continue;
-    if (!comp.update_available || !comp.latest_version) continue;
+    if (comp.latest_version || comp.check_error) checked.add(id);
+    if (comp.check_error || !comp.update_available || !comp.latest_version) continue;
+    if (comp.installed_version && !isNewerSemver(comp.installed_version, comp.latest_version)) continue;
     itemMap.set(id, {
       id: comp.id,
       name: comp.name || comp.id,
@@ -279,7 +282,8 @@ export function evaluateUpdateNotice(
   const desktopAvailableVersion = desktopPhaseUpdatable ? input.desktopUpdater.availableVersion : null;
   if (
     desktopAvailableVersion &&
-    input.desktopUpdater.skippedVersion !== desktopAvailableVersion
+    input.desktopUpdater.skippedVersion !== desktopAvailableVersion &&
+    (!input.desktopUpdater.currentVersion || isNewerSemver(input.desktopUpdater.currentVersion, desktopAvailableVersion))
   ) {
     itemMap.set('dcc-mcp-desktop', {
       id: 'dcc-mcp-desktop',
@@ -293,20 +297,20 @@ export function evaluateUpdateNotice(
   if (input.agentPushedUpdate?.components.length) {
     for (const pushed of input.agentPushedUpdate.components) {
       const id = normalizeEcosystemComponentId(pushed.id);
-      if (id === 'dcc-mcp-desktop' && pushed.latestVersion === input.desktopUpdater.skippedVersion) continue;
-      if (!itemMap.has(id)) {
-        itemMap.set(id, {
-          ...pushed,
-          tier: id === 'dcc-mcp-desktop' ? 'desktop_client' : pushed.tier ?? resolveHotUpdateTier(id),
-        });
-      }
+      // Only the native updater can confirm a release for this platform.
+      if (id === 'dcc-mcp-desktop' || pushed.tier === 'desktop_client' || checked.has(id) || itemMap.has(id)) continue;
+      const local = input.ecosystemComponents.find((entry) => normalizeEcosystemComponentId(entry.id) === id);
+      const currentVersion = local?.installed_version || pushed.currentVersion;
+      if (!pushed.latestVersion || pushed.latestVersion === currentVersion) continue;
+      if (currentVersion && !isNewerSemver(currentVersion, pushed.latestVersion)) continue;
+      itemMap.set(id, { ...pushed, currentVersion, tier: pushed.tier ?? resolveHotUpdateTier(id) });
     }
   }
 
   const items = [...itemMap.values()];
   if (items.length > 0) {
     const signature = items
-      .map((it) => `${it.id}@${it.latestVersion}`)
+      .map((it) => `${normalizeEcosystemComponentId(it.id)}@${it.latestVersion}`)
       .sort()
       .join('|');
     const snoozed = isSnoozed(preferences.snoozedUntilByKey, 'ecosystem_updates', nowMs);
@@ -322,7 +326,9 @@ export function evaluateUpdateNotice(
         hasAtomicSidecars: items.some((it) => it.tier === 'atomic_sidecar'),
         hasDesktopClientUpdate: Boolean(desktopEntry),
         desktopVersion: desktopEntry?.latestVersion ?? null,
-        agentSummary: input.agentPushedUpdate?.summary,
+        agentSummary: input.agentPushedUpdate?.components.every((component) =>
+          itemMap.get(normalizeEcosystemComponentId(component.id))?.latestVersion === component.latestVersion
+        ) ? input.agentPushedUpdate.summary : undefined,
       };
     }
   }

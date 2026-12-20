@@ -8,12 +8,13 @@ import {
 import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { useOverlayOcclusion } from '../../lib/useOverlayOcclusion';
 import {
+  getBundledAppVersion,
   getShowcaseEntry,
   listShowcaseVersions,
 } from '../../services/showcaseRegistry';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import type { ShowcaseSchematicPreset } from '../../types/guidance';
-import { ReleaseNotesMarkdown } from '../updater/ReleaseNotesMarkdown';
+import { CardLabel, ReleaseNotesMarkdown } from '../updater/ReleaseNotesMarkdown';
 import { selectReleaseNotes } from '../updater/selectReleaseNotes';
 
 function FeatureSchematic({ preset }: { preset: ShowcaseSchematicPreset }) {
@@ -146,7 +147,8 @@ export function WhatsNewShowcaseModal() {
   useOverlayOcclusion(whatsNewOpen);
 
   const versions = useMemo(() => listShowcaseVersions(), []);
-  const entry = useMemo(() => getShowcaseEntry(whatsNewVersion), [whatsNewVersion]);
+  const entry = getShowcaseEntry(whatsNewVersion);
+  const version = entry?.version ?? whatsNewVersion;
   const features = entry?.showcase?.features ?? [];
   const hasRich = features.length > 0;
 
@@ -164,7 +166,7 @@ export function WhatsNewShowcaseModal() {
       if (event.key === 'Escape') {
         event.preventDefault();
         closeWhatsNew();
-      } else if (viewMode === 'visual' && features.length > 1) {
+      } else if (viewMode === 'visual' && features.length > 1 && !(event.target instanceof HTMLSelectElement)) {
         if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
           event.preventDefault();
           setSelectedIdx((i) => (i + 1) % features.length);
@@ -188,7 +190,7 @@ export function WhatsNewShowcaseModal() {
     [i18n.language, entry],
   );
 
-  if (!whatsNewOpen || !entry) return null;
+  if (!whatsNewOpen) return null;
 
   const currentFeature = features[selectedIdx] ?? features[0] ?? null;
 
@@ -205,21 +207,22 @@ export function WhatsNewShowcaseModal() {
         data-testid="whats-new-modal"
         onClick={(e) => e.stopPropagation()}
         style={{ boxShadow: 'var(--dcc-shadow-pop)' }}
-        className="flex h-[min(580px,calc(100vh-32px))] w-full max-w-[820px] flex-col overflow-hidden rounded-[18px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-sidebar)] text-[var(--dcc-text)]"
+        className="flex [overflow-wrap:anywhere] h-[min(580px,calc(100vh-32px))] w-full max-w-[820px] flex-col overflow-hidden rounded-[18px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-sidebar)] text-[var(--dcc-text)]"
       >
         {/* Header */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--dcc-divider)] px-6 py-4">
-          <div className="flex min-w-0 items-center gap-3">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--dcc-divider)] px-3 py-3 sm:px-6 sm:py-4">
+          <div className="flex min-w-0 items-center gap-2">
             <select
               aria-label={t('guidance.whatsNew.versionSelect')}
-              value={entry.version}
+              value={version}
               onChange={(e) => setWhatsNewVersion(e.target.value)}
-              className="h-[30px] shrink-0 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
+              className="h-[30px] min-w-0 max-w-[56vw] truncate rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2.5 font-mono-tabular text-[12px] text-[var(--dcc-text)]"
             >
-              {versions.map((v, i) => (
+              {!entry && <option value={version}>v{version}</option>}
+              {versions.map((v) => (
                 <option key={v.version} value={v.version}>
                   v{v.version}
-                  {i === 0 ? ` · ${t('guidance.whatsNew.latest')}` : ''}
+                  {v.version === getBundledAppVersion() ? ` · ${t('cards.runningVersion')}` : ''}
                 </option>
               ))}
             </select>
@@ -231,7 +234,7 @@ export function WhatsNewShowcaseModal() {
             </h2>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {hasRich && (
               <div className="inline-flex rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
                 <button
@@ -289,7 +292,7 @@ export function WhatsNewShowcaseModal() {
                     type="button"
                     data-testid={`whats-new-item-${feat.id}`}
                     onClick={() => setSelectedIdx(idx)}
-                    className={`flex shrink-0 flex-col gap-1 rounded-[10px] border px-3 py-2.5 text-left transition-colors sm:w-full ${
+                    className={`flex shrink-0 flex-col gap-1 rounded-[10px] border px-3 py-2.5 max-w-[72vw] text-left transition-colors sm:w-full ${
                       active
                         ? 'border-[var(--dcc-card-border)] bg-[var(--dcc-active)]'
                         : 'border-transparent hover:bg-[var(--dcc-hover)]'
@@ -310,7 +313,7 @@ export function WhatsNewShowcaseModal() {
                           : 'font-medium text-[var(--dcc-secondary)]'
                       }`}
                     >
-                      {pickLocalizedText(feat.title, i18n.language)}
+                      <CardLabel text={pickLocalizedText(feat.title, i18n.language)} />
                     </span>
                   </button>
                 );
@@ -318,17 +321,17 @@ export function WhatsNewShowcaseModal() {
             </nav>
 
             {/* Detail Stage */}
-            <div className="dcc-scroll-thin flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-6">
+            <div className="dcc-scroll-thin flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-3 sm:p-6">
               <div className="flex min-h-[160px] shrink-0 flex-col justify-center rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-4">
                 <FeatureSchematic preset={currentFeature.schematic} />
               </div>
 
               <div>
                 <h3 className="text-[17.5px] font-semibold tracking-[-0.02em] text-[var(--dcc-text)]">
-                  {pickLocalizedText(currentFeature.title, i18n.language)}
+                  <CardLabel text={pickLocalizedText(currentFeature.title, i18n.language)} />
                 </h3>
                 <p className="mt-1.5 text-[13px] leading-[1.6] text-[var(--dcc-muted)]">
-                  {pickLocalizedText(currentFeature.summary, i18n.language)}
+                  <CardLabel text={pickLocalizedText(currentFeature.summary, i18n.language)} />
                 </p>
               </div>
 
@@ -336,7 +339,7 @@ export function WhatsNewShowcaseModal() {
                 {currentFeature.bullets.map((bullet, idx) => (
                   <li key={idx} className="flex items-start gap-2">
                     <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--dcc-muted)]" />
-                    <span>{pickLocalizedText(bullet, i18n.language)}</span>
+                    <span><CardLabel text={pickLocalizedText(bullet, i18n.language)} /></span>
                   </li>
                 ))}
               </ul>
@@ -372,7 +375,12 @@ export function WhatsNewShowcaseModal() {
             </div>
           </div>
         ) : (
-          <div className="dcc-scroll-thin min-h-0 flex-1 overflow-y-auto px-6 py-5 text-[13px] leading-[1.68] text-[var(--dcc-secondary)]">
+          <div lang={markdownSelected.language} className="dcc-scroll-thin min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-4 sm:px-6 text-[13px] leading-[1.68] text-[var(--dcc-secondary)]">
+            {markdownSelected.fallback && markdownSelected.language && (
+              <p className="mb-2 text-xs text-[var(--dcc-muted)]">
+                {t('desktopUpdate.fallbackLanguage', { language: t('desktopUpdate.languages.' + markdownSelected.language) })}
+              </p>
+            )}
             {markdownSelected.text ? (
               <ReleaseNotesMarkdown
                 text={markdownSelected.text}
@@ -386,27 +394,28 @@ export function WhatsNewShowcaseModal() {
             ) : (
               <div className="space-y-3">
                 <p className="text-[var(--dcc-muted)]">
-                  {entry.showcase
-                    ? pickLocalizedText(entry.showcase.headline, i18n.language)
+                  {entry?.showcase
+                    ? <CardLabel text={pickLocalizedText(entry.showcase.headline, i18n.language)} />
                     : t('desktopUpdate.emptyNotes')}
                 </p>
                 <ul className="space-y-2">
                   {features.map((f) => (
                     <li key={f.id}>
                       <strong className="text-[var(--dcc-text)]">
-                        {pickLocalizedText(f.title, i18n.language)}
+                        <CardLabel text={pickLocalizedText(f.title, i18n.language)} />
                       </strong>
-                      : {pickLocalizedText(f.summary, i18n.language)}
+                      <br /><CardLabel text={pickLocalizedText(f.summary, i18n.language)} />
                     </li>
                   ))}
                 </ul>
               </div>
             )}
+            {markdownSelected.truncated && <p className="mt-2 text-xs">{t('desktopUpdate.shortenedNotes')}</p>}
           </div>
         )}
 
         {/* Footer */}
-        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[var(--dcc-divider)] px-6 py-3.5">
+        <footer className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[var(--dcc-divider)] px-3 py-3 sm:px-6 sm:py-3.5">
           <div className="flex items-center gap-3">
             {viewMode === 'visual' && features.length > 0 && (
               <span className="font-mono-tabular text-[11.5px] text-[var(--dcc-muted)]">
@@ -426,7 +435,7 @@ export function WhatsNewShowcaseModal() {
             </label>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {viewMode === 'visual' && features.length > 1 && (
               <>
                 <button

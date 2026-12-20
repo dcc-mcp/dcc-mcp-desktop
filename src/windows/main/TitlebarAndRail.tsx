@@ -43,6 +43,18 @@ import { resolveWorkspaceModePreset } from '../../config/workspaceModes';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RailViewId } from '../../types/workbench';
 
+export function AgentIdentity({ name }: { name: string }) {
+  const { t } = useTranslation();
+  return (
+    <span className="flex min-w-0 items-baseline gap-2" data-tauri-drag-region>
+      <span className="min-w-0 truncate" data-tauri-drag-region>{name}</span>
+      <span className="hidden shrink-0 whitespace-nowrap text-xs text-[var(--dcc-muted)] sm:inline" data-tauri-drag-region>
+        {t('cards.personalAgent')}
+      </span>
+    </span>
+  );
+}
+
 export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean }) {
   const { t } = useTranslation();
   const {
@@ -112,14 +124,12 @@ export function CustomTitlebar({ showUpdates = false }: { showUpdates?: boolean 
             </button>
           </div>
         )}
-        <span className="truncate" data-tauri-drag-region>
-          {runtimeConfig?.agentName || BUDDY_NAME} · Personal Agent
-        </span>
+        <AgentIdentity name={runtimeConfig?.agentName || BUDDY_NAME} />
         <button
           type="button"
           onClick={() => setRailView('settings')}
           title={`当前工作台模式：${modePreset.name}（点击前往设置切换）`}
-          className="rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-[1px] font-mono-tabular text-[10px] text-[var(--dcc-muted)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
+          className="ml-1 min-w-0 shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] text-[var(--dcc-muted)] transition-colors hover:border-[var(--dcc-border-strong)] hover:text-[var(--dcc-text)]"
         >
           {modePreset.shortName}
         </button>
