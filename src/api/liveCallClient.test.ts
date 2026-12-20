@@ -131,4 +131,36 @@ describe('Live voice config and inline approval API clients', () => {
     expect((decideInit as RequestInit).method).toBe('POST');
     expect(JSON.parse(String((decideInit as RequestInit).body))).toEqual({ option_id: 'accept' });
   });
+
+  it('uses the dedicated route and confirms the selected DCC target', async () => {
+    const dccTarget = { app: 'maya', instanceId: 'second', pid: 202 };
+    mockFetch.mockResolvedValueOnce(jsonResponse({
+      callId: 'call_a', sessionId: 'one', agentId: 'agent', sdp: 'answer', dccTarget,
+    }));
+
+    await startCueMeshLiveSession({ sdp: 'offer', sessionId: 'one', agentId: 'agent', dccTarget });
+
+    const [url, init] = mockFetch.mock.calls[0]!;
+    expect(String(url)).toMatch(/\/api\/v1\/live\/dcc-sessions$/);
+    expect(JSON.parse(String((init as RequestInit).body))).toMatchObject({
+      sessionId: 'one', agentId: 'agent', dccTarget,
+    });
+  });
+
+  it('rejects invalid or unconfirmed DCC targets without falling back', async () => {
+    await expect(startCueMeshLiveSession({
+      sdp: 'offer', dccTarget: { app: 'blender', instanceId: 'chosen', pid: 0 },
+    })).rejects.toMatchObject({ code: 'dcc_target_invalid' });
+    expect(mockFetch).not.toHaveBeenCalled();
+
+    const target = { app: 'blender', instanceId: 'chosen', pid: 123 };
+    mockFetch.mockResolvedValueOnce(jsonResponse({
+      callId: 'call_a', sessionId: 'one', sdp: 'answer',
+      dccTarget: { ...target, pid: 124 },
+    })).mockResolvedValueOnce(jsonResponse({}));
+    await expect(startCueMeshLiveSession({ sdp: 'offer', sessionId: 'one', dccTarget: target }))
+      .rejects.toMatchObject({ code: 'dcc_target_unconfirmed' });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(String(mockFetch.mock.calls[0]![0])).toMatch(/\/api\/v1\/live\/dcc-sessions$/);
+  });
 });

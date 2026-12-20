@@ -10,9 +10,11 @@
 import { resolveCueMeshOrigin } from '../platform/platformAdapter';
 import { resolveScopedCueMeshSseHeaders } from './surfaceBridgeClient';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
+import type { LiveDccTarget } from '@dcc-mcp/live-call/types';
 
 export interface CueMeshLiveSessionResponse {
   callId: string;
+  dccTarget?: LiveDccTarget;
   sessionId: string;
   agentId?: string;
   provider: string;
@@ -102,6 +104,7 @@ async function parseError(response: Response): Promise<CueMeshLiveError> {
 
 export async function startCueMeshLiveSession(params: {
   sdp: string;
+  dccTarget?: LiveDccTarget;
   sessionId?: string | null;
   agentId?: string | null;
   voice?: string | null;
@@ -114,6 +117,15 @@ export async function startCueMeshLiveSession(params: {
   effort?: string | null;
   permissionMode?: string | null;
 }): Promise<CueMeshLiveSessionResponse> {
+  const { dccTarget: selected, sessionId, agentId } = params;
+  if (selected !== undefined && (
+    !targetIdentifier(selected.app) || !targetIdentifier(selected.instanceId) ||
+    !Number.isSafeInteger(selected.pid) || selected.pid < 1 || selected.pid > 0xffff_ffff
+  )) {
+    throw new CueMeshLiveError('dcc_target_invalid', 'Select a valid DCC instance before calling.', 0);
+  }
+  // Snapshot before the request. Only the stable identity fields cross the wire.
+  const dccTarget = selected && { app: selected.app, instanceId: selected.instanceId, pid: selected.pid };
   const origin = resolveCueMeshOrigin();
   const cleanModel =
     params.model && params.model.trim() && params.model.trim().toLowerCase() !== 'default'
@@ -125,18 +137,20 @@ export async function startCueMeshLiveSession(params: {
     params.voiceModel.trim().toLowerCase() !== 'default'
       ? params.voiceModel.trim()
       : undefined;
-  const response = await fetch(`${origin}/api/v1/live/sessions`, {
+  const route = dccTarget ? 'dcc-sessions' : 'sessions';
+  const response = await fetch(`${origin}/api/v1/live/${route}`, {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       sdp: params.sdp,
-      sessionId: params.sessionId ?? undefined,
-      agentId: params.agentId ?? undefined,
+      sessionId: sessionId ?? undefined,
+      dccTarget,
+      agentId: agentId ?? undefined,
       voice: params.voice ?? undefined,
       voiceModel: cleanVoiceModel,
       provider: params.provider ?? 'auto',
       source: params.source ?? 'desktop',
-      context: params.context ?? undefined,
+      context: dccTarget ? undefined : params.context ?? undefined,
       replaceExisting: params.replaceExisting ?? false,
       model: cleanModel,
       effort: params.effort?.trim() || undefined,
@@ -144,9 +158,38 @@ export async function startCueMeshLiveSession(params: {
     }),
   });
   if (!response.ok) {
-    throw await parseError(response);
+    const error = await parseError(response);
+    if (dccTarget && ((response.status === 404 && error.code === 'http_404')
+      || response.status === 405 || response.status === 501)) {
+      throw new CueMeshLiveError('dcc_live_unsupported', 'This service does not support DCC calls.', response.status);
+    }
+    throw error;
   }
-  return (await response.json()) as CueMeshLiveSessionResponse;
+  const receipt = await response.json().catch((error) => {
+    if (!dccTarget) throw error;
+    throw new CueMeshLiveError('dcc_target_unconfirmed', 'The DCC call target was not confirmed.', response.status);
+  });
+  if (dccTarget) {
+    const actual = receipt?.dccTarget;
+    const validCall = typeof receipt?.callId === 'string' && /^[A-Za-z0-9_-]+$/.test(receipt.callId);
+    const sameSession = targetIdentifier(receipt?.sessionId)
+      && (sessionId == null || receipt.sessionId === sessionId)
+      && (agentId == null || receipt.agentId === agentId);
+    if (!validCall || !sameSession
+      || typeof receipt.sdp !== 'string' || !receipt.sdp.trim()
+      || actual?.app !== dccTarget.app || actual.instanceId !== dccTarget.instanceId
+      || actual.pid !== dccTarget.pid) {
+      // A foreign session ID is not authority to terminate another call.
+      if (validCall && sameSession && sessionId) void deleteCueMeshLiveSession(receipt.callId);
+      throw new CueMeshLiveError('dcc_target_unconfirmed', 'The DCC call target was not confirmed.', response.status);
+    }
+  }
+  return receipt as CueMeshLiveSessionResponse;
+}
+
+function targetIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value
+    && !/[\u0000-\u001f\u007f]/.test(value) && new TextEncoder().encode(value).length <= 200;
 }
 
 export async function getCueMeshLiveConfig(): Promise<CueMeshLiveConfig> {
