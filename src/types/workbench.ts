@@ -547,6 +547,7 @@ export interface DccSetupStatus {
   }>;
   hostInstalled: boolean;
   configuredExecutablePath: string | null;
+  customEndpointUrl?: string | null;
   detectedHostPaths: string[];
   officialDownloadUrl?: string;
   dccmcpCliFound: boolean;

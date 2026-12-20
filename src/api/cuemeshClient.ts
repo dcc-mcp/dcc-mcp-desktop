@@ -1,3 +1,4 @@
+import { invoke } from '@tauri-apps/api/core';
 import { buddyName } from '../lib/buddyIdentity';
 import type { SessionImage } from '../lib/conversationMedia';
 import type { PublishedImage } from '../vendor/conversation/images';
@@ -303,6 +304,16 @@ function makeIdempotencyKey(): string {
   return `key_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function isTauriSetupRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+function isFetchUnavailableError(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes('Loopback HTTP request failed');
+}
+
 export class CueMeshClient {
   private baseUrl: string;
   private studioBridgeUrl: string;
@@ -384,8 +395,9 @@ export class CueMeshClient {
     });
   }
 
-  setEndpoint(baseUrl: string, bearerToken?: string): void {
+  setEndpoint(baseUrl: string, bearerToken?: string, studioBridgeUrl?: string): void {
     const clean = baseUrl.replace(/\/$/, '');
+    const previousBaseUrl = this.baseUrl;
     // A status refresh may omit the token for an unchanged endpoint. A new
     // endpoint can only use credentials supplied for that endpoint.
     const token = this.baseUrl === clean && bearerToken === undefined ? this.bearerToken : bearerToken;
@@ -396,7 +408,16 @@ export class CueMeshClient {
       this.profileModels.clear();
     }
     this.baseUrl = clean;
-    this.studioBridgeUrl = clean;
+    // The packaged Desktop has two local contracts. CueMesh owns the main
+    // session API, while the optional Studio Bridge owns DCC setup, workspace
+    // files, and local browser helpers. Keep an existing bridge when a
+    // CueMesh status refresh changes only the session endpoint.
+    const bridge = studioBridgeUrl?.trim().replace(/\/$/, '');
+    if (bridge) {
+      this.studioBridgeUrl = bridge;
+    } else if (this.studioBridgeUrl === previousBaseUrl || !this.studioBridgeUrl) {
+      this.studioBridgeUrl = clean;
+    }
     this.bearerToken = token;
   }
 
@@ -3273,13 +3294,21 @@ export class CueMeshClient {
   }
 
   async getDccSetupStatus(dcc: string): Promise<DccSetupStatus> {
-    const resp = await fetch(
-      `${this.studioBridgeUrl}/api/dcc/setup-status?dcc=${encodeURIComponent(dcc)}`,
-    );
-    if (!resp.ok) {
+    const url = `${this.studioBridgeUrl}/api/dcc/setup-status?dcc=${encodeURIComponent(dcc)}`;
+    let resp: Response;
+    try {
+      resp = await fetch(url);
+    } catch (error) {
+      if (!isTauriSetupRuntime() || !isFetchUnavailableError(error)) {
+        throw error;
+      }
+      return invoke<DccSetupStatus>('inspect_dcc_setup', { dcc });
+    }
+    if (resp.ok) return (await resp.json()) as DccSetupStatus;
+    if (resp.status !== 404 || !isTauriSetupRuntime()) {
       throw new Error(`Setup status failed (${resp.status})`);
     }
-    return (await resp.json()) as DccSetupStatus;
+    return invoke<DccSetupStatus>('inspect_dcc_setup', { dcc });
   }
 
   async configureDccApp(params: {
@@ -3288,16 +3317,28 @@ export class CueMeshClient {
     customEndpointUrl?: string;
     transport?: 'mcp' | 'ue_http';
   }): Promise<DccSetupStatus> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/configure-app`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const body = (await resp.json()) as DccSetupStatus & { error?: string };
-    if (!resp.ok || !body.ok) {
+    let resp: Response;
+    try {
+      resp = await fetch(`${this.studioBridgeUrl}/api/dcc/configure-app`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+    } catch (error) {
+      if (!isTauriSetupRuntime() || !isFetchUnavailableError(error)) {
+        throw error;
+      }
+      return invoke<DccSetupStatus>('configure_dcc_setup', { request: params });
+    }
+    if (resp.ok) {
+      const body = (await resp.json()) as DccSetupStatus & { error?: string };
+      if (body.ok) return body;
       throw new Error(body.error || `Configure DCC failed (${resp.status})`);
     }
-    return body;
+    if (resp.status !== 404 || !isTauriSetupRuntime()) {
+      throw new Error(`Configure DCC failed (${resp.status})`);
+    }
+    return invoke<DccSetupStatus>('configure_dcc_setup', { request: params });
   }
 
   async installDccAdapter(params: {
@@ -3305,13 +3346,31 @@ export class CueMeshClient {
     dccPath?: string;
     execute?: boolean;
   }): Promise<DccAdapterInstallResult> {
-    const resp = await fetch(`${this.studioBridgeUrl}/api/dcc/install-adapter`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(params),
-    });
-    const body = (await resp.json()) as DccAdapterInstallResult;
-    return body;
+    let resp: Response;
+    try {
+      resp = await fetch(`${this.studioBridgeUrl}/api/dcc/install-adapter`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(params),
+      });
+    } catch (error) {
+      if (!isTauriSetupRuntime() || !isFetchUnavailableError(error)) {
+        throw error;
+      }
+      return invoke<DccAdapterInstallResult>('install_dcc_adapter', { request: params });
+    }
+    if (resp.ok) return (await resp.json()) as DccAdapterInstallResult;
+    if (resp.status !== 404 || !isTauriSetupRuntime()) {
+      let detail = `Install DCC adapter failed (${resp.status})`;
+      try {
+        const body = (await resp.json()) as { error?: string };
+        if (body.error) detail = body.error;
+      } catch {
+        // Preserve the HTTP status when the bridge returned a non-JSON error page.
+      }
+      throw new Error(detail);
+    }
+    return invoke<DccAdapterInstallResult>('install_dcc_adapter', { request: params });
   }
 
   async refreshDccScene(dcc: string): Promise<{
