@@ -1,5 +1,12 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import {
+  blenderOutlinerTools, blenderReference, blenderSceneHost, blenderToolCatalog,
+  dedupeDccEndpoints, readBlenderRows, selectBlenderRow,
+} from './lib/blender-outliner.mjs';
+import {
+  blenderSceneProgram, blenderScriptRows, blenderScriptSelection, blenderSelectionProgram,
+} from './lib/blender-legacy-scene.mjs';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -675,12 +682,13 @@ async function mcpJsonRpc(endpointUrl, method, params = {}, timeoutMs = 15_000, 
   }
 }
 
-async function mcpCallAndAwaitJob(endpointUrl, toolName, args = {}, timeoutMs = 45_000) {
+async function mcpCallAndAwaitJob(endpointUrl, toolName, args = {}, timeoutMs = 45_000, noRetry = false) {
   const initial = await mcpJsonRpc(
     endpointUrl,
     'tools/call',
     { name: toolName, arguments: args },
     timeoutMs,
+    noRetry,
   );
   const sc = initial?.result?.structuredContent;
   const jobId = sc?.job_id || sc?._meta?.dcc?.jobId;
@@ -816,6 +824,10 @@ let cachedDccDiscoveryAt = 0;
 let inflightDccDiscovery = null;
 
 async function discoverLiveDccs({ force = false } = {}) {
+  return (await discoverDccSources(force)).visible;
+}
+
+async function discoverDccSources(force = false) {
   if (!force && cachedDccDiscovery && Date.now() - cachedDccDiscoveryAt < 12_000) {
     return cachedDccDiscovery;
   }
@@ -1169,7 +1181,17 @@ async function discoverLiveDccs({ force = false } = {}) {
     }
   }
 
-  const list = [...discoveredByEndpoint.values()];
+  // The visible list gives a GUI window precedence over a duplicate MCP
+  // registration. Scene tools still need the verified service endpoint.
+  const list = {
+    visible: [...discoveredByEndpoint.values()],
+    endpoints: dedupeDccEndpoints([
+      ...gwList,
+      ...sidecarList,
+      ...customList,
+      ...fallbackList,
+    ]),
+  };
   cachedDccDiscovery = list;
   cachedDccDiscoveryAt = Date.now();
   return list;
@@ -1314,14 +1336,17 @@ result = {
   };
 }
 
-async function runBlenderPythonSmart(endpointUrl, code, timeoutMs = 6_000) {
-  const toolsList = await mcpJsonRpc(endpointUrl, 'tools/list', {}, 1500);
-  const toolNames = new Set((toolsList?.result?.tools || []).map((t) => t.name));
+async function blenderTools(endpointUrl) {
+  return blenderToolCatalog(endpointUrl, mcpJsonRpc);
+}
+
+async function runBlenderPythonSmart(endpointUrl, code, timeoutMs = 6_000, tools, noRetry = false) {
+  const toolNames = new Set((tools ?? await blenderTools(endpointUrl)).map((t) => t.name));
   if (toolNames.has('execute_python')) {
-    return mcpCallAndAwaitJob(endpointUrl, 'execute_python', { code: String(code || '') }, timeoutMs);
+    return mcpCallAndAwaitJob(endpointUrl, 'execute_python', { code: String(code || '') }, timeoutMs, noRetry);
   }
   if (toolNames.has('dcc_introspect__eval')) {
-    return mcpCallAndAwaitJob(endpointUrl, 'dcc_introspect__eval', { code: String(code || '') }, timeoutMs);
+    return mcpCallAndAwaitJob(endpointUrl, 'dcc_introspect__eval', { code: String(code || '') }, timeoutMs, noRetry);
   }
   throw new Error('Blender MCP endpoint is not exposing execute_python or dcc_introspect__eval');
 }
@@ -6408,11 +6433,15 @@ function parseDccDeepLinkInput(body) {
     if (dcc === 'houdini' && target && !target.startsWith('/')) {
       target = `/${target}`;
     }
+    if (dcc === 'blender' && withoutScheme.indexOf('?') !== withoutScheme.lastIndexOf('?')) {
+      throw new Error('Invalid Blender object link');
+    }
     const qs = new URLSearchParams(queryPart);
     return {
       dcc,
       action,
       target,
+      ...(dcc === 'blender' ? blenderReference(qs) : {}),
       frame: qs.get('frame') !== 'false',
       focusWindow: qs.get('focus') !== 'false',
     };
@@ -6427,7 +6456,8 @@ function parseDccDeepLinkInput(body) {
 }
 
 async function executeDccDeepLink(body) {
-  const { dcc, target, frame, focusWindow } = parseDccDeepLinkInput(body);
+  const parsed = parseDccDeepLinkInput(body);
+  const { dcc, target, frame, focusWindow } = parsed;
   if (!target) {
     throw new Error('Deep-link target object or node path is required');
   }
@@ -6619,37 +6649,17 @@ except Exception as exc:
   }
 
   if (dcc === 'blender') {
-    const blInst = await resolveDccInstanceByTarget('blender');
+    if (parsed.action !== 'select') throw new Error('Unsupported Blender object action');
+    const { instanceId, scope } = parsed;
+    const blInst = blenderSceneHost((await discoverDccSources(true)).endpoints, instanceId);
     if (!blInst) throw new Error('No online Blender instance found in DCC-MCP Gateway');
-    const py = `
-import bpy, json
-target = ${JSON.stringify(target)}
-for o in list(bpy.context.selected_objects):
-    o.select_set(False)
-obj = bpy.data.objects.get(target)
-if obj is None:
-    for cand in bpy.data.objects:
-        if target.lower() in cand.name.lower():
-            obj = cand
-            break
-if obj is not None:
-    obj.select_set(True)
-    bpy.context.view_layer.objects.active = obj
-    print(json.dumps({"ok": True, "dcc": "blender", "selected": [obj.name], "nodeType": obj.type, "detail": obj.name}))
-else:
-    print(json.dumps({"ok": False, "dcc": "blender", "staleScene": True, "selected": [], "detail": f"Blender 场景中未找到 {target}"}))
-`;
-    const res = await runBlenderPythonSmart(blInst.endpoint_url, py);
-    const txt = res?.result?.content?.[0]?.text || '';
-    const m = txt.match(/\{[\s\S]*\}/);
-    if (m) {
-      try {
-        return JSON.parse(m[0]);
-      } catch {
-        // Fall through
-      }
-    }
-    return { ok: false, dcc: 'blender', selected: [], detail: `Blender 选择未返回有效结果 (${target})` };
+    const tools = parsed.ref
+      ? await blenderOutlinerTools(blInst, mcpJsonRpc, true)
+      : await blenderTools(blInst.endpoint_url);
+    if (parsed.ref) return selectBlenderRow(blInst, tools, mcpJsonRpc, target, parsed.ref);
+    const py = blenderSelectionProgram(blInst.id, target, scope);
+    const res = await runBlenderPythonSmart(blInst.endpoint_url, py, 6000, tools, true);
+    return blenderScriptSelection(res, target);
   }
 
   if (dcc === 'unreal') {
@@ -6855,19 +6865,14 @@ result = items
   }
 
   if (dcc === 'blender') {
-    const blInst = await resolveDccInstanceByTarget('blender');
+    const blInst = blenderSceneHost((await discoverDccSources()).endpoints);
     if (!blInst) return [];
-    const py = `
-import bpy, json
-from urllib.parse import quote
-sel_names = set(o.name for o in (bpy.context.selected_objects or []))
-items = [{"name": o.name, "shortName": o.name, "path": o.name, "type": o.type, "selected": o.name in sel_names, "uri": "dcc://blender/select/" + quote(o.name, safe="")} for o in list(bpy.data.objects)[:80]]
-print(json.dumps(items))
-`;
-    const res = await runBlenderPythonSmart(blInst.endpoint_url, py);
-    const txt = res?.result?.content?.[0]?.text || '[]';
-    const m = txt.match(/\[[\s\S]*\]/);
-    return m ? JSON.parse(m[0]) : [];
+    const tools = await blenderOutlinerTools(blInst, mcpJsonRpc);
+    const rows = await readBlenderRows(blInst, tools, mcpJsonRpc);
+    if (rows) return rows;
+    const py = blenderSceneProgram(blInst.id);
+    const res = await runBlenderPythonSmart(blInst.endpoint_url, py, 6000, tools);
+    return blenderScriptRows(res, blInst.id);
   }
 
   return [];
