@@ -18,3 +18,9 @@ pwsh -File scripts/ux-gate.ps1 -Manifest .\artifacts\stagecut\run.json
 
 Until StageCut emits the manifest schema, the script only validates presence and required fields.
 Visual comparison and soft UX review remain separate reports.
+
+## Sidebar contract
+
+`ux-flows/sidebar-contract.yaml` defines the session-sidebar information architecture: filters,
+priority/unread semantics, state icons, mark-all-read behavior, spacing/type tokens, and narrow
+layout rules. It is a design contract only; it does not change product logic or create a release gate.

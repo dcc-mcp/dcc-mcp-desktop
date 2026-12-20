@@ -29,3 +29,16 @@ evidence:
   required: [manifest, keyframes]
   optional: [video, visual_diff, accessibility_report]
   note: Missing PC8 evidence is blocked, not pass. Soft review findings never auto-edit product code.
+
+sidebar_contract:
+  required_artifacts: [sidebar_default, sidebar_filters, sidebar_states, sidebar_narrow]
+  hard_checks:
+    - filter_preserves_active_thread
+    - state_icon_has_accessible_name
+    - mark_all_read_is_idempotent
+    - collapsed_groups_persist
+    - narrow_layout_keeps_title_and_status
+  soft_checks:
+    - priority_group_has_clear_visual_hierarchy
+    - spacing_and_type_follow_sidebar_tokens
+    - filters_do_not_overwhelm_the_thread_list

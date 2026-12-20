@@ -1,0 +1,57 @@
+version: 1
+surface: desktop-thread-sidebar
+filters:
+  - id: all
+    label: 全部
+    expected: Show all non-draft, non-orphan threads without changing the active thread.
+  - id: pinned
+    label: 置顶
+    expected: Show pinned priority threads and preserve running threads when explicitly selected.
+  - id: scheduled
+    label: 定时
+    expected: Show threads with a scheduled job id and explain an empty result.
+  - id: live
+    label: 现场
+    expected: Show active voice/live-call threads with a distinct live icon.
+  - id: unread
+    label: 未读
+    expected: Show threads with unread or needs-attention state; source semantics must be explicit.
+  - id: mark-all-read
+    label: 全部已读
+    expected: Idempotently clear unread state, persist it, and remain correct after reconnect.
+states:
+  - id: running
+    icon: spinner
+    label: 运行中
+    action: Open the thread without losing progress.
+  - id: unread
+    icon: dot
+    label: 未读
+    action: Open marks only the selected thread as read.
+  - id: awaiting-confirmation
+    icon: shield
+    label: 等待确认
+    action: Link to the pending approval or explain the next action.
+  - id: failed-retryable
+    icon: alert
+    label: 失败，可重试
+    action: Keep the thread and draft; expose a safe retry path.
+  - id: completed
+    icon: check
+    label: 已完成
+    action: Do not imply unread or active work.
+layout:
+  row_height_px: 32
+  compact_row_height_px: 44
+  group_label_px: 11
+  title_px: 13
+  metadata_px: 10
+  narrow_width: Stack filters in one column; keep title and status icon visible.
+  wide_width: Keep filter trigger, search, and collapse controls on one row.
+  popover_max_height: 420
+hard_gates:
+  - Filter changes do not discard the active thread or its draft.
+  - Group collapse state survives reload.
+  - Every state icon has an accessible label and tooltip.
+  - Mark-all-read is idempotent and does not mark running work completed.
+  - Empty filtered results explain the active filter and provide a clear reset.
