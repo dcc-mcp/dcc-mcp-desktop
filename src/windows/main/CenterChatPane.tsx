@@ -544,7 +544,7 @@ const TurnItem = memo(function TurnItem({
 
           {reasoningDisplayMode === 'hidden' && (
             <div role="status" aria-live="polite" className="min-h-0">
-              {(turn.streaming || Boolean(turn.replyMarkdown) || Boolean(turn.errorText)) && (
+              {!turn.errorText && Boolean(turn.replyMarkdown?.trim() || turn.replyPictures?.length) && (
                 <div
                   data-testid="chat-read-receipt"
                   className="pr-1 text-[10.5px] leading-none text-[var(--dcc-muted)] select-none"

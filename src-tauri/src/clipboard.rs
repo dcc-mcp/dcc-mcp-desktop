@@ -1,5 +1,4 @@
 use serde::Serialize;
-use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +31,7 @@ fn read_clipboard_files_impl() -> Result<NativeClipboardReadResult, String> {
 #[cfg(windows)]
 fn read_clipboard_files_impl() -> Result<NativeClipboardReadResult, String> {
     use std::ffi::c_void;
+    use std::path::PathBuf;
     use std::ptr::null_mut;
 
     const CF_HDROP: u32 = 15;
