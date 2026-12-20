@@ -1,0 +1,55 @@
+version: 1
+surface: voice-and-execution
+scope: PC8-reported voice dispatch and DCC execution UX
+state_machine:
+  states: [message, intent, target_instance, task, progress, result, failure]
+  transitions:
+    message: [intent, failure]
+    intent: [target_instance, failure]
+    target_instance: [task, failure]
+    task: [progress, failure]
+    progress: [result, failure]
+    result: [message]
+    failure: [message, intent, task]
+  evidence:
+    message: [transcript_or_text, session_id]
+    intent: [intent_summary, confidence_or_needs_confirmation]
+    target_instance: [app, instance_id, gateway_id, binding_status]
+    task: [task_id, run_id, admission_receipt]
+    progress: [phase, percent_or_stage, safe_summary, updated_at]
+    result: [result_summary, artifact_or_receipt]
+    failure: [failure_class, reason, retry_or_cancel_action]
+voice_sidebar_link:
+  - Voice transcript and sidebar composer use the same session identity.
+  - Target DCC instance selected in the sidebar is shown before admission when required.
+  - A voice task cannot silently switch to another instance after admission.
+  - Hang-up stops the microphone/call UI but does not cancel an admitted task unless explicitly requested.
+failure_classes:
+  admission:
+    meaning: Request was not accepted or required confirmation/permissions were missing.
+    action: Explain missing input or approval; preserve draft; allow correction.
+  routing:
+    meaning: Agent, CueMesh gateway, or DCC target could not be resolved.
+    action: Show source and target mismatch; offer target reselect or reconnect.
+  execution:
+    meaning: Task was admitted but the DCC/agent operation failed.
+    action: Keep task receipt and logs; offer safe retry without duplicate admission.
+  transport:
+    meaning: Session/connection interrupted before result confirmation.
+    action: Mark result unknown, recover by task id, never claim success or blindly replay.
+progress:
+  - Show user-safe phase summaries, not hidden chain-of-thought or internal reasoning.
+  - Progress must identify the current task and target instance.
+  - Stale progress is labeled stale; completion requires an authoritative receipt.
+  - Long-running tasks expose cancel and recovery actions without hiding the conversation.
+persistence:
+  - Persist task_id, run_id, session_id, target identity, admission receipt, and last known state.
+  - Reload/reconnect restores running and unknown tasks with truthful state.
+  - Retry uses an idempotency key or explicit task recovery and never creates an untracked duplicate.
+  - Cancel records requested/cancelled/confirmed state separately.
+hard_gates:
+  - No execution before target identity and admission state are visible when required.
+  - Failure class is shown; generic 'failed' alone is insufficient.
+  - Unknown transport outcomes are not rendered as success.
+  - Voice and sidebar state cannot diverge silently.
+  - Progress never exposes private model reasoning; only safe operational summaries.

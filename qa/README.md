@@ -48,3 +48,10 @@ management surfaces. Restore must read back the effective binding and preserve d
 `ux-flows/orchestration-contract.yaml` uses an Orca-style split between orchestrator, worker, and
 reviewer roles. It requires visible task/worktree/PR/artifact receipts, bounded concurrency, explicit
 aggregation, retry/cancel states, and truthful worktree cleanup.
+
+## Voice and execution contract
+
+`ux-flows/voice-execution-contract.yaml` defines the user-visible lifecycle from message and intent
+through target selection, task admission, safe progress, result, and classified failure. Voice calls
+and sidebar sessions must share identity, while transport uncertainty must remain explicit and
+recoverable without exposing hidden reasoning.
