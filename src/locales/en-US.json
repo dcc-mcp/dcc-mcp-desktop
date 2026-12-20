@@ -1152,6 +1152,19 @@
       "dailyTimeDesc": "Preferred local time used when creating a suggested daily summary automation."
     }
   },
+  "subagentControl": {
+    "blocked": "The previous outcome is unknown. The follow-up from {{label}} was not dispatched.",
+    "uncertain": "Check the external result from {{label}} before continuing. Follow-ups may not have run.",
+    "stop": "Stop this task",
+    "cancelQueued": "Cancel this queued task",
+    "waiting": "Waiting for confirmation",
+    "pending": "Requested a stop for this task from {{label}}. Waiting for confirmation.",
+    "stopped": "Stopped this task from {{label}}.",
+    "ended": "This task from {{label}} already ended.",
+    "unavailable": "Could not verify this child session. Refresh and try again.",
+    "changed": "The connection or account changed. Reopen this child session.",
+    "unconfirmed": "The stop was not confirmed. Refresh to check the task."
+  },
   "handoffs": {
     "sectionAria": "Delegated and cross-host handoff status",
     "heading": "Handoffs & Delegated Work",

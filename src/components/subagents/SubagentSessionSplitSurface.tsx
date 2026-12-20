@@ -4,7 +4,8 @@
  * - `SubagentsHeaderControl` -> `AgentSubagentHeaderControl`
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AgentSubagentHeaderControl,
   AgentSubagentSessionPane,
@@ -16,10 +17,9 @@ import {
 } from '@auroraview/agent-ui/subagents';
 import {
   assignSubagent,
-  cancelSubagentRun,
+  bindSubagentConnection,
   fetchRawSessionMessages,
   inspectSubagent,
-  listSessionSubagents,
   sendSubagentFollowup,
   type SubagentChildSummary,
   type SubagentSessionMessage,
@@ -28,13 +28,14 @@ import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import type { RightTab } from '../../types/workbench';
 import { RichMarkdown } from '../RichMarkdown';
 import { DurableHandoffList } from '../handoffs/DurableHandoffList';
+import { refreshSubagentRoster, useSubagentRoster } from './useSubagentRoster';
+import { useSubagentStop } from './useSubagentStop';
 
 const ZH_SUBAGENT_LABELS: Partial<AgentSubagentPaneLabels> = {
   operatorName: '操作者',
   modelVerifiedTrue: 'model_verified: true',
   modelVerifiedFalse: 'model_verified: false',
   driftAlertTitle: '模型降级已拦截',
-  stopAction: '停止',
   refreshAction: '刷新',
   emptyTranscript: '等待子代理输出…',
   followupPlaceholder: '追发子代理指令…',
@@ -74,6 +75,13 @@ function mapChildToWorker(
 }
 
 export function SubagentSessionSplitSurface({ tab }: { tab: RightTab }) {
+  // React can reuse the split pane when switching tabs. Keep its draft and
+  // all in-flight reads bound to exactly one parent and child.
+  return <SubagentPane key={JSON.stringify([tab.parentSessionId, tab.sessionId])} tab={tab} />;
+}
+
+function SubagentPane({ tab }: { tab: RightTab }) {
+  const { t } = useTranslation();
   const { showToast, openFileInRightPane, openBrowserTab, triggerDccDeepLink, setLightboxImageUrl } =
     useWorkbenchStore();
 
@@ -85,40 +93,58 @@ export function SubagentSessionSplitSurface({ tab }: { tab: RightTab }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
-  const [cancelling, setCancelling] = useState(false);
+  const [sameConnection] = useState(bindSubagentConnection);
+  const mounted = useRef(false);
+  const current = useCallback(() => mounted.current && sameConnection(), [sameConnection]);
+  const inspection = useRef<symbol | null>(null);
 
   const loadState = useCallback(
     async (silent = false) => {
-      if (!sessionId) return;
+      if (!mounted.current || !sessionId || (silent && inspection.current)) return;
+      const request = Symbol();
+      inspection.current = request;
       if (!silent) setLoading(true);
       try {
         if (parentSessionId) {
-          const data = await inspectSubagent(parentSessionId, sessionId);
-          setChild(data.child || null);
-          setMessages(Array.isArray(data.messages) ? data.messages : []);
+          const data = await inspectSubagent(parentSessionId, sessionId, current);
+          if (inspection.current !== request) return;
+          setChild(data.child);
+          setMessages(data.messages);
         } else {
           const msgs = await fetchRawSessionMessages(sessionId);
+          if (inspection.current !== request) return;
           setMessages(msgs);
         }
         setError(null);
-      } catch (err) {
-        if (!silent) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
+      } catch {
+        if (inspection.current !== request) return;
+        setChild(null);
+        setMessages([]);
+        setError(t(sameConnection() ? 'subagentControl.unavailable' : 'subagentControl.changed'));
       } finally {
-        if (!silent) setLoading(false);
+        if (inspection.current === request) {
+          inspection.current = null;
+          if (!silent) setLoading(false);
+        }
       }
     },
-    [parentSessionId, sessionId],
+    [current, parentSessionId, sameConnection, sessionId, t],
   );
 
   useEffect(() => {
+    mounted.current = true;
     void loadState(false);
     const id = window.setInterval(() => {
       void loadState(true);
     }, 2400);
-    return () => window.clearInterval(id);
+    return () => {
+      mounted.current = false;
+      inspection.current = null;
+      window.clearInterval(id);
+    };
   }, [loadState]);
+
+  const { stop, cancelling, awaiting } = useSubagentStop(parentSessionId, child, current, loadState);
 
   const worker = useMemo<AgentSubagentWorker>(
     () => ({
@@ -153,28 +179,24 @@ export function SubagentSessionSplitSurface({ tab }: { tab: RightTab }) {
     if (!parentSessionId || !sessionId) return;
     setSending(true);
     try {
-      await sendSubagentFollowup(parentSessionId, sessionId, { message: content });
+      await sendSubagentFollowup(parentSessionId, sessionId, { message: content }, current);
+      if (!current()) return;
+      refreshSubagentRoster(parentSessionId);
       showToast(`已向子代理 ${worker.label} 追发指令`);
       await loadState(false);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      if (mounted.current) showToast(sameConnection() && err instanceof Error ? err.message : t('subagentControl.changed'));
     } finally {
       setSending(false);
     }
   };
 
-  const handleCancel = async () => {
-    if (!parentSessionId || !sessionId) return;
-    setCancelling(true);
-    try {
-      await cancelSubagentRun(parentSessionId, sessionId);
-      showToast(`已停止子代理 ${worker.label}`);
-      await loadState(false);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      setCancelling(false);
+  const handleCancel = () => {
+    if (!sameConnection()) {
+      showToast(t('subagentControl.changed'));
+      return loadState();
     }
+    return stop();
   };
 
   return (
@@ -182,7 +204,7 @@ export function SubagentSessionSplitSurface({ tab }: { tab: RightTab }) {
       data-testid={`subagent-split-surface-${sessionId}`}
       className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]"
     >
-      {parentSessionId && (
+      {parentSessionId && sameConnection() && (
         <div className="shrink-0 px-3 pt-2">
           <DurableHandoffList
             sessionId={parentSessionId}
@@ -203,8 +225,8 @@ export function SubagentSessionSplitSurface({ tab }: { tab: RightTab }) {
         cancelling={cancelling}
         error={error}
         onRefresh={() => void loadState(false)}
-        onCancel={parentSessionId ? handleCancel : undefined}
-        onSendFollowup={parentSessionId ? handleSendFollowup : undefined}
+        onCancel={parentSessionId && child?.run_id ? handleCancel : undefined}
+        onSendFollowup={parentSessionId && child ? handleSendFollowup : undefined}
         renderMessageContent={(msg) => (
           <RichMarkdown
             content={msg.content}
@@ -214,7 +236,11 @@ export function SubagentSessionSplitSurface({ tab }: { tab: RightTab }) {
             onZoomImage={(url) => setLightboxImageUrl(url)}
           />
         )}
-        labels={ZH_SUBAGENT_LABELS}
+        labels={{
+          ...ZH_SUBAGENT_LABELS,
+          stopAction: t(awaiting ? 'subagentControl.waiting'
+            : child?.status === 'queued' ? 'subagentControl.cancelQueued' : 'subagentControl.stop'),
+        }}
         className="flex-1"
       />
     </div>
@@ -226,8 +252,22 @@ export function SubagentsHeaderControl({
 }: {
   parentSessionId: string | null | undefined;
 }) {
+  return parentSessionId
+    ? <SubagentRoster key={parentSessionId} parentSessionId={parentSessionId} />
+    : null;
+}
+
+function SubagentRoster({ parentSessionId }: { parentSessionId: string }) {
+  const { t } = useTranslation();
   const { cuemeshAgents, openSessionTab, showToast } = useWorkbenchStore();
-  const [children, setChildren] = useState<SubagentChildSummary[]>([]);
+  const [sameConnection] = useState(bindSubagentConnection);
+  const mounted = useRef(false);
+  const current = useCallback(() => mounted.current && sameConnection(), [sameConnection]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const children = useSubagentRoster(parentSessionId, current);
   const [busy, setBusy] = useState(false);
 
   const availableAgents = useMemo<AgentSubagentAgentOption[]>(
@@ -242,28 +282,10 @@ export function SubagentsHeaderControl({
     [cuemeshAgents],
   );
 
-  const refresh = useCallback(async () => {
-    if (!parentSessionId) {
-      setChildren([]);
-      return;
-    }
-    try {
-      const data = await listSessionSubagents(parentSessionId);
-      setChildren(Array.isArray(data?.children) ? data.children : []);
-    } catch {
-      // Ignore if session has not been persisted on server yet
-    }
-  }, [parentSessionId]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  if (!parentSessionId) return null;
-
   const workers = children.map((c) => mapChildToWorker(c, parentSessionId));
 
   const handleOpenWorker = (worker: AgentSubagentWorker) => {
+    if (!current()) return showToast(t('subagentControl.changed'));
     openSessionTab({
       sessionId: worker.sessionId,
       parentSessionId,
@@ -287,7 +309,8 @@ export function SubagentsHeaderControl({
         effort: draft.requestedEffort || undefined,
         strict_model: Boolean(draft.requestedModel),
         open_in_pane: true,
-      });
+      }, current);
+      if (!current()) return;
       openSessionTab({
         sessionId: created.session_id,
         parentSessionId,
@@ -298,9 +321,9 @@ export function SubagentsHeaderControl({
         effort: created.requested_effort || undefined,
       });
       showToast(`已在右侧分屏拉起子代理 ${created.label}`);
-      await refresh();
+      refreshSubagentRoster(parentSessionId);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err));
+      if (mounted.current) showToast(sameConnection() && err instanceof Error ? err.message : t('subagentControl.changed'));
     } finally {
       setBusy(false);
     }

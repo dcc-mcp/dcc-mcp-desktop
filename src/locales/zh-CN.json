@@ -1152,6 +1152,19 @@
       "dailyTimeDesc": "当个人助理建议创建每日自动通知或巡检任务时，默认使用的触发时间。"
     }
   },
+  "subagentControl": {
+    "blocked": "前一项操作的结果尚未核实，“{{label}}”的后续指令未执行。",
+    "uncertain": "“{{label}}”的外部操作结果尚未确认，请先在软件中核对。后续指令可能未执行。",
+    "stop": "停止当前任务",
+    "cancelQueued": "取消这条排队任务",
+    "waiting": "等待停止确认",
+    "pending": "已请求停止“{{label}}”的这条任务，正在等待确认。",
+    "stopped": "已停止“{{label}}”的这条任务。",
+    "ended": "“{{label}}”的这条任务已经结束。",
+    "unavailable": "无法核对子会话，请刷新后重试。",
+    "changed": "连接或账号已切换，请重新打开子会话。",
+    "unconfirmed": "未能确认停止结果，请刷新查看任务状态。"
+  },
   "handoffs": {
     "sectionAria": "委派任务与跨宿主交接状态",
     "heading": "任务委派与跨宿主交接",

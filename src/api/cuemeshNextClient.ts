@@ -254,8 +254,30 @@ export interface SubagentSessionMessage {
   created_at?: string;
 }
 
-export function listSessionSubagents(parentSessionId: string): Promise<SubagentsStateResponse> {
-  return requestJson<SubagentsStateResponse>(
+/** Keep credentials out of serializable state and reject a change of service or account. */
+export function bindSubagentConnection(): () => boolean {
+  const origin = resolveCueMeshOrigin();
+  const token = readBearerToken();
+  return () => resolveCueMeshOrigin() === origin && readBearerToken() === token;
+}
+
+async function subagentRequest<T>(
+  current: () => boolean,
+  path: string,
+  init: RequestInit = {},
+): Promise<T> {
+  if (!current()) throw new Error('Subagent connection changed');
+  const result = await requestJson<T>(path, { ...init, redirect: 'error' });
+  if (!current()) throw new Error('Subagent connection changed');
+  return result;
+}
+
+export async function listSessionSubagents(
+  parentSessionId: string,
+  current?: () => boolean,
+): Promise<SubagentsStateResponse> {
+  return subagentRequest<SubagentsStateResponse>(
+    current ?? bindSubagentConnection(),
     `/api/v1/sessions/${encodeURIComponent(parentSessionId)}/subagents`,
   );
 }
@@ -263,11 +285,13 @@ export function listSessionSubagents(parentSessionId: string): Promise<Subagents
 export async function assignSubagent(
   parentSessionId: string,
   params: AssignSubagentParams,
+  current = bindSubagentConnection(),
 ): Promise<SubagentChildSummary> {
-  const res = await requestJson<{
+  const res = await subagentRequest<{
     children?: SubagentChildSummary[];
     subagent?: SubagentChildSummary;
   } & Partial<SubagentChildSummary>>(
+    current,
     `/api/v1/sessions/${encodeURIComponent(parentSessionId)}/subagents/assign`,
     {
       method: 'POST',
@@ -295,36 +319,53 @@ export async function assignSubagent(
     },
   );
   const child = res.children?.[0] ?? res.subagent ?? (res.session_id ? (res as SubagentChildSummary) : null);
-  if (!child) throw new Error('CueMesh did not return a created subagent record');
+  if (!child?.run_id?.trim() || !child.session_id?.trim() || child.session_id === parentSessionId
+      || child.agent_id !== params.agent_id) {
+    throw new Error('CueMesh did not confirm the assigned subagent');
+  }
   return child;
 }
 
 export async function inspectSubagent(
   parentSessionId: string,
   childSessionId: string,
+  current = bindSubagentConnection(),
 ): Promise<{
   child: SubagentChildSummary | null;
   messages: SubagentSessionMessage[];
 }> {
-  const res = await requestJson<{
+  const res = await subagentRequest<{
+    parent_session_id?: string;
     subagent?: SubagentChildSummary | null;
     child?: SubagentChildSummary | null;
     messages?: SubagentSessionMessage[];
   }>(
+    current,
     `/api/v1/sessions/${encodeURIComponent(parentSessionId)}/subagents/${encodeURIComponent(childSessionId)}`,
   );
+  const child = res.subagent ?? res.child ?? null;
+  if (res.parent_session_id !== parentSessionId || child?.session_id !== childSessionId) {
+    throw new Error('CueMesh returned a different subagent session');
+  }
   return {
-    child: res.subagent ?? res.child ?? null,
+    child,
     messages: Array.isArray(res.messages) ? res.messages : [],
   };
 }
 
-export function sendSubagentFollowup(
+export async function sendSubagentFollowup(
   parentSessionId: string,
   childSessionId: string,
   input: { message: string; model?: string; effort?: string },
+  current = bindSubagentConnection(),
 ): Promise<{ session_id: string; run_id: string; status?: string }> {
-  return requestJson(
+  const res = await subagentRequest<{
+    parent_session_id?: string;
+    session_id?: string;
+    run_id?: string;
+    subagent?: SubagentChildSummary;
+  }>(
+    current,
     `/api/v1/sessions/${encodeURIComponent(parentSessionId)}/subagents/${encodeURIComponent(childSessionId)}/messages`,
     {
       method: 'POST',
@@ -335,19 +376,67 @@ export function sendSubagentFollowup(
       }),
     },
   );
+  const session = res.subagent?.session_id ?? res.session_id;
+  if (res.parent_session_id !== parentSessionId || session !== childSessionId
+      || !res.run_id?.trim() || (res.subagent && res.subagent.run_id !== res.run_id)) {
+    throw new Error('CueMesh did not confirm the follow-up');
+  }
+  return { session_id: session, run_id: res.run_id, status: res.subagent?.status };
 }
 
-export function cancelSubagentRun(
-  parentSessionId: string,
-  childSessionId: string,
-): Promise<{ cancelled: boolean; status: string }> {
-  return requestJson(
-    `/api/v1/sessions/${encodeURIComponent(parentSessionId)}/subagents/${encodeURIComponent(childSessionId)}/cancel`,
-    {
-      method: 'POST',
-      body: JSON.stringify({}),
-    },
+type RunTarget = Pick<SubagentChildSummary, 'run_id' | 'session_id' | 'agent_id' | 'status'>;
+export interface SubagentRunReceipt {
+  status: string;
+  outcomeUnconfirmed: boolean;
+  blocked: boolean;
+}
+
+export async function readSubagentRun(
+  target: RunTarget,
+  current: () => boolean,
+): Promise<SubagentRunReceipt> {
+  return requestSubagentRun(target, current, false);
+}
+
+async function requestSubagentRun(
+  target: RunTarget,
+  current: () => boolean,
+  cancel: boolean,
+): Promise<SubagentRunReceipt> {
+  const { run_id, session_id, agent_id } = target;
+  if (!run_id?.trim() || run_id === '.' || run_id === '..' || !session_id?.trim() || !agent_id?.trim()) {
+    throw new Error('Missing subagent run identity');
+  }
+  const path = `/api/v1/runs/${encodeURIComponent(run_id)}`;
+  const run = await subagentRequest<Record<string, unknown>>(
+    current, cancel ? path + '/cancel' : path, cancel ? { method: 'POST' } : {},
   );
+  if (run?.id !== run_id || run.session_id !== session_id || run.agent_id !== agent_id
+      || (run.source !== 'subagent' && run.source !== 'subagent_followup')
+      || typeof run.status !== 'string') {
+    throw new Error('CueMesh returned a different subagent run');
+  }
+  return {
+    status: run.status,
+    outcomeUnconfirmed: run.needs_reconciliation === true || run.original_outcome_unconfirmed === true,
+    blocked: typeof run.error === 'string' && run.error.startsWith('blocked_by_uncertain_predecessor:'),
+  };
+}
+
+/** The session cancel route also stops queued follow-ups. Only address the displayed run. */
+export async function cancelSubagentRun(
+  target: RunTarget,
+  current: () => boolean,
+): Promise<SubagentRunReceipt> {
+  let receipt = await readSubagentRun(target, current);
+  if (receipt.status === 'queued' || receipt.status === 'running' || receipt.status === 'retry_wait') {
+    if (target.status === 'queued' && receipt.status !== 'queued') {
+      throw new Error('The queued subagent turn has already started');
+    }
+    receipt = await requestSubagentRun(target, current, true);
+  }
+  if (['cancel_requested', 'cancelled', 'completed', 'failed'].includes(receipt.status)) return receipt;
+  throw new Error('CueMesh did not confirm the run status');
 }
 
 export async function fetchRawSessionMessages(
