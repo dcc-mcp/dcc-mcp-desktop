@@ -2714,6 +2714,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                     setEffortPopoverOpen(false);
                     setSkinPopoverOpen(false);
                   }}
+                  data-testid="composer-model-binding-control"
+                  aria-label={`模型：${resolvedCurrentModelLabel}`}
                   title="切换智能体后端 (Claude Code / Codex) 与模型"
                   className={`inline-flex h-[30px] max-w-full min-w-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] transition-all active:scale-[0.98] ${
                     modelPopoverOpen
@@ -2886,13 +2888,14 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 <button
                   ref={effortBtnRef}
                   type="button"
-                  data-testid="composer-effort-btn"
+                  data-testid="composer-effort-binding-control"
                   onClick={() => {
                     setEffortPopoverOpen((v) => !v);
                     setPlusMenuOpen(false);
                     setModelPopoverOpen(false);
                     setSkinPopoverOpen(false);
                   }}
+                  aria-label={`思考强度：${shortEffort}`}
                   title={`${t('composer.effortPopoverTitle')}: ${shortEffort} (${t(activeEffortMeta.hint)})`}
                   className={`inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[11.5px] transition-all active:scale-[0.98] ${
                     effortPopoverOpen
