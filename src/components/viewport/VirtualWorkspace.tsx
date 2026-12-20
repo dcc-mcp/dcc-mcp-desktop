@@ -5,6 +5,10 @@ import { privateDisplay, type DisplayScope } from '../../api/privateDisplay';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 import { PrivateDisplayMonitor } from './PrivateDisplayMonitor';
 
+function sameScope(a: DisplayScope, b: DisplayScope): boolean {
+  return a.account === b.account && a.workspace === b.workspace && a.session === b.session;
+}
+
 export default function VirtualWorkspace() {
   const { t } = useTranslation();
   const [scopes, setScopes] = useState<DisplayScope[]>([]);
@@ -18,7 +22,10 @@ export default function VirtualWorkspace() {
     const refresh = async () => {
       const next = await privateDisplay.scopes().catch(() => []);
       if (disposed) return;
-      setScopes(next);
+      setScopes((previous) => previous.length === next.length && previous.every((scope, index) => {
+        const candidate = next[index];
+        return candidate ? sameScope(scope, candidate) : false;
+      }) ? previous : next);
       timer = setTimeout(refresh, 950);
     };
     void refresh();
