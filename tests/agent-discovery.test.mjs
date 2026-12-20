@@ -13,6 +13,14 @@ test('discovery only selects a route that has the inputs it needs', () => {
   const base = { id: 'agent', display_name: 'Agent', installed: true };
   assert.equal(detectedAgentTransport({ ...base, executable: null, supported_transports: ['acp'] }), undefined);
   assert.equal(detectedAgentTransport({ ...base, executable: 'agent.exe', supported_transports: ['acp'] }), 'acp');
+  assert.equal(
+    detectedAgentTransport({ ...base, executable: null, managed_executable: 'C:\\managed\\codex.exe', supported_transports: ['acp'] }),
+    'acp',
+  );
+  assert.equal(
+    detectedAgentTransport({ ...base, executable: null, preferred_executable: 'C:\\managed\\codex.exe', supported_transports: ['acp'] }),
+    'acp',
+  );
   assert.equal(detectedAgentTransport({ ...base, executable: null, supported_transports: ['mcp'] }), 'mcp');
   assert.equal(detectedAgentTransport({ ...base, executable: null, supported_transports: ['stream'] }), undefined);
   assert.equal(detectedAgentTransport({ ...base, executable: 'workbuddy.exe', supported_transports: [] }), undefined);

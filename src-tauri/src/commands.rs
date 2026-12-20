@@ -343,7 +343,6 @@ pub async fn call_dcc_tool(
 #[tauri::command]
 pub async fn scan_local_agents() -> Result<Vec<agents::DetectedAgent>, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        crate::agent_install::activate_managed_path();
         crate::agent_install::enrich_detected_agents(agents::scan())
     })
     .await

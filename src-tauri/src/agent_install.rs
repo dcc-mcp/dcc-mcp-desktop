@@ -8,7 +8,47 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const PINNED_VX_SHA256: &str = "8778fb5e0c8b6c53f4bb3b8b82e0ed0ed5df2f525a91dd72d688aea1709c80b9";
+const PINNED_VX_VERSION: &str = "0.9.38";
+
+/// Returns the expected SHA-256 digest of the uncompressed `vx` 0.9.38 binary
+/// for the given Rust `target_os`, `target_arch`, and `target_env`.
+fn pinned_vx_sha256_for_target(os: &str, arch: &str, env: &str) -> Option<&'static str> {
+    match (os, arch, env) {
+        ("windows", "x86_64", _) => {
+            Some("8778fb5e0c8b6c53f4bb3b8b82e0ed0ed5df2f525a91dd72d688aea1709c80b9")
+        }
+        ("macos", "aarch64", _) => {
+            Some("39e92f4d19ecfb1b4c36ce940bfe6c66fc69c339ed6a8893123c34b9caf24588")
+        }
+        ("macos", "x86_64", _) => {
+            Some("a22475529766798289f4b977d45f7b0e72c7ffe831c8b90b1f2a93f3b2b6c1f6")
+        }
+        ("linux", "x86_64", "gnu") => {
+            Some("99312d973fb501c70b0a102840f616f07306427f6daf46880862904df7bfe619")
+        }
+        ("linux", "aarch64", "gnu") => {
+            Some("d2c7d1f12586eaf10cdb92c57835a57c741ad03ddcc9f8a4410dcc3a980dfcf8")
+        }
+        ("linux", "x86_64", "musl") => {
+            Some("9110152e31beaaf122c514ed0546c3339922809cbd5dd69409050a818292bee7")
+        }
+        ("linux", "aarch64", "musl") => {
+            Some("b78b687b5cd43643612fd873f43c765fea3c88f01073d030d3f75b7bcab8686f")
+        }
+        _ => None,
+    }
+}
+
+fn pinned_vx_sha256() -> Option<&'static str> {
+    let env = if cfg!(target_env = "musl") {
+        "musl"
+    } else if cfg!(target_env = "gnu") {
+        "gnu"
+    } else {
+        ""
+    };
+    pinned_vx_sha256_for_target(std::env::consts::OS, std::env::consts::ARCH, env)
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -195,14 +235,16 @@ fn app_root() -> Option<PathBuf> {
                 p.join("Dcc Buddy")
                     .join("managed")
                     .join("vx")
-                    .join("0.9.38")
+                    .join(PINNED_VX_VERSION)
             })
     }
     #[cfg(not(windows))]
     {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|p| p.join(".local/share/dcc-buddy/managed/vx/0.9.38"))
+        std::env::var_os("HOME").map(PathBuf::from).map(|p| {
+            p.join(format!(
+                ".local/share/dcc-buddy/managed/vx/{PINNED_VX_VERSION}"
+            ))
+        })
     }
 }
 
@@ -233,47 +275,30 @@ fn command_for(path: &Path, args: &[&str]) -> Command {
 }
 
 fn existing_managed_vx() -> Option<ManagedVx> {
+    let expected = pinned_vx_sha256()?;
     let root = app_root()?;
     let exe = root.join(if cfg!(windows) { "vx.exe" } else { "vx" });
-    (digest(&exe).as_deref() == Some(PINNED_VX_SHA256)).then(|| ManagedVx {
+    (digest(&exe).as_deref() == Some(expected)).then(|| ManagedVx {
         exe,
         home: root.join("vx-home"),
         root,
     })
 }
 
-pub(crate) fn activate_managed_path() {
-    let Some(vx) = existing_managed_vx() else {
-        return;
-    };
-    let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|value| std::env::split_paths(&value).collect())
-        .unwrap_or_default();
-    for directory in [vx.root, vx.home.join("shims")] {
-        if !paths.iter().any(|item| item == &directory) {
-            paths.push(directory);
-        }
-    }
-    if let Ok(joined) = std::env::join_paths(paths) {
-        unsafe {
-            std::env::set_var("PATH", joined);
-        }
-    }
-}
-
 fn prepare_managed_vx() -> Result<ManagedVx, &'static str> {
     if let Some(vx) = existing_managed_vx() {
         return Ok(vx);
     }
+    let expected = pinned_vx_sha256().ok_or("vx_source_untrusted")?;
     let source = crate::provisioner::agents::find_command("vx").ok_or("vx_missing")?;
-    if digest(&source).as_deref() != Some(PINNED_VX_SHA256) {
+    if digest(&source).as_deref() != Some(expected) {
         return Err("vx_source_untrusted");
     }
     let root = app_root().ok_or("managed_path_unavailable")?;
     fs::create_dir_all(&root).map_err(|_| "managed_path_unavailable")?;
     let exe = root.join(if cfg!(windows) { "vx.exe" } else { "vx" });
     fs::copy(&source, &exe).map_err(|_| "managed_copy_failed")?;
-    if digest(&exe).as_deref() != Some(PINNED_VX_SHA256) {
+    if digest(&exe).as_deref() != Some(expected) {
         return Err("managed_copy_unverified");
     }
     Ok(ManagedVx {
@@ -386,10 +411,12 @@ fn json_path(value: &Value) -> Option<PathBuf> {
 
 pub fn plans() -> Vec<AgentInstallPlan> {
     let allowed = existing_managed_vx().is_some()
-        || crate::provisioner::agents::find_command("vx")
-            .and_then(|p| digest(&p))
-            .as_deref()
-            == Some(PINNED_VX_SHA256);
+        || pinned_vx_sha256().is_some_and(|expected| {
+            crate::provisioner::agents::find_command("vx")
+                .and_then(|p| digest(&p))
+                .as_deref()
+                == Some(expected)
+        });
     RECIPES
         .iter()
         .map(|r| AgentInstallPlan {
@@ -528,9 +555,6 @@ pub fn install(agent_id: &str) -> AgentInstallResult {
     }
     let (success, code) = run_vx(&vx, r.install_args);
     let verified = success && managed_tool_available(&vx, r) && managed_tool_path(&vx, r).is_some();
-    if verified {
-        activate_managed_path();
-    }
     result(
         agent_id,
         ResultData {
@@ -586,5 +610,29 @@ mod tests {
     #[test]
     fn plans_do_not_offer_system_scope() {
         assert!(plans().iter().all(|p| p.scope != "system"));
+    }
+    #[test]
+    fn vx_digests_are_selected_by_target() {
+        let win = pinned_vx_sha256_for_target("windows", "x86_64", "msvc").unwrap();
+        let mac_arm = pinned_vx_sha256_for_target("macos", "aarch64", "").unwrap();
+        let mac_x64 = pinned_vx_sha256_for_target("macos", "x86_64", "").unwrap();
+        let linux_gnu_x64 = pinned_vx_sha256_for_target("linux", "x86_64", "gnu").unwrap();
+        let linux_gnu_arm = pinned_vx_sha256_for_target("linux", "aarch64", "gnu").unwrap();
+        let linux_musl_x64 = pinned_vx_sha256_for_target("linux", "x86_64", "musl").unwrap();
+        let linux_musl_arm = pinned_vx_sha256_for_target("linux", "aarch64", "musl").unwrap();
+        let unique: std::collections::HashSet<&str> = [
+            win,
+            mac_arm,
+            mac_x64,
+            linux_gnu_x64,
+            linux_gnu_arm,
+            linux_musl_x64,
+            linux_musl_arm,
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(unique.len(), 7);
+        assert!(pinned_vx_sha256_for_target("freebsd", "x86_64", "").is_none());
+        assert!(pinned_vx_sha256_for_target("linux", "x86_64", "uclibc").is_none());
     }
 }

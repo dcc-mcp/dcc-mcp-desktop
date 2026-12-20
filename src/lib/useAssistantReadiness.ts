@@ -6,6 +6,14 @@ import { assistantReadiness } from './assistantReadiness';
 
 // Shared by the wizard and settings. A manual check never replays bootstrap,
 // replaces the current conversation or starts an installation.
+const readinessInvalidationListeners = new Set<() => void>();
+
+export function invalidateAssistantReadiness(): void {
+  for (const listener of readinessInvalidationListeners) {
+    listener();
+  }
+}
+
 export function useAssistantReadiness(active: boolean) {
   const agents = useWorkbenchStore(s => s.cuemeshAgents);
   const runtimes = useWorkbenchStore(s => s.cuemeshRuntimes);
@@ -17,6 +25,15 @@ export function useAssistantReadiness(active: boolean) {
   const [failure, setFailure] = useState(false);
   const [checking, setChecking] = useState(false);
   const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!active) return;
+    const listener = () => setAttempt(n => n + 1);
+    readinessInvalidationListeners.add(listener);
+    return () => {
+      readinessInvalidationListeners.delete(listener);
+    };
+  }, [active]);
 
   useEffect(() => {
     if (!active) return;

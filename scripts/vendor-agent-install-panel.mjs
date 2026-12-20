@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -12,13 +13,27 @@ const root = resolve(source);
 const packageJson = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
 if (packageJson.name !== '@auroraview/agent-ui') throw new Error('Expected auroraview-agent-ui checkout');
 const sourceCommit = '43e74e510c6f7eaf77f2a8dea11d6fadc086d6c9';
+const headCommit = execFileSync('git', ['rev-parse', 'HEAD'], {
+  cwd: root,
+  encoding: 'utf8',
+}).trim();
+if (headCommit !== sourceCommit) {
+  throw new Error(`Expected @auroraview/agent-ui checkout at ${sourceCommit}, found ${headCommit}`);
+}
 const files = ['agent-install-panel.tsx', 'agent-install-panel.css', 'LICENSE'];
 const contents = new Map();
 for (const name of files) {
-  const sourcePath = name === 'LICENSE'
-    ? resolve(root, 'LICENSE')
-    : resolve(root, 'src', name);
-  contents.set(name, (await readFile(sourcePath, 'utf8')).replaceAll('\r\n', '\n'));
+  const repoPath = name === 'LICENSE' ? 'LICENSE' : `src/${name}`;
+  const sourcePath = resolve(root, repoPath);
+  const actual = (await readFile(sourcePath, 'utf8')).replaceAll('\r\n', '\n');
+  const pinned = execFileSync('git', ['show', `${sourceCommit}:${repoPath}`], {
+    cwd: root,
+    encoding: 'utf8',
+  }).replaceAll('\r\n', '\n');
+  if (actual !== pinned) {
+    throw new Error(`Source file differs from pinned revision ${sourceCommit}: ${repoPath}`);
+  }
+  contents.set(name, actual);
 }
 const manifest = [
   'try-auroraview/auroraview-agent-ui',

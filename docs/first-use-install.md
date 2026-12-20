@@ -60,9 +60,10 @@ unverified result and requires a refresh.
 
 ## Source and environment lock
 
-The local VX validation used version `0.9.38` from the user's managed VX
-binary with SHA-256
-`8778FB5E0C8B6C53F4BB3B8B82E0ED0ED5DF2F525A91DD72D688AEA1709C80B9`.
+The local VX validation used version `0.9.38` with platform-specific SHA-256
+digests verified per OS, architecture, and libc target in
+`src-tauri/src/agent_install.rs` (for example, Windows x64 `vx.exe`:
+`8778FB5E0C8B6C53F4BB3B8B82E0ED0ED5DF2F525A91DD72D688AEA1709C80B9`).
 The implementation uses only the documented `vx install` and `vx which`
 commands. A clean acceptance run must use a private VX root and a clean child
 process environment. It must not alter the user's PATH or start a login flow.

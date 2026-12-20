@@ -33,6 +33,78 @@ describe('agent install panel view model', () => {
     const view = buildAgentInstallTool({ ...plan, executionAllowed: false }, undefined);
     expect(view.status).toBe('unavailable');
     expect(view.capabilities.canInstall).toBe(false);
-    expect(view.capabilities.canCopyInstallCommand).toBe(true);
+    expect(view.capabilities.canCopyCommand).toBe(true);
+    expect(view.capabilities.canSelectRuntime).toBe(false);
+    expect(view.capabilities.canReportFeedback).toBe(false);
+  });
+
+  it('maps prerequisite and copy failures to install-failed', () => {
+    for (const status of [
+      'dependency_install_failed',
+      'vx_missing',
+      'vx_source_untrusted',
+      'managed_copy_failed',
+      'managed_copy_unverified',
+      'managed_path_unavailable',
+      'managed_install_blocked',
+    ] as const) {
+      const view = buildAgentInstallTool(plan, undefined, {
+        agentId: 'codex',
+        status,
+        scope: 'vx_managed',
+        command: 'vx install codex',
+        verifiedByVx: false,
+        currentProcessAvailable: false,
+        managedEntrypointAvailable: false,
+        exitCode: 1,
+      });
+      expect(view.status).toBe('install-failed');
+      expect(view.errorDetail).toBeTruthy();
+      expect(view.capabilities.canRetry).toBe(true);
+      expect(view.capabilities.canReportFeedback).toBe(false);
+    }
+  });
+
+  it('keeps completed but unverified installs distinct from failures', () => {
+    const view = buildAgentInstallTool(plan, undefined, {
+      agentId: 'codex',
+      status: 'completed',
+      scope: 'vx_managed',
+      command: 'vx install codex',
+      verifiedByVx: false,
+      currentProcessAvailable: false,
+      managedEntrypointAvailable: false,
+      exitCode: 0,
+    });
+    expect(view.status).toBe('installable');
+    expect(view.errorDetail).toBeUndefined();
+  });
+
+  it('does not let a retained failure override a newly detected native install', () => {
+    const view = buildAgentInstallTool(
+      plan,
+      {
+        id: 'codex',
+        display_name: 'Codex',
+        version: '1',
+        installed: true,
+        connected: false,
+        config_path: null,
+        supported_ingress: ['cli'],
+        executable: 'C:\\Tools\\codex.exe',
+      },
+      {
+        agentId: 'codex',
+        status: 'dependency_install_failed',
+        scope: 'vx_managed',
+        command: 'vx install codex',
+        verifiedByVx: false,
+        currentProcessAvailable: false,
+        managedEntrypointAvailable: false,
+        exitCode: 1,
+      },
+    );
+    expect(view.status).toBe('installed');
+    expect(view.errorDetail).toBeUndefined();
   });
 });

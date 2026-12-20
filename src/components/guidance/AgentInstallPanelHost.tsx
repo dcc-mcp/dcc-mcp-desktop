@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   AgentInstallPanel,
   type AgentInstallAction,
@@ -8,31 +9,71 @@ import '../../vendor/agent-install-panel/agent-install-panel.css';
 import { listAgentInstallPlans, installAgentViaVx, type AgentInstallPlan, type AgentInstallResult } from '../../api/agentInstall';
 import { scanLocalAgents, openExternalUrl } from '../../api/workbenchCommands';
 import { buildAgentInstallTool } from '../../lib/agentInstallViewModel';
+import { invalidateAssistantReadiness } from '../../lib/useAssistantReadiness';
 import type { DetectedAgent } from '../../types/agent';
 
+function findDetectedAgent(agents: DetectedAgent[], toolId: string): DetectedAgent | undefined {
+  return agents.find((agent) => agent.id === toolId);
+}
+
+function reconcileResults(
+  current: Record<string, AgentInstallResult>,
+  agents: DetectedAgent[],
+  clearToolId?: string,
+): Record<string, AgentInstallResult> {
+  let changed = false;
+  const next: Record<string, AgentInstallResult> = {};
+  for (const [id, result] of Object.entries(current)) {
+    if (clearToolId && id === clearToolId) {
+      changed = true;
+      continue;
+    }
+    const detected = findDetectedAgent(agents, id);
+    const hasNative = Boolean(detected?.executable);
+    const hasManaged = Boolean(detected?.managed_executable || detected?.preferred_executable);
+    if (hasNative || (result.verifiedByVx && !hasManaged)) {
+      changed = true;
+      continue;
+    }
+    next[id] = result;
+  }
+  return changed ? next : current;
+}
+
 export function AgentInstallPanelHost() {
+  const { t } = useTranslation();
   const [plans, setPlans] = useState<AgentInstallPlan[]>([]);
   const [agents, setAgents] = useState<DetectedAgent[]>([]);
   const [results, setResults] = useState<Record<string, AgentInstallResult>>({});
   const [busy, setBusy] = useState<Set<string>>(new Set());
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (clearToolId?: string) => {
     const [nextPlans, nextAgents] = await Promise.all([listAgentInstallPlans(), scanLocalAgents()]);
     setPlans(nextPlans);
     setAgents(nextAgents);
+    setResults((current) => reconcileResults(current, nextAgents, clearToolId));
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
 
   const tools = useMemo(() => plans.map((plan) => {
+    const lastResult = results[plan.id];
     const view = buildAgentInstallTool(
       plan,
-      agents.find((agent) => agent.id === plan.id || (plan.id === 'github-copilot' && agent.id === 'github-copilot')),
-      results[plan.id],
+      findDetectedAgent(agents, plan.id),
+      lastResult,
     );
-    if (!busy.has(plan.id)) return view as AgentInstallTool;
-    return { ...view, status: 'installing' } as AgentInstallTool;
-  }), [agents, busy, plans, results]);
+    const localized: AgentInstallTool = {
+      ...view,
+      statusDetail: view.status === 'conflict' ? t('guidance.install.conflictDetail') : view.statusDetail,
+      errorDetail: view.errorDetail && lastResult
+        ? t(`guidance.install.errors.${lastResult.status}`, { defaultValue: view.errorDetail })
+        : view.errorDetail,
+      officialDownloadLabel: view.officialDownloadLabel ? t('guidance.install.officialDownload') : undefined,
+    };
+    if (!busy.has(plan.id)) return localized;
+    return { ...localized, status: 'installing' } as AgentInstallTool;
+  }), [agents, busy, plans, results, t]);
 
   const onAction = async (action: AgentInstallAction) => {
     const plan = plans.find((item) => item.id === action.toolId);
@@ -41,12 +82,18 @@ export function AgentInstallPanelHost() {
       await navigator.clipboard?.writeText(plan.displayCommand);
       return;
     }
+    if (action.type === 'copy-command') {
+      const detected = findDetectedAgent(agents, plan.id);
+      const command = detected?.executable ?? detected?.managed_executable ?? detected?.preferred_executable ?? plan.displayCommand;
+      if (command) await navigator.clipboard?.writeText(command);
+      return;
+    }
     if (action.type === 'open-official-download') {
       await openExternalUrl(plan.officialUrl);
       return;
     }
     if (action.type === 'recheck') {
-      await refresh();
+      await refresh(plan.id);
       return;
     }
     if (action.type !== 'install' && action.type !== 'retry-install') return;
@@ -56,6 +103,7 @@ export function AgentInstallPanelHost() {
       const result = await installAgentViaVx(plan.id);
       setResults((current) => ({ ...current, [plan.id]: result }));
       await refresh();
+      invalidateAssistantReadiness();
     } finally {
       setBusy((current) => {
         const next = new Set(current);
@@ -69,36 +117,58 @@ export function AgentInstallPanelHost() {
     <AgentInstallPanel
       tools={tools}
       onAction={onAction}
-      title="本机助手安装"
-      subtitle="优先使用已有原生助手。缺少时才使用 DCC Buddy 托管的 VX 版本。"
+      title={t('guidance.install.title')}
+      subtitle={t('guidance.install.subtitle')}
       labels={{
-        install: '开始安装',
-        retryInstall: '重试安装',
-        recheck: '重新检测',
-        copyInstallCommand: '复制安装命令',
-        copyCommand: '复制启动命令',
-        officialDownload: '官方安装',
-        runtimeLabel: '运行来源',
-        nativeRuntime: '本机原生',
-        vxRuntime: 'VX 托管',
-        dependencies: '依赖',
-        installCommand: '安装命令',
-        command: '启动命令',
-        pathNotice: '环境说明',
-        pathNoticeNewTerminal: '新终端会读取受管入口。',
-        selected: '已选择',
+        noTools: t('guidance.install.noTools'),
+        install: t('guidance.install.install'),
+        retryInstall: t('guidance.install.retryInstall'),
+        recheck: t('guidance.install.recheck'),
+        copyInstallCommand: t('guidance.install.copyInstallCommand'),
+        copyCommand: t('guidance.install.copyCommand'),
+        officialDownload: t('guidance.install.officialDownload'),
+        login: t('guidance.install.login'),
+        reportFeedback: t('guidance.install.reportFeedback'),
+        runtimeLabel: t('guidance.install.runtimeLabel'),
+        nativeRuntime: t('guidance.install.nativeRuntime'),
+        vxRuntime: t('guidance.install.vxRuntime'),
+        runtimeDetected: t('guidance.install.runtimeDetected'),
+        runtimeAvailable: t('guidance.install.runtimeAvailable'),
+        runtimeUnavailable: t('guidance.install.runtimeUnavailable'),
+        runtimeInvalid: t('guidance.install.runtimeInvalid'),
+        runtimeConflict: t('guidance.install.runtimeConflict'),
+        configurationPreserved: t('guidance.install.configurationPreserved'),
+        configurationMissing: t('guidance.install.configurationMissing'),
+        configurationInvalid: t('guidance.install.configurationInvalid'),
+        configurationConflict: t('guidance.install.configurationConflict'),
+        configurationNotApplicable: t('guidance.install.configurationNotApplicable'),
+        signedIn: t('guidance.install.signedIn'),
+        loginRequired: t('guidance.install.loginRequired'),
+        authenticationNotRequired: t('guidance.install.authenticationNotRequired'),
+        authenticationUnknown: t('guidance.install.authenticationUnknown'),
+        dependencies: t('guidance.install.dependencies'),
+        installCommand: t('guidance.install.installCommand'),
+        command: t('guidance.install.command'),
+        commandAvailable: t('guidance.install.commandAvailable'),
+        commandNewTerminal: t('guidance.install.commandNewTerminal'),
+        commandUnavailable: t('guidance.install.commandUnavailable'),
+        commandUnknown: t('guidance.install.commandUnknown'),
+        pathNotice: t('guidance.install.pathNotice'),
+        pathNoticeNewTerminal: t('guidance.install.pathNoticeNewTerminal'),
+        progress: t('guidance.install.progress'),
+        selected: t('guidance.install.selected'),
         status: {
-          checking: '检测中',
-          'missing-dependency': '缺少依赖',
-          'not-installed': '未安装',
-          installable: '可安装',
-          installing: '安装中',
-          'install-failed': '安装失败',
-          installed: '已安装',
-          'login-required': '需要登录',
-          'invalid-config': '配置需要处理',
-          conflict: '存在同名冲突',
-          unavailable: '暂不可用',
+          checking: t('guidance.install.status.checking'),
+          'missing-dependency': t('guidance.install.status.missing-dependency'),
+          'not-installed': t('guidance.install.status.not-installed'),
+          installable: t('guidance.install.status.installable'),
+          installing: t('guidance.install.status.installing'),
+          'install-failed': t('guidance.install.status.install-failed'),
+          installed: t('guidance.install.status.installed'),
+          'login-required': t('guidance.install.status.login-required'),
+          'invalid-config': t('guidance.install.status.invalid-config'),
+          conflict: t('guidance.install.status.conflict'),
+          unavailable: t('guidance.install.status.unavailable'),
         },
       }}
       testId="first-use-agent-install-panel"
