@@ -1544,7 +1544,7 @@ export function PersonalAgentProfileModal() {
                       setAgentProfileOpen(false);
                     }
                   }}
-                  className="font-mono-tabular text-[11px] text-[#22c55e] hover:underline"
+                  className="font-mono-tabular text-[11px] text-[var(--dcc-connected)] hover:underline"
                   title="点击打开完整 5 层互通记忆中心"
                 >
                   ● Active →

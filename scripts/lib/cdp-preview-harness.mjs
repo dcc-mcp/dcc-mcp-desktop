@@ -170,6 +170,30 @@ export async function startDistPreviewServer(
         gauge: { used_bytes: 128, max_bytes: 65536, ratio: 0.002 },
       });
     }
+    if (p === '/__assay/snapshot') {
+      return sendJson(req, res, {
+        generated_at: new Date().toISOString(),
+        assay_cli_available: false,
+        assay_version: null,
+        hook_mode: 'observe',
+        state_dir: null,
+        platform_tokens: null,
+        local_tokens: null,
+        guardrails: {
+          total_calls: 0,
+          allowed: 0,
+          denied: 0,
+          enforced_denies: 0,
+          p50_ms: 0,
+          p95_ms: 0,
+          self_correction_pct: 0,
+          est_tokens_saved: 0,
+          top_rules: [],
+          recent_events: [],
+        },
+        watch: null,
+      });
+    }
     if (p === '/api/workspace/git-diff') {
       return sendJson(req, res, { files: [], totalAdded: 0, totalRemoved: 0 });
     }
