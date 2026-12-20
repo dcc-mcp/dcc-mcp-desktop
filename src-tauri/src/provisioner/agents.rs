@@ -114,10 +114,18 @@ fn candidates() -> Vec<AgentCandidate> {
         AgentCandidate::new(
             "cursor",
             "Cursor",
-            "cursor",
+            "cursor-agent",
             vec![".cursor/mcp.json", ".cursor"],
             vec!["mcp", "dual"],
             vec!["mcp", "stream"],
+        ),
+        AgentCandidate::new(
+            "antigravity",
+            "Google Antigravity",
+            "agy",
+            vec![".gemini/antigravity", ".gemini/settings.json"],
+            vec!["cli", "dual"],
+            vec!["acp"],
         ),
         AgentCandidate::new(
             "kimi-cli",
