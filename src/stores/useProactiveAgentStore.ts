@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import {
-  checkEcosystemUpdatesNow,
-  fetchEcosystemComponents,
+  refreshEcosystemIfDue,
   upgradeEcosystemComponent,
 } from '../api/ecosystemClient';
 import { scanDccInstallations } from '../api/workbenchCommands';
@@ -218,20 +217,14 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
       })),
 
     pollProactiveSensors: async (options) => {
-      const [dccs, eco] = await Promise.all([
-        scanDccInstallations().catch(() => [] as DetectedDcc[]),
-        (options?.checkRemoteUpdates
-          ? checkEcosystemUpdatesNow(get().ecosystemPolicy?.channel)
-          : fetchEcosystemComponents()
-        ).catch(() => null),
-      ]);
-
-      set((state) => ({
-        detectedDccs: dccs.length > 0 ? dccs : state.detectedDccs,
-        ecosystemComponents: eco?.components ?? state.ecosystemComponents,
-        ecosystemPolicy: eco?.policy ?? state.ecosystemPolicy,
-        lastSensorPollAt: Date.now(),
-      }));
+      const discovery = scanDccInstallations().then((dccs) => {
+        if (dccs.length) set({ detectedDccs: dccs });
+      }).catch(() => undefined);
+      const updates = refreshEcosystemIfDue(Boolean(options?.checkRemoteUpdates)).then((eco) => {
+        set({ ecosystemComponents: eco.components, ecosystemPolicy: eco.policy });
+      }).catch(() => undefined);
+      await Promise.all([discovery, updates]);
+      set({ lastSensorPollAt: Date.now() });
     },
 
     authorizeEcosystemHotUpdate: async (items, options) => {
@@ -274,6 +267,7 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
             const res = await upgradeEcosystemComponent(
               item.id,
               get().ecosystemPolicy?.channel || 'stable',
+              item.latestVersion,
             );
             if (Array.isArray(res.components) && res.components.length > 0) {
               set({
@@ -281,7 +275,7 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
                 ecosystemPolicy: res.policy,
               });
             }
-            if (res.upgraded === false) {
+            if (!res.ok || !res.executed || res.upgraded !== true) {
               failedIds.push(item.id);
             } else {
               upgradedIds.push(item.id);
@@ -316,16 +310,6 @@ export const useProactiveAgentStore = create<ProactiveAgentStoreState>((set, get
         if (upgradedIds.length > 0) {
           const doneSet = new Set(upgradedIds);
           set((state) => ({
-            ecosystemComponents: state.ecosystemComponents.map((comp) =>
-              doneSet.has(comp.id)
-                ? {
-                    ...comp,
-                    installed_version: comp.latest_version ?? comp.installed_version,
-                    update_available: false,
-                    status: 'up_to_date',
-                  }
-                : comp,
-            ),
             agentPushedUpdate: state.agentPushedUpdate
               ? {
                   ...state.agentPushedUpdate,

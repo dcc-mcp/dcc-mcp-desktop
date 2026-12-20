@@ -678,9 +678,12 @@ pub async fn transcribe_local_voice(
 #[tauri::command]
 pub async fn check_ecosystem_updates(
     app: AppHandle<Wry>,
+    webview: tauri::Webview<Wry>,
     channel: Option<String>,
+    on_component: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> crate::runtime_update::EcosystemUpdateCheckReport {
-    crate::runtime_update::check_ecosystem_updates(&app, channel).await
+    let on_component = on_component.map(|callback| callback.channel_on(webview));
+    crate::runtime_update::check_ecosystem_updates(&app, channel, on_component).await
 }
 
 #[tauri::command]
@@ -688,8 +691,15 @@ pub async fn upgrade_ecosystem_component(
     app: AppHandle<Wry>,
     component_id: String,
     channel: Option<String>,
+    expected_version: Option<String>,
 ) -> crate::runtime_update::ComponentUpgradeReport {
-    crate::runtime_update::upgrade_ecosystem_component(&app, &component_id, channel).await
+    crate::runtime_update::upgrade_ecosystem_component(
+        &app,
+        &component_id,
+        channel,
+        expected_version,
+    )
+    .await
 }
 
 /// Return durable delegated and read-only cross-host handoff records (persisted across restarts).

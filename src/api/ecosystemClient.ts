@@ -1,4 +1,5 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
+import { version as desktopVersion } from '../../package.json';
 import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
@@ -7,6 +8,7 @@ import { cuemeshClient } from './cuemeshClient';
 import { loopbackAwareFetch as fetch } from './tauriLoopbackFetch';
 import type {
   ComponentUpgradeReport,
+  EcosystemComponentCheck,
   ComponentVersionStatus,
   EcosystemUpdateCheckReport,
 } from './tauriCommands';
@@ -596,9 +598,8 @@ export function reconcileEcosystemSnapshot(
   };
 
   for (const [id, hit] of checkById.entries()) {
-    if (hit.latest_version) {
-      policy.cached_latest![id] = hit.latest_version;
-    }
+    if (hit.error || !hit.latest_version) delete policy.cached_latest![id];
+    else policy.cached_latest![id] = hit.latest_version;
   }
 
   const byCanonical = new Map<string, EcosystemComponentCard>();
@@ -621,32 +622,20 @@ export function reconcileEcosystemSnapshot(
       nativeById.get(id) ?? (meta ? nativeById.get(meta.nativeKey) : undefined);
     const checkHit = checkById.get(id);
 
-    const installedVersion =
-      normalizeSemver(nativeHit?.version) ??
-      normalizeSemver(checkHit?.installed_version) ??
-      normalizeSemver(existing?.installed_version) ??
-      null;
-
-    // Older CueMesh servers fabricated `latest_version = installed_version` before any check ran.
-    const cachedRaw =
-      policy.cached_latest?.[id] ??
+    const installedVersion = nativeHit ? normalizeSemver(nativeHit.version)
+      : checkHit ? normalizeSemver(checkHit.installed_version)
+      : normalizeSemver(existing?.installed_version);
+    const checkError = checkHit ? checkHit.error ?? activeCheck?.errors?.[id] ?? null
+      : activeCheck?.errors?.[id] ?? snapshot.check_errors?.[id] ?? existing?.check_error ?? null;
+    const cachedRaw = policy.cached_latest?.[id] ??
       (id === 'agent-buddy' ? policy.cached_latest?.['dcc-buddy'] : undefined);
-    const existingLatest =
-      policy.last_checked_at || cachedRaw ? normalizeSemver(existing?.latest_version) : null;
-    const latestVersion =
-      normalizeSemver(checkHit?.latest_version) ??
-      normalizeSemver(cachedRaw) ??
-      existingLatest ??
-      null;
-
-    const updateAvailable = isNewerSemver(installedVersion, latestVersion);
-    const status = updateAvailable
-      ? 'update_available'
-      : installedVersion
-        ? latestVersion
-          ? 'up_to_date'
-          : 'installed'
-        : 'not_installed';
+    // A failed check invalidates stale offers. A successful retry clears old errors.
+    const latestVersion = checkError ? null : checkHit ? normalizeSemver(checkHit.latest_version)
+      : normalizeSemver(cachedRaw) ?? (policy.last_checked_at ? normalizeSemver(existing?.latest_version) : null);
+    const updateAvailable = !checkError && checkHit?.update_available !== false && isNewerSemver(installedVersion, latestVersion);
+    const status = checkError ? 'check_failed' : updateAvailable ? 'update_available'
+      : checkHit?.status === 'verified' && installedVersion === checkHit.installed_version ? 'verified'
+      : installedVersion ? latestVersion ? 'up_to_date' : 'installed' : 'not_installed';
 
     const autoUpgrade =
       policy.component_auto_upgrade?.[id] ??
@@ -663,8 +652,9 @@ export function reconcileEcosystemSnapshot(
       latest_version: latestVersion,
       installed_path:
         nativeHit?.path || checkHit?.installed_path || existing?.installed_path || null,
-      release_url: checkHit?.release_url ?? existing?.release_url ?? null,
-      check_error: checkHit?.error ?? existing?.check_error ?? null,
+      release_url: checkHit ? checkHit.release_url : existing?.release_url ?? null,
+      check_error: checkError,
+      publication_note: checkHit ? checkHit.publication_note : existing?.publication_note,
       managed_by: nativeHit?.managed_by || checkHit?.managed_by || existing?.managed_by || '',
       status,
       update_available: updateAvailable,
@@ -677,41 +667,96 @@ export function reconcileEcosystemSnapshot(
   return {
     policy,
     components,
-    check_errors: activeCheck?.errors,
+    check_errors: Object.fromEntries(components.flatMap((row) =>
+      row.check_error ? [[row.id, row.check_error]] : [])),
   };
 }
 
 let cachedLastCheck: EcosystemUpdateCheckReport | undefined;
+let latestSnapshot: EcosystemComponentsSnapshot | undefined;
+let revision = 0;
+let checking: { channel: string; promise: Promise<EcosystemComponentsSnapshot> } | undefined;
+const subscribers = new Set<(snapshot: EcosystemComponentsSnapshot) => void>();
 
-async function fetchNativeVersionsSafe(): Promise<ComponentVersionStatus[] | undefined> {
-  if (!isTauriRuntime()) return undefined;
-  try {
-    return await invoke<ComponentVersionStatus[]>('get_component_versions');
-  } catch {
-    return undefined;
-  }
+export function subscribeEcosystemUpdates(listener: (snapshot: EcosystemComponentsSnapshot) => void) {
+  subscribers.add(listener);
+  if (latestSnapshot) listener(latestSnapshot);
+  return () => { subscribers.delete(listener); };
 }
 
-export async function fetchEcosystemComponents(): Promise<EcosystemComponentsSnapshot> {
-  let baseSnapshot: EcosystemComponentsSnapshot | null = null;
-  let bridgeError: unknown = null;
-  try {
-    baseSnapshot = await fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot>(
-      '/api/v1/ecosystem/components',
-    );
-  } catch (err) {
-    bridgeError = err;
-  }
+function publish(snapshot: EcosystemComponentsSnapshot) {
+  latestSnapshot = snapshot;
+  for (const listener of subscribers) listener(snapshot);
+  return snapshot;
+}
 
-  const nativeVersions = await fetchNativeVersionsSafe();
-  if (!baseSnapshot) {
-    if (nativeVersions) {
-      baseSnapshot = { policy: { ...DEFAULT_POLICY }, components: [] };
-    } else {
-      throw bridgeError instanceof Error ? bridgeError : new Error(String(bridgeError));
+function bounded<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Version check timed out. Please retry.')), timeoutMs);
+    promise.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
+function localSnapshot(channel = 'stable'): EcosystemComponentsSnapshot {
+  const policy = latestSnapshot?.policy.channel === channel ? latestSnapshot.policy : { ...DEFAULT_POLICY, channel };
+  const components = latestSnapshot?.policy.channel === channel ? latestSnapshot.components : [];
+  return reconcileEcosystemSnapshot({ policy, components }, [{
+    id: 'desktop', label: 'DCC Buddy', version: desktopVersion, path: null, repo: null,
+    status: 'installed', managed_by: 'DCC Buddy updater', update_supported: true,
+  }]);
+}
+
+function readBridge() {
+  return fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot>('/api/v1/ecosystem/components');
+}
+
+// CueMesh can cache a tag before any platform artifacts exist. Only native
+// catalog results may authorize a desktop component offer.
+function desktopBase(snapshot: EcosystemComponentsSnapshot): EcosystemComponentsSnapshot {
+  return {
+    policy: { ...snapshot.policy, cached_latest: {}, last_checked_at: null },
+    components: snapshot.components.map(row => ({
+      ...row, latest_version: null, update_available: false, check_error: null, release_url: null,
+    })),
+  };
+}
+
+let refreshing: Promise<EcosystemComponentsSnapshot> | undefined;
+export function refreshEcosystemIfDue(autoCheck: boolean): Promise<EcosystemComponentsSnapshot> {
+  if (!autoCheck || !isTauriRuntime()) return fetchEcosystemComponents();
+  if (checking) return checking.promise;
+  if (refreshing) return refreshing;
+  const generation = revision;
+  refreshing = (async () => {
+    if (!latestSnapshot) {
+      const initial = await bounded(readBridge(), 1500).catch(() => null);
+      if (generation !== revision) return checking?.promise ?? latestSnapshot ?? localSnapshot();
+      publish(initial ? reconcileEcosystemSnapshot(desktopBase(initial)) : localSnapshot());
     }
-  }
-  return reconcileEcosystemSnapshot(baseSnapshot, nativeVersions, cachedLastCheck);
+    const policy = latestSnapshot?.policy ?? DEFAULT_POLICY;
+    if (!policy.auto_upgrade_enabled) return fetchEcosystemComponents();
+    const age = Date.now() - Date.parse(policy.last_checked_at ?? '');
+    if (latestSnapshot && age >= 0 && age < policy.check_interval_minutes * 60_000) return latestSnapshot;
+    return checkEcosystemUpdatesNow(policy.channel);
+  })().finally(() => { refreshing = undefined; });
+  return refreshing;
+}
+
+let loading: Promise<EcosystemComponentsSnapshot> | undefined;
+export function fetchEcosystemComponents(): Promise<EcosystemComponentsSnapshot> {
+  if (loading) return loading;
+  const generation = revision;
+  const native = isTauriRuntime();
+  const bridge = native ? bounded(readBridge(), 1500).catch(() => null) : readBridge();
+  const local = native
+    ? bounded(invoke<ComponentVersionStatus[]>('get_component_versions'), 6500).catch(() => undefined)
+    : Promise.resolve(undefined);
+  loading = Promise.all([bridge, local]).then(([base, versions]) => {
+    if (generation !== revision && latestSnapshot) return latestSnapshot;
+    const source = base ? (native ? desktopBase(base) : base) : localSnapshot(latestSnapshot?.policy.channel);
+    return publish(reconcileEcosystemSnapshot(source, versions, cachedLastCheck));
+  }).finally(() => { loading = undefined; });
+  return loading;
 }
 
 export async function updateEcosystemPolicy(patch: {
@@ -734,56 +779,66 @@ export async function updateEcosystemPolicy(patch: {
   if (patch.channel && cachedLastCheck && cachedLastCheck.channel !== patch.channel) {
     cachedLastCheck = undefined;
   }
-  const nativeVersions = await fetchNativeVersionsSafe();
-  return reconcileEcosystemSnapshot(snapshot, nativeVersions, cachedLastCheck);
+  revision++;
+  checking = undefined;
+  return publish(reconcileEcosystemSnapshot(isTauriRuntime() ? desktopBase(snapshot) : snapshot, undefined, cachedLastCheck));
 }
 
-export async function checkEcosystemUpdatesNow(
-  channel?: string,
-): Promise<EcosystemComponentsSnapshot> {
-  const [bridgeResult, nativeCheckResult, nativeVersions] = await Promise.all([
-    fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot>('/api/v1/ecosystem/check-updates', {
-      method: 'POST',
-    }).catch((err: unknown) => ({ error: err })),
-    isTauriRuntime()
-      ? invoke<EcosystemUpdateCheckReport>('check_ecosystem_updates', {
-          channel: channel ?? null,
-        }).catch((err: unknown) => ({ error: err }))
-      : Promise.resolve(undefined),
-    fetchNativeVersionsSafe(),
-  ]);
-
-  const nativeCheck =
-    nativeCheckResult && !('error' in nativeCheckResult) ? nativeCheckResult : undefined;
-  if (nativeCheck) {
-    cachedLastCheck = nativeCheck;
-  }
-
-  const bridgeSnapshot =
-    bridgeResult && !('error' in bridgeResult) ? bridgeResult : null;
-
-  if (!bridgeSnapshot && !nativeCheck) {
-    const err =
-      (bridgeResult && 'error' in bridgeResult ? bridgeResult.error : null) ??
-      (nativeCheckResult && 'error' in nativeCheckResult ? nativeCheckResult.error : null);
-    throw err instanceof Error ? err : new Error(String(err || 'Failed to check ecosystem updates'));
-  }
-
-  const baseSnapshot: EcosystemComponentsSnapshot = bridgeSnapshot ?? {
-    policy: {
-      ...DEFAULT_POLICY,
-      channel: nativeCheck?.channel || channel || 'stable',
-      last_checked_at: nativeCheck?.checked_at ?? null,
-    },
-    components: [],
+async function checkNative(channel: string, generation: number): Promise<EcosystemComponentsSnapshot> {
+  const base = desktopBase(localSnapshot(channel));
+  const rows = new Map<string, EcosystemComponentCheck>();
+  const progress = new Channel<EcosystemComponentCheck>();
+  let finished = false;
+  progress.onmessage = (row) => {
+    if (finished || generation !== revision) return;
+    rows.set(row.id, row);
+    publish(reconcileEcosystemSnapshot(base, undefined, {
+      channel, checked_at: base.policy.last_checked_at ?? '', errors: {}, components: [...rows.values()],
+    }));
   };
+  try {
+    const report = await bounded(invoke<EcosystemUpdateCheckReport>('check_ecosystem_updates', {
+      channel, onComponent: progress,
+    }), 9000);
+    if (generation !== revision) return latestSnapshot ?? base;
+    if (report.channel !== channel || !report.components.length) throw new Error('Invalid update response. Please retry.');
+    for (const item of CANONICAL_COMPONENTS) {
+      if (item.hot_update_tier === 'atomic_sidecar' && !report.components.some(c => c.id === item.id)) {
+        report.errors[item.id] ??= 'No result from the version source. Please retry.';
+      }
+    }
+    cachedLastCheck = report;
+    return publish(reconcileEcosystemSnapshot(base, undefined, report));
+  } catch (error) {
+    if (generation !== revision) return latestSnapshot ?? base;
+    const message = error instanceof Error ? error.message : String(error);
+    const missing = CANONICAL_COMPONENTS.filter((item) => item.hot_update_tier === 'atomic_sidecar' && !rows.has(item.id));
+    cachedLastCheck = { channel, checked_at: new Date().toISOString(), components: [...rows.values()],
+      errors: Object.fromEntries(missing.map((item) => [item.id, message])) };
+    publish(reconcileEcosystemSnapshot(base, undefined, cachedLastCheck));
+    throw error;
+  } finally {
+    finished = true;
+  }
+}
 
-  return reconcileEcosystemSnapshot(baseSnapshot, nativeVersions, nativeCheck);
+export function checkEcosystemUpdatesNow(channel = latestSnapshot?.policy.channel ?? 'stable'): Promise<EcosystemComponentsSnapshot> {
+  if (checking?.channel === channel) return checking.promise;
+  const generation = ++revision;
+  const request = isTauriRuntime() ? checkNative(channel, generation)
+    : fetchJsonWithBridgeFallback<EcosystemComponentsSnapshot>('/api/v1/ecosystem/check-updates', { method: 'POST' })
+        .then((snapshot) => publish(reconcileEcosystemSnapshot(snapshot)));
+  const promise = request.finally(() => {
+    if (checking?.promise === promise) checking = undefined;
+  });
+  checking = { channel, promise };
+  return promise;
 }
 
 export async function upgradeEcosystemComponent(
   componentId: string,
   channel?: string,
+  expectedVersion?: string | null,
 ): Promise<EcosystemUpgradeResult> {
   const canonicalId = normalizeEcosystemComponentId(componentId);
 
@@ -827,49 +882,39 @@ export async function upgradeEcosystemComponent(
   }
 
   if (isTauriRuntime()) {
+    revision++;
+    checking = undefined;
+    const selected = channel ?? latestSnapshot?.policy.channel ?? 'stable';
     const report = await invoke<ComponentUpgradeReport>('upgrade_ecosystem_component', {
-      componentId: canonicalId,
-      channel: channel ?? null,
+      componentId: canonicalId, channel: selected, expectedVersion: expectedVersion ?? null,
     });
-    if (!report.ok) {
-      throw new Error(report.error || report.message || `Failed to upgrade ${canonicalId}`);
+    const observed = normalizeSemver(report.installed_version);
+    const target = normalizeSemver(report.latest_version);
+    if (!report.ok || !report.executed || report.component_id !== canonicalId || !observed || !target ||
+        isNewerSemver(observed, target) || (expectedVersion && target !== normalizeSemver(expectedVersion))) {
+      throw new Error(report.error || (!report.ok && report.message) ||
+        `Could not confirm ${canonicalId} at the requested version. Check again before retrying.`);
     }
-
-    // Refresh native state without turning a succeeded upgrade into an error if refresh fails.
-    const freshCheck = await invoke<EcosystemUpdateCheckReport>('check_ecosystem_updates', {
-      channel: channel ?? null,
-    }).catch(() => undefined);
-    if (freshCheck) {
-      cachedLastCheck = freshCheck;
-    }
-    const snapshot = await fetchEcosystemComponents().catch(() =>
-      reconcileEcosystemSnapshot(
-        {
-          policy: {
-            ...DEFAULT_POLICY,
-            channel: freshCheck?.channel || channel || 'stable',
-            last_checked_at: freshCheck?.checked_at ?? null,
-          },
-          components: [],
-        },
-        undefined,
-        freshCheck ?? cachedLastCheck,
-      ),
-    );
-    return {
-      ...snapshot,
-      ok: true,
-      component_id: canonicalId,
-      executed: report.executed,
-      upgraded: report.upgraded,
-      previous_version: report.previous_version,
-      installed_version: report.installed_version,
-      latest_version: report.latest_version,
-      restart_required: report.restart_required,
-      restarted: report.restarted,
-      message: report.message,
-      error: report.error,
+    // Use the native command's exact-path readback instead of a second full network sweep.
+    if (latestSnapshot && latestSnapshot.policy.channel !== selected) return { ...latestSnapshot, ...report };
+    revision++;
+    checking = undefined;
+    const base = localSnapshot(selected);
+    const checked: EcosystemComponentCheck = {
+      id: canonicalId, repo: base.components.find(c => c.id === canonicalId)?.repo ?? '',
+      installed_version: observed, latest_version: null, installed_path: report.installed_path,
+      managed_by: 'Verified installation', update_available: false, status: 'verified',
+      release_url: null, error: null,
     };
+    const prior = cachedLastCheck?.channel === selected ? cachedLastCheck : undefined;
+    const errors = { ...prior?.errors };
+    delete errors[canonicalId];
+    cachedLastCheck = {
+      channel: selected, checked_at: prior?.checked_at ?? '',
+      components: [...(prior?.components ?? []).filter(c => c.id !== canonicalId), checked], errors,
+    };
+    const snapshot = publish(reconcileEcosystemSnapshot(base, undefined, cachedLastCheck));
+    return { ...snapshot, ...report };
   }
 
   const res = await fetchJsonWithBridgeFallback<EcosystemUpgradeResult>('/api/v1/ecosystem/upgrade', {

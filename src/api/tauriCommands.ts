@@ -168,6 +168,7 @@ export const getComponentVersions = () =>
   invoke<ComponentVersionStatus[]>('get_component_versions');
 
 export interface EcosystemComponentCheck {
+  publication_note?: string | null;
   id: string;
   repo: string;
   installed_version: string | null;

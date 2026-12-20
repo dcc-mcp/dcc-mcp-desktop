@@ -78,6 +78,7 @@ export interface DesktopUpdaterState {
   totalBytes: number | null;
   lastCheckedAt: string | null;
   errorMessage: string | null;
+  unconfirmedVersion?: string | null;
   bannerDismissedVersion: string | null;
   skippedVersion: string | null;
   updateModalOpen: boolean;
@@ -227,6 +228,7 @@ async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Prom
 }
 
 let progressListenerAttached = false;
+let restartUnconfirmed = false;
 
 async function ensureProgressListener(): Promise<void> {
   if (progressListenerAttached || testInvokeOverride || !isTauriShell()) {
@@ -275,7 +277,7 @@ let pendingCheck: { revision: number; backgroundOnly: boolean; promise: Promise<
 
 function installAllowed(revision: number): boolean {
   const state = useDesktopUpdaterStore.getState();
-  return revision === policyRevision && state.autoCheckEnabled && state.autoUpdateEnabled;
+  return !restartUnconfirmed && revision === policyRevision && state.autoCheckEnabled && state.autoUpdateEnabled;
 }
 
 export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => ({
@@ -367,6 +369,8 @@ export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => 
   checkForUpdate: async (options) => {
     const { channel, phase, autoCheckEnabled } = get();
     const background = options?.silentAutoInstall === true;
+    if (background && restartUnconfirmed) return;
+    if (!background) restartUnconfirmed = false;
     if ((background && !autoCheckEnabled) || phase === 'downloading' || phase === 'installing') return;
     if (!testInvokeOverride && !isTauriShell()) {
       set({ ...emptyRelease, phase: 'web-mode', lastCheckedAt: new Date().toISOString(), errorMessage: null });
@@ -440,7 +444,7 @@ export const useDesktopUpdaterStore = create<DesktopUpdaterState>((set, get) => 
         }
       }
     }).finally(() => { pendingCheck = null; });
-    set({ ...emptyRelease, phase: 'checking', errorMessage: null, percent: 0 });
+    set({ ...emptyRelease, phase: 'checking', errorMessage: null, unconfirmedVersion: null, percent: 0 });
     return job.promise;
   },
 
@@ -467,7 +471,12 @@ async function installCheckedUpdate(restartAfterInstall: boolean, stillAllowed =
       setState({ phase: 'available', percent: 0 });
       return;
     }
-    await invokeTauri('install_desktop_app_update', { channel, expectedVersion: availableVersion, restartAfterInstall });
+    const receipt = await invokeTauri<{ installed: boolean; version: string }>(
+      'install_desktop_app_update', { channel, expectedVersion: availableVersion, restartAfterInstall },
+    );
+    if (!receipt?.installed || receipt.version !== availableVersion) {
+      throw new Error('The installer did not confirm the selected version. Check for updates again.');
+    }
     setState({ phase: 'ready', percent: 100 });
   } catch (cause) {
     setState({ phase: 'error', errorMessage: cause instanceof Error ? cause.message : String(cause) });
@@ -499,10 +508,10 @@ export function attachDesktopUpdateSchedule(clock: UpdateClock): () => void {
       }, delay);
     };
     const unsubscribe = useDesktopUpdaterStore.subscribe((state, previous) => {
-      if (state.autoCheckEnabled !== previous.autoCheckEnabled) arm(6000);
+      if (state.autoCheckEnabled !== previous.autoCheckEnabled) arm(1500);
       else if (state.checkIntervalMinutes !== previous.checkIntervalMinutes) arm(state.checkIntervalMinutes * 60_000);
     });
-    arm(6000);
+    arm(1500);
     schedule = { owners: 0, dispose() {
       active = false;
       stopTimer();
@@ -543,6 +552,16 @@ export async function consumePostUpdateHandoff(): Promise<PostUpdateHandoff | nu
   if (!testInvokeOverride && !isTauriShell()) return null;
   try {
     const result = await invokeTauri<PostUpdateHandoff | null>('consume_post_update_handoff');
+    if (result?.toVersion && result.toVersion !== bundledVersion) {
+      restartUnconfirmed = true;
+      channelRevision++;
+      policyRevision++;
+      useDesktopUpdaterStore.setState({
+        ...emptyRelease, phase: 'error', unconfirmedVersion: result.toVersion,
+        errorMessage: `DCC Buddy is still running v${bundledVersion}. The update to v${result.toVersion} was not confirmed. Check for updates again.`,
+      });
+      return null;
+    }
     return result && result.toVersion ? result : null;
   } catch {
     return null;
