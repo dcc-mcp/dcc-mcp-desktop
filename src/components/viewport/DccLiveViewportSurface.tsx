@@ -514,17 +514,32 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     ''
   ).toLowerCase();
   const targetPid = tab.dccPid ?? undefined;
+  const targetKey = `${targetDcc}:${targetPid ?? ''}`;
 
-  const [frame, setFrame] = useState<DccLiveFramePayload | null>(null);
+  const [frameState, setFrameState] = useState<{
+    targetKey: string;
+    payload: DccLiveFramePayload;
+  } | null>(null);
+  const frame = frameState?.targetKey === targetKey ? frameState.payload : null;
+  const activeTargetKeyRef = useRef(targetKey);
   const [streaming, setStreaming] = useState(true);
   const [fpsPreset, setFpsPreset] = useState<ViewportFpsPreset>(60);
   const [measuredFps, setMeasuredFps] = useState<number>(0);
-  const [nativeStreamUrl, setNativeStreamUrl] = useState<string | null>(null);
+  const [nativeStreamState, setNativeStreamState] = useState<{
+    targetKey: string;
+    url: string;
+  } | null>(null);
+  const nativeStreamUrl = nativeStreamState?.targetKey === targetKey ? nativeStreamState.url : null;
   const [loading, setLoading] = useState(true);
   const [streamHealthy, setStreamHealthy] = useState(false);
   const [streamFailed, setStreamFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const [brokenFrame, setBrokenFrame] = useState<string | null>(null);
+  useEffect(() => {
+    activeTargetKeyRef.current = targetKey;
+    setFrameState((prev) => (prev?.targetKey === targetKey ? prev : null));
+    setNativeStreamState((prev) => (prev?.targetKey === targetKey ? prev : null));
+  }, [targetKey]);
   useEffect(() => {
     setStreamFailed(false);
     setStreamHealthy(false);
@@ -765,17 +780,17 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
 
   const fetchFrame = useCallback(async (isCurrent?: () => boolean): Promise<DccLiveFramePayload> => {
     if (!targetDcc) {
-      setFrame(null);
+      setFrameState(null);
       setLoading(false);
       return { ok: false, liveWindowFound: false, dcc: '' } as DccLiveFramePayload;
     }
     const data = await cuemeshClient.getDccLiveFrame(targetDcc, targetPid ?? null, 1080);
-    if (isCurrent && !isCurrent()) return data;
-    setFrame(data);
+    if ((isCurrent && !isCurrent()) || activeTargetKeyRef.current !== targetKey) return data;
+    setFrameState({ targetKey, payload: data });
     setLoading(false);
     if (data.frameUrl) recordFrameDelivered();
     return data;
-  }, [targetDcc, targetPid, recordFrameDelivered]);
+  }, [targetDcc, targetPid, targetKey, recordFrameDelivered]);
 
   // Track stage container size for responsive 1/2/4/8/16/24-channel monitor layouts
   // and exact painted image rect for DPI- and zoom-independent Agent Buddy positioning.
@@ -838,20 +853,20 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   useEffect(() => {
     let active = true;
     if (!singleVisible || !targetDcc || !streaming || frame?.iconic || frame?.liveWindowFound === false) {
-      setNativeStreamUrl(null);
+      setNativeStreamState(null);
       return;
     }
     void getDccViewportStreamUrlNative(targetDcc, targetPid ?? frame?.pid ?? null, targetFps, 1080)
       .then((url) => {
-        if (active) setNativeStreamUrl(url);
+        if (active) setNativeStreamState(url ? { targetKey, url } : null);
       })
       .catch(() => {
-        if (active) setNativeStreamUrl(null);
+        if (active) setNativeStreamState(null);
       });
     return () => {
       active = false;
     };
-  }, [singleVisible, streaming, frame?.iconic, frame?.liveWindowFound, frame?.pid, targetDcc, targetPid, targetFps]);
+  }, [singleVisible, streaming, frame?.iconic, frame?.liveWindowFound, frame?.pid, targetDcc, targetPid, targetKey, targetFps]);
 
   const liveMjpegUrl = useMemo(() => {
     if (!singleVisible || !targetDcc || !streaming || frame?.iconic || frame?.liveWindowFound === false) return null;
@@ -874,7 +889,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
 
   useEffect(() => {
     if (!targetDcc || activeSingleIsHeadless) {
-      setFrame(null);
+      setFrameState(null);
       setLoading(false);
       setStreamHealthy(false);
       setStreamFailed(false);
