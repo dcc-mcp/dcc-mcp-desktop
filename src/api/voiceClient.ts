@@ -29,6 +29,22 @@ interface SpeechRecognitionLike {
   abort: () => void;
 }
 
+function speechRecognitionStatus(error: string | undefined): string {
+  switch ((error || '').toLowerCase()) {
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return '麦克风权限被拒绝，请允许当前窗口使用麦克风后重试';
+    case 'audio-capture':
+      return '没有检测到可用的麦克风设备';
+    case 'no-speech':
+      return '没有检测到语音，请靠近麦克风后重试';
+    case 'network':
+      return '浏览器语音服务不可用，请在设置中配置本地语音运行时';
+    default:
+      return `语音识别失败：${error || '未知错误'}`;
+  }
+}
+
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
 const DCC_VOCAB_PROMPT =
@@ -340,7 +356,7 @@ export async function startVoiceDictation(options: {
       onPartial(`${latest} ${interim}`.trim());
     };
     rec.onerror = (event) => {
-      if (!ended && event.error) onStatus?.(`Speech recognition error: ${event.error}`);
+      if (!ended) onStatus?.(speechRecognitionStatus(event.error));
       cancel();
     };
     rec.onend = () => end(true);

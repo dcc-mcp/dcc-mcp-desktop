@@ -14,6 +14,7 @@ import { create } from 'zustand';
 import { resolveAgentHostSurface } from '@auroraview/agent-ui';
 import {
   cuemeshClient,
+  isUnsupportedSessionApiError,
   type CueMeshPendingApproval,
   type CueMeshPromptEvent,
   type CueMeshRawMessage,
@@ -3221,7 +3222,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           .catch(() => undefined);
         return sess.id;
       } catch (err) {
-        get().showToast(err instanceof Error ? err.message : String(err));
+        if (isUnsupportedSessionApiError(err)) {
+          const leadAgentId = get().leadAgentId || 'voxy-lead';
+          const personalId = `personal_${leadAgentId}`;
+          const personalThread = get().threads.find(
+            (candidate) => candidate.cuemeshSessionId === personalId,
+          );
+          if (agentId === leadAgentId && personalThread) {
+            set((s) => ({
+              activeAgentId: leadAgentId,
+              activeThreadId: personalThread.id,
+              railView: 'home',
+              ...composerForThread(s, personalThread.id),
+            }));
+            get().showToast('当前 CueMesh 不支持独立会话，已切换到主助理运行时');
+            return personalThread.id;
+          }
+          get().showToast('当前 CueMesh 不支持独立会话 API，请升级 CueMesh 或切换到主助理运行时');
+        } else {
+          get().showToast(err instanceof Error ? err.message : String(err));
+        }
         return null;
       } finally {
         inflightDraftMaterializations.delete(dedupeKey);

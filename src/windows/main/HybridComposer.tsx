@@ -1269,6 +1269,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   }, [embedded, livePhase, toggleLiveCall, toggleLiveMute]);
 
   const activeBackend = runtimeConfig?.backend || 'claude-code';
+  const resolvedCurrentModelLabel =
+    modelCatalog.source === 'default' && modelCatalog.currentModel === 'default'
+      ? activeBackend === 'codex'
+        ? 'Auto (Codex)'
+        : activeBackend === 'claude-code'
+          ? 'Auto (Claude Code)'
+          : 'Auto (Runtime unavailable)'
+      : (currentModelObj?.label || modelCatalog.currentModel).replace(
+          /\s*\(Default Alias\)/i,
+          '',
+        );
   const groupedModels = useMemo(() => {
     const q = modelSearchQuery.trim().toLowerCase();
     const base = !q
@@ -2732,11 +2743,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                           a.id === (activeThread?.agentId || activeAgentId) &&
                           (a.tags || []).includes('custom-runtime'),
                       );
-                      if (customActive) return customActive.name || customActive.id;
-                      return (currentModelObj?.label || modelCatalog.currentModel).replace(
-                        /\s*\(Default Alias\)/i,
-                        '',
-                      );
+                      return customActive?.name || customActive?.id || resolvedCurrentModelLabel;
                     })()}
                   </span>
                   <ChevronDown size={11.5} className="shrink-0 opacity-70" />

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { openExternalUrl } from '../../api/workbenchCommands';
 import { AGENT_PLATFORM_CATALOG } from '../../config/platformDownloads';
@@ -15,6 +15,13 @@ export function AssistantSetup() {
   const preferred = useWorkbenchStore(s => s.preferredAssistantId);
   const [selecting, setSelecting] = useState(false);
   const [error, setError] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(
+    () => !hasLocal && !checking && !choices.length,
+  );
+
+  useEffect(() => {
+    if (!hasLocal && !checking && !choices.length) setSetupOpen(true);
+  }, [checking, choices.length, hasLocal]);
   const choose = async (id: string) => {
     if (selecting) return;
     setSelecting(true);
@@ -74,31 +81,38 @@ export function AssistantSetup() {
           {t('guidance.assistant.magpie')}
         </button>}
       </div>
-      <details open={!hasLocal && !checking && !choices.length}>
+      <details
+        open={setupOpen}
+        onToggle={(event) => setSetupOpen(event.currentTarget.open)}
+      >
         <summary className="cursor-pointer py-2 text-sm text-[var(--dcc-link)]">
           {t('guidance.assistant.setup')}
         </summary>
-        <div className="grid gap-2 sm:grid-cols-2">
-          {AGENT_PLATFORM_CATALOG.filter(p => p.id !== 'cuemesh').map(p => {
-            const state = status(p.id);
-            return (
-              <div key={p.id} className="flex min-w-0 items-center justify-between gap-2 rounded-[8px] bg-[var(--dcc-canvas)] px-3 py-2 text-sm">
-                <div className="min-w-0">
-                  <div className="truncate">{p.name}</div>
-                  <div className="text-[var(--dcc-muted)]">{t(`guidance.assistant.${state}`)}</div>
-                </div>
-                {state === 'missing' && (
-                  <button type="button" className="min-h-11 shrink-0 text-[var(--dcc-link)]"
-                    onClick={() => void openExternalUrl(p.downloadUrl).catch(() => setError(true))}>
-                    {t('guidance.common.officialDownload')}
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-        <p className="mt-2 text-sm leading-5 text-[var(--dcc-secondary)]">{t('guidance.assistant.vx')}</p>
-        <code className="block select-text rounded-[8px] bg-[var(--dcc-canvas)] p-3 text-sm">vx install codex</code>
+        {setupOpen && (
+          <>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {AGENT_PLATFORM_CATALOG.filter(p => p.id !== 'cuemesh').map(p => {
+                const state = status(p.id);
+                return (
+                  <div key={p.id} className="flex min-w-0 items-center justify-between gap-2 rounded-[8px] bg-[var(--dcc-canvas)] px-3 py-2 text-sm">
+                    <div className="min-w-0">
+                      <div className="truncate">{p.name}</div>
+                      <div className="text-[var(--dcc-muted)]">{t(`guidance.assistant.${state}`)}</div>
+                    </div>
+                    {state === 'missing' && (
+                      <button type="button" className="min-h-11 shrink-0 text-[var(--dcc-link)]"
+                        onClick={() => void openExternalUrl(p.downloadUrl).catch(() => setError(true))}>
+                        {t('guidance.common.officialDownload')}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-sm leading-5 text-[var(--dcc-secondary)]">{t('guidance.assistant.vx')}</p>
+            <code className="block select-text rounded-[8px] bg-[var(--dcc-canvas)] p-3 text-sm">vx install codex</code>
+          </>
+        )}
       </details>
     </div>
   );
