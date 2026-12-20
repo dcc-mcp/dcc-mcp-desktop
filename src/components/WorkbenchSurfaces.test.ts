@@ -119,3 +119,36 @@ it('keeps the agent HUD takeover action disabled without exact DCC-CUA authoriza
   expect(showToast).toHaveBeenCalledWith(expect.stringContaining('DCC-CUA'));
   expect(takeover.children).toContain('接管');
 });
+
+it('treats skipped running windows as shared hosts when a GUI MCP instance has no PID', async () => {
+  useWorkbenchStore.setState({
+    instances: [{
+      id: 'maya-no-pid', name: 'Maya', dccApp: 'maya', version: '2025',
+      scene: 'scene.ma', protocol: 'mcp', port: '8080', instanceType: 'gui',
+      online: true, nodes: [], loadedSkills: [],
+    }],
+    runningDccWindows: [{ dccApp: 'maya', pid: 410, title: 'Maya 2025', iconic: false }],
+    activeBuddyDispatches: {
+      appOnly: {
+        sessionId: 'local', toolId: 'tool', toolName: 'inspect_scene', toolKind: 'mcp',
+        role: 'rig', dccApp: 'maya', skin: 'fold', gesture: 'run', label: 'Inspect scene',
+        status: 'running', startedAt: 1, updatedAt: 2,
+      },
+    },
+  });
+  vi.spyOn(cuemeshClient, 'getDccLiveFrame').mockResolvedValue({
+    ok: true, dcc: 'maya', pid: 410, liveWindowFound: true, source: 'none',
+    frameUrl: 'data:image/png;base64,AAAA',
+  });
+  vi.spyOn(cuemeshClient, 'getDccLiveStreamUrl').mockReturnValue(null);
+
+  await act(async () => {
+    view = create(h(DccLiveViewportSurface, {
+      tab: { id: 'maya-tab', kind: 'dcc-viewport', dccApp: 'maya', dccPid: 410, title: 'Maya', fav: '', favBg: '' },
+    }));
+  });
+  expect(view.root.findAllByProps({ 'data-testid': 'viewport-buddy-overlay' })).toHaveLength(0);
+
+  act(() => { useWorkbenchStore.setState({ runningDccWindows: [] }); });
+  expect(view.root.findAllByProps({ 'data-testid': 'viewport-buddy-overlay' })).toHaveLength(1);
+});

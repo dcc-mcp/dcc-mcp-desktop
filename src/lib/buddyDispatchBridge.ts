@@ -69,7 +69,7 @@ const DCC_MATCHERS: Array<{ app: string; pattern: RegExp; defaultRole: BuddyRole
   { app: 'unreal', pattern: /\bunreal\b|\bue5?\b|sequencer|chaos|blueprint|level_actor/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
   { app: 'speedtree', pattern: /\bspeedtree\b|\.spm\b|foliage_tree/i, defaultRole: 'model', defaultSkin: 'classic' },
   { app: '3dsmax', pattern: /\b3dsmax\b|\bmaxscript\b/i, defaultRole: 'model', defaultSkin: 'classic' },
-  { app: 'cinema4d', pattern: /\bcinema\s*4d\b|\bc4d\b/i, defaultRole: 'model', defaultSkin: 'classic' },
+  { app: 'c4d', pattern: /\bcinema\s*4d\b|\bc4d\b/i, defaultRole: 'model', defaultSkin: 'classic' },
   { app: 'zbrush', pattern: /\bzbrush\b|zscript/i, defaultRole: 'model', defaultSkin: 'classic' },
   { app: 'substance-designer', pattern: /\bsubstance\s*(?:3d\s*)?designer\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },
   { app: 'substance-painter', pattern: /\bsubstance\s*(?:3d\s*)?painter\b/i, defaultRole: 'lookdev', defaultSkin: 'fold' },

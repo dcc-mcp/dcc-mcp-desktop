@@ -41,6 +41,16 @@ describe('DCC Buddy viewport activity', () => {
     expect(classifyBuddyToolDispatch({ tool_name: 'native', title: 'Open Lumion' })).toBeNull();
   });
 
+  it('retains Cinema 4D default role and skin after normalizing alias to c4d', () => {
+    const activity = classifyBuddyToolDispatch({
+      tool_transport: 'mcp',
+      tool_name: 'inspect_scene',
+      title: 'Inspect scene',
+      dcc_app: 'cinema4d',
+    });
+    expect(activity).toMatchObject({ dccApp: 'c4d', role: 'model', skin: 'classic' });
+  });
+
   it('uses the same host alias for the session, tool and viewport', () => {
     const work = local('substance-designer');
     expect(resolveBuddyDispatchForDcc('substance3ddesigner', { work }, [], false)).toBe(work);

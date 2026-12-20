@@ -671,7 +671,14 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     return items;
   }, [instances, runningDccWindows]);
 
-  const sharedHosts = useMemo(() => sharedActivityHosts(dccChoices), [dccChoices]);
+  const sharedHosts = useMemo(
+    () =>
+      sharedActivityHosts([
+        ...dccChoices,
+        ...runningDccWindows.map((win) => ({ dccApp: win.dccApp, online: true, pid: win.pid })),
+      ]),
+    [dccChoices, runningDccWindows],
+  );
   const activeSingleBuddyDispatch = useMemo(
     () =>
       targetDcc
