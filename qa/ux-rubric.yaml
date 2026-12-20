@@ -1,0 +1,31 @@
+version: 1
+status_model: [pass, fail, review, blocked]
+hard_gates:
+  - id: response-feedback
+    description: Every user action has a visible pending, success, or error state.
+  - id: menu-viewport
+    description: Menus remain inside the viewport and do not overlap their trigger unexpectedly.
+  - id: focus-restoration
+    description: Closing transient UI restores focus to the initiating control or composer.
+  - id: draft-safety
+    description: A failed or interrupted send does not discard the user draft or duplicate a send.
+  - id: truthful-status
+    description: Completion is shown only after an authoritative task/result receipt.
+  - id: update-readback
+    description: Updates verify checksum, restart when required, and read back the running version.
+  - id: remote-preflight
+    description: Remote actions require a valid desktop lease and fresh observation; no blind retry.
+soft_reviews:
+  - id: hierarchy
+    description: Primary action and next step are visually obvious.
+  - id: motion
+    description: Motion has a consistent preset and does not delay comprehension.
+  - id: consistency
+    description: Shared controls use the product design tokens and interaction patterns.
+thresholds:
+  feedback_ms: 250
+  menu_animation_ms: 220
+evidence:
+  required: [manifest, keyframes]
+  optional: [video, visual_diff, accessibility_report]
+  note: Missing PC8 evidence is blocked, not pass. Soft review findings never auto-edit product code.
