@@ -1,0 +1,186 @@
+import base64
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import time
+import uuid
+from contextlib import ExitStack
+from pathlib import Path
+
+from PIL import Image
+
+from cua_private_display import start_server, owned_process, discover, isolated_environment
+from private_display_channel import PrivateDisplayChannel
+
+
+ROOT = Path("/exchange")
+MONITOR = Path("/monitor")
+APP = Path("/app")
+
+
+class XImageReader:
+    """Read one exact X11 window image using XGetImage from libX11."""
+
+    def __init__(self, display, window):
+        import ctypes
+        self.ctypes = ctypes
+        self.lib = ctypes.cdll.LoadLibrary("libX11.so.6")
+        self.display = self.lib.XOpenDisplay(display.encode())
+        if not self.display:
+            raise RuntimeError("XOpenDisplay failed")
+        self.window = window
+        self.lib.XGetGeometry.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong),
+                                          ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+                                          ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint),
+                                          ctypes.POINTER(ctypes.c_uint), ctypes.POINTER(ctypes.c_uint)]
+        self.lib.XGetImage.restype = ctypes.c_void_p
+        self.lib.XDestroyImage.argtypes = [ctypes.c_void_p]
+        self.lib.XGetPixel = getattr(self.lib, "XGetPixel")
+
+    def read(self):
+        c = self.ctypes
+        root = c.c_ulong()
+        x = c.c_int()
+        y = c.c_int()
+        width = c.c_uint()
+        height = c.c_uint()
+        border = c.c_uint()
+        depth = c.c_uint()
+        if not self.lib.XGetGeometry(self.display, self.window, c.byref(root), c.byref(x), c.byref(y),
+                                     c.byref(width), c.byref(height), c.byref(border), c.byref(depth)):
+            raise RuntimeError("XGetGeometry failed")
+        image_ptr = self.lib.XGetImage(self.display, self.window, 0, 0, width.value, height.value,
+                                       0xFFFFFFFF, 2)
+        if not image_ptr:
+            raise RuntimeError("XGetImage failed")
+
+        class XImage(c.Structure):
+            _fields_ = [("width", c.c_int), ("height", c.c_int), ("xoffset", c.c_int),
+                        ("format", c.c_int), ("data", c.c_void_p), ("byte_order", c.c_int),
+                        ("bitmap_unit", c.c_int), ("bitmap_bit_order", c.c_int), ("bitmap_pad", c.c_int),
+                        ("depth", c.c_int), ("bytes_per_line", c.c_int), ("bits_per_pixel", c.c_int),
+                        ("red_mask", c.c_ulong), ("green_mask", c.c_ulong), ("blue_mask", c.c_ulong),
+                        ("obdata", c.c_void_p)]
+
+        try:
+            xi = XImage.from_address(image_ptr)
+            if xi.bits_per_pixel != 32 or xi.bytes_per_line <= 0:
+                raise RuntimeError(f"unsupported XImage format {xi.bits_per_pixel}")
+            raw = c.string_at(xi.data, xi.bytes_per_line * xi.height)
+            # Xvfb's 32-bit ZPixmap is B,G,R,X on the tested x86_64 display.
+            image = Image.frombuffer("RGB", (xi.width, xi.height), raw, "raw", "BGRX", xi.bytes_per_line, 1)
+            image.load()
+            return image.copy()
+        finally:
+            self.lib.XDestroyImage(image_ptr)
+
+
+def find_window(pid, env):
+    raw = subprocess.check_output(
+        ["dccmcp", "--no-auto-gateway", "--no-update-maintenance", "cua", "--", "list", "--on-screen"],
+        text=True, env=env,
+    )
+    rows = json.loads(raw)
+    (ROOT / "window-list.json").write_text(json.dumps(rows, indent=2))
+    matches = [row for row in rows if "Blender" in str(row.get("title", ""))]
+    if not matches:
+        raise RuntimeError("Blender X11 window was not discovered")
+    matches.sort(key=lambda row: int(row.get("bounds", {}).get("width", 0)) * int(row.get("bounds", {}).get("height", 0)), reverse=True)
+    return matches[0]
+
+
+def read_status():
+    try:
+        return json.loads((ROOT / "status.json").read_text()) if (ROOT / "status.json").exists() else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def main():
+    with ExitStack() as stack:
+        home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="x11-main-")))
+        env, server = start_server(stack, home)
+        env.update(
+            XDG_RUNTIME_DIR=str(home),
+            GDK_BACKEND="x11",
+            QT_QPA_PLATFORM="xcb",
+            LIBGL_ALWAYS_SOFTWARE="1",
+            MESA_LOADER_DRIVER_OVERRIDE="llvmpipe",
+            GALLIUM_DRIVER="llvmpipe",
+        )
+        env.pop("WAYLAND_DISPLAY", None)
+        os.environ.update(env)
+        manager = owned_process(stack, ["openbox", "--sm-disable"], env, home / "openbox.log")
+        blender = Path("/tmp/blender-5.1.1-linux-x64/blender")
+        app = owned_process(stack, [str(blender), "--offline-mode", "--factory-startup", "--disable-autoexec",
+                                    "-noaudio", "--gpu-backend", "opengl", "--gpu-vsync", "off",
+                                    "-t", "4", "--window-geometry", "0", "0", "300", "450",
+                                    "--python", "/showcase-scripts/x11-blender-showcase.py"], env, ROOT / "blender.log")
+        time.sleep(1.5)
+        window = find_window(app.pid, env)
+        instance = {
+            "instance": uuid.uuid4().hex,
+            "pid": window["pid"],
+            "version": "5.1.1",
+            "start": time.time(),
+        }
+        (ROOT / "instance.json").write_text(json.dumps(instance))
+        binding = {
+            "provider": "dcc-cua", "runtime": "1.33.0", "pid": window["pid"],
+            "hwnd": window["window_id"], "display": env["DISPLAY"],
+            "instance": instance["instance"], "blender_pid": app.pid,
+        }
+        (ROOT / "binding.json").write_text(json.dumps(binding, indent=2))
+        challenge = os.urandom(16).hex()
+        binding["challenge"] = challenge
+        (ROOT / "binding.json").write_text(json.dumps(binding, indent=2))
+        while not (ROOT / "continue").exists():
+            if app.poll() is not None:
+                raise RuntimeError("Blender exited before the X11 binding was acknowledged")
+            time.sleep(.1)
+
+        grant_file = MONITOR / "grants.json"
+        while not grant_file.exists():
+            time.sleep(.1)
+        grant = json.loads(grant_file.read_text())["grants"][0]
+        web_env = dict(os.environ)
+        web_env.update(
+            DISPLAY=env["DISPLAY"],
+            XAUTHORITY=env["XAUTHORITY"],
+            DCC_BUDDY_X11_WEB_ROOT="/app/web",
+            DCC_BUDDY_X11_GRANTS="/monitor/grants.json",
+            DCC_BUDDY_X11_SCOPE=json.dumps(grant["scope"], separators=(",", ":")),
+            DCC_BUDDY_X11_INSTANCE=grant["instance"],
+            DCC_BUDDY_X11_URL="http://127.0.0.1:8765/?dcc_buddy_x11=1",
+            HOME="/tmp/dcc-home",
+            USER="ubuntu",
+        )
+        bridge = owned_process(stack, ["python3", "/showcase-scripts/x11-showcase-bridge.py"], web_env, ROOT / "bridge.log")
+        client = owned_process(stack, ["python3", "/showcase-scripts/x11-showcase-client.py"], web_env, ROOT / "client.log")
+        time.sleep(2)
+        # Keep the DCC Buddy workbench on top of the owned X11 screen so the
+        # recording shows the real sidebar while Blender remains its source.
+        subprocess.run(["wmctrl", "-a", "DCC Buddy"], env=env, check=False)
+        capture = owned_process(stack, ["python3", "/showcase-scripts/x11-showcase-capture.py", "/exchange", "60000"], web_env, ROOT / "capture.log")
+        channel = PrivateDisplayChannel(MONITOR, binding, grant)
+        reader = XImageReader(env["DISPLAY"], int(binding["hwnd"]))
+        previous = 0
+        while app.poll() is None and channel.active():
+            if not channel.ready():
+                time.sleep(.005)
+                continue
+            image = reader.read()
+            stage_data = read_status()
+            channel.frame(
+                {"backend": "x11-get-image-exact", "rgb_sha256": hashlib.sha256(image.tobytes()).hexdigest()},
+                image, stage=stage_data.get("stage", "running"), progress=int(stage_data.get("progress", 0)), recording=True,
+            )
+            channel.next_frame = channel.clock() + 50
+            previous += 1
+        channel.close()
+
+
+if __name__ == "__main__":
+    main()

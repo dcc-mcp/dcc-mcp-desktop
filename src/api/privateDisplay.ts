@@ -1,5 +1,28 @@
 import { invoke } from '@tauri-apps/api/core';
 
+const x11Showcase = typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('dcc_buddy_x11') === '1';
+
+async function x11Request<T>(path: string, body?: unknown): Promise<T> {
+  const response = await fetch(`/__dcc_buddy_x11${path}`, {
+    method: body === undefined ? 'GET' : 'POST',
+    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    cache: 'no-store',
+  });
+  if (!response.ok) throw new Error(`X11 private display HTTP ${response.status}`);
+  return (await response.json()) as T;
+}
+
+async function privateDisplayCall<T>(
+  command: string,
+  args: unknown,
+  path: string,
+): Promise<T> {
+  if (x11Showcase) return x11Request<T>(path, args);
+  return invoke<T>(command, args as Record<string, unknown>);
+}
+
 export interface DisplayScope {
   account: string;
   workspace: string;
@@ -36,13 +59,17 @@ export interface DisplayFrame extends DisplayInfo {
 
 export const DISPLAY_TTL_MS = 3500;
 export const privateDisplay = {
-  showcaseEnabled: () => invoke<boolean>('private_display_showcase'),
-  scopes: () => invoke<DisplayScope[]>('private_display_scopes'),
-  list: (scope: DisplayScope) => invoke<DisplayInfo[]>('private_display_list', { scope }),
+  showcaseEnabled: () => x11Showcase
+    ? Promise.resolve(true)
+    : invoke<boolean>('private_display_showcase'),
+  scopes: () => privateDisplayCall<DisplayScope[]>('private_display_scopes', {}, '/scopes'),
+  list: (scope: DisplayScope) => privateDisplayCall<DisplayInfo[]>(
+    'private_display_list', { scope }, '/list',
+  ),
   frame: (scope: DisplayScope, instance: string, after: number) =>
-    invoke<DisplayFrame>('private_display_frame', { scope, instance, after }),
+    privateDisplayCall<DisplayFrame>('private_display_frame', { scope, instance, after }, '/frame'),
   control: (scope: DisplayScope, instance: string, epoch: number, action: DisplayCommand) =>
-    invoke<string>('private_display_control', { scope, instance, epoch, action }),
+    privateDisplayCall<string>('private_display_control', { scope, instance, epoch, action }, '/control'),
 };
 
 export function sameBinding(a: DisplayInfo, b: DisplayInfo): boolean {
