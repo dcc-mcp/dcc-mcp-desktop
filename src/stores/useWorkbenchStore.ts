@@ -2563,7 +2563,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
 
       const hydratedThreads = [personalThread, ...extraThreads];
-      const selectedSession = extraThreads.find(thread => thread.agentId === preferredActive);
+      const selectedSession = extraThreads.find(thread => thread.agentId === preferredActive) ??
+        (preferredActive === preferredLead ? personalThread : undefined);
       if (cuemeshClient.getConnectionRevision() !== rosterRevision) return;
       if (selectedSession && selectedSession !== personalThread) {
         const history = await cuemeshClient

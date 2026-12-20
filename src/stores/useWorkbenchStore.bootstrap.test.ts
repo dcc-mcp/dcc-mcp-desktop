@@ -80,6 +80,24 @@ describe('bootstrap with a different active assistant', () => {
     expect(cuemeshClient.listSessionApprovals).toHaveBeenCalledExactlyOnceWith(session.id);
   });
 
+  it('keeps the preferred personal session active when no saved session exists', async () => {
+    vi.mocked(cuemeshClient.listAgents).mockResolvedValue([
+      { id: 'voxy-lead', name: 'DCC Buddy', can_chat: true },
+    ] as CueMeshAgentProfile[]);
+    const cache = JSON.stringify({ leadAgentId: 'voxy-lead', activeAgentId: 'voxy-lead' });
+    vi.stubGlobal('localStorage', {
+      getItem: () => cache,
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    });
+    vi.stubGlobal('window', { localStorage });
+
+    await useWorkbenchStore.getState().bootstrapEcosystem();
+
+    expect(useWorkbenchStore.getState().activeThreadId).toBe('personal_voxy-lead');
+    expect(cuemeshClient.discoverModelCatalog).toHaveBeenCalledWith('voxy-lead', 'personal_voxy-lead');
+  });
+
   it('keeps history retryable when its fetch fails without losing assistant selection', async () => {
     vi.mocked(cuemeshClient.listSessions).mockResolvedValue([session]);
     vi.mocked(cuemeshClient.getSessionMessages).mockRejectedValue(new Error('unavailable'));
