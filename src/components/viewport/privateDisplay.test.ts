@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import enUS from '../../locales/en-US.json';
 import jaJP from '../../locales/ja-JP.json';
 import zhCN from '../../locales/zh-CN.json';
-import { resolveIsolatedMonitorScope } from '../../api/privateDisplay';
+import { isX11ShowcaseEnabled, resolveIsolatedMonitorScope } from '../../api/privateDisplay';
 import { resolveWorkbenchEntrySurface } from '../../platform/platformAdapter';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
@@ -39,6 +39,33 @@ describe('isolated virtual monitor routing', () => {
     expect(resolveIsolatedMonitorScope(`?window=monitor&session=${validId.toUpperCase()}`)).toBeNull();
     expect(resolveIsolatedMonitorScope('?window=monitor&session=invalid')).toBeNull();
     expect(resolveIsolatedMonitorScope('?window=monitor')).toBeNull();
+  });
+
+  it('allows ?dcc_buddy_x11=1 only for non-Tauri loopback HTTP origins', () => {
+    expect(
+      isX11ShowcaseEnabled({ protocol: 'http:', hostname: '127.0.0.1', search: '?dcc_buddy_x11=1' }, false),
+    ).toBe(true);
+    expect(
+      isX11ShowcaseEnabled({ protocol: 'http:', hostname: 'localhost', search: '?dcc_buddy_x11=1' }, false),
+    ).toBe(true);
+    expect(
+      isX11ShowcaseEnabled({ protocol: 'http:', hostname: '[::1]', search: '?dcc_buddy_x11=1' }, false),
+    ).toBe(true);
+    expect(
+      isX11ShowcaseEnabled({ protocol: 'http:', hostname: '127.0.0.1', search: '?dcc_buddy_x11=1' }, true),
+    ).toBe(false);
+    expect(
+      isX11ShowcaseEnabled({ protocol: 'https:', hostname: '127.0.0.1', search: '?dcc_buddy_x11=1' }, false),
+    ).toBe(false);
+    expect(
+      isX11ShowcaseEnabled({ protocol: 'http:', hostname: '192.168.1.5', search: '?dcc_buddy_x11=1' }, false),
+    ).toBe(false);
+    expect(
+      isX11ShowcaseEnabled({ protocol: 'https:', hostname: 'example.com', search: '?dcc_buddy_x11=1' }, false),
+    ).toBe(false);
+    expect(
+      isX11ShowcaseEnabled({ protocol: 'http:', hostname: '127.0.0.1', search: '' }, false),
+    ).toBe(false);
   });
 });
 

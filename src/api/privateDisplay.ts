@@ -1,13 +1,22 @@
 import { invoke } from '@tauri-apps/api/core';
 
-const x11Showcase = typeof window !== 'undefined' &&
-  new URLSearchParams(window.location.search).get('dcc_buddy_x11') === '1';
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+export function isX11ShowcaseEnabled(
+  loc: Pick<Location, 'protocol' | 'hostname' | 'search'> | null =
+    typeof window !== 'undefined' ? window.location : null,
+  hasTauri: boolean = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window,
+): boolean {
+  if (hasTauri || !loc) return false;
+  if (loc.protocol !== 'http:' || !LOOPBACK_HOSTS.has(loc.hostname)) return false;
+  return new URLSearchParams(loc.search).get('dcc_buddy_x11') === '1';
+}
 
 async function x11Request<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(`/__dcc_buddy_x11${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
     cache: 'no-store',
   });
   if (!response.ok) throw new Error(`X11 private display HTTP ${response.status}`);
@@ -19,7 +28,7 @@ async function privateDisplayCall<T>(
   args: unknown,
   path: string,
 ): Promise<T> {
-  if (x11Showcase) return x11Request<T>(path, args);
+  if (isX11ShowcaseEnabled()) return x11Request<T>(path, args);
   return invoke<T>(command, args as Record<string, unknown>);
 }
 
@@ -59,7 +68,7 @@ export interface DisplayFrame extends DisplayInfo {
 
 export const DISPLAY_TTL_MS = 3500;
 export const privateDisplay = {
-  showcaseEnabled: () => x11Showcase
+  showcaseEnabled: () => isX11ShowcaseEnabled()
     ? Promise.resolve(true)
     : (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
         ? invoke<boolean>('private_display_showcase').catch(() => false)

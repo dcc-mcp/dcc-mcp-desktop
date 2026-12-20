@@ -137,4 +137,38 @@ describe('VirtualWorkspace dynamic CueMesh scoping', () => {
       session: 'thread-2',
     });
   });
+
+  it('does not fall back to static showcase scopes when an active thread account lookup fails', async () => {
+    accountMock.mockResolvedValueOnce(null);
+    showcaseMock.mockResolvedValue(true);
+    scopesMock.mockResolvedValue([
+      { account: 'showcase', workspace: '/showcase', session: 's-1' },
+    ]);
+
+    await act(async () => {
+      ui = create(h(VirtualWorkspace, { showLocalSwitch: false }));
+    });
+    await flush();
+
+    expect(showcaseMock).not.toHaveBeenCalled();
+    expect(scopesMock).not.toHaveBeenCalled();
+    expect(monitorPropsMock.mock.calls.at(-1)?.[0].scope).toBeNull();
+  });
+
+  it('falls back to a single showcase scope only when no CueMesh thread is active', async () => {
+    storeState.activeThreadId = '';
+    const fallbackScope = { account: 'showcase', workspace: '/showcase', session: 's-1' };
+    showcaseMock.mockResolvedValue(true);
+    scopesMock.mockResolvedValue([fallbackScope]);
+
+    await act(async () => {
+      ui = create(h(VirtualWorkspace, { showLocalSwitch: false }));
+    });
+    await flush();
+
+    expect(accountMock).not.toHaveBeenCalled();
+    expect(showcaseMock).toHaveBeenCalled();
+    expect(scopesMock).toHaveBeenCalled();
+    expect(monitorPropsMock.mock.calls.at(-1)?.[0].scope).toEqual(fallbackScope);
+  });
 });

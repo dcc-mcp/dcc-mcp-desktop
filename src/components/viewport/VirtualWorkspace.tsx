@@ -53,7 +53,7 @@ export default function VirtualWorkspace({ showLocalSwitch = true }: { showLocal
       } else {
         next = { revision: currentRevision, scope: null };
       }
-      if (!disposed && !next.scope) {
+      if (!disposed && !next.scope && !(workspace && session)) {
         const showcase = await privateDisplay.showcaseEnabled().catch(() => false);
         if (disposed) return;
         if (showcase) {
