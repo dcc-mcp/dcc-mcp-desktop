@@ -335,6 +335,12 @@ async function run() {
     }
 
     await waitUntil(evalJs, 'Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.workbenchRootAlive)', 12000, '__DCC_CONTRACT__ ready');
+    await waitUntil(
+      evalJs,
+      `Boolean(window.__DCC_CONTRACT__?.snapshot?.()?.activeThreadId)`,
+      12000,
+      'active chat thread ready',
+    );
 
     // In real-window mode on a fresh isolated temp profile, dismiss onboarding wizard cleanly via accessible control.
     if (opts.cdp) {
