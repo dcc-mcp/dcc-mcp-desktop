@@ -32,6 +32,10 @@ test-ai-ui-audit out=".audit-output": build-frontend
 test-chaos steps="45" seed="" fault_rate="0": build-frontend
     vx node scripts/bombadil-chaos-verify.mjs --serve-dist --steps "{{steps}}" --resize {{ if seed != "" { "--seed " + seed } else { "" } }} {{ if fault_rate != "0" { "--fault-rate " + fault_rate } else { "" } }}
 
+# Synthetic CueMesh transport, real store transitions. No GUI or credentials.
+test-workbench-chaos *args:
+    vx node scripts/workbench-chaos.mjs {{args}}
+
 test-assistant-web:
     vx python -B scripts/tests/test_stage_assistant_web.py
 

@@ -105,6 +105,7 @@ export interface CueMeshRawSession {
 
 export interface CueMeshRawMessage {
   id: string;
+  session_id?: string;
   images?: readonly PublishedImage[];
   role: string;
   content: string;
@@ -120,6 +121,18 @@ export interface CueMeshRawMessage {
     trigger_name?: string;
     attrs?: Record<string, unknown>;
   };
+}
+
+// Accept legacy records without a session tag, but never project another session's data.
+// A retransmitted message replaces its earlier copy without changing its position.
+function sessionMessages(messages: CueMeshRawMessage[], sessionId: string): CueMeshRawMessage[] {
+  const rows = new Map<string, CueMeshRawMessage>();
+  if (!Array.isArray(messages)) return [];
+  for (const message of messages) {
+    if (!message?.id || (message.session_id && message.session_id !== sessionId)) continue;
+    rows.set(message.id, message);
+  }
+  return Array.from(rows.values());
 }
 
 export interface CueMeshMessageHistory {
@@ -895,7 +908,7 @@ export class CueMeshClient {
       signal ? { signal } : undefined,
     );
     return {
-      messages: Array.isArray(data?.messages) ? data.messages : [],
+      messages: sessionMessages(data?.messages, sessionId),
       event_cursor: typeof data?.event_cursor === 'number' ? data.event_cursor : -1,
     };
   }
@@ -2315,7 +2328,7 @@ export class CueMeshClient {
       episodes: PersonalEpisodeSummary[];
       memory_gauge: PersonalMemoryGauge;
     }>(`/api/v1/personal/${encodeURIComponent(agentId)}/timeline${suffix}`);
-    return data;
+    return { ...data, messages: sessionMessages(data?.messages, data?.session?.id ?? 'personal_' + agentId) };
   }
 
   async startPersonalRun(params: {
@@ -3017,9 +3030,16 @@ export class CueMeshClient {
       });
       if (resp.ok) {
         const body = (await resp.json()) as { config: StudioRuntimeConfig };
+        if (patch.backend && body.config?.backend !== patch.backend) {
+          throw new Error('Runtime change was not confirmed');
+        }
         return { ...body.config, agentName: buddyName(body.config.agentName) };
       }
-    } catch {
+      if (patch.backend) {
+        throw new Error(`Runtime configuration rejected (HTTP ${resp.status})`);
+      }
+    } catch (error) {
+      if (patch.backend) throw error;
       // Fall back to embedded CueMesh identity + local config persistence
     }
     const next = this.buildDefaultRuntimeConfig(patch);

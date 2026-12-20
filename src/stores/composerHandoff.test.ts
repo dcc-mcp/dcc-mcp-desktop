@@ -1,3 +1,4 @@
+import { publishedCatalog } from './modelCatalog.fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useWorkbenchStore } from './useWorkbenchStore';
 import type { AttachedImageRef } from '../types/workbench';
@@ -183,7 +184,7 @@ describe('history dispatch input policy', () => {
           isDraft: true,
         },
       ],
-      pendingImages: [img],
+      pendingImages: [img], modelCatalog: publishedCatalog(),
     });
 
     const sendPrompt = vi.spyOn(useWorkbenchStore.getState(), 'sendPrompt').mockResolvedValue();

@@ -341,6 +341,9 @@
     "memory": "记忆"
   },
   "composer": {
+    "modelPending": "正在切换模型，请稍后再发送。",
+    "modelChangeFailed": "模型切换失败，请确认所选模型后再发送。",
+    "modelUnavailable": "没有可用的已确认模型，草稿已保留。请先选择模型。",
     "chatUnsupported": "此助手不支持对话。请切换到支持对话的助手。",
     "send": "发送",
     "newline": "换行",

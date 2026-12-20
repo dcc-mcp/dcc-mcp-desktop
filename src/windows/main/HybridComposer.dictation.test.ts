@@ -1,3 +1,4 @@
+import { publishedCatalog } from '../../stores/modelCatalog.fixture';
 import { act, createElement } from 'react';
 import { create } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -262,7 +263,7 @@ describe('ordinary composer dictation', () => {
     act(() => {
       useWorkbenchStore.setState({
         threads: [{ ...thread('a'), isDraft: false, running: true }],
-        sendPrompt: initial.sendPrompt, showToast: vi.fn(),
+        sendPrompt: initial.sendPrompt, showToast: vi.fn(), modelCatalog: publishedCatalog(),
       });
     });
     await toggle();
