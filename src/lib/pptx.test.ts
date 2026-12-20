@@ -132,6 +132,7 @@ function unescapeXml(value: string): string {
 function parseMiniXml(xml: string): {
   documentElement: MiniElement;
   getElementsByTagName: (name: string) => MiniElement[];
+  getElementsByTagNameNS: (ns: string, name: string) => MiniElement[];
   createElementNS: (ns: string, tag: string) => MiniElement;
 } {
   const tokens = xml.replace(/<\?[\s\S]*?\?>/g, '').match(/<\/?[^>]+>|[^<]+/g) ?? [];
