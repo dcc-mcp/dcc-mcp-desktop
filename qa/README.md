@@ -36,3 +36,9 @@ chat quick selector is intentionally a smaller per-turn control and must link ba
 `ux-flows/component-lifecycle.yaml` defines install and update states for CueMesh, DCC-CUA, Agent
 Buddy, Core, and DCC plugins. It is a UX contract: progress, redacted logs, cancellation, retries,
 compatibility, checksum/provenance, restart, confirmation, and rollback must be visible and truthful.
+
+## Model binding contract
+
+`ux-flows/model-binding.yaml` defines Orca-style binding precedence: session override, Agent binding,
+then global default. The quick selector is per-session; persistent provider/default changes belong to
+management surfaces. Restore must read back the effective binding and preserve drafts on incompatibility.

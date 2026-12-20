@@ -1,0 +1,40 @@
+version: 1
+surface: model-binding
+reference: Orca-style model binding
+scopes:
+  - id: global-default
+    precedence: 3
+    description: Default for new agents and sessions when no narrower binding exists.
+  - id: agent-binding
+    precedence: 2
+    description: Persistent model binding for one Agent; visible in management and Agent details.
+  - id: session-override
+    precedence: 1
+    description: Temporary current-session override; must not silently change the Agent default.
+resolution: session-override > agent-binding > global-default
+catalog_states: [recent, available, authorization_required, unavailable]
+ui_contract:
+  management_page:
+    show: [scope, model_name, provider, version_or_alias, status, last_used, reset_action]
+    recent_section: Show recently used models first, without duplicating the active model.
+  chat_quick_selector:
+    show: [current_binding, recent_available_models, status]
+    actions: [select_for_session, open_management]
+    exclude: [credential_editor, destructive_reset, hidden_global_mutation]
+  unavailable_model:
+    show: [reason, compatibility_constraint, next_action]
+    allowed_actions: [authorize, choose_compatible_model, retry_catalog]
+behavior:
+  - Switching a model preserves the current session id and unsent composer draft.
+  - Session override is labeled temporary and is cleared only by explicit reset or session end.
+  - Agent and global bindings are never changed by a quick-selector click without explicit scope confirmation.
+  - On restore or restart, read back effective scope, model id/alias, provider, and running version.
+  - If a binding cannot be restored, keep the previous draft/session and show a recoverable compatibility error.
+  - Compatibility failures name the unsupported combination and provide a supported alternative.
+hard_gates:
+  - effective_binding_is_deterministic
+  - model_switch_preserves_session_and_draft
+  - restart_readback_matches_saved_binding
+  - authorization_required_is_not_presented_as_available
+  - unavailable_model_does_not_trigger_a_send
+  - compatibility_error_is_actionable
