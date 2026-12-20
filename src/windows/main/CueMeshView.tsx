@@ -30,7 +30,7 @@ import { applyApprovalEvents } from './cuemesh/approvalEvents';
 import { uncertainAssignmentOutcome } from './cuemesh/assignmentOutcome';
 import { watchRun } from './cuemesh/watchRun';
 import { eventPageLimit, isEventCursorError } from './cuemesh/eventCursor';
-import { activeSessionRuns, type RecoveredRun } from './cuemesh/recoverRun';
+import { activeSessionRuns, projectSubagentRun, stopDisplayedSubagent, type RecoveredRun } from './cuemesh/recoverRun';
 import HandoffControls from './cuemesh/HandoffControls';
 import { prepareSessionReplayPage, type ReplayState } from './cuemesh/sessionReplay';
 import type { StructuredApprovalDecision } from './cuemesh/structuredApproval.ts';
@@ -305,6 +305,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const nextAcpMutationId = useRef(0);
   const runMonitor = useRef<AbortController | null>(null);
   const cancellingRun = useRef<string | undefined>(undefined);
+  const stoppingChildren = useRef(new Set<string>());
   const runControllers = useRef(new Set<AbortController>());
   const retainedRuns = useRef(new Map<string, Run[]>());
   const conversationEpoch = useRef(0);
@@ -401,13 +402,7 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
     && ([item.title, item.id, agents.find((candidate) => candidate.id === item.agent_id)?.name]
       .some((value) => value?.toLowerCase().includes(query.trim().toLowerCase())) || !query.trim()));
   const sessionRuns = activeSessionRuns(liveRuns, sessionId);
-  const subagentData = useMemo(() => subagentSnapshotCurrent?.data && {
-    ...subagentSnapshotCurrent.data,
-    children: subagentSnapshotCurrent.data.children.map((child) => {
-      const active = activeSessionRuns(liveRuns, child.session_id)[0];
-      return active ? { ...child, run_id: active.id, status: active.status } : child;
-    }),
-  }, [liveRuns, subagentSnapshotCurrent?.data]);
+  const subagentData = subagentSnapshotCurrent?.data;
   const personaState = runApproval ? 'waiting' : reconnectingRun ? 'idle' : activity;
   useEffect(() => {
     if (pending || (activity !== 'success' && activity !== 'failed')) return;
@@ -1964,11 +1959,35 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
   const verifiedParent = ownedParentSession && parentSubagents?.connection === connection
     && parentSubagents.mainAgentId === mainAgent?.id && parentSubagents.sessionId === parentSessionId ? parentSubagents : undefined;
   const railSource = parentSessionId ? verifiedParent?.data : subagentData;
-  const railData = railSource && { ...railSource, children: railSource.children.map((child) => {
-    const active = activeSessionRuns(liveRuns, child.session_id)[0];
-    return active ? { ...child, run_id: active.id, status: active.status } : child;
-  }) };
+  const railReady = runsLoaded && !runStatusError && !subagentSnapshotCurrent?.error;
+  const railData = useMemo(() => railSource && {
+    ...railSource,
+    children: railSource.children.map(child => projectSubagentRun(child, railReady ? liveRuns : [])),
+  }, [railSource, railReady, liveRuns]);
   const railSessionId = parentSessionId ? verifiedParent?.sessionId : sessionId;
+  const railEpoch = conversationEpoch.current;
+  const railAttempt = connectionAttempt.current;
+  async function stopChild(id: string) {
+    const matches = railData?.children.filter(child => child.run_id === id);
+    if (!connection || !railSessionId || matches?.length !== 1 || stoppingChildren.current.has(id)) return;
+    const current = () => currentConnection.current === connection && currentScopeKey.current === scopeKey
+      && conversationEpoch.current === railEpoch && connectionAttempt.current === railAttempt;
+    stoppingChildren.current.add(id);
+    try {
+      const receipt = await stopDisplayedSubagent(connection, railSessionId, matches[0], current, read);
+      if (!current()) return;
+      if (!receipt) {
+        setError('无法确认子任务的运行状态，请刷新后核对。');
+        return;
+      }
+      runIndexRevision.current += 1;
+      setLiveRuns(rows => rows.map(run => run.id === id && run.status === matches[0].status ? receipt : run));
+    } catch (cause) {
+      if (current()) setError(errorMessage(cause));
+    } finally {
+      stoppingChildren.current.delete(id);
+    }
+  }
   const railActivity = railData && (railData.children.length > 0 || !!railData.proposal?.children.length
     || (!parentSessionId && !!subagentSnapshotCurrent?.error)) ? <>
     <SubagentActivity state={railData} agents={agents} compact selectedSessionId={sessionId}
@@ -1976,11 +1995,11 @@ export default function CueMeshView({ onManageLocal, onDesktopNavigate, visible,
       error={parentSessionId ? undefined : subagentSnapshotCurrent?.error} locked={busy || approvalPending || studioRunning || !!connectingId}
       proposalLocked={locked || !!parentSessionId} navigationLocked={navigationLocked}
       onOpenSession={(id) => void perform(() => openSession(id))} onStartProposal={(id) => void startSubagents(id)}
-      onCancelRun={(id) => void cancel(id)} />
+      onCancelRun={(id) => void stopChild(id)} />
     {!!railData.proposal?.children.length && <SubagentActivity state={{ ...railData, children: [], parent: null }} agents={agents}
       locked={busy || approvalPending || studioRunning || !!connectingId} proposalLocked={locked || !!parentSessionId}
       navigationLocked={navigationLocked} onOpenSession={(id) => void perform(() => openSession(id))}
-      onStartProposal={(id) => void startSubagents(id)} onCancelRun={(id) => void cancel(id)} />}
+      onStartProposal={(id) => void startSubagents(id)} onCancelRun={(id) => void stopChild(id)} />}
   </> : undefined;
   const runningSubagentCount = railData?.children.filter(({ status }) => status?.toLowerCase() === 'running').length ?? 0;
   const subagentRail = <section className="cm-subagent-rail" aria-label="子智能体">
