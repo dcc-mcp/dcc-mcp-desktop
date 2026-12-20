@@ -24,6 +24,8 @@ mod feed_engine;
 mod lan_diagnostics;
 mod live_call;
 mod live_call_commands;
+mod private_display;
+mod private_monitor;
 mod provisioner;
 mod runtime_update;
 mod script_automation;
@@ -362,6 +364,10 @@ fn prepare_portable_profile() -> Result<(), String> {
     Ok(())
 }
 
+fn is_virtual_monitor_launch(args: impl IntoIterator<Item = std::ffi::OsString>) -> bool {
+    args.into_iter().nth(1).as_deref() == Some(std::ffi::OsStr::new("--virtual-monitor"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 fn run() {
     #[cfg(windows)]
@@ -376,15 +382,30 @@ fn run() {
         }
         return;
     }
+    let virtual_monitor = is_virtual_monitor_launch(std::env::args_os());
     #[cfg(windows)]
-    match start_portable_launcher() {
-        Ok(true) => return,
-        Ok(false) => {}
-        Err(error) => return startup_blocked(&error),
+    if !virtual_monitor {
+        match start_portable_launcher() {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => return startup_blocked(&error),
+        }
     }
     #[cfg(windows)]
-    let cua_token = cua_navigation::take_token();
+    let cua_token = if virtual_monitor {
+        None
+    } else {
+        cua_navigation::take_token()
+    };
     let context = tauri::generate_context!();
+    if virtual_monitor {
+        if let Err(error) = private_monitor::run(context) {
+            startup_diagnostic(&error.to_string());
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     #[cfg(windows)]
     let mut context = context;
     #[cfg(windows)]
@@ -670,6 +691,11 @@ fn run() {
             dcc_viewport::wake_dcc_window_behind,
             dcc_viewport::snap_dcc_window,
             dcc_viewport::send_dcc_viewport_input,
+            private_display::private_display_scopes,
+            private_display::private_display_showcase,
+            private_display::private_display_list,
+            private_display::private_display_frame,
+            private_display::private_display_control,
             complete_startup,
             browser_webview::launch_shared_cdp_browser,
             workbench_bridge::get_ecosystem_status,
@@ -1392,5 +1418,30 @@ mod startup_lifecycle_tests {
         assert_eq!(status.state, sidecar::SidecarState::Failed);
         assert_eq!(status.last_error.as_deref(), Some(error.as_str()));
         assert_eq!(manager.stop().state, sidecar::SidecarState::Stopped);
+    }
+
+    #[test]
+    fn virtual_monitor_launch_requires_leading_flag() {
+        let args = |items: &[&str]| {
+            items
+                .iter()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        assert!(is_virtual_monitor_launch(args(&[
+            "dcc-mcp-desktop",
+            "--virtual-monitor",
+        ])));
+        assert!(is_virtual_monitor_launch(args(&[
+            "dcc-mcp-desktop",
+            "--virtual-monitor",
+            "--extra",
+        ])));
+        assert!(!is_virtual_monitor_launch(args(&["dcc-mcp-desktop"])));
+        assert!(!is_virtual_monitor_launch(args(&[
+            "dcc-mcp-desktop",
+            "--prepare-portable-profile",
+            "--virtual-monitor",
+        ])));
     }
 }

@@ -193,3 +193,27 @@ it('continues with the existing fallback after an origin timeout without reporti
   expect(render).toHaveBeenCalledOnce();
   expect(invoke).toHaveBeenCalledTimes(1);
 });
+
+it('mounts only the isolated private display monitor without invoking main window commands', async () => {
+  const session = '0123456789abcdef0123456789abcdef';
+  stubDesktop(`?window=monitor&session=${session}`);
+  const monitor = vi.fn(() => null);
+  vi.doMock('./components/viewport/PrivateDisplayMonitor', () => ({ PrivateDisplayMonitor: monitor }));
+  try {
+    await import('./main');
+    await vi.dynamicImportSettled();
+    expect(loadWorkbench).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    expect(render).toHaveBeenCalledOnce();
+    const boundary = render.mock.calls[0][0];
+    expect(boundary.props.surface).toBe('monitor');
+    expect(boundary.props.children.props.children.props.scope).toEqual({
+      account: 'local',
+      workspace: 'isolated',
+      session,
+    });
+  } finally {
+    vi.doUnmock('./components/viewport/PrivateDisplayMonitor');
+  }
+});

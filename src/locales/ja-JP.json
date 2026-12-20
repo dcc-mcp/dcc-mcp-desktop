@@ -5,6 +5,48 @@
     "shortLabel": "日本語",
     "bcp47": "ja-JP"
   },
+  "displayMonitor": {
+    "title": "ライブモニター",
+    "virtual": "仮想ディスプレイ",
+    "local": "ローカルウィンドウ",
+    "noLocal": "実行中のローカル DCC はありません",
+    "empty": "認証済みの隔離タスクから仮想ディスプレイが公開されるのを待っています。",
+    "noSession": "認証済みの仮想セッションを待っています。",
+    "select": "仮想ディスプレイを選択",
+    "disconnected": "タスクが終了したか、接続の有効期限が切れました。",
+    "unavailable": "仮想ディスプレイを検証できませんでした。",
+    "waiting": "検証済みのライブフレームを待っています…",
+    "recording": "録画中",
+    "preview": "{{app}} 仮想ディスプレイ",
+    "isolated": "物理マウスを使用しません",
+    "readOnly": "表示のみ",
+    "rejected": "操作の確認を受信できませんでした。",
+    "pending": "タスクの確認を待っています…",
+    "owners": { "agent": "アシスタントが操作中", "paused": "アシスタントが一時停止", "human": "あなたが操作中" },
+    "states": {
+      "connecting": "接続中",
+      "ready": "準備完了",
+      "opening": "開いています",
+      "listening": "聞き取り中",
+      "upload": "アップロード中",
+      "whisper": "文字起こし中",
+      "planning": "計画中",
+      "preview": "プレビュー中",
+      "dispatch": "送信中",
+      "building": "ビルド中",
+      "verified": "結果を確認済み",
+      "cancelled": "キャンセル済み",
+      "running": "実行中",
+      "failed": "失敗",
+      "clarify": "確認が必要"
+    },
+    "actions": { "pause": "一時停止", "take": "引き継ぐ", "resume": "アシスタントに戻す", "front": "正面", "side": "側面", "perspective": "透視" }
+  },
+  "screen": {
+    "tabTitle": "画面",
+    "sourceLabel": "ソース · {{source}}",
+    "sources": { "virtual": "仮想ディスプレイ", "local": "ローカル", "remote": "リモート" }
+  },
   "cueMeshArtifacts": {
     "title": "CueMesh 成果物（MCP）",
     "description": "Magpie 互換の成果物を公開・表示するために、現在の CueMesh 設定をコピーします。Magpie の管理画面やログイン状態は確認しません。",

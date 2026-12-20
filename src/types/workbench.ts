@@ -482,6 +482,7 @@ export interface RightTab {
   filePath?: string;
   dccApp?: string;
   dccPid?: number;
+  monitorSource?: 'virtual' | 'local';
   artifactId?: string;
   gatewayReviewId?: string;
   markdown?: string;
