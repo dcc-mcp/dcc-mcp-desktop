@@ -13,7 +13,7 @@ install:
     vx node scripts/ci/node-env.mjs node node_modules/esbuild/install.js
 
 dev: install
-    vx node scripts/ci/node-env.mjs npm run tauri dev
+    {{ if os_family() == "windows" { "$env:RUSTUP_TOOLCHAIN = '1.98.0-x86_64-pc-windows-msvc'; " } else { "" } }}vx node scripts/ci/node-env.mjs npm run tauri dev
 
 build-frontend: install
     vx node node_modules/typescript/bin/tsc -b
