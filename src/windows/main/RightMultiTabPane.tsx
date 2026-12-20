@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Camera,
@@ -160,6 +160,12 @@ export function RightMultiTabPane({
     (activeTab?.kind === 'code' || activeTab?.kind === 'asset') && activeTab.filePath
       ? loadedFiles[activeTab.filePath]
       : null;
+
+  const fileHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    // Mobile replaces the whole conversation. Start at the file, before its actions.
+    if (onMobileClose) fileHeading.current?.focus({ preventScroll: true });
+  }, [activeTab?.id, onMobileClose]);
 
   const renderSlides = useMemo(() => {
     return workspaceFiles
@@ -986,11 +992,11 @@ export function RightMultiTabPane({
       {/* TAB KIND: Real Workspace File & CSV Data Table Viewer (`code`) */}
       {activeTab.kind === 'code' && (
         <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
-          <div className="flex h-[38px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 text-[11.5px]">
-            <div className="flex min-w-0 items-center gap-1.5 font-mono-tabular text-[var(--dcc-muted)]">
+          <div className="dcc-file-toolbar flex min-h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 text-[11.5px]">
+            <h2 ref={fileHeading} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 rounded font-mono-tabular text-[var(--dcc-secondary)]">
               <FileCode2 size={13} className="shrink-0 text-[var(--dcc-link)]" />
               <span className="truncate">{activeLoadedFile?.path || activeTab.filePath}</span>
-            </div>
+            </h2>
 
             {activeLoadedFile && (
               <div className="flex shrink-0 items-center gap-1.5">
@@ -1007,10 +1013,11 @@ export function RightMultiTabPane({
                 <button
                   type="button"
                   onClick={() => {
-                    const found = workspaceFiles.find((w) => w.path === activeLoadedFile.path);
-                    if (found) {
-                      void attachWorkspaceFile(found);
-                    }
+                    const item = workspaceFiles.find(file => file.path === activeLoadedFile.path);
+                    void attachWorkspaceFile(item ?? {
+                      ...activeLoadedFile, relativePath: activeLoadedFile.name, source: 'workspace',
+                    });
+                    onMobileClose?.();
                   }}
                   className="rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                 >

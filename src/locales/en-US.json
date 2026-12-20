@@ -174,15 +174,21 @@
   },
   "filePicker": {
     "title": "Select Workspace File or DCC Artifact",
-    "searchPlaceholder": "Search filename, path, or extension (.obj, .fbx, .py, .tsx)…",
+    "searchPlaceholder": "Search by name, path or extension",
     "filterAll": "All ({{count}})",
     "filterDcc": "DCC Outputs",
-    "filterCode": "Source Code",
-    "browseDiskBtn": "Browse Local Disk…",
+    "filterCode": "Workspace",
+    "browseDiskBtn": "Browse",
     "emptyFiles": "No matching files found",
     "attachAction": "Attach",
     "previewAction": "Preview",
-    "escHint": "↑↓ Navigate · Enter Attach to Composer · Esc Close"
+    "escHint": "↑↓ Select · Enter Attach · Esc Close",
+    "searching": "Searching for files…",
+    "searchFailed": "Couldn’t search the workspace. Check your connection and try again.",
+    "retry": "Retry",
+    "attaching": "Attaching file…",
+    "attachFile": "Attach {{name}}",
+    "previewFile": "Preview {{name}}"
   },
   "chat": {
     "compareImage": "Compare",

@@ -174,15 +174,21 @@
   },
   "filePicker": {
     "title": "选择工作区文件或 DCC 产物",
-    "searchPlaceholder": "输入文件名、路径或后缀（如 .obj, .fbx, .py, .tsx）…",
+    "searchPlaceholder": "按文件名、路径或后缀搜索",
     "filterAll": "全部 ({{count}})",
     "filterDcc": "DCC 产物",
-    "filterCode": "工程源码",
-    "browseDiskBtn": "浏览本机磁盘…",
+    "filterCode": "工作区",
+    "browseDiskBtn": "浏览本机",
     "emptyFiles": "未找到匹配的文件",
     "attachAction": "添加引用",
-    "previewAction": "预览源码",
-    "escHint": "↑↓ 导航 · Enter 添加至输入框 · Esc 关闭"
+    "previewAction": "预览",
+    "escHint": "↑↓ 选择 · Enter 添加 · Esc 关闭",
+    "searching": "正在搜索文件…",
+    "searchFailed": "无法搜索工作区，请检查连接后重试。",
+    "retry": "重试",
+    "attaching": "正在添加文件…",
+    "attachFile": "添加 {{name}}",
+    "previewFile": "预览 {{name}}"
   },
   "chat": {
     "compareImage": "右侧对比",
