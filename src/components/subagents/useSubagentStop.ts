@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   cancelSubagentRun, readSubagentRun, type SubagentChildSummary, type SubagentRunReceipt,
@@ -26,55 +26,67 @@ export function useSubagentStop(
   const toast = useWorkbenchStore(s => s.showToast);
   const inFlight = useRef(false);
   const [submitting, setSubmitting] = useState(false);
-  const [pending, setPending] = useState<SubagentChildSummary | null>(null);
-  const awaiting = !!pending && pending.run_id === child?.run_id;
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const [pendingIds, setPendingIds] = useState<string[]>([]);
+  const awaiting = !!child?.run_id && pendingIds.includes(child.run_id);
 
-  const announce = useCallback((target: SubagentChildSummary, receipt: SubagentRunReceipt) => {
+  // The pane is keyed by parent and child. Replacing the displayed run must not
+  // cancel another run's timer or discard a read already in progress.
+  useEffect(() => {
+    const active = timers.current;
+    return () => {
+      for (const timer of active.values()) clearTimeout(timer);
+      active.clear();
+    };
+  }, []);
+
+  const announce = (target: SubagentChildSummary, receipt: SubagentRunReceipt) => {
     const key = messageFor(receipt);
     if (!key) return false;
     toast(t(key, { label: target.label }));
     return true;
-  }, [t, toast]);
+  };
 
-  useEffect(() => {
-    if (!pending) return;
-    let disposed = false;
+  const track = (target: SubagentChildSummary) => {
+    const id = target.run_id;
+    const active = timers.current;
     let attempt = 0;
-    let timer: ReturnType<typeof setTimeout>;
-    const check = async () => {
-      if (disposed || !current()) return;
+    const schedule = () => active.set(id, setTimeout(check, checkDelays[attempt++]));
+    async function check() {
+      if (!active.has(id)) return;
       let receipt: SubagentRunReceipt | undefined;
       try {
-        // The child summary may already point to a follow-up. Read only the original run.
-        receipt = await readSubagentRun(pending, current);
+        if (current()) receipt = await readSubagentRun(target, current);
       } catch {
         // A failed read cannot confirm a stop. Never repeat the mutation.
       }
-      if (disposed || !current()) return;
-      if (!receipt || !announce(pending, receipt)) {
+      if (!active.has(id)) return;
+      if (current() && (!receipt || !announce(target, receipt))) {
         if (attempt < checkDelays.length) {
-          timer = setTimeout(check, checkDelays[attempt++]);
+          schedule();
           return;
         }
         toast(t('subagentControl.unconfirmed'));
       }
-      setPending(null);
+      active.delete(id);
+      setPendingIds([...active.keys()]);
+      if (!current()) return;
       refreshSubagentRoster(parent);
       void reload();
-    };
-    timer = setTimeout(check, checkDelays[attempt++]);
-    return () => { disposed = true; clearTimeout(timer); };
-  }, [pending, current, parent, announce, t, toast, reload]);
+    }
+    schedule();
+    setPendingIds([...active.keys()]);
+  };
 
   const stop = async () => {
-    if (!child?.run_id || !parent || inFlight.current || awaiting) return;
+    if (!child?.run_id || !parent || inFlight.current || timers.current.has(child.run_id)) return;
     inFlight.current = true;
     setSubmitting(true);
     try {
       const receipt = await cancelSubagentRun(child, current);
       if (!current()) return;
       if (!announce(child, receipt)) {
-        setPending(child);
+        track(child);
         toast(t('subagentControl.pending', { label: child.label }));
       }
     } catch {

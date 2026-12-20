@@ -87,6 +87,32 @@ describe('subagent split pane', () => {
     expect(buttons()[0].props['aria-label']).toBe('subagentControl.cancelQueued');
   });
 
+  it('confirms both runs when the first read fails and the follow-up also needs a stop', async () => {
+    const follow = { id: 'a-next', source: 'subagent_followup' };
+    const next = (status: string) => inspect('a', status, follow.id);
+    send.mockResolvedValueOnce(inspect()).mockResolvedValueOnce(receipt('running'))
+      .mockResolvedValueOnce(receipt('cancel_requested')).mockResolvedValueOnce(next('running'))
+      .mockRejectedValueOnce(new Error('temporary read failure'))
+      .mockResolvedValueOnce(receipt('running', follow))
+      .mockResolvedValueOnce(receipt('cancel_requested', follow)).mockResolvedValueOnce(next('cancel_requested'))
+      .mockResolvedValueOnce(receipt('cancelled', follow)).mockResolvedValueOnce(next('cancelled'))
+      .mockResolvedValueOnce(receipt('cancelled', { needs_reconciliation: true }))
+      .mockResolvedValueOnce(next('cancelled'));
+    await act(async () => { ui = create(view('a')); });
+    await act(async () => { await props().onCancel(); });
+    await act(async () => vi.advanceTimersByTimeAsync(350));
+    expect(props().worker.runId).toBe(follow.id);
+    await act(async () => { await props().onCancel(); });
+    await act(async () => vi.advanceTimersByTimeAsync(549));
+    expect(toast.mock.calls.at(-1)).toEqual(['subagentControl.stopped']);
+    // The first run is still due at 300 + 600 ms, independently of the second.
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(toast.mock.calls.at(-1)).toEqual(['subagentControl.uncertain']);
+    expect(send.mock.calls.filter(([, init]) => init.method === 'POST').map(([url]) => url))
+      .toEqual([origin + '/api/v1/runs/a-run/cancel', origin + '/api/v1/runs/a-next/cancel']);
+    expect(send.mock.calls[10][0]).toBe(origin + '/api/v1/runs/a-run');
+  });
+
   it('discards a late poll and a draft after changing tabs', async () => {
     let finish: (reply: Response) => void;
     send.mockResolvedValueOnce(inspect())
