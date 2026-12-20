@@ -465,53 +465,65 @@ pub(crate) fn enrich_detected_agents(
 
 pub fn install(agent_id: &str) -> AgentInstallResult {
     let Some(r) = recipe(agent_id) else {
-        return result(agent_id, ResultData {
-            status: "unsupported",
-            scope: "none",
-            command: None,
-            verified: false,
-            current: false,
-            managed: false,
-            exit: None,
-        });
-    };
-    let Some(_tool) = r.vx_tool else {
-        return result(agent_id, ResultData {
-            status: "official_only",
-            scope: "official",
-            command: None,
-            verified: false,
-            current: false,
-            managed: false,
-            exit: None,
-        });
-    };
-    let vx = match prepare_managed_vx() {
-        Ok(v) => v,
-        Err(status) => {
-            return result(agent_id, ResultData {
-                status,
+        return result(
+            agent_id,
+            ResultData {
+                status: "unsupported",
                 scope: "none",
-                command: r.display_command,
+                command: None,
                 verified: false,
                 current: false,
                 managed: false,
                 exit: None,
-            })
+            },
+        );
+    };
+    let Some(_tool) = r.vx_tool else {
+        return result(
+            agent_id,
+            ResultData {
+                status: "official_only",
+                scope: "official",
+                command: None,
+                verified: false,
+                current: false,
+                managed: false,
+                exit: None,
+            },
+        );
+    };
+    let vx = match prepare_managed_vx() {
+        Ok(v) => v,
+        Err(status) => {
+            return result(
+                agent_id,
+                ResultData {
+                    status,
+                    scope: "none",
+                    command: r.display_command,
+                    verified: false,
+                    current: false,
+                    managed: false,
+                    exit: None,
+                },
+            )
         }
     };
     if agent_id == "codebuddy" {
         let (node_ok, node_code) = run_vx(&vx, &["install", "node@22"]);
         if !node_ok {
-            return result(agent_id, ResultData {
-                status: "dependency_install_failed",
-                scope: "vx_managed",
-                command: r.display_command,
-                verified: false,
-                current: false,
-                managed: false,
-                exit: node_code,
-            });
+            return result(
+                agent_id,
+                ResultData {
+                    status: "dependency_install_failed",
+                    scope: "vx_managed",
+                    command: r.display_command,
+                    verified: false,
+                    current: false,
+                    managed: false,
+                    exit: node_code,
+                },
+            );
         }
     }
     let (success, code) = run_vx(&vx, r.install_args);
@@ -519,21 +531,24 @@ pub fn install(agent_id: &str) -> AgentInstallResult {
     if verified {
         activate_managed_path();
     }
-    result(agent_id, ResultData {
-        status: if success {
-            "completed"
-        } else if code.is_none() {
-            "timed_out_or_failed"
-        } else {
-            "failed"
+    result(
+        agent_id,
+        ResultData {
+            status: if success {
+                "completed"
+            } else if code.is_none() {
+                "timed_out_or_failed"
+            } else {
+                "failed"
+            },
+            scope: "vx_managed",
+            command: r.display_command,
+            verified,
+            current: false,
+            managed: verified,
+            exit: code,
         },
-        scope: "vx_managed",
-        command: r.display_command,
-        verified,
-        current: false,
-        managed: verified,
-        exit: code,
-    })
+    )
 }
 
 struct ResultData {

@@ -757,8 +757,12 @@ mod tests {
             .expect("the test toolchain must provide node");
         let mut request = fixture_request(&fixture, "absolute entrypoint");
         request.profile.command = Some(node.to_string_lossy().into_owned());
-        request.profile.args = vec![fixture.to_string_lossy().into_owned(), "--fixture-arg".into()];
-        let response = run_prompt_blocking(request).expect("absolute ACP entrypoint should complete");
+        request.profile.args = vec![
+            fixture.to_string_lossy().into_owned(),
+            "--fixture-arg".into(),
+        ];
+        let response =
+            run_prompt_blocking(request).expect("absolute ACP entrypoint should complete");
         assert_eq!(response.text, "fixture response");
         assert_eq!(response.session_id.as_deref(), Some("fixture-session"));
     }
