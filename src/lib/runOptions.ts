@@ -41,6 +41,23 @@ export interface RunOptionsInput {
   emulatorPrefs?: EmulatorPrefs;
 }
 
+/** Only a confirmed choice or a default published for this agent may consume a draft. */
+export function resolveDispatchCatalog(
+  catalog: SessionModelCatalog,
+  profileModel?: string | null,
+): SessionModelCatalog | null {
+  const value = catalog.currentModel?.trim();
+  const offers = (model: string) => catalog.models.some(entry => entry.value === model);
+  if (value && offers(value) && (value !== 'default' || catalog.source !== 'default')) {
+    return catalog;
+  }
+  const fallback = profileModel?.trim();
+  if (fallback && fallback !== 'default' && (catalog.source === 'default' || offers(fallback))) {
+    return { ...catalog, currentModel: fallback };
+  }
+  return null;
+}
+
 export function buildRunOptions({
   modelCatalog,
   permissionMode,
@@ -51,7 +68,7 @@ export function buildRunOptions({
   const options: RunOptions = {};
 
   const model = modelCatalog.currentModel?.trim();
-  if (model) options.model = model;
+  if (model && model !== 'default') options.model = model;
 
   const effort = modelCatalog.currentEffort?.trim();
   if (effort) options.effort = effort;

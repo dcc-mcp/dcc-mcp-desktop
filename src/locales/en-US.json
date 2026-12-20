@@ -313,6 +313,9 @@
     "startFreshTooltip": "Start Fresh — reset engine context while keeping history (Ctrl+Shift+K)",
     "startFreshDivider": "Fresh context · earlier messages stay visible above",
     "failure": {
+      "notReady": "This conversation is not ready. Reopen it before sending.",
+      "inputRejectedTitle": "Message not accepted",
+      "inputRejectedHint": "Check the model and attachments before sending again. Technical details may identify the rejected field.",
       "retryBtn": "Retry",
       "detailsToggle": "Technical details",
       "reconciliationTitle": "Previous turn was interrupted before finishing",
@@ -338,6 +341,9 @@
     "memory": "Memory"
   },
   "composer": {
+    "modelPending": "Wait for the model change to finish.",
+    "modelChangeFailed": "Could not change the model. Check the selection before sending.",
+    "modelUnavailable": "No confirmed model. Choose a model before sending. Your draft is saved.",
     "chatUnsupported": "This assistant does not support chat. Select an assistant that supports conversations.",
     "send": "Send",
     "newline": "New line",

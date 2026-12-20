@@ -72,31 +72,31 @@
     {
       "name": "dcc-cua",
       "repository": "dcc-mcp/dcc-cua",
-      "releaseTag": "v1.29.0",
+      "releaseTag": "v1.32.0",
       "targets": {
         "x86_64-pc-windows-msvc": {
-          "asset": "dcc-cua-1.29.0-x86_64-pc-windows-msvc.zip",
-          "archiveSha256": "68d9aff444ca1d739aba1067108e1831b10e420bc796ad29705a55a991d62d76",
+          "asset": "dcc-cua-1.32.0-x86_64-pc-windows-msvc.zip",
+          "archiveSha256": "7de9d98c59e4c179927cf7c1f85062bbc53bee613d746c9a6ceff72b37c166a7",
           "archiveMember": "dcc-cua.exe",
-          "sha256": "3dce95b07d4154ef5904b92b1561a9c8ebd3cea44870ec3ce4e9639e685ae9eb"
+          "sha256": "a8f95cc855147671422843f9e658590cae9cce204a1b079f9bef05839693e55b"
         },
         "aarch64-apple-darwin": {
-          "asset": "dcc-cua-1.29.0-aarch64-apple-darwin.tar.gz",
-          "archiveSha256": "d76740cbac6f5e54493d19e4cde0c4972528f4dac8623d8d7d8b29103aece9b6",
+          "asset": "dcc-cua-1.32.0-aarch64-apple-darwin.tar.gz",
+          "archiveSha256": "c73a74cac6267526a0819a476cf196f29b89e3b2865294f1a15daeebe4d843f7",
           "archiveMember": "dcc-cua",
-          "sha256": "96d94505eb29e3aaf24475ed748efde17feeee9571f43ea19e7c575007f809ff"
+          "sha256": "45b486095697dc39041fba9aa79540c53d8249fdc364eea6ecf85c7571261245"
         },
         "x86_64-apple-darwin": {
-          "asset": "dcc-cua-1.29.0-x86_64-apple-darwin.tar.gz",
-          "archiveSha256": "f652666a85f6e411a84a46c76f3121c25b115910893e072bacba5b631f8f3d08",
+          "asset": "dcc-cua-1.32.0-x86_64-apple-darwin.tar.gz",
+          "archiveSha256": "a06b867cfc9a745c70c813cea63a19de3b518f7a065704054e42c2acebf30f65",
           "archiveMember": "dcc-cua",
-          "sha256": "419fa5a4316a72b8e483ef9acfdc0286e307b5e901ac7005786cec887fddb143"
+          "sha256": "8c2882b78081a97f866d193b241fa52b8f564d195c7e285b95615a7c800ad13d"
         },
         "x86_64-unknown-linux-gnu": {
-          "asset": "dcc-cua-1.29.0-x86_64-unknown-linux-gnu.tar.gz",
-          "archiveSha256": "cba03034f561f5d879a9b6a8db780c127398fa630dbde0231bd60d4c6317f1be",
+          "asset": "dcc-cua-1.32.0-x86_64-unknown-linux-gnu.tar.gz",
+          "archiveSha256": "32a993a1e828a1b181845c2d7739adcd923e12d49947a7a91b0dc0e4b490af2b",
           "archiveMember": "dcc-cua",
-          "sha256": "8ae2e2ebdc39d654dfc135a2e4cb0a31e91a543c25ed98cf4914c622a094ee84"
+          "sha256": "7edb11d15f93f7fe00a8664b01abb0de14dbf636fb15833784a4f0aff4d46e8c"
         }
       }
     }

@@ -96,7 +96,8 @@ import { isLiveCallActive } from '@dcc-mcp/live-call/types';
 import { userFacingGoals } from '../../lib/autonomy';
 import { isDraftThreadId } from '../../lib/threadLifecycle';
 import { AudioLines, Crosshair, GitPullRequest, Globe, History, PhoneCall } from 'lucide-react';
-import { extractComposerHyperlinks } from '../../lib/markdownLinks';
+import { extractStandaloneComposerHyperlink } from '../../lib/markdownLinks';
+import { readNativeClipboardFiles } from '../../api/clipboardClient';
 
 /**
  * Skin and font presets.
@@ -243,8 +244,6 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     pendingSkillIds,
     queuedPrompts,
     setRailView,
-    setCustomizeSection,
-    selectAgent,
     createNewThread,
     setGoalsPanelOpen,
     runAutonomyTask,
@@ -257,6 +256,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     setFilePickerOpen,
     attachWorkspaceFile,
     attachNativeFileList,
+    attachNativeFilePaths,
     removePendingFile,
     removePendingImage,
     removePendingFeedRef,
@@ -267,8 +267,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     selectModelOption,
     selectEffortOption,
     selectTierOption,
-    switchAgentBackend,
     openBrowserTab,
+    openMagpieTab,
     openDccLiveViewportTab,
     openDccSetupDrawer,
     setPermissionMode,
@@ -319,6 +319,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   const [modelSearchQuery, setModelSearchQuery] = useState('');
   const [queueCollapsed, setQueueCollapsed] = useState(false);
   const [acIndex, setAcIndex] = useState(0);
+  const [composerFocused, setComposerFocused] = useState(false);
 
   const rootContainerRef = useRef<HTMLDivElement | null>(null);
   const plusBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -408,10 +409,11 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     [queuedPrompts, activeThread?.id],
   );
   const isRunning = Boolean(activeThread?.running);
-  const detectedComposerLinks = useMemo(
-    () => extractComposerHyperlinks(composerText, 3),
+  const standaloneComposerLink = useMemo(
+    () => extractStandaloneComposerHyperlink(composerText),
     [composerText],
   );
+  const showFriendlyComposerLink = Boolean(standaloneComposerLink && !composerFocused);
 
   // Keep the main chat timeline & sidebar synced whenever a live voice reply finishes.
   useEffect(() => {
@@ -1097,13 +1099,67 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   };
 
   const handlePaste = (ev: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const files = ev.clipboardData?.files;
-    if (files && files.length > 0) {
-      const hasImage = Array.from(files).some((f) => f.type.startsWith('image/'));
-      if (hasImage) {
-        ev.preventDefault();
-        void attachNativeFileList(files);
-      }
+    const clipboard = ev.clipboardData;
+    if (!clipboard) return;
+    const files = Array.from(clipboard.files ?? []);
+    const itemFiles = Array.from(clipboard.items ?? [])
+      .filter((item) => item.kind === 'file')
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file));
+    const fileList = [...files, ...itemFiles].filter(
+      (file, index, all) =>
+        all.findIndex(
+          (candidate) =>
+            candidate.name === file.name &&
+            candidate.size === file.size &&
+            candidate.type === file.type &&
+            candidate.lastModified === file.lastModified,
+        ) === index,
+    );
+    const clipboardText = clipboard.getData('text/plain');
+    const insertText = (text: string) => {
+      if (!text) return;
+      dictation.cancel();
+      const textarea = textareaRef.current;
+      const current = useWorkbenchStore.getState().composerText;
+      const start = textarea?.selectionStart ?? current.length;
+      const end = textarea?.selectionEnd ?? start;
+      const next = `${current.slice(0, start)}${text}${current.slice(end)}`;
+      setComposerText(next);
+      window.requestAnimationFrame(() => {
+        const nextTextarea = textareaRef.current;
+        if (!nextTextarea) return;
+        const caret = start + text.length;
+        nextTextarea.setSelectionRange(caret, caret);
+        nextTextarea.focus({ preventScroll: true });
+      });
+    };
+
+    if (fileList.length > 0) {
+      ev.preventDefault();
+      if (clipboardText) insertText(clipboardText);
+      void attachNativeFileList(fileList);
+      return;
+    }
+
+    // WebView2 can receive a real paste event while omitting CF_HDROP from the
+    // DOM DataTransfer object. Query the native clipboard only during this
+    // explicit paste, then manually insert text so ordinary paste semantics
+    // remain intact while the native result is pending.
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      ev.preventDefault();
+      void readNativeClipboardFiles().then((nativeResult) => {
+        if (nativeResult.files.length > 0) {
+          if (clipboardText) insertText(clipboardText);
+          void attachNativeFilePaths(nativeResult.files);
+          if (nativeResult.rejected.length > 0) showToast(nativeResult.rejected.join('；'));
+          return;
+        }
+        if (nativeResult.rejected.length > 0 && clipboardText.length === 0) {
+          showToast(nativeResult.rejected.join('；'));
+        }
+        insertText(clipboardText);
+      });
     }
   };
 
@@ -1211,6 +1267,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   }, [embedded, livePhase, toggleLiveCall, toggleLiveMute]);
 
   const activeBackend = runtimeConfig?.backend || 'claude-code';
+  const resolvedCurrentModelLabel =
+    modelCatalog.source === 'default' && modelCatalog.currentModel === 'default'
+      ? activeBackend === 'codex'
+        ? 'Auto (Codex)'
+        : activeBackend === 'claude-code'
+          ? 'Auto (Claude Code)'
+          : 'Auto (Runtime unavailable)'
+      : (currentModelObj?.label || modelCatalog.currentModel).replace(
+          /\s*\(Default Alias\)/i,
+          '',
+        );
   const groupedModels = useMemo(() => {
     const q = modelSearchQuery.trim().toLowerCase();
     const base = !q
@@ -1830,7 +1897,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
           })()}
 
           {(Boolean(composerVoiceMeta) ||
-            detectedComposerLinks.length > 0 ||
+            showFriendlyComposerLink ||
             pendingImages.length > 0 ||
             pendingFeedRefs.length > 0 ||
             pendingThreadRefs.length > 0 ||
@@ -2064,23 +2131,47 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                 </div>
               ))}
 
-              {detectedComposerLinks.map((lnk) => (
-                <button
-                  key={lnk.url}
-                  type="button"
+              {showFriendlyComposerLink && standaloneComposerLink && (
+                <div
                   data-testid="composer-detected-link"
-                  onClick={() => openBrowserTab(lnk.url, lnk.label)}
-                  title={`${lnk.url}\n点击在右侧内置容器中打开`}
-                  className="inline-flex h-[26px] max-w-[260px] items-center gap-1.5 rounded-full border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 text-[11.5px] font-medium text-[var(--dcc-link)] transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
+                  className="inline-flex h-[28px] max-w-[360px] items-center gap-1.5 rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] pl-2 pr-1.5 text-[11.5px] text-[var(--dcc-text)]"
                 >
-                  {lnk.kind === 'github-pr' || lnk.kind === 'github-issue' ? (
-                    <GitPullRequest size={11.5} className="shrink-0 text-[var(--dcc-pr-ready-fg)]" />
-                  ) : (
-                    <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
-                  )}
-                  <span className="min-w-0 truncate">{lnk.label}</span>
-                </button>
-              ))}
+                  <button
+                    type="button"
+                    onClick={() => openBrowserTab(standaloneComposerLink.url, standaloneComposerLink.label)}
+                    title={`${standaloneComposerLink.url}\n点击在右侧内置容器中打开`}
+                    className="flex min-w-0 items-center gap-1.5 text-left text-[var(--dcc-link)] hover:underline"
+                  >
+                    {standaloneComposerLink.kind === 'github-pr' || standaloneComposerLink.kind === 'github-issue' ? (
+                      <GitPullRequest size={11.5} className="shrink-0 text-[var(--dcc-pr-ready-fg)]" />
+                    ) : (
+                      <Globe size={11.5} className="shrink-0 text-[var(--dcc-muted)]" />
+                    )}
+                    <span className="min-w-0 truncate font-medium">{standaloneComposerLink.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="编辑链接"
+                    title="编辑链接"
+                    onClick={() => {
+                      setComposerFocused(true);
+                      window.requestAnimationFrame(() => textareaRef.current?.focus({ preventScroll: true }));
+                    }}
+                    className="shrink-0 rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  >
+                    <Pencil size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="移除链接"
+                    title="移除链接"
+                    onClick={() => setComposerText('')}
+                    className="shrink-0 rounded p-1 text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -2098,12 +2189,23 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
               dictation.cancel();
               setComposerText(ev.target.value);
             }}
+            onFocus={() => setComposerFocused(true)}
+            onBlur={() => {
+              window.setTimeout(() => {
+                if (document.activeElement !== textareaRef.current) setComposerFocused(false);
+              }, 0);
+            }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             placeholder={chatUnsupported ? undefined : `发消息，输入 @ 引用文件或跨端会话…`}
             style={{ fontWeight: 'var(--dcc-chat-weight, 400)' }}
-            className="max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0"
+            className={`${showFriendlyComposerLink ? 'sr-only' : ''} max-h-[180px] min-h-[26px] w-full resize-none overflow-y-hidden border-0 bg-transparent px-0 py-0.5 text-[14px] leading-[1.6] text-[var(--dcc-text)] outline-none ring-0 placeholder:text-[var(--dcc-muted)] focus:border-0 focus:outline-none focus:ring-0`}
           />
+          {dictation.error && !voiceListening && (
+            <p role="status" className="mt-1 text-[11px] leading-[1.45] text-[var(--dcc-failed)]">
+              {dictation.error}。可在设置 → 语音中选择 Web Speech 或配置本地语音运行时。
+            </p>
+          )}
 
           <input
             ref={imageInputRef}
@@ -2639,11 +2741,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                           a.id === (activeThread?.agentId || activeAgentId) &&
                           (a.tags || []).includes('custom-runtime'),
                       );
-                      if (customActive) return customActive.name || customActive.id;
-                      return (currentModelObj?.label || modelCatalog.currentModel).replace(
-                        /\s*\(Default Alias\)/i,
-                        '',
-                      );
+                      return customActive?.name || customActive?.id || resolvedCurrentModelLabel;
                     })()}
                   </span>
                   <ChevronDown size={11.5} className="shrink-0 opacity-70" />
@@ -2659,117 +2757,17 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                   estimatedHeight={340}
                   className="dcc-composer-popover w-[min(312px,calc(100vw-16px))] overflow-y-auto rounded-[13px] border border-[var(--dcc-border-strong)] bg-[var(--dcc-popover)] p-2 text-[12px]"
                 >
-                    {/* Inline Personal Agent Backend Switcher (`Claude Code` vs `Codex`) */}
-                    <div className="mb-1.5 flex items-center justify-between gap-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-0.5">
-                      {(
-                        [
-                          { id: 'claude-code' as const, label: 'Claude Code' },
-                          { id: 'codex' as const, label: 'Codex' },
-                        ] as const
-                      ).map((bk) => {
-                        const active = activeBackend === bk.id;
-                        return (
-                          <button
-                            key={bk.id}
-                            type="button"
-                            onClick={() => {
-                              setModelSearchQuery('');
-                              void switchAgentBackend(bk.id);
-                            }}
-                            className={`flex flex-1 items-center justify-center gap-1.5 rounded-[7px] py-1 text-center text-[11.5px] transition-colors ${
-                              active
-                                ? 'bg-[var(--dcc-card)] font-semibold text-[var(--dcc-text)] shadow-sm'
-                                : 'text-[var(--dcc-muted)] hover:text-[var(--dcc-text)]'
-                            }`}
-                          >
-                            <ModelProviderLogo modelId={bk.id} size={12.5} />
-                            <span>{bk.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Direct Main-Chat Custom Runtimes (Reuse Local CLI Subscriptions & Private Token Pools) */}
-                    {(() => {
-                      const customChatRuntimes = cuemeshAgents.filter(
-                        (a) =>
-                          a.can_chat !== false &&
-                          ((a.tags || []).includes('custom-runtime') ||
-                            a.provider === 'custom-model-api' ||
-                            a.provider === 'codex-app-server' ||
-                            a.provider === 'acp-cli'),
-                      );
-                      const currentChatAgentId = activeThread?.agentId || activeAgentId;
-                      return (
-                        <div
-                          data-testid="composer-custom-runtimes-section"
-                          className="mb-1.5 space-y-1 rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] p-1.5"
-                        >
-                          <div className="flex items-center justify-between px-1 text-[10px] font-medium text-[var(--dcc-muted)]">
-                            <span>自定义 Runtime · 直聊 / 复用订阅</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setModelPopoverOpen(false);
-                                setCustomizeSection('runtimes');
-                                setRailView('settings');
-                              }}
-                              className="text-[var(--dcc-running)] hover:underline"
-                            >
-                              + 配置
-                            </button>
-                          </div>
-                          {customChatRuntimes.length === 0 ? (
-                            <div className="px-1 py-0.5 text-[10.5px] text-[var(--dcc-muted)]">
-                              在设置中注册本地 CLI / 私有网关后可直接在此切换直聊
-                            </div>
-                          ) : (
-                            <div className="max-h-[104px] space-y-0.5 overflow-y-auto">
-                              {customChatRuntimes.map((rt) => {
-                                const isCurrent = currentChatAgentId === rt.id;
-                                const subTag = (rt.tags || []).find((tg) => tg.startsWith('sub:'));
-                                const authTag = (rt.tags || []).find((tg) => tg.startsWith('auth:'));
-                                const badge = subTag
-                                  ? subTag.slice(4)
-                                  : authTag === 'auth:inherit_session'
-                                    ? '订阅复用'
-                                    : authTag === 'auth:oauth_local'
-                                      ? '本地 OAuth'
-                                      : '私有 Runtime';
-                                return (
-                                  <button
-                                    key={rt.id}
-                                    type="button"
-                                    data-testid={`composer-runtime-opt-${rt.id}`}
-                                    onClick={() => {
-                                      setModelPopoverOpen(false);
-                                      void selectAgent(rt.id);
-                                      void createNewThread(rt.id);
-                                      showToast(`已切换主对话运行时：${rt.name || rt.id} (${badge})`);
-                                    }}
-                                    className={`flex w-full items-center justify-between gap-2 rounded-[7px] px-2 py-1 text-left transition-colors ${
-                                      isCurrent
-                                        ? 'bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                                        : 'text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-                                    }`}
-                                  >
-                                    <span className="flex min-w-0 items-center gap-1.5">
-                                      <Cpu size={12} className="shrink-0 text-[var(--dcc-running)]" />
-                                      <span className="truncate text-[11.5px]">
-                                        {rt.name || rt.id}
-                                      </span>
-                                    </span>
-                                    <span className="shrink-0 rounded bg-[var(--dcc-card)] px-1.5 py-0.5 font-mono-tabular text-[9.5px] text-[var(--dcc-connected)]">
-                                      {badge}
-                                    </span>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setModelPopoverOpen(false);
+                        openMagpieTab();
+                      }}
+                      className="mb-1.5 flex w-full items-center justify-between rounded-[9px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
+                    >
+                      <span>打开 Magpie 工作页</span>
+                      <span className="font-mono-tabular text-[10px] text-[var(--dcc-muted)]">内嵌 WebView2</span>
+                    </button>
 
                     <div className="mb-1.5 px-0.5">
                       <div className="relative">

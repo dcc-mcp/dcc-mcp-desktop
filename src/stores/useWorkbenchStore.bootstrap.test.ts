@@ -1,3 +1,4 @@
+import { publishedCatalog } from './modelCatalog.fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
 import { getEcosystemStatus, invokeNativeListBotBindings, scanLocalAgents } from '../api/workbenchCommands';
@@ -105,6 +106,57 @@ describe('bootstrap with a different active assistant', () => {
     expect(useWorkbenchStore.getState().threads.find(thread => thread.id === session.id)).toMatchObject({ historyLoaded: false, turns: [] });
     expect(useWorkbenchStore.getState().modelCatalog).toBe(catalog);
     expect(cuemeshClient.listSessionApprovals).toHaveBeenCalledWith(session.id);
+  });
+
+  it('refreshes the saved conversation catalog after the configured backend is restored', async () => {
+    const agent = 'voxy-lead';
+    const active = 'saved-work';
+    localStorage.setItem(WORKBENCH_PREFS, JSON.stringify({ leadAgentId: agent, activeAgentId: agent }));
+    vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Offline fixture'); }));
+    vi.mocked(cuemeshClient.listAgents).mockResolvedValue([{ ...agents[0], id: agent }]);
+    vi.mocked(cuemeshClient.listSessions).mockResolvedValue([{ ...session, id: active, agent_id: agent }]);
+    vi.mocked(cuemeshClient.discoverModelCatalog).mockImplementation(async (_, sessionId) => ({
+      ...catalog, currentModel: sessionId === active ? 'saved-model' : 'personal-model',
+    }));
+    useWorkbenchStore.setState({
+      runtimeConfig: {
+        backend: 'claude-code', agentName: 'Team', cuemeshUrl: '', dccMcpGatewayUrl: '',
+        customDccEndpoints: [], independentMcpServers: [], autoScanLocalPorts: false,
+      },
+    });
+
+    await useWorkbenchStore.getState().bootstrapEcosystem();
+    expect(useWorkbenchStore.getState().activeThreadId).toBe(active);
+    expect(cuemeshClient.discoverModelCatalog).toHaveBeenLastCalledWith(agent, active, 'claude-code');
+    expect(useWorkbenchStore.getState().modelCatalog.currentModel).toBe('saved-model');
+  });
+
+  it('does not expose the previous agent model while opening another assistant', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Offline fixture'); }));
+    useWorkbenchStore.setState({
+      activeAgentId: 'lead', activeThreadId: 'previous', modelCatalog: publishedCatalog('lead-model'),
+      composerText: 'lead draft', draftsByThreadId: { [session.id]: 'other draft' },
+      threads: [{
+        id: session.id, cuemeshSessionId: session.id, agentId: 'other', title: 'Work',
+        turns: [], running: false, eventCursor: -1, updatedAt: session.updated_at,
+      }, {
+        id: 'previous', cuemeshSessionId: 'previous', agentId: 'lead', title: 'Lead',
+        turns: [], running: false, eventCursor: -1, updatedAt: session.updated_at,
+      }],
+      refreshAutomations: vi.fn().mockResolvedValue(undefined),
+    });
+    vi.mocked(cuemeshClient.discoverModelCatalog).mockImplementation(async agent => publishedCatalog(agent + '-model'));
+    const opening = useWorkbenchStore.getState().selectAgent('other');
+    const pendingModel = useWorkbenchStore.getState().modelCatalog.currentModel;
+    await opening;
+    expect.soft(pendingModel).toBe('');
+    expect.soft(useWorkbenchStore.getState().composerText).toBe('other draft');
+    expect.soft(useWorkbenchStore.getState().draftsByThreadId.previous).toBe('lead draft');
+    expect(useWorkbenchStore.getState().modelCatalog.currentModel).toBe('other-model');
+    await useWorkbenchStore.getState().selectAgent('lead');
+    expect(useWorkbenchStore.getState().composerText).toBe('lead draft');
+    expect(useWorkbenchStore.getState().modelCatalog.currentModel).toBe('lead-model');
+    expect(useWorkbenchStore.getState().draftsByThreadId[session.id]).toBe('other draft');
   });
 
   it('preserves a newer catalog when discovery completes late', async () => {

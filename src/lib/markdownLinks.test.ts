@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { RichMarkdown } from '../components/RichMarkdown';
 import {
   extractComposerHyperlinks,
+  extractStandaloneComposerHyperlink,
   normalizeBareUrlsForMarkdown,
   sanitizeHyperlinkHref,
   splitBareUrlTrailingPunctuation,
@@ -89,5 +90,23 @@ describe('markdownLinks CJK boundary & RichMarkdown hyperlink rendering', () => 
         kind: 'web',
       },
     ]);
+  });
+
+  it('only creates a friendly composer preview for a standalone URL', () => {
+    expect(
+      extractStandaloneComposerHyperlink('https://github.com/dcc-mcp/dcc-mcp-desktop/pull/87'),
+    ).toMatchObject({ label: 'dcc-mcp-desktop #87', kind: 'github-pr' });
+    expect(extractStandaloneComposerHyperlink('Review https://example.com/docs')).toBeNull();
+    expect(
+      extractStandaloneComposerHyperlink('https://example.com/a https://example.com/b'),
+    ).toBeNull();
+  });
+
+  it('keeps authored repeated URLs and code examples intact', () => {
+    const content =
+      '[PR](https://github.com/dcc-mcp/dcc-mcp-desktop/pull/87) and https://github.com/dcc-mcp/dcc-mcp-desktop/pull/87\n\n```text\nhttps://github.com/dcc-mcp/dcc-mcp-desktop/pull/87\n```';
+    const html = renderToStaticMarkup(createElement(RichMarkdown, { content }));
+    expect((html.match(/href="https:\/\/github\.com\/dcc-mcp\/dcc-mcp-desktop\/pull\/87"/g) ?? [])).toHaveLength(2);
+    expect(html).toContain('https://github.com/dcc-mcp/dcc-mcp-desktop/pull/87');
   });
 });

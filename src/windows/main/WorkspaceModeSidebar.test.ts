@@ -250,6 +250,34 @@ describe('Muse personal navigation', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('keeps the pin action independent of selection and preserves the voice badge on a pinned chat', () => {
+    const voice = thread('voice', 0, { hasVoice: true, pinned: true });
+    useWorkbenchStore.setState({
+      threads: [thread(personalId), thread('selected'), voice], activeThreadId: 'selected',
+    });
+    mount();
+    const [pinned, current] = history();
+    expect(pinned.props['aria-current']).toBeUndefined();
+    expect(current.props['aria-current']).toBe('page');
+    const status = pinned.findByType('svg');
+    expect(status.props.role).toBe('img');
+    const voiceLabel = status.props['aria-label'];
+    expect(voiceLabel).toBeTruthy();
+    const pin = pinned.parent!.findByProps({ 'data-testid': 'muse-history-pin' });
+    expect(pin.parent).toBe(pinned.parent);
+    expect(pin.props['aria-label']).toContain(voice.title);
+    act(() => { pin.props.onClick(); });
+    expect(useWorkbenchStore.getState().togglePinThread).toHaveBeenCalledWith('voice');
+    expect(useWorkbenchStore.getState().selectThread).not.toHaveBeenCalled();
+    act(() => useWorkbenchStore.setState({ threads: [thread(personalId), { ...voice, hasVoice: false }] }));
+    const pinnedStatus = history()[0].findByType('svg');
+    expect(pinnedStatus.props['aria-label']).toBeTruthy();
+    expect(pinnedStatus.props['aria-label']).not.toBe(voiceLabel);
+    act(() => { history()[0].props.onClick(); });
+    expect(useWorkbenchStore.getState().selectThread).toHaveBeenCalledWith('voice');
+    expect(useWorkbenchStore.getState().togglePinThread).toHaveBeenCalledOnce();
+  });
+
   it('preserves keyboard access to More, pinning, prefetch and thread actions', () => {
     useWorkbenchStore.setState({ threads: [thread(personalId), thread('side')] });
     mount();

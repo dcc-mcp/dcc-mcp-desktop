@@ -1,3 +1,4 @@
+import { publishedCatalog } from './modelCatalog.fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../api/cuemeshClient';
 import { discoverLiveDccs } from '../api/workbenchCommands';
@@ -27,6 +28,7 @@ const discover = vi.mocked(discoverLiveDccs);
 function setThread(id = 'work', running = false) {
   useWorkbenchStore.setState({
     activeThreadId: id, activeAgentId: 'voxy-lead', autoFollowDccViewport: false,
+    modelCatalog: publishedCatalog(),
     threads: [{ id, cuemeshSessionId: id, title: 'Test', agentId: 'voxy-lead',
       turns: [], running, eventCursor: 0, updatedAt: '' }],
   });

@@ -147,9 +147,6 @@
 }
 
 @container buddy-composer (max-width: 560px) {
-  .dcc-composer-actions :is(.dcc-steer, .dcc-send) > span {
-    display: none;
-  }
   .dcc-composer .dcc-composer-box {
     padding: 8px;
   }
@@ -164,6 +161,20 @@
     max-width: 100%;
     overflow: auto;
     bottom: calc(100% + 8px);
+  }
+  .dcc-composer-toolbar > div:first-child > div > button {
+    padding-inline: 4px;
+  }
+}
+
+/* The toolbar's content box can be narrow even on a wide split desktop.
+   Keep the model and effort targets in place when folding secondary actions. */
+@container (max-width: 544px) {
+  .dcc-composer-actions {
+    position: relative;
+  }
+  .dcc-composer-actions :is(.dcc-steer, .dcc-send) > span {
+    display: none;
   }
   .dcc-composer-actions .dcc-composer-more {
     display: grid;
@@ -187,9 +198,6 @@
     width: 30px;
     padding-inline: 0;
     justify-content: center;
-  }
-  .dcc-composer-toolbar > div:first-child > div > button {
-    padding-inline: 4px;
   }
 }
 @container buddy-composer (max-width: 348px) {
