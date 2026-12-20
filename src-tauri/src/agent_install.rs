@@ -242,6 +242,25 @@ fn existing_managed_vx() -> Option<ManagedVx> {
     })
 }
 
+pub(crate) fn activate_managed_path() {
+    let Some(vx) = existing_managed_vx() else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|value| std::env::split_paths(&value).collect())
+        .unwrap_or_default();
+    for directory in [vx.root, vx.home.join("shims")] {
+        if !paths.iter().any(|item| item == &directory) {
+            paths.push(directory);
+        }
+    }
+    if let Ok(joined) = std::env::join_paths(paths) {
+        unsafe {
+            std::env::set_var("PATH", joined);
+        }
+    }
+}
+
 fn prepare_managed_vx() -> Result<ManagedVx, &'static str> {
     if let Some(vx) = existing_managed_vx() {
         return Ok(vx);
@@ -486,6 +505,9 @@ pub fn install(agent_id: &str) -> AgentInstallResult {
     };
     let (success, code) = run_vx(&vx, r.install_args);
     let verified = success && managed_tool_available(&vx, r) && managed_tool_path(&vx, r).is_some();
+    if verified {
+        activate_managed_path();
+    }
     result(
         agent_id,
         if success {

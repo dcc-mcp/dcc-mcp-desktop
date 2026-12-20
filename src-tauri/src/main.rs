@@ -289,7 +289,10 @@ fn start_buddy_in_background<R: tauri::Runtime>(
 fn start_cuemesh_in_background<R: tauri::Runtime>(
     manager: Arc<cuemesh_host::CueMeshHostManager<R>>,
 ) -> tauri::async_runtime::JoinHandle<Result<cuemesh_host::CueMeshHostStatus, String>> {
-    tauri::async_runtime::spawn(async move { manager.initial_status().await })
+    tauri::async_runtime::spawn(async move {
+        agent_install::activate_managed_path();
+        manager.initial_status().await
+    })
 }
 
 #[cfg(windows)]
