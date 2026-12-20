@@ -118,15 +118,25 @@ export async function verifyMagpieFiles(releaseDir, extractedAppDir) {
   return { ...release, status: 'file-match', extractedFiles: 'verified' };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1]) {
+  let invokedAsEntry = false;
   try {
-    if (process.argv.length !== 4) throw new Error('Expected two arguments');
-    const report = process.argv[2] === '--release-only'
-      ? await verifyMagpieRelease(process.argv[3])
-      : await verifyMagpieFiles(process.argv[2], process.argv[3]);
-    console.log(JSON.stringify(report));
+    invokedAsEntry = await realpath(resolve(process.argv[1])) ===
+      await realpath(fileURLToPath(import.meta.url));
   } catch {
-    console.error('Magpie file check failed. Supply original signed release inputs and independently extracted app files.');
+    console.error('Magpie file check failed. Unable to resolve the CLI entry path.');
     process.exitCode = 1;
+  }
+  if (invokedAsEntry) {
+    try {
+      if (process.argv.length !== 4) throw new Error('Expected two arguments');
+      const report = process.argv[2] === '--release-only'
+        ? await verifyMagpieRelease(process.argv[3])
+        : await verifyMagpieFiles(process.argv[2], process.argv[3]);
+      console.log(JSON.stringify(report));
+    } catch {
+      console.error('Magpie file check failed. Supply original signed release inputs and independently extracted app files.');
+      process.exitCode = 1;
+    }
   }
 }

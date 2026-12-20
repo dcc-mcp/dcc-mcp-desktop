@@ -138,6 +138,10 @@ test('accepts an alias through a directory ancestor but rejects a directory link
   await symlink(f.source, linkedSource, process.platform === 'win32' ? 'junction' : 'dir');
   t.after(() => rm(linkedSource, { recursive: true, force: true }));
   await assert.rejects(f.release(linkedSource), /directory link/);
+
+  await rm(f.installed, { recursive: true, force: true });
+  await symlink(f.source, f.installed, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(f.check(f.source, f.app), /directory link/);
 });
 
 test('CLI accepts a canonicalized directory alias', async t => {
@@ -150,8 +154,13 @@ test('CLI accepts a canonicalized directory alias', async t => {
     throw error;
   }
   t.after(() => rm(aliasRoot, { recursive: true, force: true }));
-  const { stdout } = await run(process.execPath, [join(f.root, 'scripts/ci/verify-magpie-files.mjs'), '--release-only', join(aliasRoot, basename(f.source))]);
+  const aliasedScript = join(aliasRoot, 'scripts/ci/verify-magpie-files.mjs');
+  const { stdout } = await run(process.execPath, [aliasedScript, '--release-only', join(aliasRoot, basename(f.source))]);
   assert.equal(JSON.parse(stdout).status, 'release-only');
+  await assert.rejects(
+    run(process.execPath, [aliasedScript, '--release-only']),
+    error => error.code === 1 && error.stderr.includes('Magpie file check failed'),
+  );
 });
 
 for (const [name, adjust] of [
