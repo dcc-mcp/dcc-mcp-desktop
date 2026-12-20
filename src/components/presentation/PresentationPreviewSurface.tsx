@@ -240,11 +240,11 @@ export function PresentationPreviewSurface({
           onDoubleClick={() => setPresenting(false)}
         >
           <button type="button" onClick={() => setPresenting(false)} className="absolute right-5 top-5 grid h-9 w-9 place-items-center rounded-full bg-white/10 text-white" title="退出演示" aria-label="退出演示"><X size={17} /></button>
-          <button type="button" onClick={() => setSelected((index) => Math.max(0, index - 1))} className="absolute left-5 top-1/2 h-12 w-12 -translate-y-1/2 rounded-full bg-white/10 text-2xl text-white" aria-label="上一页">‹</button>
+          <button type="button" onClick={() => setSelected((index) => Math.max(0, index - 1))} onDoubleClick={(event) => event.stopPropagation()} className="absolute left-5 top-1/2 h-12 w-12 -translate-y-1/2 rounded-full bg-white/10 text-2xl text-white" aria-label="上一页">‹</button>
           <div className="w-[min(90vw,1400px)]" onDoubleClick={(event) => { event.stopPropagation(); setPresenting(false); }}>
             <SlideCanvas deck={deck} slide={current} editing={false} onChange={() => undefined} onDoubleClick={() => setPresenting(false)} />
           </div>
-          <button type="button" onClick={() => setSelected((index) => Math.min(slides.length - 1, index + 1))} className="absolute right-5 top-1/2 h-12 w-12 -translate-y-1/2 rounded-full bg-white/10 text-2xl text-white" aria-label="下一页">›</button>
+          <button type="button" onClick={() => setSelected((index) => Math.min(slides.length - 1, index + 1))} onDoubleClick={(event) => event.stopPropagation()} className="absolute right-5 top-1/2 h-12 w-12 -translate-y-1/2 rounded-full bg-white/10 text-2xl text-white" aria-label="下一页">›</button>
           <div className="absolute bottom-4 font-mono-tabular text-[11px] text-white/70">{safeIndex + 1} / {slides.length} · 双击画面或按 Esc 退出演示</div>
         </div>
       )}
