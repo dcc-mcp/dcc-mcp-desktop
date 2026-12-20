@@ -299,10 +299,6 @@ function appendUserTranscriptTurn(text: string) {
   if (!clean) return;
   useLiveCallStore.setState((state) => {
     const prev = state.transcriptTurns;
-    const last = prev[prev.length - 1];
-    if (last && last.role === 'user' && last.text === clean) {
-      return state;
-    }
     const next = [
       ...prev.map((t) => (t.streaming ? { ...t, streaming: false } : t)),
       { id: makeTurnId('u'), role: 'user' as const, text: clean, timestamp: Date.now() },
@@ -538,54 +534,68 @@ function createLiveTurns(callId: string, connection?: LiveCallConnection | strin
 // Each dial owns its preview and replay history. Silence cannot commit a caption.
 function createLiveInput() {
   let preview = '';
+  let previewItem: string | undefined;
   let previous: { text: string; itemKey?: string; at: number } | undefined;
+  // The visible transcript scrolls off after 24 turns. Replay protection lasts
+  // until the dial closes and keeps only identities, never old transcript text.
   const seen = new Set<string>();
 
   function remember(key: string) {
     if (seen.has(key)) return false;
     seen.add(key);
-    if (seen.size > MAX_TRANSCRIPT_TURNS * 2) seen.delete(seen.values().next().value!);
     return true;
   }
 
+  function echo(text: string) {
+    return !preview && previous?.text === text && Date.now() - previous.at < 6000;
+  }
+
   function finish(text: string, itemKey?: string) {
-    if (itemKey && !remember(`item:${itemKey}`)) return false;
-    const at = Date.now();
-    // Match CueMesh's six-second echo window only when a turn lacks an ID.
-    // A fresh delta or a distinct item is evidence of another utterance.
-    if (!preview && previous?.text === text && (!itemKey || !previous.itemKey) && at - previous.at < 6000) {
-      previous.itemKey ??= itemKey;
-      return false;
-    }
-    previous = { text, itemKey, at };
     preview = '';
+    previewItem = undefined;
+    previous = { text, itemKey, at: Date.now() };
     useLiveCallStore.setState({ heard: text });
-    return true;
   }
 
   return {
     caption(delta: string, itemKey?: string) {
       if (itemKey && seen.has(`item:${itemKey}`)) return;
+      if (itemKey && previewItem && itemKey !== previewItem) preview = '';
+      previewItem = itemKey ?? previewItem;
       preview = appendCaption(preview, delta, 160);
       useLiveCallStore.setState({ heard: preview });
     },
     final({ text, itemKey, eventId }: Extract<RealtimeUiEvent, { kind: 'userFinal' }>) {
-      // A frame ID can identify a replay, but two frames may describe one item.
+      if (itemKey && !remember(`item:${itemKey}`)) return;
       if (eventId && !remember(`event:${eventId}`)) return;
-      if (!finish(text, itemKey)) return;
-      const id = submitUtterance(text);
-      if (id) remember(`receipt:${id}`);
+      // Two frames can describe one utterance. Different provider items
+      // or fresh speech distinguish a genuine repetition from an echo.
+      if (echo(text) && (!itemKey || !previous?.itemKey)) {
+        if (previous) previous.itemKey ??= itemKey;
+        return;
+      }
+      if (!previewItem || previewItem === itemKey) finish(text, itemKey);
+      const utteranceId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `utt_${crypto.randomUUID()}`
+          : `utt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      remember(`receipt:${utteranceId}`);
+      submitUtterance(text, utteranceId);
     },
     receipt({ role, text, utteranceId }: CueMeshLiveEvent['data']) {
       if (role !== 'user' || typeof text !== 'string' || !text.trim()) return;
-      if (typeof utteranceId === 'string' && !remember(`receipt:${utteranceId}`)) return;
-      // Codex can commit speech server-side while WebRTC sends only deltas.
-      if (finish(text.trim())) appendUserTranscriptTurn(text);
+      const confirmed = text.trim();
+      const id = typeof utteranceId === 'string' ? utteranceId.trim() : '';
+      if (id ? !remember(`receipt:${id}`) : echo(confirmed)) return;
+      // The service may own a turn and send the receipt after the next
+      // caption has begun. Never treat that receipt as another command.
+      if (!preview || (!previewItem && preview.trim() === confirmed)) finish(confirmed);
+      appendUserTranscriptTurn(confirmed);
     },
   };
 }
 
-function submitUtterance(text: string) {
+function submitUtterance(text: string, utteranceId: string) {
   const callId = activeCallId;
   const turns = activeTurns;
   if (!text || !callId || !turns) return;
@@ -594,10 +604,6 @@ function submitUtterance(text: string) {
   useLiveCallStore.setState((s) => ({
     phase: s.phase === 'live' ? 'thinking' : s.phase,
   }));
-  const utteranceId =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? `utt_${crypto.randomUUID()}`
-      : `utt_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const targetOpts = desiredRunOptions;
   void resolveLiveClient().postUtterance(callId, {
     text,
@@ -617,7 +623,6 @@ function submitUtterance(text: string) {
       caption: i18n.t('liveCall.utteranceFailed'),
     }));
   });
-  return utteranceId;
 }
 
 export const useLiveCallStore = create<LiveCallStoreState>((set, get) => ({
