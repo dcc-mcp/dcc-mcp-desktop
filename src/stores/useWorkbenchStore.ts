@@ -2022,6 +2022,11 @@ function dispatchCatalog(state: WorkbenchState, thread?: WorkbenchThread): Sessi
     state.showToast(i18n.t('composer.modelUnavailable'));
     return null;
   }
+  const selectedBackend = catalog.preferenceScope?.backend || state.runtimeConfig?.backend;
+  if (isIncompatibleModelBackendPair(catalog.currentModel, selectedBackend)) {
+    state.showToast(i18n.t('composer.modelBackendMismatch'));
+    return null;
+  }
   return catalog;
 }
 
@@ -3332,15 +3337,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ...composerForThread(s, newId, preserveDraft ? 'voice' : 'discard'),
     }));
 
-    get().showToast('✓ 已派发至独立研发任务线程，详细代码变更与日志将在此保留');
-
     await refreshDraftModels(dispatchedThread, state.activeAgentId);
     if (trimmedPrompt && get().activeThreadId === newId) {
       if (!dispatchCatalog(get(), dispatchedThread)) {
         if (!get().composerText) get().setComposerText(trimmedPrompt);
         return newId;
       }
+      get().showToast('✓ 已派发至独立研发任务线程，详细代码变更与日志将在此保留');
       await get().sendPrompt(trimmedPrompt, undefined, { preservePendingInputs: preserveDraft });
+      return newId;
+    }
+    if (!trimmedPrompt) {
+      get().showToast('✓ 已派发至独立研发任务线程，详细代码变更与日志将在此保留');
     }
     return newId;
   },
@@ -4453,11 +4461,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     let thread = state.threads.find((t) => t.id === state.activeThreadId);
     const currentCatalog = dispatchCatalog(state, thread);
     if (!currentCatalog) return;
-    const selectedBackend = currentCatalog.preferenceScope?.backend || state.runtimeConfig?.backend;
-    if (isIncompatibleModelBackendPair(currentCatalog.currentModel, selectedBackend)) {
-      get().showToast(i18n.t('composer.modelBackendMismatch'));
-      return;
-    }
     if (!thread || thread.isDraft || isDraftThreadId(thread.cuemeshSessionId)) {
       const submissionKey = thread?.id || `draft:${state.activeAgentId || state.leadAgentId}`;
       if (pendingDraftSubmissions.has(submissionKey)) {
@@ -5315,6 +5318,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       restoreOriginatingDraft();
       return;
     }
+    const steerBackend = get().modelCatalog.preferenceScope?.backend || get().runtimeConfig?.backend;
+    if (isIncompatibleModelBackendPair(get().modelCatalog.currentModel, steerBackend)) {
+      get().showToast(i18n.t('composer.modelBackendMismatch'));
+      restoreOriginatingDraft();
+      return;
+    }
     logTelemetry({
       category: 'thread',
       action: 'thread.run.steer',
@@ -5349,12 +5358,20 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         currentState.cuemeshAgents.find(
           (agent) => agent.id === (targetAfterCancel?.agentId || currentState.leadAgentId),
         )?.can_chat === false;
+      const afterCancelBackend =
+        currentState.modelCatalog.preferenceScope?.backend || currentState.runtimeConfig?.backend;
+      const afterCancelMismatch = isIncompatibleModelBackendPair(
+        currentState.modelCatalog.currentModel,
+        afterCancelBackend,
+      );
       if (
         currentState.activeThreadId !== activeThread.id ||
         !targetAfterCancel ||
         targetAfterCancel.running ||
-        targetChatUnsupported
+        targetChatUnsupported ||
+        afterCancelMismatch
       ) {
+        if (afterCancelMismatch) get().showToast(i18n.t('composer.modelBackendMismatch'));
         restoreOriginatingDraft();
         return;
       }
@@ -7485,9 +7502,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         cuemeshClient.listAgents().catch(() => get().cuemeshAgents),
         cuemeshClient.discoverModelCatalog('voxy-lead', 'personal_voxy-lead', backend),
       ]);
+      const revalidatedCatalog = isIncompatibleModelBackendPair(catalog.currentModel, backend)
+        ? {
+            ...catalog,
+            currentModel:
+              catalog.models.find((m) => !isIncompatibleModelBackendPair(m.value, backend))?.value ?? '',
+          }
+        : catalog;
       set({
         cuemeshAgents: agents,
-        modelCatalog: get().modelCatalogRequestId === backendCatalogRequestId ? catalog : get().modelCatalog,
+        modelCatalog:
+          get().modelCatalogRequestId === backendCatalogRequestId
+            ? revalidatedCatalog
+            : get().modelCatalog,
       });
       await get().refreshTraceLogs(get().traceLogCategory);
       get().showToast(
