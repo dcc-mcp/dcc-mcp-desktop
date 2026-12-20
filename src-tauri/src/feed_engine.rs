@@ -259,10 +259,13 @@ pub struct FeedResponse {
     pub items: Vec<FeedCuratedItem>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct BotChannelBinding {
     pub id: String,
+    /// Reusing an ID after a delete or disable must not revive an old grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reply_revision: Option<String>,
     #[serde(default = "default_agent_id")]
     pub agent_id: String,
     pub platform: String,
@@ -477,7 +480,19 @@ fn split_keywords(raw: &str) -> Vec<String> {
         .collect()
 }
 
+// Binding deletion also edits subscriptions. Serialize both files' read-modify-write
+// operations in this process, without holding the lock across network requests.
+fn lock_feed_state() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 pub fn load_feed_preferences() -> (FeedPreferences, bool) {
+    let _guard = lock_feed_state();
+    read_feed_preferences_locked()
+}
+
+fn read_feed_preferences_locked() -> (FeedPreferences, bool) {
     let path = feed_prefs_path();
     let inherited = inherit_legacy_file_if_missing(&path, "feed-preferences.json");
     let mut prefs = fs::read_to_string(&path)
@@ -486,12 +501,12 @@ pub fn load_feed_preferences() -> (FeedPreferences, bool) {
         .unwrap_or_default();
     normalize_topic_tags(&mut prefs);
     if inherited || !path.is_file() {
-        let _ = save_feed_preferences(&prefs);
+        let _ = write_feed_preferences_locked(&prefs);
     }
     (prefs, inherited)
 }
 
-pub fn save_feed_preferences(prefs: &FeedPreferences) -> Result<(), String> {
+fn write_feed_preferences_locked(prefs: &FeedPreferences) -> Result<(), String> {
     let mut normalized = prefs.clone();
     normalize_topic_tags(&mut normalized);
     let path = feed_prefs_path();
@@ -504,7 +519,8 @@ pub fn save_feed_preferences(prefs: &FeedPreferences) -> Result<(), String> {
 }
 
 pub fn apply_feed_preferences_patch(patch: &Value) -> Result<FeedPreferences, String> {
-    let (mut prefs, _) = load_feed_preferences();
+    let _guard = lock_feed_state();
+    let (mut prefs, _) = read_feed_preferences_locked();
 
     if let Some(prompt) = patch
         .get("prompt")
@@ -543,7 +559,7 @@ pub fn apply_feed_preferences_patch(patch: &Value) -> Result<FeedPreferences, St
     }
 
     normalize_topic_tags(&mut prefs);
-    save_feed_preferences(&prefs)?;
+    write_feed_preferences_locked(&prefs)?;
     Ok(prefs)
 }
 
@@ -1248,6 +1264,8 @@ pub async fn get_or_refresh_feed(force: bool) -> Result<FeedResponse, String> {
         .map(|c| c.items.clone())
         .unwrap_or_default();
     let fresh_items = fetch_live_items(&prefs).await;
+    // A refresh may have outlived a subscription edit or deletion.
+    prefs = load_feed_preferences().0;
     let fetched_at = if !fresh_items.is_empty() {
         Utc::now().to_rfc3339()
     } else {
@@ -1273,16 +1291,8 @@ pub async fn get_or_refresh_feed(force: bool) -> Result<FeedResponse, String> {
         && !prefs.subscriptions.channel_ids.is_empty()
         && !newly_added.is_empty()
     {
-        let _ = dispatch_items_to_channels(
-            &newly_added,
-            &prefs,
-            Some(prefs.subscriptions.channel_ids.clone()),
-            None,
-            Some(prefs.subscriptions.max_items_per_push),
-        )
-        .await;
-        prefs.subscriptions.last_dispatched_at = Some(Utc::now().to_rfc3339());
-        let _ = save_feed_preferences(&prefs);
+        let _ = dispatch_items_to_channels(&newly_added, &prefs, None, None, None).await;
+        prefs = load_feed_preferences().0;
     }
 
     let total = merged.len();
@@ -1303,7 +1313,8 @@ pub fn toggle_feed_like_local(id: &str) -> Result<Value, String> {
     if clean.is_empty() {
         return Err("feed item id is required".to_string());
     }
-    let (mut prefs, _) = load_feed_preferences();
+    let guard = lock_feed_state();
+    let (mut prefs, _) = read_feed_preferences_locked();
     let liked = if prefs.liked_ids.iter().any(|x| x == clean) {
         prefs.liked_ids.retain(|x| x != clean);
         false
@@ -1311,7 +1322,8 @@ pub fn toggle_feed_like_local(id: &str) -> Result<Value, String> {
         prefs.liked_ids.push(clean.to_string());
         true
     };
-    save_feed_preferences(&prefs)?;
+    write_feed_preferences_locked(&prefs)?;
+    drop(guard);
 
     if let (Some(mut cache), _) = load_feed_cache() {
         for item in &mut cache.items {
@@ -1347,15 +1359,21 @@ pub fn normalize_platform(raw: &str) -> String {
 }
 
 pub fn load_bot_bindings_local() -> Vec<BotChannelBinding> {
-    let path = bot_bindings_path();
-    let _ = inherit_legacy_file_if_missing(&path, "bot-bindings.json");
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<Vec<BotChannelBinding>>(&raw).ok())
-        .unwrap_or_default()
+    let _guard = lock_feed_state();
+    read_bot_bindings_locked().unwrap_or_default()
 }
 
-pub fn save_bot_bindings_local(list: &[BotChannelBinding]) -> Result<(), String> {
+fn read_bot_bindings_locked() -> Result<Vec<BotChannelBinding>, String> {
+    let path = bot_bindings_path();
+    let _ = inherit_legacy_file_if_missing(&path, "bot-bindings.json");
+    match fs::read(path) {
+        Ok(raw) => serde_json::from_slice(&raw).map_err(|_| "invalid bot bindings".to_string()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(_) => Err("failed reading bot bindings".to_string()),
+    }
+}
+
+fn write_bot_bindings_locked(list: &[BotChannelBinding]) -> Result<(), String> {
     let path = bot_bindings_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("failed creating bot bindings dir: {e}"))?;
@@ -1366,7 +1384,14 @@ pub fn save_bot_bindings_local(list: &[BotChannelBinding]) -> Result<(), String>
 }
 
 pub fn upsert_bot_binding_local(payload: &Value) -> Result<Vec<BotChannelBinding>, String> {
-    let mut list = load_bot_bindings_local();
+    let _guard = lock_feed_state();
+    let mut list = read_bot_bindings_locked()?;
+    upsert_bot_binding(&mut list, payload);
+    write_bot_bindings_locked(&list)?;
+    Ok(list)
+}
+
+fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
     let platform = normalize_platform(
         payload
             .get("platform")
@@ -1421,6 +1446,7 @@ pub fn upsert_bot_binding_local(payload: &Value) -> Result<Vec<BotChannelBinding
 
     let record = BotChannelBinding {
         id: id.clone(),
+        reply_revision: Some(Uuid::new_v4().to_string()),
         agent_id,
         platform: platform.clone(),
         bot_name,
@@ -1457,10 +1483,12 @@ pub fn upsert_bot_binding_local(payload: &Value) -> Result<Vec<BotChannelBinding
         enabled: payload
             .get("enabled")
             .and_then(Value::as_bool)
+            .or_else(|| existing.as_ref().map(|row| row.enabled))
             .unwrap_or(true),
         auto_reply: payload
             .get("autoReply")
             .and_then(Value::as_bool)
+            .or_else(|| existing.as_ref().map(|row| row.auto_reply))
             .unwrap_or(true),
         callback_url: payload
             .get("callbackUrl")
@@ -1484,24 +1512,23 @@ pub fn upsert_bot_binding_local(payload: &Value) -> Result<Vec<BotChannelBinding
     } else {
         list.push(record);
     }
-    save_bot_bindings_local(&list)?;
-    Ok(list)
 }
 
 pub fn delete_bot_binding_local(binding_id: &str) -> Result<Vec<BotChannelBinding>, String> {
-    let mut list = load_bot_bindings_local();
+    let _guard = lock_feed_state();
+    let mut list = read_bot_bindings_locked()?;
     list.retain(|b| b.id != binding_id);
-    save_bot_bindings_local(&list)?;
+    write_bot_bindings_locked(&list)?;
 
     // Also prune deleted channel id from feed subscriptions
-    let (mut prefs, _) = load_feed_preferences();
+    let (mut prefs, _) = read_feed_preferences_locked();
     let prev_len = prefs.subscriptions.channel_ids.len();
     prefs
         .subscriptions
         .channel_ids
         .retain(|id| id != binding_id);
     if prefs.subscriptions.channel_ids.len() != prev_len {
-        let _ = save_feed_preferences(&prefs);
+        write_feed_preferences_locked(&prefs)?;
     }
     Ok(list)
 }
@@ -1773,6 +1800,87 @@ pub fn format_feed_digest_markdown(items: &[FeedCuratedItem], limit: usize) -> (
     (title, lines.join("\n"))
 }
 
+fn still_subscribed(
+    id: &str,
+    planned: &FeedSubscriptionConfig,
+    current: &FeedSubscriptionConfig,
+) -> bool {
+    current.channel_ids.iter().any(|channel| channel == id)
+        && current.enabled == planned.enabled
+        && current.auto_push_on_refresh == planned.auto_push_on_refresh
+        && current.topic_ids == planned.topic_ids
+        && current.max_items_per_push == planned.max_items_per_push
+}
+
+fn feed_dispatch_target<'a>(
+    id: &str,
+    planned: &'a [BotChannelBinding],
+    current: &[BotChannelBinding],
+) -> Result<&'a BotChannelBinding, (&'static str, String)> {
+    let mut before = planned.iter().filter(|row| row.id == id);
+    let mut now = current.iter().filter(|row| row.id == id);
+    let targets = (before.next(), now.next());
+    if before.next().is_some() || now.next().is_some() {
+        return Err(("ambiguous", "Ambiguous channel binding".into()));
+    }
+    match targets {
+        (Some(old), Some(new)) if !old.enabled || !new.enabled => {
+            Err(("disabled", "Channel binding disabled".into()))
+        }
+        (Some(old), Some(new)) if old == new => Ok(old),
+        (Some(_), Some(_)) => Err(("changed", "Channel binding changed".into())),
+        _ => Err(("missing", format!("未找到通道绑定: {id}"))),
+    }
+}
+
+// Preserve the latest configuration, including fields unknown to this client.
+// Never write a delivery result into a replacement binding or a newer status.
+fn record_feed_dispatch(
+    bindings_path: &Path,
+    prefs_path: &Path,
+    attempts: &[(&BotChannelBinding, bool, String)],
+    subscriptions: &FeedSubscriptionConfig,
+    dispatched_at: &str,
+) -> std::io::Result<()> {
+    if attempts.is_empty() {
+        return Ok(());
+    }
+    let _guard = lock_feed_state();
+    let mut rows: Vec<Value> = serde_json::from_slice(&fs::read(bindings_path)?)?;
+    let mut changed = false;
+    for (expected, delivered, triggered_at) in attempts.iter().rev() {
+        let mut matches = rows.iter_mut().filter(|row| row["id"] == expected.id);
+        let Some(row) = matches.next() else {
+            continue;
+        };
+        if matches.next().is_some() {
+            continue;
+        }
+        let current: BotChannelBinding = serde_json::from_value(row.clone())?;
+        if !current.enabled || &current != *expected {
+            continue;
+        }
+        row["lastTriggeredAt"] = json!(triggered_at);
+        row["lastStatus"] = json!(if *delivered {
+            "feed_dispatched"
+        } else {
+            "dispatch_failed"
+        });
+        changed = true;
+    }
+    if changed {
+        fs::write(bindings_path, serde_json::to_vec_pretty(&rows)?)?;
+        let mut prefs: Value = serde_json::from_slice(&fs::read(prefs_path)?)?;
+        let current: FeedSubscriptionConfig =
+            serde_json::from_value(prefs["subscriptions"].clone())?;
+        if &current == subscriptions {
+            prefs["subscriptions"]["lastDispatchedAt"] = json!(dispatched_at);
+            fs::write(prefs_path, serde_json::to_vec_pretty(&prefs)?)?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn dispatch_items_to_channels(
     items: &[FeedCuratedItem],
     prefs: &FeedPreferences,
@@ -1780,10 +1888,9 @@ pub async fn dispatch_items_to_channels(
     topic_filter: Option<String>,
     limit: Option<usize>,
 ) -> Result<FeedDispatchReport, String> {
-    let bindings = load_bot_bindings_local();
-    let target_ids: Vec<String> = channel_ids
-        .filter(|ids| !ids.is_empty())
-        .unwrap_or_else(|| prefs.subscriptions.channel_ids.clone());
+    let channel_ids = channel_ids.filter(|ids| !ids.is_empty());
+    let subscribed = channel_ids.is_none();
+    let target_ids = channel_ids.unwrap_or_else(|| prefs.subscriptions.channel_ids.clone());
 
     if target_ids.is_empty() {
         return Err(
@@ -1801,55 +1908,71 @@ pub async fn dispatch_items_to_channels(
         prefs.subscriptions.topic_ids.iter().cloned().collect()
     };
 
-    let filtered: Vec<FeedCuratedItem> = items
+    let selected: Vec<FeedCuratedItem> = items
         .iter()
         .filter(|item| topic_set.is_empty() || topic_set.contains(&item.topic_tag))
         .cloned()
         .collect();
-    let selected = if filtered.is_empty() {
-        items.to_vec()
-    } else {
-        filtered
-    };
     if selected.is_empty() {
         return Err("当前暂无可推送的动态条目，请先刷新动态流".to_string());
     }
 
     let push_limit = limit.unwrap_or(prefs.subscriptions.max_items_per_push);
     let (title, body) = format_feed_digest_markdown(&selected, push_limit);
+    let planned = load_bot_bindings_local();
     let mut results = Vec::new();
-    let mut updated_bindings = bindings.clone();
+    let mut attempts = Vec::new();
 
+    let mut visited = BTreeSet::new();
     for cid in &target_ids {
-        if let Some(binding) = bindings.iter().find(|b| &b.id == cid) {
-            let res = deliver_message_to_binding(binding, &title, &body, None).await;
-            if let Some(slot) = updated_bindings.iter_mut().find(|b| &b.id == cid) {
-                slot.last_triggered_at = Some(Utc::now().to_rfc3339());
-                slot.last_status = Some(if res.delivered {
-                    "feed_dispatched".to_string()
-                } else {
-                    "dispatch_failed".to_string()
-                });
+        if !visited.insert(cid) {
+            continue;
+        }
+        let target = {
+            let _guard = lock_feed_state();
+            let current = read_bot_bindings_locked().unwrap_or_default();
+            if subscribed
+                && !still_subscribed(
+                    cid,
+                    &prefs.subscriptions,
+                    &read_feed_preferences_locked().0.subscriptions,
+                )
+            {
+                Err(("changed", "Feed subscription changed".into()))
+            } else {
+                feed_dispatch_target(cid, &planned, &current)
             }
-            results.push(res);
-        } else {
-            results.push(ChannelDispatchResult {
+        };
+        match target {
+            Ok(binding) => {
+                let result = deliver_message_to_binding(binding, &title, &body, None).await;
+                attempts.push((binding, result.delivered, Utc::now().to_rfc3339()));
+                results.push(result);
+            }
+            Err((transport, error)) => results.push(ChannelDispatchResult {
                 binding_id: cid.clone(),
                 bot_name: cid.clone(),
                 platform: "unknown".to_string(),
                 delivered: false,
                 http_status: None,
-                transport: "missing".to_string(),
-                error: Some(format!("未找到通道绑定: {cid}")),
-            });
+                transport: transport.to_string(),
+                error: Some(error),
+            }),
         }
     }
 
-    let _ = save_bot_bindings_local(&updated_bindings);
+    let dispatched_at = Utc::now().to_rfc3339();
+    let _ = record_feed_dispatch(
+        &bot_bindings_path(),
+        &feed_prefs_path(),
+        &attempts,
+        &prefs.subscriptions,
+        &dispatched_at,
+    );
     let ok = results.iter().any(|r| r.delivered);
     Ok(FeedDispatchReport {
         ok,
-        dispatched_at: Utc::now().to_rfc3339(),
+        dispatched_at,
         item_count: selected.len().min(push_limit),
         results,
     })
@@ -1878,10 +2001,8 @@ pub async fn update_feed_preferences(patch: Value) -> Result<FeedResponse, Strin
         .get("refresh")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let prefs = apply_feed_preferences_patch(&patch)?;
-    let mut resp = get_or_refresh_feed(should_refresh).await?;
-    resp.preferences = prefs;
-    Ok(resp)
+    apply_feed_preferences_patch(&patch)?;
+    get_or_refresh_feed(should_refresh).await
 }
 
 #[tauri::command]
@@ -1945,18 +2066,14 @@ pub async fn dispatch_feed_to_channels(
     topic_filter: Option<String>,
     limit: Option<usize>,
 ) -> Result<FeedDispatchReport, String> {
-    let (mut prefs, _) = load_feed_preferences();
     let (cache_opt, _) = load_feed_cache();
     let items = if let Some(cache) = cache_opt.filter(|c| !c.items.is_empty()) {
         cache.items
     } else {
         get_or_refresh_feed(true).await?.items
     };
-    let report =
-        dispatch_items_to_channels(&items, &prefs, channel_ids, topic_filter, limit).await?;
-    prefs.subscriptions.last_dispatched_at = Some(report.dispatched_at.clone());
-    let _ = save_feed_preferences(&prefs);
-    Ok(report)
+    let (prefs, _) = load_feed_preferences();
+    dispatch_items_to_channels(&items, &prefs, channel_ids, topic_filter, limit).await
 }
 
 #[cfg(test)]
@@ -1995,6 +2112,147 @@ mod tests {
             chat_prompt: "Analyze".to_string(),
             liked: false,
         }
+    }
+
+    #[test]
+    fn feed_dispatch_respects_disabled_bindings_and_subscription_changes() {
+        let mut rows = Vec::new();
+        upsert_bot_binding(
+            &mut rows,
+            &json!({"id": "a", "enabled": false, "autoReply": false}),
+        );
+        upsert_bot_binding(&mut rows, &json!({"id": "a", "botName": "Edited"}));
+        assert!(!rows[0].enabled);
+        assert!(!rows[0].auto_reply);
+        let planned = FeedSubscriptionConfig {
+            enabled: true,
+            auto_push_on_refresh: true,
+            channel_ids: vec!["a".into(), "b".into()],
+            ..Default::default()
+        };
+        let mut current = planned.clone();
+        current.channel_ids.remove(0);
+        assert!(!still_subscribed("a", &planned, &current));
+        assert!(still_subscribed("b", &planned, &current));
+        current.enabled = false;
+        assert!(!still_subscribed("b", &planned, &current));
+    }
+
+    #[test]
+    fn feed_dispatch_rejects_duplicate_ids_and_recreated_grants() {
+        let payload = json!({"id": "a", "platform": "wecom", "enabled": true});
+        let mut rows = Vec::new();
+        upsert_bot_binding(&mut rows, &payload);
+        let original = rows.clone();
+        rows.push(rows[0].clone());
+        assert!(matches!(
+            feed_dispatch_target("a", &original, &rows),
+            Err(("ambiguous", _))
+        ));
+        rows.clear();
+        upsert_bot_binding(&mut rows, &payload);
+        assert!(matches!(
+            feed_dispatch_target("a", &original, &rows),
+            Err(("changed", _))
+        ));
+    }
+
+    #[test]
+    fn feed_dispatch_checks_pending_targets_again_after_each_wait() {
+        let mut row: BotChannelBinding = serde_json::from_value(json!({
+            "id": "a", "platform": "wecom", "botName": "Fixture", "secretSign": "fixture"
+        }))
+        .unwrap();
+        let planned = [row.clone()];
+        assert!(feed_dispatch_target("a", &planned, &planned).is_ok());
+        assert!(matches!(
+            feed_dispatch_target("a", &planned, &[]),
+            Err(("missing", _))
+        ));
+        row.enabled = false;
+        let disabled = [row.clone()];
+        for (before, after) in [(&planned, &disabled), (&disabled, &planned)] {
+            assert!(matches!(
+                feed_dispatch_target("a", before, after),
+                Err(("disabled", _))
+            ));
+        }
+        row.enabled = true;
+        row.secret_sign = "rotated".into();
+        assert!(matches!(
+            feed_dispatch_target("a", &planned, &[row]),
+            Err(("changed", _))
+        ));
+    }
+
+    #[test]
+    fn feed_dispatch_merges_only_unchanged_rows_and_preserves_subscription_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let bindings = dir.path().join("bot-bindings.json");
+        let prefs = dir.path().join("feed-preferences.json");
+        let fixture = |id: &str| json!({"id": id, "platform": "wecom", "botName": "Fixture"});
+        let ids = ["deleted", "rebound", "disabled", "newer", "ok", "err"];
+        let planned: Vec<BotChannelBinding> = ids
+            .iter()
+            .map(|id| serde_json::from_value(fixture(id)).unwrap())
+            .collect();
+        let at = "2026-12-09T08:00:00Z";
+        let attempts: Vec<_> = planned
+            .iter()
+            .map(|row| (row, row.id != "err", at.to_string()))
+            .collect();
+        let subscriptions = FeedSubscriptionConfig {
+            enabled: true,
+            channel_ids: planned.iter().map(|row| row.id.clone()).collect(),
+            ..Default::default()
+        };
+        // Simulate saves and a deletion while delivery is suspended.
+        let mut rows = json!([
+            fixture("added"),
+            fixture("rebound"),
+            fixture("disabled"),
+            fixture("newer"),
+            fixture("ok"),
+            fixture("err")
+        ]);
+        rows[1]["cuemeshChannelId"] = json!("replacement");
+        rows[1]["verificationToken"] = json!("fixture");
+        rows[2]["enabled"] = json!(false);
+        rows[3]["lastStatus"] = json!("running");
+        rows[4]["extra"] = json!("preserve");
+        let edited = json!({"subscriptions": {"channelIds": ["added"]}, "likedIds": ["recent"]});
+        fs::write(&bindings, rows.to_string()).unwrap();
+        fs::write(&prefs, edited.to_string()).unwrap();
+
+        record_feed_dispatch(&bindings, &prefs, &attempts, &subscriptions, at).unwrap();
+        rows[4]["lastTriggeredAt"] = json!(at);
+        rows[4]["lastStatus"] = json!("feed_dispatched");
+        rows[5]["lastTriggeredAt"] = json!(at);
+        rows[5]["lastStatus"] = json!("dispatch_failed");
+        let read = |path: &Path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();
+        assert!(read(&bindings) == rows);
+        assert_eq!(read(&prefs), edited);
+    }
+
+    #[test]
+    fn feed_dispatch_updates_only_the_timestamp_in_current_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let bindings = dir.path().join("bot-bindings.json");
+        let prefs = dir.path().join("feed-preferences.json");
+        let row: BotChannelBinding = serde_json::from_value(json!({
+            "id": "a", "platform": "webhook", "botName": "Fixture"
+        }))
+        .unwrap();
+        let subs = FeedSubscriptionConfig::default();
+        let mut edited = json!({"subscriptions": subs, "likedIds": ["recent"], "other": 42});
+        fs::write(&bindings, json!([row]).to_string()).unwrap();
+        fs::write(&prefs, edited.to_string()).unwrap();
+        let at = "2026-12-09T08:00:00Z";
+        let attempts = [(&row, true, "2026-12-09T07:59:59Z".into())];
+        record_feed_dispatch(&bindings, &prefs, &attempts, &subs, at).unwrap();
+        edited["subscriptions"]["lastDispatchedAt"] = json!(at);
+        let current: Value = serde_json::from_slice(&fs::read(prefs).unwrap()).unwrap();
+        assert_eq!(current, edited);
     }
 
     #[test]
@@ -2109,6 +2367,61 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    async fn verify_binding_edits_during_delivery(items: &[FeedCuratedItem]) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let requests = Arc::new(AtomicUsize::new(0));
+        let count = requests.clone();
+        let app = Router::new().route(
+            "/pending",
+            post(move || {
+                let count = count.clone();
+                async move {
+                    if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                        // Change both destinations before the first HTTP response.
+                        delete_bot_binding_local("next").unwrap();
+                        upsert_bot_binding_local(&json!({"id":"first","enabled":false})).unwrap();
+                        toggle_feed_like_local("saved").unwrap();
+                    }
+                    Json(json!({"errcode":0}))
+                }
+            }),
+        );
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        for id in ["first", "next"] {
+            upsert_bot_binding_local(&json!({
+                "id":id, "platform":"wecom", "webhookUrl":format!("http://{address}/pending")
+            }))
+            .unwrap();
+        }
+        let prefs = apply_feed_preferences_patch(&json!({"subscriptions":{
+            "enabled":true, "channelIds":["first","next"], "topicIds":[]
+        }}))
+        .unwrap();
+        let no_match =
+            dispatch_items_to_channels(items, &prefs, None, Some("unrelated".into()), None).await;
+        assert!(no_match.is_err());
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
+
+        let report = dispatch_items_to_channels(items, &prefs, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+        assert_eq!(report.results.len(), 2);
+        assert!(report.results[0].delivered);
+        assert!(!report.results[1].delivered);
+        let rows = load_bot_bindings_local();
+        assert!(!rows.iter().any(|row| row.id == "next"));
+        let first = rows.iter().find(|row| row.id == "first").unwrap();
+        assert!(!first.enabled && first.last_triggered_at.is_none());
+        let current = load_feed_preferences().0;
+        assert_eq!(current.subscriptions.channel_ids, ["first"]);
+        assert!(current.liked_ids.iter().any(|id| id == "saved"));
+        server.abort();
+    }
+
     #[test]
     fn shared_im_dispatcher_delivers_feed_digest_to_wecom_wechat_feishu_and_dingtalk() {
         let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2218,7 +2531,9 @@ mod tests {
             let ding = logs.iter().find(|(k, _, _)| k == "dingtalk").unwrap();
             assert!(ding.1.contains_key("sign") && ding.1.contains_key("timestamp"));
 
+            drop(logs);
             server.abort();
+            verify_binding_edits_during_delivery(&items).await;
         });
 
         unsafe {
