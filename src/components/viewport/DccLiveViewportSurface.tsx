@@ -52,13 +52,16 @@ import {
   resolveGuiWindowPid,
 } from '../../lib/dccTopology';
 import type { ActiveBuddyDispatch } from '../../lib/buddyDispatchBridge';
-import type { SessionSnapshot } from '../../types/buddy';
+import { resolveBuddyDispatchForDcc, sharedActivityHosts } from '../../lib/buddyViewport';
+import {
+  DCC_VIEWPORT_INPUT_UNAVAILABLE,
+  isDccViewportInputAuthorized,
+} from '../../lib/dccViewportInputAuthorization';
 import type {
   AttachedImageRef,
   DccInstanceType,
   DccLiveFramePayload,
   RightTab,
-  VoxySkin,
 } from '../../types/workbench';
 
 interface DccChoiceItem {
@@ -105,54 +108,6 @@ const MONITOR_WALL_PRESETS: Array<{ preset: ViewportGridPreset; label: string; d
   { preset: 16, label: '16屏', desc: '4×4 管线集群监视墙' },
   { preset: 24, label: '24屏', desc: '6×4 大规模渲染/资产监视墙' },
 ];
-
-function resolveSkinForRole(role?: string, dccApp?: string): VoxySkin {
-  if (dccApp === 'blender' || role === 'model') return 'classic';
-  if (dccApp === 'houdini' || role === 'param') return 'chick';
-  return 'fold';
-}
-
-function resolveBuddyDispatchForDcc(
-  dccApp: string | null | undefined,
-  desktopDispatches: Record<string, ActiveBuddyDispatch>,
-  daemonSessions: readonly SessionSnapshot[],
-  allowGenericFallback: boolean,
-): ActiveBuddyDispatch | null {
-  const norm = (dccApp || '').toLowerCase();
-  const list = Object.values(desktopDispatches).sort((a, b) => b.updatedAt - a.updatedAt);
-  // Strict per-DCC match first — never bleed Unreal's overlay onto SpeedTree's viewport!
-  const exactDesktop = norm
-    ? list.find((d) => d.dccApp && d.dccApp.toLowerCase() === norm)
-    : undefined;
-  if (exactDesktop) return exactDesktop;
-  if (allowGenericFallback) {
-    // Only fall back to dispatches that are not pinned to a different specific DCC host
-    const genericRunning = list.find((d) => !d.dccApp && d.status === 'running') ?? list.find((d) => !d.dccApp);
-    if (genericRunning) return genericRunning;
-  }
-
-  for (const sess of daemonSessions) {
-    if (sess.status === 'idle') continue;
-    const sessDcc = (sess.dcc_type || sess.target?.app || '').toLowerCase();
-    const matched = (norm && sessDcc === norm) || (allowGenericFallback && !sessDcc);
-    if (!matched) continue;
-    return {
-      sessionId: sess.session,
-      toolId: sess.session,
-      toolName: sess.label || sess.session,
-      toolKind: sess.active_interaction ? 'cua' : 'mcp',
-      role: sess.role,
-      dccApp: sessDcc || norm || null,
-      skin: resolveSkinForRole(sess.role, sessDcc || norm),
-      gesture: 'run',
-      label: sess.detail || sess.label || sess.session,
-      status: sess.status === 'done' ? 'done' : sess.status === 'failed' ? 'failed' : 'running',
-      startedAt: sess.spawned_at_ms || Date.now(),
-      updatedAt: sess.updated_at_ms || Date.now(),
-    };
-  }
-  return null;
-}
 
 function parsePidFromInstanceName(name?: string): number | undefined {
   if (!name) return undefined;
@@ -601,6 +556,9 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [remoteControl, setRemoteControl] = useState(false);
+  // No DCC-CUA task, observation, or HWND binding is available on this route.
+  // The viewport stays usable as a preview and physical input fails closed.
+  const directControlAuthorized = isDccViewportInputAuthorized(null, targetPid);
   const [clickRipple, setClickRipple] = useState<{ x: number; y: number; id: number } | null>(null);
 
   // Automatic Before / After Scene Diff Curtain
@@ -641,15 +599,6 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
 
   // True 60 FPS high-fluidity stream budget (configurable 24 / 30 / 60fps; zero-copy loopback MJPEG when available).
   const targetFps = activeRunning || remoteControl ? fpsPreset : Math.min(fpsPreset, 30);
-
-  // Strict per-DCC matching (only fall back to generic non-DCC dispatches)
-  const activeSingleBuddyDispatch = useMemo(
-    () =>
-      targetDcc
-        ? resolveBuddyDispatchForDcc(targetDcc, activeBuddyDispatches, daemonBuddySessions, true)
-        : null,
-    [targetDcc, activeBuddyDispatches, daemonBuddySessions],
-  );
 
   // Zero hardcoded DCC placeholders — populate dynamically from real discovered
   // DCC-MCP instances plus any locally running DCC host windows (viewport-only
@@ -721,6 +670,17 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     }
     return items;
   }, [instances, runningDccWindows]);
+
+  const sharedHosts = useMemo(() => sharedActivityHosts(dccChoices), [dccChoices]);
+  const activeSingleBuddyDispatch = useMemo(
+    () =>
+      targetDcc
+        ? resolveBuddyDispatchForDcc(
+            targetDcc, activeBuddyDispatches, daemonBuddySessions, true, targetPid ?? frame?.pid, sharedHosts,
+          )
+        : null,
+    [targetDcc, targetPid, frame?.pid, activeBuddyDispatches, daemonBuddySessions, sharedHosts],
+  );
 
   const gridLayout = useMemo(
     () => resolveMonitorGridLayout(gridPreset, dccChoices.length, stageSize.w, stageSize.h),
@@ -1195,7 +1155,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
       return;
     }
 
-    if (gridMode !== 1 || !remoteControl || !targetDcc) return;
+    if (!directControlAuthorized || gridMode !== 1 || !remoteControl || !targetDcc) return;
     const pt = toNormalizedCoords(e.clientX, e.clientY);
     if (!pt) return;
     e.preventDefault();
@@ -1213,7 +1173,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     stageRef.current?.focus();
     if (snipTarget || gridMode !== 1) return;
 
-    if (!remoteControl) {
+    if (!remoteControl || !directControlAuthorized) {
       if ((zoom > 1 || e.button === 1) && (e.button === 0 || e.button === 1)) {
         e.preventDefault();
         e.currentTarget.setPointerCapture(e.pointerId);
@@ -1261,7 +1221,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     }
 
     const drag = remoteDragRef.current;
-    if (!drag || !targetDcc) return;
+    if (!directControlAuthorized || !drag || !targetDcc) return;
     remoteDragRef.current = null;
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -1302,7 +1262,7 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
     // Only forward keys in single-screen mode, matching the wheel/pointer guards.
     // The monitor wall has interactive controls (pause, takeover) whose keyboard
     // behavior must not be stolen or forwarded to the DCC.
-    if (gridMode !== 1 || !remoteControl || !targetDcc) return;
+    if (!directControlAuthorized || gridMode !== 1 || !remoteControl || !targetDcc) return;
     if ((e.target as HTMLElement).closest('button, input, textarea, select, a[href], [contenteditable="true"]')) return;
     if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
     e.preventDefault();
@@ -1639,6 +1599,11 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                     closeSnip();
                     setCompareOpen(false);
                     setToolsMenuOpen(false);
+                    if (!directControlAuthorized) {
+                      showToast(DCC_VIEWPORT_INPUT_UNAVAILABLE);
+                      setToolsMenuOpen(false);
+                      return;
+                    }
                     setRemoteControl((prev) => {
                       const next = !prev;
                       showToast(
@@ -1649,11 +1614,13 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                       return next;
                     });
                   }}
-                  className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
+                  disabled={!directControlAuthorized}
+                  title={directControlAuthorized ? '使用精确 DCC-CUA 任务绑定后操作窗口' : DCC_VIEWPORT_INPUT_UNAVAILABLE}
+                  className="flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-1.5 text-left text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <span className="inline-flex items-center gap-2 whitespace-nowrap">
                     {remoteControl ? <MousePointerClick size={11.5} className="text-[var(--dcc-running)]" /> : <Hand size={11.5} className="text-[var(--dcc-secondary)]" />}
-                    <span>{remoteControl ? '退出直接操控' : '开启直接操控'}</span>
+                    <span>{directControlAuthorized ? (remoteControl ? '退出直接操控' : '开启直接操控') : '仅预览（需要 DCC-CUA 绑定）'}</span>
                   </span>
                 </button>
 
@@ -1768,6 +1735,8 @@ export function DccLiveViewportSurface({ tab }: { tab: RightTab }) {
                     activeBuddyDispatches,
                     daemonBuddySessions,
                     false,
+                    choice?.pid,
+                    sharedHosts,
                   )}
                   onFrameReady={handleTileFrameReady}
                   onSelectChoice={(nextKey) => {
