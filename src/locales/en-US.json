@@ -179,6 +179,15 @@
     "createSpecialistBtn": "New Agent",
     "liveDccSection": "Live DCC Hosts",
     "noLiveDcc": "No live DCC hosts detected",
+    "outliner": {
+      "title": "Scene outliner",
+      "objects": "{{app}} objects ({{count}})",
+      "chooseHost": "Select an online host above to view its scene.",
+      "ambiguous": "Multiple {{app}} hosts are online. Unable to identify the source host.",
+      "loading": "Loading {{app}} scene objects…",
+      "noReadback": "No objects received from {{app}}. Try refreshing.",
+      "noMatches": "No matching objects in this scene."
+    },
     "running": "Running",
     "pinnedSection": "Pinned",
     "recentSection": "Recent",

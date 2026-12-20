@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { sceneHosts, sceneReadback } from '../../lib/sceneOutliner';
 import { useVirtualWindow } from '../../hooks/useVirtualWindow';
 import {
   ArrowLeft,
@@ -39,6 +41,7 @@ export function InstanceSidebar({
   forceGatewayDrawer?: boolean;
   onReturnToConversation?: () => void;
 } = {}) {
+  const { t } = useTranslation();
   const {
     railView,
     workspaceMode,
@@ -48,7 +51,7 @@ export function InstanceSidebar({
     runningDccWindows,
     activeBoundDccId,
     sceneOutlinerDcc,
-    sceneOutlinerObjects,
+    sceneOutlinerObjects: outlinerReadback,
     sceneOutlinerLoading,
     activeSelectedSceneUri,
     selectingSceneUri,
@@ -134,6 +137,23 @@ export function InstanceSidebar({
     }
     return groups;
   }, [dccFilter]);
+
+  const { objects: sceneOutlinerObjects, emptyKey } = useMemo(() => {
+    const target = sceneOutlinerDcc.trim().toLowerCase();
+    const online = instances.filter((inst) => inst.online);
+    if (!online.length) return { objects: [], emptyKey: 'sidebar.noLiveDcc' };
+    const matches = sceneHosts(online, target);
+    if (!target || !matches.length) return { objects: [], emptyKey: 'sidebar.outliner.chooseHost' };
+    // The bridge only identifies the app. A bound instance cannot prove the source.
+    if (matches.length > 1) return { objects: [], emptyKey: 'sidebar.outliner.ambiguous' };
+    if (sceneOutlinerLoading) return { objects: [], emptyKey: 'sidebar.outliner.loading' };
+
+    const objects = sceneReadback(outlinerReadback, target);
+    return {
+      objects,
+      emptyKey: objects.length ? 'sidebar.outliner.noMatches' : 'sidebar.outliner.noReadback',
+    };
+  }, [instances, sceneOutlinerDcc, sceneOutlinerLoading, outlinerReadback]);
 
   const filteredOutlinerObjects = useMemo(() => {
     const q = outlinerQuery.trim().toLowerCase();
@@ -730,10 +750,15 @@ export function InstanceSidebar({
           <section className="space-y-1.5">
             <div className="flex items-center justify-between px-1">
               <span className="text-[11px] font-medium text-[var(--dcc-muted)]">
-                {sceneOutlinerDcc.toUpperCase()} 场景物体 ({sceneOutlinerObjects.length})
+                {sceneOutlinerObjects.length
+                  ? t('sidebar.outliner.objects', {
+                      app: sceneOutlinerDcc.toUpperCase(),
+                      count: sceneOutlinerObjects.length,
+                    })
+                  : t('sidebar.outliner.title')}
               </span>
               <div className="flex items-center gap-1">
-                {instances.slice(0, 5).map((inst) => (
+                {instances.filter((inst) => inst.online).slice(0, 5).map((inst) => (
                   <button
                     key={inst.id}
                     type="button"
@@ -751,6 +776,7 @@ export function InstanceSidebar({
                 <button
                   type="button"
                   onClick={() => void refreshSceneOutliner(sceneOutlinerDcc, true)}
+                  disabled={sceneOutlinerLoading || sceneHosts(instances, sceneOutlinerDcc).length !== 1}
                   title="立即刷新当前 DCC 场景最新节点列表 (POST /api/dcc/refresh-scene)"
                   className="ml-0.5 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
                 >
@@ -781,8 +807,8 @@ export function InstanceSidebar({
               className="max-h-[228px] space-y-0.5 overflow-y-auto rounded-[10px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-1.5 py-1.5"
             >
               {filteredOutlinerObjects.length === 0 ? (
-                <div className="px-2 py-3 text-center text-[11px] text-[var(--dcc-muted)]">
-                  {sceneOutlinerLoading ? '正在同步实时场景节点…' : '当前场景暂无匹配节点'}
+                <div role="status" className="px-2 py-3 text-center text-[11px] text-[var(--dcc-muted)]">
+                  {t(emptyKey, { app: sceneOutlinerDcc.toUpperCase() })}
                 </div>
               ) : (
                 <>
