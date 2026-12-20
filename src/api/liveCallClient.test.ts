@@ -64,6 +64,83 @@ describe('Live voice config and inline approval API clients', () => {
     });
   }
 
+  it('negotiates only explicit DCC calls on the dedicated route', async () => {
+    desktopWindow('?cuemesh=https://voice.example.invalid');
+    const dccTarget = { app: 'maya', instanceId: 'second', pid: 202 };
+    const receipt = { callId: 'call_a', sessionId: 'one', sdp: 'answer' };
+    mockFetch.mockResolvedValueOnce(jsonResponse(receipt))
+      .mockResolvedValueOnce(jsonResponse({ ...receipt, dccTarget }));
+    await startCueMeshLiveSession({ sdp: 'plain' });
+    await startCueMeshLiveSession({ sdp: 'bound', sessionId: 'one', dccTarget });
+    const [plain, bound] = mockFetch.mock.calls;
+    expect(plain[0]).toBe('https://voice.example.invalid/api/v1/live/sessions');
+    expect(JSON.parse(plain[1].body)).not.toHaveProperty('dccTarget');
+    expect(bound[0]).toBe('https://voice.example.invalid/api/v1/live/dcc-sessions');
+    expect(JSON.parse(bound[1].body).dccTarget).toEqual(dccTarget);
+  });
+
+  it('never retries a pinned offer on a legacy route or accepts an unconfirmed answer', async () => {
+    desktopWindow('?cuemesh=https://voice.example.invalid');
+    const dccTarget = { app: 'maya', instanceId: 'second', pid: 202 };
+    const params = { sdp: 'offer', sessionId: 'one', dccTarget };
+    mockFetch.mockResolvedValueOnce(jsonResponse({}, 404));
+    await expect(startCueMeshLiveSession(params)).rejects.toMatchObject({ code: 'dcc_live_unsupported' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    for (const actual of [undefined, { ...dccTarget, app: 'blender' },
+      { ...dccTarget, instanceId: 'first' }, { ...dccTarget, pid: 203 }]) {
+      mockFetch.mockClear();
+      mockFetch.mockResolvedValueOnce(jsonResponse({
+        callId: 'call_a', sessionId: 'one', sdp: 'answer', dccTarget: actual,
+      })).mockResolvedValueOnce(jsonResponse({}));
+      await expect(startCueMeshLiveSession(params)).rejects.toMatchObject({ code: 'dcc_target_unconfirmed' });
+      expect(mockFetch.mock.calls.map(([url, init]) => [url, init.method])).toEqual([
+        ['https://voice.example.invalid/api/v1/live/dcc-sessions', 'POST'],
+        ['https://voice.example.invalid/api/v1/live/sessions/call_a', 'DELETE'],
+      ]);
+    }
+  });
+
+  it('rejects malformed process identities before preparing any listener', async () => {
+    desktopWindow();
+    for (const pid of [0, -1, 1.5, 0x1_0000_0000, Number.NaN]) {
+      await expect(startCueMeshLiveSession({
+        sdp: 'offer', dccTarget: { app: 'blender', instanceId: 'chosen', pid },
+      })).rejects.toMatchObject({ code: 'dcc_target_invalid' });
+    }
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it('never closes another conversation when an offer returns a foreign receipt', async () => {
+    desktopWindow('?cuemesh=https://voice.example.invalid');
+    const dccTarget = { app: 'blender', instanceId: 'chosen', pid: 123 };
+    for (const change of [{ sessionId: 'other' }, { agentId: 'other' }, { callId: '../foreign' }]) {
+      mockFetch.mockClear();
+      mockFetch.mockResolvedValueOnce(jsonResponse({
+        dccTarget, agentId: 'agent', callId: 'call_f', sessionId: 'mine', sdp: 'answer', ...change,
+      }));
+      await expect(startCueMeshLiveSession({
+        sessionId: 'mine', agentId: 'agent', sdp: 'offer', dccTarget,
+      })).rejects.toMatchObject({ code: 'dcc_target_unconfirmed' });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('snapshots the chosen host and excludes stale application summaries from a bound offer', async () => {
+    desktopWindow('?cuemesh=https://voice.example.invalid');
+    const target = { app: 'blender', instanceId: 'chosen', pid: 123, source: 'internal' };
+    const original = { app: 'blender', instanceId: 'chosen', pid: 123 };
+    mockFetch.mockResolvedValueOnce(jsonResponse({
+      dccTarget: original, callId: 'call_b', sessionId: 'room', sdp: 'answer',
+    }));
+    const start = startCueMeshLiveSession({ sdp: 'offer', sessionId: 'room', dccTarget: target, context: 'stale' });
+    target.instanceId = 'replacement';
+    await start;
+    const body = JSON.parse(mockFetch.mock.calls[0][1].body);
+    expect(body.dccTarget).toEqual(original);
+    expect(body).not.toHaveProperty('context');
+  });
+
   it('prepares an IPv6 loopback listener without falling back to the default address', async () => {
     desktopWindow();
     status.mockResolvedValueOnce({
