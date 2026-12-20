@@ -338,6 +338,9 @@
     "memory": "Memory"
   },
   "composer": {
+    "modelPending": "Wait for the model change to finish.",
+    "modelChangeFailed": "Could not change the model. Check the selection before sending.",
+    "modelUnavailable": "No confirmed model. Choose a model before sending. Your draft is saved.",
     "chatUnsupported": "This assistant does not support chat. Select an assistant that supports conversations.",
     "send": "Send",
     "newline": "New line",

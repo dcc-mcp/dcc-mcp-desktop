@@ -1,3 +1,4 @@
+import { publishedCatalog } from './modelCatalog.fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient, type CueMeshRunRecord } from '../api/cuemeshClient';
 import { discoverLiveDccs } from '../api/workbenchCommands';
@@ -49,6 +50,7 @@ beforeEach(() => {
   discover.mockReset().mockResolvedValue([]);
   useWorkbenchStore.setState({
     activeThreadId: id, threads: [thread(id), thread('other')], activeAgentId: 'voxy-lead',
+    modelCatalog: publishedCatalog(),
     composerText: '', instances: [], autoFollowDccViewport: false,
     showToast: vi.fn(), refreshActiveLanes: vi.fn(async () => {}),
   });
