@@ -294,28 +294,15 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (disabled) {
-      setWebConsentPending(false);
-      setNotice((current) => current === WEB_CONSENT_NOTICE ? '' : current);
-      if (localRecorder.current || localStarting.current) {
-        cancelLocalVoice();
-        setInterim('');
-        setVoiceState('idle');
-      } else {
-        // Invalidate any in-flight local transcription promise so stale text is never inserted.
-        localSessionToken.current += 1;
-      }
-    }
-    if (disabled && recognition.current) {
-      releaseWebRecognition(recognition.current, true);
-      setInterim('');
-      setVoiceState('idle');
-    }
-    if (disabled && native.current) {
-      cancelNative(native.current);
-      setInterim('');
-      setVoiceState('idle');
-    }
+    if (!disabled) return;
+    setWebConsentPending(false);
+    setNotice((current) => current === WEB_CONSENT_NOTICE ? '' : current);
+    // A transcription can still be pending after the recorder itself was released.
+    cancelLocalVoice();
+    if (recognition.current) releaseWebRecognition(recognition.current, true);
+    if (native.current) cancelNative(native.current);
+    setInterim('');
+    setVoiceState('idle');
   }, [disabled]);
 
   async function startNative() {
@@ -390,7 +377,7 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
     }
   }
 
-  async function startLocalVoice(): Promise<boolean> {
+  async function startLocalVoice(token: number): Promise<boolean> {
     if (
       localStarting.current ||
       localRecorder.current ||
@@ -401,7 +388,6 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
     ) {
       return false;
     }
-    const token = ++localSessionToken.current;
     localStarting.current = true;
     let acquiredStream: MediaStream | null = null;
     try {
@@ -512,8 +498,9 @@ export default function VoiceInput({ disabled }: { disabled: boolean }) {
         }
         return;
       }
-      void startLocalVoice().then((started) => {
-        if (started || !mounted.current || disabledRef.current) return;
+      const token = ++localSessionToken.current;
+      void startLocalVoice(token).then((started) => {
+        if (started || !mounted.current || disabledRef.current || localSessionToken.current !== token) return;
         if (nativeAvailable) {
           void startNative();
         } else {

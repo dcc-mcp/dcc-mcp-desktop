@@ -252,9 +252,11 @@ test('WorkspaceModeSidebar renders Companion and unified Orca Bots + Projects St
     });
   });
   const museTree = renderTreeJson(React.createElement(mod.WorkspaceModeSidebar));
-  assert.match(museTree, /Muse Personal Agent Sidebar/);
+  assert.match(museTree, /muse-sidebar/);
   assert.match(museTree, /主对话/);
-  assert.match(museTree, /Spaces 空间/);
+  assert.match(museTree, /sidebar-spaces-trigger/);
+  assert.match(museTree, /协作/);
+  assert.match(museTree, /灵感发现/);
   assert.match(museTree, /支线对话/);
 
   // 2. Legacy `grok-bots` mode migrates seamlessly into unified Orca Studio sidebar (Bots above Projects)

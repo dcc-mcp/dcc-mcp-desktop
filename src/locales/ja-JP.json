@@ -5,12 +5,87 @@
     "shortLabel": "日本語",
     "bcp47": "ja-JP"
   },
+  "cueMeshArtifacts": {
+    "title": "CueMesh 成果物（MCP）",
+    "description": "Magpie 互換の成果物を公開・表示するために、現在の CueMesh 設定をコピーします。Magpie の管理画面やログイン状態は確認しません。",
+    "copy": "MCP 設定をコピー",
+    "copied": "JSON をコピーしました",
+    "copyFailed": "クリップボードを使用できません。上の JSON を選択してコピーしてください。",
+    "invalid": "CueMesh のアドレスを確認してください。認証情報やクエリのないサービスまたはリレーのアドレスのみコピーできます。",
+    "help": "ローカルアシスタントへの接続はデスクトップの「MCP とプラグイン」で管理できます。"
+  },
   "portraitMotion": {
     "label": "アシスタントのアニメーション",
     "help": "「システムに従う」では、視差効果を減らす設定が有効なときは静止画になります。「オン」は現在のアシスタントのみに適用され、システム設定や過去のメッセージは変わりません。",
     "system": "システムに従う",
     "on": "オン",
     "off": "オフ"
+  },
+  "materials": {
+    "title": "資料スペース",
+    "search": "送信内容と成果物を検索",
+    "type": "種類",
+    "all": "すべて",
+    "sent": "自分の送信内容",
+    "text": "テキスト",
+    "link": "リンク",
+    "file": "ファイル",
+    "image": "画像",
+    "output": "成果物",
+    "project": "プロジェクト",
+    "allProjects": "すべてのプロジェクト",
+    "local": "ローカル検索",
+    "idle": "読み込み済みのチャットと最大 200 件の成果物が対象です。",
+    "searching": "ローカルの CueMesh を検索中…",
+    "done": "現在の範囲で最大 50 件のチャットと 200 件の成果物を検索しました。",
+    "error": "一部の検索先は利用できません。",
+    "empty": "該当する送信履歴はありません",
+    "notLoaded": "元の会話を開きました。メッセージは未読み込みです。"
+  },
+  "chatMenu": {
+    "options": "チャットの設定",
+    "profile": "アシスタント情報",
+    "dcc": "DCC 環境",
+    "add": "追加",
+    "back": "追加メニューに戻る",
+    "search": "アプリやシーンを検索",
+    "online": "接続中",
+    "catalog": "アプリ一覧",
+    "empty": "該当するアプリはありません",
+    "count": "接続中 {{count}}"
+  },
+  "homeIdeas": {
+    "welcome": "今日は何をしますか？",
+    "first": "何から始めますか？",
+    "setup": "{{name}} を設定しますか？",
+    "connection": "接続を確認しますか？",
+    "plan": "何を作りたいですか？",
+    "review": "何を確認しますか？",
+    "inspect": "接続中のシーンを確認しますか？",
+    "continue": "「{{title}}」の続きを話しますか？",
+    "approval": "「{{title}}」を確認しますか？",
+    "planDraft": "次の制作手順を整理してください。",
+    "reviewDraft": "次の内容を確認してください。",
+    "inspectDraft": "接続済みの DCC を一覧にして、確認するシーンを選ばせてください。",
+    "snow": "入力欄に雪を表示",
+    "disableSnow": "雪を非表示にする",
+    "more": "ほかの提案",
+    "less": "閉じる"
+  },
+  "memoryPage": {
+    "title": "共有メモリ",
+    "description": "デスクトップと接続中の DCC パネルは「{{agent}}」の索引、トピック、履歴を共有します。",
+    "backSettings": "設定に戻る",
+    "backChat": "チャットに戻る",
+    "backList": "一覧に戻る",
+    "search": "メモリを検索",
+    "select": "編集するトピックを選択してください。",
+    "loading": "読み込み中…",
+    "retry": "再読み込み",
+    "save": "変更を保存",
+    "saving": "保存中…",
+    "saved": "{{path}} を保存しました",
+    "saveFailed": "保存できませんでした。"
   },
   "conversationNav": {
     "open": "会話一覧を開く",
@@ -174,15 +249,21 @@
   },
   "filePicker": {
     "title": "ワークスペースファイル・DCC 生成物を選択",
-    "searchPlaceholder": "ファイル名、パス、拡張子 (.obj, .fbx, .py, .tsx) で検索…",
+    "searchPlaceholder": "ファイル名、パス、拡張子で検索",
     "filterAll": "すべて ({{count}})",
     "filterDcc": "DCC 生成物",
-    "filterCode": "ソースコード",
-    "browseDiskBtn": "ローカルディスクを参照…",
+    "filterCode": "ワークスペース",
+    "browseDiskBtn": "参照",
     "emptyFiles": "一致するファイルが見つかりません",
     "attachAction": "添付",
     "previewAction": "プレビュー",
-    "escHint": "↑↓ 移動 · Enter 入力欄に添付 · Esc 閉じる"
+    "escHint": "↑↓ 選択 · Enter 添付 · Esc 閉じる",
+    "searching": "ファイルを検索中…",
+    "searchFailed": "ワークスペースを検索できません。接続を確認してください。",
+    "retry": "再試行",
+    "attaching": "ファイルを添付中…",
+    "attachFile": "{{name}} を添付",
+    "previewFile": "{{name}} をプレビュー"
   },
   "chat": {
     "compareImage": "比較",
@@ -515,6 +596,19 @@
     "unmute": "ミュート解除",
     "muted": "ミュート中",
     "hangUp": "通話終了",
+    "stopTask": "現在のタスクを停止",
+    "stopShort": "停止",
+    "stopTaskHint": "通話を続けたまま、現在のタスクだけを停止します。",
+    "interrupt": {
+      "pending": "現在のタスクを停止しています…",
+      "stopped": "タスクを停止しました。通話は続けられます。",
+      "empty": "現在、停止できるタスクはありません。",
+      "unsupported": "このバージョンの CueMesh は通話中のタスク停止に対応していません。更新してからかけ直してください。",
+      "expired": "音声サービスでこの通話が見つかりません。かけ直してください。",
+      "denied": "タスクを停止する権限がありません。接続先の権限を確認してください。",
+      "changed": "音声サービスが切り替わりました。元のサービスに戻してからタスクを停止してください。",
+      "unconfirmed": "タスクが停止したか確認できません。まず進捗を確認してください。"
+    },
     "start": "ライブ通話を開始",
     "startHint": "ライブ音声通話を開始（電話のように）",
     "hangUpHint": "ライブ通話を終了",
@@ -576,6 +670,8 @@
   "lifecycle": {
     "waitingForService": "ローカルの CueMesh サービスを待機中",
     "openingWorkspace": "ワークスペースを開いています",
+    "storageFailure": "プロファイルはそのまま残し、ストレージのアクセス権と空き容量を確認してから再試行してください。",
+    "newerProfile": "このプロファイルは、より新しいバージョンの DCC Buddy で開いてください。",
     "restoringWorkspace": "ワークスペースを復元中",
     "syncingBanner": "最新の会話とワークスペースを同期中…",
     "goodbyeTitle": "またね",
@@ -741,7 +837,14 @@
     "savedToast": "音声・実行モデル設定を保存しました",
     "saveError": "音声設定の保存に失敗しました"
   },
+  "spacesStatus": {
+    "loading": "スペースを読み込み中…",
+    "failed": "スペースを読み込めません。CueMesh 接続を確認してください。",
+    "retry": "再試行"
+  },
   "viewport": {
+    "noFrame": "{{dcc}} のライブ映像を取得できません。",
+    "retry": "再試行",
     "capturedToChat": "{{dcc}} ビューポートフレームをチャット入力欄にキャプチャしました",
     "remoteControlOnToast": "{{dcc}} リモート操作パススルーを有効にしました",
     "remoteControlOffToast": "閲覧・ズームモードに戻しました",
@@ -1138,6 +1241,9 @@
       "tierDesktopClientDesc": "DCC Buddy（@auroraview/agent-ui 同梱）をセッション中断なしで署名検証・更新します。"
     },
     "updateCorner": {
+      "available": "{{count}} 件の更新があります",
+      "settings": "更新設定",
+      "skip": "今回の通知をスキップ",
       "title": "DCC Buddy 更新",
       "nonDisruptiveHint": "更新中も端末やチャットセッションは中断されません",
       "desktopRestartHint": "デスクトップ本体の更新には再起動の確認が必要です（実行中のセッションを終了します）",

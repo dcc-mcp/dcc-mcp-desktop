@@ -977,6 +977,10 @@ export async function deregisterGatewayDccEndpoint(params: {
   }
 }
 
+// Share only an outstanding GET to the same bridge. Native probes and gateway fallbacks
+// remain caller-specific, and a settled result never replaces the next discovery.
+const pendingBridgeLists = new Map<string, Promise<unknown>>();
+
 export async function discoverLiveDccs(
   options?: DiscoverLiveDccsOptions,
 ): Promise<LiveDccEndpoint[]> {
@@ -984,13 +988,18 @@ export async function discoverLiveDccs(
     (ep) => ep && ep.enabled !== false && Boolean(ep.endpoint_url?.trim()),
   );
 
-  const fetchWithDeadline = (url: string, timeoutMs = 4500) => {
+  const fetchWithDeadline = async (url: string, timeoutMs = 4500): Promise<unknown> => {
     const controller = new AbortController();
     const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
-    return fetch(url, {
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    }).finally(() => globalThis.clearTimeout(timer));
+    try {
+      const resp = await fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      return resp.ok ? await resp.json() : null;
+    } finally {
+      globalThis.clearTimeout(timer);
+    }
   };
 
   // In packaged Tauri Desktop, use the native control-plane command first: it respects
@@ -1018,13 +1027,14 @@ export async function discoverLiveDccs(
 
   for (const bridgeOrigin of bridgeCandidates) {
     try {
-      const resp = await fetchWithDeadline(`${bridgeOrigin}/api/live/dccs`);
-      if (resp.ok) {
-        const list = (await resp.json()) as LiveDccEndpoint[];
-        if (Array.isArray(list) && list.length > 0) {
-          return list;
-        }
+      let pending = pendingBridgeLists.get(bridgeOrigin);
+      if (!pending) {
+        pending = fetchWithDeadline(`${bridgeOrigin}/api/live/dccs`)
+          .finally(() => pendingBridgeLists.delete(bridgeOrigin));
+        pendingBridgeLists.set(bridgeOrigin, pending);
       }
+      const list = await pending;
+      if (Array.isArray(list) && list.length > 0) return list;
     } catch {
       // Try next bridge candidate or direct Gateway discovery
     }
@@ -1032,9 +1042,9 @@ export async function discoverLiveDccs(
 
   const gatewayOrigin = normalizeGatewayOrigin(options?.gatewayUrl);
   try {
-    const gwResp = await fetchWithDeadline(`${gatewayOrigin}/instances`);
-    if (gwResp.ok) {
-      const gwData = (await gwResp.json()) as {
+    const listing = await fetchWithDeadline(`${gatewayOrigin}/instances`);
+    if (listing) {
+      const gwData = listing as {
         instances?: Array<{
           instance_id?: string;
           dcc_type?: string;

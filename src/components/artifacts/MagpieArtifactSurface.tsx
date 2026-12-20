@@ -1,5 +1,6 @@
 import { useMountedLesson } from '../../lib/useFirstUseLessons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   CheckCircle2,
   Database,
@@ -50,15 +51,16 @@ const DEMO_DCC_PANEL_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DCC 灯光与表情微调面板</title>
 <style>
-  body { margin: 0; padding: 16px; background: #171715; color: #ecebe6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-  .card { background: #20201d; border: 1px solid rgba(255,255,255,0.09); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  :root { color-scheme: light dark; }
+  body { margin: 0; padding: 16px; background: Canvas; color: CanvasText; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  .card { background: color-mix(in srgb, CanvasText 5%, Canvas); border: 1px solid color-mix(in srgb, CanvasText 18%, Canvas); border-radius: 12px; padding: 14px; margin-bottom: 12px; }
   h3 { margin: 0 0 6px; font-size: 14px; }
-  p { margin: 0 0 12px; font-size: 12px; color: #9c9a92; }
+  p { margin: 0 0 12px; font-size: 12px; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; font-size: 12.5px; }
-  input[type=range] { flex: 1; accent-color: #d97757; }
-  .val { font-family: ui-monospace, monospace; width: 46px; text-align: right; color: #ecebe6; }
-  button { background: #ecebe6; color: #161614; border: 0; border-radius: 999px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer; }
-  .status { font-size: 11.5px; color: #9c9a92; margin-left: 8px; }
+  input[type=range] { flex: 1; min-width: 0; }
+  .val { font-family: ui-monospace, monospace; width: 46px; text-align: right; }
+  button { background: CanvasText; color: Canvas; border: 0; border-radius: 999px; padding: 6px 14px; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .status { font-size: 11.5px; margin-left: 8px; }
 </style>
 </head>
 <body>
@@ -114,6 +116,7 @@ export function MagpieArtifactSurface({
   onSendFeedbackToAgent,
   onOpenTopLevelUrl,
 }: MagpieArtifactSurfaceProps) {
+  const { t } = useTranslation();
   const [sourceTab, setSourceTab] = useState<'magpie' | 'gateway'>(
     initialGatewayReviewId ? 'gateway' : 'magpie',
   );
@@ -140,7 +143,8 @@ export function MagpieArtifactSurface({
     'open' | 'approved' | 'changes_requested'
   >('open');
   const [alsoNotifyAgent, setAlsoNotifyAgent] = useState(true);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [catalogFailed, setCatalogFailed] = useState(false);
   const [publishingDemo, setPublishingDemo] = useState(false);
 
   const origin = useMemo(() => resolveCueMeshOrigin(), []);
@@ -150,18 +154,19 @@ export function MagpieArtifactSurface({
     setLoading(true);
     try {
       const [artList, gwResp] = await Promise.all([
-        listMagpieArtifacts({ limit: 40 }).catch(() => []),
+        listMagpieArtifacts({ limit: 40 }).catch(() => null),
         listGatewayReviews({ limit: 30 }).catch(() => ({
           available: false,
           gateway_url: '',
           publications: [],
         })),
       ]);
-      setArtifacts(artList);
+      setCatalogFailed(!artList);
+      if (artList) setArtifacts(artList);
       setGatewayAvailable(gwResp.available);
       setGatewayReviews(gwResp.publications || []);
 
-      if (!selectedArtifactId && artList[0]) {
+      if (!selectedArtifactId && artList?.[0]) {
         setSelectedArtifactId(artList[0].id);
       }
       if (!selectedReviewId && gwResp.publications?.[0]) {
@@ -311,7 +316,7 @@ export function MagpieArtifactSurface({
     : '';
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col bg-[var(--dcc-pane)] text-[var(--dcc-text)]">
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--dcc-pane)] text-[var(--dcc-text)]">
       {/* Top Sub-Toolbar: Mode Switcher (Interactive Artifact App vs Gateway Production Review Ledger) */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] px-3 py-2">
         <div className="flex items-center gap-1.5">
@@ -366,7 +371,13 @@ export function MagpieArtifactSurface({
 
       {/* Selector & Version Bar */}
       {sourceTab === 'magpie' ? (
-        activeArtifact ? (
+        !activeArtifact && (loading || catalogFailed) ? (
+          <div role="status" className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-auto bg-[var(--dcc-canvas)] p-4 text-center text-sm text-[var(--dcc-secondary)]">
+            {t(loading ? 'spacesStatus.loading' : 'spacesStatus.failed')}
+            {!loading && <button type="button" onClick={() => void refreshCatalogs()}
+              className="shrink-0 whitespace-nowrap rounded-lg border border-[var(--dcc-border-strong)] bg-[var(--dcc-card)] px-3 py-1.5 text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]">{t('spacesStatus.retry')}</button>}
+          </div>
+        ) : activeArtifact ? (
           <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--dcc-divider)] bg-[var(--dcc-canvas)] px-3 py-1.5 text-[11.5px]">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
               <select
@@ -455,7 +466,7 @@ export function MagpieArtifactSurface({
             key={iframeSrc}
             src={iframeSrc}
             title={activeArtifact.title}
-            className="min-h-0 w-full flex-1 border-0 bg-transparent"
+            className="min-h-0 w-full flex-1 border-0 bg-[var(--dcc-canvas)] [color-scheme:inherit]"
           />
           {showDbDrawer && (
             <div className="max-h-[160px] overflow-y-auto border-t border-[var(--dcc-divider)] bg-[var(--dcc-sidebar)] p-2.5 font-mono-tabular text-[11px]">
@@ -550,14 +561,14 @@ export function MagpieArtifactSurface({
                               src={fileUrl}
                               alt={name}
                               loading="lazy"
-                              className="max-h-[220px] w-full bg-black/20 object-contain"
+                              className="max-h-[220px] w-full bg-[var(--dcc-viewport-bg)] object-contain"
                             />
                           ) : file.mime.startsWith('video/') ? (
                             <video
                               src={fileUrl}
                               controls
                               preload="metadata"
-                              className="max-h-[220px] w-full bg-black/30"
+                              className="max-h-[220px] w-full bg-[var(--dcc-viewport-bg)]"
                             />
                           ) : null}
                           <div className="flex items-center justify-between px-3 py-2 text-[11.5px]">

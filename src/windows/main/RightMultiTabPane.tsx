@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Camera,
@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { LIVE_BRIDGE_HTTP } from '../../api/workbenchCommands';
+import { cuemeshClient } from '../../api/cuemeshClient';
 import { DccBrandLogo } from '../../components/DccBrandLogo';
 import {
   FloatingLinkContextMenu,
@@ -36,6 +37,7 @@ import {
   type LinkContextMenuState,
 } from '../../components/RichMarkdown';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
+import type { WorkspaceFileItem } from '../../types/workbench';
 
 const LazyUniversalAssetViewport = lazy(() =>
   import('../../components/UniversalAssetViewport').then((m) => ({
@@ -160,6 +162,12 @@ export function RightMultiTabPane({
       ? loadedFiles[activeTab.filePath]
       : null;
 
+  const fileHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    // Mobile replaces the whole conversation. Start at the file, before its actions.
+    if (onMobileClose) fileHeading.current?.focus({ preventScroll: true });
+  }, [activeTab?.id, onMobileClose]);
+
   const renderSlides = useMemo(() => {
     return workspaceFiles
       .filter((f) => /\.(png|jpe?g|webp)$/i.test(f.name) && f.source === 'dcc_output')
@@ -177,12 +185,16 @@ export function RightMultiTabPane({
   const launcherMatches = useMemo(() => {
     const q = launcherQuery.trim().toLowerCase();
     if (!q) return { files: [], objects: [] };
+    const exact: WorkspaceFileItem[] = [];
+    const partial: WorkspaceFileItem[] = [];
+    for (const file of workspaceFiles) {
+      const name = file.name.toLowerCase();
+      const path = file.relativePath.toLowerCase();
+      if (name === q || path === q) exact.push(file);
+      else if (name.includes(q) || path.includes(q)) partial.push(file);
+    }
     return {
-      files: workspaceFiles
-        .filter(
-          (f) => f.name.toLowerCase().includes(q) || f.relativePath.toLowerCase().includes(q),
-        )
-        .slice(0, 6),
+      files: [...exact, ...partial].slice(0, 6),
       objects: sceneOutlinerObjects
         .filter((o) => o.name.toLowerCase().includes(q) || o.path.toLowerCase().includes(q))
         .slice(0, 5),
@@ -208,6 +220,11 @@ export function RightMultiTabPane({
     window.setTimeout(() => setCopiedCode(false), 1400);
   };
 
+  const openLauncherFile = (file: WorkspaceFileItem) => {
+    void openFileInRightPane(file.path, file.name);
+    setLauncherQuery('');
+  };
+
   const handleLauncherSubmit = (ev: React.FormEvent) => {
     ev.preventDefault();
     const raw = launcherQuery.trim();
@@ -217,24 +234,20 @@ export function RightMultiTabPane({
       setLauncherQuery('');
       return;
     }
-    if (
-      /^https?:\/\//i.test(raw) ||
-      /^127\.0\.0\.1|^localhost/i.test(raw) ||
-      /^[a-z0-9-]+\.[a-z]{2,}/i.test(raw)
-    ) {
-      const normalized = /^https?:\/\//i.test(raw)
-        ? raw
-        : raw.startsWith('127.0.0.1') || raw.startsWith('localhost')
-          ? `http://${raw}`
-          : `https://${raw}`;
-      openBrowserTab(normalized, raw.replace(/^https?:\/\//i, '').slice(0, 24));
-      setLauncherQuery('');
+
+    // A file extension looks like a domain suffix. Only an explicit URL outranks a file.
+    const explicitUrl = /^https?:\/\//i.test(raw);
+    const file = launcherMatches.files[0];
+    if (file && !explicitUrl) {
+      openLauncherFile(file);
       return;
     }
-    if (launcherMatches.files[0]) {
-      void openFileInRightPane(launcherMatches.files[0].path, launcherMatches.files[0].name);
-      setLauncherQuery('');
-    }
+
+    const local = /^(?:127\.0\.0\.1|localhost)(?=[:/?#]|$)/i.test(raw);
+    if (!explicitUrl && !local && !/^(?:[a-z0-9-]+\.)+[a-z]{2,}(?=[:/?#]|$)/i.test(raw)) return;
+    const url = explicitUrl ? raw : (local ? 'http://' : 'https://') + raw;
+    openBrowserTab(url, raw.replace(/^https?:\/\//i, '').slice(0, 24));
+    setLauncherQuery('');
   };
 
   const baseWidthStyle: React.CSSProperties = fillOverlay
@@ -452,13 +465,14 @@ export function RightMultiTabPane({
       {activeTab.kind === 'asset' && activeLoadedFile && (
         <Suspense
           fallback={
-            <div className="grid flex-1 place-items-center bg-[#121317] text-[12.5px] text-white/75">
+            <div className="grid flex-1 place-items-center bg-[var(--dcc-viewport-bg)] text-[12.5px] text-[var(--dcc-secondary)]">
               正在加载 Three.js 3D 与全格式资产检视引擎…
             </div>
           }
         >
           <LazyUniversalAssetViewport
             file={activeLoadedFile}
+            studioOrigin={cuemeshClient.getStudioBridgeUrl()}
             agentName={runtimeConfig?.agentName || 'DCC Buddy'}
             onOpenFile={(fp, tName) => void openFileInRightPane(fp, tName)}
             onAskAgentToGenerate={(promptText) => {
@@ -507,7 +521,7 @@ export function RightMultiTabPane({
                 </span>
               ) : (
                 /\.gif(?:$|[?#])/i.test(activeTab.url || activeTab.title) && (
-                  <span className="shrink-0 rounded-full bg-[#22c55e]/15 px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#16a34a] dark:text-[#4ade80]">
+                  <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--dcc-connected)_12%,transparent)] px-2 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--dcc-connected)]">
                     GIF · ANIMATED
                   </span>
                 )
@@ -704,15 +718,7 @@ export function RightMultiTabPane({
                     <button
                       key={file.path}
                       type="button"
-                      onClick={() => {
-                        const imgUrl = resolvePreviewableImageUrl(file.path);
-                        if (imgUrl) {
-                          openBrowserTab(imgUrl, file.name);
-                        } else {
-                          void openFileInRightPane(file.path, file.name);
-                        }
-                        setLauncherQuery('');
-                      }}
+                      onClick={() => openLauncherFile(file)}
                       className="flex w-full items-center justify-between gap-2 rounded-[9px] px-3 py-1.5 text-left hover:bg-[var(--dcc-hover)]"
                     >
                       <span className="truncate font-mono-tabular text-[var(--dcc-text)]">
@@ -771,7 +777,7 @@ export function RightMultiTabPane({
                   onClick={() => openDccLiveViewportTab(sceneOutlinerDcc || 'maya')}
                   className="col-span-2 flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
                 >
-                  <MonitorPlay size={15} className="text-[#38bdf8]" />
+                  <MonitorPlay size={15} className="shrink-0 text-[var(--dcc-secondary)]" />
                   <span className="text-[12px] font-medium text-[var(--dcc-text)]">
                     DCC 实时视口与本机 0ms 磁吸分屏
                   </span>
@@ -782,7 +788,7 @@ export function RightMultiTabPane({
                   onClick={() => void openFileInRightPane('P:/tmp/dcc_buddy_e2e', '3D 与渲染资产库')}
                   className="col-span-2 flex h-[74px] flex-col justify-between rounded-[12px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] p-3 text-left transition-colors hover:border-[var(--dcc-border-strong)] hover:bg-[var(--dcc-hover)]"
                 >
-                  <FolderOpen size={15} className="text-[#f59e0b]" />
+                  <FolderOpen size={15} className="shrink-0 text-[var(--dcc-secondary)]" />
                   <span className="text-[12px] font-medium text-[var(--dcc-text)]">
                     3D 模型 (FBX/OBJ/GLB) 与 EXR 资产画廊
                   </span>
@@ -963,9 +969,9 @@ export function RightMultiTabPane({
                   .map((line, i) => {
                     const cls =
                       line.startsWith('+') && !line.startsWith('+++')
-                        ? 'bg-[#22c55e]/12 text-[#15803d] dark:text-[#86efac]'
+                        ? 'bg-[color-mix(in_srgb,var(--dcc-connected)_10%,transparent)] text-[var(--dcc-connected)]'
                         : line.startsWith('-') && !line.startsWith('---')
-                          ? 'bg-[#ef4444]/12 text-[#b91c1c] dark:text-[#fca5a5]'
+                          ? 'bg-[color-mix(in_srgb,var(--dcc-failed)_10%,transparent)] text-[var(--dcc-failed)]'
                           : line.startsWith('@@')
                             ? 'text-[var(--dcc-link)]'
                             : 'text-[var(--dcc-secondary)]';
@@ -984,11 +990,11 @@ export function RightMultiTabPane({
       {/* TAB KIND: Real Workspace File & CSV Data Table Viewer (`code`) */}
       {activeTab.kind === 'code' && (
         <div className="flex min-h-0 flex-1 flex-col bg-[var(--dcc-canvas)]">
-          <div className="flex h-[38px] shrink-0 items-center justify-between border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 text-[11.5px]">
-            <div className="flex min-w-0 items-center gap-1.5 font-mono-tabular text-[var(--dcc-muted)]">
+          <div className="dcc-file-toolbar flex min-h-[38px] shrink-0 items-center justify-between gap-2 border-b border-[var(--dcc-divider)] bg-[var(--dcc-pane)] px-3 text-[11.5px]">
+            <h2 ref={fileHeading} tabIndex={-1} className="flex min-w-0 items-center gap-1.5 rounded font-mono-tabular text-[var(--dcc-secondary)]">
               <FileCode2 size={13} className="shrink-0 text-[var(--dcc-link)]" />
               <span className="truncate">{activeLoadedFile?.path || activeTab.filePath}</span>
-            </div>
+            </h2>
 
             {activeLoadedFile && (
               <div className="flex shrink-0 items-center gap-1.5">
@@ -1005,10 +1011,11 @@ export function RightMultiTabPane({
                 <button
                   type="button"
                   onClick={() => {
-                    const found = workspaceFiles.find((w) => w.path === activeLoadedFile.path);
-                    if (found) {
-                      void attachWorkspaceFile(found);
-                    }
+                    const item = workspaceFiles.find(file => file.path === activeLoadedFile.path);
+                    void attachWorkspaceFile(item ?? {
+                      ...activeLoadedFile, relativePath: activeLoadedFile.name, source: 'workspace',
+                    });
+                    onMobileClose?.();
                   }}
                   className="rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] px-2 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:bg-[var(--dcc-hover)]"
                 >

@@ -46,7 +46,19 @@ html.dcc-theme-switching *::after {
   --dcc-viewport-panel: #181920;
   --dcc-brand-cyan: #16b9e6;
   --dcc-brand-teal: #149c9c;
+  /* Agent UI consumes these on the document root, including portal children. */
   --av-agent-canvas: var(--dcc-canvas);
+  --av-agent-pane: var(--dcc-pane, var(--dcc-sidebar));
+  --av-agent-sidebar: var(--dcc-sidebar);
+  --av-agent-input-bg: var(--dcc-inset);
+  --av-agent-surface-elevated: var(--dcc-popover, var(--dcc-elevated));
+  --av-agent-overlay-bg: var(--dcc-popover, var(--dcc-elevated));
+  --av-agent-overlay-shadow: var(--dcc-shadow-pop);
+  --av-agent-hover: var(--dcc-hover);
+  --av-agent-active: var(--dcc-active);
+  --av-agent-focus-border: var(--dcc-link);
+  --av-agent-font-mono: var(--dcc-font-mono);
+  --dcc-danger: var(--dcc-failed);
   --av-agent-card-bg: var(--dcc-card);
   --av-agent-composer-bg: var(--dcc-card);
   --av-agent-user-bg: var(--dcc-elevated);
@@ -458,6 +470,10 @@ html[data-theme="light"] {
   --dcc-sidebar: #f6f6f6;
   --dcc-canvas: #ffffff;
   --dcc-pane: #ebebeb;
+  --dcc-inset: var(--dcc-card);
+  --dcc-elevated: var(--dcc-user);
+  --dcc-viewport-bg: var(--dcc-sidebar);
+  --dcc-viewport-panel: var(--dcc-canvas);
   --dcc-card: #f3f3f3;
   --dcc-bubble: #f3f3f3;
   --dcc-user: #e8e8e8;
@@ -1189,6 +1205,51 @@ button:focus-visible {
   display: none;
   width: 0;
   height: 0;
+}
+
+.dcc-file-toolbar :is(h2, button):focus-visible,
+.dcc-search-surface .dcc-result-input:focus-within,
+.dcc-search-surface button:focus-visible {
+  outline: var(--dcc-focus-width, 2px) solid var(--dc-focus, var(--dcc-link));
+  outline-offset: var(--dcc-focus-offset, 2px);
+}
+
+.dcc-result-row[aria-selected="true"] {
+  background: var(--dcc-active);
+  color: var(--dcc-text);
+  box-shadow: inset 2px 0 var(--dc-focus, var(--dcc-link));
+}
+
+.dcc-search-surface button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.dcc-file-picker {
+  /* Keep the search input still when loading or filtering changes the list height. */
+  --picker-top: clamp(16px, (100dvh - 560px) / 2, 18dvh);
+  margin-block-start: var(--picker-top);
+  max-width: calc(100vw - 24px);
+  max-height: calc(100dvh - var(--picker-top) - 16px);
+}
+
+.dcc-file-picker > div {
+  max-height: calc(100dvh - var(--picker-top) - 18px);
+}
+
+@media (max-width: 520px) {
+  .dcc-file-picker .dcc-file-label {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .dcc-file-toolbar button,
+  .dcc-search-surface button,
+  .dcc-result-input {
+    min-height: var(--dcc-target, 44px);
+    min-width: var(--dcc-target, 44px);
+  }
 }
 
 /* Picker lists & dialogs: slim matte scrollbar with zero horizontal leak. */

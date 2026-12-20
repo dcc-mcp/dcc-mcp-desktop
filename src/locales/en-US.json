@@ -5,12 +5,87 @@
     "shortLabel": "EN",
     "bcp47": "en-US"
   },
+  "cueMeshArtifacts": {
+    "title": "CueMesh artifacts (MCP)",
+    "description": "Copy the current CueMesh configuration for Magpie-compatible artifacts. This does not check the Magpie service or sign-in status.",
+    "copy": "Copy MCP configuration",
+    "copied": "JSON copied",
+    "copyFailed": "Clipboard unavailable. Select and copy the JSON above.",
+    "invalid": "Check the CueMesh address. Only a service origin or relay address without credentials or query parameters can be copied.",
+    "help": "Manage local assistant connections in the desktop MCP and plugins panel."
+  },
   "portraitMotion": {
     "label": "Assistant portrait motion",
     "help": "Follow system keeps the portrait still when reduced motion is enabled. On overrides this only for live assistant portraits. System settings and past messages stay unchanged.",
     "system": "Follow system",
     "on": "On",
     "off": "Off"
+  },
+  "materials": {
+    "title": "Library",
+    "search": "Search sent messages and outputs",
+    "type": "Type",
+    "all": "All types",
+    "sent": "Sent by me",
+    "text": "Text",
+    "link": "Link",
+    "file": "File",
+    "image": "Image",
+    "output": "Assistant outputs",
+    "project": "Project",
+    "allProjects": "All projects",
+    "local": "Search local service",
+    "idle": "Loaded conversations and up to 200 service outputs only.",
+    "searching": "Searching local CueMesh…",
+    "done": "Local search covers up to 50 sessions and 200 outputs within the current roster.",
+    "error": "Some sources are unavailable. Showing local results.",
+    "empty": "No matching sent items",
+    "notLoaded": "Source conversation opened. The message is not loaded yet."
+  },
+  "chatMenu": {
+    "options": "Chat options",
+    "profile": "Assistant profile",
+    "dcc": "DCC environment",
+    "add": "Add context",
+    "back": "Back to add menu",
+    "search": "Search apps or scenes",
+    "online": "Online instances",
+    "catalog": "App catalog",
+    "empty": "No matching apps",
+    "count": "{{count}} online"
+  },
+  "homeIdeas": {
+    "welcome": "What would you like to do today?",
+    "first": "Where would you like to start?",
+    "setup": "Set up {{name}}?",
+    "connection": "Check your DCC connections?",
+    "plan": "What would you like to make?",
+    "review": "What should we review?",
+    "inspect": "Inspect a connected scene?",
+    "continue": "Continue “{{title}}”?",
+    "approval": "Review “{{title}}”?",
+    "planDraft": "Help me plan the steps for ",
+    "reviewDraft": "Help me review ",
+    "inspectDraft": "Show the available DCC connections and ask which scene to inspect.",
+    "snow": "Snow along the composer",
+    "disableSnow": "Turn off snow",
+    "more": "More ideas",
+    "less": "Show fewer ideas"
+  },
+  "memoryPage": {
+    "title": "Shared memory",
+    "description": "The desktop and connected DCC panels share the index, topics and archives for {{agent}}.",
+    "backSettings": "Back to settings",
+    "backChat": "Back to chat",
+    "backList": "Back to list",
+    "search": "Search memory",
+    "select": "Select a topic to view or edit it.",
+    "loading": "Loading memory…",
+    "retry": "Retry",
+    "save": "Save changes",
+    "saving": "Saving…",
+    "saved": "Saved {{path}}",
+    "saveFailed": "Could not save memory."
   },
   "conversationNav": {
     "open": "Open conversations",
@@ -174,15 +249,21 @@
   },
   "filePicker": {
     "title": "Select Workspace File or DCC Artifact",
-    "searchPlaceholder": "Search filename, path, or extension (.obj, .fbx, .py, .tsx)…",
+    "searchPlaceholder": "Search by name, path or extension",
     "filterAll": "All ({{count}})",
     "filterDcc": "DCC Outputs",
-    "filterCode": "Source Code",
-    "browseDiskBtn": "Browse Local Disk…",
+    "filterCode": "Workspace",
+    "browseDiskBtn": "Browse",
     "emptyFiles": "No matching files found",
     "attachAction": "Attach",
     "previewAction": "Preview",
-    "escHint": "↑↓ Navigate · Enter Attach to Composer · Esc Close"
+    "escHint": "↑↓ Select · Enter Attach · Esc Close",
+    "searching": "Searching for files…",
+    "searchFailed": "Couldn’t search the workspace. Check your connection and try again.",
+    "retry": "Retry",
+    "attaching": "Attaching file…",
+    "attachFile": "Attach {{name}}",
+    "previewFile": "Preview {{name}}"
   },
   "chat": {
     "compareImage": "Compare",
@@ -515,6 +596,19 @@
     "unmute": "Unmute",
     "muted": "Muted",
     "hangUp": "Hang up",
+    "stopTask": "Stop current task",
+    "stopShort": "Stop",
+    "stopTaskHint": "Stop only the current task and keep the call connected.",
+    "interrupt": {
+      "pending": "Stopping the current task…",
+      "stopped": "Task stopped. You can keep talking.",
+      "empty": "No task to stop right now.",
+      "unsupported": "This version of CueMesh can’t stop tasks during a call. Update CueMesh and call again.",
+      "expired": "The voice service can’t find this call. Please call again.",
+      "denied": "You don’t have permission to stop this task. Check your connection permissions.",
+      "changed": "The voice service changed. Switch back to the original service to stop this task.",
+      "unconfirmed": "Couldn’t confirm whether the task stopped. Check its progress first."
+    },
     "start": "Start live call",
     "startHint": "Start a live voice call, like a phone call",
     "hangUpHint": "Hang up the live call",
@@ -576,6 +670,8 @@
   "lifecycle": {
     "waitingForService": "Waiting for the local CueMesh service",
     "openingWorkspace": "Opening workspace",
+    "storageFailure": "Keep this profile. Check storage access and free space, then retry.",
+    "newerProfile": "Open this profile with a newer version of DCC Buddy.",
     "restoringWorkspace": "Restoring workspace",
     "syncingBanner": "Syncing latest sessions & workspace…",
     "goodbyeTitle": "See you next time",
@@ -741,7 +837,14 @@
     "savedToast": "Voice & execution model settings saved",
     "saveError": "Failed to save voice settings"
   },
+  "spacesStatus": {
+    "loading": "Loading Spaces…",
+    "failed": "Could not load Spaces. Check your CueMesh connection.",
+    "retry": "Retry"
+  },
   "viewport": {
+    "noFrame": "No live frame is available from {{dcc}}.",
+    "retry": "Retry",
     "capturedToChat": "Captured {{dcc}} viewport frame to chat composer",
     "remoteControlOnToast": "{{dcc}} remote pass-through enabled (clicks, drags, scroll, and shortcuts forward directly)",
     "remoteControlOffToast": "Switched back to view & zoom mode",
@@ -1138,6 +1241,9 @@
       "tierDesktopClientDesc": "DCC Buddy (with bundled @auroraview/agent-ui) stages signed updates silently without interrupting sessions."
     },
     "updateCorner": {
+      "available": "{{count}} updates available",
+      "settings": "Update settings",
+      "skip": "Skip these reminders",
       "title": "DCC Buddy Updates",
       "nonDisruptiveHint": "Your terminals and chats stay uninterrupted during updates",
       "desktopRestartHint": "Desktop client update requires restart confirmation before closing active sessions",

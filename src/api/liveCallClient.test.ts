@@ -15,9 +15,14 @@ vi.mock('./tauriLoopbackFetch', () => ({
 import { setDesktopCueMeshOrigin } from '../platform/platformAdapter';
 import { cuemeshClient } from './cuemeshClient';
 import {
+  deleteCueMeshLiveSession,
   getCueMeshLiveConfig,
+  interruptCueMeshLiveSession,
   patchCueMeshLiveConfig,
+  postCueMeshLiveUtterance,
   startCueMeshLiveSession,
+  subscribeCueMeshLiveEvents,
+  updateCueMeshLiveSession,
 } from './liveCallClient';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -32,6 +37,7 @@ describe('Live voice config and inline approval API clients', () => {
     mockFetch.mockReset();
     status.mockReset();
     startService.mockReset();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     setDesktopCueMeshOrigin('http://127.0.0.1:7474');
   });
@@ -147,6 +153,229 @@ describe('Live voice config and inline approval API clients', () => {
       code: 'runtime_changed',
     });
     expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([['run_a', true], [null, false]] as const)('posts once to the bound call and validates run %s', async (runId, interrupted) => {
+    desktopWindow();
+    setDesktopCueMeshOrigin('http://127.0.0.1:19787');
+    const reply = { accepted: true, interrupted, runId, transport: 'client_managed' };
+    mockFetch.mockResolvedValueOnce(jsonResponse(reply, 202));
+    await expect(interruptCueMeshLiveSession('call/a')).resolves.toEqual(reply);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledWith('http://127.0.0.1:19787/api/v1/live/sessions/call%2Fa/interrupt',
+      { method: 'POST', headers: {}, redirect: 'error' });
+    expect(status).not.toHaveBeenCalled();
+    expect(startService).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [404, null, 'interrupt_unsupported'], [405, null, 'interrupt_unsupported'],
+    [404, { code: 'not_found' }, 'not_found'], [403, { code: 'forbidden' }, 'forbidden'],
+    [500, null, 'http_500'],
+  ] as const)('distinguishes unavailable routes from call and service errors (%s, %s)', async (httpStatus, body, code) => {
+    mockFetch.mockResolvedValueOnce(body ? jsonResponse(body, httpStatus) : new Response('', { status: httpStatus }));
+    await expect(interruptCueMeshLiveSession('call_a')).rejects.toMatchObject({ code, status: httpStatus });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not redirect, replay, hang up or assume success after an ambiguous interrupt', async () => {
+    const ack = { accepted: true, interrupted: true, runId: 'run_a', transport: 'client_managed' };
+    mockFetch.mockRejectedValueOnce(new Error('lost response'));
+    const invalid = [
+      jsonResponse(ack, 200), new Response('malformed', { status: 202 }),
+      jsonResponse({ ...ack, runId: null }, 202), jsonResponse({ ...ack, interrupted: false }, 202),
+      jsonResponse({ ...ack, accepted: false }, 202), jsonResponse({ ...ack, transport: 'closed' }, 202),
+    ];
+    for (const reply of invalid) mockFetch.mockResolvedValueOnce(reply);
+    for (let i = 0; i <= invalid.length; i++) {
+      await expect(interruptCueMeshLiveSession('call_a')).rejects.toMatchObject({ code: 'interrupt_unconfirmed' });
+      expect(mockFetch).toHaveBeenCalledTimes(i + 1);
+    }
+    expect(mockFetch.mock.calls.every(([url, init]) => url.endsWith('/call_a/interrupt') && init.method === 'POST')).toBe(true);
+  });
+
+  it('refuses to interrupt through a different service after a connection switch', async () => {
+    desktopWindow('?cuemesh=https://voice.example.invalid');
+    mockFetch.mockResolvedValueOnce(jsonResponse({ callId: 'call_a', origin: 'https://other.example.invalid' }));
+    const started = await startCueMeshLiveSession({ sdp: 'offer' });
+    expect(started.origin).toBe('https://voice.example.invalid');
+    mockFetch.mockClear();
+    desktopWindow('?cuemesh=https://other.example.invalid');
+    await expect(interruptCueMeshLiveSession(started.callId, started.origin)).rejects.toMatchObject({
+      code: 'runtime_changed',
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('sends one scoped stop, never upgrading a read-only events token to a write credential', async () => {
+    desktopWindow();
+    status.mockResolvedValue({ port: 7474, sse_token: 'fixture-read-only' });
+    mockFetch.mockResolvedValueOnce(jsonResponse({ accepted: true }, 202));
+    await expect(interruptCueMeshLiveSession('call')).rejects.toMatchObject({ code: 'interrupt_unconfirmed' });
+    expect(mockFetch).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/call\/interrupt$/),
+      { method: 'POST', redirect: 'error', headers: {} });
+    expect(status).not.toHaveBeenCalled();
+  });
+
+  it('binds spoken stops to the negotiated service and refuses redirects or restarts', async () => {
+    desktopWindow('?cuemesh=https://voice.example.invalid');
+    const body = { text: 'stop', utteranceId: 'fixture' };
+    mockFetch.mockResolvedValue(jsonResponse({ accepted: true, interrupted: false, cancelledRunId: null }, 202));
+    await postCueMeshLiveUtterance('call', body, 'https://voice.example.invalid');
+    await expect(postCueMeshLiveUtterance('call', body, 'https://other.example.invalid'))
+      .rejects.toMatchObject({ code: 'runtime_changed' });
+    expect(mockFetch).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/\/call\/utterances$/),
+      expect.objectContaining({ method: 'POST', redirect: 'error' }));
+    expect(startService).not.toHaveBeenCalled();
+  });
+
+  it('resumes only the event GET after EOF, using the SSE id even when a payload has its own seq', async () => {
+    vi.useFakeTimers();
+    desktopWindow();
+    status.mockResolvedValue({ port: 7474, sse_token: 'fixture-read-only' });
+    const first = 'id: 4\nevent: live.approval.requested\ndata: {"seq":90}\n\n';
+    const stop = 'id: 5\r\nevent: live.interrupted\r\ndata: {"runId":"a"}\r\n\r\n';
+    const close = 'id: 6\nevent: live.closed\ndata: {}\n\n';
+    const events = vi.fn().mockResolvedValueOnce(new Response(first + stop.slice(0, -1)))
+      .mockResolvedValueOnce(new Response(first + stop + close + 'id: 7\nevent: live.reply.delta\ndata: {}\n\n'));
+    vi.stubGlobal('fetch', events);
+    const received = vi.fn();
+    const unsubscribe = subscribeCueMeshLiveEvents('call/a', received, { after: 3 });
+    await vi.advanceTimersByTimeAsync(10000);
+    unsubscribe();
+    expect(events.mock.calls.map(([url]) => url.split('/sessions/')[1])).toEqual([
+      'call%2Fa/events?after=3', 'call%2Fa/events?after=4',
+    ]);
+    for (const [, init] of events.mock.calls) {
+      expect(init).toMatchObject({ method: 'GET', redirect: 'error', headers: { Authorization: 'Bearer fixture-read-only' } });
+    }
+    expect(received.mock.calls.map(([ev]) => [ev.seq, ev.event])).toEqual([
+      [4, 'live.approval.requested'], [5, 'live.interrupted'], [6, 'live.closed'],
+    ]);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403, 404, 410])('stops recovery on HTTP %s and reports it once', async (httpStatus) => {
+    vi.useFakeTimers();
+    const events = vi.fn().mockRejectedValueOnce(new Error('stream lost'))
+      .mockResolvedValueOnce(jsonResponse({ code: 'not_found' }, httpStatus));
+    vi.stubGlobal('fetch', events);
+    const onError = vi.fn();
+    const unsubscribe = subscribeCueMeshLiveEvents('call', vi.fn(), { onError });
+    await vi.advanceTimersByTimeAsync(30000);
+    unsubscribe();
+    expect(events).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: httpStatus }));
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('does not start or resume an event stream after cancellation or a service switch', async () => {
+    vi.useFakeTimers();
+    desktopWindow();
+    status.mockResolvedValue(null);
+    const events = vi.fn().mockResolvedValue(new Response(''));
+    vi.stubGlobal('fetch', events);
+    subscribeCueMeshLiveEvents('call', vi.fn())();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events).not.toHaveBeenCalled();
+    const onError = vi.fn();
+    const unsubscribe = subscribeCueMeshLiveEvents('call', vi.fn(), { onError });
+    await vi.advanceTimersByTimeAsync(0);
+    desktopWindow('?cuemesh=https://other.example.invalid');
+    await vi.advanceTimersByTimeAsync(10000);
+    unsubscribe();
+    expect(events).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'runtime_changed' }));
+  });
+
+  it('bounds stream retries and cancels scheduled reads on unsubscribe', async () => {
+    vi.useFakeTimers();
+    const events = vi.fn().mockRejectedValue(new Error('lost'));
+    vi.stubGlobal('fetch', events);
+    const onError = vi.fn();
+    const unsubscribe = subscribeCueMeshLiveEvents('call', vi.fn(), { onError });
+    await vi.advanceTimersByTimeAsync(0);
+    unsubscribe();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(events).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+    events.mockClear();
+    const stop = subscribeCueMeshLiveEvents('other', vi.fn(), { onError });
+    await vi.advanceTimersByTimeAsync(30000);
+    stop();
+    expect(events).toHaveBeenCalledTimes(4);
+    expect(onError).toHaveBeenCalledOnce();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('does not send old call actions or accept a late stop after an account change', async () => {
+    let account = 'fixture-a';
+    vi.stubGlobal('window', {
+      location: { search: '?cuemesh=https://voice.example.invalid' },
+      localStorage: { getItem: () => account },
+    });
+    mockFetch.mockResolvedValueOnce(jsonResponse({ callId: 'call', connection: 'untrusted' }));
+    const started = await startCueMeshLiveSession({ sdp: 'offer' });
+    const connection = started.connection;
+    expect(JSON.stringify(started)).not.toContain(account);
+    mockFetch.mockImplementationOnce(async () => {
+      account = 'fixture-b';
+      return jsonResponse({ accepted: true, interrupted: true, runId: 'a', transport: 'client_managed' }, 202);
+    });
+    await expect(interruptCueMeshLiveSession('call', connection)).rejects.toMatchObject({ code: 'runtime_changed' });
+    mockFetch.mockClear();
+    await expect(interruptCueMeshLiveSession('call', connection)).rejects.toMatchObject({ code: 'runtime_changed' });
+    await expect(postCueMeshLiveUtterance('call', { text: 'hello', utteranceId: 'u' }, connection))
+      .rejects.toMatchObject({ code: 'runtime_changed' });
+    await expect(updateCueMeshLiveSession('call', { sessionId: 'other' }, connection))
+      .rejects.toMatchObject({ code: 'runtime_changed' });
+    await deleteCueMeshLiveSession('call', connection);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('drops unread live events after an account switch on an open stream', async () => {
+    let account = 'fixture-a';
+    vi.stubGlobal('window', {
+      location: { search: '?cuemesh=https://voice.example.invalid' },
+      localStorage: { getItem: () => account },
+    });
+    let push!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({ start(controller) { push = controller; } });
+    const events = vi.fn().mockResolvedValue(new Response(stream));
+    vi.stubGlobal('fetch', events);
+    const received = vi.fn();
+    const onError = vi.fn();
+    const stop = subscribeCueMeshLiveEvents('call', received, { onError });
+    try {
+      await vi.waitFor(() => expect(events).toHaveBeenCalledOnce());
+      account = 'fixture-b';
+      push.enqueue(new TextEncoder().encode('id: 1\nevent: live.closed\ndata: {}\n\n'));
+      await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+      expect(received).not.toHaveBeenCalled();
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'runtime_changed' }));
+    } finally {
+      stop();
+    }
+  });
+
+  it('never resumes the old call under a new bearer at the same origin', async () => {
+    vi.useFakeTimers();
+    let account = 'fixture-a';
+    vi.stubGlobal('window', {
+      location: { search: '?cuemesh=https://voice.example.invalid' },
+      localStorage: { getItem: (key: string) => key === 'cuemesh_token' ? account : null },
+    });
+    const events = vi.fn().mockRejectedValue(new Error('lost'));
+    vi.stubGlobal('fetch', events);
+    const onError = vi.fn();
+    const stop = subscribeCueMeshLiveEvents('call', vi.fn(), { onError });
+    await vi.advanceTimersByTimeAsync(0);
+    account = 'fixture-b';
+    await vi.advanceTimersByTimeAsync(10000);
+    stop();
+    expect(events).toHaveBeenCalledExactlyOnceWith(expect.any(String),
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer fixture-a' }) }));
+    expect(onError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'runtime_changed' }));
   });
 
   it('reads and updates separate voice and execution models via /api/v1/live/config', async () => {

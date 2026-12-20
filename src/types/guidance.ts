@@ -38,6 +38,8 @@ export interface AgentPlatformCatalogEntry {
 }
 
 export type GuidanceSettingsTab =
+  | 'memory'
+  | 'runtimes'
   | 'general'
   | 'appearance'
   | 'language'

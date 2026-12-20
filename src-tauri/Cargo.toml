@@ -21,11 +21,11 @@ tauri-build = { version = "2.5.1", features = [] }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "6035180c271fc929027c003b36e12c269b118474" }
-cuemesh-lifecycle = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "6035180c271fc929027c003b36e12c269b118474" }
-cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "6035180c271fc929027c003b36e12c269b118474" }
-cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "6035180c271fc929027c003b36e12c269b118474" }
-cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "6035180c271fc929027c003b36e12c269b118474" }
+cuemesh-core = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "b542706b1f0add4a2a8e917ca358732f3efebcd6" }
+cuemesh-lifecycle = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "b542706b1f0add4a2a8e917ca358732f3efebcd6" }
+cuemesh-manifest = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "b542706b1f0add4a2a8e917ca358732f3efebcd6" }
+cuemesh-persist = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "b542706b1f0add4a2a8e917ca358732f3efebcd6" }
+cuemesh-server = { git = "https://github.com/dcc-mcp/cuemesh.git", rev = "b542706b1f0add4a2a8e917ca358732f3efebcd6" }
 agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
 agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", tag = "v0.3.7" }
 dcc-mcp-gateway = { git = "https://github.com/dcc-mcp/dcc-mcp-core.git", tag = "v0.22.5", default-features = false, features = ["admin-persist-sqlite"] }
@@ -35,7 +35,7 @@ flate2 = "1.1"
 hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "native-tls"] }
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.39", features = ["backup", "bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -76,3 +76,4 @@ default = ["custom-protocol"]
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 tauri = { version = "2.9.0", features = ["test"] }
+tower = { version = "0.5", features = ["util"] }

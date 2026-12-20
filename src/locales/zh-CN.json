@@ -5,12 +5,87 @@
     "shortLabel": "中文",
     "bcp47": "zh-CN"
   },
+  "cueMeshArtifacts": {
+    "title": "CueMesh 制品（MCP）",
+    "description": "复制当前 CueMesh 配置，用于发布和查看 Magpie 兼容制品。这里不检查 Magpie 管理端或登录状态。",
+    "copy": "复制 MCP 配置",
+    "copied": "已复制 JSON",
+    "copyFailed": "无法访问剪贴板，请选中上方 JSON 手动复制。",
+    "invalid": "请检查 CueMesh 地址。仅可复制不含凭证或查询参数的服务地址或中继地址。",
+    "help": "管理本机助手连接，请使用桌面端的“MCP 与插件市场”入口。"
+  },
   "portraitMotion": {
     "label": "助手头像动效",
     "help": "跟随系统时，开启“减少动态效果”会让头像保持静止。选择“开启”仅为当前助手启用动效，不更改系统设置或历史消息。",
     "system": "跟随系统",
     "on": "开启",
     "off": "关闭"
+  },
+  "materials": {
+    "title": "资料空间",
+    "search": "搜索发送过的内容和产物",
+    "type": "类型",
+    "all": "全部类型",
+    "sent": "我发出的内容",
+    "text": "文字",
+    "link": "链接",
+    "file": "文件",
+    "image": "图片",
+    "output": "助手产物",
+    "project": "项目",
+    "allProjects": "全部项目",
+    "local": "搜索本地服务",
+    "idle": "仅查当前已加载的会话及最多 200 条服务端产物。",
+    "searching": "正在查询本地 CueMesh…",
+    "done": "本地搜索最多返回 50 个会话及 200 条产物，仅显示当前会话范围。",
+    "error": "部分来源暂不可用，已保留本地结果。",
+    "empty": "没有匹配的发送记录",
+    "notLoaded": "已打开源会话，该条消息尚未加载。"
+  },
+  "chatMenu": {
+    "options": "对话选项",
+    "profile": "个人助手档案",
+    "dcc": "DCC 软件环境",
+    "add": "添加内容",
+    "back": "返回添加菜单",
+    "search": "搜索软件或场景",
+    "online": "在线实例",
+    "catalog": "软件目录",
+    "empty": "暂无匹配的软件",
+    "count": "{{count}} 在线"
+  },
+  "homeIdeas": {
+    "welcome": "今天想做什么？",
+    "first": "想先从哪里开始？",
+    "setup": "要设置 {{name}} 吗？",
+    "connection": "要检查软件连接吗？",
+    "plan": "想做个什么作品？",
+    "review": "有什么想一起检查的？",
+    "inspect": "要看看已连接的场景吗？",
+    "continue": "继续聊「{{title}}」吗？",
+    "approval": "要确认「{{title}}」吗？",
+    "planDraft": "帮我规划一下制作步骤，我想做的是",
+    "reviewDraft": "请帮我检查一下",
+    "inspectDraft": "列出可用的 DCC 连接，让我选择要检查的场景。",
+    "snow": "输入框节日飘雪",
+    "disableSnow": "关闭飘雪",
+    "more": "更多建议",
+    "less": "收起建议"
+  },
+  "memoryPage": {
+    "title": "互通记忆",
+    "description": "桌面端和已连接的 DCC 面板共享「{{agent}}」的核心索引、专题与归档。",
+    "backSettings": "返回设置",
+    "backChat": "返回对话",
+    "backList": "返回列表",
+    "search": "搜索记忆",
+    "select": "选择专题以查看和编辑内容。",
+    "loading": "正在读取记忆…",
+    "retry": "重新读取",
+    "save": "保存更改",
+    "saving": "保存中…",
+    "saved": "已保存 {{path}}",
+    "saveFailed": "未能保存记忆。"
   },
   "conversationNav": {
     "open": "打开会话列表",
@@ -174,15 +249,21 @@
   },
   "filePicker": {
     "title": "选择工作区文件或 DCC 产物",
-    "searchPlaceholder": "输入文件名、路径或后缀（如 .obj, .fbx, .py, .tsx）…",
+    "searchPlaceholder": "按文件名、路径或后缀搜索",
     "filterAll": "全部 ({{count}})",
     "filterDcc": "DCC 产物",
-    "filterCode": "工程源码",
-    "browseDiskBtn": "浏览本机磁盘…",
+    "filterCode": "工作区",
+    "browseDiskBtn": "浏览本机",
     "emptyFiles": "未找到匹配的文件",
     "attachAction": "添加引用",
-    "previewAction": "预览源码",
-    "escHint": "↑↓ 导航 · Enter 添加至输入框 · Esc 关闭"
+    "previewAction": "预览",
+    "escHint": "↑↓ 选择 · Enter 添加 · Esc 关闭",
+    "searching": "正在搜索文件…",
+    "searchFailed": "无法搜索工作区，请检查连接后重试。",
+    "retry": "重试",
+    "attaching": "正在添加文件…",
+    "attachFile": "添加 {{name}}",
+    "previewFile": "预览 {{name}}"
   },
   "chat": {
     "compareImage": "右侧对比",
@@ -515,6 +596,19 @@
     "unmute": "取消静音",
     "muted": "闭麦中",
     "hangUp": "挂断",
+    "stopTask": "停止当前任务",
+    "stopShort": "停止",
+    "stopTaskHint": "只停止当前任务，通话继续。",
+    "interrupt": {
+      "pending": "正在停止当前任务…",
+      "stopped": "任务已停止，可以继续通话。",
+      "empty": "当前没有可停止的任务。",
+      "unsupported": "当前版本的 CueMesh 不支持停止任务。请升级后重新通话。",
+      "expired": "语音服务找不到这通电话，请重新拨打。",
+      "denied": "没有停止任务的权限，请检查当前连接的授权。",
+      "changed": "语音服务已切换。请切回原服务再停止任务。",
+      "unconfirmed": "暂时无法确认任务是否已停止。请先查看任务进度。"
+    },
     "start": "开始实时通话",
     "startHint": "开始实时语音通话（像打电话一样）",
     "hangUpHint": "挂断实时语音通话",
@@ -576,6 +670,8 @@
   "lifecycle": {
     "waitingForService": "正在等待本地 CueMesh 服务",
     "openingWorkspace": "正在打开工作区",
+    "storageFailure": "请保留当前用户数据，检查存储权限和可用空间后重试。",
+    "newerProfile": "请使用较新版本的 DCC Buddy 打开当前用户数据。",
     "restoringWorkspace": "正在恢复工作区",
     "syncingBanner": "正在同步最新会话与工作区…",
     "goodbyeTitle": "下次见",
@@ -741,7 +837,14 @@
     "savedToast": "已保存语音与执行模型配置",
     "saveError": "保存语音配置失败"
   },
+  "spacesStatus": {
+    "loading": "正在加载交互微应用…",
+    "failed": "无法读取交互微应用，请检查 CueMesh 连接。",
+    "retry": "重试"
+  },
   "viewport": {
+    "noFrame": "暂时无法获取 {{dcc}} 的实时画面。",
+    "retry": "重试",
     "capturedToChat": "已截取 {{dcc}} 当前视口画面到输入框",
     "remoteControlOnToast": "已开启 {{dcc}} 远程操控透传（点击/拖拽/滚轮/快捷键直达目标软件）",
     "remoteControlOffToast": "已切回浏览缩放模式",
@@ -1138,6 +1241,9 @@
       "tierDesktopClientDesc": "DCC Buddy（含 @auroraview/agent-ui）通过签名更新器在后台静默暂存，绝不打断会话。"
     },
     "updateCorner": {
+      "available": "有 {{count}} 项可用更新",
+      "settings": "更新设置",
+      "skip": "跳过本批提醒",
       "title": "DCC Buddy 生态更新",
       "nonDisruptiveHint": "更新期间你的终端与对话会话不会中断",
       "desktopRestartHint": "客户端本体更新需确认并重启，点击后将在安装前安全关闭会话",

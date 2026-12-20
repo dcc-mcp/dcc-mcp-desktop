@@ -105,7 +105,9 @@ import { RightMultiTabPane } from './RightMultiTabPane';
 import { WorkTrackersAndInboxView } from './WorkTrackersAndInboxView';
 import { AgentBotBindingDrawer, CreateSpecialistAgentModal } from './SpecialistAgentModals';
 import { ActivityRail, CustomTitlebar } from './TitlebarAndRail';
-import { WorkspaceFilePickerModal } from './WorkspaceFilePickerModal';
+const WorkspaceFilePickerModal = lazy(() =>
+  import('./WorkspaceFilePickerModal').then(m => ({ default: m.WorkspaceFilePickerModal })),
+);
 import { WorkspaceModeSidebar } from './WorkspaceModeSidebar';
 import { GlobalLiveCallHost } from './GlobalLiveCallHost';
 import { useDockTheme } from '../../platform/dockTheme';
@@ -806,7 +808,12 @@ export default function MainWorkbench() {
 
     const onGlobalKeyDown = (ev: KeyboardEvent) => {
       // An embedded host owns application shortcuts. Only close our own overlays.
-      if (ev.defaultPrevented || ev.isComposing || (host.isEmbeddedDcc && ev.key !== 'Escape')) return;
+      if (ev.defaultPrevented || ev.isComposing || ev.keyCode === 229 ||
+          (host.isEmbeddedDcc && ev.key !== 'Escape')) return;
+      if (useWorkbenchStore.getState().filePickerOpen) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'p') ev.preventDefault();
+        return;
+      }
       const mod = ev.ctrlKey || ev.metaKey;
       const keyLow = ev.key.toLowerCase();
       if (mod && keyLow === 'p') {
@@ -993,27 +1000,22 @@ export default function MainWorkbench() {
     return () => globalThis.clearInterval(id);
   }, [cuemeshOnline]);
 
-  const showRightSplit =
-    !rightPaneCollapsed &&
-    !host.isEmbeddedDcc &&
-    (railView === 'home' ||
-      railView === 'feed' ||
-      railView === 'memory');
+  const supportsRightSplit = railView === 'home' || railView === 'feed' || railView === 'memory';
+  const showRightSplit = !rightPaneCollapsed && !host.isEmbeddedDcc && supportsRightSplit;
 
   const showDockedAgentProfile =
     agentProfileOpen &&
     (railView === 'home' || railView === 'feed' || host.isEmbeddedDcc);
 
   // Adaptive Multi-Resolution Breakpoints:
-  // - Full-width studio workspaces (`work` Tasks/PRs/Issues & `files` Deliverable Library)
-  //   always use the slim 48px monochrome ActivityRail and hide the 260px Chat sidebar so
-  //   Linear/Orca lists, boards, and Muse galleries get ~96% horizontal breathing room.
+  // Collaboration owns its navigation. The library uses the activity rail.
   // - < 960px (`isCompactViewport`): Sidebars & Right Container slide over as crisp overlay drawers.
   // - 960px..1379px: 2-column split docks cleanly; if Agent Profile is also opened simultaneously, it overlays the right edge.
   // - >= 1380px: Full 3-column studio workspace with pixel-clamped bounds.
   const isFullWidthCanvasView = railView === 'work' || railView === 'files';
   const showIconRail =
-    !host.isEmbeddedDcc && (effectiveLayout.showIconRail || isFullWidthCanvasView);
+    !host.isEmbeddedDcc && railView !== 'work' &&
+    (effectiveLayout.showIconRail || isFullWidthCanvasView || (workspaceMode === 'studio' && sidebarCollapsed));
   const railWidthPx = showIconRail ? 48 : 0;
   const primarySidebarEligible =
     !host.isEmbeddedDcc &&
@@ -1101,7 +1103,7 @@ export default function MainWorkbench() {
   }, []);
 
   const compactRailFallbackPx =
-    !host.isEmbeddedDcc && sidebarCollapsed && !showIconRail && railView !== 'settings' && railView !== 'plugins'
+    !host.isEmbeddedDcc && sidebarCollapsed && !showIconRail && !isFullWidthCanvasView && railView !== 'settings' && railView !== 'plugins'
       ? workspaceMode === 'grok-bots'
         ? 56
         : 52
@@ -1199,16 +1201,17 @@ export default function MainWorkbench() {
         )}
 
         <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <DesktopTeachingCoachHost />
           {mobileTab === 'artifacts' ? (
             <RightMultiTabPane fillOverlay onMobileClose={returnToChat} />
           ) : mobileTab === 'workstation' ? (
             <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [&>aside]:!w-full [&>aside]:!max-w-none">
-              <InstanceSidebar forceGatewayDrawer />
+              <InstanceSidebar forceGatewayDrawer onReturnToConversation={returnToChat} />
             </div>
           ) : mobileTab === 'feed' ? (
             <FeedView />
           ) : mobileTab === 'settings' ? (
-            <RailSecondaryView />
+            <RailSecondaryView onReturnToChat={returnToChat} />
           ) : railView === 'work' ? (
             <WorkTrackersAndInboxView />
           ) : railView === 'files' ? (
@@ -1256,7 +1259,11 @@ export default function MainWorkbench() {
         <CreateSpecialistAgentModal />
         <AgentBotBindingDrawer />
         <MuseGoalsDrawer />
-        <WorkspaceFilePickerModal />
+        {filePickerOpen && (
+          <Suspense fallback={null}>
+            <WorkspaceFilePickerModal onPreview={showMobilePreview} onAttached={returnToChat} />
+          </Suspense>
+        )}
 
         {toastMessage && (
           <div
@@ -1330,7 +1337,7 @@ export default function MainWorkbench() {
           </nav>
         </header>
       ) : (
-        <CustomTitlebar />
+        <CustomTitlebar showUpdates={!showIconRail && (railView === 'plugins' || railView === 'settings' || Boolean(dccSetupTargetId))} />
       )}
 
       {dock && railView === 'home' && (
@@ -1349,10 +1356,12 @@ export default function MainWorkbench() {
       )}
       <UpdateReleaseModal />
 
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <DesktopTeachingCoachHost />
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {!host.isEmbeddedDcc && (
           <>
-            {showIconRail && <ActivityRail />}
+            {showIconRail && <ActivityRail showUpdates={isFullWidthCanvasView || railView === 'plugins' || railView === 'settings' || Boolean(dccSetupTargetId) || (sidebarCollapsed && workspaceMode !== 'grok-bots')} />}
             {isSidebarOverlay ? (
               <>
                 <div
@@ -1382,7 +1391,7 @@ export default function MainWorkbench() {
             {!showIconRail &&
               compactRailFallbackPx === 0 &&
               sidebarCollapsed &&
-              railView !== 'home' &&
+              railView !== 'home' && !isFullWidthCanvasView &&
               railView !== 'plugins' && (
               <button
                 type="button"
@@ -1411,7 +1420,7 @@ export default function MainWorkbench() {
             <CenterChatPane embedded={host.isEmbeddedDcc} submitMode={dock?.submitMode} bottomDock={dock?.policy.dock === 'bottom'} />
           )
         ) : railView === 'work' ? (
-          <WorkTrackersAndInboxView />
+          <WorkTrackersAndInboxView collaboration={!host.isEmbeddedDcc} />
         ) : railView === 'feed' ? (
           <FeedView />
         ) : railView === 'memory' ? (
@@ -1496,6 +1505,7 @@ export default function MainWorkbench() {
               />
             </>
           ))}
+        </div>
       </div>
 
       {/* Global Modals & Drawers */}
@@ -1516,10 +1526,17 @@ export default function MainWorkbench() {
       <AnchoredMicroTourPopover isEmbeddedDcc={host.isEmbeddedDcc} />
       <AgentBotBindingDrawer />
       <MuseGoalsDrawer />
-      <WorkspaceFilePickerModal />
+      {filePickerOpen && (
+        <Suspense fallback={null}>
+          <WorkspaceFilePickerModal
+            canPreview={!host.isEmbeddedDcc}
+            onPreview={() => { if (!supportsRightSplit) setRailView('home'); }}
+            onAttached={() => { if (railView !== 'home') setRailView('home'); }}
+          />
+        </Suspense>
+      )}
       <DesktopExitPromptModal />
       <AppLifecycleOverlay />
-      <DesktopTeachingCoachHost />
       <GlobalLiveCallHost embedded={host.isEmbeddedDcc} />
 
       {/* Full-Resolution Inline Render Lightbox */}

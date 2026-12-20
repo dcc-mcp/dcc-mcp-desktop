@@ -206,6 +206,19 @@ test('scheduled checks install the exact release only after opt-in; later manual
   stop();
 });
 
+test('a bridge requirement blocks both silent and manual installation of the selected release', async () => {
+  const { get, calls } = session(new Map(), (channel) => ({
+    ...release(channel), directUpgradeSupported: false, bridgeRequiredVersion: '1.5.0',
+  }));
+  get().setAutoUpdateEnabled(true);
+  await get().checkForUpdate({ silentAutoInstall: true });
+  assert.equal(get().phase, 'available');
+  assert.equal(get().bridgeRequiredVersion, '1.5.0');
+  await get().installUpdate();
+  assert.equal(get().phase, 'error');
+  assert.deepEqual(calls.map(c => c.cmd), [CHECK]);
+});
+
 test('changes during a slow background check cannot grant or revive install consent', async (t) => {
   const clock = clockFor(t);
   for (const policy of ['disable checks', 'disable installs', 'late opt-in', 'last unmount']) {

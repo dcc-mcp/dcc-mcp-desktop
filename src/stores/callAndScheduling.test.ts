@@ -6,7 +6,12 @@ import {
 import { useWorkbenchStore } from './useWorkbenchStore';
 import { clearTelemetryLogs, getTelemetryLogs } from '../lib/telemetryLogger';
 import type { PeerConnectionLike, VoiceDeps } from '@dcc-mcp/live-call/peer';
-import type { CueMeshLiveEvent } from '../api/liveCallClient';
+import {
+  CueMeshLiveError,
+  type CueMeshLiveEvent,
+  type CueMeshLiveInterruptResponse,
+  type CueMeshLiveUtteranceResponse,
+} from '../api/liveCallClient';
 
 function createFakeVoiceDeps() {
   let channelOnMessage: ((ev: { data: string }) => void) | null = null;
@@ -245,6 +250,450 @@ describe('Live call environment switching, automated voice loop & thread schedul
     expect(useLiveCallStore.getState().audioStream).toBeNull();
     expect(deletedCalls).toEqual(['call_auto_01']);
     expect(fakeVoice.fakeTrack.stop).toHaveBeenCalled();
+  });
+
+  describe('interrupting a live turn without hanging up', () => {
+    const stopped = { accepted: true, interrupted: true, runId: 'run_a', transport: 'client_managed' } as const;
+    const state = useLiveCallStore.getState;
+
+    async function connect(callId = 'call_1') {
+      const voice = createFakeVoiceDeps();
+      const interrupt = vi.fn(async (): Promise<CueMeshLiveInterruptResponse> => stopped);
+      const utterance = vi.fn(async (): Promise<CueMeshLiveUtteranceResponse> => ({
+        accepted: true, interrupted: true, cancelledRunId: 'run_a',
+      }));
+      const remove = vi.fn(async () => undefined);
+      const unsubscribe = vi.fn();
+      let send!: (event: CueMeshLiveEvent) => void;
+      let streamError: ((cause: unknown) => void) | undefined;
+      let seq = 0;
+      configureLiveCallTransportForTest({
+        voiceDeps: voice.voiceDeps,
+        getLiveConfig: async () => ({ approval: { mode: 'ui', voice_max_risk: 'none', always_ui: [] } }),
+        startLiveSession: async () => ({
+          callId, sessionId: 'session_1', provider: 'openai', sdp: 'answer', voice: 'alloy', eventsUrl: '/events',
+        }),
+        interruptLiveSession: interrupt,
+        postLiveUtterance: utterance,
+        deleteLiveSession: remove,
+        subscribeLiveEvents: (_, callback, options) => {
+          send = callback;
+          streamError = options?.onError;
+          return unsubscribe;
+        },
+      });
+      await state().toggleCall();
+      const emit = (event: string, runId: string, data = {}) => send({ seq: ++seq, event, data: { runId, ...data } });
+      emit('live.run.progress', 'run_a', { detail: 'running A' });
+      return { voice, interrupt, utterance, remove, unsubscribe, emit, streamError };
+    }
+
+    it('keeps the call badge and interrupt on the confirmed conversation until a matching receipt', async () => {
+      const { interrupt, remove } = await connect();
+      type Receipt = { callId: string; sessionId?: string | null } | null;
+      let receipt: Receipt = { callId: 'call_1', sessionId: 'session_1' };
+      configureLiveCallTransportForTest({
+        updateLiveSession: async () => receipt,
+        interruptLiveSession: interrupt,
+        deleteLiveSession: remove,
+      });
+      await state().syncEnvironmentContext({ sessionId: 'session_1', environmentLabel: 'First', projectDir: 'one' });
+      const confirmed = { activeSessionId: 'session_1', activeEnvironmentLabel: 'First', activeProjectDir: 'one' };
+      const next = { sessionId: 'session_2', environmentLabel: 'Second', projectDir: 'two' };
+
+      // CueMesh can acknowledge the options PATCH while retaining its original session.
+      const pending = state().syncEnvironmentContext(next);
+      expect(state()).toMatchObject(confirmed);
+      await pending;
+      expect(state()).toMatchObject(confirmed);
+      await state().syncEnvironmentContext({ sessionId: 'draft:local', environmentLabel: 'Draft' });
+      expect(state()).toMatchObject(confirmed);
+      for (const invalid of [null, { callId: 'call_1' }, { callId: 'other', sessionId: 'session_2' }]) {
+        receipt = invalid;
+        await state().syncEnvironmentContext(next);
+        expect(state()).toMatchObject(confirmed);
+      }
+      await state().interruptTurn();
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      expect(interrupt.mock.calls[0]).toContain('call_1');
+      expect(remove).not.toHaveBeenCalled();
+      expect(getTelemetryLogs({ category: 'live-call' }).filter(
+        entry => entry.action === 'live.environment.switched',
+      )).toHaveLength(1);
+
+      receipt = { callId: 'call_1', sessionId: 'session_2' };
+      await state().syncEnvironmentContext(next);
+      expect(state()).toMatchObject({
+        activeSessionId: 'session_2', activeEnvironmentLabel: 'Second', activeProjectDir: 'two',
+      });
+    });
+
+    it('coalesces concurrent interrupts, accepts one terminal reply and keeps media and SSE live', async () => {
+      expect(await state().interruptTurn()).toBeNull();
+      const { voice, interrupt, utterance, remove, unsubscribe, emit } = await connect();
+      const stream = state().audioStream;
+      emit('live.reply.delta', 'run_a', { delta: 'partial' });
+      await expect(Promise.all([state().interruptTurn(), state().interruptTurn()])).resolves.toEqual([stopped, stopped]);
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      expect(interrupt.mock.calls[0]).toContain('call_1');
+      emit('live.interrupted', 'run_a', { transport: 'client_managed' });
+      for (let i = 0; i < 2; i++) emit('live.reply.done', 'run_a', { cancelled: true, text: 'Stopped A' });
+      emit('live.run.progress', 'run_a', { detail: 'late' });
+      emit('live.reply.delta', 'run_a', { delta: 'stale' });
+      expect(state()).toMatchObject({ phase: 'live', progressLabel: '', caption: 'Stopped A' });
+      expect(state().transcriptTurns).toMatchObject([
+        { text: 'partial', streaming: false }, { text: 'Stopped A', streaming: false },
+      ]);
+      expect(voice.sentEvents).toEqual([]);
+      expect(state().audioStream).toBe(stream);
+      expect(voice.fakeTrack.stop).not.toHaveBeenCalled();
+      expect(voice.fakePc.close).not.toHaveBeenCalled();
+      expect(utterance).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+      expect(unsubscribe).not.toHaveBeenCalled();
+      emit('live.run.progress', 'run_b', { detail: 'running B' });
+      expect(state().progressLabel).toBe('running B');
+    });
+
+    it('shares pending feedback across views, keeps both mute settings and rearms on a bare run start', async () => {
+      const { emit, interrupt, voice } = await connect();
+      state().toggleMute();
+      state().toggleSpeakerMute();
+      const request = state().interruptTurn();
+      expect(state().interruptStatus).toBe('pending');
+      await request;
+      expect(state()).toMatchObject({
+        interruptStatus: 'stopped', phase: 'live', muted: true, speakerMuted: true,
+      });
+      expect(voice.fakeTrack.enabled).toBe(false);
+      expect(await state().interruptTurn()).toBeNull();
+      expect(interrupt).toHaveBeenCalledOnce();
+      emit('live.run.progress', 'run_b', { stage: 'started' });
+      expect(state()).toMatchObject({ interruptStatus: 'ready', phase: 'thinking' });
+      emit('live.reply.done', 'run_a', { cancelled: true, text: 'Old stop' });
+      expect(state()).toMatchObject({ interruptStatus: 'ready', phase: 'thinking', caption: '' });
+    });
+
+    it('prefers a confirmed SSE stop over a late transport failure and releases the next turn', async () => {
+      const { emit, interrupt } = await connect();
+      let reject!: (error: Error) => void;
+      interrupt.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+      const request = state().interruptTurn();
+      emit('live.interrupted', 'run_a');
+      expect(state().interruptStatus).toBe('stopped');
+      emit('live.run.progress', 'run_b', { detail: 'B' });
+      interrupt.mockResolvedValueOnce({ ...stopped, runId: 'run_b' });
+      const next = state().interruptTurn();
+      expect(state().interruptStatus).toBe('pending');
+      reject(new Error('lost'));
+      await expect(request).resolves.toBeNull();
+      await expect(next).resolves.toMatchObject({ runId: 'run_b' });
+      expect(state().interruptStatus).toBe('stopped');
+      expect(interrupt).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['interrupt_unsupported', 404, 'unsupported'],
+      ['not_found', 404, 'expired'],
+      ['runtime_changed', 0, 'changed'],
+      ['forbidden', 403, 'denied'],
+      ['unauthorized', 401, 'denied'],
+      ['not_found', 403, 'denied'],
+      ['interrupt_unconfirmed', 0, 'unconfirmed'],
+      ['http_500', 500, 'unconfirmed'],
+    ] as const)('reports %s without replacing the progress or closing the call', async (code, status, expected) => {
+      const { interrupt, remove, voice } = await connect();
+      const error = new CueMeshLiveError(code, 'private service detail', status);
+      interrupt.mockRejectedValueOnce(error);
+      await expect(state().interruptTurn()).rejects.toBe(error);
+      expect(state()).toMatchObject({
+        phase: 'thinking', interruptStatus: expected, progressLabel: 'running A', caption: '',
+      });
+      expect(remove).not.toHaveBeenCalled();
+      expect(voice.fakePc.close).not.toHaveBeenCalled();
+      await state().hangUp();
+      expect(state().interruptStatus).toBe('ready');
+    });
+
+    it('reports an empty queue without claiming success, then clears the notice on new work', async () => {
+      const { emit, interrupt } = await connect();
+      interrupt.mockResolvedValueOnce({ ...stopped, interrupted: false, runId: null });
+      await state().interruptTurn();
+      expect(state().interruptStatus).toBe('empty');
+      emit('live.run.progress', 'run_b', { stage: 'started' });
+      expect(state().interruptStatus).toBe('ready');
+    });
+
+    it('ignores a late rejection after newer work has taken over', async () => {
+      const { emit, interrupt } = await connect();
+      interrupt.mockRejectedValueOnce(new Error('lost'));
+      const request = state().interruptTurn();
+      emit('live.run.progress', 'run_b', { detail: 'running B' });
+      await expect(request).resolves.toBeNull();
+      expect(state()).toMatchObject({ interruptStatus: 'ready', progressLabel: 'running B' });
+    });
+
+    it('protects new speech before the next run gets an ID and keeps partial text without a terminal event', async () => {
+      const { emit, voice, interrupt } = await connect();
+      emit('live.reply.delta', 'run_a', { delta: 'partial A' });
+      await state().interruptTurn();
+      expect(state().transcriptTurns).toMatchObject([{ text: 'partial A', streaming: false }]);
+      voice.emitRealtime({ type: 'session.input_transcript.done', text: 'next task' });
+      emit('live.reply.done', 'run_a', { cancelled: true, text: 'late A' });
+      expect(state()).toMatchObject({ interruptStatus: 'ready', phase: 'thinking' });
+      expect(state().transcriptTurns.map((turn) => turn.text)).toEqual(['partial A', 'next task']);
+      interrupt.mockResolvedValueOnce({ ...stopped, runId: 'run_b' });
+      const next = state().interruptTurn();
+      emit('live.run.progress', 'run_b', { stage: 'started' });
+      await expect(next).resolves.toMatchObject({ runId: 'run_b' });
+      expect(state().interruptStatus).toBe('stopped');
+    });
+
+    it('clears pending when the old stop event overtakes HTTP after another task has started', async () => {
+      const { emit, interrupt } = await connect();
+      const request = state().interruptTurn();
+      emit('live.run.progress', 'run_b', { detail: 'running B' });
+      emit('live.interrupted', 'run_a');
+      expect(state()).toMatchObject({ interruptStatus: 'ready', progressLabel: 'running B' });
+      await expect(request).resolves.toBeNull();
+      interrupt.mockResolvedValueOnce({ ...stopped, runId: 'run_b' });
+      await state().interruptTurn();
+      expect(interrupt).toHaveBeenCalledTimes(2);
+    });
+
+    it('never reopens a failed call on a late stop acknowledgement', async () => {
+      const { interrupt, voice, emit } = await connect();
+      const request = state().interruptTurn();
+      voice.fakePc.connectionState = 'failed';
+      voice.fakePc.onconnectionstatechange?.();
+      await expect(request).resolves.toBeNull();
+      emit('live.interrupted', 'run_a');
+      voice.fakePc.connectionState = 'connected';
+      voice.fakePc.onconnectionstatechange?.();
+      expect(state()).toMatchObject({ phase: 'error', interruptStatus: 'ready' });
+      expect(interrupt).toHaveBeenCalledOnce();
+    });
+
+    it('honors a spoken stop once and never re-posts it as an interrupt', async () => {
+      const { voice, utterance, interrupt, emit } = await connect();
+      voice.emitRealtime({ type: 'session.input_transcript.done', text: '停止' });
+      await vi.waitFor(() => expect(state().phase).toBe('live'));
+      expect(utterance).toHaveBeenCalledOnce();
+      expect(interrupt).not.toHaveBeenCalled();
+      emit('live.interrupted', 'run_a', { reason: 'voice_stop' });
+      emit('live.reply.done', 'run_a', { cancelled: true, text: 'Stopped A' });
+      expect(state().transcriptTurns.map((turn) => turn.text)).toEqual(['停止', 'Stopped A']);
+    });
+
+    it('returns to listening when CueMesh accepts a spoken stop with no task', async () => {
+      const { voice, emit, utterance, interrupt } = await connect();
+      emit('live.reply.done', 'run_a', { text: 'Complete' });
+      utterance.mockResolvedValueOnce({ accepted: true, interrupted: false, cancelledRunId: null });
+      voice.emitRealtime({ type: 'session.input_transcript.done', text: 'stop' });
+      await vi.waitFor(() => expect(state().interruptStatus).toBe('empty'));
+      expect(state()).toMatchObject({ phase: 'live', caption: 'Complete' });
+      expect(interrupt).not.toHaveBeenCalled();
+    });
+
+    it('keeps a successful reply if completion beats the interrupt response', async () => {
+      const { emit, interrupt } = await connect();
+      interrupt.mockResolvedValueOnce({ ...stopped, interrupted: false, runId: null });
+      const request = state().interruptTurn();
+      emit('live.reply.done', 'run_a', { text: 'Complete' });
+      await request;
+      expect(state()).toMatchObject({ phase: 'live', caption: 'Complete', interruptStatus: 'ready' });
+      expect(state().transcriptTurns.map((turn) => turn.text)).toEqual(['Complete']);
+    });
+
+    it('keeps a delayed successful reply out of the newer turn and never speaks it twice', async () => {
+      const { emit, voice, interrupt } = await connect();
+      emit('live.reply.delta', 'run_a', { delta: 'partial A' });
+      interrupt.mockResolvedValueOnce({ ...stopped, interrupted: false, runId: null });
+      const request = state().interruptTurn();
+      emit('live.reply.delta', 'run_b', { delta: 'partial B' });
+      await request;
+      for (let i = 0; i < 2; i++) emit('live.reply.done', 'run_a', { text: 'Complete A' });
+      expect(state()).toMatchObject({ caption: 'partial B', interruptStatus: 'ready' });
+      expect(state().transcriptTurns).toMatchObject([
+        { text: 'Complete A', streaming: false }, { text: 'partial B', streaming: true },
+      ]);
+      expect(voice.sentEvents).toEqual([]);
+    });
+
+    it('does not let a lost utterance response undo a confirmed spoken interruption', async () => {
+      const { voice, emit, utterance, interrupt } = await connect();
+      utterance.mockRejectedValueOnce(new Error('lost response'));
+      voice.emitRealtime({ type: 'session.input_transcript.done', text: 'stop' });
+      emit('live.interrupted', 'run_a', { reason: 'voice_stop' });
+      emit('live.reply.done', 'run_a', { cancelled: true, text: 'Stopped A' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(state()).toMatchObject({ phase: 'live', progressLabel: '', caption: 'Stopped A' });
+      expect(utterance).toHaveBeenCalledOnce();
+      expect(interrupt).not.toHaveBeenCalled();
+    });
+
+    it('accepts the authoritative stop even when the spoken request fails before the event', async () => {
+      const { voice, emit, utterance, interrupt, remove } = await connect();
+      utterance.mockRejectedValueOnce(new Error('private service detail'));
+      voice.emitRealtime({ type: 'session.input_transcript.done', text: 'stop' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(state().caption).not.toContain('private service detail');
+      emit('live.interrupted', 'run_a');
+      emit('live.reply.done', 'run_a', { cancelled: true, text: 'Stopped A' });
+      expect(state()).toMatchObject({ phase: 'live', interruptStatus: 'stopped', caption: 'Stopped A' });
+      expect(utterance).toHaveBeenCalledOnce();
+      expect(interrupt).not.toHaveBeenCalled();
+      expect(remove).not.toHaveBeenCalled();
+      expect(voice.fakeTrack.stop).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { accepted: true, interrupted: false, cancelledRunId: 'run_a' },
+      { accepted: true, interrupted: true, cancelledRunId: null },
+      { accepted: false, interrupted: true, cancelledRunId: 'run_a' },
+    ])('never confirms a contradictory spoken stop %j', async (ack) => {
+      const { voice, utterance, interrupt } = await connect();
+      utterance.mockResolvedValueOnce(ack);
+      voice.emitRealtime({ type: 'session.input_transcript.done', text: 'stop' });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(state()).toMatchObject({ phase: 'thinking', progressLabel: 'running A', interruptStatus: 'unconfirmed' });
+      expect(interrupt).not.toHaveBeenCalled();
+    });
+
+    it('keeps newer run progress when a late interrupt and cancellation refer to another run', async () => {
+      const { emit, interrupt } = await connect();
+      const result = state().interruptTurn();
+      emit('live.run.progress', 'run_b', { detail: 'running B' });
+      await expect(state().interruptTurn()).resolves.toBeNull();
+      expect(interrupt).toHaveBeenCalledTimes(1);
+      await result;
+      emit('live.interrupted', 'run_a');
+      emit('live.reply.done', 'run_a', { text: 'Stopped A', cancelled: true });
+      expect(state()).toMatchObject({ progressLabel: 'running B', phase: 'thinking', caption: '' });
+      emit('live.interrupted', 'run_b');
+      expect(state()).toMatchObject({ progressLabel: '', phase: 'live' });
+    });
+
+    it('separates a new reply from the interrupted partial even if the terminal event is late', async () => {
+      const { emit } = await connect();
+      emit('live.reply.delta', 'run_a', { delta: 'partial A' });
+      emit('live.interrupted', 'run_a');
+      emit('live.reply.delta', 'run_b', { delta: 'new B' });
+      emit('live.reply.done', 'run_a', { cancelled: true, text: 'Stopped A' });
+      expect(state().caption).toBe('new B');
+      expect(state().transcriptTurns).toMatchObject([
+        { text: 'partial A', streaming: false }, { text: 'new B', streaming: true },
+      ]);
+    });
+
+    it('does not claim cancellation or retry on idle, unsupported or lost responses', async () => {
+      const { interrupt, remove, utterance } = await connect();
+      interrupt.mockResolvedValueOnce({ ...stopped, interrupted: false, runId: null })
+        .mockRejectedValueOnce(new CueMeshLiveError('interrupt_unsupported', 'unsupported', 405))
+        .mockRejectedValueOnce(new Error('lost'));
+      await expect(state().interruptTurn()).resolves.toMatchObject({ interrupted: false });
+      await expect(state().interruptTurn()).rejects.toMatchObject({ code: 'interrupt_unsupported' });
+      await expect(state().interruptTurn()).rejects.toThrow('lost');
+      expect(interrupt).toHaveBeenCalledTimes(3);
+      expect(remove).not.toHaveBeenCalled();
+      expect(utterance).not.toHaveBeenCalled();
+      expect(state()).toMatchObject({ phase: 'thinking', progressLabel: 'running A' });
+    });
+
+    it('keeps a terminal call closed when an interrupt fails late', async () => {
+      const { emit, interrupt } = await connect();
+      interrupt.mockRejectedValueOnce(new Error('lost'));
+      const response = state().interruptTurn();
+      emit('live.closed', 'run_a');
+      await expect(response).resolves.toBeNull();
+      await expect(state().interruptTurn()).resolves.toBeNull();
+      expect(state().phase).toBe('ended');
+      expect(interrupt).toHaveBeenCalledOnce();
+    });
+
+    it('ends an expired event subscription locally without sending DELETE or replaying the stop', async () => {
+      const { voice, interrupt, remove, unsubscribe, streamError } = await connect();
+      const pending = state().interruptTurn();
+      streamError?.(new CueMeshLiveError('not_found', 'private detail', 404));
+      expect(await pending).toBeNull();
+      expect(state()).toMatchObject({ phase: 'ended', activeSessionId: null, audioStream: null });
+      expect(voice.fakeTrack.stop).toHaveBeenCalledOnce();
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(interrupt).toHaveBeenCalledOnce();
+      expect(remove).not.toHaveBeenCalled();
+      const next = await connect('call_2');
+      streamError?.(new CueMeshLiveError('not_found', 'old call', 404));
+      expect(state().progressLabel).toBe('running A');
+      expect(next.voice.fakeTrack.stop).not.toHaveBeenCalled();
+    });
+
+    it('reconciles an ambiguous POST through the real event client and store without a second stop', async () => {
+      vi.useFakeTimers();
+      const voice = createFakeVoiceDeps();
+      const remove = vi.fn(async () => undefined);
+      const progress = 'id: 1\nevent: live.run.progress\ndata: {"runId":"a","stage":"started"}\n\n';
+      const wire = vi.fn(async (url: string, init: RequestInit) => {
+        if (init.method === 'POST') return new Response('{"accepted":true}', { status: 202 });
+        if (url.endsWith('after=0')) return new Response(progress);
+        return new Response(progress +
+          'id: 2\nevent: live.interrupted\ndata: {"runId":"a","transport":"client_managed"}\n\n' +
+          'id: 3\nevent: live.reply.done\ndata: {"runId":"a","cancelled":true,"text":"Stopped"}\n\n');
+      });
+      vi.stubGlobal('fetch', wire);
+      configureLiveCallTransportForTest({
+        voiceDeps: voice.voiceDeps,
+        getLiveConfig: async () => ({ approval: { mode: 'ui', voice_max_risk: 'none', always_ui: [] } }),
+        startLiveSession: async () => ({
+          callId: 'call', sessionId: 'session', provider: 'openai', sdp: 'answer', voice: 'alloy', eventsUrl: '/events',
+        }),
+        deleteLiveSession: remove,
+      });
+      try {
+        await state().toggleCall();
+        await vi.advanceTimersByTimeAsync(0);
+        await expect(state().interruptTurn()).rejects.toMatchObject({ code: 'interrupt_unconfirmed' });
+        expect(state()).toMatchObject({ phase: 'thinking', interruptStatus: 'unconfirmed' });
+        await vi.advanceTimersByTimeAsync(500);
+        expect(state()).toMatchObject({ phase: 'live', interruptStatus: 'stopped', caption: 'Stopped' });
+        expect(state().transcriptTurns.map((turn) => turn.text)).toEqual(['Stopped']);
+        expect(voice.sentEvents).toEqual([]);
+        expect(voice.fakeTrack.stop).not.toHaveBeenCalled();
+        expect(remove).not.toHaveBeenCalled();
+        await state().hangUp();
+        await vi.advanceTimersByTimeAsync(30000);
+        expect(wire.mock.calls.map(([url, init]) => [init.method, url.split('/call/')[1]])).toEqual([
+          ['GET', 'events?after=0'], ['POST', 'interrupt'], ['GET', 'events?after=1'],
+        ]);
+      } finally {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('does not poll after a failed peer connection or let old events resurrect it', async () => {
+      const { voice, unsubscribe, emit } = await connect();
+      voice.fakePc.connectionState = 'failed';
+      voice.fakePc.onconnectionstatechange?.();
+      emit('live.interrupted', 'run_a');
+      expect(unsubscribe).toHaveBeenCalledOnce();
+      expect(state().phase).toBe('error');
+    });
+
+    it('discards old acknowledgements and events after hangup and redial', async () => {
+      const old = await connect();
+      let release!: (ack: CueMeshLiveInterruptResponse) => void;
+      old.interrupt.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+      const first = state().interruptTurn();
+      await state().hangUp();
+      const next = await connect('call_2');
+      release(stopped);
+      expect(await first).toBeNull();
+      old.emit('live.interrupted', 'run_a');
+      old.emit('live.reply.done', 'run_a', { cancelled: true, text: 'Old call' });
+      expect(state()).toMatchObject({ phase: 'thinking', progressLabel: 'running A', caption: '' });
+      await state().interruptTurn();
+      expect(next.interrupt.mock.calls[0]).toContain('call_2');
+    });
   });
 
   it('serializes concurrent dials from two UI entries into a single call', async () => {

@@ -136,4 +136,32 @@ describe('discoverLiveDccs & listRunningDccWindows', () => {
     expect(wins).toHaveLength(1);
     expect(wins[0]?.dccApp).toBe('houdini');
   });
+
+  it('shares only pending bridge reads, preserves gateway scope and releases failed reads', async () => {
+    const { cuemeshClient } = await import('./cuemeshClient');
+    const bridge = vi.spyOn(cuemeshClient, 'getStudioBridgeUrl').mockReturnValue('http://127.0.0.1:17475');
+    const hits: string[] = [];
+    try {
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const address = new URL(String(input));
+        if (address.pathname === '/api/live/dccs') {
+          hits.push(address.origin);
+          if (hits.length === 1) throw new Error('offline');
+          return Response.json([]);
+        }
+        return Response.json({ instances: [{ dcc_type: 'demo', port: Number(address.port) }] });
+      });
+      const run = (port: number) => discoverLiveDccs({ gatewayUrl: 'http://127.0.0.1:' + port });
+      const [a, b] = await Promise.all([run(19765), run(19766)]);
+      expect(hits).toEqual(['http://127.0.0.1:17475']);
+      expect([a[0]?.port, b[0]?.port]).toEqual([19765, 19766]);
+      await run(19765);
+      expect(hits).toHaveLength(2);
+      bridge.mockReturnValueOnce('http://127.0.0.1:17476').mockReturnValueOnce('http://127.0.0.1:17477');
+      await Promise.all([run(19765), run(19766)]);
+      expect(hits.slice(2, 4)).toEqual(['http://127.0.0.1:17476', 'http://127.0.0.1:17477']);
+    } finally {
+      bridge.mockRestore();
+    }
+  });
 });
