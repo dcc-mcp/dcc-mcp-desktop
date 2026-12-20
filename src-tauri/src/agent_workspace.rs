@@ -128,10 +128,17 @@ struct SessionControl {
 #[derive(Default)]
 struct SessionControlState {
     in_flight: bool,
+    turn_seq: u64,
     cancel_requested: bool,
     closing: bool,
     close_reason: Option<String>,
     pending: HashMap<String, PendingPermission>,
+}
+
+impl SessionControlState {
+    fn is_turn_active(&self, target_turn: u64) -> bool {
+        self.in_flight && self.turn_seq == target_turn && !self.closing
+    }
 }
 
 struct PendingPermission {
@@ -273,6 +280,7 @@ impl AgentSessionManager {
         }
     }
 
+    #[cfg(test)]
     pub fn run_prompt(&self, request: AgentChatRequest) -> Result<AgentChatResponse, String> {
         self.run_prompt_inner(request, None, PERMISSION_TIMEOUT)
     }
@@ -368,7 +376,7 @@ impl AgentSessionManager {
             return Ok(false);
         };
 
-        {
+        let target_turn = {
             let mut state = entry
                 .control
                 .state
@@ -383,7 +391,8 @@ impl AgentSessionManager {
                     pending.decision = Some(AcpPermissionDecision::Cancelled);
                 }
             }
-        }
+            state.turn_seq
+        };
 
         if let Err(error) = write_json_locked(
             &entry.stdin,
@@ -418,9 +427,9 @@ impl AgentSessionManager {
         let (mut state, wait_result) = entry
             .control
             .cv
-            .wait_timeout_while(state, timeout, |state| state.in_flight && !state.closing)
+            .wait_timeout_while(state, timeout, |state| state.is_turn_active(target_turn))
             .map_err(|_| "ACP session control lock is poisoned".to_string())?;
-        if wait_result.timed_out() && state.in_flight && !state.closing {
+        if wait_result.timed_out() && state.is_turn_active(target_turn) {
             state.closing = true;
             if state.close_reason.is_none() {
                 state.close_reason = Some("ACP turn cancellation timed out".to_string());
@@ -659,7 +668,7 @@ impl AgentSession {
             request.prompt.trim().to_string()
         };
         {
-            let mut state = self
+            let state = self
                 .control
                 .state
                 .lock()
@@ -670,13 +679,7 @@ impl AgentSession {
                     .clone()
                     .unwrap_or_else(|| "ACP session is closing".to_string()));
             }
-            state.in_flight = true;
-            state.cancel_requested = false;
-            state.pending.clear();
         }
-        let _in_flight_guard = InFlightGuard {
-            control: &self.control,
-        };
         write_json_locked(
             &self.stdin,
             json!({
@@ -689,6 +692,26 @@ impl AgentSession {
                 }
             }),
         )?;
+        {
+            let mut state = self
+                .control
+                .state
+                .lock()
+                .map_err(|_| "ACP session control lock is poisoned".to_string())?;
+            if state.closing {
+                return Err(state
+                    .close_reason
+                    .clone()
+                    .unwrap_or_else(|| "ACP session is closing".to_string()));
+            }
+            state.turn_seq = state.turn_seq.wrapping_add(1);
+            state.in_flight = true;
+            state.cancel_requested = false;
+            state.pending.clear();
+        }
+        let _in_flight_guard = InFlightGuard {
+            control: &self.control,
+        };
         let mut text = String::new();
         let permission_ctx = on_permission.map(|notifier| PermissionContext {
             profile_id: &request.profile.id,
@@ -1036,11 +1059,13 @@ fn handle_permission_request(
                         .is_none()
             })
             .map_err(|_| "ACP session control lock is poisoned".to_string())?;
-        let decision = state
-            .pending
-            .remove(&request_id)
-            .and_then(|pending| pending.decision)
-            .unwrap_or(AcpPermissionDecision::Cancelled);
+        let decision = resolve_permission_decision(
+            state
+                .pending
+                .remove(&request_id)
+                .and_then(|pending| pending.decision),
+            state.cancel_requested,
+        );
         let closing_reason = state.closing.then(|| {
             state
                 .close_reason
@@ -1055,6 +1080,17 @@ fn handle_permission_request(
         return Err(reason);
     }
     write_permission_response(stdin, rpc_id, decision)
+}
+
+fn resolve_permission_decision(
+    decision: Option<AcpPermissionDecision>,
+    cancel_requested: bool,
+) -> AcpPermissionDecision {
+    if cancel_requested {
+        AcpPermissionDecision::Cancelled
+    } else {
+        decision.unwrap_or(AcpPermissionDecision::Cancelled)
+    }
 }
 
 fn write_permission_response(
@@ -1226,8 +1262,9 @@ fn collect_skills(root: &Path, source: &str, output: &mut Vec<AgentSkill>) {
 #[cfg(test)]
 mod tests {
     use super::{
-        run_prompt_blocking, AcpPermissionDecision, AcpPermissionRequestEvent, AgentChatRequest,
-        AgentProfile, AgentSessionManager, AgentTurn,
+        resolve_permission_decision, run_prompt_blocking, AcpPermissionDecision,
+        AcpPermissionRequestEvent, AgentChatRequest, AgentProfile, AgentSessionManager, AgentTurn,
+        SessionControlState,
     };
     use std::path::{Path, PathBuf};
     use std::sync::{mpsc, Arc};
@@ -1753,5 +1790,50 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(worker.join().unwrap().is_err());
         assert!(child.lock().unwrap().try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn cancel_turn_predicate_ignores_subsequent_turn_after_sequence_advances() {
+        let mut state = SessionControlState {
+            in_flight: true,
+            turn_seq: 1,
+            cancel_requested: true,
+            closing: false,
+            close_reason: None,
+            pending: Default::default(),
+        };
+        assert!(state.is_turn_active(1));
+
+        state.in_flight = false;
+        assert!(!state.is_turn_active(1));
+
+        // A queued second turn starts before the waiter wakes up.
+        state.turn_seq = state.turn_seq.wrapping_add(1);
+        state.in_flight = true;
+        state.cancel_requested = false;
+        assert!(!state.is_turn_active(1));
+        assert!(state.is_turn_active(2));
+
+        state.closing = true;
+        assert!(!state.is_turn_active(2));
+    }
+
+    #[test]
+    fn permission_decision_overrides_selected_to_cancelled_when_cancel_requested() {
+        let selected = AcpPermissionDecision::Selected {
+            option_id: "allow_once".to_string(),
+        };
+        assert_eq!(
+            resolve_permission_decision(Some(selected.clone()), false),
+            selected
+        );
+        assert_eq!(
+            resolve_permission_decision(Some(selected), true),
+            AcpPermissionDecision::Cancelled
+        );
+        assert_eq!(
+            resolve_permission_decision(None, false),
+            AcpPermissionDecision::Cancelled
+        );
     }
 }
