@@ -142,7 +142,7 @@ describe('Sandboxed extension panel capability authorization (#91)', () => {
       'MagpieArtifactSurface',
       'StandardBrowserSurface',
       'RightMarkdownEditorSurface',
-      'DccLiveViewportSurface',
+      'ScreenWorkspace',
       'SubagentSessionSplitSurface',
       'MediaPreviewStage',
     ]) {

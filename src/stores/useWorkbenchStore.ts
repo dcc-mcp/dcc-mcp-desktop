@@ -5843,7 +5843,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             const match = inst?.name.match(/\bpid\s+(\d+)\b/i);
             return match ? Number(match[1]) : undefined;
           })();
-    const displayTitle = i18n.t('screen.tabTitle', { defaultValue: '屏幕' });
+    const displayTitle = title?.trim() || i18n.t('screen.tabTitle', { defaultValue: '屏幕' });
     set((s) => {
       const tab: RightTab = {
         id: tabId,
