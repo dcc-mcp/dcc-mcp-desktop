@@ -9,6 +9,7 @@ import {
 const commandIcon = { pause: Pause, take: Hand, resume: Play, front: Scan, side: Scan, perspective: Rotate3D };
 const stages = new Set(['connecting', 'ready', 'opening', 'listening', 'upload', 'whisper', 'planning',
   'preview', 'dispatch', 'building', 'verified', 'cancelled', 'failed', 'clarify', 'running']);
+const ACTIVE_DISPLAY_POLL_MS = 50;
 
 function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayInfo }) {
   const { t } = useTranslation();
@@ -45,7 +46,7 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
         if (!disposed) discard();
       } finally {
         active = false;
-        if (!disposed && visible.current) timer = setTimeout(poll, last?.recording ? 110 : 380);
+        if (!disposed && visible.current) timer = setTimeout(poll, last?.recording ? ACTIVE_DISPLAY_POLL_MS : 380);
       }
     };
     const onVisibility = () => {
