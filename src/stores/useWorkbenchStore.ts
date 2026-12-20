@@ -31,6 +31,9 @@ import {
 } from '../config/workspaceModes';
 import type { MagpieArtifactSummary } from '../types/artifacts';
 import { normalizeDccKey, resolveDccReferenceMeta } from '../components/DccBrandLogo';
+import {
+  captureDccBinding, captureDccRun, liveDccInstances, resolveDccRun, sameDccTarget,
+} from '../lib/dccRunTarget';
 import { loadEmulatorPrefs } from '../lib/emulatorPrefs';
 import { loadOrchestrationPolicy } from '../lib/orchestrationPolicy';
 import { buildRunOptions } from '../lib/runOptions';
@@ -141,6 +144,8 @@ import type {
   CueMeshBotJob,
   CueMeshRuntimeEntry,
   DccAdapterInstallResult,
+  DccInstanceBinding,
+  DccRunIntent,
   DccDeepLinkResult,
   DccSceneObjectItem,
   DccSetupStatus,
@@ -1005,6 +1010,7 @@ export interface WorkbenchState {
   instances: BuddyInstance[];
   runningDccWindows: RunningDccWindow[];
   activeBoundDccId: string | null;
+  activeDccBinding?: DccInstanceBinding;
 
   // Real CueMesh Sessions & Streaming Turns (ZERO mock seed threads!)
   threads: WorkbenchThread[];
@@ -1036,6 +1042,7 @@ export interface WorkbenchState {
   pendingFeedRefs: AttachedFeedRef[];
   pendingThreadRefs: AttachedThreadRef[];
   pendingDccRefs: string[];
+  pendingDccBindings: Record<string, DccInstanceBinding>;
   pendingSkillIds: string[];
   queuedPrompts: QueuedPrompt[];
   filePickerOpen: boolean;
@@ -1269,11 +1276,12 @@ export interface WorkbenchState {
       imageRefs?: AttachedImageRef[];
       feedRefs?: AttachedFeedRef[];
       dccRefs?: string[];
+      dccRun?: DccRunIntent;
       skillChips?: string[];
     },
     // History dispatch sends an explicit prompt but must not consume the current
     // draft's pending files/images/references that the user did not attach.
-    opts?: { preservePendingInputs?: boolean },
+    opts?: { preservePendingInputs?: boolean; queuedDccRun?: DccRunIntent },
   ) => Promise<void>;
   cancelActiveRun: () => Promise<void>;
   cancelLaneRun: (runId: string) => Promise<void>;
@@ -1997,6 +2005,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   pendingFeedRefs: [],
   pendingThreadRefs: [],
   pendingDccRefs: [],
+  pendingDccBindings: {},
   pendingSkillIds: [],
   queuedPrompts: [],
   filePickerOpen: false,
@@ -2647,32 +2656,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       listRunningDccWindows().catch(() => []),
     ]);
 
-    const mergedDccMap = new Map<string, BuddyInstance>();
-    for (const ep of liveProbedDccs) {
-      mergedDccMap.set(`${ep.dcc_app}:${ep.port}`, {
-        id: ep.id,
-        name: ep.name,
-        dccApp: ep.dcc_app,
-        version: ep.version,
-        scene: ep.scene,
-        protocol: ep.protocol,
-        port: String(ep.port),
-        pid: ep.pid,
-        hostPid: ep.host_pid,
-        parentPid: ep.parent_pid,
-        launchId: ep.launch_id,
-        instanceType: ep.instance_type,
-        role: ep.role,
-        displayName: ep.display_name,
-        source: ep.source,
-        transport: ep.transport,
-        endpointUrl: ep.endpoint_url,
-        online: true,
-        nodes: [],
-        loadedSkills: ['dcc-mcp'],
-      });
-    }
-    const realInstances = [...mergedDccMap.values()];
+    const realInstances = liveDccInstances(liveProbedDccs);
 
     const prev = get();
     const instancesUnchanged =
@@ -2687,6 +2671,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           item.port === next.port &&
           item.pid === next.pid &&
           item.hostPid === next.hostPid &&
+          item.launchId === next.launchId &&
           item.parentPid === next.parentPid &&
           item.instanceType === next.instanceType &&
           item.scene === next.scene &&
@@ -2708,14 +2693,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       });
     if (instancesUnchanged && windowsUnchanged) return;
 
-    set((s) => ({
-      instances: realInstances,
-      runningDccWindows: runningWins,
-      activeBoundDccId:
-        s.activeBoundDccId && realInstances.some((i) => i.id === s.activeBoundDccId)
-          ? s.activeBoundDccId
-          : (realInstances[0]?.id ?? null),
-    }));
+    // Refreshing inventory is not a selection. Keep the original binding for revalidation.
+    set({ instances: realInstances, runningDccWindows: runningWins });
   },
 
   refreshLiveDccsAndFiles: async () => {
@@ -2746,49 +2725,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       cuemeshClient.listAutomations(scopedAgentId).catch(() => []),
     ]);
 
-    // Only include health-verified reachable DCC endpoints (never re-inject stale unreachable registry ghosts!)
-    const mergedDccMap = new Map<string, BuddyInstance>();
-    for (const ep of liveProbedDccs) {
-      mergedDccMap.set(`${ep.dcc_app}:${ep.port}`, {
-        id: ep.id,
-        name: ep.name,
-        dccApp: ep.dcc_app,
-        version: ep.version,
-        scene: ep.scene,
-        protocol: ep.protocol,
-        port: String(ep.port),
-        pid: ep.pid,
-        hostPid: ep.host_pid,
-        parentPid: ep.parent_pid,
-        launchId: ep.launch_id,
-        instanceType: ep.instance_type,
-        role: ep.role,
-        displayName: ep.display_name,
-        source: ep.source,
-        transport: ep.transport,
-        endpointUrl: ep.endpoint_url,
-        online: true,
-        nodes: [],
-        loadedSkills: ['dcc-mcp'],
-      });
-    }
-
-    const realInstances = [...mergedDccMap.values()];
+    const realInstances = liveDccInstances(liveProbedDccs);
     const realSkills = bridgeSkills.length > 0 ? bridgeSkills : fallbackSkills;
 
-    set((s) => ({
+    set({
       instances: realInstances,
       runningDccWindows: runningWins,
-      activeBoundDccId:
-        s.activeBoundDccId && realInstances.some((i) => i.id === s.activeBoundDccId)
-          ? s.activeBoundDccId
-          : (realInstances[0]?.id ?? null),
       workspaceFiles: wsFiles,
       gitDiff,
       skills: realSkills,
       plugins: pluginItems,
       automations: autoItems,
-    }));
+    });
 
     const outlinerTarget = realInstances[0]?.dccApp || get().sceneOutlinerDcc || 'maya';
     void get().refreshSceneOutliner(outlinerTarget);
@@ -3334,6 +3282,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       imageRefs: [...(failedTurn.imageRefs ?? [])],
       feedRefs: [...(failedTurn.feedRefs ?? [])],
       dccRefs: [...(failedTurn.dccRefs ?? [])],
+      dccRun: failedTurn.dccRun,
       skillChips: [...(failedTurn.skillChips ?? [])],
     });
   },
@@ -4106,13 +4055,24 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     set((s) => ({ pendingFeedRefs: s.pendingFeedRefs.filter((item) => item.id !== id) })),
 
   togglePendingDccRef: (dccId) =>
-    set((s) => ({
-      pendingDccRefs: s.pendingDccRefs.includes(dccId)
-        ? s.pendingDccRefs.filter((x) => x !== dccId)
-        : [...s.pendingDccRefs, dccId],
-    })),
+    set((s) => {
+      const removing = s.pendingDccRefs.includes(dccId);
+      const pendingDccBindings = { ...s.pendingDccBindings };
+      const binding = captureDccBinding(s.instances, dccId);
+      if (removing) delete pendingDccBindings[dccId];
+      else if (binding) pendingDccBindings[dccId] = binding;
+      return {
+        pendingDccBindings,
+        pendingDccRefs: removing
+          ? s.pendingDccRefs.filter((x) => x !== dccId)
+          : [...s.pendingDccRefs, dccId],
+      };
+    }),
 
-  setActiveBoundDccId: (activeBoundDccId) => set({ activeBoundDccId }),
+  setActiveBoundDccId: (activeBoundDccId) => set((s) => ({
+    activeBoundDccId,
+    activeDccBinding: activeBoundDccId ? captureDccBinding(s.instances, activeBoundDccId) : undefined,
+  })),
 
   togglePendingSkill: async (skillId) => {
     const exists = get().pendingSkillIds.includes(skillId);
@@ -4167,6 +4127,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }
     }
 
+    const surfaceSource = resolveCurrentSurfaceSource();
+    const useOwnInputs = isExplicitRetry || preservePendingInputs;
+    // Persisted dccRefs are display labels, not an instance grant.
+    const dccRun: DccRunIntent = opts?.queuedDccRun ?? retryPayload?.dccRun ?? (
+      retryPayload?.dccRefs?.length
+        ? { refs: [], target: { kind: 'unavailable' } }
+        : captureDccRun(useOwnInputs ? {
+            instances: state.instances, activeBoundDccId: null, pendingDccRefs: [], pendingDccBindings: {},
+          } : state, surfaceSource)
+    );
+    const preserveDccRefs = useOwnInputs || Boolean(opts?.queuedDccRun);
+
     // Full-Duplex Multi-Lane Streaming for Personal Agent (`personal_voxy-lead`):
     // Do NOT block in `queuedPrompts` when a background/parallel lane is already running — dispatch immediately on a parallel lane!
     const isPersonalSharedBrain = thread.cuemeshSessionId === 'personal_voxy-lead';
@@ -4176,6 +4148,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         id: `q_${Date.now()}`,
         threadId: thread.id,
         text: rawText,
+        dccRun,
         createdAt: formatClock(),
         thumbnailUrl: (isExplicitRetry ? retryPayload?.imageRefs?.[0] : state.pendingImages[0])?.dataUrl,
       };
@@ -4189,6 +4162,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (!overrideText && s.activeThreadId) delete nextDrafts[s.activeThreadId];
         return {
           queuedPrompts: [...s.queuedPrompts, queued],
+          pendingDccRefs: preserveDccRefs ? s.pendingDccRefs : [],
+          pendingDccBindings: preserveDccRefs ? s.pendingDccBindings : {},
           composerText: overrideText ? s.composerText : '',
           composerVoiceMeta: overrideText ? s.composerVoiceMeta : null,
           draftsByThreadId: nextDrafts,
@@ -4203,12 +4178,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
     // A history dispatch carries only its explicit prompt: it must not consume
     // the current draft's pending attachments/references, just like a retry.
-    const useOwnInputs = isExplicitRetry || preservePendingInputs;
     const files = useOwnInputs ? [...(retryPayload?.fileRefs ?? [])] : [...state.pendingFiles];
     const images = useOwnInputs ? [...(retryPayload?.imageRefs ?? [])] : [...state.pendingImages];
     const feedRefs = useOwnInputs ? [...(retryPayload?.feedRefs ?? [])] : [...state.pendingFeedRefs];
     const threadRefs = useOwnInputs ? [] : [...state.pendingThreadRefs];
-    const dccRefs = useOwnInputs ? [...(retryPayload?.dccRefs ?? [])] : [...state.pendingDccRefs];
+    const dccRefs = dccRun.refs;
+    let retryDccRun = dccRun;
+    const selectedId = dccRun.target?.kind === 'instance' ? dccRun.target.binding.id : undefined;
     const skillIds = useOwnInputs ? [...(retryPayload?.skillChips ?? [])] : [...state.pendingSkillIds];
     const quoted = useOwnInputs ? retryPayload?.quotedText ?? null : state.quotedSelection;
     const sessionId = thread.cuemeshSessionId;
@@ -4230,7 +4206,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
     let firstTokenMs: number | undefined;
 
-    const surfaceSource = resolveCurrentSurfaceSource();
     const voiceMeta = useOwnInputs ? null : state.composerVoiceMeta;
     // Only attribute speech to the actual draft, never to a supplied prompt.
     const inputModality = overrideText === undefined ? voiceMeta?.inputModality : undefined;
@@ -4248,7 +4223,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       fileRefs: files,
       imageRefs: images,
       feedRefs,
-      dccRefs: dccRefs.map((id) => resolveDccReferenceMeta(id, state.instances).displayName),
+      dccRun,
+      dccRefs: dccRefs.map((id) => resolveDccReferenceMeta(selectedId ?? id, state.instances).displayName),
       skillChips: skillIds,
       modelUsed: state.modelCatalog.currentModel,
       effortUsed: state.modelCatalog.currentEffort,
@@ -4269,7 +4245,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       pendingImages: useOwnInputs ? s.pendingImages : [],
       pendingFeedRefs: useOwnInputs ? s.pendingFeedRefs : [],
       pendingThreadRefs: useOwnInputs ? s.pendingThreadRefs : [],
-      pendingDccRefs: useOwnInputs ? s.pendingDccRefs : [],
+      pendingDccRefs: preserveDccRefs ? s.pendingDccRefs : [],
+      pendingDccBindings: preserveDccRefs ? s.pendingDccBindings : {},
       pendingSkillIds: useOwnInputs ? s.pendingSkillIds : [],
       oraPhase: 'observe',
       threads: s.threads.map((t) =>
@@ -4289,40 +4266,26 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     void emitBuddyEvent({ type: 'orav', phase: 'observe' });
 
     try {
-      // 0. Ensure live DCC inventory from dcc-mcp-desktop control plane is fresh so @Maya 2027 never falsely reports offline
-      let verifiedInstances = get().instances;
-      if (verifiedInstances.length === 0 || dccRefs.length > 0) {
+      // Never substitute cached rows for a failed or empty live probe.
+      const inventoryAtStart = get().instances;
+      let verifiedInstances = inventoryAtStart;
+      if (verifiedInstances.length === 0 || dccRun.target) {
         const rt = get().runtimeConfig;
-        const freshlyProbed = await discoverLiveDccs({
+        const endpoints = await discoverLiveDccs({
           gatewayUrl: rt?.dccMcpGatewayUrl,
           customEndpoints: rt?.customDccEndpoints,
         }).catch(() => []);
-        if (freshlyProbed.length > 0) {
-          verifiedInstances = freshlyProbed.map((ep) => ({
-            id: ep.id,
-            name: ep.name,
-            dccApp: ep.dcc_app,
-            version: ep.version,
-            scene: ep.scene,
-            protocol: ep.protocol,
-            port: String(ep.port),
-            pid: ep.pid,
-            hostPid: ep.host_pid,
-            parentPid: ep.parent_pid,
-            launchId: ep.launch_id,
-            instanceType: ep.instance_type,
-            role: ep.role,
-            displayName: ep.display_name,
-            source: ep.source,
-            transport: ep.transport,
-            endpointUrl: ep.endpoint_url,
-            online: true,
-            nodes: [],
-            loadedSkills: ['dcc-mcp'],
-          }));
-          set({ instances: verifiedInstances });
-        }
+        verifiedInstances = liveDccInstances(endpoints);
+        if (get().instances === inventoryAtStart) set({ instances: verifiedInstances });
       }
+      const route = resolveDccRun(dccRun, verifiedInstances);
+      if (route.kind === 'unavailable') throw new Error(i18n.t('chat.dccTargetUnavailable'));
+      if (route.kind === 'online') {
+        // A host first discovered during this send must also stay pinned on retry.
+        retryDccRun = { refs: dccRefs, target: { kind: 'instance', binding: route.binding } };
+      }
+      const primaryMentionedDcc = route.kind === 'online' ? route.instance : undefined;
+      const targetPid = route.kind === 'online' ? route.pid : undefined;
 
       // 1. Upload any attached reference images to real CueMesh session
       const uploadedImages: { id: string; name: string }[] = [];
@@ -4347,8 +4310,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           `[Active Embedded DCC Copilot Surface: ${surfaceSource} (shared Personal Agent brain personal_voxy-lead)]`,
         );
       }
-      if (verifiedInstances.length > 0) {
-        const liveInventory = verifiedInstances
+      const contextInstances = primaryMentionedDcc ? [primaryMentionedDcc] : dccRun.target ? [] : verifiedInstances;
+      if (contextInstances.length > 0) {
+        const liveInventory = contextInstances
           .map(
             (inst) =>
               `${inst.name} (app=${inst.dccApp}, endpoint=${inst.endpointUrl || inst.protocol}, scene=${inst.scene || 'untitled'})`,
@@ -4357,7 +4321,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         contextBlocks.push(`[DCC-MCP Live Online Instances: ${liveInventory}]`);
       }
       const affinity = state.agentAffinities[agentId];
-      if (affinity?.mode === 'pinned' && affinity.dccApp) {
+      if (!dccRun.target && affinity?.mode === 'pinned' && affinity.dccApp) {
         contextBlocks.push(
           `[Pinned DCC Target: ${affinity.dccApp}${affinity.version ? ` ${affinity.version}` : ''}]`,
         );
@@ -4372,7 +4336,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         const onlineTargets: string[] = [];
         const offlineTargets: string[] = [];
         for (const rawRef of dccRefs) {
-          const meta = resolveDccReferenceMeta(rawRef, verifiedInstances);
+          const meta = resolveDccReferenceMeta(primaryMentionedDcc?.id ?? rawRef, contextInstances);
           if (!primaryExplicitDccMeta) {
             primaryExplicitDccMeta = meta;
           }
@@ -4488,31 +4452,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         emulatorPrefs: loadEmulatorPrefs(),
       });
 
-      const explicitMentionedDcc =
-        dccRefs.length > 0
-          ? verifiedInstances.find((i) => i.id === dccRefs[0] || i.name === dccRefs[0])
-          : undefined;
-      const implicitSurfaceDcc =
-        surfaceSource !== 'desktop'
-          ? verifiedInstances.find((i) => normalizeDccKey(i.dccApp) === surfaceSource)
-          : undefined;
-      const promptHintDcc =
-        !explicitMentionedDcc && !implicitSurfaceDcc && verifiedInstances.length > 0
-          ? verifiedInstances.find((inst) => {
-              const key = normalizeDccKey(inst.dccApp);
-              return Boolean(key && new RegExp(`\\b${key}\\b`, 'i').test(cleanUserPrompt));
-            })
-          : undefined;
-      const primaryMentionedDcc = explicitMentionedDcc ?? implicitSurfaceDcc ?? promptHintDcc;
-
-      // Auto-Follow Live DCC Stage: when chatting with/about a live DCC host, surface its real-time viewport in the side pane.
+      // A newer inventory may have arrived during discovery, upload or setup.
+      const latestInstances = get().instances;
+      if (dccRun.target && latestInstances !== verifiedInstances
+          && !sameDccTarget(route, resolveDccRun(dccRun, latestInstances))) {
+        throw new Error(i18n.t('chat.dccTargetUnavailable'));
+      }
+      const dccLabels = primaryMentionedDcc && dccRefs.length ? [primaryMentionedDcc.name] : optimisticTurn.dccRefs;
       if (get().autoFollowDccViewport && primaryMentionedDcc && surfaceSource === 'desktop') {
-        const pidMatch = primaryMentionedDcc.name.match(/\bpid\s+(\d+)\b/i);
-        const parsedPid = pidMatch ? Number(pidMatch[1]) : undefined;
         get().openDccLiveViewportTab(
           primaryMentionedDcc.dccApp,
           `${primaryMentionedDcc.name} 实时视口`,
-          parsedPid,
+          targetPid,
         );
       }
 
@@ -4527,7 +4478,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           backend: get().runtimeConfig?.backend || 'claude-code',
           model: currentCatalog.currentModel,
           effort: currentCatalog.currentEffort,
-          dccRefs: optimisticTurn.dccRefs,
+          dccRefs: dccLabels,
           feedRefs: feedRefs.map((f) => ({ id: f.id, title: f.title, url: f.linkUrl })),
           fileRefs: files.map((f) => f.path),
           onlineDccs: verifiedInstances.map((i) => `${i.name}@${i.port}`),
@@ -4538,8 +4489,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         // Display references only. Keep CueMesh's model-input selection unchanged.
         ...(uploadedImages.length ? { desktop_image_ids: uploadedImages.slice(0, 12).map(({ id }) => id) } : {}),
         ...(turnContextBlock ? { turn_context: turnContextBlock } : {}),
-        ...(optimisticTurn.dccRefs.length > 0
-          ? { dcc_refs: optimisticTurn.dccRefs, strict_dcc_routing: true }
+        ...(dccLabels.length > 0
+          ? { dcc_refs: dccLabels, strict_dcc_routing: true }
           : {}),
         ...(feedRefs.length > 0 ? { feed_refs: feedRefs } : {}),
         ...(threadRefs.length > 0
@@ -4571,6 +4522,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             host: primaryMentionedDcc.name,
             origin_source: surfaceSource,
             attrs: {
+              gateway_session: primaryMentionedDcc.id,
+              instance_id: primaryMentionedDcc.id,
+              dcc_lock: primaryMentionedDcc.id,
+              pid: targetPid,
               version: primaryMentionedDcc.version,
               scene: primaryMentionedDcc.scene,
               endpoint_url: primaryMentionedDcc.endpointUrl || '',
@@ -4612,15 +4567,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
       const startCursor = thread.eventCursor;
       const isCanonicalPersonal = sessionId === 'personal_voxy-lead';
-      const resolvedDccLock =
-        primaryMentionedDcc?.dccApp || (surfaceSource !== 'desktop' ? surfaceSource : undefined);
       const run = isCanonicalPersonal
         ? await cuemeshClient.startPersonalRun({
             agentId,
             content: cleanUserPrompt,
             source: surfaceSource,
             lane: wasAlreadyRunning ? 'parallel' : 'auto',
-            dccLock: resolvedDccLock,
+            dccLock: primaryMentionedDcc?.id,
             context: runContextPayload,
             options: runOptions,
           })
@@ -4643,6 +4596,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
                   tr.id === turnId
                     ? {
                         ...tr,
+                        dccRun: retryDccRun,
                         runId: run.id,
                         steps: [
                           ...tr.steps,
@@ -4669,7 +4623,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           if (firstTokenMs === undefined && events.length > 0) {
             firstTokenMs = Math.round(performance.now() - startedAtMs);
           }
-          if (get().autoFollowDccViewport && surfaceSource === 'desktop') {
+          if (!dccRun.target && get().autoFollowDccViewport && surfaceSource === 'desktop') {
             for (const ev of events) {
               if (ev.event_type === 'prompt.tool.started') {
                 const rawTool = String(ev.data?.tool_name || ev.data?.title || '').toLowerCase();
@@ -4845,7 +4799,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
           meta: { threadId: thread!.id, queuedId: nextQueued.id },
         });
         if (get().activeThreadId === thread!.id) {
-          void get().sendPrompt(nextQueued.text);
+          void get().sendPrompt(nextQueued.text, undefined, { queuedDccRun: nextQueued.dccRun });
         } else {
           // Thread is in background: re-queue at front so user sees it when returning without cross-posting.
           set((s) => ({ queuedPrompts: [nextQueued, ...s.queuedPrompts] }));
@@ -4864,6 +4818,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               tr.id === turnId && !hasReadError(tr)
                 ? {
                     ...tr,
+                    dccRun: retryDccRun,
                     streaming: false,
                     errorText: err instanceof Error ? err.message : String(err),
                     steps: tr.steps.map((st) => ({ ...st, status: 'failed' })),
@@ -5182,6 +5137,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       id: `q_${Date.now()}`,
       threadId: targetThreadId,
       text: rawText,
+      dccRun: captureDccRun(state, resolveCurrentSurfaceSource()),
       createdAt: formatClock(),
       thumbnailUrl: state.pendingImages[0]?.dataUrl,
     };
@@ -5195,6 +5151,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       if (s.activeThreadId) delete nextDrafts[s.activeThreadId];
       return {
         queuedPrompts: [...s.queuedPrompts, queued],
+        pendingDccRefs: [],
+        pendingDccBindings: {},
         composerText: '',
         composerVoiceMeta: null,
         draftsByThreadId: nextDrafts,
@@ -5209,10 +5167,17 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   editQueuedPrompt: (id) => {
     const item = get().queuedPrompts.find((q) => q.id === id);
     if (!item) return;
+    const target = item.dccRun?.target;
+    const binding = target?.kind === 'instance' ? target.binding : undefined;
+    const refs = binding ? [binding.id] : item.dccRun?.refs ?? [];
     set((s) => ({
       queuedPrompts: s.queuedPrompts.filter((q) => q.id !== id),
       composerVoiceMeta: null,
       composerText: item.text,
+      pendingDccRefs: [...new Set([...s.pendingDccRefs, ...refs])],
+      pendingDccBindings: binding
+        ? { ...s.pendingDccBindings, [binding.id]: binding }
+        : s.pendingDccBindings,
     }));
   },
 
@@ -6003,10 +5968,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         typeof uriOrParams === 'string' ? { uri: uriOrParams, focusWindow: true } : uriOrParams;
       const res = await cuemeshClient.executeDccDeepLink(payload);
       if (res.ok) {
-        const matchedInst = get().instances.find((i) => i.dccApp === res.dcc);
         const selSet = new Set(res.selected || []);
         set((s) => ({
-          activeBoundDccId: matchedInst ? matchedInst.id : s.activeBoundDccId,
           activeSelectedSceneUri: targetUri ?? s.activeSelectedSceneUri,
           selectingSceneUri: null,
           sceneOutlinerObjects: s.sceneOutlinerObjects.map((obj) => ({
@@ -6415,6 +6378,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
               [readError]: hasReadError(existing) && !recovered,
               imageRefs: existing.imageRefs,
               errorText: isLaneActive || recovered ? undefined : lt.errorText ?? existing.errorText,
+              dccRun: existing.dccRun,
               ...(lt.userText || !existing.userText ? {} : {
                 id: existing.id, userText: existing.userText, source: existing.source,
                 userPictures: existing.userPictures, referenceImageIds: existing.referenceImageIds,
