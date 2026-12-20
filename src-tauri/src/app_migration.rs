@@ -225,6 +225,8 @@ pub struct StateLedger {
     pub pending_backup_digest: Option<String>,
     #[serde(default)]
     pub pending_sidecars: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub migration_id: Option<String>,
     #[serde(default)]
     pub applied_migrations: Vec<AppliedMigrationRecord>,
 }
@@ -390,10 +392,14 @@ fn config_files(home: &Path) -> std::io::Result<Vec<PathBuf>> {
             let entry = entry?;
             // Root preferences are read and saved through links by their owners.
             // Snapshot the regular file contents, never the link itself.
-            if entry.path().extension().is_some_and(|ext| ext == "json")
-                && fs::metadata(entry.path())?.is_file()
-            {
-                files.push(entry.path());
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                match fs::metadata(&path) {
+                    Ok(meta) if meta.is_file() => files.push(path),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
             }
         }
     }
@@ -444,6 +450,7 @@ fn snapshot_files(paths: &MigrationRuntimePaths, snapshot: &Path) -> std::io::Re
         fs::create_dir_all(&data)?;
         // Recovery copies need the compatibility floor, never a live profile claim.
         version.pending_owner = None;
+        version.pending_id = None;
         files::write_atomic(
             &data.join(CUEMESH_GUARD_FILE),
             &serde_json::to_vec_pretty(&version)?,
@@ -464,7 +471,16 @@ fn snapshot_files(paths: &MigrationRuntimePaths, snapshot: &Path) -> std::io::Re
     }
     let ledger = ledger_path(&paths.dcc_buddy_home);
     if ledger.try_exists()? {
-        copy_snapshot_file(&ledger, &snapshot.join(LEDGER_FILE_NAME))?;
+        let mut record: StateLedger = serde_json::from_slice(&fs::read(&ledger)?)?;
+        // A refreshed snapshot can follow an interrupted reservation. Do not
+        // bind a recovery copy to an in-flight operation in the original home.
+        record.pending_app_version = None;
+        record.pending_cuemesh_home = None;
+        record.pending_backup_digest = None;
+        files::write_atomic(
+            &snapshot.join(LEDGER_FILE_NAME),
+            &serde_json::to_vec_pretty(&record)?,
+        )?;
     }
     sync_directory(snapshot)
 }
@@ -479,66 +495,89 @@ pub fn create_pre_upgrade_backup(
     ensure_directory(&backups_root).map_err(|e| format!("create backups directory: {e}"))?;
     let staging = tempfile::tempdir_in(&backups_root).map_err(|e| e.to_string())?;
     snapshot_files(paths, staging.path()).map_err(|e| format!("pre-upgrade snapshot: {e}"))?;
+    let from = sanitize_version_token(from_version);
+    let to = sanitize_version_token(to_version);
+    // Tildes cannot occur in a sanitized version. Keep the established
+    // spelling for ordinary versions and disambiguate prerelease labels.
+    let separator = if from.contains("-to-") || to.contains("-to-") {
+        "~to~"
+    } else {
+        "-to-"
+    };
     let snapshot_dir = backups_root.join(format!(
-        "{PRE_UPGRADE_PREFIX}{}-to-{}-{}",
-        sanitize_version_token(from_version),
-        sanitize_version_token(to_version),
-        now_epoch_ms(),
+        "{PRE_UPGRADE_PREFIX}{from}{separator}{to}-{}",
+        now_epoch_ms()
     ));
     files::publish_snapshot(staging.path(), &snapshot_dir)
         .map_err(|e| format!("publish migration backup: {e}"))?;
     Ok(Some(snapshot_dir))
 }
 
+fn backup_timestamp(name: &str) -> Option<u64> {
+    fn valid(token: &str) -> bool {
+        let part =
+            |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        let version = token.replacen('_', "+", 1);
+        let Some(parsed) = SimpleSemver::parse(&version) else {
+            return false;
+        };
+        let core = format!("{}.{}.{}", parsed.major, parsed.minor, parsed.patch);
+        let label = match version.split_once('+') {
+            Some((label, build)) if build.split('.').all(part) => label,
+            Some(_) => return false,
+            None => version.as_str(),
+        };
+        label == core
+            || label
+                .strip_prefix(&format!("{core}-"))
+                .is_some_and(|pre| pre.split('.').all(part))
+    }
+    let (versions, timestamp) = name.strip_prefix(PRE_UPGRADE_PREFIX)?.rsplit_once('-')?;
+    let recognized = if let Some((from, to)) = versions.split_once("~to~") {
+        valid(from) && valid(to)
+    } else {
+        // Legacy names may contain the separator in either version.
+        versions.match_indices('-').any(|(i, _)| {
+            versions[i..]
+                .strip_prefix("-to-")
+                .is_some_and(|to| valid(&versions[..i]) && valid(to))
+        })
+    };
+    recognized.then_some(timestamp.parse().ok()?)
+}
+
 fn prune_old_pre_upgrade_backups(backups_root: &Path, keep: usize, active: Option<&Path>) {
+    let Ok(active) = active.map(Path::canonicalize).transpose() else {
+        return;
+    };
     let Ok(entries) = fs::read_dir(backups_root) else {
         return;
     };
-    let mut dirs: Vec<(String, PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            let (versions, timestamp) = name.strip_prefix(PRE_UPGRADE_PREFIX)?.rsplit_once('-')?;
-            let (from, to) = versions.split_once("-to-")?;
-            timestamp.parse::<u64>().ok()?;
-            // The snapshot producer encodes the build metadata separator '+' as '_'.
-            for token in [from, to] {
-                if let Some((_, build)) = token.split_once('_') {
-                    if build.split('.').any(|part| {
-                        part.is_empty()
-                            || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    }) {
-                        return None;
-                    }
-                }
-                SimpleSemver::parse(&token.replacen('_', "+", 1))?;
-            }
-            entry.file_type().ok()?.is_dir().then_some((name, path))
-        })
-        .collect();
-    if dirs.len() <= keep {
+    let mut dirs = Vec::new();
+    let mut found_active = false;
+    for entry in entries.flatten() {
+        let Some(timestamp) = backup_timestamp(&entry.file_name().to_string_lossy()) else {
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(identity) = path.canonicalize() else {
+            return;
+        };
+        if active.as_ref() == Some(&identity) {
+            found_active = true;
+        } else {
+            dirs.push((timestamp, path));
+        }
+    }
+    if active.is_some() && !found_active {
         return;
     }
-    dirs.sort_by(|a, b| {
-        let ts_a =
-            a.0.rsplit('-')
-                .next()
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-        let ts_b =
-            b.0.rsplit('-')
-                .next()
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-        // A corrected system clock can make the active recovery point look oldest.
-        (Some(a.1.as_path()) == active, ts_a, &a.0).cmp(&(
-            Some(b.1.as_path()) == active,
-            ts_b,
-            &b.0,
-        ))
-    });
-    let remove_count = dirs.len().saturating_sub(keep);
+    dirs.sort_unstable();
+    let keep_others = keep.saturating_sub(usize::from(found_active));
+    let remove_count = dirs.len().saturating_sub(keep_others);
     for (_, old_dir) in dirs.into_iter().take(remove_count) {
         let _ = fs::remove_dir_all(old_dir);
     }
@@ -626,16 +665,36 @@ pub fn claim_sidecar_directory(dir: &Path) -> Result<fs::File, String> {
         .ok_or_else(|| "Sidecar update in progress. Retry after it finishes.".into())
 }
 
-fn stale_override(binary: &Path, stamp: &Path, bundled: &SimpleSemver) -> Option<SimpleSemver> {
-    let binary_meta = binary.symlink_metadata().ok()?;
-    let stamp_meta = stamp.symlink_metadata().ok()?;
+fn stale_override(
+    binary: &Path,
+    stamp: &Path,
+    bundled: &SimpleSemver,
+) -> std::io::Result<Option<SimpleSemver>> {
+    let binary_meta = binary.symlink_metadata()?;
+    let stamp_meta = stamp.symlink_metadata()?;
     if !binary_meta.file_type().is_file()
         || !stamp_meta.file_type().is_file()
-        || binary_meta.modified().ok()? > stamp_meta.modified().ok()?
+        || binary_meta.modified()? > stamp_meta.modified()?
     {
-        return None;
+        return Ok(None);
     }
-    SimpleSemver::parse(&fs::read_to_string(stamp).ok()?).filter(|v| v < bundled)
+    Ok(SimpleSemver::parse(&fs::read_to_string(stamp)?).filter(|v| v < bundled))
+}
+
+fn inspect_override(
+    context: &mut StepContext<'_>,
+    binary: &Path,
+    stamp: &Path,
+    bundled: &SimpleSemver,
+) -> Option<SimpleSemver> {
+    match stale_override(binary, stamp, bundled) {
+        Ok(version) => version,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => {
+            context.pending_sidecars = true;
+            None
+        }
+    }
 }
 
 /// Step 2: Retire stale user-bin sidecar overrides that are strictly older than the bundled
@@ -653,8 +712,13 @@ fn step_2_reconcile_user_bin_sidecars(
     ) else {
         return Ok("skipped (no user_bin_dir or sidecar pins)".to_string());
     };
-    if !user_bin.is_dir() {
-        return Ok("skipped (user_bin_dir does not exist)".to_string());
+    match user_bin.try_exists() {
+        Ok(false) => return Ok("skipped (user_bin_dir does not exist)".to_string()),
+        Err(error) => {
+            context.pending_sidecars = true;
+            return Ok(format!("deferred reconciliation: {error}"));
+        }
+        Ok(true) => {}
     }
 
     let parsed: SidecarPinsFile =
@@ -672,7 +736,9 @@ fn step_2_reconcile_user_bin_sidecars(
             .bundled_bin_dir
             .as_ref()
             .is_some_and(|dir| dir.join(&bin_name).is_file());
-        if !bundled_exists || stale_override(&user_binary, &stamp_path, &bundled_ver).is_none() {
+        if !bundled_exists
+            || inspect_override(context, &user_binary, &stamp_path, &bundled_ver).is_none()
+        {
             continue;
         }
         // Check once without writes, then revalidate under the updater's lock.
@@ -687,7 +753,7 @@ fn step_2_reconcile_user_bin_sidecars(
                 return Ok(format!("deferred reconciliation: {error}"));
             }
         };
-        if let Some(u_ver) = stale_override(&user_binary, &stamp_path, &bundled_ver) {
+        if let Some(u_ver) = inspect_override(context, &user_binary, &stamp_path, &bundled_ver) {
             let retire_dir = paths
                 .dcc_buddy_home
                 .join(BACKUPS_REL_DIR)
@@ -702,7 +768,9 @@ fn step_2_reconcile_user_bin_sidecars(
         }
     }
 
-    if retired.is_empty() {
+    if context.pending_sidecars {
+        Ok("deferred unreadable sidecar overrides".to_string())
+    } else if retired.is_empty() {
         Ok("no stale user-bin sidecars found".to_string())
     } else {
         Ok(format!("retired stale sidecars: {}", retired.join(", ")))
@@ -854,9 +922,40 @@ struct CueMeshGuard {
     schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_owner: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_id: Option<String>,
 }
 
 impl CueMeshGuard {
+    // Only a durable completion with the same operation ID can release
+    // another profile's abandoned claim. Never modify the owner's ledger.
+    fn owner_finished(&self, owner: &Path) -> bool {
+        let Some(id) = self.pending_id.as_deref() else {
+            return false;
+        };
+        if !owner.is_absolute() || id.is_empty() {
+            return false;
+        }
+        let path = ledger_path(owner);
+        if !path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_file())
+        {
+            return false;
+        }
+        let Some(record) = fs::read(path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<StateLedger>(&bytes).ok())
+        else {
+            return false;
+        };
+        record.migration_id.as_deref() == Some(id)
+            && record.pending_app_version.is_none()
+            && record.last_app_version == self.app_version
+            && record.schema_version >= self.schema_version
+            && sync_directory(&owner.join(LEDGER_REL_DIR)).is_ok()
+    }
+
     fn read(path: &Path) -> Result<Option<Self>, String> {
         match fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -896,6 +995,7 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
                 pending_cuemesh_home: None,
                 pending_backup_digest: None,
                 pending_sidecars: false,
+                migration_id: None,
                 applied_migrations: Vec::new(),
             }
         }
@@ -939,19 +1039,28 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
         .dcc_buddy_home
         .canonicalize()
         .map_err(|e| format!("identify desktop home: {e}"))?;
-    if shared
-        .as_ref()
-        .and_then(|g| g.pending_owner.as_ref())
-        .is_some_and(|other| *other != owner)
-    {
-        return Err(
-            "Resume the interrupted CueMesh upgrade with its original desktop profile.".into(),
-        );
+    if let Some(existing) = shared.as_mut() {
+        if let Some(other) = existing
+            .pending_owner
+            .as_ref()
+            .filter(|path| *path != &owner)
+        {
+            if !existing.owner_finished(other) {
+                return Err(
+                    "Resume the interrupted CueMesh upgrade with its original desktop profile."
+                        .into(),
+                );
+            }
+            existing.pending_owner = None;
+            existing.pending_id = None;
+            write_json_atomic(&guard_path, existing)?;
+        }
     }
     let mut guard = CueMeshGuard {
         app_version: running.clone(),
         schema_version: CURRENT_DISK_SCHEMA_VERSION,
         pending_owner: None,
+        pending_id: None,
     };
     if recover_temp {
         write_json_atomic(&lpath, &ledger)?;
@@ -966,6 +1075,7 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
             && shared_version.as_ref().is_some_and(|v| previous >= *v)
         {
             existing.pending_owner = None;
+            existing.pending_id = None;
             write_json_atomic(&guard_path, existing)?;
         }
     }
@@ -979,6 +1089,10 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
     {
         if shared.as_ref() != Some(&guard) {
             write_json_atomic(&guard_path, &guard)?;
+        } else {
+            // A previous replacement may have been visible before its sync failed.
+            sync_directory(&paths.cuemesh_home)
+                .map_err(|e| format!("flush shared version guard: {e}"))?;
         }
         // Retry deferred maintenance independently of user-data migrations.
         if ledger.pending_sidecars {
@@ -988,7 +1102,11 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
                 Err(error) => report.warnings.push(error),
                 Ok(_) => {
                     ledger.pending_sidecars = false;
-                    write_json_atomic(&lpath, &ledger)?;
+                    if let Err(error) = write_json_atomic(&lpath, &ledger) {
+                        report
+                            .warnings
+                            .push(format!("Could not clear the sidecar retry flag: {error}"));
+                    }
                 }
             }
         }
@@ -1005,7 +1123,14 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
     if pending.is_some() && ledger.pending_cuemesh_home.as_ref() != Some(&home) {
         return Err("The pending upgrade belongs to a different CueMesh home. Reopen the original profile to resume.".into());
     }
-    if pending.is_none() && !report.is_first_install {
+    // A pending desktop record alone does not reserve a shared home. If
+    // interrupted between the two writes, another profile could have added
+    // sessions. Snapshot those changes before proceeding with a new claim.
+    let resume = pending.is_some()
+        && shared.as_ref().is_some_and(|g| {
+            g.pending_owner.as_ref() == Some(&owner) && g.pending_id == ledger.migration_id
+        });
+    if !resume && !report.is_first_install {
         let snapshot = create_pre_upgrade_backup(paths, &ledger.last_app_version, running)?;
         ledger.last_backup_dir = snapshot.map(|p| p.to_string_lossy().into_owned());
         report.backup_dir.clone_from(&ledger.last_backup_dir);
@@ -1015,17 +1140,21 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
         .map(files::snapshot_digest)
         .transpose()
         .map_err(|e| format!("Cannot verify migration backup: {e}"))?;
-    if pending.is_some() && digest != ledger.pending_backup_digest {
+    if resume && digest != ledger.pending_backup_digest {
         return Err("The pending migration backup has changed. Keep the profile intact and recover a complete copy.".into());
     }
-    // Reserve the shared home first. Re-publish both records even on retry:
-    // an earlier write may be visible after its directory sync failed.
-    guard.pending_owner = Some(owner);
-    write_json_atomic(&guard_path, &guard)?;
+    // Commit the snapshot reference before advancing the shared floor. Both
+    // records must be durable before a disk step can mutate the profile.
+    if !resume || ledger.migration_id.is_none() {
+        ledger.migration_id = Some(uuid::Uuid::new_v4().to_string());
+    }
     ledger.pending_app_version = Some(running.clone());
     ledger.pending_cuemesh_home = Some(home);
     ledger.pending_backup_digest = digest;
     write_json_atomic(&lpath, &ledger)?;
+    guard.pending_owner = Some(owner);
+    guard.pending_id.clone_from(&ledger.migration_id);
+    write_json_atomic(&guard_path, &guard)?;
     let mut context = StepContext {
         backup,
         pending_sidecars: ledger.pending_sidecars,
@@ -1079,11 +1208,12 @@ fn migrate(paths: &MigrationRuntimePaths, report: &mut MigrationRunReport) -> Re
     ledger.pending_backup_digest = None;
     ledger.pending_sidecars = context.pending_sidecars;
     ledger.last_migrated_at_ms = now_epoch_ms();
-    // All disk steps are durable. Release the shared claim before committing
-    // desktop completion, so a crash cannot strand unrelated profiles.
+    // A new writer can only enter after the owner has stopped reusing its
+    // pre-upgrade snapshot. The operation ID proves completion after a crash.
+    write_json_atomic(&lpath, &ledger)?;
     guard.pending_owner = None;
-    write_json_atomic(&guard_path, &guard)?;
-    write_json_atomic(&lpath, &ledger)
+    guard.pending_id = None;
+    write_json_atomic(&guard_path, &guard)
 }
 
 #[cfg(test)]
@@ -1436,8 +1566,15 @@ mod tests {
         let target = root.path().join("shared-settings");
         fs::write(&target, b"original").unwrap();
         std::os::unix::fs::symlink(&target, root.path().join("feed-preferences.json")).unwrap();
+        std::os::unix::fs::symlink(
+            root.path().join("missing"),
+            root.path().join("dangling.json"),
+        )
+        .unwrap();
         let (_, report) = open_profile(&paths, "0.2.0").unwrap();
-        let copy = PathBuf::from(report.backup_dir.unwrap()).join("feed-preferences.json");
+        let backup = PathBuf::from(report.backup_dir.unwrap());
+        assert!(!backup.join("dangling.json").exists());
+        let copy = backup.join("feed-preferences.json");
         fs::write(target, b"changed").unwrap();
         assert!(!copy.is_symlink());
         assert_eq!(fs::read(copy).unwrap(), b"original");
@@ -1520,6 +1657,12 @@ mod tests {
         assert_eq!(fs::read(&ledger).unwrap(), pending);
         assert!(user.join(&name).is_file());
         fs::remove_dir(lock).unwrap();
+        // An unreadable stamp must not turn deferred work into a successful check.
+        fs::write(user.join("tool.version"), [0xff]).unwrap();
+        drop(open_profile(&paths, "0.2.0").unwrap());
+        assert_eq!(fs::read(&ledger).unwrap(), pending);
+        assert!(user.join(&name).is_file());
+        fs::write(user.join("tool.version"), "0.1.0").unwrap();
         let (_, report) = open_profile(&paths, "0.2.0").unwrap();
         assert!(report.steps_applied.is_empty());
         assert!(!user.join(&name).exists());
@@ -1540,6 +1683,143 @@ mod tests {
         );
         drop(open_profile(&paths, "0.2.0").unwrap());
         assert_eq!(fs::read(ledger).unwrap(), ready);
+    }
+
+    #[test]
+    fn interrupted_shared_publication_rechecks_sessions_written_by_another_profile() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let a = fixture(first.path());
+        let mut b = fixture(second.path());
+        b.cuemesh_home.clone_from(&a.cuemesh_home);
+        drop(open_profile(&a, "0.2.0").unwrap());
+        let db_path = a.cuemesh_home.join("data/cuemesh.db");
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        db.execute_batch("CREATE TABLE sessions(id); INSERT INTO sessions VALUES(1);")
+            .unwrap();
+        // A stopped after committing intent but before acquiring a shared claim.
+        let lpath = ledger_path(first.path());
+        let mut record: StateLedger = serde_json::from_slice(&fs::read(&lpath).unwrap()).unwrap();
+        let early = create_pre_upgrade_backup(&a, "0.2.0", "0.3.0")
+            .unwrap()
+            .unwrap();
+        record.migration_id = Some(uuid::Uuid::new_v4().to_string());
+        record.pending_app_version = Some("0.3.0".into());
+        record.pending_cuemesh_home = Some(a.cuemesh_home.canonicalize().unwrap());
+        record.pending_backup_digest = Some(files::snapshot_digest(&early).unwrap());
+        record.last_backup_dir = Some(early.to_string_lossy().into_owned());
+        write_json_atomic(&lpath, &record).unwrap();
+        drop(open_profile(&b, "0.3.0").unwrap());
+        db.execute_batch("INSERT INTO sessions VALUES(2);").unwrap();
+        drop(db);
+        let (_, report) = open_profile(&a, "0.4.0").unwrap();
+        let saved = PathBuf::from(report.backup_dir.unwrap());
+        assert_ne!(saved, early);
+        let snapshot = rusqlite::Connection::open_with_flags(
+            saved.join("cuemesh-data/cuemesh.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(
+            snapshot
+                .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        let recovery: StateLedger =
+            serde_json::from_slice(&fs::read(saved.join(LEDGER_FILE_NAME)).unwrap()).unwrap();
+        assert!(recovery.pending_app_version.is_none());
+    }
+
+    #[test]
+    fn another_profile_can_release_only_a_provably_completed_shared_claim() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let a = fixture(first.path());
+        let mut b = fixture(second.path());
+        b.cuemesh_home.clone_from(&a.cuemesh_home);
+        drop(open_profile(&a, "0.3.0").unwrap());
+        let owner_path = ledger_path(first.path());
+        let original = fs::read(&owner_path).unwrap();
+        let mut record: StateLedger = serde_json::from_slice(&original).unwrap();
+        let path = a.cuemesh_home.join(CUEMESH_GUARD_FILE);
+        let mut guard = CueMeshGuard::read(&path).unwrap().unwrap();
+        guard.pending_owner = Some(first.path().canonicalize().unwrap());
+        guard.pending_id = Some("unrelated-operation".into());
+        write_json_atomic(&path, &guard).unwrap();
+        assert!(open_profile(&b, "0.3.0").is_err());
+        guard.pending_id.clone_from(&record.migration_id);
+        write_json_atomic(&path, &guard).unwrap();
+        record.pending_app_version = Some("0.3.0".into());
+        write_json_atomic(&owner_path, &record).unwrap();
+        assert!(open_profile(&b, "0.3.0").is_err());
+        fs::write(&owner_path, &original).unwrap();
+        drop(open_profile(&b, "0.3.0").unwrap());
+        assert_eq!(fs::read(&owner_path).unwrap(), original);
+        assert!(CueMeshGuard::read(&path)
+            .unwrap()
+            .unwrap()
+            .pending_owner
+            .is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failure_to_clear_optional_maintenance_does_not_block_readiness() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        drop(open_profile(&paths, "0.2.0").unwrap());
+        let path = ledger_path(root.path());
+        let mut ledger: StateLedger = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        ledger.pending_sidecars = true;
+        write_json_atomic(&path, &ledger).unwrap();
+        let locked = fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let (_, report) = open_profile(&paths, "0.2.0").unwrap();
+        assert!(!report.warnings.is_empty());
+        assert!(
+            serde_json::from_slice::<StateLedger>(&fs::read(&path).unwrap())
+                .unwrap()
+                .pending_sidecars
+        );
+        drop(locked);
+        drop(open_profile(&paths, "0.2.0").unwrap());
+        assert!(
+            !serde_json::from_slice::<StateLedger>(&fs::read(path).unwrap())
+                .unwrap()
+                .pending_sidecars
+        );
+    }
+
+    #[test]
+    fn rotation_understands_ambiguous_legacy_names_and_pins_aliases() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = fixture(root.path());
+        let active =
+            create_pre_upgrade_backup(&paths, "0.1.0-alpha-to-beta", "0.2.0+from-to-build")
+                .unwrap()
+                .unwrap();
+        let backups = active.parent().unwrap();
+        assert!(active
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .contains("~to~"));
+        let legacy =
+            backups.join("pre-upgrade-0.1.1-alpha-to-beta-to-0.2.0-from-to-next-9999999999999");
+        fs::create_dir(&legacy).unwrap();
+        let alternate = backups.join("alias");
+        fs::create_dir(&alternate).unwrap();
+        prune_old_pre_upgrade_backups(backups, 1, Some(&backups.join("missing")));
+        assert!(legacy.is_dir() && active.is_dir());
+        let alias = alternate.join("..").join(active.file_name().unwrap());
+        prune_old_pre_upgrade_backups(backups, 1, Some(&alias));
+        assert!(active.is_dir() && !legacy.exists());
+        assert!(alternate.is_dir());
     }
 
     #[test]
@@ -1806,6 +2086,7 @@ mod tests {
             pending_cuemesh_home: None,
             pending_backup_digest: None,
             pending_sidecars: false,
+            migration_id: None,
             applied_migrations: Vec::new(),
         };
         write_json_atomic(&ledger_path(&dcc_home), &future_ledger).unwrap();
