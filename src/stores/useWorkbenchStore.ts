@@ -40,6 +40,7 @@ import {
 } from '../lib/dccRunTarget';
 import { loadEmulatorPrefs } from '../lib/emulatorPrefs';
 import { loadOrchestrationPolicy } from '../lib/orchestrationPolicy';
+import { isIncompatibleModelBackendPair } from '../lib/modelCompatibility';
 import { buildRunOptions, resolveDispatchCatalog } from '../lib/runOptions';
 import { deferToIdle, runStages } from '../lib/stagedRefresh';
 import { endSpan, logTelemetry, startSpan } from '../lib/telemetryLogger';
@@ -4452,6 +4453,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     let thread = state.threads.find((t) => t.id === state.activeThreadId);
     const currentCatalog = dispatchCatalog(state, thread);
     if (!currentCatalog) return;
+    const selectedBackend = currentCatalog.preferenceScope?.backend || state.runtimeConfig?.backend;
+    if (isIncompatibleModelBackendPair(currentCatalog.currentModel, selectedBackend)) {
+      get().showToast(i18n.t('composer.modelBackendMismatch'));
+      return;
+    }
     if (!thread || thread.isDraft || isDraftThreadId(thread.cuemeshSessionId)) {
       const submissionKey = thread?.id || `draft:${state.activeAgentId || state.leadAgentId}`;
       if (pendingDraftSubmissions.has(submissionKey)) {
