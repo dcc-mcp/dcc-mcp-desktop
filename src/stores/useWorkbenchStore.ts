@@ -1090,6 +1090,7 @@ export interface WorkbenchState {
   // Composer State & Real File/Context Pickers
   composerText: string;
   composerVoiceMeta: ComposerVoiceMeta | null;
+  composerFocusSeq: number;
   draftsByThreadId: Record<string, string>;
   voiceDraftsByThreadId: Record<string, ComposerVoiceMeta>;
   // Images resolved asynchronously by a turn action (e.g. generated-image handoff)
@@ -2274,6 +2275,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
   composerText: '',
   composerVoiceMeta: null,
+  composerFocusSeq: 0,
   draftsByThreadId: {},
   voiceDraftsByThreadId: {},
   stagedImageHandoffs: [],
@@ -3317,7 +3319,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const { draftProjectDir, draftGitBranch, draftWorktreePath, threads, activeThreadId, activeAgentId } = get();
     const existingActive = threads.find((t) => t.id === activeThreadId);
     if (existingActive?.isDraft && existingActive.agentId === agentId && existingActive.turns.length === 0) {
-      set({ railView: 'home' });
+      set((s) => ({ railView: 'home', composerFocusSeq: s.composerFocusSeq + 1 }));
       return existingActive.id;
     }
     const draftId = createDraftThreadId(agentId);

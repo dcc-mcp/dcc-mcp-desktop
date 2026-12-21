@@ -235,6 +235,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
     rightTabs,
     composerText,
     composerVoiceMeta,
+    composerFocusSeq,
     quotedSelection,
     pendingFiles,
     pendingImages,
@@ -920,6 +921,20 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
   };
 
   const chatUnsupported = cuemeshAgents.find(agent => agent.id === (activeThread?.agentId || leadAgentId))?.can_chat === false;
+
+  // A Muse "New Chat" starts as an in-memory draft. Focus the real textarea
+  // after the draft becomes active so the first-use shell is immediately
+  // editable and native accessibility exposes the composer control.
+  useEffect(() => {
+    if (!activeThread?.isDraft || chatUnsupported) return;
+    const focusTimer = setTimeout(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      setComposerFocused(true);
+    }, 0);
+    return () => clearTimeout(focusTimer);
+  }, [activeThread?.id, activeThread?.isDraft, chatUnsupported, composerFocusSeq]);
   const externalRefsLoading = pendingExternalRefs.some((r) => Boolean(r.loading));
   const externalRefsFailed = pendingExternalRefs.some((r) => Boolean(r.failed));
   const canSend =
