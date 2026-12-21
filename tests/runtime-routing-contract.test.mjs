@@ -26,9 +26,24 @@ test('unsupported session APIs fall back to the canonical personal runtime', () 
 });
 
 test('Magpie opens in the embedded artifact surface and AI provider entries stay hidden', () => {
-  assert.match(store, /openMagpieTab: \(\) =>/);
-  assert.match(store, /ensureMagpieWeb/);
-  assert.match(store, /kind: 'browser'/);
+  // Scope routing assertions to the openMagpieTab implementation. The interface
+  // also declares `openMagpieTab: () => void;`, and a broad /kind: 'browser'/
+  // match is also satisfied by openArtifactTab, so neither can detect a return
+  // to the old unauthenticated browser-opening route.
+  const normalizedStore = store.replace(/\r\n/g, '\n');
+  const start = normalizedStore.indexOf('openMagpieTab: () => {\n');
+  assert.notEqual(start, -1, 'openMagpieTab action implementation must exist');
+  const tail = normalizedStore.slice(start + 1);
+  const end = tail.indexOf('\n  },\n\n  openArtifactTab:');
+  assert.notEqual(end, -1, 'openMagpieTab action must have a bounded body');
+  const action = tail.slice(0, end);
+  assert.match(action, /ensureMagpieWeb/);
+  assert.match(action, /kind: 'browser'/);
+  assert.match(action, /tab-magpie/);
+  assert.match(action, /rightPaneCollapsed: false/);
+  assert.match(action, /browserAddressInput: status\.url/);
+  assert.doesNotMatch(action, /window\.open|openExternal/);
+
   assert.match(store, /kind: 'artifact'/);
   assert.doesNotMatch(store, /id: 'tab-browser-1'/);
   assert.match(store, /customizeSection: 'mcp'/);

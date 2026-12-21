@@ -127,6 +127,8 @@ import {
 } from '../../components/guidance/OnboardingChecklistCard';
 import type { CueMeshAgentProfile, RailViewId, WorkbenchThread } from '../../types/workbench';
 
+type BotRosterCandidate = Parameters<typeof isUserBotRosterAgent>[0];
+
 export function isUserBotRosterAgent(
   agent: {
     id: string;
@@ -148,6 +150,20 @@ export function isUserBotRosterAgent(
       agent.type === 'specialist' ||
       agent.templateId ||
       agent.tags?.some((tag) => /user[-_ ]?created|specialist|custom/i.test(tag)),
+  );
+}
+
+// Bot mode starts empty until a specialist is created: exclude every
+// lead-marked agent, not just the currently selected lead id.
+export function filterBotRosterAgents<T extends BotRosterCandidate>(
+  agents: T[],
+  leadAgentId: string,
+  workspaceMode: string,
+): T[] {
+  const users = agents.filter((agent) => isUserBotRosterAgent(agent, leadAgentId));
+  if (workspaceMode !== 'grok-bots') return users;
+  return users.filter(
+    (agent) => agent.id !== leadAgentId && !agent.isLead && agent.role !== 'lead',
   );
 }
 
@@ -1877,8 +1893,8 @@ function GrokBotsSidebar({
   // should enter this shelf only after a specialist Bot is created.
   const roster = useMemo<CueMeshAgentProfile[]>(() => {
     if (cuemeshAgents.length > 0) {
-      const users = cuemeshAgents.filter((agent) => isUserBotRosterAgent(agent, leadAgentId));
-      return (workspaceMode === 'grok-bots' ? users.filter((agent) => agent.id !== leadAgentId) : users).map((a) =>
+      const users = filterBotRosterAgents(cuemeshAgents, leadAgentId, workspaceMode);
+      return users.map((a) =>
         a.id === leadAgentId ? { ...a, name: leadName || a.name } : a,
       );
     }

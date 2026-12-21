@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cuemeshClient } from '../../api/cuemeshClient';
-import { isUserBotRosterAgent } from './WorkspaceModeSidebar';
+import { filterBotRosterAgents, isUserBotRosterAgent } from './WorkspaceModeSidebar';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -33,5 +33,28 @@ describe('bot roster agent mapping and filtering', () => {
       .filter((agent) => isUserBotRosterAgent(agent, 'voxy-lead'))
       .map((agent) => agent.id);
     expect(visibleIds).toEqual(['voxy-lead', 'maya-td-bot', 'custom-rig-bot']);
+  });
+
+  it('excludes every lead-marked agent from the grok-bots roster, not just the selected lead id', () => {
+    const agents = [
+      { id: 'claude-lead', isLead: true, role: 'lead' },
+      { id: 'voxy-lead', role: 'lead' },
+      { id: 'maya-td-bot', role: 'specialist' },
+      { id: 'custom-rig-bot', templateId: 'tpl_rig' },
+    ];
+
+    // Personal lead is a different runtime: both lead-marked entries must stay
+    // out of Bot mode so the roster stays empty until a specialist exists.
+    expect(filterBotRosterAgents(agents, 'claude-lead', 'grok-bots').map((a) => a.id)).toEqual([
+      'maya-td-bot',
+      'custom-rig-bot',
+    ]);
+    // Outside Bot mode the full user roster (including leads) is preserved.
+    expect(filterBotRosterAgents(agents, 'claude-lead', 'personal').map((a) => a.id)).toEqual([
+      'claude-lead',
+      'voxy-lead',
+      'maya-td-bot',
+      'custom-rig-bot',
+    ]);
   });
 });

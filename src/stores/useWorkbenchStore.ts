@@ -6226,9 +6226,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   openMagpieTab: () => {
+    // The right pane is only mounted on views that support the split. From
+    // settings/plugins the launcher would otherwise select a hidden tab and
+    // appear to do nothing, so switch to a view that shows the pane first.
+    const supportsRightPane = (view: string) =>
+      view === 'home' || view === 'feed' || view === 'memory';
     const launcher = get().rightTabs.find((tab) => tab.id === 'tab-magpie');
     if (launcher) {
-      set({ activeRightTabId: launcher.id, rightPaneCollapsed: false });
+      set((s) => ({
+        activeRightTabId: launcher.id,
+        rightPaneCollapsed: false,
+        railView: supportsRightPane(s.railView) ? s.railView : 'home',
+      }));
     }
     void ensureMagpieWeb().then((status) => {
       if (!status.url || status.state !== 'running') {
@@ -6246,6 +6255,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         activeRightTabId: 'tab-magpie',
         browserAddressInput: status.url || s.browserAddressInput,
         rightPaneCollapsed: false,
+        railView: supportsRightPane(s.railView) ? s.railView : 'home',
       }));
     }).catch((error) => {
       get().showToast(`Magpie 管理页启动失败: ${String(error)}`);

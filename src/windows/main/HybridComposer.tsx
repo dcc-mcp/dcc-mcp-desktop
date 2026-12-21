@@ -2857,7 +2857,8 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                             type="button"
                             title={agent.name}
                             aria-label={`选择 Agent ${agent.name}`}
-                            onClick={() => void selectAgent(agent.id)}
+                            aria-pressed={selected}
+                            onClick={() => { if (!selected) void selectAgent(agent.id); }}
                             className={`grid w-full place-items-center gap-0.5 rounded-[8px] px-1 py-1 transition-colors ${
                               selected
                                 ? 'bg-[var(--dcc-active)] text-[var(--dcc-text)] ring-1 ring-[var(--dcc-border-strong)]'
@@ -3011,6 +3012,7 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
                             <button
                               key={ef.value}
                               type="button"
+                              aria-pressed={selected}
                               onClick={() => void selectEffortOption(ef.value)}
                               className={`flex w-full items-center justify-between gap-1 rounded-[8px] px-2 py-1.5 text-left transition-colors ${
                                 selected
