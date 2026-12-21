@@ -129,6 +129,7 @@ import {
   startEcosystemService,
   togglePetWindow,
   triggerP0CaptureGate,
+  ensureMagpieWeb,
 } from '../api/workbenchCommands';
 import {
   DEFAULT_FEED_TOPIC_TAGS,
@@ -2318,8 +2319,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       fav: '✦',
       favBg: '#27231e',
       title: 'Magpie',
-      kind: 'browser',
-      url: `${resolveCueMeshOrigin()}/a/`,
+      kind: 'newtab',
+      // This is a lazy launcher placeholder. Opening the tab resolves an
+      // existing Magpie page or starts the bundled Magpie CLI first.
     },
     {
       id: 'tab-newtab',
@@ -5776,6 +5778,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   selectRightTab: (tabId) => {
     const state = get();
     const tab = state.rightTabs.find((t) => t.id === tabId);
+    if (tab?.id === 'tab-magpie') {
+      get().openMagpieTab();
+      return;
+    }
     const canonicalId = isScreenTabId(tabId) ? 'tab-screen' : tabId;
     set({
       rightTabs: tab && canonicalId !== tabId ? canonicalizeScreenTabs(state.rightTabs, { ...tab, id: canonicalId }) : state.rightTabs,
@@ -6220,29 +6226,33 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   openMagpieTab: () => {
-    const existing = get().rightTabs.find((t) => t.kind === 'artifact');
-    if (existing) {
-      set({ activeRightTabId: existing.id, rightPaneCollapsed: false });
-      return;
+    const launcher = get().rightTabs.find((tab) => tab.id === 'tab-magpie');
+    if (launcher) {
+      set({ activeRightTabId: launcher.id, rightPaneCollapsed: false });
     }
-    set((s) => ({
-      rightTabs: [...s.rightTabs, {
-        id: 'tab-artifacts',
-        fav: '✦',
-        favBg: '#27231e',
-        title: 'Magpie',
-        kind: 'artifact',
-      }],
-      activeRightTabId: 'tab-artifacts',
-      rightPaneCollapsed: false,
-    }));
+    void ensureMagpieWeb().then((status) => {
+      if (!status.url || status.state !== 'running') {
+        get().showToast(status.last_error || 'Magpie 管理页暂不可用');
+        return;
+      }
+      const current = get().rightTabs.find((tab) => tab.id === 'tab-magpie');
+      if (!current) return;
+      set((s) => ({
+        rightTabs: s.rightTabs.map((tab) =>
+          tab.id === 'tab-magpie'
+            ? { ...tab, kind: 'browser', url: status.url, title: 'Magpie' }
+            : tab,
+        ),
+        activeRightTabId: 'tab-magpie',
+        browserAddressInput: status.url || s.browserAddressInput,
+        rightPaneCollapsed: false,
+      }));
+    }).catch((error) => {
+      get().showToast(`Magpie 管理页启动失败: ${String(error)}`);
+    });
   },
 
   openArtifactTab: (options) => {
-    if (!options?.artifactId && !options?.gatewayReviewId) {
-      get().openMagpieTab();
-      return;
-    }
     const existing = get().rightTabs.find((t) => t.kind === 'artifact');
     if (existing) {
       set((s) => ({

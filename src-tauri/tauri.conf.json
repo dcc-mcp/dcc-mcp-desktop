@@ -104,7 +104,8 @@
       "binaries/dccmcp",
       "binaries/agent-buddy-daemon",
       "binaries/dcc-cua",
-      "binaries/dcc-voice-bridge"
+      "binaries/dcc-voice-bridge",
+      "binaries/magpie-cli"
     ],
     "windows": {
       "allowDowngrades": false,

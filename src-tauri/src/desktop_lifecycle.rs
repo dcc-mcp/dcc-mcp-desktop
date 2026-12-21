@@ -228,6 +228,9 @@ pub fn shutdown_all_subsystems<R: Runtime>(app: &AppHandle<R>, reason: ShutdownR
     if let Some(gateway) = app.try_state::<Arc<crate::sidecar::SidecarManager<R>>>() {
         gateway.shutdown();
     }
+    if let Some(magpie) = app.try_state::<Arc<crate::magpie::MagpieManager<R>>>() {
+        magpie.shutdown();
+    }
     if let Some(sessions) = app.try_state::<Arc<crate::agent_workspace::AgentSessionManager>>() {
         sessions.stop_all();
     }

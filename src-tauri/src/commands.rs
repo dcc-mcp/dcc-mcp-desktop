@@ -154,6 +154,13 @@ pub async fn get_buddy_status(
 }
 
 #[tauri::command]
+pub async fn ensure_magpie_web(
+    manager: State<'_, Arc<crate::magpie::MagpieManager<Wry>>>,
+) -> Result<crate::magpie::MagpieWebStatus, String> {
+    Ok(Arc::clone(manager.inner()).ensure_web().await)
+}
+
+#[tauri::command]
 pub fn get_buddy_logs(manager: State<'_, Arc<BuddySidecarManager<Wry>>>) -> Vec<SidecarLog> {
     manager.logs()
 }

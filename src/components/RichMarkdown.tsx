@@ -21,7 +21,6 @@ import {
   Check,
   Copy,
   Crosshair,
-  Download,
   ExternalLink,
   FileCode2,
   Film,
@@ -33,7 +32,6 @@ import {
   Maximize2,
   MessageSquare,
   PanelRightOpen,
-  Play,
   Plug,
   Scan,
   Sparkles,
@@ -402,128 +400,6 @@ function RenderGallery({ pictures, onZoomImage, onPinImageToBrowser, onQuoteImag
       <ImagePlus size={12} />引用微调
     </button>}
   </>} />;
-}
-
-function InlineVideoEchoCard({
-  src,
-  caption,
-  onPinToContainer,
-}: {
-  src: string;
-  caption?: string;
-  onPinToContainer?: (url: string, title?: string) => void;
-}) {
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [hoverPreviewEnabled, setHoverPreviewEnabled] = useState(false);
-  const [durationLabel, setDurationLabel] = useState<string>('');
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const cleanName = src.split('?')[0].split('/').pop() || caption || 'animation.mp4';
-
-  return (
-    <span
-      onMouseEnter={() => {
-        if (!hoverPreviewEnabled) return;
-        const vid = videoRef.current;
-        if (vid && vid.paused) {
-          vid.muted = true;
-          void vid.play().catch(() => undefined);
-        }
-      }}
-      onMouseLeave={() => {
-        if (!hoverPreviewEnabled) return;
-        const vid = videoRef.current;
-        if (vid && !vid.paused) {
-          vid.pause();
-        }
-      }}
-      className="group/vid my-3 block overflow-hidden rounded-[13px] border border-[var(--dcc-card-border)] bg-[var(--dcc-card)] transition-colors hover:border-[var(--dcc-border-strong)]"
-    >
-      <span className="relative block aspect-video max-h-[380px] w-full overflow-hidden bg-[#0e0e11]">
-        <span className="pointer-events-none absolute left-3 top-3 z-10 inline-flex items-center gap-1.5 rounded-full bg-black/70 px-2.5 py-0.5 font-mono-tabular text-[10px] font-medium text-white/95">
-          {isPlaying ? (
-            <>
-              <span className="dcc-pulse h-1.5 w-1.5 rounded-full bg-[#22c55e]" />
-              <span>PLAYING</span>
-            </>
-          ) : (
-            <>
-              <Play size={9.5} fill="currentColor" />
-              <span>MP4 · 点击播放</span>
-            </>
-          )}
-        </span>
-
-        {durationLabel && (
-          <span className="pointer-events-none absolute right-3 top-3 z-10 rounded-full bg-black/70 px-2 py-0.5 font-mono-tabular text-[10px] text-white/90">
-            {durationLabel}
-          </span>
-        )}
-
-        <video
-          ref={videoRef}
-          src={src}
-          controls
-          playsInline
-          preload="none"
-          onPlay={() => setIsPlaying(true)}
-          onPause={() => setIsPlaying(false)}
-          onEnded={() => setIsPlaying(false)}
-          onLoadedMetadata={(e) => {
-            const dur = e.currentTarget.duration;
-            if (Number.isFinite(dur) && dur > 0) {
-              const sec = Math.round(dur);
-              setDurationLabel(
-                `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`,
-              );
-            }
-          }}
-          className="h-full w-full object-contain"
-        />
-      </span>
-      <span className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--dcc-divider)] px-3.5 py-1.5 text-[11.5px] text-[var(--dcc-muted)]">
-        <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono-tabular text-[var(--dcc-secondary)]">
-          <Film size={12} className="shrink-0" />
-          <span className="truncate">
-            {caption && caption !== cleanName ? `${caption} · ${cleanName}` : cleanName}
-          </span>
-        </span>
-        <span className="flex shrink-0 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setHoverPreviewEnabled((v) => !v)}
-            title="开启后鼠标移入自动静音预览"
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors ${
-              hoverPreviewEnabled
-                ? 'border-[var(--dcc-border-strong)] bg-[var(--dcc-active)] font-medium text-[var(--dcc-text)]'
-                : 'border-transparent text-[var(--dcc-muted)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]'
-            }`}
-          >
-            <span>{hoverPreviewEnabled ? '悬停预览: 开' : '悬停预览'}</span>
-          </button>
-          {onPinToContainer && (
-            <button
-              type="button"
-              onClick={() => onPinToContainer(src, cleanName)}
-              className="inline-flex items-center gap-1 rounded-md border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)]"
-            >
-              <PanelRightOpen size={11} />
-              <span>右侧逐帧检视</span>
-            </button>
-          )}
-          <a
-            href={src}
-            download={cleanName}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--dcc-secondary)] hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)]"
-          >
-            <Download size={11} />
-            <span>下载</span>
-          </a>
-        </span>
-      </span>
-    </span>
-  );
 }
 
 function DccObjectToken({
@@ -1202,18 +1078,6 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
           );
         }
 
-        // Render `.mp4`/`.webm`/`.mov` links directly as Calm User-Controlled Video Cards!
-        const directVideo = resolvePreviewableMediaUrl(cleanHref);
-        if (directVideo?.kind === 'video') {
-          return (
-            <InlineVideoEchoCard
-              src={directVideo.url}
-              caption={textLabel}
-              onPinToContainer={(u, t) => cbRef.current.onPinImageToBrowser?.(u, t)}
-            />
-          );
-        }
-
         // Parse `file://`, `vscode://file/`, `cursor://file/`, local, and relative `:line` links cleanly
         const parsedLinkFile = parseFileReference(cleanHref);
         if (parsedLinkFile) {
@@ -1422,11 +1286,17 @@ export const RichMarkdown = memo(function RichMarkdown(props: RichMarkdownProps)
         const media = resolvePreviewableMediaUrl(src);
         if (media?.kind === 'video') {
           return (
-            <InlineVideoEchoCard
-              src={media.url}
-              caption={alt}
-              onPinToContainer={(u, t) => cbRef.current.onPinImageToBrowser?.(u, t)}
-            />
+            <a
+              href={media.url}
+              onClick={(e) => {
+                e.preventDefault();
+                cbRef.current.onPinImageToBrowser?.(media.url, alt || media.url.split('/').pop());
+              }}
+              className="inline-flex items-center gap-1 text-[var(--dcc-link)] underline decoration-current/30 underline-offset-[3px] hover:decoration-current"
+            >
+              <Film size={11} className="shrink-0" />
+              <span>{alt || media.url.split('/').pop() || 'video'}</span>
+            </a>
           );
         }
         // An image path in Markdown is a link, never permission to read a file.

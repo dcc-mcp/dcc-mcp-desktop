@@ -36,6 +36,25 @@ import type {
 const BROWSER_CHANNEL = 'dcc-buddy-browser-bus';
 export const LIVE_BRIDGE_HTTP = 'http://127.0.0.1:17475';
 
+export interface MagpieWebStatus {
+  state: 'unavailable' | 'starting' | 'running' | 'failed' | 'stopped';
+  source: 'unavailable' | 'bundled' | 'existing' | 'stopped' | string;
+  url?: string | null;
+  pid?: number | null;
+  last_error?: string | null;
+}
+
+export async function ensureMagpieWeb(): Promise<MagpieWebStatus> {
+  if (!isTauriRuntime()) {
+    return {
+      state: 'unavailable',
+      source: 'unavailable',
+      last_error: 'Magpie management pages are launched by the DCC Buddy desktop shell',
+    };
+  }
+  return invoke<MagpieWebStatus>('ensure_magpie_web');
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }

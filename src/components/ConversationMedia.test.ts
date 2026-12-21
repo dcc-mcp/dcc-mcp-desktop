@@ -123,4 +123,15 @@ describe('chat attachments and identity', () => {
     expect(request.mock.calls[0][0]).toBe('http://localhost/api/v1/sessions/team%2Fa/images/' + id);
     await expect(client.getSessionImage('team/b', id, signal)).rejects.toThrow('different reference image');
   });
+
+  it('keeps video URLs as Codex-style links until the user opens the right preview pane', () => {
+    const html = renderToStaticMarkup(createElement(RichMarkdown, {
+      content: '[demo.mp4](http://127.0.0.1:17475/artifacts/demo.mp4)',
+      onOpenWebLink: () => {},
+    }));
+    expect(html).toContain('href="http://127.0.0.1:17475/artifacts/demo.mp4"');
+    expect(html).toContain('demo.mp4');
+    expect(html).not.toContain('<video');
+    expect(html).not.toContain('点击播放');
+  });
 });

@@ -25,6 +25,7 @@ mod feed_engine;
 mod lan_diagnostics;
 mod live_call;
 mod live_call_commands;
+mod magpie;
 mod private_display;
 mod private_monitor;
 mod provisioner;
@@ -578,6 +579,7 @@ fn run() {
                 Arc::new(cuemesh_host::CueMeshHostManager::new(app.handle().clone()));
             app.manage(Arc::clone(&cuemesh_manager));
             let _initial_cuemesh = start_cuemesh_in_background(cuemesh_manager);
+            app.manage(Arc::new(magpie::MagpieManager::new(app.handle().clone())));
             #[cfg(windows)]
             embedded_assistant::start(app.handle(), window_frame::fit_window_to_monitor);
             app.manage(Arc::new(agent_workspace::AgentSessionManager::default()));
@@ -608,6 +610,7 @@ fn run() {
             commands::get_gateway_status,
             commands::get_gateway_logs,
             commands::get_buddy_status,
+            commands::ensure_magpie_web,
             commands::get_buddy_logs,
             commands::query_buddy_snapshot,
             commands::emit_buddy_daemon_event,
