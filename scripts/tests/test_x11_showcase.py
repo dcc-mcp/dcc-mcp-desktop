@@ -371,7 +371,10 @@ class X11BlenderShowcaseTests(unittest.TestCase):
         )
         bpy.ops = types.SimpleNamespace(
             mesh=types.SimpleNamespace(primitive_cube_add=lambda **_kw: None),
-            screen=types.SimpleNamespace(animation_play=animation_play_fn),
+            screen=types.SimpleNamespace(
+                animation_play=animation_play_fn,
+                animation_cancel=lambda **_kw: None,
+            ),
             wm=types.SimpleNamespace(save_as_mainfile=lambda **_kw: None),
         )
         bpy.data = types.SimpleNamespace(
@@ -477,6 +480,34 @@ class X11BlenderShowcaseTests(unittest.TestCase):
 
             self.assertEqual(scene.frame_current, scene.frame_end)
             self.assertTrue(module.animation_complete)
+
+    def test_tick_starts_animation_and_saves_result_without_unbound_local(self):
+        """tick() reads and reassigns animation_started; it must be declared global.
+
+        A missing global declaration made every post-build tick() raise
+        UnboundLocalError at the `if not animation_started` read, so playback
+        never started and result.json was never written. None of the existing
+        tests called tick(), so the crash went undetected.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            module, scene, handlers, cube, play = self._load_blender_script(tmp, None)
+
+            # First tick starts playback (exercises the `if not animation_started`
+            # read that used to raise UnboundLocalError).
+            self.assertEqual(module.tick(), 0.05)
+            self.assertTrue(module.animation_started)
+            self.assertEqual(play.calls, 1)
+            self.assertFalse((Path(tmp) / "result.json").exists())
+
+            # Latch completion on the final frame, then tick() stops playback,
+            # reassigns animation_started and writes the result.
+            scene.frame_set(scene.frame_end)
+            module.publish_animation_frame(scene)
+            self.assertEqual(module.tick(), 0.05)
+            self.assertFalse(module.animation_started)
+            result = json.loads((Path(tmp) / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["name"], "DCC_Buddy_Result")
+            self.assertEqual(result["modifier"], "Result bevel")
 
 
 if __name__ == "__main__":

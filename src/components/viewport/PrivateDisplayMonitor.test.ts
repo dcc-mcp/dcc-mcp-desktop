@@ -224,6 +224,38 @@ describe('PrivateDisplayMonitor fail-closed frame lifecycle', () => {
     expect(preview.src).toMatch(/^data:image\/jpeg;base64,/);
   });
 
+  it('paints the newest JPEG after a deferred frame without rolling back', async () => {
+    const info = makeInfo();
+    listMock.mockResolvedValue([info]);
+    const jpegA = '/9j/AAAA';
+    const jpegB = '/9j/BBBB';
+    let seq = 0;
+    frameMock.mockImplementation(async () => makeFrame({
+      seq: ++seq,
+      jpeg: seq === 1 ? jpegA : jpegB,
+      sentMs: Date.now(),
+    }));
+
+    const preview = { src: '', removeAttribute() { this.src = ''; } } as unknown as HTMLImageElement;
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }), {
+        createNodeMock: (element) => element.type === 'img' ? preview : null,
+      });
+    });
+    await flush();
+    // The first frame is deferred while <img> is unmounted, then applied by the
+    // [frame] effect once it mounts.
+    expect(preview.src).toBe('data:image/jpeg;base64,' + jpegA);
+
+    // A newer frame with different JPEG data is painted directly. showImage()
+    // clears any deferred frame on a direct write so the delayed effect cannot
+    // roll the preview back to the older JPEG.
+    await advancePoll();
+    expect(preview.src).toBe('data:image/jpeg;base64,' + jpegB);
+    await flush();
+    expect(preview.src).toBe('data:image/jpeg;base64,' + jpegB);
+  });
+
   it('fails closed and clears the rendered frame after consecutive poll failures', async () => {
     const info = makeInfo();
     listMock.mockResolvedValue([info]);
@@ -248,21 +280,21 @@ describe('PrivateDisplayMonitor fail-closed frame lifecycle', () => {
     await advancePoll();
     expect(ui!.root.findAllByType('img').length).toBe(1);
 
-    // The third consecutive failure crosses the threshold and fails closed.
-    await advancePoll();
-    expect(ui!.root.findAllByType('img').length).toBe(0);
-
-    // A successful poll in between resets the running failure count: after a
-    // fresh image, two more failures must once again be tolerated. After the
-    // discard the next poll is scheduled at the idle cadence (380ms).
+    // A successful poll here must reset the running failure count. It happens
+    // before any discard, so the reset can only come from the success — placing
+    // it after a discard would let discard()'s own reset hide a broken success
+    // path. After this success, two more failures must once again be tolerated.
     fail = false;
-    await advancePoll(380);
+    await advancePoll();
     expect(ui!.root.findAllByType('img').length).toBe(1);
+
     fail = true;
     await advancePoll();
     expect(ui!.root.findAllByType('img').length).toBe(1);
     await advancePoll();
     expect(ui!.root.findAllByType('img').length).toBe(1);
+    // The third consecutive failure after the reset crosses the threshold and
+    // fails closed.
     await advancePoll();
     expect(ui!.root.findAllByType('img').length).toBe(0);
   });

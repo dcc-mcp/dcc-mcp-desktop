@@ -55,6 +55,10 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
       pendingImageRef.current = frameToShow;
       return;
     }
+    // A direct paint is authoritative. Clear any deferred frame first: if an
+    // older frame is still pending while a newer one paints now, the delayed
+    // [frame] effect would otherwise roll the preview back to the older JPEG.
+    pendingImageRef.current = null;
     imageRef.current.src = 'data:image/jpeg;base64,' + frameToShow.jpeg;
   }
 
@@ -96,9 +100,10 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
         recordX11Frame(last.seq);
         if (last.jpeg && last.seq !== previousSeq) showImage(last);
         const now = performance.now();
-        const metadataChanged = !displayedFrame || displayedFrame.stage !== last.stage ||
-          displayedFrame.progress !== last.progress || displayedFrame.owner !== last.owner ||
-          displayedFrame.ack !== last.ack || displayedFrame.controls !== last.controls;
+        const metadataChanged = !displayedFrame || displayedFrame.epoch !== last.epoch ||
+          displayedFrame.stage !== last.stage || displayedFrame.progress !== last.progress ||
+          displayedFrame.owner !== last.owner || displayedFrame.ack !== last.ack ||
+          displayedFrame.controls !== last.controls;
         if (!displayedFrame || metadataChanged || now - displayedAt >= 200) {
           displayedFrame = last;
           displayedAt = now;

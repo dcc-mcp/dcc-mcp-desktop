@@ -128,7 +128,10 @@ def begin_build():
 
 
 def tick():
-    global started_at, cube, animation_complete
+    # animation_started is read below and reassigned on completion; without the
+    # global declaration that assignment makes it a local, so the read raises
+    # UnboundLocalError on every build.
+    global started_at, cube, animation_started, animation_complete
     trigger = ROOT / "trigger"
     if trigger.exists() and started_at is None:
         begin_build()
