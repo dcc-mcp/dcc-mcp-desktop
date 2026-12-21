@@ -9,7 +9,33 @@ import {
 const commandIcon = { pause: Pause, take: Hand, resume: Play, front: Scan, side: Scan, perspective: Rotate3D };
 const stages = new Set(['connecting', 'ready', 'opening', 'listening', 'upload', 'whisper', 'planning',
   'preview', 'dispatch', 'building', 'verified', 'cancelled', 'failed', 'clarify', 'running']);
-const ACTIVE_DISPLAY_POLL_MS = 50;
+const ACTIVE_DISPLAY_POLL_MS = 25;
+// Bound transient network/auth failures before failing closed. A binding/epoch
+// change is reported by advanceDisplay on the next successful response, so a
+// short tolerance here only absorbs jitter, not a genuinely stale channel.
+const MAX_CONSECUTIVE_POLL_FAILURES = 3;
+
+function recordX11Frame(seq: number) {
+  if (typeof window === 'undefined' || new URLSearchParams(window.location.search).get('dcc_buddy_x11') !== '1') return;
+  const host = window as Window & { __DCC_BUDDY_X11_FRAME_METRICS__?: {
+    received: number;
+    changed: number;
+    lastSeq: number;
+    samples: Array<{ seq: number; at: number }>;
+  } };
+  const metrics = host.__DCC_BUDDY_X11_FRAME_METRICS__ ?? {
+    received: 0,
+    changed: 0,
+    lastSeq: 0,
+    samples: [],
+  };
+  metrics.received += 1;
+  if (metrics.lastSeq !== seq) metrics.changed += 1;
+  metrics.lastSeq = seq;
+  metrics.samples.push({ seq, at: performance.now() });
+  if (metrics.samples.length > 10000) metrics.samples.splice(0, metrics.samples.length - 10000);
+  host.__DCC_BUDDY_X11_FRAME_METRICS__ = metrics;
+}
 
 function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayInfo }) {
   const { t } = useTranslation();
@@ -19,6 +45,22 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
   const [warning, setWarning] = useState(false);
   const busy = useRef(false);
   const visible = useRef(true);
+  const imageRef = useRef<HTMLImageElement | null>(null);
+  const latestFrameRef = useRef<DisplayFrame | null>(null);
+  const pendingImageRef = useRef<DisplayFrame | null>(null);
+
+  function showImage(frameToShow: DisplayFrame) {
+    if (!frameToShow.jpeg) return;
+    if (!imageRef.current) {
+      pendingImageRef.current = frameToShow;
+      return;
+    }
+    // A direct paint is authoritative. Clear any deferred frame first: if an
+    // older frame is still pending while a newer one paints now, the delayed
+    // [frame] effect would otherwise roll the preview back to the older JPEG.
+    pendingImageRef.current = null;
+    imageRef.current.src = 'data:image/jpeg;base64,' + frameToShow.jpeg;
+  }
 
   useEffect(() => {
     let disposed = false;
@@ -27,9 +69,21 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
     let expiry: ReturnType<typeof setTimeout>;
     let active = false;
     let generation = 0;
+    let nextDue = 0;
+    let displayedFrame: DisplayFrame | null = null;
+    let displayedAt = 0;
+    let consecutiveFailures = 0;
     const discard = () => {
       last = null;
+      latestFrameRef.current = null;
+      pendingImageRef.current = null;
+      // Reset the throttle clock so the first frame after a discard (visibility
+      // restore, dropped frame, TTL expiry) is never swallowed by the 200ms gate.
+      displayedFrame = null;
+      displayedAt = 0;
+      consecutiveFailures = 0;
       setFrame(null);
+      imageRef.current?.removeAttribute('src');
       clearTimeout(expiry);
     };
     const poll = async () => {
@@ -39,21 +93,51 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
       try {
         const next = await privateDisplay.frame(scope, binding.instance, last?.seq ?? 0);
         if (disposed || !visible.current || request !== generation) return;
+        const previousSeq = last?.seq;
         last = advanceDisplay(binding, last, next);
-        setFrame(last);
+        consecutiveFailures = 0;
+        latestFrameRef.current = last;
+        recordX11Frame(last.seq);
+        if (last.jpeg && last.seq !== previousSeq) showImage(last);
+        const now = performance.now();
+        const metadataChanged = !displayedFrame || displayedFrame.epoch !== last.epoch ||
+          displayedFrame.stage !== last.stage || displayedFrame.progress !== last.progress ||
+          displayedFrame.owner !== last.owner || displayedFrame.ack !== last.ack ||
+          displayedFrame.controls !== last.controls;
+        if (!displayedFrame || metadataChanged || now - displayedAt >= 200) {
+          displayedFrame = last;
+          displayedAt = now;
+          setFrame(last);
+        }
         clearTimeout(expiry);
         expiry = setTimeout(discard, Math.max(0, last.sentMs + DISPLAY_TTL_MS - Date.now()));
       } catch {
-        if (!disposed) discard();
+        consecutiveFailures += 1;
+        // Fail closed: once a channel has been established, any poll failure
+        // must not leave a stale image plus control buttons on screen. Tolerate
+        // a few consecutive transient failures so a single dropped response
+        // does not blank the preview, then discard immediately at the threshold.
+        if (!disposed && consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) discard();
       } finally {
         active = false;
-        if (!disposed && visible.current) timer = setTimeout(poll, last?.recording ? ACTIVE_DISPLAY_POLL_MS : 380);
+        if (!disposed && visible.current) {
+          // Keep a fixed cadence. Waiting an additional interval after every
+          // request makes transport latency part of the frame period and
+          // drops a 20fps stream below its negotiated rate.
+          const interval = last?.recording ? ACTIVE_DISPLAY_POLL_MS : 380;
+          const now = performance.now();
+          nextDue = nextDue || now;
+          nextDue += interval;
+          if (nextDue < now - interval) nextDue = now + interval;
+          timer = setTimeout(poll, Math.max(0, nextDue - now));
+        }
       }
     };
     const onVisibility = () => {
       visible.current = !document.hidden;
       generation += 1;
       clearTimeout(timer);
+      nextDue = 0;
       discard();
       if (visible.current) void poll();
     };
@@ -66,6 +150,18 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [scope, binding]);
+
+  useEffect(() => {
+    if (!frame?.jpeg) return;
+    // Only apply frames deferred by showImage while the <img> was unmounted.
+    // Falling back to the closure `frame` makes this effect a stale writer: a
+    // throttled setFrame commit can run after poll already painted a newer seq
+    // directly onto the mounted <img>, rolling the preview back to an older JPEG.
+    const pending = pendingImageRef.current;
+    if (!pending) return;
+    pendingImageRef.current = null;
+    showImage(pending);
+  }, [frame]);
 
   useEffect(() => {
     if (!pending || pending === 'sending') return;
@@ -89,13 +185,14 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
   }, [pending]);
 
   async function act(action: DisplayCommand) {
-    if (busy.current || !visible.current || !frame || !availableActions(frame).includes(action)) return;
+    const latest = latestFrameRef.current;
+    if (busy.current || !visible.current || !latest || !availableActions(latest).includes(action)) return;
     busy.current = true;
     setUnconfirmed(false);
     setWarning(false);
     setPending('sending');
     try {
-      const id = await privateDisplay.control(scope, frame.instance, frame.epoch, action);
+      const id = await privateDisplay.control(scope, latest.instance, latest.epoch, action);
       setPending(id);
     } catch {
       busy.current = false;
@@ -116,8 +213,8 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
         {frame.recording && <span className="shrink-0 whitespace-nowrap text-[var(--dcc-warning)]">{t('displayMonitor.recording')}</span>}
       </div>
       <div className="relative grid min-h-0 flex-1 place-items-center overflow-hidden bg-[var(--dcc-viewport-bg)]">
-        <img className="absolute inset-0 h-full w-full object-contain" draggable={false}
-          src={'data:image/jpeg;base64,' + frame.jpeg} alt={t('displayMonitor.preview', { app: frame.application })} />
+        <img ref={imageRef} className="absolute inset-0 h-full w-full object-contain" draggable={false}
+          alt={t('displayMonitor.preview', { app: frame.application })} />
       </div>
       {(frame.stage === 'building' || (frame.stage === 'running' && frame.progress > 0)) && (
         <div className="h-1 shrink-0 bg-[var(--dcc-hover)]" role="progressbar" aria-label={t('displayMonitor.states.' + stage)} aria-valuenow={frame.progress}>

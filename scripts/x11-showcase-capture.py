@@ -28,7 +28,7 @@ if binding["source"] is None:
 
 command = [
     "stagecut", "record", "--screen", "0", "--cursor", "hidden",
-    "--duration-ms", str(duration_ms), "--fps", "20", "-o", str(out / "x11-main-screen.mp4"), "--json",
+    "--duration-ms", str(duration_ms), "--fps", "25", "-o", str(out / "x11-main-screen.mp4"), "--json",
 ]
 with (out / "x11-main-stagecut.log").open("w", encoding="utf-8") as log:
     recorder = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)

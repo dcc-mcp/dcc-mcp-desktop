@@ -70,18 +70,28 @@ function makeFrame(overrides: Partial<DisplayFrame> = {}): DisplayFrame {
 }
 
 let ui: ReactTestRenderer | undefined;
+let docEvents: EventTarget;
+let docStub: { hidden: boolean; addEventListener: EventTarget['addEventListener']; removeEventListener: EventTarget['removeEventListener'] };
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-12-20T12:00:00Z'));
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const events = new EventTarget();
-  vi.stubGlobal('document', {
+  docEvents = new EventTarget();
+  docStub = {
     hidden: false,
-    addEventListener: events.addEventListener.bind(events),
-    removeEventListener: events.removeEventListener.bind(events),
-  });
+    addEventListener: docEvents.addEventListener.bind(docEvents),
+    removeEventListener: docEvents.removeEventListener.bind(docEvents),
+  };
+  vi.stubGlobal('document', docStub);
 });
+
+async function setHidden(hidden: boolean) {
+  docStub.hidden = hidden;
+  await act(async () => {
+    docEvents.dispatchEvent(new Event('visibilitychange'));
+  });
+}
 
 afterEach(async () => {
   if (ui) {
@@ -100,6 +110,15 @@ async function flush() {
     await Promise.resolve();
     await Promise.resolve();
   });
+}
+
+async function advancePoll(ms = 25) {
+  await act(async () => {
+    vi.advanceTimersByTime(ms);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+  await flush();
 }
 
 describe('PrivateDisplayMonitor control acknowledgement safety', () => {
@@ -170,5 +189,113 @@ describe('PrivateDisplayMonitor control acknowledgement safety', () => {
 
     expect(pauseBtn().props.disabled).toBe(false);
     expect(ui!.root.findAllByProps({ role: 'status' }).some((n) => n.children.includes('displayMonitor.rejected'))).toBe(true);
+  });
+});
+
+describe('PrivateDisplayMonitor fail-closed frame lifecycle', () => {
+  it('shows the first frame immediately after a visibility restore within the 200ms throttle window', async () => {
+    const info = makeInfo();
+    let seq = 0;
+    listMock.mockResolvedValue([info]);
+    // A single frame per poll; each response carries a fresh sequence and timestamp.
+    frameMock.mockImplementation(async () => makeFrame({ seq: ++seq, sentMs: Date.now() }));
+
+    // Provide a real DOM-like node for the <img> so showImage can assign src.
+    // Without this, imageRef.current stays null and the src assignment is never
+    // exercised, letting a regression that removes it pass both image-count checks.
+    const preview = { src: '', removeAttribute: () => { preview.src = ''; } } as unknown as HTMLImageElement;
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }), {
+        createNodeMock: (element) => element.type === 'img' ? preview : null,
+      });
+    });
+    await flush();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+    expect(preview.src).toMatch(/^data:image\/jpeg;base64,/);
+
+    // Hide, then restore almost immediately. The discard() in onVisibility must
+    // reset the throttle clock so the next frame is not swallowed.
+    await setHidden(true);
+    expect(ui!.root.findAllByType('img').length).toBe(0);
+    preview.src = '';
+    await setHidden(false);
+    await flush();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+    expect(preview.src).toMatch(/^data:image\/jpeg;base64,/);
+  });
+
+  it('paints the newest JPEG after a deferred frame without rolling back', async () => {
+    const info = makeInfo();
+    listMock.mockResolvedValue([info]);
+    const jpegA = '/9j/AAAA';
+    const jpegB = '/9j/BBBB';
+    let seq = 0;
+    frameMock.mockImplementation(async () => makeFrame({
+      seq: ++seq,
+      jpeg: seq === 1 ? jpegA : jpegB,
+      sentMs: Date.now(),
+    }));
+
+    const preview = { src: '', removeAttribute() { this.src = ''; } } as unknown as HTMLImageElement;
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }), {
+        createNodeMock: (element) => element.type === 'img' ? preview : null,
+      });
+    });
+    await flush();
+    // The first frame is deferred while <img> is unmounted, then applied by the
+    // [frame] effect once it mounts.
+    expect(preview.src).toBe('data:image/jpeg;base64,' + jpegA);
+
+    // A newer frame with different JPEG data is painted directly. showImage()
+    // clears any deferred frame on a direct write so the delayed effect cannot
+    // roll the preview back to the older JPEG.
+    await advancePoll();
+    expect(preview.src).toBe('data:image/jpeg;base64,' + jpegB);
+    await flush();
+    expect(preview.src).toBe('data:image/jpeg;base64,' + jpegB);
+  });
+
+  it('fails closed and clears the rendered frame after consecutive poll failures', async () => {
+    const info = makeInfo();
+    listMock.mockResolvedValue([info]);
+    let fail = false;
+    frameMock.mockImplementation(async () => {
+      if (fail) throw new Error('channel broken');
+      return makeFrame({ seq: 1, sentMs: Date.now() });
+    });
+
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }));
+    });
+    await flush();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+
+    // Two consecutive transient failures must be tolerated: the image stays.
+    // A discard after the first or second failure would clear it early and
+    // still leave the final count at 0, so assert after each step here.
+    fail = true;
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+
+    // A successful poll here must reset the running failure count. It happens
+    // before any discard, so the reset can only come from the success — placing
+    // it after a discard would let discard()'s own reset hide a broken success
+    // path. After this success, two more failures must once again be tolerated.
+    fail = false;
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+
+    fail = true;
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+    // The third consecutive failure after the reset crosses the threshold and
+    // fails closed.
+    await advancePoll();
+    expect(ui!.root.findAllByType('img').length).toBe(0);
   });
 });
