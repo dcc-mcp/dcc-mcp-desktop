@@ -3133,7 +3133,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
         if (!current()) return;
         sessionChanged = true;
       }
-      await cuemeshClient.setAgentModel(agentId, modelValue);
+      // ACP options are session-scoped and authoritative for the current
+      // conversation. Some ACP providers reject the agent-profile PATCH even
+      // after accepting the session option. Treat that profile write as an
+      // optional persistence step instead of rolling back a successful switch.
+      if (modelCatalog.source !== 'acp_options') {
+        await cuemeshClient.setAgentModel(agentId, modelValue);
+      }
       if (!current()) return;
       const updated = { ...modelCatalog, currentModel: modelValue };
       cuemeshClient.rememberModelSelection(updated, agentId, sessionId);
