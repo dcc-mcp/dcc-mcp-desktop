@@ -75,6 +75,7 @@ import {
   touchRecentThreadOrder,
 } from '../lib/threadDetailRetention';
 import { ThreadPrefetchManager } from '../lib/threadPrefetch';
+import { useExternalSessionsStore } from './useExternalSessionsStore';
 import {
   resolveCueMeshOrigin,
   resolveLocalStudioBridgeOrigin,
@@ -1089,6 +1090,7 @@ export interface WorkbenchState {
   composerText: string;
   composerVoiceMeta: ComposerVoiceMeta | null;
   composerFocusSeq: number;
+  composerFocusConsumedSeq: number;
   draftsByThreadId: Record<string, string>;
   voiceDraftsByThreadId: Record<string, ComposerVoiceMeta>;
   // Images resolved asynchronously by a turn action (e.g. generated-image handoff)
@@ -1249,7 +1251,7 @@ export interface WorkbenchState {
   materializeDraftThread: (draftThreadId?: string) => Promise<string | null>;
   startFreshSession: (threadId?: string) => Promise<void>;
   retryFailedTurn: (turnId: string) => Promise<void>;
-  selectThread: (threadId: string) => Promise<void>;
+  selectThread: (threadId: string, options?: { focusComposer?: boolean }) => Promise<void>;
   prefetchThread: (threadId: string) => void;
   cancelPrefetchThread: (threadId: string) => void;
   setSidebarQuery: (q: string) => void;
@@ -2044,6 +2046,10 @@ function isThreadModelBackendIncompatible(
 
 async function refreshDraftModels(draft: WorkbenchThread, previousAgentId: string): Promise<void> {
   const { getState: read, setState: write } = useWorkbenchStore;
+  // A materialization or dispatch may still be in flight while the user switches
+  // threads. Never reset the active thread's pending model catalog for a draft
+  // that is no longer selected — doing so would strand the new thread unsendable.
+  if (read().activeThreadId !== draft.id) return;
   const state = read();
   const { modelCatalog, modelCatalogRequestId } = state;
   if (draft.agentId === previousAgentId && modelCatalog.models.length && modelCatalog.source !== 'acp_options' &&
@@ -2274,6 +2280,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   composerText: '',
   composerVoiceMeta: null,
   composerFocusSeq: 0,
+  composerFocusConsumedSeq: 0,
   draftsByThreadId: {},
   voiceDraftsByThreadId: {},
   stagedImageHandoffs: [],
@@ -3318,6 +3325,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     const existingActive = threads.find((t) => t.id === activeThreadId);
     if (existingActive?.isDraft && existingActive.agentId === agentId && existingActive.turns.length === 0) {
       set((s) => ({ railView: 'home', composerFocusSeq: s.composerFocusSeq + 1 }));
+      if (get().bootstrapPhase === 'ready' && get().cuemeshOnline) {
+        const materializedId = await get().materializeDraftThread(existingActive.id);
+        if (materializedId) return materializedId;
+      }
       return existingActive.id;
     }
     const draftId = createDraftThreadId(agentId);
@@ -3341,7 +3352,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       ...composerForThread(s, draftId),
       activeThreadId: draftId,
       railView: 'home',
+      composerFocusSeq: s.composerFocusSeq + 1,
     }));
+    if (get().bootstrapPhase === 'ready' && get().cuemeshOnline) {
+      const materializedId = await get().materializeDraftThread(draftId);
+      if (materializedId) return materializedId;
+    }
     await refreshDraftModels(draft, activeAgentId);
     return draftId;
   },
@@ -3503,8 +3519,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             ],
             activeThreadId: isStillSelected ? sess.id : s.activeThreadId,
             railView: isStillSelected ? 'home' : s.railView,
+            ...(isStillSelected ? { composerFocusSeq: s.composerFocusSeq + 1 } : {}),
           };
         });
+        // Cross-end session refs were attached against the draft key. When the
+        // draft materializes into a real session id, follow the key so pending
+        // digests and the next submit still find them.
+        if (targetId) {
+          useExternalSessionsStore.getState().migrateExternalRefDraftKey(targetId, sess.id);
+        }
         if (get().activeThreadId !== sess.id) return sess.id;
         const draftCatalogRequestId = get().modelCatalogRequestId + 1;
         set({ modelCatalogRequestId: draftCatalogRequestId });
@@ -3525,14 +3548,21 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
             (candidate) => candidate.cuemeshSessionId === personalId,
           );
           if (agentId === leadAgentId && personalThread) {
-            set((s) => ({
-              activeAgentId: leadAgentId,
-              activeThreadId: personalThread.id,
-              railView: 'home',
-              ...composerForThread(s, personalThread.id),
-            }));
-            get().showToast('当前 CueMesh 不支持独立会话，已切换到主助理运行时');
-            return personalThread.id;
+            // Only drag the user back to the main assistant when the draft that
+            // triggered this request is still selected (or nothing is selected).
+            // Otherwise an in-flight fallback would hijack a thread the user
+            // deliberately switched to while the request was pending.
+            const isStillSelected = get().activeThreadId === targetId || !get().activeThreadId;
+            if (isStillSelected) {
+              set((s) => ({
+                activeAgentId: leadAgentId,
+                activeThreadId: personalThread.id,
+                railView: 'home',
+                ...composerForThread(s, personalThread.id),
+              }));
+              get().showToast('当前 CueMesh 不支持独立会话，已切换到主助理运行时');
+              return personalThread.id;
+            }
           }
           get().showToast('当前 CueMesh 不支持独立会话 API，请升级 CueMesh 或切换到主助理运行时');
         } else {
@@ -3660,44 +3690,48 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     });
   },
 
-  selectThread: async (threadId) => {
+  selectThread: async (threadId, options) => {
     const prevState = get();
-    const thread = prevState.threads.find((t) => t.id === threadId);
+    const thread = prevState.threads.find(
+      (t) => t.id === threadId || t.cuemeshSessionId === threadId,
+    );
     if (!thread) return;
+    const resolvedId = thread.id;
     logTelemetry({
       category: 'thread',
       action: 'thread.select',
       meta: {
         fromThreadId: prevState.activeThreadId,
-        toThreadId: threadId,
+        toThreadId: resolvedId,
         agentId: thread.agentId,
         isDraft: Boolean(thread.isDraft),
       },
     });
     const threadCatalogRequestId = prevState.modelCatalogRequestId + 1;
-    recentThreadVisitOrder = touchRecentThreadOrder(recentThreadVisitOrder, threadId);
+    recentThreadVisitOrder = touchRecentThreadOrder(recentThreadVisitOrder, resolvedId);
     sessionPrefetcher.cancel(thread.cuemeshSessionId);
     set((s) => {
       const kept = thread.isDraft
         ? s.threads
-        : s.threads.filter((t) => !t.isDraft || t.id === threadId);
+        : s.threads.filter((t) => !t.isDraft || t.id === resolvedId);
       const evictIds = selectEvictableThreadIds(kept, {
-        activeThreadId: threadId,
+        activeThreadId: resolvedId,
         recentOrder: recentThreadVisitOrder,
       });
       const nextNav = pushNavHistory(
         { entries: s.navHistory, index: s.navHistoryIndex },
-        { railView: 'home', threadId },
+        { railView: 'home', threadId: resolvedId },
       );
       return {
-        activeThreadId: threadId,
+        activeThreadId: resolvedId,
         activeAgentId: thread.agentId,
         modelCatalogRequestId: threadCatalogRequestId,
-        ...(!thread.isDraft && prevState.activeThreadId !== threadId ? { modelCatalog: pendingCatalog() } : {}),
+        ...(!thread.isDraft && prevState.activeThreadId !== resolvedId ? { modelCatalog: pendingCatalog() } : {}),
         railView: 'home',
         navHistory: nextNav.entries,
         navHistoryIndex: nextNav.index,
-        ...composerForThread(s, threadId, 'select'),
+        ...(options?.focusComposer ? { composerFocusSeq: s.composerFocusSeq + 1 } : {}),
+        ...composerForThread(s, resolvedId, 'select'),
         // Discard abandoned blank New Chat drafts and release cached turns on stale inactive threads.
         threads:
           evictIds.size === 0
@@ -3708,23 +3742,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     // Apply any image handoffs that finished while this thread was in the
     // background. They were staged against this exact thread id, so a switch
     // to a different thread cannot consume them.
-    get().flushStagedImageHandoffs(threadId);
+    get().flushStagedImageHandoffs(resolvedId);
     if (thread.isDraft) {
       await refreshDraftModels(thread, prevState.activeAgentId);
       return;
     }
     const prefetched = sessionPrefetcher.consume(thread.cuemeshSessionId);
-    const personal = thread.id === 'personal_voxy-lead' && get().personalEarliestSeq != null;
+    const personal = resolvedId === 'personal_voxy-lead' && get().personalEarliestSeq != null;
     if (personal) await get().syncPersonalTimeline();
     const hist = personal ? null :
       prefetched ??
-      (await cuemeshClient.getSessionMessages(thread.cuemeshSessionId).catch(() => null));
+      (await cuemeshClient.getSessionMessages(thread.cuemeshSessionId).catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        get().showToast(`会话历史加载失败 (${thread.cuemeshSessionId}): ${message}`);
+        return null;
+      }));
     if (hist) {
       const turns = parsePersistedMessagesToTurns(hist.messages, thread.agentId);
       const agentObj = get().cuemeshAgents.find((a) => a.id === thread.agentId);
       set((s) => ({
         threads: s.threads.map((t) =>
-          t.id === threadId
+          t.id === resolvedId
             ? {
                 ...t,
                 historyLoaded: true,
@@ -3745,13 +3783,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       }));
     }
     // An old history read may populate its own thread, but must not replace the active catalog.
-    if (get().activeThreadId !== threadId || get().modelCatalogRequestId !== threadCatalogRequestId) return;
+    if (get().activeThreadId !== resolvedId || get().modelCatalogRequestId !== threadCatalogRequestId) return;
     const catalog = await cuemeshClient.discoverModelCatalog(
       thread.agentId,
       thread.cuemeshSessionId,
       wrapperBackendOverride(get(), thread.agentId),
     );
-    if (get().activeThreadId === threadId && get().modelCatalogRequestId === threadCatalogRequestId) {
+    if (get().activeThreadId === resolvedId && get().modelCatalogRequestId === threadCatalogRequestId) {
       set({ modelCatalog: catalog });
     }
     void get().refreshSessionApprovals(thread.cuemeshSessionId);
@@ -5711,7 +5749,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       // Fallback: create a clean session seeded with transcript summary if runtime doesn't support fork
       const createdId = await get().createNewThread(destAgentId);
       if (createdId && turn) {
-        set({ composerText: `[Forked context]\n${turn.userText}\n\n` });
+        const seeded = `[Forked context]\n${turn.userText}\n\n`;
+        set((s) =>
+          s.activeThreadId === createdId
+            ? { composerText: seeded }
+            : { draftsByThreadId: { ...s.draftsByThreadId, [createdId]: seeded } },
+        );
       }
     }
   },

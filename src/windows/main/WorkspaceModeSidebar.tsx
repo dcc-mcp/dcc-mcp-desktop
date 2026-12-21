@@ -1149,6 +1149,7 @@ function openMuseThread(threadId: string) {
   useExternalSessionsStore.getState().closeExternalSession();
   const { setRailView, selectThread } = useWorkbenchStore.getState();
   setRailView('home');
+  useWorkbenchStore.setState((s) => ({ composerFocusSeq: s.composerFocusSeq + 1 }));
   void selectThread(threadId);
 }
 
@@ -1222,6 +1223,7 @@ const MuseHistoryRow = memo(function MuseHistoryRow({
         type="button"
         aria-current={active ? 'page' : undefined}
         data-testid="muse-history-thread"
+        data-session-id={thread.cuemeshSessionId}
         title={time ? `${title} · ${time}` : title}
         className={`flex h-full min-w-0 flex-1 items-center gap-2 whitespace-nowrap rounded-lg px-2 text-left text-[13px] leading-5 ${museFocus}`}
         onClick={() => openMuseThread(thread.id)}

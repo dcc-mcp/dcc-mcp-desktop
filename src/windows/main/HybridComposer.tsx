@@ -922,12 +922,26 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
 
   const chatUnsupported = cuemeshAgents.find(agent => agent.id === (activeThread?.agentId || leadAgentId))?.can_chat === false;
 
-  // A Muse "New Chat" starts as an in-memory draft. Focus the real textarea
-  // after the draft becomes active so the first-use shell is immediately
-  // editable and native accessibility exposes the composer control.
+  // Focus the real textarea when a draft becomes active or when an explicit
+  // New Chat / session-selection action increments composerFocusSeq, so the
+  // composer is immediately editable and exposed to native accessibility.
+  // Track the last consumed sequence in the store so cross-view mounts (e.g.,
+  // switching from Settings or ExternalSessionLiveView back to a Muse thread)
+  // still honor a pre-mount increment without re-focusing on later unrelated
+  // remounts.
   useEffect(() => {
-    if (!activeThread?.isDraft || chatUnsupported) return;
+    const consumedSeq = useWorkbenchStore.getState().composerFocusConsumedSeq;
+    const focusRequested = composerFocusSeq > 0 && composerFocusSeq !== consumedSeq;
+    if ((!activeThread?.isDraft && !focusRequested) || chatUnsupported) {
+      if (focusRequested && chatUnsupported) {
+        useWorkbenchStore.setState({ composerFocusConsumedSeq: composerFocusSeq });
+      }
+      return;
+    }
     const focusTimer = setTimeout(() => {
+      if (focusRequested) {
+        useWorkbenchStore.setState({ composerFocusConsumedSeq: composerFocusSeq });
+      }
       const el = textareaRef.current;
       if (!el) return;
       el.focus({ preventScroll: true });
@@ -2218,6 +2232,9 @@ export function HybridComposer({ embedded = false, submitMode, bottomDock, dccPi
             <p role="status" className="text-xs text-[var(--dcc-secondary)]">{t('composer.chatUnsupported')}</p>
           )}
           <textarea
+            data-testid="composer-input"
+            data-session-id={activeThread?.cuemeshSessionId || undefined}
+            data-session-draft={activeThread?.isDraft ? 'true' : 'false'}
             readOnly={chatUnsupported}
             ref={textareaRef}
             aria-label={t('composer.messageTo', { agent: agentDisplayName })}

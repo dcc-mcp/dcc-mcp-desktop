@@ -731,22 +731,53 @@ function desktopBase(snapshot: EcosystemComponentsSnapshot): EcosystemComponents
 }
 
 let refreshing: Promise<EcosystemComponentsSnapshot> | undefined;
+
+/** Refresh operation actually executed, carried on failures so diagnostics
+ * never guess a check-updates route from default policy before reading the bridge. */
+export type EcosystemRefreshOperation = 'check_updates' | 'fetch_components';
+
+export class EcosystemRefreshError extends Error {
+  readonly operation: EcosystemRefreshOperation;
+  constructor(cause: unknown, operation: EcosystemRefreshOperation) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'EcosystemRefreshError';
+    this.cause = cause;
+    this.operation = operation;
+  }
+}
+
 export function refreshEcosystemIfDue(autoCheck: boolean): Promise<EcosystemComponentsSnapshot> {
-  if (!autoCheck || !isTauriRuntime()) return fetchEcosystemComponents();
-  if (checking) return checking.promise;
+  if (!autoCheck || !isTauriRuntime()) {
+    return fetchEcosystemComponents().catch((cause) => {
+      throw new EcosystemRefreshError(cause, 'fetch_components');
+    });
+  }
+  if (checking) {
+    return checking.promise.catch((cause) => {
+      throw new EcosystemRefreshError(cause, 'check_updates');
+    });
+  }
   if (refreshing) return refreshing;
   const generation = revision;
   refreshing = (async () => {
-    if (!latestSnapshot) {
-      const initial = await bounded(readBridge(), 1500).catch(() => null);
-      if (generation !== revision) return checking?.promise ?? latestSnapshot ?? localSnapshot();
-      publish(initial ? reconcileEcosystemSnapshot(desktopBase(initial)) : localSnapshot());
+    let operation: EcosystemRefreshOperation = 'check_updates';
+    try {
+      if (!latestSnapshot) {
+        const initial = await bounded(readBridge(), 1500).catch(() => null);
+        if (generation !== revision) return checking?.promise ?? latestSnapshot ?? localSnapshot();
+        publish(initial ? reconcileEcosystemSnapshot(desktopBase(initial)) : localSnapshot());
+      }
+      const policy = latestSnapshot?.policy ?? DEFAULT_POLICY;
+      if (!policy.auto_upgrade_enabled) {
+        operation = 'fetch_components';
+        return await fetchEcosystemComponents();
+      }
+      const age = Date.now() - Date.parse(policy.last_checked_at ?? '');
+      if (latestSnapshot && age >= 0 && age < policy.check_interval_minutes * 60_000) return latestSnapshot;
+      return await checkEcosystemUpdatesNow(policy.channel);
+    } catch (cause) {
+      throw new EcosystemRefreshError(cause, operation);
     }
-    const policy = latestSnapshot?.policy ?? DEFAULT_POLICY;
-    if (!policy.auto_upgrade_enabled) return fetchEcosystemComponents();
-    const age = Date.now() - Date.parse(policy.last_checked_at ?? '');
-    if (latestSnapshot && age >= 0 && age < policy.check_interval_minutes * 60_000) return latestSnapshot;
-    return checkEcosystemUpdatesNow(policy.channel);
   })().finally(() => { refreshing = undefined; });
   return refreshing;
 }

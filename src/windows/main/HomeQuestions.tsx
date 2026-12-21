@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowUpRight, Clock3, History, PenLine } from 'lucide-react';
 import { cuemeshClient } from '../../api/cuemeshClient';
+import { useExternalSessionsStore } from '../../stores/useExternalSessionsStore';
 import { useGuidanceStore } from '../../stores/useGuidanceStore';
 import { useProactiveAgentStore } from '../../stores/useProactiveAgentStore';
 import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
@@ -38,7 +39,16 @@ export function HomeQuestions({portrait}: {portrait: React.ReactNode}) {
   const { t } = useTranslation();
   const [more, setMore] = useState(false);
   const [, refresh] = useState(0);
-  // Workbench changes already render the parent. Sensor and wizard changes are independent.
+  // Keep suggestions reactive to live CueMesh roster, connection, sensor, and wizard changes.
+  const threads = useWorkbenchStore((state) => state.threads);
+  useWorkbenchStore((state) => state.activeThreadId);
+  useWorkbenchStore((state) => state.leadAgentId);
+  useWorkbenchStore((state) => state.bootstrapPhase);
+  useWorkbenchStore((state) => state.cuemeshOnline);
+  useWorkbenchStore((state) => state.liveRosterRevision);
+  useWorkbenchStore((state) => state.instances);
+  useWorkbenchStore((state) => state.pendingApprovalsBySession);
+  useWorkbenchStore((state) => state.resolvingApprovalIds);
   useGuidanceStore((state) => state.onboardingStatus);
   useProactiveAgentStore((state) => state.detectedDccs);
   useProactiveAgentStore((state) => state.preferences);
@@ -53,10 +63,20 @@ export function HomeQuestions({portrait}: {portrait: React.ReactNode}) {
 
   const activate = (action: HomeAction) => {
     const state = useWorkbenchStore.getState();
-    if (!currentIdeas().actions.some((candidate) => keyOf(candidate) === keyOf(action))) return;
     if ('threadId' in action) {
-      void state.selectThread(action.threadId);
-    } else if (action.kind === 'setup') {
+      const target = state.threads.find(
+        (thread) => thread.id === action.threadId || thread.cuemeshSessionId === action.threadId,
+      );
+      if (!target || target.isDraft || !target.cuemeshSessionId) {
+        state.showToast(t('homeIdeas.sessionUnavailable', { defaultValue: 'The selected session is no longer available in the live roster.' }));
+        return;
+      }
+      useExternalSessionsStore.getState().closeExternalSession();
+      void state.selectThread(target.id, { focusComposer: true });
+      return;
+    }
+    if (!currentIdeas().actions.some((candidate) => keyOf(candidate) === keyOf(action))) return;
+    if (action.kind === 'setup') {
       void state.openDccSetupDrawer(action.id);
     } else if (action.kind === 'connection') {
       state.setRailView('plugins');
@@ -85,8 +105,13 @@ export function HomeQuestions({portrait}: {portrait: React.ReactNode}) {
           const label = t(`homeIdeas.${action.kind}`, {
             title: 'title' in action ? action.title : '', name: 'name' in action ? action.name : '',
           });
+          const sessionId = 'threadId' in action
+            ? threads.find((thread) => thread.id === action.threadId || thread.cuemeshSessionId === action.threadId)?.cuemeshSessionId || action.threadId
+            : undefined;
           const Icon = action.kind === 'approval' ? Clock3 : action.kind === 'continue' ? History : PenLine;
-          return <button type="button" key={keyOf(action)} title={label} onClick={() => activate(action)}
+          return <button type="button" key={keyOf(action)} title={label}
+            data-home-action={action.kind} data-session-id={sessionId}
+            onClick={() => activate(action)}
             className="group flex min-h-9 w-full min-w-0 items-center gap-3 rounded-lg px-4 text-left text-sm text-[var(--dcc-secondary)] transition-colors hover:bg-[var(--dcc-hover)] hover:text-[var(--dcc-text)] focus-visible:outline-2 focus-visible:outline-[var(--dcc-focus)] [@media(pointer:coarse)]:min-h-11">
             <Icon aria-hidden size={15} className="shrink-0 text-[var(--dcc-muted)]" />
             <span className="min-w-0 flex-1 truncate">{label}</span>

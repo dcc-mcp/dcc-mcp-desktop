@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EcosystemRefreshError,
   isNewerSemver,
   normalizeEcosystemComponentId,
   normalizeSemver,
@@ -173,5 +174,23 @@ describe('ecosystemClient semver and snapshot reconciliation', () => {
     const buddy = reconciled.components.find((c) => c.id === 'agent-buddy')!;
     expect(buddy.installed_version).toBe('0.3.7');
     expect(buddy.latest_version).toBeNull();
+  });
+});
+
+describe('EcosystemRefreshError', () => {
+  it('carries the original cause and the operation for structured diagnostics', () => {
+    const cause = new Error('bridge offline');
+    const error = new EcosystemRefreshError(cause, 'fetch_components');
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('EcosystemRefreshError');
+    expect(error.message).toBe('bridge offline');
+    expect(error.cause).toBe(cause);
+    expect(error.operation).toBe('fetch_components');
+  });
+
+  it('stringifies non-Error causes and tags check_updates', () => {
+    const error = new EcosystemRefreshError('timeout', 'check_updates');
+    expect(error.message).toBe('timeout');
+    expect(error.operation).toBe('check_updates');
   });
 });

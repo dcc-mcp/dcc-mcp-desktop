@@ -112,7 +112,8 @@
     "snow": "输入框节日飘雪",
     "disableSnow": "关闭飘雪",
     "more": "更多建议",
-    "less": "收起建议"
+    "less": "收起建议",
+    "sessionUnavailable": "所选会话已不在当前实时列表中，请刷新后重试。"
   },
   "memoryPage": {
     "title": "互通记忆",
@@ -654,6 +655,10 @@
     "ecosystemScope": "在此管理工具和运行时更新。桌面客户端使用单独的更新设置。",
     "manageDesktop": "查看桌面更新",
     "ecosystemError": "组件更新请求失败。请确认运行时连接，然后重试。",
+    "ecosystemRouteLabel": "请求路由",
+    "ecosystemRecoveryLabel": "恢复操作",
+    "ecosystemRetry": "重试检查",
+    "ecosystemCheckRecovery": "请确认运行时连接或 CueMesh 服务可达，然后点击“重试检查”。",
     "ecosystemUnchecked": "未检查",
     "ecosystemVerified": "已核验安装版本",
     "ecosystemUpToDate": "最新",

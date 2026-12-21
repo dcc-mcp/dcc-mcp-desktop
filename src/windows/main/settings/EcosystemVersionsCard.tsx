@@ -10,11 +10,18 @@ import {
 } from 'lucide-react';
 import {
   checkEcosystemUpdatesNow,
+  EcosystemRefreshError,
   refreshEcosystemIfDue,
   subscribeEcosystemUpdates,
   updateEcosystemPolicy,
   upgradeEcosystemComponent,
 } from '../../../api/ecosystemClient';
+import { isTauriRuntime } from '../../../api/workbenchCommands';
+import {
+  buildEcosystemRefreshDiagnostic,
+  formatEcosystemDiagnosticToast,
+  type EcosystemDiagnosticOperation,
+} from '../../../lib/ecosystemDiagnostics';
 import { useDesktopUpdaterStore } from '../../../services/desktopUpdater';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
 import type {
@@ -76,6 +83,18 @@ export function EcosystemVersionsCard() {
     [components],
   );
 
+  const reportDiagnostic = (operation: EcosystemDiagnosticOperation, cause?: unknown) => {
+    const diagnostic = buildEcosystemRefreshDiagnostic({
+      operation,
+      isTauri: isTauriRuntime(),
+      components,
+      cause,
+      fallbackSummary: t('desktopUpdate.ecosystemError'),
+      recoveryAction: t('desktopUpdate.ecosystemCheckRecovery'),
+    });
+    showToast(formatEcosystemDiagnosticToast(diagnostic));
+  };
+
   useEffect(() => {
     let cancelled = false;
     const unsubscribe = subscribeEcosystemUpdates((snapshot) => {
@@ -83,10 +102,21 @@ export function EcosystemVersionsCard() {
       setComponents(snapshot.components);
     });
     setChecking(true);
+    // `refreshEcosystemIfDue` reports the operation it actually executed on
+    // failure; do not guess from default policy before the bridge is read.
     void refreshEcosystemIfDue(autoCheck)
-      .catch((cause) => {
+      .catch((cause: unknown) => {
         if (!cancelled) {
-          showToast(cause instanceof Error ? cause.message : t('desktopUpdate.ecosystemError'));
+          const operation = cause instanceof EcosystemRefreshError
+            ? cause.operation
+            : 'fetch_components';
+          showToast(formatEcosystemDiagnosticToast(buildEcosystemRefreshDiagnostic({
+            operation,
+            isTauri: isTauriRuntime(),
+            cause: cause instanceof EcosystemRefreshError ? cause.cause : cause,
+            fallbackSummary: t('desktopUpdate.ecosystemError'),
+            recoveryAction: t('desktopUpdate.ecosystemCheckRecovery'),
+          })));
         }
       })
       .finally(() => { if (!cancelled) setChecking(false); });
@@ -102,21 +132,25 @@ export function EcosystemVersionsCard() {
       setPolicy(snap.policy);
       setComponents(snap.components);
       showToast(enabled ? '已开启全生态组件后台自动静默升级' : '已关闭后台自动升级（仅手动触发）');
-    } catch {
-      showToast(t('desktopUpdate.ecosystemError'));
+    } catch (cause) {
+      reportDiagnostic('update_policy', cause);
     }
   };
 
   const handleChannelChange = async (channel: 'stable' | 'nightly') => {
+    let policyUpdated = false;
     try {
       const snap = await updateEcosystemPolicy({ channel });
+      policyUpdated = true;
       setPolicy(snap.policy);
       setComponents(snap.components);
       setComponentNotes({});
       if (autoCheck) await checkEcosystemUpdatesNow(channel);
       showToast(`已切换更新通道至 ${channel === 'stable' ? 'Stable 正式版' : 'Nightly 预览版'}`);
-    } catch {
-      showToast(t('desktopUpdate.ecosystemError'));
+    } catch (cause) {
+      // A policy PUT that succeeded followed by a failed update check is a
+      // check_updates failure, not a policy failure.
+      reportDiagnostic(policyUpdated && autoCheck ? 'check_updates' : 'update_policy', cause);
     }
   };
 
@@ -128,8 +162,8 @@ export function EcosystemVersionsCard() {
       });
       setPolicy(snap.policy);
       setComponents(snap.components);
-    } catch {
-      showToast(t('desktopUpdate.ecosystemError'));
+    } catch (cause) {
+      reportDiagnostic('update_policy', cause);
     }
   };
 
@@ -146,12 +180,19 @@ export function EcosystemVersionsCard() {
       if (count > 0) {
         showToast(`检测到 ${count} 个组件有新版本可升级`);
       } else if (errCount > 0) {
-        showToast(`检查完成，但有 ${errCount} 个组件未能读取最新版本`);
+        const diagnostic = buildEcosystemRefreshDiagnostic({
+          operation: 'check_updates',
+          isTauri: isTauriRuntime(),
+          components: snap.components,
+          fallbackSummary: t('desktopUpdate.ecosystemError'),
+          recoveryAction: t('desktopUpdate.ecosystemCheckRecovery'),
+        });
+        showToast(formatEcosystemDiagnosticToast(diagnostic));
       } else {
         showToast('已检查的组件没有可用更新');
       }
     } catch (cause) {
-      showToast(cause instanceof Error ? cause.message : t('desktopUpdate.ecosystemError'));
+      reportDiagnostic('check_updates', cause);
     } finally {
       setChecking(false);
     }
@@ -304,7 +345,7 @@ export function EcosystemVersionsCard() {
             className="inline-flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[8px] border border-[var(--dcc-card-border)] bg-[var(--dcc-canvas)] px-3 text-[11.5px] font-medium text-[var(--dcc-text)] hover:border-[var(--dcc-border-strong)] disabled:opacity-50"
           >
             <RefreshCw size={12} className={checking ? 'animate-spin' : ''} />
-            <span>{checking ? '正在检查…' : '检查更新'}</span>
+            <span>{checking ? '正在检查…' : t('desktopUpdate.ecosystemRetry')}</span>
           </button>
         </div>
       </div>
