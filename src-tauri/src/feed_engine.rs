@@ -1488,7 +1488,26 @@ fn upsert_bot_binding(list: &mut Vec<BotChannelBinding>, payload: &Value) {
             .or_else(|| existing.as_ref().map(|e| e.callback_url.clone()))
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("http://127.0.0.1:7474/api/v1/channels/{id}/ingress")),
-        session_id: existing.as_ref().and_then(|e| e.session_id.clone()),
+        // A WeCom websocket reply needs the session of the active inbound
+        // conversation. Follow the write-only field convention: omit the key
+        // to retain the stored value, pass "" to clear an expired session.
+        session_id: {
+            let supplied = payload
+                .get("sessionId")
+                .or_else(|| payload.get("session_id"))
+                .and_then(Value::as_str);
+            match supplied {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                None => existing.as_ref().and_then(|e| e.session_id.clone()),
+            }
+        },
         last_run_id: existing.as_ref().and_then(|e| e.last_run_id.clone()),
         last_status: Some(if !webhook_url.is_empty() {
             "ready".to_string()
@@ -1728,11 +1747,33 @@ pub async fn deliver_message_to_binding(
         .unwrap_or("http://127.0.0.1:7474")
         .trim_end_matches('/');
     let url = format!("{base}/api/v1/channels/{channel_id}/messages");
+    let session_id = binding
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    // CueMesh 0.14.0 requires the session of an active inbound WeCom reply.
+    // Sending null would return HTTP 400; fail fast with an actionable error.
+    if platform == "wecom" && session_id.is_none() {
+        return ChannelDispatchResult {
+            binding_id: binding.id.clone(),
+            bot_name: binding.bot_name.clone(),
+            platform,
+            delivered: false,
+            http_status: None,
+            transport: "cuemesh-channel".to_string(),
+            error: Some(
+                "WeCom websocket delivery requires an active inbound session_id; \
+                 configure a webhook URL or supply the active session from an inbound conversation"
+                    .to_string(),
+            ),
+        };
+    }
     match client
         .post(&url)
         .json(&json!({
             "text": format!("{title}\n\n{markdown_body}"),
-            "session_id": binding.session_id
+            "session_id": session_id
         }))
         .send()
         .await
@@ -2084,6 +2125,48 @@ mod tests {
     use tokio::net::TcpListener;
 
     static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn binding_upsert_persists_and_retains_active_session_id() {
+        let mut rows = Vec::new();
+        upsert_bot_binding(
+            &mut rows,
+            &json!({
+                "id": "wecom_chat",
+                "platform": "wecom",
+                "botName": "WeCom bot",
+                "sessionId": " ses_live_1 "
+            }),
+        );
+        assert_eq!(rows[0].session_id.as_deref(), Some("ses_live_1"));
+
+        // Partial edits with no session field must retain the stored session.
+        upsert_bot_binding(&mut rows, &json!({"id": "wecom_chat", "enabled": false}));
+        assert_eq!(rows[0].session_id.as_deref(), Some("ses_live_1"));
+
+        // An explicit empty session clears it (e.g. reply context expired).
+        upsert_bot_binding(&mut rows, &json!({"id": "wecom_chat", "sessionId": ""}));
+        assert_eq!(rows[0].session_id, None);
+    }
+
+    #[tokio::test]
+    async fn wecom_channel_dispatch_without_session_fails_fast_with_actionable_error() {
+        let binding: BotChannelBinding = serde_json::from_value(json!({
+            "id": "wecom_chat",
+            "platform": "wecom",
+            "botName": "WeCom bot",
+            "sessionId": null
+        }))
+        .unwrap();
+        let result = deliver_message_to_binding(&binding, "title", "body", None).await;
+        assert!(!result.delivered);
+        assert_eq!(result.http_status, None);
+        assert_eq!(result.transport, "cuemesh-channel");
+        assert!(result
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("session_id") && e.contains("webhook")));
+    }
 
     #[test]
     fn partial_binding_edits_keep_the_destination_and_custom_name() {

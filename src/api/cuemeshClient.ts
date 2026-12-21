@@ -1685,6 +1685,12 @@ export class CueMeshClient {
       enabled: binding.enabled ?? true,
       autoReply: binding.autoReply ?? true,
       callbackUrl: binding.callbackUrl || `${this.baseUrl}/api/v1/channels/${id}/ingress`,
+      // CueMesh 0.14.0 needs the active inbound session for WeCom websocket
+      // replies. Omit to retain an existing session, pass '' to clear it.
+      sessionId:
+        binding.sessionId !== undefined
+          ? binding.sessionId || null
+          : (existing.find((b) => b.id === id)?.sessionId ?? null),
       lastStatus: 'local_only',
     };
     const next = existing.some((b) => b.id === id)
@@ -1720,6 +1726,22 @@ export class CueMeshClient {
     const results: ChannelDispatchResult[] = [];
     for (const binding of bindings) {
       const channelId = binding.cuemeshChannelId || binding.id;
+      const sessionId = binding.sessionId?.trim() || null;
+      // CueMesh 0.14.0 requires the session of an active inbound WeCom reply;
+      // sending null returns HTTP 400, so fail fast with an actionable error.
+      if (binding.platform === 'wecom' && !sessionId) {
+        results.push({
+          bindingId: binding.id,
+          botName: binding.botName,
+          platform: binding.platform,
+          delivered: false,
+          httpStatus: null,
+          transport: 'cuemesh-channel',
+          error:
+            'WeCom websocket delivery requires an active inbound session_id; configure a webhook URL or supply the active session',
+        });
+        continue;
+      }
       try {
         const resp = await fetch(
           `${this.baseUrl}/api/v1/channels/${encodeURIComponent(channelId)}/messages`,
@@ -1729,7 +1751,7 @@ export class CueMeshClient {
             credentials: 'include',
             body: JSON.stringify({
               text: `${title}\n\n${markdown}`,
-              session_id: binding.sessionId ?? null,
+              session_id: sessionId,
             }),
           },
         );
