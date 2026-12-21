@@ -10,6 +10,10 @@ const commandIcon = { pause: Pause, take: Hand, resume: Play, front: Scan, side:
 const stages = new Set(['connecting', 'ready', 'opening', 'listening', 'upload', 'whisper', 'planning',
   'preview', 'dispatch', 'building', 'verified', 'cancelled', 'failed', 'clarify', 'running']);
 const ACTIVE_DISPLAY_POLL_MS = 25;
+// Bound transient network/auth failures before failing closed. A binding/epoch
+// change is reported by advanceDisplay on the next successful response, so a
+// short tolerance here only absorbs jitter, not a genuinely stale channel.
+const MAX_CONSECUTIVE_POLL_FAILURES = 3;
 
 function recordX11Frame(seq: number) {
   if (typeof window === 'undefined' || new URLSearchParams(window.location.search).get('dcc_buddy_x11') !== '1') return;
@@ -69,6 +73,11 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
       last = null;
       latestFrameRef.current = null;
       pendingImageRef.current = null;
+      // Reset the throttle clock so the first frame after a discard (visibility
+      // restore, dropped frame, TTL expiry) is never swallowed by the 200ms gate.
+      displayedFrame = null;
+      displayedAt = 0;
+      consecutiveFailures = 0;
       setFrame(null);
       imageRef.current?.removeAttribute('src');
       clearTimeout(expiry);
@@ -99,7 +108,11 @@ function BoundView({ scope, binding }: { scope: DisplayScope; binding: DisplayIn
         expiry = setTimeout(discard, Math.max(0, last.sentMs + DISPLAY_TTL_MS - Date.now()));
       } catch {
         consecutiveFailures += 1;
-        if (!disposed && !last) discard();
+        // Fail closed: once a channel has been established, any poll failure
+        // must not leave a stale image plus control buttons on screen. Tolerate
+        // a few consecutive transient failures so a single dropped response
+        // does not blank the preview, then discard immediately at the threshold.
+        if (!disposed && consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) discard();
       } finally {
         active = false;
         if (!disposed && visible.current) {

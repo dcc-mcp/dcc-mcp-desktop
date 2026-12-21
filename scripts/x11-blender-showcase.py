@@ -31,7 +31,10 @@ publish("ready", 0)
 started_at = None
 cube = None
 animation_started = False
+animation_built = False
+animation_attempts = 0
 last_published_frame = -1
+MAX_ANIMATION_ATTEMPTS = 3
 
 
 def publish_animation_frame(scene):
@@ -43,8 +46,11 @@ def publish_animation_frame(scene):
     publish("building", min(99, 10 + int(frame * 1.1)), f"Blender frame {frame:02d}")
 
 
-def start_animation():
-    global animation_started
+def build_animation():
+    """Insert keyframes exactly once; retrying playback must not rebuild them."""
+    global animation_built
+    if animation_built:
+        return
     scene = bpy.context.scene
     scene.render.fps = 25
     scene.frame_start = 1
@@ -60,7 +66,24 @@ def start_animation():
         cube.keyframe_insert(data_path="scale", frame=frame)
         cube.keyframe_insert(data_path="location", frame=frame)
     scene.frame_set(1)
-    bpy.app.handlers.frame_change_post.append(publish_animation_frame)
+    animation_built = True
+
+
+def register_frame_handler():
+    """Register the publish callback at most once, even across retries."""
+    handlers = bpy.app.handlers.frame_change_post
+    if publish_animation_frame not in handlers:
+        handlers.append(publish_animation_frame)
+
+
+def start_animation():
+    """Build the scene once, then try playback a bounded number of times."""
+    global animation_started, animation_attempts
+    build_animation()
+    register_frame_handler()
+    if animation_started or animation_attempts >= MAX_ANIMATION_ATTEMPTS:
+        return
+    animation_attempts += 1
     try:
         bpy.ops.screen.animation_play()
         animation_started = True
@@ -69,8 +92,17 @@ def start_animation():
         print(f"x11_showcase_animation_start_failed {error}", flush=True)
 
 
+def advance_manually():
+    """Step one frame when playback is unavailable so the showcase still finishes."""
+    scene = bpy.context.scene
+    frame = int(scene.frame_current)
+    if frame < scene.frame_end:
+        scene.frame_set(frame + 1)
+        publish_animation_frame(scene)
+
+
 def begin_build():
-    global started_at, cube, animation_started, last_published_frame
+    global started_at, cube, animation_started, animation_built, animation_attempts, last_published_frame
     publish("building", 10, "Creating an isolated cube")
     for obj in list(bpy.data.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
@@ -83,6 +115,8 @@ def begin_build():
     bevel.segments = 3
     started_at = time.monotonic()
     animation_started = False
+    animation_built = False
+    animation_attempts = 0
     last_published_frame = -1
 
 
@@ -95,6 +129,10 @@ def tick():
     if cube is not None and not (ROOT / "result.json").exists():
         if not animation_started:
             start_animation()
+            # Playback exhausted its bounded retries: step frames ourselves so
+            # the showcase still reaches the final frame and saves the result.
+            if not animation_started:
+                advance_manually()
         if bpy.context.scene.frame_current >= bpy.context.scene.frame_end:
             bpy.context.view_layer.update()
             bpy.ops.wm.save_as_mainfile(filepath=str(ROOT / "result.blend"))

@@ -70,18 +70,28 @@ function makeFrame(overrides: Partial<DisplayFrame> = {}): DisplayFrame {
 }
 
 let ui: ReactTestRenderer | undefined;
+let docEvents: EventTarget;
+let docStub: { hidden: boolean; addEventListener: EventTarget['addEventListener']; removeEventListener: EventTarget['removeEventListener'] };
 
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-12-20T12:00:00Z'));
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  const events = new EventTarget();
-  vi.stubGlobal('document', {
+  docEvents = new EventTarget();
+  docStub = {
     hidden: false,
-    addEventListener: events.addEventListener.bind(events),
-    removeEventListener: events.removeEventListener.bind(events),
-  });
+    addEventListener: docEvents.addEventListener.bind(docEvents),
+    removeEventListener: docEvents.removeEventListener.bind(docEvents),
+  };
+  vi.stubGlobal('document', docStub);
 });
+
+async function setHidden(hidden: boolean) {
+  docStub.hidden = hidden;
+  await act(async () => {
+    docEvents.dispatchEvent(new Event('visibilitychange'));
+  });
+}
 
 afterEach(async () => {
   if (ui) {
@@ -170,5 +180,58 @@ describe('PrivateDisplayMonitor control acknowledgement safety', () => {
 
     expect(pauseBtn().props.disabled).toBe(false);
     expect(ui!.root.findAllByProps({ role: 'status' }).some((n) => n.children.includes('displayMonitor.rejected'))).toBe(true);
+  });
+});
+
+describe('PrivateDisplayMonitor fail-closed frame lifecycle', () => {
+  it('shows the first frame immediately after a visibility restore within the 200ms throttle window', async () => {
+    const info = makeInfo();
+    let seq = 0;
+    listMock.mockResolvedValue([info]);
+    // A single frame per poll; each response carries a fresh sequence and timestamp.
+    frameMock.mockImplementation(async () => makeFrame({ seq: ++seq, sentMs: Date.now() }));
+
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }));
+    });
+    await flush();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+
+    // Hide, then restore almost immediately. The discard() in onVisibility must
+    // reset the throttle clock so the next frame is not swallowed.
+    await setHidden(true);
+    expect(ui!.root.findAllByType('img').length).toBe(0);
+    await setHidden(false);
+    await flush();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+  });
+
+  it('fails closed and clears the rendered frame after consecutive poll failures', async () => {
+    const info = makeInfo();
+    listMock.mockResolvedValue([info]);
+    let fail = false;
+    frameMock.mockImplementation(async () => {
+      if (fail) throw new Error('channel broken');
+      return makeFrame({ seq: 1, sentMs: Date.now() });
+    });
+
+    await act(async () => {
+      ui = create(h(PrivateDisplayMonitor, { scope: SCOPE }));
+    });
+    await flush();
+    expect(ui!.root.findAllByType('img').length).toBe(1);
+
+    // Start failing: the stale image must be discarded within the bounded
+    // consecutive-failure threshold, not left until the 3.5s TTL expires.
+    fail = true;
+    await act(async () => {
+      for (let i = 0; i < 3; i += 1) {
+        vi.advanceTimersByTime(25);
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+    });
+    await flush();
+    expect(ui!.root.findAllByType('img').length).toBe(0);
   });
 });

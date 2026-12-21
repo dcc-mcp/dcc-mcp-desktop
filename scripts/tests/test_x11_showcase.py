@@ -302,5 +302,152 @@ class X11ShowcaseSupervisorTests(unittest.TestCase):
             self.assertEqual([p.name for p in Path(tmp).iterdir()], ["binding.json"])
 
 
+class X11BlenderShowcaseTests(unittest.TestCase):
+    """Regression coverage for animation start retries and handler registration."""
+
+    def _load_blender_script(self, tmp, animation_play):
+        class FakeMesh:
+            def __init__(self):
+                self.vertices = [object()] * 8
+                self.edges = [object()] * 12
+                self.polygons = [types.SimpleNamespace(vertices=(0, 1, 2))] * 6
+
+        class FakeObject:
+            def __init__(self):
+                self.name = "DCC_Buddy_Result"
+                self.data = FakeMesh()
+                self.modifiers = types.SimpleNamespace(new=lambda **kw: types.SimpleNamespace())
+                self.rotation_euler = (0.0, 0.0, 0.0)
+                self.scale = (1.0, 1.0, 1.0)
+                self.location = types.SimpleNamespace(x=0.0)
+                self.insert_calls = 0
+                self.cleared = 0
+
+            def animation_data_clear(self):
+                self.cleared += 1
+
+            def keyframe_insert(self, data_path, frame):
+                self.insert_calls += 1
+
+            def select_get(self):
+                return False
+
+        class FakeScene:
+            def __init__(self):
+                self.render = types.SimpleNamespace(fps=0)
+                self.frame_start = 0
+                self.frame_end = 0
+                self.frame_current = 1
+                self.objects = [object()]
+                self.cube = None
+
+            def frame_set(self, frame):
+                self.frame_current = frame
+
+        class FakeCollection(list):
+            def remove(self, value, do_unlink=False):
+                self[:] = [item for item in self if item is not value]
+
+        scene = FakeScene()
+        handlers = types.SimpleNamespace(frame_change_post=[])
+        play = types.SimpleNamespace(calls=0)
+
+        def animation_play_fn(*_args, **_kwargs):
+            play.calls += 1
+            if animation_play:
+                animation_play()
+            return {"FINISHED"}
+
+        bpy = types.ModuleType("bpy")
+        bpy.context = types.SimpleNamespace(
+            preferences=types.SimpleNamespace(view=types.SimpleNamespace(show_splash=True)),
+            scene=scene,
+            object=None,
+            view_layer=types.SimpleNamespace(update=lambda: None),
+        )
+        bpy.app = types.SimpleNamespace(
+            handlers=handlers,
+            timers=types.SimpleNamespace(register=lambda *_a, **_kw: None),
+        )
+        bpy.ops = types.SimpleNamespace(
+            mesh=types.SimpleNamespace(primitive_cube_add=lambda **_kw: None),
+            screen=types.SimpleNamespace(animation_play=animation_play_fn),
+            wm=types.SimpleNamespace(save_as_mainfile=lambda **_kw: None),
+        )
+        bpy.data = types.SimpleNamespace(
+            objects=[],
+            remove=lambda *_a, **_kw: None,
+        )
+        bpy.data.objects = FakeCollection()
+
+        root = Path(tmp)
+        (root / "status.json").write_text("{}", encoding="utf-8")
+        # The script reads/writes ROOT at import time (publish("ready", 0)), so
+        # point ROOT at the temp dir before executing it.
+        source = (SCRIPTS_DIR / "x11-blender-showcase.py").read_text(encoding="utf-8")
+        source = source.replace('ROOT = Path("/exchange")', f"ROOT = Path({str(root)!r})", 1)
+        prev_bpy = sys.modules.get("bpy")
+        sys.modules["bpy"] = bpy
+        try:
+            module = types.ModuleType("x11_blender_showcase")
+            exec(compile(source, "x11-blender-showcase.py", "exec"), module.__dict__)
+            module.ROOT = root
+            cube = FakeObject()
+            bpy.context.object = cube
+            scene.cube = cube
+            module.begin_build()
+            return module, scene, handlers, cube, play
+        finally:
+            if prev_bpy is None:
+                sys.modules.pop("bpy", None)
+            else:
+                sys.modules["bpy"] = prev_bpy
+
+    def test_animation_failure_registers_handler_once_and_keys_once(self):
+        def always_fail():
+            raise RuntimeError("playback unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            module, scene, handlers, cube, play = self._load_blender_script(tmp, always_fail)
+            for _ in range(module.MAX_ANIMATION_ATTEMPTS + 5):
+                module.start_animation()
+
+            self.assertEqual(len(handlers.frame_change_post), 1)
+            self.assertEqual(handlers.frame_change_post[0], module.publish_animation_frame)
+            self.assertEqual(cube.insert_calls, 300)  # 100 frames x 3 paths, inserted once
+            self.assertEqual(cube.cleared, 1)
+            self.assertEqual(play.calls, module.MAX_ANIMATION_ATTEMPTS)
+            self.assertFalse(module.animation_started)
+            self.assertEqual(scene.frame_current, 1)
+            self.assertFalse((Path(tmp) / "result.json").exists())
+
+    def test_manual_advance_completes_when_playback_fails(self):
+        def always_fail():
+            raise RuntimeError("playback unavailable")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            module, scene, handlers, cube, play = self._load_blender_script(tmp, always_fail)
+            for _ in range(module.MAX_ANIMATION_ATTEMPTS):
+                module.start_animation()
+            for _ in range(scene.frame_end + 1):
+                if not module.animation_started:
+                    module.advance_manually()
+
+            self.assertEqual(scene.frame_current, scene.frame_end)
+            self.assertEqual(len(handlers.frame_change_post), 1)
+            self.assertEqual(cube.insert_calls, 300)
+
+    def test_successful_playback_skips_manual_advance_and_retries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module, scene, handlers, cube, play = self._load_blender_script(tmp, None)
+            for _ in range(module.MAX_ANIMATION_ATTEMPTS + 5):
+                module.start_animation()
+
+            self.assertTrue(module.animation_started)
+            self.assertEqual(play.calls, 1)
+            self.assertEqual(len(handlers.frame_change_post), 1)
+            self.assertEqual(cube.insert_calls, 300)
+
+
 if __name__ == "__main__":
     unittest.main()
