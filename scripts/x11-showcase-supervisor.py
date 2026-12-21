@@ -189,6 +189,30 @@ def find_window(pid, env):
     return matches[0]
 
 
+def find_title_window(title, env, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        raw = subprocess.check_output(
+            ["dccmcp", "--no-auto-gateway", "--no-update-maintenance", "cua", "--", "list", "--on-screen"],
+            text=True,
+            env=env,
+        )
+        rows = json.loads(raw)
+        matches = [row for row in rows if row.get("title") == title]
+        if len(matches) == 1:
+            return matches[0]
+        time.sleep(0.1)
+    raise RuntimeError(f"X11 window was not discovered: {title}")
+
+
+def place_window(window_id, x, y, width, height, env):
+    subprocess.run(
+        ["wmctrl", "-i", "-r", str(window_id), "-e", f"0,{x},{y},{width},{height}"],
+        env=env,
+        check=True,
+    )
+
+
 def read_status():
     try:
         return json.loads((ROOT / "status.json").read_text()) if (ROOT / "status.json").exists() else {}
@@ -232,8 +256,8 @@ def main():
                 "--window-geometry",
                 "0",
                 "0",
-                "300",
-                "450",
+                "640",
+                "1000",
                 "--python",
                 "/showcase-scripts/x11-blender-showcase.py",
             ],
@@ -288,9 +312,12 @@ def main():
             stack, ["python3", "/showcase-scripts/x11-showcase-client.py"], web_env, ROOT / "client.log"
         )
         time.sleep(2)
-        # Keep the DCC Buddy workbench on top of the owned X11 screen so the
-        # recording shows the real sidebar while Blender remains its source.
-        subprocess.run(["wmctrl", "-a", "DCC Buddy"], env=env, check=False)
+        # Keep the source and client side by side. An occluded OpenGL window
+        # can reduce its own redraw rate even when XGetImage is sampled at 20Hz.
+        client_window = find_title_window("DCC Buddy", env)
+        place_window(int(binding["hwnd"]), 0, 0, 640, 1000, env)
+        place_window(int(client_window["window_id"]), 640, 0, 960, 1100, env)
+        subprocess.run(["wmctrl", "-i", "-a", str(client_window["window_id"])], env=env, check=False)
         capture = owned_process(
             stack,
             ["python3", "/showcase-scripts/x11-showcase-capture.py", "/exchange", "60000"],
@@ -298,24 +325,46 @@ def main():
             ROOT / "capture.log",
         )
         channel = PrivateDisplayChannel(MONITOR, binding, grant)
+        metrics = (ROOT / "x11-frame-metrics.jsonl").open("w", encoding="utf-8")
+        next_frame_due = channel.clock()
         with XImageReader(env["DISPLAY"], int(binding["hwnd"])) as reader:
-            while app.poll() is None and channel.active():
-                if not channel.ready():
-                    time.sleep(0.005)
-                    continue
-                image = reader.read()
-                stage_data = read_status()
-                channel.frame(
-                    {
-                        "backend": "x11-get-image-exact",
-                        "rgb_sha256": hashlib.sha256(image.tobytes()).hexdigest(),
-                    },
-                    image,
-                    stage=stage_data.get("stage", "running"),
-                    progress=int(stage_data.get("progress", 0)),
-                    recording=True,
-                )
-                channel.next_frame = channel.clock() + 50
+            try:
+                while app.poll() is None and channel.active():
+                    if not channel.ready():
+                        time.sleep(0.001)
+                        continue
+                    started = time.perf_counter_ns()
+                    image = reader.read()
+                    image_bytes = image.tobytes()
+                    image_hash = hashlib.sha256(image_bytes).hexdigest()
+                    stage_data = read_status()
+                    channel.frame(
+                        {"backend": "x11-get-image-exact", "rgb_sha256": image_hash},
+                        image,
+                        stage=stage_data.get("stage", "running"),
+                        progress=int(stage_data.get("progress", 0)),
+                        recording=True,
+                    )
+                    metrics.write(json.dumps({
+                        "seq": channel.seq,
+                        "sentMs": channel.clock(),
+                        "rgb_sha256": image_hash,
+                        "changed": image_hash != getattr(channel, "last_metric_hash", None),
+                        "captureAndPublishMs": (time.perf_counter_ns() - started) / 1_000_000,
+                        "stage": stage_data.get("stage", "running"),
+                    }, separators=(",", ":")) + "\n")
+                    metrics.flush()
+                    channel.last_metric_hash = image_hash
+                    # Schedule against an absolute deadline. Setting the next
+                    # frame to now + 35ms after a 33ms encode adds the encode
+                    # time to the period and caps the stream below the target rate.
+                    next_frame_due += 35
+                    now = channel.clock()
+                    if next_frame_due < now:
+                        next_frame_due = now
+                    channel.next_frame = next_frame_due
+            finally:
+                metrics.close()
         channel.close()
 
 
