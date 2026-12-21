@@ -1834,6 +1834,7 @@ function GrokBotsSidebar({
     cuemeshAgents,
     leadAgentId,
     activeAgentId,
+    workspaceMode,
     runtimeConfig,
     personalMemory,
     threads,
@@ -1871,13 +1872,16 @@ function GrokBotsSidebar({
     leadAgentId,
   });
 
-  // Always guarantee at least the primary lead bot is represented even if CueMesh is starting up
+  // Bot mode starts with an empty roster. The personal lead belongs to Muse and
+  // should enter this shelf only after a specialist Bot is created.
   const roster = useMemo<CueMeshAgentProfile[]>(() => {
     if (cuemeshAgents.length > 0) {
-      return cuemeshAgents.filter((agent) => isUserBotRosterAgent(agent, leadAgentId)).map((a) =>
+      const users = cuemeshAgents.filter((agent) => isUserBotRosterAgent(agent, leadAgentId));
+      return (workspaceMode === 'grok-bots' ? users.filter((agent) => agent.id !== leadAgentId) : users).map((a) =>
         a.id === leadAgentId ? { ...a, name: leadName || a.name } : a,
       );
     }
+    if (workspaceMode === 'grok-bots') return [];
     return [
       {
         id: leadAgentId || 'voxy-lead',
@@ -1891,7 +1895,7 @@ function GrokBotsSidebar({
         model: '',
       },
     ];
-  }, [cuemeshAgents, leadAgentId, leadName, skin, cuemeshOnline, runtimeConfig?.backend]);
+  }, [cuemeshAgents, leadAgentId, leadName, skin, cuemeshOnline, runtimeConfig?.backend, workspaceMode]);
 
   const hiddenSet = useMemo(() => new Set(hiddenBotIds), [hiddenBotIds]);
   const pinnedSet = useMemo(() => new Set(pinnedBotIds), [pinnedBotIds]);
