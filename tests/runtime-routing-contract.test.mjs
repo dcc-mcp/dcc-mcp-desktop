@@ -28,6 +28,8 @@ test('unsupported session APIs fall back to the canonical personal runtime', () 
 test('Magpie opens in the embedded artifact surface and AI provider entries stay hidden', () => {
   assert.match(store, /openMagpieTab: \(\) =>/);
   assert.match(store, /kind: 'artifact'/);
+  assert.doesNotMatch(store, /id: 'tab-browser-1'/);
+  assert.match(store, /customizeSection: 'mcp'/);
   assert.match(composer, /openMagpieTab/);
   assert.doesNotMatch(settings, /id: 'accounts'/);
   assert.doesNotMatch(settings, /id: 'runtimes'/);

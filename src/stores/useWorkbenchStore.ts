@@ -2322,14 +2322,6 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
       url: `${resolveCueMeshOrigin()}/a/`,
     },
     {
-      id: 'tab-browser-1',
-      fav: '🌐',
-      favBg: '#1e293b',
-      title: 'CueMesh Console',
-      kind: 'browser',
-      url: `${resolveCueMeshOrigin()}/api/v1/runtime`,
-    },
-    {
       id: 'tab-newtab',
       fav: '+',
       favBg: '#23252d',
@@ -2339,7 +2331,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   ],
   activeRightTabId: 'tab-diff',
   autoFollowDccViewport: true,
-  browserAddressInput: `${resolveCueMeshOrigin()}/api/v1/runtime`,
+  browserAddressInput: resolveCueMeshOrigin(),
   lightboxImageUrl: null,
 
   agentAffinities: initialPrefs.agentAffinities ?? {
@@ -6186,8 +6178,15 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
     }
   },
 
-  openBrowserTab: (url = `${resolveCueMeshOrigin()}/api/v1/runtime`, title = 'Browser') => {
+  openBrowserTab: (url = resolveCueMeshOrigin(), title = 'Browser') => {
     const normalized = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    // CueMesh API endpoints require the Desktop fetch transport and should
+    // never be opened as unauthenticated HTML browser tabs. Route the known
+    // runtime entry to the embedded Gateway Center instead.
+    if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/api\/v1\/runtime\/?$/i.test(normalized)) {
+      set({ railView: 'plugins', customizeSection: 'mcp', activePluginDetailId: null });
+      return;
+    }
     recordBrowsedPageInAgentMemory(
       normalized,
       title,
