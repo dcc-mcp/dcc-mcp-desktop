@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "DCC Buddy",
-  "version": "0.1.5",
+  "version": "0.1.15",
   "identifier": "dev.dcc-mcp.desktop",
   "build": {
     "beforeDevCommand": "vx node node_modules/vite/bin/vite.js --host 127.0.0.1",
@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "focus": false,
         "title": "DCC Buddy",
         "theme": "Dark",
         "backgroundColor": "#18181b",
@@ -31,6 +32,8 @@
       },
       {
         "label": "splashscreen",
+        "create": false,
+        "focus": false,
         "title": "DCC Buddy · Starting",
         "theme": "Dark",
         "backgroundColor": "#18181b",
@@ -41,11 +44,13 @@
         "center": true,
         "alwaysOnTop": true,
         "skipTaskbar": true,
-        "visible": true,
+        "visible": false,
         "url": "splash.html"
       },
       {
         "label": "tray",
+        "create": false,
+        "focus": false,
         "title": "DCC Buddy Quick Panel",
         "width": 380,
         "height": 540,
@@ -58,6 +63,8 @@
       },
       {
         "label": "pet",
+        "create": false,
+        "focus": false,
         "title": "DCC Buddy Companion",
         "width": 272,
         "height": 216,
@@ -72,7 +79,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: ws://localhost:1420; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; frame-src 'self' https: http://localhost:* http://127.0.0.1:*"
+      "csp": "default-src 'self'; connect-src 'self' blob: data: http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:* https: ws://localhost:1420; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; media-src 'self' data: blob: http://127.0.0.1:* http://localhost:* https:; frame-src 'self' https: http://localhost:* http://127.0.0.1:*"
     }
   },
   "bundle": {
@@ -80,8 +87,8 @@
     "targets": "all",
     "publisher": "DCC-MCP",
     "category": "DeveloperTool",
-    "shortDescription": "Local DCC-MCP gateway control plane",
-    "longDescription": "A local desktop control plane for routing AI agents to DCC applications through the dcc-mcp gateway.",
+    "shortDescription": "DCC Buddy for desktop",
+    "longDescription": "DCC Buddy connects personal assistants to DCC applications through the DCC-MCP gateway.",
     "copyright": "Copyright © 2026 DCC-MCP",
     "createUpdaterArtifacts": true,
     "icon": [
@@ -96,9 +103,11 @@
       "binaries/dcc-mcp-server",
       "binaries/dccmcp",
       "binaries/agent-buddy-daemon",
-      "binaries/dcc-cua"
+      "binaries/dcc-cua",
+      "binaries/dcc-voice-bridge"
     ],
     "windows": {
+      "allowDowngrades": false,
       "webviewInstallMode": {
         "type": "downloadBootstrapper",
         "silent": true
@@ -110,8 +119,35 @@
           "English",
           "SimpChinese"
         ],
-        "startMenuFolder": "DCC Buddy"
+        "startMenuFolder": "DCC Buddy",
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "installer/nsis-header.bmp",
+        "sidebarImage": "installer/nsis-sidebar.bmp",
+        "installerHooks": "installer/hooks.nsh"
+      },
+      "wix": {
+        "bannerPath": "installer/wix-banner.bmp",
+        "dialogImagePath": "installer/wix-dialog.bmp"
       }
+    },
+    "macOS": {
+      "dmg": {
+        "background": "installer/dmg-background.png",
+        "windowSize": {
+          "width": 660,
+          "height": 400
+        },
+        "appPosition": {
+          "x": 180,
+          "y": 210
+        },
+        "applicationFolderPosition": {
+          "x": 480,
+          "y": 210
+        }
+      },
+      "hardenedRuntime": true,
+      "entitlements": "entitlements.plist"
     }
   },
   "plugins": {

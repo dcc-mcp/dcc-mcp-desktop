@@ -2,6 +2,212 @@
 
 All notable changes to `dcc-mcp-desktop` (**DCC Buddy**) are documented in this file.
 
+## [0.1.15](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.14...v0.1.15) (2026-12-20)
+
+
+### Features
+
+* add contextual home questions and improve chat menus ([1f10d24](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/1f10d244640db4f1a7b0ca5952937acf23215a37))
+* add responsive memory management to settings ([4636827](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/4636827a689ee4e14885961015d629a5b76ca327))
+* guide first use with verified assistant discovery ([#125](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/125)) ([c376f65](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c376f65711216fd2dd9f5f07a888704fbf05e104))
+* preview models and saved DCC images in Studio ([ed794f6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ed794f66fcf446a590bf8bfdd9906d2ac49c97fc))
+* preview models and saved DCC images in Studio ([b6e7b6e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b6e7b6e7b55d25889bb63c87879a2eb74bb8599c))
+* restore collaboration navigation and consolidate update reminders ([a431091](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a4310917d3afe8f0dc164da7b36c5c9014b66924))
+* search scoped conversations and outputs in the library ([603954d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/603954d3c96d366faf31cbdc3cbb36a6878a1bdc))
+* stop the active task without ending a voice call ([ae767b8](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ae767b87a173cff0bb9637d91bbec647102fde5b))
+* stop the active task without ending a voice call ([60e6059](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/60e605974e2e80e94509c217f8d752e53a07b22c))
+* verify the DCC target when negotiating a live call ([ed48956](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ed48956494658834ee9356425e6585f8ceef06bc))
+* verify the DCC target when negotiating a live call ([8a15390](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8a153905b6a93d21be149afb9d2491fad5b14409))
+
+
+### Bug Fixes
+
+* allow desktop stop confirmation to settle ([f6b58c6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/f6b58c61b13476937a82e851bdbcceec3ce0f3ee))
+* check the previous signed stable release during manifest gaps ([#127](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/127)) ([10d42c3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/10d42c3b86be9da0c91f94123db0d3c562ab7d52))
+* distinguish Substance hosts and normalize Gaea identifiers ([a5d31d3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a5d31d39740c7c2ca142981847557747d7fe8322))
+* distinguish Substance hosts and normalize Gaea identifiers ([#149](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/149)) ([a5d31d3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a5d31d39740c7c2ca142981847557747d7fe8322))
+* distinguish workspace preview tabs by full file path ([#143](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/143)) ([8978ef1](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8978ef123d9f9cc44515b1fae1113c2207bf685b))
+* exclude helper windows from targeted DCC viewport lookup ([#157](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/157)) ([caab429](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/caab42945e6d834633cc05293e918a3b070f0feb))
+* follow the workbench theme in library and preview surfaces ([#130](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/130)) ([0e0c4c6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/0e0c4c6a0f1d61e27fcfb6bc65af175bcb000e78))
+* guard shared CueMesh data and serialize sidecar changes ([d157b43](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/d157b4398ce19ae800d8cd9d84a12afd36e8c6de))
+* harden onboarding and runtime detection ([#186](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/186)) ([413538e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/413538e946736955d89a6632e4dc44d6ce339ca0))
+* honor stop requests before the desktop receives a run ID ([4c011fd](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/4c011fdf4c64e8ee9724b38369ed699be6cd9acc))
+* honor stop requests before the desktop receives a run ID ([8381027](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/838102711abc2e9eb05994f6435fa0d3d08847d9))
+* ignore stale scene results and keep the conversation target ([#169](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/169)) ([06a2d50](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/06a2d502db58253c27fd73c92cc32c6ca6c756cf))
+* include live task interruption in the embedded CueMesh server ([#151](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/151)) ([591ef8a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/591ef8a0ed6319e0cda4f956000f68b4960f9517))
+* isolate workspace file searches and attachment actions ([#144](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/144)) ([1cb78fa](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/1cb78faed96a55c8b58afadc8740f987f7541b92))
+* keep artifact settings scoped to the active CueMesh endpoint ([#147](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/147)) ([0421e8d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/0421e8d2b7992d36592f5df60374605b83067af0))
+* keep bot credentials out of binding responses and browser caches ([#161](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/161)) ([5f45771](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/5f4577198964f5c60c6769669b59ebb8cfd7a622))
+* keep conversation sends on the confirmed model and session ([13aafba](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/13aafba32df6296eee65a8b9444910000f5c4cb6))
+* keep conversation sends on the confirmed model and session ([37d892f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/37d892f95c04d63153f4e299c380c8388b6e258d))
+* keep dictation drafts scoped to the current conversation ([78ce320](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/78ce3208ae14243a858b608fa54845f287e98958))
+* keep dictation drafts scoped to the current conversation ([04196da](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/04196daf1071801379c02105404cdf412f754ad2))
+* keep narrow settings readable and return to chat ([c5aca26](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c5aca26544f632d1c6c4f0e3d10467c136e1e9a2))
+* keep narrow settings readable and return to chat ([#140](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/140)) ([c5aca26](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c5aca26544f632d1c6c4f0e3d10467c136e1e9a2))
+* keep provisional voice transcripts out of task dispatch ([#162](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/162)) ([33d6d76](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/33d6d76ed8030ae348e930a1a8e9b3f51f03070a))
+* keep queued DCC requests bound to the selected instance ([#138](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/138)) ([70af132](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/70af132a956bc99f3fc7f83af5c98e3699601f63))
+* keep voice calls on the confirmed conversation during sidebar switches ([aee2d8c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/aee2d8c2b28e6a9911ec4ab69316b300fdbbd3ac))
+* keep voice calls on the confirmed conversation during sidebar switches ([fad85e9](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/fad85e9638c28c4949e115433ba1601ddb74f249))
+* open matching workspace files before guessing web addresses ([#146](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/146)) ([f964512](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/f9645121e80d61d3637dea057fe9d3cb431ce7fe))
+* order prereleases correctly and protect the active disk snapshot ([9c202e4](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9c202e4315012ca53b1bc7a648f1a3cadb3528d7))
+* polish desktop update cards ([#173](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/173)) ([39e5bdc](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/39e5bdc7059b7057da9f1323708b1d5a08807677))
+* preserve channel and subscription edits during feed delivery ([#164](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/164)) ([90b416d](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/90b416de3ed10d041f40ab405e119504288ea488))
+* preserve draft text when dismissing inline suggestions ([81f89f6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/81f89f6f5b46970343a4c5557723920eb3a848a0))
+* preserve draft text when dismissing inline suggestions ([abaf2eb](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/abaf2eb694fdca901da720aa88eaef677212bce7))
+* preserve memory documents across asynchronous saves ([e3edb62](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e3edb622a347784a0714e7acedc1d1dc0a85f5d6))
+* preserve shared recovery guards and lock update destinations ([5ae9b4b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/5ae9b4b492eed6f0f8a35837d1f411b28909b3eb))
+* protect desktop data across interrupted upgrades and downgrades ([60ccb68](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/60ccb68efd1a0a87958b3a253a109df1016f207e))
+* protect desktop data across interrupted upgrades and downgrades ([3fc1a23](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/3fc1a230f07ec54a602f887f7589359fcd79d457))
+* reconcile interrupted shared upgrades without reusing stale backups ([c03b891](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c03b891330922ea8b177abfd2bd33f6739011096))
+* refresh memory snapshots after external updates ([db19a24](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/db19a24f6fb7bfc396cc3458aa9a8d9ed051b372))
+* reject changed discovery routes in embedded assistant sessions ([badd5cc](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/badd5cc5ad314d1bc8636b7fba0789f8bda0fff1))
+* reject changed discovery routes in embedded assistant sessions ([#154](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/154)) ([badd5cc](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/badd5cc5ad314d1bc8636b7fba0789f8bda0fff1))
+* release disconnected Windows viewport streams when frames stop ([b65fc72](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b65fc72170385853ed744ad57b8c6e562cfce4b4))
+* release disconnected Windows viewport streams when frames stop ([1e1792e](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/1e1792e6a24117206b8306d4317432aada59b6ec))
+* render memory usage from partial and legacy receipts ([cef4569](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/cef4569c91b1b3dac57878a3e3ba02eb3b561008))
+* repair DCC Buddy chat input flows ([#180](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/180)) ([3d004d8](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/3d004d8b2153dadc0b4c49393d1ccbbdefa518e1))
+* restore local DCC setup on current baseline ([#150](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/150)) ([d47efb1](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/d47efb175453085fb81bbdf92befaaf1071f4163))
+* resume storage migrations before loading the workspace ([#124](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/124)) ([5e5e136](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/5e5e136a7834b1385263f794836e1b37f3b7b739))
+* retain portable profile ownership and verify recovery data ([2023bf3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2023bf321e9e88cbb25b7ec21a86f2006d142b1e))
+* retry deferred upgrades and publish recoverable checkpoints ([5f85303](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/5f8530322dbfd9f61f05fc36e2364db26f65677a))
+* scope the clipboard path import to Windows ([bd3f50a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/bd3f50a489627ea5c5647fd2b47187297ffe8b8f))
+* scope the clipboard path import to Windows ([2dc4b6b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2dc4b6b846b6b28b21a9aa55840c85c0f85de5dc))
+* scope the clipboard path import to Windows ([77765f0](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/77765f0dd45e880cf9e1a04df63e3496d6e33190))
+* secure migration checkpoints and gate portable startup ([f7f4a2f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/f7f4a2f87d8a321aa6217802247351816d6db203))
+* separate compact workbench controls and label navigation badges ([b83d50a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b83d50aff22c51233ae7f94f8f5adec8a5435ef0))
+* separate compact workbench controls and label navigation badges ([cfba57b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/cfba57b7583604e0c03802874abd160636120549))
+* stop only the displayed subagent run and verify its outcome ([c376f65](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c376f65711216fd2dd9f5f07a888704fbf05e104))
+* stop only the displayed subagent run and verify its outcome ([b8cb718](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b8cb7189d9b039adaf506e6200a30a56604f47d5))
+* stop only the displayed subagent run and verify its outcome ([#153](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/153)) ([b8cb718](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b8cb7189d9b039adaf506e6200a30a56604f47d5))
+* stop the executing subagent instead of a queued follow-up ([#156](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/156)) ([a9f8cbb](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a9f8cbb68cc437b0e94fa20a54f82cc25fdb06d8))
+* target the active stop control in desktop e2e ([91b4a59](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/91b4a597c8083b8d4db3da805ead84e5b226224f))
+* update CueMesh dependency to 0.13.0 ([#132](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/132)) ([bd92773](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/bd9277323c64efa8ddde226a444d100bcb4a51a6))
+* use workbench colors for preview indicators and diffs ([22784c7](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/22784c72ac5c3e13704c7f56085f13a57727de3f))
+* validate CueMesh run options and retain rejected drafts ([e7f5af8](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/e7f5af857d49e6be3a463f45bb4e1c25e3208366))
+* validate CueMesh run options and retain rejected drafts ([06b1d68](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/06b1d68d526c41f1b2ddd9ba736418698fddf051))
+* verify bot reply destinations after delayed callbacks ([41d4fff](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/41d4fffcde5367dfa2fe1a12a9d0f42cd96dce3b))
+* verify Magpie bindings without reading provider settings ([#152](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/152)) ([b4925c9](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b4925c9e6609e76cafe8adac6afe31aad3fc170a))
+
+
+### Performance Improvements
+
+* back off empty DCC viewport requests ([#137](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/137)) ([75ca3d3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/75ca3d34f422a41d8fd61e20b02ea97e128d55e7))
+* hand off Windows viewport frames without copying JPEG buffers ([54a84b5](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/54a84b55673aabfb2b4a56409dd34f70e9621537))
+* hand off Windows viewport frames without copying JPEG buffers ([a233730](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a233730343471e1f4b862f02cf8d2fbbfec71354))
+
+## [0.1.14](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.13...v0.1.14) (2026-12-19)
+
+
+### Features
+
+* forward scoped embedded assistant input to an active run ([b449ffa](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b449ffaca40989ecaa6c7c28e67157a370c18a7b))
+* forward scoped embedded assistant input to an active run ([0ad5bee](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/0ad5bee45766587a2e64b2e9d4715512af72070a))
+
+
+### Bug Fixes
+
+* flag ambiguous run input responses without inviting replay ([3631119](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/36311197214f41de88c936fdbefc726698ecc95f))
+* flag unconfirmed run input after grant loss ([335d835](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/335d8354c0041ef7fb135c37536178b0ed4fdd60))
+
+## [0.1.13](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.12...v0.1.13) (2026-12-19)
+
+
+### Features
+
+* support background settings navigation and faster startup ([3f11d58](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/3f11d58c370ab2eccffe290689d22e89f91d5b77))
+
+## [0.1.12](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.11...v0.1.12) (2026-12-18)
+
+
+### Features
+
+* **desktop:** guided onboarding & DCC setup, Orca Bots+Projects sidebar, /slash & status card, voice/pet polish, and crash guards ([#109](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/109)) ([cf5e3e7](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/cf5e3e71512356827e3679151d53e2d48fbc5bd9))
+* **desktop:** ship launch P0 wave 1 ([#88](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/88), [#89](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/89), [#91](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/91), [#93](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/93), [#104](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/104)) ([#113](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/113)) ([2b42e51](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2b42e5178899db42733c5c5d57342cbd69fcb46b))
+* **handoff:** show durable handoff state for delegated and cross-host tasks ([#105](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/105)) ([#114](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/114)) ([2e9786c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/2e9786c74d12e268036f32bc54c7a355bd7060d7))
+* **voice:** add local voice bridge sidecar, one-click setup, and offline DCC glossary ([#98](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/98), [#99](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/99)) ([#115](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/115)) ([ee6697a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ee6697a007ee65fed919a087bdb99ae90b91e827))
+
+
+### Bug Fixes
+
+* **ci:** use Windows System32 bsdtar or Expand-Archive in fetch-sidecars to prevent Git Bash GNU tar failures ([#110](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/110)) ([f6a4503](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/f6a450334324074ac510f454de155769aefec4a3))
+
+## [0.1.11](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.10...v0.1.11) (2026-12-17)
+
+
+### Features
+
+* adopt @auroraview/agent-ui v0.6.0 (progressive feed, extensible link protocol, teaching island & icon-first polish) ([#100](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/100)) ([64e32de](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/64e32dec48b101473e02fbbcf67c75ca6d246771))
+* **desktop:** consume @auroraview/agent-ui v0.4.0 for work tracker, deliverables, subagents, voice modality, and studio discovery ([#92](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/92)) ([a70ae07](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a70ae076dc2365b3c61f2d3d6257cf5e6ffa92ae))
+* **sessions:** Orca project/sub-agent tree, Studio diagrams, embedded images & split sub-agent view ([#102](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/102)) ([5343f90](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/5343f90a5a3447b95d027bbdb2b7ea9a4c43ce52))
+* **ui:** unified 14px Codex/Antigravity typography, calmer AI visual weight, and Settings cross-app sessions tab ([#108](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/108)) ([19c1bca](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/19c1bcae41314835e9f6950a1920ad4af2c1ffac))
+* **upgrade:** cross-version jump updater safety & ordered disk/storage migration engine ([#103](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/103)) ([507a1ad](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/507a1ad8d40926ffab88b025a85abadeda49ee08))
+* **voice:** add declarative local voice runtime manifest with checksum verification ([2773963](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/27739633ced3a7c755ddc675570f24929775205a))
+* **voice:** add declarative local voice runtime manifest with checksum verification ([014646f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/014646f7559e11727c93bf66479650133c2c1175))
+
+
+### Bug Fixes
+
+* **macos:** sign and notarize release DMGs, add Gatekeeper gate ([681b98a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/681b98abbd3d1c581054e780d54314059cee1699))
+* **macos:** sign and notarize release DMGs, add Gatekeeper gate ([#84](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/84)) ([681b98a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/681b98abbd3d1c581054e780d54314059cee1699))
+* **sessions,browser:** clean external thread UI, real native bidirectional resume sync, and embedded browser downloads ([#106](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/106)) ([1b7fd70](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/1b7fd70c0a6b9d59de68d1fd2e749b7e89af99d2))
+* **ui:** viewport-clamped popovers, CJK-safe hyperlink rendering, and clean session titles ([#107](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/107)) ([47f0f9b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/47f0f9b31364d8d9021133639ca326b6402cb6e9))
+* use agent run-options despite stale runtime backend override ([46644e3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/46644e3fb57e510c0157ac525bdd8dd577119afa))
+* **voice:** pin complete runtime file set and harden installer ([6c83aa6](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6c83aa66291863d4d0bacb5eeea5b06bf06922dd))
+
+## [0.1.10](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.9...v0.1.10) (2026-12-16)
+
+
+### Features
+
+* **desktop:** add cross-app session federation, @ mentions, customizable sidebar, code review PR hooks, and usage telemetry ([#82](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/82)) ([184f9a5](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/184f9a562e489e0aa58e25a06b5282aca1c03a95))
+
+## [0.1.9](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.8...v0.1.9) (2026-12-15)
+
+
+### Features
+
+* **desktop:** add 60 FPS live DCC viewports, reused swarm overlay, HTML report preview, and AI-native UI audit ([#76](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/76)) ([88e35e0](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/88e35e093efe7ee4063fbacc78f662e9bccfcd6d))
+* **desktop:** unify DCC discovery, global gateway worker hierarchy, dcc-cua sync, and canonical @auroraview/agent-ui v0.3.0 ([#79](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/79)) ([5673680](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/56736800fca316a3fbbe9584e46431608249082d))
+
+## [0.1.8](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.7...v0.1.8) (2026-12-13)
+
+
+### Features
+
+* optimize desktop updater UX, auto-relaunch, installer branding, and agent-ui unification ([#73](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/73)) ([c1a5ae4](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/c1a5ae47c4dfe205741ab46cfe4f2bfaf07407e8))
+
+## [0.1.7](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.6...v0.1.7) (2026-12-13)
+
+
+### Bug Fixes
+
+* **buddy:** address semver precedence and eviction race review feedback ([dc4684c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/dc4684c14320f52d2117c3134e3cf47c84ad02fc))
+* **buddy:** align agent-buddy dependency and higher-version eviction ([cc48c6a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/cc48c6a120bab12b341588be173dadecee7845f5))
+* **buddy:** pass --no-guardian when Desktop owns sidecar supervision ([158c706](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/158c706739494188040fb5583f357345ba857910))
+
+## [0.1.6](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.5...v0.1.6) (2026-12-13)
+
+
+### Features
+
+* add Browser settings page with show-full-URL and clear browsing data ([896a27c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/896a27c61316da3fe1ffdda85299eb31430675df))
+* add zero-token script automations with event routing ([#62](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/62)) ([8e40736](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/8e40736481248e27960120ff87ca66b41a156873))
+* integrate DCC Buddy conversation motion and host profiles ([853cb24](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/853cb24c34e6099ce8c5f5af9b418567ebbd2ffe))
+* integrate DCC Buddy conversation motion and host profiles ([6edfc25](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/6edfc2508f67b7665481cfb58034ef12ba799828))
+* unify live DCC Buddy conversations across windows and hosts ([1e2e14b](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/1e2e14bc158685437354e0b6937ce1bcefd72597))
+* unify live DCC Buddy conversations across windows and hosts ([ed7a78f](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/ed7a78ff3ac43975ad00199e4828b40292d13b92))
+* unify shared conversation rendering, image preview, and ten Voxy studio companions while preserving DCC Buddy package identity ([b77b62a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b77b62abb0190dbbbd5b1274cce69d368cd31585))
+* unify studio companions and conversation rendering ([#61](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/61)) ([b77b62a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b77b62abb0190dbbbd5b1274cce69d368cd31585))
+
+
+### Bug Fixes
+
+* preserve stream ownership, history order and tray delivery ([673dc23](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/673dc2341c185a299d1148a0a86d4639e11917eb))
+* share the local CueMesh service across DCC Buddy and the CLI ([#68](https://github.com/dcc-mcp/dcc-mcp-desktop/issues/68)) ([b9022c3](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/b9022c327ba36f7b145ee7c778f4203a54cf5c08))
+* store the artwork pin under desktop documentation ([9e8799c](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/9e8799cf6c9b8808caf1b81f9438bf53adf634d5))
+* wait for native browsing-data clear and isolate browser storage ([7a8265a](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/7a8265abdef979d3c575f12e77097a91ccb92546))
+* wait for native browsing-data clear on macOS and Linux ([a9c1227](https://github.com/dcc-mcp/dcc-mcp-desktop/commit/a9c1227ba40cb2957ba4bc099f32e7dfdf7b66c8))
+
 ## [0.1.5](https://github.com/dcc-mcp/dcc-mcp-desktop/compare/v0.1.4...v0.1.5) (2026-12-11)
 
 

@@ -1,3 +1,4 @@
+import { BUDDY_NAME } from '../../lib/buddyIdentity';
 import { useState } from 'react';
 import {
   CalendarClock,
@@ -13,7 +14,7 @@ import { useWorkbenchStore } from '../../stores/useWorkbenchStore';
 
 /**
  * Goals & Ongoing Autonomous Tasks Drawer
- * Shared by Muse mode (Goals) and Codex + Dots mode (Active Goals),
+ * Shared by Companion Focus mode (Goals) and Studio Workbench mode (Active Goals),
  * backed directly by CueMesh `/api/v1/personal/{id}/autonomy/tasks` and Cron automations.
  */
 export function MuseGoalsDrawer() {
@@ -41,7 +42,7 @@ export function MuseGoalsDrawer() {
   const tasks = personalMemory?.autonomy_tasks ?? [];
   const activeTasks = tasks.filter((t) => t.status !== 'completed');
   const completedTasks = tasks.filter((t) => t.status === 'completed');
-  const agentName = runtimeConfig?.agentName || 'Voxy';
+  const agentName = runtimeConfig?.agentName || BUDDY_NAME;
 
   const handleCreate = async (ev: React.FormEvent) => {
     ev.preventDefault();

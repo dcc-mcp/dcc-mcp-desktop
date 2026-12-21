@@ -46,3 +46,6 @@
 .release-notes-markdown [align="right"] { text-align: right; }
 .release-notes-markdown [align="left"] { text-align: left; }
 .release-notes-markdown hr { margin-block: .75em; border: 0; border-top: 1px solid var(--dcc-card-border, #7777); }
+
+.release-notes-markdown :is(p, li) { white-space: pre-line; }
+span.release-notes-markdown { color: inherit; line-height: inherit; }

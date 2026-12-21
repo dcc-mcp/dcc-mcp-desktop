@@ -8,6 +8,22 @@ const maya = { id: 'maya-specialist', capabilities: { acp: 'supported' } };
 const toolsOnly = { id: 'tools-only', capabilities: { acp: 'unsupported' } };
 const withEntrypoint = (agent, entrypoint) => ({ agent_id: agent.id, entrypoints: { acp: entrypoint } });
 
+test('CueMesh 0.8 keeps chat admission separate from discovery and provider readiness', () => {
+  const only = { ...main, id: 'mcp-only', available: true, can_chat: false };
+  const model = { ...toolsOnly, id: 'model-api', can_chat: true, available: false, available_pending: true };
+  assert.equal(supportsAgentChat(only), false);
+  assert.equal(supportsCueMeshConversation(only, {
+    agent_id: only.id, runtime_contract: {
+      registered: true, capabilities: { prompt: true }, execution: 'native', availability: { can_submit: true },
+    },
+  }), false);
+  assert.equal(supportsCueMeshConversation(model), true);
+  assert.equal(preferredChatAgent([only, model], only.id), model);
+  assert.equal(supportsCueMeshConversation({ ...main, type: 'workbuddy', can_chat: true }), false);
+  assert.equal(supportsCueMeshConversation(main), true);
+  assert.equal(supportsCueMeshConversation(toolsOnly), false);
+});
+
 test('explains an explicit upstream quota exhaustion without exposing provider details', () => {
   assert.equal(errorMessage(new Error('invalid request: Quota exceeded: 429 internal diagnostic')),
     '当前 Agent 的可用额度已用尽，请检查该服务的额度后重试。');
