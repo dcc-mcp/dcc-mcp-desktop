@@ -157,6 +157,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: prepared-release-notes-${{ github.run_attempt }}
+          retention-days: 7
           path: prepared-notes.json
           if-no-files-found: error
 
@@ -278,6 +279,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: desktop-${{ matrix.platform }}
+          retention-days: 7
           path: staged-release/${{ matrix.platform }}/*
           if-no-files-found: error
 
@@ -333,6 +335,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: desktop-updater-manifest-${{ github.run_attempt }}
+          retention-days: 7
           path: |
             release-artifacts/${{ needs.plan.outputs.manifest_name }}
             release-artifacts/SHA256SUMS.txt
