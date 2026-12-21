@@ -1,0 +1,48 @@
+version: 1
+surface: agent-component-lifecycle
+applies_to: [CueMesh, DCC-CUA, Agent Buddy, DCC-MCP Core, DCC plugins]
+install_state_machine:
+  states: [discover, installing, configuring, verifying, ready, error, rollback]
+  transitions:
+    discover: [installing, error]
+    installing: [configuring, error, rollback]
+    configuring: [verifying, error, rollback]
+    verifying: [ready, error, rollback]
+    ready: [discover, installing]
+    error: [discover, installing, rollback]
+    rollback: [discover, error]
+  required_evidence:
+    discover: [component_name, candidate_versions, compatibility_summary]
+    installing: [progress, cancel_action, destination]
+    configuring: [progress, redacted_log, required_permissions]
+    verifying: [version, compatibility, checksum, signature_or_provenance]
+    ready: [running_version, install_location, health_check]
+    error: [stage, reason, retry_action, safe_state]
+    rollback: [previous_version, rollback_result, running_version]
+update_state_machine:
+  states: [available, downloading, verifying, replacing, restart_required, confirmed, rollback]
+  transitions:
+    available: [downloading]
+    downloading: [verifying, rollback]
+    verifying: [replacing, rollback]
+    replacing: [restart_required, rollback]
+    restart_required: [confirmed, rollback]
+    confirmed: [available]
+    rollback: [available, confirmed]
+  required_evidence:
+    available: [current_version, target_version, compatibility_summary]
+    downloading: [progress, bytes, cancel_action]
+    verifying: [checksum, signature_or_provenance, version]
+    replacing: [atomicity_note, backup_or_rollback_point]
+    restart_required: [restart_reason, affected_components]
+    confirmed: [running_version, health_check, receipt]
+    rollback: [reason, restored_version, running_version]
+ux_rules:
+  - Never show updating as complete before running-version readback.
+  - Progress must not jump from idle to complete without stage evidence.
+  - Logs are expandable, redacted, and include a copyable error reference.
+  - Cancel is available before replacement; after replacement, show restart/rollback instead.
+  - Retry repeats the failed stage with the same component identity, not a second parallel install.
+  - Incompatible versions explain the constraint and link to the supported range.
+  - A failed checksum or provenance check leaves the previous working component untouched.
+  - Component updates share one status source between management page and quick selector.

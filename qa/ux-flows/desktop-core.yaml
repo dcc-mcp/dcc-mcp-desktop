@@ -1,0 +1,54 @@
+version: 1
+product: dcc-mcp-desktop
+mode: offline-manifest
+flows:
+  - id: first-launch
+    title: First launch reaches the workbench
+    preconditions: [clean_profile]
+    steps: [launch, wait_for_workbench]
+    evidence: [workbench_visible, no_blocking_error]
+  - id: first-message
+    title: First message gives visible feedback
+    preconditions: [active_session]
+    steps: [focus_composer, type_message, click_send]
+    evidence: [sending_state, assistant_response_or_error]
+  - id: send-failure-retry
+    title: Failed send is recoverable
+    preconditions: [simulated_transport_failure]
+    steps: [send_message, observe_error, retry]
+    evidence: [error_reason, draft_retained, retry_result]
+  - id: menu-open-close
+    title: Menu opens, stays within viewport, and closes predictably
+    preconditions: [workbench_visible]
+    steps: [click_menu_trigger, observe_menu, press_escape]
+    evidence: [menu_visible, no_viewport_clipping, menu_closed, focus_restored]
+  - id: sidebar-switch
+    title: Sidebar navigation preserves context
+    preconditions: [active_session]
+    steps: [open_sidebar, switch_section, return_to_session]
+    evidence: [section_selected, session_context_preserved]
+  - id: task-progress
+    title: Task progress is visible and truthful
+    preconditions: [queued_task]
+    steps: [start_task, observe_progress, observe_completion]
+    evidence: [running_state, completion_state, artifact_or_error]
+  - id: draft-recovery
+    title: Draft survives a recoverable interruption
+    preconditions: [composed_draft]
+    steps: [simulate_reload, restore_workbench]
+    evidence: [draft_restored, no_duplicate_send]
+  - id: dcc-assistant-resume
+    title: DCC Assistant resumes the Desktop session
+    preconditions: [registered_dcc_instance, active_session]
+    steps: [send_from_sidebar, open_desktop, continue_session]
+    evidence: [same_session_id, message_visible_in_both_clients]
+  - id: update-restart
+    title: Component update is verified after restart
+    preconditions: [older_component_version]
+    steps: [download_update, verify_checksum, restart, read_runtime_version]
+    evidence: [checksum_verified, new_version_running, rollback_or_error_if_failed]
+  - id: remote-continuation
+    title: Remote continuation keeps desktop ownership explicit
+    preconditions: [pc8_interactive_desktop, fresh_observation]
+    steps: [observe_target, perform_action, refresh_observation, continue_action]
+    evidence: [lease_valid, action_result, no_blind_retry]
