@@ -6215,7 +6215,22 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
   },
 
   openMagpieTab: () => {
-    get().openBrowserTab(`${resolveCueMeshOrigin()}/a/`, 'Magpie');
+    const existing = get().rightTabs.find((t) => t.kind === 'artifact');
+    if (existing) {
+      set({ activeRightTabId: existing.id, rightPaneCollapsed: false });
+      return;
+    }
+    set((s) => ({
+      rightTabs: [...s.rightTabs, {
+        id: 'tab-artifacts',
+        fav: '✦',
+        favBg: '#27231e',
+        title: 'Magpie',
+        kind: 'artifact',
+      }],
+      activeRightTabId: 'tab-artifacts',
+      rightPaneCollapsed: false,
+    }));
   },
 
   openArtifactTab: (options) => {

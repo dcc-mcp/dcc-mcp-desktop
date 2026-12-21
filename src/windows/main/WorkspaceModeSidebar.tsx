@@ -115,6 +115,7 @@ import {
   type ProjectAliasMap,
 } from '../../lib/projectAliases';
 import { openExternalUrl } from '../../api/workbenchCommands';
+import { resolveExternalProjectName } from '../../lib/externalSessionProject';
 import { DESKTOP_OFFICIAL_DOWNLOAD_URL } from '../../config/platformDownloads';
 import { executeGuidanceAction } from '../../lib/guidanceActions';
 import { getBundledAppVersion } from '../../services/showcaseRegistry';
@@ -632,7 +633,7 @@ function UnifiedExternalTimeline({
         title: sess.title,
         provider: normalizeExternalSourceId(sess.source),
         projectDir: sess.project_dir,
-        projectName: sess.space_name,
+        projectName: resolveExternalProjectName(sess.space_name, sess.project_dir),
         branch,
         parentId: sess.parent_session_id,
         agentNickname: sess.agent_nickname,

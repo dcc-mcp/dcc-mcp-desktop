@@ -22,6 +22,7 @@ import {
   useExternalSessionsStore,
 } from '../../../stores/useExternalSessionsStore';
 import { useWorkbenchStore } from '../../../stores/useWorkbenchStore';
+import { resolveExternalProjectName } from '../../../lib/externalSessionProject';
 import type { LiveExternalSource } from '../../../types/externalSessions';
 import { ExternalSessionLiveView } from '../ExternalSessionLiveView';
 
@@ -118,7 +119,7 @@ export function ExternalSessionsSettingsPage() {
           title: sess.title,
           provider: normalizeExternalSourceId(sess.source),
           projectDir: sess.project_dir,
-          projectName: sess.space_name,
+          projectName: resolveExternalProjectName(sess.space_name, sess.project_dir),
           branch,
           parentId: sess.parent_session_id,
           agentNickname: sess.agent_nickname,

@@ -25,9 +25,9 @@ test('unsupported session APIs fall back to the canonical personal runtime', () 
   assert.match(store, /personalThread\.id/);
 });
 
-test('Magpie opens in the embedded right-pane browser and AI provider entries stay hidden', () => {
+test('Magpie opens in the embedded artifact surface and AI provider entries stay hidden', () => {
   assert.match(store, /openMagpieTab: \(\) =>/);
-  assert.match(store, /resolveCueMeshOrigin\(\)\}\/a\//);
+  assert.match(store, /kind: 'artifact'/);
   assert.match(composer, /openMagpieTab/);
   assert.doesNotMatch(settings, /id: 'accounts'/);
   assert.doesNotMatch(settings, /id: 'runtimes'/);
